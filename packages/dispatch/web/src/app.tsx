@@ -1,6 +1,5 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  lazy,
   type ReactNode,
   type RefObject,
   Suspense,
@@ -10,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
@@ -24,18 +23,15 @@ import {
   useAgentWorkspace,
 } from "./features/agent-view/agent-workspace";
 import { liveViewsSignedIn, liveViewsSignedOut } from "./features/agent-view/live-views";
-import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
+import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
-import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
-import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
-import { buildInboxPath } from "./features/inbox/inbox-route";
 import { useInboxCount } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
@@ -53,13 +49,9 @@ import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import {
-  AGENT_ARTIFACT_PATH,
-  AGENT_LIVE_PATH,
   AGENT_WORKSPACE_PATH,
-  ANSWERS_PATH,
   buildPersonPath,
   buildProjectPath,
-  PERSON_PATH,
   parseIssuePath,
   parseProjectPath,
   routeFillsViewport,
@@ -82,7 +74,6 @@ import {
   MOD_KEY_LABEL,
   useKeymap,
 } from "./features/shell/keymap";
-import { NotFoundPage } from "./features/shell/NotFoundPage";
 import { RailButton } from "./features/shell/RailButton";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
@@ -98,7 +89,6 @@ import {
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
-import { useDocumentTitle } from "./features/shell/useDocumentTitle";
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { Sidebar } from "./features/sidebar/Sidebar";
@@ -109,6 +99,8 @@ import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
+import { ROUTES } from "./route-data";
+import { ROUTE_COMPONENTS } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -147,68 +139,6 @@ import {
   textSecondaryOnSurface,
   textTransparent,
 } from "./theme/shell-classes";
-
-const IssuePage = lazy(() =>
-  import("./features/issue-page/IssuePage").then((module) => ({ default: module.IssuePage }))
-);
-
-const ProjectPage = lazy(() =>
-  import("./features/project/ProjectPage").then((module) => ({ default: module.ProjectPage }))
-);
-const DocumentPage = lazy(() =>
-  import("./features/document/DocumentPage").then((module) => ({ default: module.DocumentPage }))
-);
-const PrioritiesPage = lazy(() =>
-  import("./features/priorities/PrioritiesPage").then((module) => ({
-    default: module.PrioritiesPage,
-  }))
-);
-const PriorityPage = lazy(() =>
-  import("./features/priorities/PriorityPage").then((module) => ({ default: module.PriorityPage }))
-);
-
-const AgentsPage = lazy(() =>
-  import("./features/agents/AgentsPage").then((module) => ({ default: module.AgentsPage }))
-);
-
-const MachinesPage = lazy(() =>
-  import("./features/machines/MachinesPage").then((module) => ({ default: module.MachinesPage }))
-);
-
-const MachinePage = lazy(() =>
-  import("./features/machines/MachinePage").then((module) => ({ default: module.MachinePage }))
-);
-
-const AgentArtifactPage = lazy(() =>
-  import("./features/artifacts/AgentArtifactPage").then((module) => ({
-    default: module.AgentArtifactPage,
-  }))
-);
-
-const BroadcastsPage = lazy(() =>
-  import("./features/agents/BroadcastsPage").then((module) => ({ default: module.BroadcastsPage }))
-);
-
-const BroadcastPage = lazy(() =>
-  import("./features/agents/BroadcastPage").then((module) => ({ default: module.BroadcastPage }))
-);
-
-const DeliveryPage = lazy(() =>
-  import("./features/delivery/DeliveryPage").then((module) => ({ default: module.DeliveryPage }))
-);
-const PipelinePage = lazy(() =>
-  import("./features/delivery/PipelinePage").then((module) => ({ default: module.PipelinePage }))
-);
-
-const AnswersPage = lazy(() =>
-  import("./features/answers/AnswersPage").then((module) => ({ default: module.AnswersPage }))
-);
-const PersonPage = lazy(() =>
-  import("./features/people/PersonPage").then((module) => ({ default: module.PersonPage }))
-);
-const SettingsPage = lazy(() =>
-  import("./features/settings/SettingsPage").then((module) => ({ default: module.SettingsPage }))
-);
 
 function IssuePageFallback(): ReactNode {
   return (
@@ -300,21 +230,6 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
         {children}
       </section>
     </main>
-  );
-}
-
-/**
- * The Inbox page: the header line, control bar, list and the row the reader is reading (`Inbox`).
- * From the reading column's width, and below it while the reader has a row open, it fills the
- * viewport (`useInboxFillsViewport`); otherwise the page scrolls as one document.
- */
-function InboxPage(): ReactNode {
-  useDocumentTitle("Inbox · Dispatch");
-  const fillsViewport = useInboxFillsViewport();
-  return (
-    <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>
-      <Inbox header={{ kind: "page" }} />
-    </section>
   );
 }
 
@@ -1247,38 +1162,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           <ErrorBoundary region="this page" resetKey={location.pathname}>
             <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
               <Routes>
-                <Route element={<InboxPage />} path="/" />
-                <Route element={<AnswersPage />} path={ANSWERS_PATH} />
-                {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
-                <Route
-                  element={
-                    <Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />
-                  }
-                  path="/replies"
-                />
-                <Route element={<AgentsPage />} path="/agents" />
-                <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
-                <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
-                <Route element={<LiveViewRoute />} path={AGENT_LIVE_PATH} />
-                <Route element={<LiveViewRoute />} path={AGENT_WORKSPACE_PATH} />
-                <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
-                <Route element={<MachinesPage />} path="/machines" />
-                <Route element={<MachinePage />} path="/machines/:machine" />
-                <Route element={<IssuePage />} path="/issues/:key/*" />
-                <Route element={<PrioritiesPage />} path="/priorities" />
-                <Route element={<PriorityPage />} path="/priorities/:id" />
-                <Route element={<ProjectPage />} path="/projects/:key" />
-                <Route element={<ProjectPage />} path="/projects/:key/architecture" />
-                <Route element={<ProjectPage />} path="/projects/:key/issues" />
-                <Route element={<ProjectPage />} path="/projects/:key/documents" />
-                <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
-                <Route element={<InboxPage />} path="/credentials/*" />
-                <Route element={<MachineLoginRoute />} path="/credentials/machine" />
-                <Route element={<SettingsPage />} path="/settings" />
-                <Route element={<DeliveryPage />} path="/delivery" />
-                <Route element={<PipelinePage />} path="/pipeline" />
-                <Route element={<PersonPage />} path={PERSON_PATH} />
-                <Route element={<NotFoundPage />} path="*" />
+                {ROUTES.flatMap((route) => {
+                  const Page = ROUTE_COMPONENTS[route.id];
+                  return route.paths.map((path) => (
+                    <Route element={<Page />} key={path} path={path} />
+                  ));
+                })}
               </Routes>
             </Suspense>
           </ErrorBoundary>
