@@ -96,7 +96,7 @@ func (target artifactTarget) ownsEvents() bool {
 // loadAgentArtifact reads the artifact the request's session_id and slug name, by byRefKey (with
 // its details, or its row alone: artifactForRequest). A conversation holds no document, so its
 // artifacts are read by slug alone, with no filename falling back to a document as an issue's or a
-// project's reference does (loadArtifactByDocumentReference).
+// project's reference does (resolveDocumentReferenceMatch).
 func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Request, byRefKey artifactLookup) (model.Artifact, error) {
 	session, err := requestSessionID(r)
 	if err != nil {

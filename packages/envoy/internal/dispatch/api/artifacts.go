@@ -2614,15 +2614,6 @@ func (s *server) artifactForRequest(
 
 const documentHintLimit = 8
 
-// loadArtifactByDocumentReference reads an issue's or a project's artifact at slug reference, or
-// the one document whose filename it is.
-func (s *server) loadArtifactByDocumentReference(ctx context.Context, q queryer, target artifactTarget, reference string) (model.Artifact, error) {
-	return resolveDocumentReference(ctx, s, q, target, reference,
-		func(refKey string) (model.Artifact, error) { return s.loadArtifactByRefKey(ctx, q, refKey) },
-		func(id string) (model.Artifact, error) { return s.loadArtifact(ctx, q, id) },
-	)
-}
-
 // resolveDocumentReference is the one resolution of an issue's or a project's document reference,
 // shared by the full read and the summary: the artifact at slug reference (byRefKey, given the
 // ref_key), else the one document whose filename it is (byID, given its id). Each reader answers
