@@ -1142,7 +1142,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	for _, entry := range ordered {
 		opts := []pulumi.ResourceOption{waitForAppGrants}
 		if entry.hasAPI() {
-			opts = append(opts, pulumi.DependsOn(others))
+			_ = others // negative control 2 of c-component-roles: no order
 		}
 		env := dispatchRoleEnv(appEnv, entry, s.connectionBudgets[entry.name])
 		workload, err := deployment(entry.name, entry.strategyReplicas, entry.autoscaler != nil, entry.pdbMinAvailable, appChecksums, appPod(entry.cpu, entry.memory, env), true, opts...)
