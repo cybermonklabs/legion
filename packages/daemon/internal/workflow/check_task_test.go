@@ -283,7 +283,10 @@ func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T
 // the checks with dispatch results, which of them to run and the commit each result is recorded
 // at, and never that the document names no check. The task of a decoded read that names no check
 // a look runs keeps the sentence saying so, and a task with checks lists each one, with the commit
-// its result is recorded at, in place of that sentence.
+// its result is recorded at, in place of that sentence. Neither the task of a read that is not
+// usable nor that of a decoded read that names no check lists a check, so neither speaks of each
+// check above, at a look and at the last look: the pass verdict asks for a passing result of each
+// check the role runs.
 func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
@@ -293,6 +296,9 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 		empty := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, nil, "")
 		if !strings.Contains(empty, checkTaskNamesNoCheck) {
 			t.Fatalf("the task (last %t) of a decoded read that names no check a look runs = %q, want it to say %q", last, empty, checkTaskNamesNoCheck)
+		}
+		if strings.Contains(empty, "each check above") {
+			t.Errorf("the task (last %t) of a decoded read that names no check a look runs = %q, want no reference to checks above when none are listed", last, empty)
 		}
 		listed := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, []dispatch.CheckBlock{after}, "")
 		if strings.Contains(listed, checkTaskNamesNoCheck) {
@@ -308,6 +314,12 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 			task := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, nil, unread)
 			if strings.Contains(task, "names no check for this look to run") {
 				t.Fatalf("the task (last %t) of a read that is not usable (%s) = %q, want no word that the document names no check", last, unread, task)
+			}
+			if !strings.Contains(task, "Report pass once each check you run has a result that passes at its commit.") {
+				t.Fatalf("the task (last %t) of a read that is not usable (%s) = %q, want the pass verdict to require a passing result for each check run", last, unread, task)
+			}
+			if strings.Contains(task, "each check above") {
+				t.Fatalf("the task (last %t) of a read that is not usable (%s) = %q, want no reference to checks above when none are listed", last, unread, task)
 			}
 			lines := strings.Split(task, "\n")
 			at := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "is not usable") })

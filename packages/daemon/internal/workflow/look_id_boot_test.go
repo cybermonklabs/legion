@@ -48,16 +48,25 @@ func putProductionCheck(t *testing.T, pool *pgxpool.Pool, check record.Productio
 
 // putLookBootCheckRead writes issue's newest read of its checks as the record holds it, at the
 // issue's generation, read and recorded at lookBootWoken: a read that failed with failure, or,
-// where failure is "", a read whose answer lists checks.
+// where failure is "", a read whose answer lists checks (putLookBootCheckAnswer).
 func putLookBootCheckRead(t *testing.T, pool *pgxpool.Pool, issue record.Issue, failure string, checks []dispatch.CheckBlock) {
+	t.Helper()
+	putLookBootCheckAnswer(t, pool, issue, failure, answerOf(issue.Key, nil, checks...))
+}
+
+// putLookBootCheckAnswer writes issue's newest read of its checks as the record holds it, at the
+// issue's generation, read and recorded at lookBootWoken: a read that failed with failure, or,
+// where failure is "", a read that answered answer, stored as json.Marshal encodes it, as the
+// daemon stores the answer of its close read.
+func putLookBootCheckAnswer(t *testing.T, pool *pgxpool.Pool, issue record.Issue, failure string, answer record.CheckReadAnswer) {
 	t.Helper()
 	read := record.CheckRead{Issue: issue.Key, Generation: issue.Generation, ReadAt: lookBootWoken, Failure: failure, RecordedAt: lookBootWoken}
 	if failure == "" {
-		answer, err := json.Marshal(answerOf(issue.Key, nil, checks...))
+		encoded, err := json.Marshal(answer)
 		if err != nil {
 			t.Fatal(err)
 		}
-		read.Answer = answer
+		read.Answer = encoded
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		_, err := record.NewStore().PutCheckRead(t.Context(), tx, read)
