@@ -1549,10 +1549,11 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 			// The azure-login minter releases the projected token to the one secret
 			// BROKER_AZURE_LOGIN_SECRET names, and mints every other secret's token as that
 			// secret's own ServiceAccount through the TokenRequest API of the cluster the broker
-			// runs in, reached as its pod reaches it (the zero secrets.KubernetesAPI), for which
-			// the local stack names no stand-in. It refuses those mints while BROKER_AZURE_ISSUER
-			// is empty, and retries its calls to the cluster under the same Retry.
-			secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: &secrets.KubernetesAPI{}, Retry: retry},
+			// runs in, reached as its pod reaches it (the address in the broker's environment and
+			// the files Kubernetes mounts in every pod), for which the local stack names no
+			// stand-in. It refuses those mints while BROKER_AZURE_ISSUER is empty, and retries
+			// its calls to the cluster under the same Retry.
+			secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: &secrets.KubernetesAPI{Getenv: os.Getenv}, Retry: retry},
 			// The google-service-account minter takes the deployment's binding of each such
 			// secret to the one account it may mint for (BROKER_SERVICE_ACCOUNT_SECRETS): the
 			// broker holds Token Creator on every bound account, so the binding and not the

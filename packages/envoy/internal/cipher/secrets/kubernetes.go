@@ -29,9 +29,12 @@ const defaultKubernetesCAFile = "/var/run/secrets/kubernetes.io/serviceaccount/c
 // KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT (read through Getenv), the pod's mounted
 // ServiceAccount token (TokenFile, sent as "Authorization: Bearer <token>") and the cluster's CA
 // bundle (CAFile, PEM). All three are read again at each mint, so a rotated token or CA is used.
-// The base URL is "https://" + net.JoinHostPort(host, port). A nil Getenv is os.Getenv, and an
-// empty file is the one Kubernetes mounts in every pod, so the zero value is the pod's own, which
-// cmd/cipherd passes; a test names its own.
+// The base URL is "https://" + net.JoinHostPort(host, port). Getenv reads the address, and
+// cmd/cipherd passes os.Getenv; a nil Getenv reads none, so the mint fails as with an unset
+// address. It is passed in, not read here, since this package is also built into the
+// agent-secrets client, whose environment reads are held to a listed inventory
+// (internal/textcheck), and the client reads neither name. An empty TokenFile or CAFile is the
+// file Kubernetes mounts in every pod, and cmd/cipherd leaves both empty; a test names its own.
 type KubernetesAPI struct {
 	Getenv    func(string) string
 	TokenFile string
@@ -57,11 +60,10 @@ type kubernetesConnection struct {
 // or adds no certificate are each ErrMintUpstream, an operator's to fix in the pod's spec; no
 // error quotes a file's path or the token.
 func (k *KubernetesAPI) connect() (*kubernetesConnection, error) {
-	getenv := k.Getenv
-	if getenv == nil {
-		getenv = os.Getenv
+	var host, port string
+	if k.Getenv != nil {
+		host, port = k.Getenv("KUBERNETES_SERVICE_HOST"), k.Getenv("KUBERNETES_SERVICE_PORT")
 	}
-	host, port := getenv("KUBERNETES_SERVICE_HOST"), getenv("KUBERNETES_SERVICE_PORT")
 	if host == "" || port == "" {
 		return nil, fmt.Errorf("%w: the cluster's API address is not set (KUBERNETES_SERVICE_HOST, KUBERNETES_SERVICE_PORT)", ErrMintUpstream)
 	}
