@@ -84,8 +84,15 @@ func pwRefused(t *testing.T, result intake.Result, code, what string) {
 // GitHub's last answer for that head mergeable and clean, so an approval of it ends its round.
 func pwPullRequest(t *testing.T, pool *pgxpool.Pool, key string, state record.PullRequestState) {
 	t.Helper()
+	pwPullRequestNumbered(t, pool, key, 42, state)
+}
+
+// pwPullRequestNumbered records the same reviewable head as pwPullRequest at a distinct pull
+// request number, so several issues can have pull requests in the same repository.
+func pwPullRequestNumbered(t *testing.T, pool *pgxpool.Pool, key string, number int, state record.PullRequestState) {
+	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, HeadSHA: "head-42",
+		pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: number, Branch: "legion/" + key, HeadSHA: "head-42",
 			Generation: 1, State: state, Base: "main", Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
 		if err := record.NewStore().PutPullRequest(context.Background(), tx, pr); err != nil {
 			t.Fatalf("record the pull request of %s: %v", key, err)
