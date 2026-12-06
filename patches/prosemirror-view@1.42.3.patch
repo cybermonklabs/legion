@@ -13,18 +13,14 @@ Before a key's handlers run, ProseMirror reads a caret move whose `selectionchan
 it yet, so a key it handles itself, such as Backspace or Enter at a paragraph's start, acts where
 the browser's caret stands and not at ProseMirror's older selection. Upstream's
 `forceFlush(always)` calls `flush(true)`; 1.42.3's `flush()` takes no argument and always reads
-the DOM selection, which is what `flush(true)` does, so the patch calls `flush()`. A key the
-browser marks `isComposing` keeps 1.42.3's flush, which reads only a DOM change that waits: an
-input method holds the caret during a composition, and ProseMirror reads the page itself as the
-composition starts and as it ends. Upstream skips the flush only for keyCode 229; Chromium and
-Firefox send 229 for each key in a composition, so the two agree in a real browser.
+the DOM selection, which is what `flush(true)` does, so the patch calls `flush()`.
 
 1.42.9 and later need prosemirror-model ^1.25.12, whose attribute check refuses Milkdown 7.22.1's
 image with no title, so the repository stays on 1.42.3 and takes these changes alone. Delete this
 patch once the repository resolves prosemirror-view 1.43.0 or later.
 
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..76b0a50afb17b8623abe1bc2bb54863375be93a0 100644
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..77446011b413617673f18d18e96e8359ed8d00f2 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -3018,7 +3018,6 @@ editHandlers.keydown = function (view, _event) {
@@ -47,7 +43,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..76b0a50afb17b8623abe1bc2bb548633
 -    setSelectionOrigin(view, "key");
 +    return;
    }
-+  if (event.keyCode != 229) view.domObserver.forceFlush(!event.isComposing);
++  if (event.keyCode != 229) view.domObserver.forceFlush(true);
 +  if (view.someProp("handleKeyDown", function (f) {
 +    return f(view, event);
 +  }) || captureKeyDown(view, event)) event.preventDefault();else setSelectionOrigin(view, "key");
@@ -88,7 +84,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..76b0a50afb17b8623abe1bc2bb548633
      }
    }, {
 diff --git a/dist/index.js b/dist/index.js
-index 012237dd813a21d86d6d527263b49c5af0a0e2f0..90107249dcad3890f5fef5fc8e8ad6f2f9e3d7c7 100644
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..0f5ab7a7484592d1096afc7a3334178ca3025641 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -3198,8 +3198,6 @@ editHandlers.keydown = (view, _event) => {
@@ -108,7 +104,7 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..90107249dcad3890f5fef5fc8e8ad6f2
      }
 -    else if (view.someProp("handleKeyDown", f => f(view, event)) || captureKeyDown(view, event)) {
 +    if (event.keyCode != 229)
-+        view.domObserver.forceFlush(!event.isComposing);
++        view.domObserver.forceFlush(true);
 +    if (view.someProp("handleKeyDown", f => f(view, event)) || captureKeyDown(view, event))
          event.preventDefault();
 -    }
