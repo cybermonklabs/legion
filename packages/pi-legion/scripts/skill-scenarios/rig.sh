@@ -573,7 +573,7 @@ timeout_hook=
 # shellcheck source-path=SCRIPTDIR/../../../.. source=packages/envoy/scripts/lib/pg-url.sh disable=SC1091 # followed under shellcheck -x
 . "$root/packages/envoy/scripts/lib/pg-url.sh"
 # rpc.sh: the run's RPC session (launch_rpc and its rpc_* functions and clock), which rpcRun in
-# rig.test.ts sources too.
+# rig-launch.test.ts sources too.
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/rpc.sh disable=SC1091 # followed under shellcheck -x
 . "$here/rpc.sh"
 
