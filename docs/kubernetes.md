@@ -11072,7 +11072,9 @@ The daemon decides two such kinds itself: a repository correction (`repository`)
 A repository correction's old pod has the old repository's workspace and credentials, so it cannot serve the corrected repository.
 A pod made below that entry runs a shim and a launcher that ignore the merged heads a read is sent, so its read counts a squash-merged pull request's final head as work, and every read of it, the idle release's and a round's, would keep the pod for ever.
 A round of that kind replaces such a pod once, whatever the round's read finds, and the pod made in its place reads the heads.
-Two such pods are kept: a pod that no claim records, which gets no drift read, and an unused disk that a project's pause holds, whose pod stays where its read of every head finds work, under this kind as under any kind that breaks ([Pausing a project](#pausing-a-project)).
+Two such pods are kept.
+A pod that no claim records gets no drift read that opens a round; only a round already open over it at the daemon's boot is read by the issue (`podlessBootReading`, `bootIssuePodDrift`), and that reading gives it this kind, so the round goes on and replaces the pod by the issue.
+An unused disk that a project's pause holds keeps its pod where its read of every head finds work, under this kind as under any kind that breaks ([Pausing a project](#pausing-a-project)).
 A pod recorded at that entry or a later one gets no such kind, and neither does a pod whose issue's record names no merged head (`mergedHeadsDrift`, `packages/daemon/internal/daemon/podupdate.go`).
 A read of the merged heads that fails reads the pod as unread, and no round opens or ends over it at that sweep.
 A launch into a pod that lacks the exchange identity waits for that pod's round where `dispatch_token_broker` is set and no transition file is named ([The daemon's own Dispatch credential](#the-daemons-own-dispatch-credential-dispatch_token_broker)), so a keep of such a pod could leave an issue whose only claim waits on it with nothing that runs.

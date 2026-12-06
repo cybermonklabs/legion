@@ -28,7 +28,7 @@ var (
 // a pod was built without (every role it was built with keeps working in it) drain; the account,
 // the two gh layouts from before contract 152, the enrollment, the exchange identity a launch into
 // the pod is refused for (R7 of #5285, spec v26), the session store, a recorded shape that cannot
-// be read, the floor, a repository the issue's record has left (R3 of #3712) and a pod made below
+// be read, the floor, a repository the issue's record has left and a pod made below
 // the workspace-merged-heads entry whose issue's record names a merged head break. The roles a
 // pod was built without are the one kind a start waits on (a role of the deployment defined since
 // cannot start in the pod, nor can a start on a task's own branch in a pod that lacks task-branch

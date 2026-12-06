@@ -27,12 +27,10 @@ import (
 // made by a shim or a launcher that ignores the merged heads: it counts that head as work.
 var mergedHeadWork = runtime.WorkspaceWork{Head: snapshotHead, Commits: []string{snapshotHead}, Count: 1}
 
-// madeAt is the rig's pod recording its maker at contract.
 func madeAt(contract int) sandbox.PodContract {
 	return sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(contract), Present: true}
 }
 
-// madeWithNoRecord is the rig's pod recording no maker.
 var madeWithNoRecord = sandbox.PodContract{Pod: podUpdatePod}
 
 // mergedHeadsRound is the reasons a round over the rig's pod records for its one merged-heads

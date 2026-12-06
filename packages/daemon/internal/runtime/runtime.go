@@ -266,8 +266,8 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // v26 of #5285, DriftExchangeIdentity; any other drift of it, DriftExchangeIdentityServed, drains),
 // the enrollment, the session store, the two gh layouts from before contract 152, a recorded shape
 // that cannot be read, a pod below the floor, a pod built from a repository the issue's record
-// has left (DriftRepository, which the daemon decides itself: internal/daemon's repositoryDrift,
-// R3 of #3712), and a pod whose shim and launcher ignore a workspace read's merged heads where the
+// has left (DriftRepository, which the daemon decides itself: internal/daemon's repositoryDrift),
+// and a pod whose shim and launcher ignore a workspace read's merged heads where the
 // issue's record names one (DriftMergedHeads, which the daemon decides too: internal/daemon's
 // mergedHeadsDrift). The daemon opens an update round over a pod at once for such a kind, and for the
 // one kind a start waits on, a role the pod was built without whose start or claim waits for the
