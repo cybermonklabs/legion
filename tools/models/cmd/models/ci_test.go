@@ -176,3 +176,133 @@ func TestJobRefusesDeepFamiliesWithOrWithoutAnExhaustiveProfile(t *testing.T) {
 		})
 	}
 }
+
+const rowsLock = "module lock {\n  var x: int\n  action init = x' = 0\n  action step = x' = x\n  invariant mutex = true\n  invariant guard = true\n" +
+	"  temporal live = always(mutex)\n  val bounded = true\n}\n"
+
+// rowsLockRepo is a repository whose lock model has three deep rows: a group of two holds whose
+// fault observes one of them in simulate, a temporal property at a heap of its own whose bound
+// passes a Job's, and an Apalache hold.
+func rowsLockRepo(t *testing.T) string {
+	t.Helper()
+	exhaustive := `{"workers":2,"heap":"1G","timeouts":{"hold":"2m","fault":"30s","transpile":"10s","temporal":"30h"}}`
+	catalog := `{"schema":1,"models":[{"id":"lock","kind":"quint","protocol":"A lock.","owner":"DEMO-1","dir":"model","code":[],
+		"quint":{"main":"lock.qnt","module":"lock","tests":[]},
+		"properties":[{"name":"mutex","kind":"hold"},{"name":"guard","kind":"hold"},{"name":"live","kind":"hold","temporal":true,"stage":"exhaustive","heap":"6G"},
+			{"name":"bounded","kind":"hold","stage":"exhaustive","timeout":"7m","quint":{"backend":"apalache","steps":2}}],
+		"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex","checks":[{"property":"guard","stage":"simulate"}]}],
+		"depths":{"ci":{"limit":"1m","simulate":{"seed":"0","samples":1,"steps":1},"exhaustive":{"workers":1,"heap":"1G"}},
+			"deep":{"simulate":{"samples":1,"steps":1,"timeout":"1m"},"exhaustive":` + exhaustive + `}},"inputs":[]}]}`
+	root := runRepo(t, catalog)
+	for name, data := range map[string]string{
+		"model/lock.qnt":    rowsLock,
+		"model/fault.patch": "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -4,3 +4,3 @@\n   action step = x' = x\n-  invariant mutex = true\n+  invariant mutex = false\n   invariant guard = true\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// At deep, job prints a v1 List of one Job for each row: each runs that row alone, in the row's
+// stages, within the setup allowance and the row's own bound, at the row's heap, and names the row.
+// A row whose bound passes a Job's runs to a Job's limit and continues from TLC's checkpoints in its
+// own directory of the bucket --checkpoint-bucket names, which it refuses to print without.
+func TestJobPrintsAListOfOneJobPerDeepRow(t *testing.T) {
+	root := rowsLockRepo(t)
+	sha := strings.Repeat("c", 40)
+	args := []string{"job", "lock", "--depth", "deep", "--image", buildjob.Image, "--commit", sha}
+	command(t, root, args, 2, "", "job: row live needs 109810s, past a Job's 86400s, so it continues from TLC's checkpoints in the build bucket: name the bucket with --checkpoint-bucket\n")
+	args = append(args, "--checkpoint-bucket", "example-bucket", "--checkpoint-prefix", "in/models", "--checkpoint-mount-option", "implicit-dirs")
+	var stdout, stderr bytes.Buffer
+	if code := execute(root, args, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("exit %d: %s", code, &stderr)
+	}
+	type object = map[string]any
+	var list object
+	if err := json.Unmarshal(stdout.Bytes(), &list); err != nil || list["apiVersion"] != "v1" || list["kind"] != "List" {
+		t.Fatalf("%v: %s", err, stdout.String())
+	}
+	type job struct {
+		row      string
+		deadline float64
+		memory   string
+		args     []any
+		volume   string
+	}
+	var got []job
+	for _, item := range list["items"].([]any) {
+		j := item.(object)
+		template := j["spec"].(object)["template"].(object)
+		pod, container := template["spec"].(object), template["spec"].(object)["containers"].([]any)[0].(object)
+		row := j["metadata"].(object)["annotations"].(object)["formal-model/row"].(string)
+		if j["kind"] != "Job" || template["metadata"].(object)["annotations"].(object)["formal-model/row"] != row ||
+			template["metadata"].(object)["labels"].(object)["formal-model/row"] != buildjob.Slug(row) || pod["activeDeadlineSeconds"] != j["spec"].(object)["activeDeadlineSeconds"] ||
+			container["resources"].(object)["requests"].(object)["cpu"] != "2" {
+			t.Fatalf("Job of %s: %v", row, j)
+		}
+		volume := ""
+		if volumes := pod["volumes"].([]any); len(volumes) == 2 {
+			attributes := volumes[1].(object)["csi"].(object)["volumeAttributes"].(object)
+			volume = attributes["bucketName"].(string) + " " + attributes["mountOptions"].(string)
+			script := container["command"].([]any)[2].(string)
+			if !strings.HasPrefix(script, "started=$(date +%s)\n") || !strings.HasSuffix(script, `exec /scratch/models run "$@" --deadline "$((started + 85800))"`) ||
+				template["metadata"].(object)["annotations"].(object)["gke-gcsfuse/volumes"] != "true" {
+				t.Fatalf("the continuing Job's script or annotations: %s %v", script, template["metadata"])
+			}
+		} else if script := container["command"].([]any)[2].(string); !strings.HasSuffix(script, "\nshift\nexec /scratch/models run \"$@\"") {
+			t.Fatalf("the row's script: %s", script)
+		}
+		got = append(got, job{row, j["spec"].(object)["activeDeadlineSeconds"].(float64), container["resources"].(object)["limits"].(object)["memory"].(string), container["args"].([]any), volume})
+	}
+	rowArgs := func(row string, more ...any) []any {
+		return append([]any{sha, "lock", "--depth", "deep", "--row", row}, more...)
+	}
+	want := []job{
+		// The group's run 2m, its fault's 30s, two transpiles of 10s, and two simulations of 1m: the
+		// baseline of guard and the fault's observation of it.
+		{"holds:lock.qnt:lock", 1800 + 290, "3073Mi", rowArgs("holds:lock.qnt:lock", "--stage", "simulate", "--stage", "exhaustive", "--jobs", "1"), ""},
+		{"live", 86400, "8193Mi", rowArgs("live", "--stage", "exhaustive", "--jobs", "1", "--checkpoint-dir", "/checkpoints"),
+			"example-bucket only-dir=in/models/lock/" + sha + "/" + buildjob.Slug("live") + ",implicit-dirs"},
+		{"bounded", 1800 + 420, "3073Mi", rowArgs("bounded", "--stage", "exhaustive", "--jobs", "1"), ""},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("Jobs %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i].row != want[i].row || got[i].deadline != want[i].deadline || got[i].memory != want[i].memory || !slices.Equal(got[i].args, want[i].args) || got[i].volume != want[i].volume {
+			t.Errorf("Job %d: %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	stdout.Reset()
+	if code := execute(root, append(slices.Clone(args), "--row", "bounded"), &stdout, &stderr); code != 0 || strings.Count(stdout.String(), `"kind": "Job"`) != 1 || !strings.Contains(stdout.String(), `"formal-model/row": "bounded"`) {
+		t.Fatalf("--row bounded: exit %d: %s%s", code, &stdout, &stderr)
+	}
+	command(t, root, append(slices.Clone(args), "--row", "mutex"), 2, "", "job: lock has no row mutex at deep; its rows: holds:lock.qnt:lock, live, bounded\n")
+	command(t, root, append(slices.Clone(args), "--stage", "simulate"), 2, "", "job: --stage must be exhaustive\n")
+	ci := []string{"job", "lock", "--depth", "ci", "--image", buildjob.Image, "--commit", sha}
+	command(t, root, ci, 2, "", "job: --stage must be exhaustive\n")
+	command(t, root, append(ci, "--stage", "exhaustive", "--row", "live"), 2, "", "job: --row needs --depth deep, whose exhaustive stage runs one Job for each row\n")
+}
+
+// --checkpoint-dir keeps one row's checkpoints at one commit: it needs --row, --deadline and
+// --checkpoint-minutes need it, and a store of another row or commit is refused before any check.
+func TestRunCheckpointDirNeedsARowAndItsOwnStore(t *testing.T) {
+	root, store := rowsLockRepo(t), t.TempDir()
+	run := []string{"run", "lock", "--depth", "deep"}
+	command(t, root, append(slices.Clone(run), "--checkpoint-dir", store), 2, "", "run: --checkpoint-dir holds one row's checkpoints; name the row with --row\n")
+	command(t, root, append(slices.Clone(run), "--deadline", "5"), 2, "", "run: --checkpoint-minutes and --deadline need --checkpoint-dir\n")
+	command(t, root, append(slices.Clone(run), "--row", "live", "--checkpoint-dir", store, "--checkpoint-minutes", "0"), 2, "", "run: --checkpoint-minutes must be a positive integer\n")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("d", 40)
+	stubGit(t, "if [ \"$*\" = 'rev-parse HEAD' ]; then echo "+sha+"; else exec \""+git+"\" \"$@\"; fi\n")
+	if err := os.WriteFile(filepath.Join(store, "row.json"), []byte(`{"Model":"lock","Depth":"deep","Row":"bounded","Commit":"`+sha+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command(t, root, append(slices.Clone(run), "--row", "live", "--checkpoint-dir", store), 1, "",
+		"models: "+store+" holds the checkpoints of row bounded of lock at deep at commit "+sha+", not of row live of lock at deep at commit "+sha+"\n")
+}

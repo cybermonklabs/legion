@@ -32,7 +32,7 @@ func (s *session) newFaultModule(ctx context.Context, m manifest.Model, d manife
 	if len(faults) == 0 {
 		return nil, nil
 	}
-	q, err := s.newSearch(ctx, m, "simulate", manifest.Search{Main: d.Faults.Main, Module: d.Faults.Module, Seed: d.Simulate.Seed, Samples: d.Faults.Samples, Steps: d.Faults.Steps})
+	q, err := s.newSearch(ctx, m, "simulate", manifest.Search{Main: d.Faults.Main, Module: d.Faults.Module, Seed: d.Simulate.Seed, Samples: d.Faults.Samples, Steps: d.Faults.Steps, Timeout: d.Simulate.Timeout})
 	if err != nil {
 		return nil, err
 	}

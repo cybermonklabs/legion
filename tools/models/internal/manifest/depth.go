@@ -35,7 +35,21 @@ var heapPattern = fullMatch(`[1-9][0-9]*[kKmMgG]`)
 // DefaultTLCTimeout applies when neither an override nor a timeout is set.
 const DefaultTLCTimeout = "1800s"
 
+// DefaultSimulateTimeout bounds each simulation command of a depth whose simulate stage names no
+// timeout.
+const DefaultSimulateTimeout = 10 * time.Minute
+
+// deepMinutes caps a deep run that cannot run in build Jobs: a Lean model's, and a Quint model's
+// that runs a family, which run in the CI deep leg.
 const deepMinutes = 350
+
+// JobSetup is a build Job's allowance for what comes before its checks: the Job's start, the
+// packages, the commit, Go and the command's build (buildjob).
+const JobSetup = 1800 * time.Second
+
+// JobLimit is the longest a build Job may run: the largest activeDeadlineSeconds the build classes
+// admit.
+const JobLimit = 86400 * time.Second
 
 type modelFacts struct {
 	dir, kind      string
@@ -70,7 +84,10 @@ func tlcTimeout(bounds object, kind string) string {
 // tlcRun is one exhaustive run, with the bound it names for itself, if any: a TLC run, or an
 // Apalache check, which always names its bound. A run of the `transpile` kind is not a check but
 // the one `quint compile --target=tlaplus` of an entry, which the TLC checks of that entry share.
-type tlcRun struct{ kind, timeout string }
+type tlcRun struct {
+	kind, timeout string
+	apalache      bool
+}
 
 func tlcRuns(config, depth object, props []property, faults []fault, stages []string) []tlcRun {
 	if !depth.has("exhaustive") || !slices.Contains(stages, "exhaustive") {
@@ -107,9 +124,9 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 		bounded := p.call.Bounded()
 		switch {
 		case bounded:
-			runs = append(runs, tlcRun{p.kind, p.timeout})
+			runs = append(runs, tlcRun{kind: p.kind, timeout: p.timeout, apalache: true})
 		case p.temporal:
-			runs = append(runs, tlcRun{"temporal", p.timeout})
+			runs = append(runs, tlcRun{kind: "temporal", timeout: p.timeout})
 			reads(p)
 		case p.kind == "hold":
 			// The non-temporal holds of one selector group share one run at their kind's bound, and
@@ -121,7 +138,7 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 				reads(p)
 			}
 		case !decided:
-			runs = append(runs, tlcRun{p.kind, p.timeout})
+			runs = append(runs, tlcRun{kind: p.kind, timeout: p.timeout})
 			reads(p)
 		}
 		for _, f := range faults {
@@ -130,10 +147,10 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 			}
 			if bounded {
 				// A fault of an Apalache check runs at its own timeout, else its property's.
-				runs = append(runs, tlcRun{"fault", cmp.Or(f.timeout, p.timeout)})
+				runs = append(runs, tlcRun{kind: "fault", timeout: cmp.Or(f.timeout, p.timeout), apalache: true})
 				continue
 			}
-			runs = append(runs, tlcRun{"fault", f.timeout})
+			runs = append(runs, tlcRun{kind: "fault", timeout: f.timeout})
 			transpiles++
 			patched[f.name] = append(patched[f.name], d.Exhaustive.Entry(cfg, "exhaustive", p.routing()))
 		}
@@ -156,10 +173,10 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 			}
 			o := props[j]
 			if o.call.Bounded() {
-				runs = append(runs, tlcRun{"fault", cmp.Or(f.timeout, o.timeout)})
+				runs = append(runs, tlcRun{kind: "fault", timeout: cmp.Or(f.timeout, o.timeout), apalache: true})
 				continue
 			}
-			runs = append(runs, tlcRun{"fault", f.timeout})
+			runs = append(runs, tlcRun{kind: "fault", timeout: f.timeout})
 			if e := d.Exhaustive.Entry(cfg, "exhaustive", o.routing()); !slices.ContainsFunc(patched[f.name], e.Same) {
 				patched[f.name] = append(patched[f.name], e)
 				transpiles++
@@ -178,8 +195,14 @@ func SameQuintEntry(main, module, otherMain, otherModule string) bool {
 }
 
 func tlcBudget(config, depth object, props []property, faults []fault, stages []string) *big.Int {
+	return runsBudget(depth, tlcRuns(config, depth, props, faults, stages))
+}
+
+// runsBudget sums the bounds of runs, each at its own timeout where it names one and at its kind's
+// bound otherwise.
+func runsBudget(depth object, runs []tlcRun) *big.Int {
 	bounds, total := depth.obj("exhaustive"), new(big.Int)
-	for _, run := range tlcRuns(config, depth, props, faults, stages) {
+	for _, run := range runs {
 		timeout := run.timeout
 		if timeout == "" {
 			timeout = tlcTimeout(bounds, run.kind)
@@ -199,45 +222,55 @@ func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
 		}
 		props := array(model, "properties", rawProperty)
 		props = slices.DeleteFunc(props, func(p property) bool { return !p.routing().ChecksAt(depth) })
-		faults := array(model, "faults", func(f object) fault {
-			return fault{name: f.text("name"), violates: f.text("violates"), stage: f.text("stage"), timeout: f.text("timeout"),
-				checks: array(f, "checks", func(c object) Check {
-					return Check{Property: c.text("property"), Stage: c.text("stage"), CoViolation: c.text("co_violation")}
-				})}
-		})
-		return tlcBudget(model.obj("quint"), model.obj("depths").obj(depth), props, faults, []string{"exhaustive"})
+		return tlcBudget(model.obj("quint"), model.obj("depths").obj(depth), props, array(model, "faults", rawFault), []string{"exhaustive"})
 	}
 	return new(big.Int)
 }
 
-// budget holds the deep depth's check bounds to the job's limit. A depth in legs counts as it does
-// without them: the stages that decide a property share a leg (legs.go), so the leg that runs
-// exhaustive runs every TLC check of the depth, and the other legs run none.
+// budget holds the deep depth's checks to the Jobs that run them. A Quint model's exhaustive stage
+// runs one build Job per row (Row), so each row's own bound, with the Job's setup, must fit in one
+// Job, or the row must continue from TLC's checkpoint in the next. A Lean model's deep run, and a
+// Quint model's that runs a family, run in the CI deep leg, whose 350-minute cap binds their sum.
+// A depth in legs counts as it does without them: the stages that decide a property share a leg
+// (legs.go), so the leg that runs exhaustive runs every TLC check of the depth.
 func (v validator) budget(depth object, facts *modelFacts) error {
 	if facts.kind == "lean" {
 		return v.withinBudget("depths.deep", new(big.Int).Mul(big.NewInt(int64(facts.deepFuzz)), big.NewInt(int64(duration(depth.get("fuzz"))))))
 	}
 	props := slices.DeleteFunc(slices.Clone(facts.props), func(p property) bool { return !p.routing().ChecksAt("deep") })
-	total := tlcBudget(facts.config, depth, props, facts.faults, searchStages)
-	if slices.ContainsFunc(props, func(p property) bool {
+	if facts.familyTimeout.Sign() > 0 && slices.ContainsFunc(props, func(p property) bool {
 		return p.routing().ChecksStage("exhaustive") && p.kind == "hold" && !p.temporal && p.call == (Invocation{})
 	}) {
-		total.Add(total, &facts.familyTimeout)
+		total := tlcBudget(facts.config, depth, props, facts.faults, searchStages)
+		return v.withinBudget("depths.deep", total.Add(total, &facts.familyTimeout))
 	}
-	return v.withinBudget("depths.deep", total)
+	for _, r := range rows(facts.config, depth, props, facts.faults) {
+		need := new(big.Int).Add(r.Bound, big.NewInt(int64(JobSetup)))
+		if need.Cmp(big.NewInt(int64(JobLimit))) <= 0 || r.Continues {
+			continue
+		}
+		return v.error("depths.deep", fmt.Sprintf("row %s needs %ss, with the %ds Job setup %ss, past the %ds a build Job may run, and only a row whose every check is a TLC run continues in another Job: %s",
+			r.Name, seconds(r.Bound), int64(JobSetup/time.Second), seconds(need), int64(JobLimit/time.Second), r.stays))
+	}
+	return nil
+}
+
+// seconds renders a sum of nanoseconds as seconds, with as many decimals as it needs.
+func seconds(total *big.Int) string {
+	whole, ns := new(big.Int), new(big.Int)
+	whole.QuoRem(total, big.NewInt(int64(time.Second)), ns)
+	s := whole.String()
+	if ns.Sign() != 0 {
+		s += strings.TrimRight(fmt.Sprintf(".%09d", ns.Int64()), "0")
+	}
+	return s
 }
 
 func (v validator) withinBudget(field string, total *big.Int) error {
 	if total.Cmp(big.NewInt(int64(deepMinutes*time.Minute))) <= 0 {
 		return nil
 	}
-	whole, ns := new(big.Int), new(big.Int)
-	whole.QuoRem(total, big.NewInt(int64(time.Second)), ns)
-	seconds := whole.String()
-	if ns.Sign() != 0 {
-		seconds += strings.TrimRight(fmt.Sprintf(".%09d", ns.Int64()), "0")
-	}
-	return v.error(field, fmt.Sprintf("check bounds total %ss, exceeding the %d-minute job limit (%ds)", seconds, deepMinutes, deepMinutes*60))
+	return v.error(field, fmt.Sprintf("check bounds total %ss, exceeding the %d-minute job limit (%ds)", seconds(total), deepMinutes, deepMinutes*60))
 }
 
 func (v validator) depths(value any, facts modelFacts) error {
@@ -466,12 +499,15 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		if depth == "ci" {
 			required = "seed " + required
 		}
-		bounds, err = v.fields(value, field, required, "main module trace_module")
+		bounds, err = v.fields(value, field, required, "main module trace_module timeout")
 		if err != nil {
 			return err
 		}
 		if depth == "ci" && !seedPattern.matches(bounds.get("seed")) {
 			return v.error(field+".seed", "expected a nonnegative integer string")
+		}
+		if bounds.has("timeout") && duration(bounds.get("timeout")) <= 0 {
+			return v.error(field+".timeout", "expected a positive Go duration")
 		}
 		ints = []string{"samples", "steps"}
 	} else {
@@ -554,6 +590,33 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		}
 		if err := v.callEntry(fmt.Sprintf("properties[%d]", i), p, b.Entry(config, stage, p.routing()), config, facts.dir); err != nil {
 			return err
+		}
+	}
+	if stage == "exhaustive" {
+		return v.groupHeaps(facts, depth, b, config)
+	}
+	return nil
+}
+
+// groupHeaps holds each selector group of the non-temporal holds that TLC checks at depth to one
+// heap: the group shares one TLC run, so its holds name the same heap, or none does.
+func (v validator) groupHeaps(facts modelFacts, depth string, b Search, config Quint) error {
+	var groups []QuintEntry
+	var first []property
+	for i, p := range facts.props {
+		prop := p.routing()
+		if !prop.ChecksAt(depth) || !prop.ChecksStage("exhaustive") || p.kind != "hold" || p.temporal || p.call.Bounded() {
+			continue
+		}
+		e := b.Entry(config, "exhaustive", prop)
+		j := slices.IndexFunc(groups, e.Same)
+		if j < 0 {
+			groups, first = append(groups, e), append(first, p)
+			continue
+		}
+		if other := first[j]; other.heap != p.heap {
+			return v.error(fmt.Sprintf("properties[%d].heap", i), fmt.Sprintf("the holds of one selector group share one TLC run at %s, so they name one heap or none: %s names %s, %s names %s",
+				depth, other.name, cmp.Or(other.heap, "none"), p.name, cmp.Or(p.heap, "none")))
 		}
 	}
 	return nil

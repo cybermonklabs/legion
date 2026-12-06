@@ -231,6 +231,8 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 	m.runsMu.Unlock()
 	meta := filepath.Join(m.dir, name)
 	wrapper := fmt.Sprintf("---- MODULE %s ----\nEXTENDS %s\n%s == %s\n====\n", name, module, c.op, c.expr)
+	// The config names the check's one operator and nothing else, and TLC runs with -deadlock, so
+	// every violation the run reports is that check's (verdict.TLCAlone).
 	cfg := tlaProperties + "INVARIANT " + c.op + "\n"
 	if c.temporal {
 		cfg = tlaProperties + "PROPERTY " + c.op + "\n"
@@ -255,7 +257,10 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 	// (quint/src/tlc.ts:139-152 runs the same command line).
 	args := []string{filepath.Join(q.env["JAVA_HOME"], "bin", "java"),
 		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, "-Djava.io.tmpdir=" + meta,
-		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1"),
-		"-metadir", meta, main}
+		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1")}
+	if ck := q.options.Checkpoints; ck != nil {
+		return q.continued(ctx, ck, m, module, c, cfg, args, meta, main, limit)
+	}
+	args = append(args, "-metadir", meta, main)
 	return q.session.captureSlots(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit}, q.workers)
 }

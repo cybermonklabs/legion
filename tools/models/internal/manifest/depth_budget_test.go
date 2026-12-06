@@ -1,9 +1,20 @@
 package manifest
 
 import (
+	"maps"
 	"testing"
 	"time"
 )
+
+// rowBounds is the bound of each of the fixture model's deep rows, by name.
+func rowBounds(f *fixture) map[string]time.Duration {
+	f.t.Helper()
+	bounds := map[string]time.Duration{}
+	for _, r := range f.load().Models()[0].Rows("deep") {
+		bounds[r.Name] = time.Duration(r.Bound.Int64())
+	}
+	return bounds
+}
 
 func TestDeepFuzzBudgetCountsSelectedFuzzGroupsNotProperties(t *testing.T) {
 	f := newFixture(t)
@@ -21,17 +32,27 @@ func TestDeepFuzzBudgetCountsSelectedFuzzGroupsNotProperties(t *testing.T) {
 	f.refused("depths.deep", "exceeding", "models[1] (lean)")
 }
 
-func TestDeepBudgetCountsAPerRunTimeoutInPlaceOfItsKindBound(t *testing.T) {
+// Each run counts in its row's bound at its own timeout in place of its kind's.
+func TestDeepRowBoundsCountAPerRunTimeoutInPlaceOfItsKindBound(t *testing.T) {
 	f := newFixture(t)
 	deep := f.depth("deep")
-	delete(deep, "simulate") // Without simulation, TLC runs the witness and the fault as well as the hold.
+	delete(deep, "simulate")
 	// A 1s transpile keeps the totals about the checks: one for the entry, one for the fault's tree.
 	deep["exhaustive"].(fields)["timeouts"] = fields{"hold": "100m", "witness": "200m", "fault": "100m", "transpile": "1s"}
-	f.refused("depths.deep", "24002s, exceeding the 350-minute job limit (21000s)")
+	want := map[string]time.Duration{"holds:fixture.qnt:fixture": 200*time.Minute + 2*time.Second, "bothEntered": 200*time.Minute + time.Second}
+	check := func() {
+		t.Helper()
+		if got := rowBounds(f); !maps.Equal(got, want) {
+			t.Fatalf("row bounds %v, want %v", got, want)
+		}
+	}
+	check()
 	f.prop(1)["timeout"] = "10m"
-	f.valid(1)
+	want["bothEntered"] = 10*time.Minute + time.Second
+	check()
 	f.fault()["timeout"] = "300m"
-	f.refused("depths.deep", "24602s, exceeding the 350-minute job limit (21000s)")
+	want["holds:fixture.qnt:fixture"] = 400*time.Minute + 2*time.Second
+	check()
 }
 
 // The transpile of an entry is one command however many checks read it, and a fault patches a
@@ -73,7 +94,7 @@ const budgetSource = "module fixture {\n  invariant mutex = true\n  val bothEnte
 // The deep budget and the Job deadline count the runs the runner makes: one combined hold run for
 // each selector group of TLC holds and one transpile for each entry, initializer and step that TLC
 // reads and for each TLC fault's tree, and each Apalache property and its fault at their own
-// timeout, with no transpile. A sum past the 350-minute limit is refused, not cut.
+// timeout, with no transpile. An Apalache row past a Job's limit is refused, not cut.
 func TestDeepBudgetCountsEachSelectorGroupAndApalacheRun(t *testing.T) {
 	f := newFixture(t)
 	f.write(fixtureMain, budgetSource)
@@ -96,10 +117,12 @@ func TestDeepBudgetCountsEachSelectorGroupAndApalacheRun(t *testing.T) {
 	f.model["faults"].([]fields)[1]["timeout"] = "1m"
 	budget(12*time.Minute+30*time.Second, "its fault at its own timeout")
 	delete(f.model["faults"].([]fields)[1], "timeout")
-	f.prop(3)["timeout"] = "170m"
+	// The Apalache row, its property and its fault at the property's timeout, fits in one Job
+	// with the setup, and no further: it cannot continue in another.
+	f.prop(3)["timeout"] = "11h45m"
 	f.valid(1)
-	f.prop(3)["timeout"] = "173m"
-	f.refused("depths.deep", "21030s, exceeding the 350-minute job limit (21000s)")
+	f.prop(3)["timeout"] = "11h45m1s"
+	f.refused("depths.deep", "row bounded needs 84602s, with the 1800s Job setup 86402s, past the 86400s a build Job may run")
 }
 
 // A fault's additional exhaustive observations are runs of the fault: each counts at the fault's

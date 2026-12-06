@@ -25,7 +25,10 @@ type Options struct {
 	Models, Stages, Properties []string
 	Depth                      string
 	// Leg names one leg of the model's depth: the run takes its stages, and the checks they decide.
-	Leg                string
+	Leg string
+	// Row names one row of the model's exhaustive stage at the depth (manifest.Row): the run takes
+	// the row's checks, each in the stages the row checks it in.
+	Row                string
 	Seed, ChangedSince *string
 	Samples, Steps     *int
 	Jobs               int
@@ -94,7 +97,41 @@ func Select(ctx context.Context, root string, catalog []manifest.Model, o Option
 			return refuse("--leg needs --depth ci or deep")
 		}
 	}
+	if o.Row != "" {
+		switch {
+		case o.All || len(o.Models) != 1:
+			return refuse("--row needs one model, named by its ID")
+		case o.Leg != "":
+			return refuse("--row and --leg each choose the run's checks; name one")
+		case len(o.Properties) != 0:
+			return refuse("--row runs the properties the row names; leave out --property")
+		case o.Depth == "sim":
+			return refuse("--row needs --depth ci or deep")
+		}
+	}
 	return filterModels(ctx, root, catalog, o, lister, stderr, "run")
+}
+
+// rowModel is the run of the row o.Row of m: the row's checks in the row's stages, which a
+// --stage narrows as it narrows any run.
+func rowModel(m manifest.Model, o Options, command string) (Model, error) {
+	run, row, ok := m.RowRun(o.Depth, o.Row)
+	if !ok {
+		var names []string
+		for _, r := range m.Rows(o.Depth) {
+			names = append(names, r.Name)
+		}
+		return Model{}, &Error{fmt.Sprintf("%s: %s has no row %s at %s; its rows there: %s", command, m.ID, o.Row, o.Depth, cmp.Or(strings.Join(names, ", "), "none"))}
+	}
+	probe := Model{Model: m, Stages: []string{"exhaustive"}}
+	if probe.RunsFamilies(o.Depth) {
+		return Model{}, &Error{command + ": " + m.ID + " runs families at " + o.Depth + ", in " + FamilyCIRoute + "; it has no rows of its own"}
+	}
+	stages := slices.DeleteFunc(row.Stages(), func(stage string) bool { return len(o.Stages) != 0 && !slices.Contains(o.Stages, stage) })
+	if len(stages) == 0 {
+		return Model{}, &Error{fmt.Sprintf("%s: row %s runs in %s, which --stage leaves out", command, o.Row, strings.Join(row.Stages(), " and "))}
+	}
+	return Model{Model: run, Stages: stages}, nil
 }
 
 func unknownModel(catalog []manifest.Model, names []string) (string, bool) {
@@ -120,6 +157,17 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 			if !o.All {
 				return nil, &Error{command + ": sim runs only the simulate stage of Quint models"}
 			}
+			continue
+		}
+		if o.Row != "" {
+			for _, stage := range stagesOf(m.Kind) {
+				stageNames[stage] = true
+			}
+			candidate, err := rowModel(m, o, command)
+			if err != nil {
+				return nil, err
+			}
+			candidates = append(candidates, candidate)
 			continue
 		}
 		var leg []string

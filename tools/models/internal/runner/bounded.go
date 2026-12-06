@@ -86,7 +86,8 @@ func (q *search) apalacheCheckAlone(ctx context.Context, tree, invariant string,
 	if err := os.WriteFile(config, []byte(apalacheConfig), 0o600); err != nil {
 		return failed(err.Error())
 	}
-	// The launcher's own default heap is 4096m; the check's server takes the stage's.
+	// The launcher's own default heap is 4096m; the check's server takes its property's, else the
+	// stage's (forProperty).
 	env := maps.Clone(q.env)
 	env["JVM_ARGS"] = "-Xmx" + q.bounds.Heap
 	launcher := filepath.Join(q.env["QUINT_HOME"], "apalache-dist-"+q.apalache, "apalache", "bin", "apalache-mc")

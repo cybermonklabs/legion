@@ -9,15 +9,18 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-func TestTemporalFaultRequiresItsEffectiveModuleAndExactProperty(t *testing.T) {
+// A temporal fault's TLC run checks its property alone, with no invariant and no deadlock check,
+// so whatever invariant TLC names there is that property's implied invariant: each name catches
+// the fault. The exact-name rule of a run that checks more is verdict's (QuintSearch).
+func TestATemporalFaultRunCatchesWhateverImpliedInvariantTLCNames(t *testing.T) {
 	for _, tc := range []struct{ invariant, want string }{
 		{"live_S_eventually", verdict.Pass},
 		{"eventually", verdict.Pass},
 		{"q_temporalProps", verdict.Pass},
-		{"live_S_other", verdict.NoResult},
-		{"live_S_unrelated_S_eventually", verdict.NoResult},
-		{"main_S_eventually", verdict.NoResult},
-		{"safety_S_eventually", verdict.NoResult},
+		{"live_S_other", verdict.Pass},
+		{"live_S_unrelated_S_eventually", verdict.Pass},
+		{"main_S_eventually", verdict.Pass},
+		{"safety_S_eventually", verdict.Pass},
 	} {
 		t.Run(tc.invariant, func(t *testing.T) {
 			s, m := searchFixture(t)

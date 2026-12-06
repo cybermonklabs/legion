@@ -8,3 +8,4 @@ From `init` it counts 0, 2, 4 and back to 0, so it never reaches 3.
 `bounded_checks.qnt` is the entry of one property alone.
 `faults_ci.qnt` is the fault module of the tests' ci depth, with the three-step fault planted.
 The faults change the step, break the source, or are checked with no time to run.
+`grid.qnt` is a grid of two counters whose TLC run lasts minutes, past its first checkpoint, for the test of a row that continues from TLC's checkpoint in a second `run`.

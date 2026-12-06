@@ -18,9 +18,14 @@ func (l *modelLimit) Error() string {
 	return fmt.Sprintf("reached the %s limit of %s", l.depth, l.duration)
 }
 
+// limitDetail names what stopped the run's checkers short of an interrupt: the model's limit, or
+// the build Job's own time, after which the row continues in its next Job.
 func limitDetail(ctx context.Context, fallback string) string {
-	if limit, ok := context.Cause(ctx).(*modelLimit); ok {
-		return limit.Error()
+	switch cause := context.Cause(ctx).(type) {
+	case *modelLimit:
+		return cause.Error()
+	case jobTime:
+		return cause.Error()
 	}
 	return fallback
 }
@@ -34,8 +39,15 @@ func interruptErr(ctx context.Context) error {
 }
 
 func (s *session) runModelChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) (string, error) {
+	if ck := s.options.Checkpoints; ck != nil && !ck.Deadline.IsZero() {
+		var stop context.CancelCauseFunc
+		ctx, stop = context.WithCancelCause(ctx)
+		defer stop(nil)
+		go ck.stopAt(ctx, stop)
+	}
 	if depth.Limit == "" {
-		return "", s.runTimed(ctx, model, depth, checks, time.Now())
+		err := s.runTimed(ctx, model, depth, checks, time.Now())
+		return limitDetail(ctx, ""), err
 	}
 	// Reading the Apalache version pin is outside the checks' budget.
 	if model.NeedsJava(s.options.Depth) {

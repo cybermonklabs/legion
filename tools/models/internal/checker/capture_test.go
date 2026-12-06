@@ -242,3 +242,28 @@ func TestCaptureDoesNotWaitOnOpenDescendantDescriptors(t *testing.T) {
 		t.Fatalf("capture waited on a descendant: %+v", out)
 	}
 }
+
+// Watch reads each line while the command runs, the last one without its newline too, and its
+// pause stops the command's process group: the child prints the time only after it resumes,
+// though its sleep, which outlasts a read of what it wrote, ended while it was stopped.
+func TestCaptureWatchReadsLinesWhileTheCommandRunsAndPausesIt(t *testing.T) {
+	var lines []string
+	var resumed time.Time
+	out := Capture(t.Context(), Command{Args: []string{"sh", "-c", `echo one; sleep 1; date +%s%N; printf last`}, Timeout: time.Minute,
+		Watch: func(line string, pause func() func()) {
+			lines = append(lines, line)
+			if line == "one" {
+				resume := pause()
+				time.Sleep(2 * time.Second)
+				resumed = time.Now()
+				resume()
+			}
+		}})
+	if out.Incomplete() || len(lines) != 3 || lines[0] != "one" || lines[2] != "last" || out.Text != "one\n"+lines[1]+"\nlast" {
+		t.Fatalf("lines %q; output %+v", lines, out)
+	}
+	printed, err := strconv.ParseInt(lines[1], 10, 64)
+	if err != nil || time.Unix(0, printed).Before(resumed) {
+		t.Fatalf("the child printed %q before its resume at %d: the pause did not stop it", lines[1], resumed.UnixNano())
+	}
+}

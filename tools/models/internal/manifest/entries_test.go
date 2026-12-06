@@ -1,6 +1,10 @@
 package manifest
 
-import "testing"
+import (
+	"maps"
+	"testing"
+	"time"
+)
 
 func TestTraceModuleDefinesSearchesAndModuleDefinesHolds(t *testing.T) {
 	f := newFixture(t)
@@ -58,7 +62,9 @@ func TestTemporalModuleRequiresEachCheckedTemporalProperty(t *testing.T) {
 	f.valid(1)
 }
 
-func TestTemporalModuleRunsAndFaultsAreInDeepBudget(t *testing.T) {
+// The temporal module's check and its fault, the combined hold of the safety module and the
+// witness each count in their own rows, each with the transpiles it reads.
+func TestTemporalModuleRunsAndFaultsAreInTheirRowsBounds(t *testing.T) {
 	f := newFixture(t)
 	ex := temporalEntries(f)
 	for k, v := range ex {
@@ -66,27 +72,32 @@ func TestTemporalModuleRunsAndFaultsAreInDeepBudget(t *testing.T) {
 	}
 	f.fault()["violates"] = "live"
 	f.depth("deep")["exhaustive"].(fields)["timeout"] = "117m"
-	// A 1s transpile keeps the total about the checks: one for the safety entry, one for the live
+	// A 1s transpile keeps the totals about the checks: one for the safety entry, one for the live
 	// entry and one for the fault's patched tree.
 	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"transpile": "1s"}
-	// One combined hold, one temporal check, its fault and a witness:
-	// simulation's different entry cannot decide any of these TLC searches.
-	f.refused("depths.deep", "28083s")
+	want := map[string]time.Duration{"holds:bounds.qnt:safety": 117*time.Minute + time.Second, "bothEntered": 117*time.Minute + time.Second,
+		"live": 234*time.Minute + 2*time.Second}
+	if got := rowBounds(f); !maps.Equal(got, want) {
+		t.Fatalf("row bounds %v, want %v", got, want)
+	}
 }
 
-func TestTraceEntryBudgetSparesOnlyMatchingEntry(t *testing.T) {
+// A row's Job runs exhaustive alone, so no simulated trace decides any of its checks: the witness
+// counts in its row whether or not its trace module matches TLC's entry.
+func TestRowsCountTheirTLCRunsWhateverSimulationCouldDecide(t *testing.T) {
 	f := newFixture(t)
-	f.write(fixtureMain, fixtureSource+"\nmodule wide { invariant mutex = true }\n")
+	f.write(fixtureMain, fixtureSource+"\nmodule wide { invariant mutex = true val bothEntered = false }\n")
 	sim := f.depth("deep")["simulate"].(fields)
 	sim["module"], sim["trace_module"] = "wide", "fixture"
 	ex := f.depth("deep")["exhaustive"].(fields)
 	ex["timeout"] = "117m"
-	// A 1s transpile keeps the total about the checks: one for the entry, one for the fault's tree.
+	// A 1s transpile keeps the totals about the checks: one for the entry, one for the fault's tree.
 	ex["timeouts"] = fields{"transpile": "1s"}
-	// A hold batch and its fault remain; the witness uses fixture in both stages.
-	f.valid(1)
-	sim["trace_module"] = "wide"
-	// Make the trace module valid, but different from TLC.
-	f.write(fixtureMain, fixtureSource+"\nmodule wide { invariant mutex = true val bothEntered = false }\n")
-	f.refused("depths.deep", "21062s")
+	want := map[string]time.Duration{"holds:fixture.qnt:fixture": 234*time.Minute + 2*time.Second, "bothEntered": 117*time.Minute + time.Second}
+	for _, trace := range []string{"fixture", "wide"} {
+		sim["trace_module"] = trace
+		if got := rowBounds(f); !maps.Equal(got, want) {
+			t.Fatalf("trace module %s: row bounds %v, want %v", trace, got, want)
+		}
+	}
 }

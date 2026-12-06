@@ -2,6 +2,7 @@
 package checker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -49,6 +50,12 @@ type Command struct {
 	// reports; a command whose deadline has passed does not start.
 	Deadline    time.Time
 	SplitStderr bool
+	// Watch, where set, reads each line the command writes to its standard output while it runs, in
+	// order, the last one also where the command ends without a newline. pause stops the command's
+	// process group until resume is called, which Watch calls before it returns; the command's
+	// timeout and context still end it while it is stopped. Capture returns once Watch has read the
+	// last line.
+	Watch func(line string, pause func() (resume func()))
 }
 
 type Run func(context.Context, Command) Output
@@ -175,8 +182,20 @@ func Capture(ctx context.Context, command Command) Output {
 		}
 		return Output{Code: -1, Problem: err.Error()}
 	}
+	exited := make(chan struct{})
+	watched := make(chan struct{})
+	if command.Watch != nil {
+		go func() {
+			defer close(watched)
+			watch(stdout, cmd.Process.Pid, exited, command.Watch)
+		}()
+	} else {
+		close(watched)
+	}
 	err = cmd.Wait()
 	elapsed := time.Since(started)
+	close(exited)
+	<-watched
 	out := Output{Code: cmd.ProcessState.ExitCode(), Elapsed: &elapsed, Started: started}
 	if state := cmd.ProcessState; state != nil { // A wait that failed left none; its error is the problem.
 		cpu := state.UserTime() + state.SystemTime()
@@ -214,6 +233,59 @@ func outputFile() (*os.File, error) {
 		return nil, err
 	}
 	return file, nil
+}
+
+// watchPoll is how often watch reads what the command has written since.
+const watchPoll = 250 * time.Millisecond
+
+// watch hands each line written to file to read, until exited closes and the rest is read. It
+// reads with ReadAt, so the offset the command writes at does not move. Once the command has
+// exited, pause signals nothing, since its process group may be gone.
+func watch(file *os.File, pid int, exited <-chan struct{}, read func(string, func() func())) {
+	pause := func() func() {
+		select {
+		case <-exited:
+			return func() {}
+		default:
+		}
+		syscall.Kill(-pid, syscall.SIGSTOP)
+		return func() { syscall.Kill(-pid, syscall.SIGCONT) }
+	}
+	var offset int64
+	var partial []byte
+	buf := make([]byte, 64<<10)
+	drain := func() {
+		for {
+			n, err := file.ReadAt(buf, offset)
+			offset += int64(n)
+			partial = append(partial, buf[:n]...)
+			for {
+				i := bytes.IndexByte(partial, '\n')
+				if i < 0 {
+					break
+				}
+				read(strings.TrimSuffix(string(partial[:i]), "\r"), pause)
+				partial = partial[i+1:]
+			}
+			if n < len(buf) || err != nil {
+				return
+			}
+		}
+	}
+	ticker := time.NewTicker(watchPoll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-exited:
+			drain()
+			if len(partial) != 0 {
+				read(string(partial), pause)
+			}
+			return
+		case <-ticker.C:
+			drain()
+		}
+	}
 }
 
 func readOutput(file *os.File) (string, error) {

@@ -26,9 +26,12 @@ var (
 
 type searchOutput struct {
 	checker.Output
-	text                string
-	exploration         Exploration
-	tlc                 bool
+	text        string
+	exploration Exploration
+	tlc         bool
+	// alone marks a TLC run whose config checks one property and no invariant, with TLC's
+	// deadlock check off (-deadlock), so every violation it reports is that property's.
+	alone               bool
 	problem             Verdict
 	complete, violation bool
 	invariant           string
@@ -68,9 +71,22 @@ func classifySearch(out checker.Output, tlc bool, samples ...json.Number) search
 	return result
 }
 
-// QuintSearch returns an empty verdict if a completed sample cannot decide the check.
+// QuintSearch returns an empty verdict if a completed sample cannot decide the check. A TLC
+// output here may come from a run that checks other properties or invariants too, so a temporal
+// violation decides prop only where TLC names prop itself, q_temporalProps or <module>_S_<prop>.
 func QuintSearch(out checker.Output, prop manifest.Property, module string, tlc, deferAbsence bool, samples ...json.Number) Verdict {
 	return classifySearch(out, tlc, samples...).property(prop, module, deferAbsence)
+}
+
+// TLCAlone reads a TLC run whose config names prop's one operator and no other property or
+// invariant, and which checks no deadlock (-deadlock), as the runner's wrapper for each check
+// does. Every violation such a run reports is prop's own. A temporal property's []P conjuncts are
+// the case that needs it: TLC checks each as an implied invariant and names it by the definition
+// it unfolds to, so for `neverThree = always(noThree)` it reports `Invariant noThree is violated`.
+func TLCAlone(out checker.Output, prop manifest.Property, module string) Verdict {
+	r := classifySearch(out, true)
+	r.alone = true
+	return r.property(prop, module, false)
 }
 
 func (r searchOutput) property(prop manifest.Property, module string, deferAbsence bool) (v Verdict) {
@@ -101,7 +117,8 @@ func (r searchOutput) property(prop manifest.Property, module string, deferAbsen
 		violated := r.names[name]
 		if r.tlc {
 			if prop.Temporal {
-				violated = r.temporal != nil && (r.temporal[1] == "" || r.temporal[1] == "q_temporalProps" || r.temporal[1] == name) ||
+				violated = r.alone && (r.temporal != nil || r.invariant != "") ||
+					r.temporal != nil && (r.temporal[1] == "" || r.temporal[1] == "q_temporalProps" || r.temporal[1] == name) ||
 					r.invariant == name || r.invariant == "q_temporalProps" || module != "" && r.invariant == module+"_S_"+name
 			} else {
 				violated = r.invariant == "q_inv" || r.invariant == name

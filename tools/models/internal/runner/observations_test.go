@@ -218,3 +218,60 @@ func TestAFaultTheRunDoesNotRunGivesNoObservationRows(t *testing.T) {
 		t.Fatalf("exit %d; rows %q, want %q", s.results.ExitCode(), got, want)
 	}
 }
+
+// tlcAlwaysViolated is real TLC output (a build Job, 2026-12-05) for `PROPERTY q_temporalProps`,
+// where q_temporalProps is neverThree and neverThree is always(noThree): TLC checks the []P
+// conjunct as an implied invariant and names it by the definition it unfolds to, noThree.
+const tlcAlwaysViolated = "Error: Invariant noThree is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nx = 0\n\n" +
+	"State 2: <:= line 34, col 9 to line 34, col 25 of module bounded>\nx = 3\n\n2 states generated, 2 distinct states found, 0 states left on queue.\n"
+
+// A temporal property's TLC run checks that property alone, with no invariant and no deadlock
+// check, so the violation TLC names by an inner definition is the property's own: its own row
+// fails, a must-hold observation of it is an unlisted violation, and a permitted one is observed.
+func TestATemporalViolationNamedByItsInnerDefinitionIsTheProperty(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		unpatched    bool
+		exit         int
+		want         []string
+	}{
+		{"its own row", "", true, 1, []string{"mutex  PASS no violation of mutex found", "neverThree  FAIL neverThree was violated",
+			"mutex planted PASS caught: mutex was violated", "neverThree planted NORESULT unpatched neverThree did not pass in exhaustive"}},
+		{"a must-hold observation", "", false, 1, []string{"mutex  PASS no violation of mutex found", "neverThree  PASS no violation of neverThree found",
+			"mutex planted PASS caught: mutex was violated", "neverThree planted FAIL unlisted violation: neverThree was violated"}},
+		{"a permitted observation", "the patch reaches 3", false, 0, []string{"mutex  PASS no violation of mutex found", "neverThree  PASS no violation of neverThree found",
+			"mutex planted PASS caught: mutex was violated", "neverThree planted PASS co-violation observed: the patch reaches 3: neverThree was violated"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "neverThree", Kind: "hold", Temporal: true}}
+			f := faultPatch(t, s, "planted", "model/model.qnt", "baseline", "fault")
+			f.Violates = "mutex"
+			f.Checks = []manifest.Check{{Property: "neverThree", Stage: "exhaustive", CoViolation: tc.reason}}
+			m.Faults = []manifest.Fault{f}
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				switch {
+				case c.Args[0] == "git":
+					return checker.Capture(ctx, c)
+				case isTranspile(c):
+					return transpiledFrom(t, c)
+				}
+				fault := tlcSourceOf(t, c) == "fault"
+				switch op := tlcCheckOf(t, c); {
+				case op == "q_temporalProps == neverThree" && (fault || tc.unpatched):
+					if config := tlcConfigOf(t, c); config != "INIT q_init\nNEXT q_step\nPROPERTY q_temporalProps\n" {
+						t.Fatalf("the temporal run's config checks more than its one property:\n%s", config)
+					}
+					return checker.Output{Text: tlcAlwaysViolated, Code: 12}
+				case op == "q_inv == mutex" && fault:
+					return checker.Output{Text: tlcBad, Code: 12}
+				}
+				return checker.Output{Text: tlcOK}
+			}
+			s.runSearchForTest(t, *m, []string{"exhaustive"})
+			if got := rowsOf(s.results.Rows); !slices.Equal(got, tc.want) || s.results.ExitCode() != tc.exit {
+				t.Fatalf("exit %d, want %d; rows\n%s\nwant\n%s", s.results.ExitCode(), tc.exit, strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+		})
+	}
+}

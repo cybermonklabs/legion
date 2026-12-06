@@ -394,10 +394,11 @@ func TestTimeoutRefusedWhereNoTLCRunReadsIt(t *testing.T) {
 	})
 }
 
-func TestDeepBudgetIsPerModel(t *testing.T) {
+// Each model's rows are its own: the second model's Apalache row past a Job's limit refuses that
+// model, not the first.
+func TestDeepRowBudgetIsPerModel(t *testing.T) {
 	f := newFixture(t)
-	// Each model's budget also counts the one transpile of its entry, here 1ns of the total.
-	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "200m", "transpile": "1ns"}
+	f.write(fixtureMain, rowsSource)
 	var second fields
 	data, err := json.Marshal(f.model)
 	if err != nil {
@@ -409,8 +410,8 @@ func TestDeepBudgetIsPerModel(t *testing.T) {
 	second["id"] = "second"
 	f.add(second)
 	f.valid(2)
-	depth(second, "deep")["exhaustive"].(fields)["timeouts"].(fields)["hold"] = "350m"
-	f.refused("depths.deep", "21000.000000001s, exceeding the 350-minute job limit (21000s)", "models[1] (second)")
+	second["properties"] = append(second["properties"].([]any), fields{"name": "bounded", "kind": "hold", "stage": "exhaustive", "timeout": "24h", "quint": fields{"backend": "apalache", "steps": 2}})
+	f.refused("depths.deep", "row bounded needs 86400s, with the 1800s Job setup 88200s", "models[1] (second)")
 }
 
 func TestLeanProofsAcceptUniversalNewlines(t *testing.T) {

@@ -30,6 +30,27 @@ func TestTemporalAlwaysInvariantIsOnlyItsOwnCounterexample(t *testing.T) {
 	}
 }
 
+// A run whose config checks the temporal property alone, with no invariant and no deadlock check,
+// reports only that property's violations, whatever definition TLC names its implied invariant
+// by; a run that may check more keeps the exact names above.
+func TestATemporalRunThatChecksItsPropertyAloneOwnsEveryViolation(t *testing.T) {
+	p := manifest.Property{Name: "neverThree", Kind: "hold", Temporal: true}
+	for _, text := range []string{"Error: Invariant noThree is violated.\n", "Error: Invariant neverThree is violated.\n",
+		"Error: Temporal properties were violated.\n", "Error: Temporal property other was violated.\n"} {
+		out := checker.Output{Text: text, Code: 12}
+		if got := TLCAlone(out, p, "bounded"); got.Status != Fail || !got.Counterexample || got.Detail != "neverThree was violated" {
+			t.Fatalf("alone %q: %+v", text, got)
+		}
+	}
+	shared := QuintSearch(checker.Output{Text: "Error: Invariant noThree is violated.\n", Code: 12}, p, "bounded", true, false)
+	if shared.Status != NoResult || shared.Counterexample {
+		t.Fatalf("a run that may check more took another definition's name: %+v", shared)
+	}
+	if clean := TLCAlone(checker.Output{Text: "Model checking completed. No error has been found.\n3 states generated, 3 distinct states found, 0 states left on queue.\n"}, p, "bounded"); clean.Status != Pass {
+		t.Fatalf("clean run: %+v", clean)
+	}
+}
+
 func TestQuintVerdictKeepsWholeExploredCountAndUnknown(t *testing.T) {
 	for _, tc := range []struct {
 		name, text, problem, unit string

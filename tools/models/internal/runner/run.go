@@ -34,6 +34,8 @@ type Options struct {
 	Seed                   string
 	RunNumber              uint64
 	EnforceLimit           bool
+	// Checkpoints, where set, continues the run's TLC checks across build Jobs (checkpoint.go).
+	Checkpoints *Checkpoints
 }
 
 type Runner struct {

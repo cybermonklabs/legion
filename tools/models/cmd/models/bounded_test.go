@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -78,8 +79,8 @@ func boundedFaults() []any {
 }
 
 // boundedExhaustive is the exhaustive stage of every bounded fixture depth. Each run of this small
-// counter ends in seconds; bounds of 300s keep the deep budget, which counts every run of the
-// fixture at its bound, inside the 350-minute limit.
+// counter ends in seconds; bounds of 300s keep each deep row, which counts every run of the row at
+// its bound, inside one build Job.
 var boundedExhaustive = map[string]any{"workers": 1, "heap": "1G", "timeout": "300s"}
 
 // boundedRoot writes a repository that holds the bounded fixture as its one model, with these
@@ -113,7 +114,7 @@ func boundedRootAt(t *testing.T, properties, faults []any, depths map[string]any
 	for _, name := range []string{"tools/go.mod", ".github/ci-tools.yaml", ".github/scripts/ci-tools.sh", ".github/actions/install-model-tools/install.sh"} {
 		copyFile(filepath.Join(repo, name), filepath.Join(root, name))
 	}
-	for _, name := range []string{"README.md", "bounded.qnt", "bounded_checks.qnt", "faults_ci.qnt", "faults/three-step.patch", "faults/malformed.patch", "faults/stay-moves.patch"} {
+	for _, name := range []string{"README.md", "bounded.qnt", "bounded_checks.qnt", "faults_ci.qnt", "grid.qnt", "faults/three-step.patch", "faults/malformed.patch", "faults/stay-moves.patch"} {
 		copyFile(filepath.Join(boundedDir, name), filepath.Join(root, "tests/models/bounded", name))
 	}
 	model := map[string]any{
@@ -173,6 +174,7 @@ func TestBoundedFixtureManifestsValidate(t *testing.T) {
 		"observation controls":  observationControls(),
 		"fault module witness":  faultModuleObservation(),
 		"simulated primary hit": simulatedHitObservation(),
+		"continued grid":        continuedGrid(),
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -706,4 +708,99 @@ func TestBoundedApalacheServerIsGoneBeforeTheTLCJVMStarts(t *testing.T) {
 			t.Errorf("standard error does not say %q", want)
 		}
 	})
+}
+
+// continuedGrid is the grid of two counters as the one deep row holds:grid.qnt:grid, at a bound
+// that its two runs share.
+func continuedGrid() boundedSpec {
+	return boundedSpec{
+		properties: []any{map[string]any{"name": "inGrid", "kind": "hold", "stage": "exhaustive", "depths": []any{"deep"},
+			"quint": map[string]any{"main": "grid.qnt", "module": "grid"}}},
+		depths: map[string]any{"ci": map[string]any{"limit": "5m", "exhaustive": boundedExhaustive},
+			"deep": map[string]any{"exhaustive": map[string]any{"workers": 1, "heap": "2G", "timeout": "3600s"}}},
+	}
+}
+
+var tlcStatesBound = regexp.MustCompile(`(?:^|; )states=([0-9]+);`)
+
+// statesOf is the distinct states a TLC row reports.
+func statesOf(t *testing.T, r boundedResult, line string) uint64 {
+	t.Helper()
+	m := tlcStatesBound.FindStringSubmatch(line)
+	if m == nil {
+		t.Fatalf("no states= in the row of %s: %s", r.property, line)
+	}
+	n, err := strconv.ParseUint(m[1], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// A row's TLC run continues from its checkpoint across Jobs through the real command and TLC: the
+// first run checkpoints a minute in, copies the checkpoint to --checkpoint-dir, and stops at its
+// Job's own time with no result, naming the continuation; a second run with the same directory
+// recovers the checkpoint (-recover) and reaches the verdict a whole run reaches, with no fewer
+// distinct states than the first run had at its checkpoint. The grid takes minutes of TLC, so the
+// test does too.
+func TestBoundedTLCRunContinuesFromItsCheckpointInASecondRun(t *testing.T) {
+	boundedRequire(t)
+	root, store := continuedGrid().root(t), t.TempDir()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("e", 40)
+	stubGit(t, "if [ \"$*\" = 'rev-parse HEAD' ]; then echo "+sha+"; else exec \""+git+"\" \"$@\"; fi\n")
+	const row = "holds:grid.qnt:grid"
+	run := func(more ...string) (int, boundedResult, string, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		args := append([]string{"run", "bounded", "--depth", "deep", "--row", row, "--checkpoint-dir", store, "--checkpoint-minutes", "1"}, more...)
+		code := execute(root, args, &stdout, &stderr)
+		t.Logf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+		rows := boundedRow.FindAllStringSubmatch(stdout.String(), -1)
+		lines := regexp.MustCompile(`(?m)^(?:PASS|FAIL|NORESULT|NOTRUN) bounded inGrid exhaustive: .*$`).FindAllString(stdout.String(), -1)
+		if len(rows) != 1 || len(lines) != 1 {
+			t.Fatalf("rows %q", rows)
+		}
+		m := rows[0]
+		return code, boundedResult{m[1], m[2], m[3], m[4], m[5], m[6], m[7]}, lines[0], stderr.String()
+	}
+	// The run's own time is its deadline less a minute: TLC starts in seconds, checkpoints a minute
+	// in, and is stopped some 40 seconds after.
+	code, first, line, _ := run("--deadline", strconv.FormatInt(time.Now().Add(160*time.Second).Unix(), 10))
+	if code != 1 || first.status != "NORESULT" || !strings.HasPrefix(first.detail, "reached the build Job's own time; row "+row+" continues in its next Job") {
+		t.Fatalf("first run: exit %d, %+v; the grid must outlast the first run's own time", code, first)
+	}
+	stopped := statesOf(t, first, line)
+	records, _ := filepath.Glob(filepath.Join(store, "checks", "*", "checkpoint.json"))
+	if len(records) != 1 {
+		t.Fatalf("checkpoint records %q: TLC completed no checkpoint before the run's own time", records)
+	}
+	data, err := os.ReadFile(records[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record struct {
+		Run    string
+		States *uint64
+	}
+	if err := json.Unmarshal(data, &record); err != nil || record.Run == "" || record.States != nil && *record.States > stopped {
+		t.Fatalf("checkpoint record %s (%v), with the run stopped at %d states", data, err, stopped)
+	}
+	// The checkpoint's count is TLC's last before the checkpoint, or, where TLC reported none before
+	// it, at most the count the run stopped at.
+	checkpointed := stopped
+	if record.States != nil {
+		checkpointed = *record.States
+	}
+	code, second, line, stderr := run()
+	if code != 0 || second.status != "PASS" || second.detail != "no violation of inGrid found" || !strings.Contains(stderr, "recovers its checkpoint of") ||
+		!strings.Contains(stderr, "TLC: Recovery completed.") {
+		t.Fatalf("second run: exit %d, %+v", code, second)
+	}
+	if states := statesOf(t, second, line); states != 5001*5001 || states < checkpointed {
+		t.Fatalf("the recovered run found %d distinct states, want every state of the grid and no fewer than the checkpoint's %d", states, checkpointed)
+	}
 }

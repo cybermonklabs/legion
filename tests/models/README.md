@@ -35,6 +35,7 @@ The validator refuses unknown fields.
 | `properties[].stage` | Optional `simulate` or `exhaustive` on a Quint definition. A temporal property can name only `exhaustive`. The property and its faults run only in that stage. |
 | `properties[].depths` | Optional nonempty list of distinct `ci` and `deep` names. Only those depths check the property and its faults. The ad-hoc `sim` depth uses the `ci` selection. |
 | `properties[].timeout` | Optional positive Go duration for this property's own exhaustive run, in place of its kind's bound. Only a `violate` property, a temporal property, a `witness` or a property that Apalache checks (`quint.backend: apalache`) of a Quint model can name one, because each of them runs alone; the Apalache property must name one. A property with no exhaustive run of its own is refused: a non-temporal `hold` that TLC checks, which shares its selector group's combined run, a Go or Lean property, a property with `stage: simulate`, and a property that no depth with `exhaustive` bounds checks. |
+| `properties[].heap` | Optional JVM heap, such as `200G`, of a Quint definition with `stage: exhaustive`, in place of `depths.<depth>.exhaustive.heap`, with the same syntax: every TLC or Apalache run of the property takes it, its own, its faults' primary detections, and each fault's observation of it, and so does the build Job of the property's row (see [Build Jobs](#build-jobs)). The non-temporal holds of one selector group share one TLC run, so at each depth they name one heap or none; `validate` refuses a group whose holds differ, naming both. |
 | `properties[].quint` | Optional Quint call of the property's own exhaustive check, on a Quint definition with `stage: exhaustive`, with at least one field. `main` (relative to `dir`, inside it) and `module` replace the stage's main file and module where set, and the file need be named by no stage. `init` and `step` name the initializer and step actions, `init` and `step` where omitted. `backend` is `tlc`, the default, or `apalache`. Validation reads the property's definition, with its temporal flag, and the actions `init` and `step` name, in the entry each depth's `exhaustive` stage gives the property. See [Quint search](#quint-search). |
 | `properties[].quint.steps` | Nonnegative integer step bound of an Apalache check, required with `backend: apalache` and refused otherwise. `0` checks the initial states alone. Apalache checks a non-temporal `hold` or `violate` property only. |
 | `go_tests` | Optional array of Go checks with a unique `name`, a `module` directory containing `go.mod`, a `package` relative to that module, and a `run` pattern. Lean models may also name a `fuzz` target. Each Go check must be named by a property. |
@@ -49,9 +50,10 @@ The validator refuses unknown fields.
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the CI leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
-| `depths.<depth>.legs` | Optional array of two or more legs for a Quint model's `ci` or `deep` depth, each with a unique `name` (lowercase words joined by `-`) and a non-empty array of `stages`. CI runs each leg as a job of its own, side by side, with `run <id> --leg <name>`, so the depth's wait is its slowest leg's. Each stage the depth runs must be in exactly one leg, except `typecheck`, which legs may repeat; a leg names only stages the depth runs, so no check drops out of the depth and none runs twice. Of the stages the depth runs, those that decide one property are in one leg: a non-temporal property without a `stage` is decided by `simulate` and `exhaustive` together where the depth runs both, while a temporal one is decided by `exhaustive` alone, and a property with a `stage` or a `go_test` by one stage. A planted fault is checked against its property's results, so it goes with them. The leg that runs `exhaustive` therefore runs every TLC check of the depth, so the 350-minute `deep` budget counts the depth as it does without legs. The depth's `limit` applies to each leg. |
+| `depths.<depth>.legs` | Optional array of two or more legs for a Quint model's `ci` or `deep` depth, each with a unique `name` (lowercase words joined by `-`) and a non-empty array of `stages`. CI runs each leg as a job of its own, side by side, with `run <id> --leg <name>`, so the depth's wait is its slowest leg's. Each stage the depth runs must be in exactly one leg, except `typecheck`, which legs may repeat; a leg names only stages the depth runs, so no check drops out of the depth and none runs twice. Of the stages the depth runs, those that decide one property are in one leg: a non-temporal property without a `stage` is decided by `simulate` and `exhaustive` together where the depth runs both, while a temporal one is decided by `exhaustive` alone, and a property with a `stage` or a `go_test` by one stage. A planted fault is checked against its property's results, so it goes with them. The leg that runs `exhaustive` therefore runs every TLC check of the depth, so the `deep` budget splits the depth into the same rows as it does without legs, and the 350-minute cap of a deep run in the CI leg counts it as one. The depth's `limit` applies to each leg. |
 | `depths.<depth>.simulate` | Quint simulation settings: positive `samples` and `steps`, optional `main` and `module` overrides, and a `seed` string required at `ci` and forbidden at `deep`. The seed is a nonnegative integer string and accepts the same prefixes as `seeds`. |
 | `depths.<depth>.simulate.trace_module` | Optional module in the effective simulation main file for witnesses and non-temporal `violate` searches and their faults. Holds keep the stage's `module`. |
+| `depths.<depth>.simulate.timeout` | Optional positive Go duration that bounds each simulation command at the depth: the hold, witness and violate searches, the fault module's call, and each simulated fault and observation. Without it each has 10 minutes. A simulation that reaches it gives `NORESULT`. Rows show it as `timeout=` beside `samples` and `steps` when the depth names one. |
 | `depths.<depth>.faults` | Optional fault module at a Quint depth other than `deep` with `simulate` and no `exhaustive`: `main` relative to `dir`, the `module` in that file, and positive `samples` and `steps` that default to the depth's `simulate` values; the module declares a witness `caught_<fault>` (the fault's name with each `-` as `_`) for each planted fault of a Quint property that the depth checks; `validate` refuses such a fault when `deep` does not check its property, since its patch would then run at no scheduled depth; and "Planted faults" says how `run` uses it. |
 | `depths.<depth>.exhaustive` | Quint exhaustive settings: positive TLC `workers`, JVM `heap` such as `2G`, and optional `main` and `module` overrides. |
 | `depths.<depth>.exhaustive.temporal_module` | Optional module in the effective exhaustive main file for temporal properties and their faults. Other searches keep the stage's `module`. |
@@ -89,19 +91,22 @@ The wait for the slot does not count: it is time other checks spend inside their
 The transpile's time counts once, in the row of the check that ran it.
 A transpile that reaches the `transpile` bound gives every check of that entry `NORESULT` naming the bound and the field that raises it, and the entry is not transpiled again.
 
-The validator checks the 350-minute `deep` budget separately for each model.
-For a Lean model, the budget counts the fuzz duration once per Go fuzz target.
-For a Quint model, it adds the bound of every exhaustive run needed when the invariants hold and simulation finds every requested trace.
+The validator checks each model's `deep` budget, which counts the bounds of runs as follows.
 Each run counts at its own `timeout` where it names one, and at its kind's bound otherwise.
 This counts one combined hold run for each selector group, if needed, with the reruns that share its bound, and one run for each temporal property, fault on a temporal property, and fault on a witness.
 If simulation is absent or a property's effective main file or module differs, the count also includes every non-temporal `violate` property, witness, and fault on a non-temporal `hold` property.
 It counts each property that Apalache checks, and each of its faults, at its own `timeout`, a fault without one at its property's.
 The count excludes properties not selected at `deep`, their faults, and properties and faults checked by Go.
-When at least one selected non-temporal hold that names no `quint` call can run in `exhaustive`, the count adds each family's `timeout` once, because one shard runs per family.
 It also adds the `transpile` bound once for each entry, initializer and step that the counted TLC runs read, and once for each counted TLC fault, which patches a tree of its own; an Apalache check transpiles nothing.
 Each `exhaustive` observation of a counted fault (`faults[].checks`) whose property the depth checks counts at the fault's bound, or at the fault's `timeout`, an Apalache one at that `timeout` or else its property's, and each selector pair the fault's tree has not yet transpiled adds a `transpile` bound.
-A correct sum past the limit is refused: the validator drops no run to fit it.
-The Job deadline (see [Build Jobs](#build-jobs)) counts otherwise: `job` runs `exhaustive` alone, with no simulation to settle a check, so it counts the depth it runs as if simulation were absent, adding the TLC run of each check that a sampled witness or another simulated result would otherwise settle, with the transpiles those runs read. It adds no family, since `job` refuses a model whose depth runs families.
+
+A Quint model's `deep` exhaustive stage runs one build Job per row (see [Rows](#rows)), so its budget is per Job: each row's own bound, with the Job's 1,800 s of setup, must have a Job route.
+A row has one when that sum is at most 86,400 s, the longest a build Job runs, or when every check of the row is a TLC run, which continues from TLC's checkpoint in the row's next Job (see [Continuation](#continuation)); the row's Jobs then share the row's bound.
+`validate` refuses a row with no route, such as an Apalache row or a row with a simulation whose bound and setup pass 86,400 s, naming the row, its bound, and what keeps it from continuing.
+A row's bound counts its runs as above with `exhaustive` alone, since its Job runs no simulation that settles a check, and adds each simulation it runs at the depth's simulate timeout.
+A deep run that build Jobs do not run keeps the 350-minute cap of the CI deep leg on the sum: a Lean model's, which counts the fuzz duration once per Go fuzz target, and a Quint model's whose depth runs a family, which counts its runs as above with simulation and adds each family's `timeout` once, because one shard runs per family, when at least one selected non-temporal hold that names no `quint` call can run in `exhaustive`.
+A correct sum past a limit is refused: the validator drops no run to fit it.
+The deadline of the one Job of a stage that has no rows (see [Build Jobs](#build-jobs)) counts as a row does: `job` runs `exhaustive` alone, with no simulation to settle a check, so it counts the depth it runs as if simulation were absent, adding the TLC run of each check that a sampled witness or another simulated result would otherwise settle, with the transpiles those runs read. It adds no family, since `job` refuses a model whose depth runs families.
 
 ## Commands
 
@@ -152,6 +157,8 @@ Repeat `--stage` or `--property` to select stages or properties.
 Each name must belong to at least one selected model.
 Without `--stage`, `run` selects every stage of each selected model.
 `--leg NAME` runs one leg of the model's depth (see `depths.<depth>.legs`): the leg's stages, and only the properties and faults those stages decide, so a leg reports no `NOTRUN` for a check another leg decides. It needs one model named by its ID and refuses `--stage` and `--depth sim`.
+`--row NAME` runs one row of the model's exhaustive stage at the depth (see [Rows](#rows)), as its build Job does: the row's stages, and in them only the row's checks, its faults and the baselines their observations read. It needs one model named by its ID and refuses `--leg`, `--property`, `--depth sim` and a model whose depth runs a family; `--stage` narrows it as it narrows any run.
+`--checkpoint-dir PATH` continues the row's TLC checks across build Jobs (see [Continuation](#continuation)); it needs `--row` and a commit that `git rev-parse HEAD` names. `--checkpoint-minutes N` sets the minutes between TLC's checkpoints, 60 by default, and `--deadline UNIX` the time in Unix seconds when the run's build Job ends; both need `--checkpoint-dir`.
 
 | Model | Stage | What it checks |
 | --- | --- | --- |
@@ -217,9 +224,9 @@ TLC checks the non-temporal `hold` invariants of each selector group together, i
 When `exhaustive` follows, a `hold` simulation can report `PASS` for the sample, but only TLC can pass the property.
 If an interrupt or the model's limit stops TLC, a sample that still needs a TLC result does not produce a property `pass` event.
 TLC checks each temporal property, remaining expected violation and remaining witness separately.
-A temporal invariant counterexample must name the property directly, use `q_temporalProps`, or exactly match `<effective module>_S_<property>`. A suffix match from another property or module does not decide the check.
+Each TLC run of one property (a temporal property, an expected violation, a witness, a rerun, a fault or an observation) checks it alone: its config names that property's one operator and no other property or invariant, and TLC runs with `-deadlock`, which turns its deadlock check off. So every violation such a run reports is that property's. This matters for a temporal property: TLC checks each `[]P` conjunct as an implied invariant and names it by the definition it unfolds to, so for `temporal neverThree = always(noThree)` it reports `Error: Invariant noThree is violated.`, which fails `neverThree`, catches its fault and is its observation's counterexample. A run whose config names more than the one property, or an invariant beside it, keeps the exact-name rule: a temporal counterexample must name the property directly, use `q_temporalProps`, or exactly match `<effective module>_S_<property>`, and a suffix match from another property or module does not decide the check.
 A property's `quint` call is its own exhaustive check: its `main`, `module`, `init` and `step` reach both the transpile and the check, so the checks of one file from different selectors never share a transpile.
-A property whose `quint.backend` is `apalache` is checked alone by `quint verify --backend=apalache` within `steps` steps, and its faults likewise, at the depth's `exhaustive.heap` (see [Tools](#tools)).
+A property whose `quint.backend` is `apalache` is checked alone by `quint verify --backend=apalache` within `steps` steps, and its faults likewise, at the property's `heap`, else the depth's `exhaustive.heap` (see [Tools](#tools)).
 Such a check is a bounded invariant result, not TLC's exhaustion of every reachable state: a completed clean run passes a `hold` and fails a `violate` with `no violation of <property> found within <steps> steps`, and only a counterexample to that property alone, of at most `steps` steps, fails a `hold`, passes a `violate` or catches a fault.
 A reported deadlock, a counterexample past the bound, a run that checked no invariant or another one, a source that quint does not verify, a result cut short, a timeout and a failed command give `NORESULT`, which neither passes a property nor catches a fault.
 The check turns Apalache's deadlock check off (`no-deadlock` in its checker config), since a step disabled in a state, as a part's step is outside its part, is no counterexample to an invariant.
@@ -433,8 +440,8 @@ An entry is a scratch tree, a main file, a module, an initializer and a step, so
 A failed transpile gives `NORESULT` for each check of that entry, naming the module, and is not retried for the next check.
 An Apalache check (see [Quint search](#quint-search)) runs on an Apalache server of its own, which never serves a transpile.
 It takes every slot of the `--jobs` pool in one request, so it waits for the transpiles and checkers that hold one and keeps every checker that asks after it waiting behind it.
-With the slots held it stops the run's transpile server and waits for it to exit, starts `apalache-mc server` with `JVM_ARGS=-Xmx<heap>` from the depth's `exhaustive.heap` in place of the launcher's 4096m default, runs `quint verify` against it with `--out`, and stops it and waits for it to exit before it frees the slots, also after a counterexample, an error, a timeout or an interrupt; the next transpile starts the run's server again.
-So the check's JVM is the only JVM of the model while it runs, at any `--jobs`, and the Job's `--jobs 1` keeps one heap of `exhaustive.heap` resident at a time.
+With the slots held it stops the run's transpile server and waits for it to exit, starts `apalache-mc server` with `JVM_ARGS=-Xmx<heap>` from the property's `heap`, else the depth's `exhaustive.heap`, in place of the launcher's 4096m default, runs `quint verify` against it with `--out`, and stops it and waits for it to exit before it frees the slots, also after a counterexample, an error, a timeout or an interrupt; the next transpile starts the run's server again.
+So the check's JVM is the only JVM of the model while it runs, at any `--jobs`, and the Job's `--jobs 1` keeps one heap resident at a time, which the Job's memory covers.
 The property's `timeout`, or its fault's, bounds the whole check from when it holds the slots: the stop of the run's server, the start of its own, `quint verify`, which ends at that deadline, and the stop of its own server, and the row's time is that span.
 Standard error says when the check's server accepts connections and when it stopped, with its CPU, which is in the check's `cpu`.
 Without `MODELS_JAVA=1`, each check that still needs TLC or Apalache reports `NOTRUN`.
@@ -453,29 +460,58 @@ go -C packages/envoy test -count=1 -v ./modelreplay/fixturelock
 Run the exhaustive stage in CI or in an approved Kubernetes build namespace.
 For models with input families at `deep`, dispatch `ci.yaml` with `formal-models-deep` to run the CI deep leg with `MODELS_JAVA=1`.
 The `job` command refuses those models at `deep`.
-For other exhaustive runs, `job` prints a Job manifest without contacting Kubernetes.
+For other exhaustive runs, `job` prints Kubernetes manifests without contacting Kubernetes: at `deep`, a `v1` `List` of one Job for each row of the exhaustive stage (see [Rows](#rows)); at `ci`, and at `deep` for a model whose stage has no row, one Job for the whole stage, which needs `--stage exhaustive`.
 Use the digest-pinned Debian image shown by `job --help` or in the `NOTRUN` line:
 
 ```sh
-go -C tools run ./models/cmd/models job fixture --depth deep --stage exhaustive \
+go -C tools run ./models/cmd/models job fixture --depth deep \
   --image 'docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e' \
   | kubectl -n '<the build namespace>' create -f -
 ```
 
-Replace `<the build namespace>` with your build namespace before submitting the Job.
-The Job installs `python3 python3-yaml git curl ca-certificates patch jq` from signed distribution packages.
+Replace `<the build namespace>` with your build namespace before submitting the Jobs.
+Each Job installs `python3 python3-yaml git curl ca-certificates patch jq` from signed distribution packages.
 It fetches the specified commit, installs the Go version named in that commit's `tools/go.mod` after checking the archive against Go's published SHA-256, and builds the command.
-It runs `--stage exhaustive --jobs 1` with `MODELS_JAVA=1`.
+The stage's one Job runs `--stage exhaustive --jobs 1` with `MODELS_JAVA=1`; a row's Job runs `--row <row>` with `--stage` for each of the row's stages and `--jobs 1`.
 `--commit SHA` requires a full commit SHA and defaults to `git rev-parse HEAD`.
 The Job provides no credentials and does not mount a service-account token.
 
-The Job deadline is 1,800 seconds for setup plus the sum of the exhaustive stage's time bounds alone: each TLC run, each transpile and each Apalache check, as [TLC time bounds](#tlc-time-bounds) counts them.
-It rounds the sum up to a whole second and counts each run by kind without relying on simulation.
+The deadline of the stage's one Job is 1,800 seconds for setup plus the sum of the exhaustive stage's time bounds alone: each TLC run, each transpile and each Apalache check, as [TLC time bounds](#tlc-time-bounds) counts them.
+A row's Job has 1,800 seconds for setup plus the row's own bound, the same count restricted to the row, with each of its simulations at the depth's simulate timeout.
+Each deadline rounds the sum up to a whole second and counts each run by kind without relying on simulation.
+Each Job requests and is limited to the stage's `workers` CPUs and its heap plus 2,049 MiB of memory: the stage's `exhaustive.heap` for the stage's Job, and the row's heap, the largest of its runs', for a row's.
+A row's Job carries the row's name in the `formal-model/row` annotation of the Job and of its pod, and a label of that name, cut to a label's characters and suffixed with eight hex digits of its hash, so a reader maps a Job to its row: `kubectl get jobs -L formal-model/row`.
+`--row NAME` prints that row's Job alone, in a `List` of one.
 The Job does not pass `--enforce-limit`. The runner reports the time against any limit for the selected depth.
 
 Use `--node-selector KEY=VALUE` to select nodes and `--runtime-class NAME` to choose the pod runtime.
 Use `--label KEY=VALUE` to add a label to the pod template. You can repeat `--node-selector` and `--label`.
 If your build namespace requires a build class, pass `--node-selector 'cloud.google.com/compute-class=<a build class>'` with the class your namespace admits.
+
+#### Rows
+
+A row of a depth's exhaustive stage is the smallest unit `run` decides alone: a selector group of the non-temporal holds that TLC checks, which share one run, or one temporal, `violate`, `witness` or Apalache property.
+It holds the planted faults of its properties that run in `exhaustive`, those faults' observations, and every unpatched check an observation stands on: an `exhaustive` observation's property in `exhaustive`, and a `simulate` one's in `simulate`, so no observation of the row lacks its baseline in the row's Job.
+A group's row is named `holds:<main>:<module>`, with `:<init>:<step>` where the group's initializer or step is not Quint's default; any other row is named by its property.
+A row's run checks its own properties in `exhaustive` alone, each baseline only in the stage its observation names, and its faults' primary detections in `exhaustive` alone; its stages are `exhaustive`, and `simulate` where an observation of its faults is simulated.
+
+#### Continuation
+
+A row whose bound with the setup passes 86,400 seconds, all of whose checks are TLC runs, runs in a Job that ends at 86,400 seconds and continues in the next.
+Its Job mounts a directory of the build bucket at `/checkpoints` through the Cloud Storage FUSE CSI driver (`gcsfuse.csi.storage.gke.io`, with the pod annotation `gke-gcsfuse/volumes: "true"`): `<prefix>/<model>/<commit>/<row label>` of the bucket `--checkpoint-bucket NAME` names, under `--checkpoint-prefix PATH`, mounted with `only-dir` and each `--checkpoint-mount-option OPTION`.
+`job` refuses to print such a row without `--checkpoint-bucket`, naming the row and its bound.
+The Job runs the row with `--checkpoint-dir /checkpoints` and `--deadline` at the script's start plus the Job's deadline less 600 seconds, the time the Job may take to start its container.
+
+With `--checkpoint-dir`, each TLC run of the row checkpoints into its local metadir every `--checkpoint-minutes` (TLC's `-checkpoint`).
+When TLC reports a completed checkpoint, the runner stops TLC's process group, copies TLC's run directory into a new generation of the check's directory in the store, records it and TLC's last distinct-state count in `checkpoint.json`, removes the generation before it, and resumes TLC.
+A check's directory is named by a hash of the transpiled module, the check's operator and its config, so a run recovers only the same check of the same text.
+The store's `row.json` names the model, depth, row and commit whose checks it holds, and a run of another row or commit refuses the store.
+The run's own time is `--deadline` less twice the longest copy so far and a minute.
+At its own time the run stops its checks, as the model's limit does: a check it stops, or did not start, gives `NORESULT` naming the continuation and the `job --row` command that prints the row's Job again, never a pass or a fail; the store keeps the last checkpoint and the time the check took.
+A check that ends, with any verdict, records its output in `done.json`, and a later run of the row reads it there and does not run it again.
+A later run recovers each check's last checkpoint with TLC's `-recover`, within what the row's earlier Jobs left of the check's bound, so a check's runs in all the row's Jobs share its one bound; a check with none left times out without running.
+So the next Job is the row's Job printed again, by the same `List` or by `job --row` at the same commit: submit it until the row reports a verdict.
+Who submits each Job, and when, is not the runner's: it starts no controller or service and holds no credential.
 
 ## Add a model
 

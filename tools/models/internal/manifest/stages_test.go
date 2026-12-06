@@ -2,8 +2,10 @@ package manifest
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"testing"
+	"time"
 )
 
 // Accepting a stage must also guarantee that its check can run at every depth which selects its
@@ -85,17 +87,23 @@ func TestGoPropertiesAndFaultsCannotNameSearchStages(t *testing.T) {
 	}
 }
 
-func TestDepthFilterRemovesChecksAndFaultsFromDeepBudget(t *testing.T) {
+func TestDepthFilterRemovesChecksAndFaultsFromDeepRows(t *testing.T) {
 	f := newFixture(t)
 	f.prop(0)["depths"] = []string{"ci"}
 	f.depth("deep")["exhaustive"].(fields)["timeout"] = "200m"
 	// A 1s transpile keeps the total about the checks: one for the entry, one for the fault's tree.
 	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"transpile": "1s"}
 	delete(f.depth("deep"), "simulate")
-	// Only the witness remains at deep: one 200-minute run, not three.
-	f.valid(1)
+	// Only the witness remains at deep: one row of one 200-minute run.
+	want := map[string]time.Duration{"bothEntered": 200*time.Minute + time.Second}
+	if got := rowBounds(f); !maps.Equal(got, want) {
+		t.Fatalf("row bounds %v, want %v", got, want)
+	}
 	delete(f.prop(0), "depths")
-	f.refused("depths.deep", "exceeding the 350-minute job limit")
+	want["holds:fixture.qnt:fixture"] = 400*time.Minute + 2*time.Second
+	if got := rowBounds(f); !maps.Equal(got, want) {
+		t.Fatalf("row bounds %v, want %v", got, want)
+	}
 }
 
 func TestModelsRetainStageAndDepthFields(t *testing.T) {

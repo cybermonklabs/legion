@@ -563,10 +563,10 @@ func (v validator) goTests(ctx context.Context, m object, kind string) (set, int
 }
 
 type property struct {
-	name, kind, stage, timeout string
-	temporal, goTest           bool
-	depths                     []string
-	call                       Invocation
+	name, kind, stage, timeout, heap string
+	temporal, goTest                 bool
+	depths                           []string
+	call                             Invocation
 }
 type fault struct {
 	name, violates, stage, timeout string
@@ -578,13 +578,21 @@ func (p property) routing() Property {
 	if p.goTest {
 		goTest = "go"
 	}
-	return Property{Name: p.name, Kind: p.kind, Temporal: p.temporal, GoTest: goTest, Stage: p.stage, Depths: p.depths, Quint: p.call}
+	return Property{Name: p.name, Kind: p.kind, Temporal: p.temporal, GoTest: goTest, Stage: p.stage, Heap: p.heap, Depths: p.depths, Quint: p.call}
 }
 
 // rawProperty reads a validated property's routing from the manifest.
 func rawProperty(p object) property {
 	return property{name: p.text("name"), kind: p.text("kind"), temporal: p.get("temporal") == true, goTest: p.has("go_test"),
-		stage: p.text("stage"), timeout: p.text("timeout"), depths: texts(p, "depths"), call: invocation(p.obj("quint"))}
+		stage: p.text("stage"), timeout: p.text("timeout"), heap: p.text("heap"), depths: texts(p, "depths"), call: invocation(p.obj("quint"))}
+}
+
+// rawFault reads a validated fault from the manifest.
+func rawFault(f object) fault {
+	return fault{name: f.text("name"), violates: f.text("violates"), stage: f.text("stage"), timeout: f.text("timeout"),
+		checks: array(f, "checks", func(c object) Check {
+			return Check{Property: c.text("property"), Stage: c.text("stage"), CoViolation: c.text("co_violation")}
+		})}
 }
 
 var stepsPattern = fullMatch(`0|[1-9][0-9]*`)
@@ -647,7 +655,7 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 	var props []property
 	for i, item := range items {
 		field := fmt.Sprintf("properties[%d]", i)
-		p, err := v.fields(item, field, "name kind", "go_test theorem temporal stage depths timeout quint")
+		p, err := v.fields(item, field, "name kind", "go_test theorem temporal stage depths timeout heap quint")
 		if err != nil {
 			return nil, err
 		}
@@ -752,6 +760,15 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 		}
 		if prop.call.Bounded() && prop.timeout == "" {
 			return nil, v.error(field+".timeout", "required with quint.backend apalache: the one bound of its check, from the stop of the run's transpile server to the stop of its own")
+		}
+		if p.has("heap") {
+			switch {
+			case kind != "quint" || prop.goTest || prop.stage != "exhaustive":
+				return nil, v.error(field+".heap", "a heap is the JVM heap of a property's own exhaustive run, so it needs a Quint definition with stage exhaustive")
+			case !heapPattern.matches(p.get("heap")):
+				return nil, v.error(field+".heap", "expected a JVM heap size such as 2G")
+			}
+			prop.heap = p.text("heap")
 		}
 		props = append(props, prop)
 	}

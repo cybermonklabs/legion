@@ -3,6 +3,7 @@ package runner
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -24,9 +25,11 @@ type search struct {
 	model                                manifest.Model
 	bounds                               manifest.Search
 	file, module, stage, backend, limits string
-	args                                 []string
-	workers                              int
-	faultModule                          *faultModule
+	// stageHeap is the stage's own JVM heap, which a property without a heap of its own runs at.
+	stageHeap   string
+	args        []string
+	workers     int
+	faultModule *faultModule
 	// init and step are the initializer and step action the entry's checks start from and take,
 	// and call, on an exhaustive check that Apalache runs, is its property's own Quint call.
 	init, step string
@@ -58,6 +61,9 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 	if !q.tlc() {
 		q.backend = s.rustBackend()
 		q.limits = fmt.Sprintf("samples=%s steps=%s threads=1", b.Samples, b.Steps)
+		if b.Timeout != "" {
+			q.limits += " timeout=" + b.Timeout
+		}
 		q.args = []string{s.env["QUINT"], "run", "--backend=rust", "--n-threads=1", "--max-samples=" + b.Samples.String(), "--max-steps=" + b.Steps.String()}
 		return q, nil
 	}
@@ -74,10 +80,14 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 	if b.Heap == "" {
 		b.Heap = "1G"
 	}
-	q.bounds = b
+	q.bounds, q.stageHeap = b, b.Heap
 	q.backend = fmt.Sprintf("TLC (Apalache %s, quint %s)", apalache, s.env["QUINT_VERSION"])
-	q.limits = fmt.Sprintf("workers=%s heap=%s", b.Workers, b.Heap)
+	q.limits = tlcLimits(b.Workers, b.Heap)
 	return q, nil
+}
+
+func tlcLimits(workers json.Number, heap string) string {
+	return fmt.Sprintf("workers=%s heap=%s", workers, heap)
 }
 
 func (q *search) tlc() bool         { return q.stage == "exhaustive" }
@@ -130,7 +140,8 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 		args = append(args, "--main", module)
 	}
 	args = append(args, c.flags...)
-	out := q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: checker.Timeout})
+	// Each simulation command has the depth's simulate bound; one that reaches it decides nothing.
+	out := q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: manifest.SimulateBound(q.bounds.Timeout)})
 	if limitBeforeStart(ctx, out) {
 		seed = ""
 	}
@@ -152,22 +163,31 @@ func parseBound(timeout string) time.Duration {
 // it, so the order the checks reach it in decides none of their verdicts.
 func (q *search) transpileBound() time.Duration { return parseBound(q.timeout("transpile", "")) }
 
-// forProperty is the search of p's own entry: its main file, module, initializer and step, and, for
-// a check that Apalache runs, its Quint call, its backend and its step bound at the stage's heap.
+// forProperty is the search of p's own entry: its main file, module, initializer and step; in
+// exhaustive, its heap, else the stage's; and, for a check that Apalache runs, its Quint call, its
+// backend and its step bound.
 func (q *search) forProperty(p manifest.Property) *search {
 	entry := q.bounds.Entry(q.model.Quint, q.stage, p)
 	var call manifest.Invocation
 	if q.byApalache(p) {
 		call = p.Quint
 	}
-	if q.file == entry.Main && q.module == entry.Module && q.init == entry.Init && q.step == entry.Step && q.call == call {
+	heap := q.bounds.Heap
+	if q.tlc() {
+		heap = cmp.Or(p.Heap, q.stageHeap)
+	}
+	if q.file == entry.Main && q.module == entry.Module && q.init == entry.Init && q.step == entry.Step && q.call == call && q.bounds.Heap == heap {
 		return q
 	}
 	effective := *q
 	effective.file, effective.module, effective.init, effective.step, effective.call = entry.Main, entry.Module, entry.Init, entry.Step, call
-	if call.Bounded() {
+	effective.bounds.Heap = heap
+	switch {
+	case call.Bounded():
 		effective.backend = fmt.Sprintf("Apalache %s (quint %s)", q.apalache, q.env["QUINT_VERSION"])
-		effective.limits = fmt.Sprintf("steps=%s heap=%s", call.Steps, q.bounds.Heap)
+		effective.limits = fmt.Sprintf("steps=%s heap=%s", call.Steps, heap)
+	case q.tlc():
+		effective.limits = tlcLimits(q.bounds.Workers, heap)
 	}
 	return &effective
 }
@@ -260,7 +280,13 @@ func (q *search) judged(ctx context.Context, tree string, p manifest.Property, k
 		v = verdict.Apalache(out, result, p, q.call.Steps.String())
 	} else {
 		out, seed = q.run(ctx, tree, check{flags: flagsFor(p), tlc: tlcCheckFor(p)}, kind, own)
-		v = verdict.QuintSearch(out, p, q.module, q.tlc(), deferAbsence, q.bounds.Samples)
+		if q.tlc() {
+			// runTLC's config names tlcCheckFor(p)'s one operator, no invariant beside it, and
+			// TLC runs with -deadlock, so every violation it reports is p's.
+			v = verdict.TLCAlone(out, p, q.module)
+		} else {
+			v = verdict.QuintSearch(out, p, q.module, false, deferAbsence, q.bounds.Samples)
+		}
 		if v.Status == "" {
 			explored := v.Exploration
 			v = sampledMiss("sampling found no deciding trace")

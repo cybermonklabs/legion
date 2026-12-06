@@ -23,7 +23,12 @@ type Model struct {
 	Inputs        []Input
 	Depths        map[string]Depth
 	root          string
+	rows          map[string][]Row // Each depth's rows (Row), as read from the manifest.
 }
+
+// Rows returns the rows of the model's exhaustive stage at depth, in manifest order; a model not
+// read from a manifest has none.
+func (m Model) Rows(depth string) []Row { return m.rows[depth] }
 
 // LinkTargets returns every repository path the resolution of each of paths passes through, where
 // that differs from the path itself. Validation and the scratch copy follow such a link, so each
@@ -130,8 +135,11 @@ type Lean struct{ Exe, Proofs, AxiomsScript, ExeEnv string }
 type Property struct {
 	// Timeout, on a check that runs alone, replaces its kind's TLC bound for that run.
 	Name, Kind, Theorem, GoTest, Stage, Timeout string
-	Temporal                                    bool
-	Depths                                      []string
+	// Heap, on a property bound to exhaustive, replaces the stage's JVM heap for its runs: its own
+	// TLC or Apalache run, its faults' and every fault's observation of it.
+	Heap     string
+	Temporal bool
+	Depths   []string
 	// Quint, on a property bound to exhaustive, is its own Quint call: the zero value keeps the
 	// stage's entry, Quint's init and step, and TLC.
 	Quint Invocation
@@ -214,6 +222,9 @@ type Search struct {
 	Samples, Steps, Workers                               json.Number
 	// Timeouts bounds each exhaustive run by kind: one TLC check, or the entry's `transpile`.
 	Timeouts map[string]string
+	// Timeout, of a simulate stage, bounds each simulation command; empty is
+	// DefaultSimulateTimeout.
+	Timeout string
 }
 
 // FaultModule is a depth's Quint fault module (decision 25): one simulator call over Main's Module
@@ -241,7 +252,7 @@ func (m Manifest) Models() []Model {
 			Lean:  Lean{l.text("exe"), l.text("proofs"), l.text("axioms_script"), l.text("exe_env")},
 			Properties: array(o, "properties", func(p object) Property {
 				return Property{Name: p.text("name"), Kind: p.text("kind"), Theorem: p.text("theorem"), GoTest: p.text("go_test"),
-					Temporal: p.get("temporal") == true, Stage: p.text("stage"), Timeout: p.text("timeout"), Depths: texts(p, "depths"),
+					Temporal: p.get("temporal") == true, Stage: p.text("stage"), Timeout: p.text("timeout"), Heap: p.text("heap"), Depths: texts(p, "depths"),
 					Quint: invocation(p.obj("quint"))}
 			}),
 			GoTests: array(o, "go_tests", func(t object) GoTest {
@@ -265,7 +276,7 @@ func (m Manifest) Models() []Model {
 						return Check{Property: c.text("property"), Stage: c.text("stage"), CoViolation: c.text("co_violation")}
 					})}
 			}),
-			Depths: profiles, root: root,
+			Depths: profiles, root: root, rows: map[string][]Row{"ci": modelRows(o, "ci"), "deep": modelRows(o, "deep")},
 		}
 	})
 }
@@ -278,6 +289,9 @@ func runnerDepth(o object) Depth {
 		s := o.obj(stage)
 		bounds := &Search{Main: s.text("main"), Module: s.text("module"), TraceModule: s.text("trace_module"), TemporalModule: s.text("temporal_module"),
 			Seed: s.text("seed"), Heap: s.text("heap"), Samples: number(s, "samples"), Steps: number(s, "steps"), Workers: number(s, "workers")}
+		if stage == "simulate" {
+			bounds.Timeout = s.text("timeout")
+		}
 		if stage == "exhaustive" {
 			bounds.Timeouts = make(map[string]string, len(tlcKinds))
 			for _, kind := range tlcKinds {

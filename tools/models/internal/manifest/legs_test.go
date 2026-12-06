@@ -2,8 +2,10 @@ package manifest
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // legsFixture is the fixture with a Go test, whose ci depth runs in two legs: the Quint stages,
@@ -130,9 +132,9 @@ func TestDepthLegsKeepTheStagesThatDecideAPropertyInOneLeg(t *testing.T) {
 	})
 }
 
-// A deep depth in legs counts its bounds as it does without them: the leg that runs exhaustive runs
-// every TLC check of the depth.
-func TestDeepBudgetCountsALeggedDepthAsOne(t *testing.T) {
+// A deep depth in legs splits its exhaustive stage into rows as it does without them: each row's
+// Job runs that row, whichever leg CI runs the stage in.
+func TestDeepRowsSplitALeggedDepthAsOne(t *testing.T) {
 	f := legsFixture(t)
 	f.model["faults"] = []fields{}
 	delete(f.depth("ci"), "legs")
@@ -140,8 +142,9 @@ func TestDeepBudgetCountsALeggedDepthAsOne(t *testing.T) {
 		{"name": "quint", "stages": []string{"typecheck", "simulate", "exhaustive"}},
 		{"name": "go", "stages": []string{"go-tests"}},
 	}
-	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "100m", "witness": "300m", "transpile": "1m"}
-	f.valid(1) // The hold run and one transpile, 101 minutes: simulation decides the witness.
-	f.depth("deep")["exhaustive"].(fields)["timeouts"].(fields)["hold"] = "400m"
-	f.refused("depths.deep", "check bounds total 24060s, exceeding the 350-minute job limit (21000s)")
+	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "400m", "witness": "300m", "transpile": "1m"}
+	want := map[string]time.Duration{"holds:fixture.qnt:fixture": 401 * time.Minute, "bothEntered": 301 * time.Minute}
+	if got := rowBounds(f); !maps.Equal(got, want) {
+		t.Fatalf("row bounds %v, want %v", got, want)
+	}
 }
