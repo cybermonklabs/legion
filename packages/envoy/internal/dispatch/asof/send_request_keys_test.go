@@ -14,7 +14,7 @@ import (
 // message_send_request_keys by the message's id (asof.CutReadTables). At a cut at or after the
 // message's created_at it gives the key, and at a cut before it no row, since the shadow gives no
 // message then. That holds on a new database, where the writer stores the message and its key row,
-// and on one that a release holding #7080's text of 20261204090404 left
+// and on one that a release that ran the first text of 20261204090404 left
 // (storetest.OpenAtSendRequestKeyColumn), where that release stored the key in the column of
 // messages and the next release's Migrate carries it into the table (20261206082611).
 func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {

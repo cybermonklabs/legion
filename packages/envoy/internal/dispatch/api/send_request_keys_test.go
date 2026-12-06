@@ -17,12 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A direct Send's request key is stored in message_send_request_keys, given back to its author
-// alone on the agent conversation reads, v1 and v2, and read in the as-of history through the
-// shadowed messages joined to that table. That holds on a new database, and on one that a release
-// holding #7080's text of 20261204090404 left (storetest.OpenAtSendRequestKeyColumn), where the
-// key that release stored in the column of messages is kept: the next release's migrations carry
-// it into the table (20261206082611), and leave the row it was stored on as it was.
+// A direct Send's request key, of a root or of a reply, is stored in message_send_request_keys,
+// given back to its author alone on the agent conversation reads, v1 and v2, and read in the as-of
+// history through the shadowed messages joined to that table. That holds on a new database, and on
+// one that a release that ran the first text of 20261204090404 left
+// (storetest.OpenAtSendRequestKeyColumn), where the key that release stored in the column of
+// messages is kept: the next release's migrations carry it into the table (20261206082611), and
+// leave the row it was stored on as it was.
 func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testing.T) {
 	t.Parallel()
 	t.Run("on a new database", func(t *testing.T) {
@@ -53,7 +54,7 @@ func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testin
 	})
 }
 
-// sendStoredInTheColumn writes alice's direct Send to s1 under key as a release holding #7080's
+// sendStoredInTheColumn writes alice's direct Send to s1 under key as a release that ran the first
 // text of 20261204090404 stored it: the messages row through the insert of that release's
 // createStoredMessage (storetest.SendRequestKeyColumnInsert), with no issue and the key in
 // send_request_key. It answers the message's id.
@@ -83,10 +84,11 @@ func messageRowAsStored(t *testing.T, database *store.Store, id string) string {
 }
 
 // requireSendRequestKeysKept starts the server on database, makes alice's direct Send to s1 under
-// the key press-1, and fails t unless that message and each message of stored, a message id to the
-// key a send stored before, give back their key: each is in message_send_request_keys, alice's
-// v1 and v2 agent conversation reads give it as send_request_key and bob's give none, and the read
-// of the message at a cut of now, the messages shadow joined to the key table, gives it.
+// the key press-1 and her reply to it under the key press-reply, and fails t unless those two
+// messages and each message of stored, a message id to the key a send stored before, give back
+// their key: each is in message_send_request_keys, alice's v1 and v2 agent conversation reads give
+// it as send_request_key, on a root or on a reply, and bob's give none, and the read of the message
+// at a cut of now, the messages shadow joined to the key table, gives it.
 func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[string]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -96,7 +98,14 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[
 	if sent.Code != http.StatusCreated {
 		t.Fatalf("alice's keyed send: status=%d body=%s", sent.Code, sent.Body.String())
 	}
-	want := map[string]string{decodeBody[model.Message](t, sent).ID: "press-1"}
+	root := decodeBody[model.Message](t, sent).ID
+	replied := postAgentMessageKeyed(t, handler, "s1", map[string]any{
+		"body": "And the logs?", "delivery": "aside", "in_reply_to": root,
+	}, "alice", "press-reply")
+	if replied.Code != http.StatusCreated {
+		t.Fatalf("alice's keyed reply: status=%d body=%s", replied.Code, replied.Body.String())
+	}
+	want := map[string]string{root: "press-1", decodeBody[model.Message](t, replied).ID: "press-reply"}
 	maps.Copy(want, stored)
 
 	rows, err := database.Pool.Query(ctx, `select message_id::text, send_request_key from message_send_request_keys`)
@@ -141,6 +150,9 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[
 		v1 := map[string]string{}
 		for _, read := range decodeBody[[]agentConversationRead](t, conversations("/api/v1/agents/s1/messages", login)) {
 			v1[read.Message.ID] = gives(read.Message.SendRequestKey)
+			for _, reply := range read.Replies {
+				v1[reply.ID] = gives(reply.SendRequestKey)
+			}
 		}
 		if !maps.Equal(v1, wants) {
 			t.Errorf("%s's v1 read gives the messages %v, want %v", login, v1, wants)
@@ -148,6 +160,9 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[
 		v2 := map[string]string{}
 		for _, item := range decodeBody[page[agentMessageV2]](t, conversations("/api/v2/agents/s1/messages", login)).Items {
 			v2[item.ID] = gives(item.SendRequestKey)
+			for _, reply := range item.Replies {
+				v2[reply.ID] = gives(reply.SendRequestKey)
+			}
 		}
 		if !maps.Equal(v2, wants) {
 			t.Errorf("%s's v2 read gives the messages %v, want %v", login, v2, wants)
