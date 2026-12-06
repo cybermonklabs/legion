@@ -343,12 +343,12 @@ func (c *Current) RefreshOne(ctx context.Context, name string) (Lookup, error) {
 
 // RefreshUnserved is RefreshOne for a name a session asked for that the live policy does not
 // serve, the requests miss path's reread: the same reread and merge, with the store let answer
-// what it kept within its read lag (secretstore.ReadOptions.WithinReadLag). Any session may ask
-// for such a name every few seconds, and a store that keeps to a request budget answers each of
-// these rereads from its last List rather than spend a request on it; a store with no read lag
-// asks its service as RefreshOne does. A write's reread is RefreshOne, which sees the write.
+// its last List, whatever its age (secretstore.ReadOptions.FromLastList). Any session
+// may ask for such a name every few seconds. A store with a request budget answers
+// without a call; a store with no kept listing asks its service. A write's reread is
+// RefreshOne, which still asks for the write subject to the store's request budget.
 func (c *Current) RefreshUnserved(ctx context.Context, name string) (Lookup, error) {
-	return c.refresh(ctx, name, secretstore.ReadOptions{WithinReadLag: true})
+	return c.refresh(ctx, name, secretstore.ReadOptions{FromLastList: true})
 }
 
 // refresh is RefreshOne, its Describe asked with opts.

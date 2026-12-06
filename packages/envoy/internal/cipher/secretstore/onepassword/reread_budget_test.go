@@ -15,7 +15,7 @@ import (
 )
 
 // Both HTTP reread branches and peer notifications reach RefreshOne with no
-// WithinReadLag option. Exercise that store boundary at the admitted fleet rate.
+// FromLastList option. Exercise that store boundary at the admitted fleet rate.
 func TestOneDayStaysInTheBudgetWithRereads(t *testing.T) {
 	for _, signed := range []bool{false, true} {
 		name := "unsigned fresh absent name every 10s"

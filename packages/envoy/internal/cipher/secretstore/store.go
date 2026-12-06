@@ -93,7 +93,7 @@ type Reader interface {
 }
 
 // ReadOptions asks List, Describe and Read for more, or for less, than the policy reads. The
-// broker sets WithinReadLag alone, on the miss path's rereads; the agent-secrets CLI's list, show
+// broker sets FromLastList alone, on the miss path's rereads; the agent-secrets CLI's list, show
 // and retag set the other two.
 type ReadOptions struct {
 	// IncludeDeleted also answers a secret scheduled for deletion, with Listing.Deleted set, and
@@ -102,14 +102,14 @@ type ReadOptions struct {
 	IncludeDeleted bool
 	// Versions fills Listing.Versions, which may cost a call of its own per secret.
 	Versions bool
-	// WithinReadLag lets Describe answer what the store's last List kept instead of asking
+	// FromLastList lets Describe answer what the store's last List kept instead of asking
 	// its service again. Freshness follows the last good reload, even when reloads fail;
 	// it does not extend the value read's lag. The broker sets it on the reread a session's
 	// request makes for a name the live policy does not serve
 	// (policy.Current.RefreshUnserved), which any session may make every few seconds, and never on
 	// the reread that follows a write, whose caller must see that write. A store with no read lag
 	// has nothing kept to answer from, and ignores it.
-	WithinReadLag bool
+	FromLastList bool
 }
 
 // Store is what the broker reads agent secrets with. List and Describe answer the metadata the

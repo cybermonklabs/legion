@@ -617,12 +617,12 @@ func (d *optionsDescriber) Describe(ctx context.Context, id string, opts secrets
 	return d.Store.Describe(ctx, id, opts)
 }
 
-// TestAMissRereadLetsTheStoreAnswerWithinItsReadLag pins that the miss path rereads a name the
+// TestAMissRereadLetsTheStoreAnswerItsLastList pins that the miss path rereads a name the
 // live policy does not serve through policy.Current.RefreshUnserved: its Describe carries
-// WithinReadLag, so a store that keeps to a request budget answers it from its last List rather
+// FromLastList, so a store that keeps to a request budget answers it from its last List rather
 // than spend a request on each session's ask (onepassword.Store.Describe), and a name created
 // since the last reload is still served from a store that asks its service.
-func TestAMissRereadLetsTheStoreAnswerWithinItsReadLag(t *testing.T) {
+func TestAMissRereadLetsTheStoreAnswerItsLastList(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	described := &optionsDescriber{Store: fixtureStore(m)}
@@ -638,8 +638,8 @@ func TestAMissRereadLetsTheStoreAnswerWithinItsReadLag(t *testing.T) {
 	}
 	described.mu.Lock()
 	defer described.mu.Unlock()
-	if len(described.seen) != 1 || !described.seen[0].WithinReadLag {
-		t.Fatalf("the miss path asked Describe with %+v; want one Describe with WithinReadLag", described.seen)
+	if len(described.seen) != 1 || !described.seen[0].FromLastList {
+		t.Fatalf("the miss path asked Describe with %+v; want one Describe with FromLastList", described.seen)
 	}
 }
 

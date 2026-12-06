@@ -182,7 +182,7 @@ const jtiRetentionMargin = time.Minute
 // toward the secret store's own truth, and grants nothing - so the cost of sharing it across
 // pods, a store read's worth of state in Postgres on every miss, buys nothing an operator needs.
 // A store whose every call spends from a budget the whole deployment shares answers these rereads
-// from what it last listed, within its read lag, and spends nothing on them (rereadMissing).
+// from its last List, whatever its age, and spends nothing on them (rereadMissing).
 var DefaultMissRereads = ratelimit.Limit{Every: 10 * time.Second, Burst: 10}
 
 // SecretDecision is how the policy decided one name of a request.
@@ -1294,9 +1294,9 @@ func decidedNames(decisions []SecretDecision) []string {
 // rereadMissing rereads each requested name the live set does not serve (a secret created
 // seconds ago is not in the listing yet), bounded per enrollment by MissRereads, and answers
 // the set to evaluate against. Each reread is policy.Current.RefreshUnserved, which lets the store
-// answer what it kept within its read lag: on a store that asks its service each time the name is
-// read now, and on one that keeps to a request budget (1Password's) from its last List, so a
-// secret created since is served from that store's next List. A name no secret can carry
+// answer its last List, whatever its age: a store that asks its service each time reads
+// the name now, and one with a request budget (1Password's) uses its last good List.
+// A secret created since is served from that store's next successful reload. A name no secret can carry
 // (policy.Current.CheckName: a free-text identifier, or one past Secrets Manager's name limit)
 // stays unknown before it costs a token or a line. A failed reread logs LoadFailedMessage and the
 // name stays unknown — the caller sees UNKNOWN_SECRET. A reread that fails once ctx has ended (the

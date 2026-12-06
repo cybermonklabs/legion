@@ -264,11 +264,11 @@ func (d *describedOptions) take() []secretstore.ReadOptions {
 	return seen
 }
 
-// TestAnUnservedNamesRereadLetsTheStoreAnswerWithinItsReadLag pins the two rereads apart:
+// TestAnUnservedNamesRereadLetsTheStoreAnswerItsLastList pins the two rereads apart:
 // RefreshUnserved, the miss path's reread of a name a session asked for, asks the store's
-// Describe with WithinReadLag and merges what it answers as RefreshOne does; RefreshOne, the
+// Describe with FromLastList and merges what it answers as RefreshOne does; RefreshOne, the
 // reread that follows a write, never sets it, since its caller must see that write.
-func TestAnUnservedNamesRereadLetsTheStoreAnswerWithinItsReadLag(t *testing.T) {
+func TestAnUnservedNamesRereadLetsTheStoreAnswerItsLastList(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	described := &describedOptions{Store: store}
 	cur, err := policy.NewCurrent(t.Context(), policytest.Loader(described), time.Hour)
@@ -279,8 +279,8 @@ func TestAnUnservedNamesRereadLetsTheStoreAnswerWithinItsReadLag(t *testing.T) {
 	if lk, err := cur.RefreshUnserved(context.Background(), "NEW_KEY"); err != nil || !lk.Served {
 		t.Fatalf("RefreshUnserved(NEW_KEY) = %+v, %v; want served", lk, err)
 	}
-	if got := described.take(); len(got) != 1 || !got[0].WithinReadLag {
-		t.Errorf("RefreshUnserved asked Describe with %+v; want one Describe with WithinReadLag", got)
+	if got := described.take(); len(got) != 1 || !got[0].FromLastList {
+		t.Errorf("RefreshUnserved asked Describe with %+v; want one Describe with FromLastList", got)
 	}
 	if _, served := cur.Get().Secrets["NEW_KEY"]; !served {
 		t.Error("RefreshUnserved did not merge NEW_KEY into the live policy")
@@ -288,8 +288,8 @@ func TestAnUnservedNamesRereadLetsTheStoreAnswerWithinItsReadLag(t *testing.T) {
 	if lk, err := cur.RefreshOne(context.Background(), "OLD_KEY"); err != nil || !lk.Served {
 		t.Fatalf("RefreshOne(OLD_KEY) = %+v, %v; want served", lk, err)
 	}
-	if got := described.take(); len(got) != 1 || got[0].WithinReadLag {
-		t.Errorf("RefreshOne asked Describe with %+v; want one Describe without WithinReadLag", got)
+	if got := described.take(); len(got) != 1 || got[0].FromLastList {
+		t.Errorf("RefreshOne asked Describe with %+v; want one Describe without FromLastList", got)
 	}
 }
 

@@ -547,7 +547,7 @@ func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 	return l.loadOne(ctx, name, secretstore.ReadOptions{})
 }
 
-// loadOne is LoadOne, its Describe asked with opts (Current.RefreshUnserved sets WithinReadLag).
+// loadOne is LoadOne, its Describe asked with opts (Current.RefreshUnserved sets FromLastList).
 func (l Loader) loadOne(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
 	slug, id, err := l.secretName(name)
 	if err != nil {

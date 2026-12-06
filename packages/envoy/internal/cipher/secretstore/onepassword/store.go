@@ -30,7 +30,7 @@ const maxNameLength = 255
 // ReadLag is how long a value read trusts the store's last List: one five-minute policy
 // reload and a minute. Within it, an unchanged item is read from the kept copy. After it,
 // Read lists the vault and reads the item in full only when its UpdatedAt moved.
-// A miss-path Describe (ReadOptions.WithinReadLag) always answers the last List, even
+// A miss-path Describe (ReadOptions.FromLastList) always answers the last List, even
 // during an outage: the policy's last good reload bounds its freshness, and
 // policy.LoadFailedMessage reports failed reloads.
 //
@@ -39,17 +39,14 @@ const maxNameLength = 255
 //
 //   - While the budget is not held, an archive stops being served at the first reload after it,
 //     as on a store that reads each value: revocation is bounded by one reload.
-//   - While the budget holds (Budget, at four fifths for lists and rereads), the reload's list is
-//     held and answers the store's last one, so the archived secret keeps being listed and its
-//     grant keeps being released. Its old value stops after this lag all the same: a value read is
-//     never held, so within the lag it answers what the store kept, and after it the read asks the
-//     vault and answers ErrNotFound. That read also lists the vault afresh, and the store's held
-//     reloads answer what it last listed, so the refreshed listing, without the archive, can show
-//     before the hold ends. The hold itself ends only once enough of the window's requests age out
-//     to bring the count under four fifths (Budget's window), and value reads keep spending while
-//     it lasts: a read past this lag lists the vault, up to 240 lists a day for each replica, so a
-//     budget whose four fifths is under what the replicas' reads spend can hold for good. So a
-//     hold delays the grant, not the secret.
+//   - While List holds, reloads answer the store's last list, so an archived secret
+//     can remain listed and its grant can remain recorded. Its old value still
+//     expires at this lag. The read then asks the vault if the budget has room,
+//     or returns ErrBudgetSpent at the ceiling; neither serves the old value.
+//     A successful read refreshes the listing too, so the archive can disappear
+//     before the List hold ends. The hold ends when the moving count has room
+//     under List's allowance. Value reads spend from the reserve during the hold,
+//     but never past the deployment's whole ceiling.
 //
 // An operator revoking a leaked credential under a hold reads what to do in operate.md: the value
 // stops within this lag whatever they do, and the grant ends at once only by raising
@@ -81,8 +78,8 @@ type Store struct {
 	listed map[string]Overview
 	// listedAt is when the last List answered, the zero time before the first.
 	listedAt time.Time
-	// A failed List is retried at most once a minute per replica. refreshing protects
-	// these fields too; waiting value reads fail rather than extend their kept value's lag.
+	// A failed service call is retried at most once per five-minute reload interval.
+	// refreshing protects these fields; waiting reads never extend their kept value's lag.
 	retryListAt time.Time
 	listErr     error
 }
@@ -146,9 +143,12 @@ func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, k
 	if s.now().Before(s.retryListAt) {
 		return false, s.listErr
 	}
+	// Only a failed service call starts the backoff, never a Postgres count failure
+	// or a hold. Pace retries to the policy's five-minute reload interval.
+	var serviceErr error
 	defer func() {
-		if err != nil && !errors.Is(err, context.Canceled) {
-			s.retryListAt, s.listErr = s.now().Add(time.Minute), err
+		if serviceErr != nil && !errors.Is(serviceErr, context.Canceled) {
+			s.retryListAt, s.listErr = s.now().Add(5*time.Minute), serviceErr
 		}
 	}()
 	if held, err := s.spend(ctx, call, ListRequests); held || err != nil {
@@ -156,7 +156,8 @@ func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, k
 	}
 	overviews, err := s.client.List(ctx)
 	if err != nil {
-		return false, failure("list 1Password vault "+s.vault, err)
+		serviceErr = failure("list 1Password vault "+s.vault, err)
+		return false, serviceErr
 	}
 	at := s.now()
 	var ids []string
@@ -174,10 +175,11 @@ func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, k
 		}
 		items, err = s.client.Get(ctx, ids...)
 		if errors.Is(err, secretstore.ErrNotFound) {
-			return false, fmt.Errorf("an item of 1Password vault %s was deleted between its List and its read; the next read lists the vault again", s.vault)
+			return false, fmt.Errorf("an item of 1Password vault %s was deleted between its List and its read; a later read will retry the vault List", s.vault)
 		}
 		if err != nil {
-			return false, failure("read the changed items of 1Password vault "+s.vault, err)
+			serviceErr = failure("read the changed items of 1Password vault "+s.vault, err)
+			return false, serviceErr
 		}
 	}
 	s.mu.Lock()
@@ -331,14 +333,14 @@ func (s *Store) List(ctx context.Context, prefix string, opts secretstore.ReadOp
 // item of the title that another writer makes after the store's last List is seen at the next
 // List. Where the budget holds it, it answers from the store's last result, as kept.
 //
-// With opts.WithinReadLag, the miss path's reread never calls 1Password: it answers the
+// With opts.FromLastList, the miss path's reread never calls 1Password: it answers the
 // last List and the items the store keeps, whatever their age. New items are seen at the
 // next good reload; a failed reload is reported by policy.LoadFailedMessage. This keeps
 // any number of miss-path requests from spending the daily budget during a List outage.
 func (s *Store) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	s.refreshing.Lock()
 	defer s.refreshing.Unlock()
-	if opts.WithinReadLag {
+	if opts.FromLastList {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.described(id, opts)
@@ -403,9 +405,10 @@ func (s *Store) described(id string, opts secretstore.ReadOptions) (secretstore.
 
 // Read answers the credential of the item source names. Within ReadLag of the store's last
 // List it answers the kept item, with no call, while its UpdatedAt is the one that List answered;
-// otherwise it lists the vault, and reads the item in full only where its UpdatedAt moved. It is
-// never held: its calls spend past the budget where they must. ErrNotFound for a source of another
-// vault, an item the vault no longer holds, one in its Archive, and one with no credential.
+// otherwise it lists the vault, and reads the item in full only where its UpdatedAt moved.
+// Each call spends from the reserve up to the whole budget; past that ceiling Read returns
+// ErrBudgetSpent before calling 1Password. ErrNotFound names a source of another vault,
+// an item the vault no longer holds, one in its Archive, or one with no credential.
 //
 // So a value the store kept is answered with no call to 1Password for up to ReadLag after the
 // List that read it, whatever has happened since to the item or to the service account: an

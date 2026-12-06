@@ -18,11 +18,15 @@ type outageClient struct {
 	onepassword.Client
 	now         func() time.Time
 	from, until time.Time
+	refusal     string
 }
 
 func (c outageClient) List(ctx context.Context) ([]onepassword.Overview, error) {
 	items, err := c.Client.List(ctx)
 	if err == nil && !c.now().Before(c.from) && c.now().Before(c.until) {
+		if c.refusal != "" {
+			return nil, fmt.Errorf("%w: %s", onepassword.ErrDenied, c.refusal)
+		}
 		return nil, fmt.Errorf("%w: List outage", onepassword.ErrDenied)
 	}
 	return items, err
@@ -71,7 +75,7 @@ func TestOneDayStaysInTheBudgetDuringAListOutage(t *testing.T) {
 			if at == 0 && e%2 != 0 {
 				continue
 			}
-			_, err := replicas[e%2].Describe(ctx, absentTitle, secretstore.ReadOptions{WithinReadLag: true})
+			_, err := replicas[e%2].Describe(ctx, absentTitle, secretstore.ReadOptions{FromLastList: true})
 			if !errors.Is(err, secretstore.ErrNotFound) {
 				t.Fatalf("miss-path ask during outage: %v", err)
 			}

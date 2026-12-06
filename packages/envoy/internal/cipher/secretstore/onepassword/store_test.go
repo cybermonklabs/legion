@@ -226,7 +226,7 @@ func TestADescribesReadIsWhatTheNextValueReadKeeps(t *testing.T) {
 
 // A miss-path Describe uses the last List even past ReadLag. A fresh Describe still
 // sees a write immediately, and the next List makes it visible to the miss path too.
-func TestAMissPathDescribeAnswersFromTheLastListWithinTheReadLag(t *testing.T) {
+func TestAMissPathDescribeAnswersTheLastListRegardlessOfAge(t *testing.T) {
 	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
 	fake := &onepasswordtest.Fake{Now: at.Now}
 	client := &recordingClient{Client: fake}
@@ -234,7 +234,7 @@ func TestAMissPathDescribeAnswersFromTheLastListWithinTheReadLag(t *testing.T) {
 	pending := fake.Hold(onepassword.Item{Title: testPrefix + "pending-key", Cipher: owned()})
 	list(t, store, secretstore.ReadOptions{})
 	ctx := context.Background()
-	lagged := secretstore.ReadOptions{WithinReadLag: true}
+	lagged := secretstore.ReadOptions{FromLastList: true}
 	created := fake.Hold(onepassword.Item{Title: testPrefix + "created-key", Credential: "v", Cipher: owned()})
 
 	at.Advance(onepassword.ReadLag - time.Second)
@@ -248,14 +248,14 @@ func TestAMissPathDescribeAnswersFromTheLastListWithinTheReadLag(t *testing.T) {
 		t.Errorf("Describe(%s) within ReadLag = %+v, %v; want its listing with no value", pending.Title, ls, err)
 	}
 	if n, got := client.since(lists, gets); n != 0 || len(got) != 0 {
-		t.Fatalf("Describes with WithinReadLag inside ReadLag made %d Lists and Gets %v; want no call", n, got)
+		t.Fatalf("Describes with FromLastList inside ReadLag made %d Lists and Gets %v; want no call", n, got)
 	}
 
 	if ls, err := store.Describe(ctx, created.Title, secretstore.ReadOptions{}); err != nil || !ls.HasCurrentValue {
-		t.Fatalf("Describe(%s) without WithinReadLag = %+v, %v; want the item the vault holds now", created.Title, ls, err)
+		t.Fatalf("Describe(%s) without FromLastList = %+v, %v; want the item the vault holds now", created.Title, ls, err)
 	}
 	if n, _ := client.since(lists, gets); n != 1 {
-		t.Fatalf("a Describe without WithinReadLag of a title the last List did not answer made %d Lists; want 1", n)
+		t.Fatalf("a Describe without FromLastList of a title the last List did not answer made %d Lists; want 1", n)
 	}
 
 	later := fake.Hold(onepassword.Item{Title: testPrefix + "later-key", Credential: "v", Cipher: owned()})
