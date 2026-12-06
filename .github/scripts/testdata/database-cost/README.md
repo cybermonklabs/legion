@@ -15,6 +15,22 @@ The last section lists every file.
 - Redacted: the pod's workspace directory was named for a private issue key. In pod-b8's `timeout` control (database-skips-yk6Vgn.jsonl), the two output events whose stack frames name a file under that directory write that one path element as `acme-7830`. Only that deployment-key path text is redacted: every other byte of both events, their times, actions, package and test included, and every other event of the file are as captured.
 - Anonymized: each disposition of run-47502597145/dispositions.tsv that names the pull request carrying a cost named that pull request's issue too, whose key, of a private project, is written with the neutral project key `ACME` here: `carried by #7111 (ACME-7856)` and `carried by #6073 (ACME-6363)`. The pull request numbers, and every package, job, cost, part and line, are as proposed, but the file is not a byte-exact copy of the proposed dispositions. golden/database-cost-m5ak.md, which the reader writes with that file, holds the same two dispositions.
 
+## Historical reader trees
+
+Historical reports read their workflow graph and module paths from the tree that the run tested, not from the current checkout. The harness unpacks each run's `tree.tar.gz` into its scratch directory and uses it as `--repo` for that run's reports, checks and collection. Synthetic runs still use the current checkout. The existing golden files and their numerical values are unchanged.
+
+- `run-47304795518/tree.tar.gz`: every member is copied byte-for-byte with `git show f3f6e061f920ef824361ed5f8a89dcd0a8d0f435:<path>`, from that merge-group run's head tree.
+- `run-47502597145/tree.tar.gz`: every member is copied byte-for-byte with `git show 371cd2dc2e15ed011109042f84af6819ff0663bb:<path>`. That tree is the clean result of `git merge-tree --write-tree 600918f74c58ded2a1a087812bc1ab1ac8c289af 762c16fec856a42d052e5bb61207ac46e4c3af20`, the main tip and head that the pull-request run tested (the checkout log is described under main-tip below).
+
+Each archive contains only the inputs `database_cost.py`'s `Repo` and its callers need: `.github/workflows/ci.yaml` and every local workflow its jobs call; the module files `packages/daemon/go.mod`, `packages/envoy/go.mod`, `packages/envoy/infra/go.mod` and `tools/go.mod`; `.github/ci-gates/pi-legion.py` and `.github/scripts/ci_job_reads.py` for the gate's package list; `packages/pi-legion/scripts/skill-scenarios/rig.test.ts` for the batch inventory; and `packages/envoy/internal/dispatch/legionfacts/plans_test.go` for the seed inventory. The first archive also holds `packages/envoy/scripts/backend-count.sh`, from the same head, for the harness's planted unlisted-script case. Workflow scripts that contain no `go-test-events` marker cannot affect the unlisted-script check and are omitted; probes for `go.mod` in non-module directories find no file in the source trees either.
+
+The coherent fixture is deliberately a combination of historical job metadata and instrumented pod captures, as the harness header describes. Only its scratch copy of the first tree overlays `packages/envoy/internal/dispatch/legionfacts/plans_test.go` with the existing `test-assertions/plans_test.seed-spans.go.txt`: source commit `1bc551a4be300810e9be52a76733701d20704421`, Git blob `c5eae32198ac91a048d7eaa3fbe3052e73d5ca6b`. This preserves the eight seed rows measured by the pod captures. The untouched historical-run cases keep the file from `f3f6e061`; neither archive contains the overlay.
+
+Archive members have their source bytes, sorted by path, with uid/gid 0 and mtime `2026-12-05 00:00:00Z`; GNU tar format and `gzip -n -9` make the packing reproducible. They are packed so checks over the current tree do not interpret historical workflow citations and module files as current code.
+
+The graph regression is in the called workflows: #7113 removed the trailing `private-names` jobs and their `needs` edges from `docs-site.yaml` and `ci-job-claude-envoy.yaml`. Replacing only the fixture's caller `ci.yaml` with today's file leaves the historical values 395 and 387 unchanged. Replacing those two called workflows as well reproduces the M5ak golden mismatch, docs 395→389 and claude-envoy 387→379.
+
+
 ## run-47304795518
 
 Merge-group run 47304795518 of the CI workflow, attempt 1, head f3f6e061f920ef824361ed5f8a89dcd0a8d0f435 (Appendix B items 1, 5 and 7).
@@ -617,8 +633,10 @@ The size of each file in bytes.
 - run-47304795518/jobs-page-3.json (61908)
 - run-47304795518/jobs-page-4.json (69149)
 - run-47304795518/run.json (367)
+- run-47304795518/tree.tar.gz (342454)
 - run-47502597145/attempts.tar.gz (4701608)
 - run-47502597145/dispositions.tsv (3724)
+- run-47502597145/tree.tar.gz (354745)
 - run-47502597145/users.txt (1989)
 - test-assertions/plans_test.f3f6e061.go.txt (38842)
 - test-assertions/plans_test.seed-spans.go.txt (39448)

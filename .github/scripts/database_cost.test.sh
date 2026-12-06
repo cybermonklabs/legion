@@ -39,8 +39,11 @@
 #                      it. M5a's golden, testdata/database-cost/golden/database-cost.md, is
 #                      report's output over it:
 #                        .github/scripts/database_cost.py report --into <the coherent run>
-#                          --users <its users.txt> --run 47304795518 --repo <repository root>
+#                          --users <its users.txt> --run 47304795518 --repo <coherent tree>
 #                      which this harness writes as $work/coherent and $work/users-coherent.txt.
+#                      Its reader tree uses run-47304795518/tree.tar.gz with the instrumented
+#                      plans_test.go from test-assertions/plans_test.seed-spans.go.txt overlaid
+#                      for these pod captures alone (the fixture README records its source).
 #   the historical run the directory run-47304795518/ itself, whose artifacts predate the
 #                      recorder and the reader: its leg 5 holds legionfacts's events (M5n, M5c),
 #                      its skip counter's historical artifact (M5p, M5ae), its race-impossible
@@ -53,7 +56,7 @@
 #                      testdata/database-cost/golden/database-cost-m5ak.md, is the section of the
 #                      suites of report's output over it:
 #                        .github/scripts/database_cost.py report --into <attempt-2> --users
-#                          run-47502597145/users.txt --run 47502597145 --repo <repository root>
+#                          run-47502597145/users.txt --run 47502597145 --repo <unpacked tree.tar.gz>
 #                          --second <attempt-1> --dispositions run-47502597145/dispositions.tsv
 #                          --detail $work/m5ak-detail.txt
 #                      cut by tools.py section from its "## Suites over 8 minutes and each cost on
@@ -817,6 +820,33 @@ EOF
 chmod +x "$work/bin/gh"
 export PATH="$work/bin:$PATH" GH_CALLS="$work/gh-calls.log"
 
+# The tree each historical run tested, as testdata/database-cost/ keeps it: the files the reader
+# reads there, packed in the run's tree.tar.gz (its README says which, and from which commit) and
+# unpacked here. A historical run's report, check, kept and collect read its jobs' plans, steps
+# and needs from the workflows of the tree that ran them, so a later change to ci.yaml moves no
+# figure of theirs; a synthetic run, which tools.py writes from this checkout, reads this checkout.
+tree_a="$work/tree-47304795518" tree_b="$work/tree-47502597145"
+mkdir -p "$tree_a" "$tree_b"
+tar -xzf "$historical/tree.tar.gz" -C "$tree_a"
+tar -xzf "$fixtures/run-47502597145/tree.tar.gz" -C "$tree_b"
+# The coherent run combines those historical jobs with instrumented pod captures. Only its tree
+# takes the instrumented plans_test.go that supplies the eight seed rows (the fixture README gives
+# its source); the untouched historical run keeps every file from f3f6e061.
+coherent_tree="$work/tree-coherent"
+cp -R "$tree_a" "$coherent_tree"
+cp "$fixtures/test-assertions/plans_test.seed-spans.go.txt" \
+  "$coherent_tree/packages/envoy/internal/dispatch/legionfacts/plans_test.go"
+
+# tree_of <run dir>: the repository --repo names for the run <run dir> holds, by its run.json's id.
+tree_of() {
+  case "$(jq -r .id "$1/run.json")" in
+    47304795518)
+      if [ -f "$1/coherent-fixture" ]; then echo "$coherent_tree"; else echo "$tree_a"; fi ;;
+    47502597145) echo "$tree_b" ;;
+    *) echo "$repo" ;;
+  esac
+}
+
 # reader <args...>: runs the reader from the repository root; sets out and code.
 reader() {
   set +e
@@ -825,20 +855,21 @@ reader() {
   set -e
 }
 
-# report_of <into> <users> <doc> [args...]: report into the doc; fails the harness when report fails.
+# report_of <into> <users> <doc> [args...]: report into the doc, with the run's tree (tree_of) as
+# --repo; fails the harness when report fails.
 report_of() {
   local into=$1 users=$2 doc=$3
   shift 3
-  if ! (cd "$repo" && python3 "$reader" report --into "$into" --users "$users" --run "${REPORT_RUN:-$run}" --repo "$repo" "$@") >"$doc" 2>"$doc.err"; then
+  if ! (cd "$repo" && python3 "$reader" report --into "$into" --users "$users" --run "${REPORT_RUN:-$run}" --repo "$(tree_of "$into")" "$@") >"$doc" 2>"$doc.err"; then
     echo "report failed over $into:" >&2
     cat "$doc.err" >&2
     exit 1
   fi
 }
 
-# check_of <doc> <users> <into> [args...]: sets out and code; the args (a document's --cut, --before
-# and --after) go to check as given.
-check_of() { reader check --doc "$1" --users "$2" --into "$3" --repo "$repo" "${@:4}"; }
+# check_of <doc> <users> <into> [args...]: sets out and code; the run's tree (tree_of) is --repo, and
+# the args (a document's --cut, --before and --after) go to check as given.
+check_of() { reader check --doc "$1" --users "$2" --into "$3" --repo "$(tree_of "$3")" "${@:4}"; }
 
 # put <into> <job id> <capture dir>: a pod capture as the job's artifact.
 put() {
@@ -878,6 +909,7 @@ coherent() {
     "$leg5:nosteps" "$leg2:nosteps" "$leg3:nosteps" "$leg4:nosteps" "$race5:nosteps" "$race6:nosteps" \
     "$daemon2:nosteps" "$daemon1:nosteps"
   cp "$historical/run.json" "$into/"
+  touch "$into/coherent-fixture"
   cp -R "$historical/go-test-events-$text_checks" "$historical/go-test-events-$memory" "$into/"
   tools open "$into/go-test-events-$text_checks" dispatch-api-source-guards.jsonl "$envoy/internal/dispatch/api" 900001
   tools open "$into/go-test-events-$text_checks" supervise-table.jsonl "$daemon/internal/supervise" 900002
@@ -992,7 +1024,7 @@ check "... and holds no listing of each binary" \
   "$(is "$(grep -c '^### Each binary$' "$work/split.md")" 0)"
 check "the detail file holds that listing" \
   "$(is "$(grep -c '^### Each binary$' "$work/split-detail.txt")" 1)"
-reader check --doc "$work/split.md" --users "$users" --into "$work/coherent" --repo "$repo" --detail "$work/split-detail.txt"
+reader check --doc "$work/split.md" --users "$users" --into "$work/coherent" --repo "$coherent_tree" --detail "$work/split-detail.txt"
 check "check --detail passes the split report" "$(is "$code" 0)"
 check_of "$work/split.md" "$users" "$work/coherent"
 fails_naming "check of the document alone names a table it lacks" 'the document has no table "Each binary"'
@@ -1215,7 +1247,7 @@ check "the second row's detail gives $deletion's own seed figure" \
 check "... beside the other seeds" \
   "$(is "$(tools cell "$doc" "Phase 2: the seeds of plans_test.go's tests" "seed s" "envoy-go / envoy-go (leg 5)" TestReadClosedInReadsTheClosedFactsIndex)" \
     "$(tools span-sum "$facts_dir" seed - TestReadClosedInReadsTheClosedFactsIndex)")"
-mapfile -t eight < <(tools seed-tests "$repo/packages/envoy/internal/dispatch/legionfacts/plans_test.go")
+mapfile -t eight < <(tools seed-tests "$coherent_tree/packages/envoy/internal/dispatch/legionfacts/plans_test.go")
 check "the detail lists the eight tests that call plans_test.go's seed" \
   "$(is "$(tools col "$doc" "Phase 2: the seeds of plans_test.go's tests" test | sort | tr '\n' ' ')" "$(printf '%s\n' "${eight[@]}" | sort | tr '\n' ' ')")"
 check "... which are eight" "$(is "${#eight[@]}" 8)"
@@ -1516,25 +1548,18 @@ check_of "$work/m5p.md" "$work/users-api.txt" "$into"
 fails_naming "over the historical artifact with its backend-count file and those rows removed, check names that call" \
   'runs backend-count.sh \./cmd/cipher/ \./internal/cipher/api/ and the artifact holds no backend-count-\*.jsonl'
 
-# scratch_repo <dir>: the files of the repository that check reads, copied.
+# scratch_repo <dir>: a writable copy of the coherent run's reader inputs.
 scratch_repo() {
-  local dest=$1 path
-  rm -rf "$dest"
-  for path in .github/workflows .github/ci-gates/pi-legion.py .github/scripts/ci_job_reads.py packages/envoy/go.mod \
-    packages/daemon/go.mod packages/envoy/infra/go.mod tools/go.mod packages/pi-legion/scripts/skill-scenarios/rig.test.ts \
-    packages/envoy/internal/dispatch/legionfacts/plans_test.go packages/envoy/scripts/backend-count.sh; do
-    mkdir -p "$dest/$(dirname "$path")"
-    cp -R "$repo/$path" "$dest/$path"
-  done
+  cp -R "$coherent_tree" "$1"
 }
 
 echo "M5af: the script table holds every script a ci-job step runs that writes into go-test-events"
 scratch_repo "$work/repo-af"
-cp "$repo/packages/envoy/scripts/backend-count.sh" "$work/repo-af/packages/envoy/scripts/backend-count-copy.sh"
+cp "$tree_a/packages/envoy/scripts/backend-count.sh" "$work/repo-af/packages/envoy/scripts/backend-count-copy.sh"
 awk '/^      - name: Test the database skip counter$/ {
        print "      - name: Count again"
        print "        run: packages/envoy/scripts/backend-count-copy.sh ./cmd/cipher/ -- TestEverySecretFormNamesTheSourceItUses"
-     } { print }' "$repo/.github/workflows/ci-job-envoy-go.yaml" >"$work/repo-af/.github/workflows/ci-job-envoy-go.yaml"
+     } { print }' "$tree_a/.github/workflows/ci-job-envoy-go.yaml" >"$work/repo-af/.github/workflows/ci-job-envoy-go.yaml"
 reader check --doc "$doc" --users "$users" --into "$work/coherent" --repo "$work/repo-af"
 fails_naming "a copy of backend-count.sh under another name in a step makes it fail" \
   'packages/envoy/scripts/backend-count-copy.sh, which a step of .github/workflows/ci-job-envoy-go.yaml job envoy-go-skips runs, writes into go-test-events'
@@ -1563,7 +1588,7 @@ cp -R "$historical/bun-test-reports-$pi" "$served/"
 printf 'packages/daemon/internal/api\tdeps\npackages/daemon/internal/daemon\tboth\npackages/daemon/internal/workflow\tboth\n' >"$work/users-pi.txt"
 : >"$GH_CALLS"
 started=$(date +%s)
-GH_FIXTURE="$served" GH_RATE_LIMIT_ONCE="$work/limited" reader collect --run "$run" --attempt 1 --into "$work/collected-pi" --repo "$repo"
+GH_FIXTURE="$served" GH_RATE_LIMIT_ONCE="$work/limited" reader collect --run "$run" --attempt 1 --into "$work/collected-pi" --repo "$tree_a"
 waited=$(($(date +%s) - started))
 check "collect, answered a rate limit first, waits until its reset and reads the run" "$(is "$code" 0)"
 check "... having read gh api --include rate_limit" "$(contains "$(cat "$GH_CALLS")" '^api --include rate_limit$')"
@@ -1583,7 +1608,7 @@ cp "$historical/log-$skips.txt" "$served_skips/job-$skips.log"
 cp "$tip_a" "$served_skips/job-$changes.log"
 cp -R "$historical/go-test-events-$skips" "$served_skips/"
 : >"$GH_CALLS"
-GH_FIXTURE="$served_skips" reader collect --run "$run" --attempt 1 --into "$work/collected-skips" --repo "$repo"
+GH_FIXTURE="$served_skips" reader collect --run "$run" --attempt 1 --into "$work/collected-skips" --repo "$tree_a"
 check "collect reads the skip counter's log through gh api --allow-escape-sequences" \
   "$(contains "$(cat "$GH_CALLS")" "^api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/$skips/logs\$")"
 check "... keeps it byte for byte as job-<id>.log" \
@@ -1597,7 +1622,7 @@ check "... keeps it byte for byte as job-<id>.log, and records it as downloaded"
   "$(cmp -s "$tip_a" "$work/collected-skips/job-$changes.log" && is "$(jq -r --arg id "$changes" '"\(.jobs[$id].log) \(.changes)"' "$work/collected-skips/collected.json")" "downloaded null" || echo false)"
 tools page "$work/served-nochanges" "$historical" "$changes"
 cp "$historical/run.json" "$work/served-nochanges/"
-GH_FIXTURE="$work/served-nochanges" reader collect --run "$run" --attempt 1 --into "$work/collected-nochanges" --repo "$repo"
+GH_FIXTURE="$work/served-nochanges" reader collect --run "$run" --attempt 1 --into "$work/collected-nochanges" --repo "$tree_a"
 check "collect records a changes job whose log GitHub does not serve as having none, in gh's words" \
   "$(is "$code $(jq -r --arg id "$changes" '.jobs[$id].log' "$work/collected-nochanges/collected.json")" "0 none: gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/$changes/logs exited 1: gh: Not Found (HTTP 404)")"
 check "the two runs of TestRigWorld in each batch are two executions each" \
@@ -1606,14 +1631,14 @@ rm -rf "$work/collected-pi-nobun"
 mkdir -p "$work/served-nobun"
 cp -R "$served/." "$work/served-nobun/"
 rm -r "$work/served-nobun/bun-test-reports-$pi"
-GH_FIXTURE="$work/served-nobun" reader collect --run "$run" --attempt 1 --into "$work/collected-nobun" --repo "$repo"
+GH_FIXTURE="$work/served-nobun" reader collect --run "$run" --attempt 1 --into "$work/collected-nobun" --repo "$tree_a"
 check "collect records a job with no bun report as having none" \
   "$(is "$(jq -r --arg id "$pi" '.jobs[$id].bun' "$work/collected-nobun/collected.json")" "none: no artifact bun-test-reports-$pi")"
 check_of "$work/pi.md" "$work/users-pi.txt" "$work/collected-nobun"
 fails_naming "with the bun report withheld, check names the job" \
   'pi-legion / pi-legion: the pi-legion job ran and the run holds no bun test report of it'
 rm -rf "$work/collected-refused"
-GH_FIXTURE="$served" GH_DOWNLOAD_500="go-test-events-$pi" reader collect --run "$run" --attempt 1 --into "$work/collected-refused" --repo "$repo"
+GH_FIXTURE="$served" GH_DOWNLOAD_500="go-test-events-$pi" reader collect --run "$run" --attempt 1 --into "$work/collected-refused" --repo "$tree_a"
 check "collect goes on past an artifact GitHub refuses with an HTTP 500" "$(is "$code" 0)"
 check "... and records that job's events as none, in GitHub's words" \
   "$(contains "$(jq -r --arg id "$pi" '.jobs[$id].events' "$work/collected-refused/collected.json")" "^none: GitHub refused the download of go-test-events-$pi: .*HTTP 500")"
@@ -1848,15 +1873,15 @@ check "$alone is a job that database work decides" \
 check "... and takes its corpus template first" \
   "$(is "$(tools cell "$work/m5ak.md" "Database costs on $alone" "S6 outcome" packages/envoy/internal/dispatch/api templates "corpus template")|$(contains "$(cat "$work/m5ak.md")" "$alone: .* It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/api templates (corpus template)")" \
     "take|true")"
-reader check --doc "$work/m5ak.md" --detail "$work/m5ak-detail.txt" --users "$b9/users.txt" --into "$two" --repo "$repo" --second "$one"
+reader check --doc "$work/m5ak.md" --detail "$work/m5ak-detail.txt" --users "$b9/users.txt" --into "$two" --repo "$tree_b" --second "$one"
 check "check --second passes the report" "$(is "$code" 0)"
 [ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
 cp -R "$one" "$work/m5ak-one-cut"
 tools drop-job "$work/m5ak-one-cut" "$leg3race"
-reader check --doc "$work/m5ak.md" --detail "$work/m5ak-detail.txt" --users "$b9/users.txt" --into "$two" --repo "$repo" --second "$work/m5ak-one-cut"
+reader check --doc "$work/m5ak.md" --detail "$work/m5ak-detail.txt" --users "$b9/users.txt" --into "$two" --repo "$tree_b" --second "$work/m5ak-one-cut"
 fails_naming "with $leg3race taken out of the second attempt, check names it as a job whose line it cannot read" \
   'daemon-go / daemon-go-race \(leg 3\): the job is over the bar and the second attempt holds no run of it: cannot read its line'
-reader kept --before "$two" --after "$two" --package packages/envoy/cmd/cipher --job "envoy-go / envoy-go (skip counter)" --repo "$repo"
+reader kept --before "$two" --after "$two" --package packages/envoy/cmd/cipher --job "envoy-go / envoy-go (skip counter)" --repo "$tree_b"
 check "kept reads the main tip of the pull-request run from its skip counter's log as GitHub served it" \
   "$(is "$code $(sed -n 1p <<<"$out")" "0 kept: every run of both sides merged its head into main tip $tip_a_sha")"
 
@@ -2151,7 +2176,7 @@ cp "$tip_b" "$into/job-$changes.log"
 reader kept --before "$kept_before" --after "$into" --package packages/daemon/internal/workflow --job pi-legion --repo "$repo"
 refuses_naming "an after run merged on another main tip exits 2, naming each run and its tip" \
   "^database_cost.py kept: packages/daemon/internal/workflow in pi-legion: the runs name more than one main tip: $kept_before $tip_a_sha, $into $tip_b_sha\$"
-reader kept --before "$work/coherent" --after "$work/coherent" --package packages/daemon/internal/workflow --job pi-legion --repo "$repo"
+reader kept --before "$work/coherent" --after "$work/coherent" --package packages/daemon/internal/workflow --job pi-legion --repo "$coherent_tree"
 refuses_naming "the merge group's coherent run, whose one log shows no merge commit, exits 2 naming that log" \
   "^database_cost.py kept: packages/daemon/internal/workflow in pi-legion: $work/coherent/job-$skips.log holds no .Merge <head> into <base>. line"
 

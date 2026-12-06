@@ -8,22 +8,26 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testdbcost/setunset"
 )
 
-// The template's helpers, whose only change is testdbcost's measurement (makeTemplate, with
-// makeBuild, and migrateTemplate), do the same database work with the recorder set and unset
-// (packages/envoy/testdbcost/setunset): the same values and errors, and the same statements in the
-// same order. Each copy of the binary makes a login of its own on the DatabaseURLEnv server
-// (newLogin), so no template of that login is there and makeTemplate builds one: it takes the
-// template lock, sweeps the login's unfinished builds, makes the build, migrates it
-// (migrateTemplate) and renames it. The scenario then asks makeTemplate again, which finds the
-// template, copies the template as the login (databaseOn, through testdb.DatabaseOn) and reads the
-// copy's migrations, and asks migrateTemplate to migrate a build that is not there. It prints what
-// each gave: whether the login preserves the server URL's non-secret properties, the template's
-// name, the copy's migrations and search path, and the failure's text.
-// The copy is dropped by its own cleanup (dropDatabase), and the template and the login by
-// newLogin's.
+// The template's helpers, whose only change is testdbcost's measurement (makeTemplate, with its
+// keyed drop and makeBuild, and migrateTemplate), do the same database work with the recorder set
+// and unset (packages/envoy/testdbcost/setunset): the same values and errors, and the same
+// statements in the same order. Each copy of the binary makes a login of its own on the
+// DatabaseURLEnv server (newLogin), so no template of that login is there, and an unfinished build
+// of that login's, as a process that stopped during its build leaves one (databaseOn); makeTemplate
+// then builds the template: it takes the template lock, drops any invalid template of its name,
+// drops the login's unfinished build, makes the build, migrates it (migrateTemplate) and renames
+// it. The scenario then asks makeTemplate again, which finds the template, copies the template as
+// the login (databaseOn, through testdb.DatabaseOn) and reads the copy's migrations, and asks
+// migrateTemplate to migrate a build that is not there. It prints what each gave: whether the login
+// preserves the server URL's non-secret properties, the template's name, whether the unfinished
+// build is gone, the copy's migrations and search path, and the failure's text.
+// The copy and the unfinished build are dropped by their own cleanups (dropDatabase), and the
+// template and the login by newLogin's.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{
@@ -32,6 +36,8 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 			"create cipher.storetest.template",
 			"migrate cipher.storetest.migrateTemplate",
 			"rename cipher.storetest.rename",
+			"drop cipher.storetest.invalid",
+			"drop cipher.storetest.leftover",
 			"drop cipher.storetest.dropDatabase",
 			"create testdb.DatabaseOn",
 			"drop testdb.DatabaseOn",
@@ -54,8 +60,17 @@ func templateScenario(t *testing.T) {
 		login.url.Scheme == server.Scheme, login.url.Host == server.Host,
 		login.url.Path == server.Path, login.url.RawQuery == server.RawQuery)
 
+	leftover := databaseName(t, login.databaseOn(t, "", "broker_template_build_"+loginKey(login.role())))
 	name, err := makeTemplate(login.url.String())
 	setunset.Value(t, "makeTemplate of a login with no template: %s, %v", setunset.Normalize(name), err)
+	owner, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, testdb.DatabaseURL(login.url, lockDatabase)))
+	if err != nil {
+		t.Fatalf("connect as the login: %v", err)
+	}
+	var gone bool
+	err = owner.QueryRow(ctx, "select not exists (select from pg_database where datname = $1)", leftover).Scan(&gone)
+	owner.Close(ctx)
+	setunset.Value(t, "the login's unfinished build is dropped: %t, %v", gone, err)
 	again, err := makeTemplate(login.url.String())
 	setunset.Value(t, "makeTemplate again: the same template %t, %v", again == name, err)
 
@@ -73,6 +88,68 @@ func templateScenario(t *testing.T) {
 	setunset.Value(t, "the template's copy: %d migrations, search path %s", migrations, searchPath)
 
 	setunset.Value(t, "migrateTemplate of no build: %s", setunset.Normalize(errorText(migrateTemplate(ctx, &login.url, "broker_setunset_no_build"))))
+}
+
+// A leftover build is planted as the invalid-template test plants its replacement template, but
+// held by a different login so makeTemplate cannot drop it. Each copy records the helper's
+// returned error and the leftover, then releases the session and records the successful rebuild.
+// No later setup consumes either returned template name: a changed return is a value difference,
+// not a fatal error while preparing another database. The normal copy-and-read scenario above
+// still checks the rebuilt template's contents.
+func TestTheTemplateDropReturnsTheSameFailureAndLeavesTheSameBuildWithTheRecorderSetAndUnset(t *testing.T) {
+	t.Parallel()
+	setunset.Run(t, setunset.Scenario{
+		Variables: []string{DatabaseURLEnv},
+		// The first drop always records this span, including a return-value defect that stops
+		// makeTemplate before it reaches the leftover. The happy scenario requires all its spans.
+		Spans: []string{"drop cipher.storetest.invalid"},
+		Run: func(t *testing.T) {
+			ctx := context.Background()
+			server, err := url.Parse(os.Getenv(DatabaseURLEnv))
+			if err != nil {
+				t.Fatal("the server's URL does not parse")
+			}
+			login := newLogin(t, *server, "broker_drop_setunset")
+			leftover := databaseName(t, login.databaseOn(t, "", "broker_template_build_"+loginKey(login.role())))
+			upstream, err := url.Parse(setunset.Upstream(t, DatabaseURLEnv))
+			if err != nil {
+				t.Fatal("the upstream server's URL does not parse")
+			}
+			observer, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, testdb.DatabaseURL(*upstream, lockDatabase)))
+			if err != nil {
+				t.Fatalf("connect to observe the leftover: %v", err)
+			}
+			defer observer.Close(ctx)
+			holder, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, testdb.DatabaseURL(*upstream, leftover)))
+			if err != nil {
+				t.Fatalf("hold the leftover as the server's login: %v", err)
+			}
+			defer holder.Close(ctx)
+			pid := holder.PgConn().PID()
+			describe := func(what, name string, failure error) {
+				var exists bool
+				if err := observer.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", leftover).Scan(&exists); err != nil {
+					t.Fatalf("look for the leftover: %v", err)
+				}
+				setunset.Value(t, "%s: template %q, error %s, leftover exists %t",
+					what, setunset.Normalize(name), setunset.Normalize(errorText(failure)), exists)
+			}
+			name, failure := makeTemplate(login.url.String())
+			describe("invalid template drop error", name, failure)
+			holder.Close(ctx)
+			// This is scenario setup, not helper work: wait outside the proxy until the backend
+			// ends so the next drop meets no session in either mode.
+			testwait.Until(t, "the leftover's held session to end", func() (bool, bool) {
+				var exists bool
+				if err := observer.QueryRow(ctx, "select exists (select from pg_stat_activity where pid = $1)", pid).Scan(&exists); err != nil {
+					t.Fatalf("look for the held session: %v", err)
+				}
+				return exists, !exists
+			})
+			name, failure = makeTemplate(login.url.String())
+			describe("makeTemplate after the unfinished build's session ends", name, failure)
+		},
+	})
 }
 
 // errorText is err's text, or <nil>.

@@ -11,17 +11,21 @@ import (
 	"github.com/sjawhar/envoy/testdbcost/setunset"
 )
 
-// SeedProject, SeedIssue and WriteIssue, whose only change is testdbcost's measurement, do the same
-// database work with the recorder set and unset (packages/envoy/testdbcost/setunset): the same
-// values and errors, and the same statements in the same order. In each copy of the binary the
-// scenario migrates a database of its own, seeds ACME-1 (SeedIssue, which calls SeedProject) and
-// writes ACME-2's events (WriteIssue). It prints the project and issue it read back and what
-// WriteIssue answered.
+// SeedProject, SeedIssue, WriteIssue and WriteProductionShape, whose only change is testdbcost's
+// measurement, do the same database work with the recorder set and unset
+// (packages/envoy/testdbcost/setunset): the same values and errors, and the same statements in the
+// same order. In each copy of the binary the scenario migrates a database of its own, seeds ACME-1
+// (SeedIssue, which calls SeedProject) and writes ACME-2's events (WriteIssue); then it migrates a
+// second database, seeds the project there (SeedProject) and writes the production shape at its
+// least scale (WriteProductionShape), whose issues would collide with the first database's ACME-1
+// and ACME-2. It prints the project and issue it read back, what WriteIssue answered and what the
+// production shape wrote.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{
 		Variables: []string{"DISPATCH_TEST_DATABASE_URL"},
-		Spans:     []string{"seed textversionstest.SeedProject", "seed textversionstest.SeedIssue", "seed textversionstest.WriteIssue"},
+		Spans: []string{"seed textversionstest.SeedProject", "seed textversionstest.SeedIssue", "seed textversionstest.WriteIssue",
+			"seed textversionstest.WriteProductionShape"},
 		Run: func(t *testing.T) {
 			ctx := context.Background()
 			database, err := store.Open(ctx, testdb.DatabaseOn(t, os.Getenv("DISPATCH_TEST_DATABASE_URL"), "", "textversions_setunset"))
@@ -47,6 +51,19 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 			}
 			written := WriteIssue(t, database, events.NewBroker(), 2)
 			setunset.Value(t, "WriteIssue: %+v", written)
+
+			shaped, err := store.Open(ctx, testdb.DatabaseOn(t, os.Getenv("DISPATCH_TEST_DATABASE_URL"), "", "textversions_setunset_shape"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer shaped.Pool.Close()
+			if err := shaped.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			SeedProject(t, shaped)
+			shape := WriteProductionShape(t, shaped, events.NewBroker(), shapeSpecials)
+			setunset.Value(t, "WriteProductionShape: %d issues, %d events, %d differing versions, halved version %d, no-markdown version %d",
+				len(shape.Issues), shape.Events, len(shape.Differing), shape.Halved.Number, shape.NoMarkdown.Number)
 		},
 	})
 }

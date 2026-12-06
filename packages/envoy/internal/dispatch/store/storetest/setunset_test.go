@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testdbcost/setunset"
 )
@@ -30,14 +33,20 @@ var setUnsetFilled = Filled{
 
 // The harness's helpers, whose only change is testdbcost's measurement, do the same database work
 // with the recorder set and unset (packages/envoy/testdbcost/setunset): the same values and errors,
-// and the same statements in the same order. In each copy of the binary the scenario makes Open's
-// template (makeTemplate, migrateWithThisTree) and a clone of it (createTestDatabase), Empty's
-// database, an OpenFrom template and its clone, an OpenFrom template whose migrate fails, a clone
-// of a template that is not there, and a filled template (makeFilled) and its clone; each step's
-// database is dropped by its test's cleanup (dropDatabase, goDrop, dropThenForce), and the
-// scenario drops three of the templates the way Run does and leaves Open's to Run's own teardown.
-// It prints what each helper gave: the database's migrations, settings and rows, each failure's
-// text, and whether each database is gone after its drop.
+// and the same statements in the same order. In each copy of the binary TestMain finds Open's
+// template, the server's, which this test's own binary resolved before it (serverTemplate's reused
+// path). The scenario then builds a server template of a scheme of its own with this tree's runner
+// (serverTemplate's build path: buildUnderLock's drop of an invalid template of its name, the drop
+// of an unfinished build it planted (dropUnfinishedBuilds), the build (makeBuild,
+// migrateWithThisTree), the rename, and the sweep of an unheld template of the scheme it planted
+// (sweepEach)), and has a second template connection find it (the reused path). It makes a clone
+// of Open's template (createTestDatabase), Empty's database, an OpenFrom template (makeTemplate)
+// and its clone, an OpenFrom template whose migrate fails, a clone of a template that is not
+// there, and a filled template (makeFilled) and its clone; each step's database is dropped by its
+// test's cleanup (dropDatabase, goDrop, dropThenForce), and the scenario drops three of the
+// templates the way Run does and leaves Open's, the server's, which Run never drops. It prints
+// what each helper gave: the database's migrations, settings and rows, each failure's text, and
+// whether each database is gone after its drop.
 //
 // Each step waits for the drops its cleanups started (shared.drops) before the next, so the admin
 // pool runs one statement at a time in one order in both modes. Before a step ends it closes its
@@ -50,7 +59,12 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 		Variables: []string{DatabaseURLEnv},
 		Spans: []string{
 			"create storetest.makeTemplate",
+			"create storetest.serverTemplate",
 			"migrate storetest.migrateWithThisTree",
+			"rename storetest.serverTemplate",
+			"drop storetest.invalidTemplate",
+			"drop storetest.dropUnfinishedBuilds",
+			"drop storetest.sweep",
 			"create storetest.clone",
 			"create storetest.Empty",
 			"prepare storetest.OpenFrom",
@@ -108,6 +122,67 @@ func helpersScenario(t *testing.T) {
 			what, setunset.Normalize(database.Pool.Config().ConnConfig.Database), migrations, options, settings, projects)
 	}
 	var name string
+
+	t.Run("the server's template", func(t *testing.T) {
+		ready(t)
+		// The scheme's names, build lock and hold carry hex after an underscore, which the
+		// comparison reads as <hex>, so each copy's random tag compares equal.
+		tag := randomHex(t, 4)
+		s := scheme{prefix: "storetest_row_" + tag + "_", buildClass: "storetest_row_build_" + tag, holdClass: "storetest_row_hold_" + tag}
+		digest, err := openSet.digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Planted on the server itself, which the comparison does not read: an unfinished build of
+		// the scheme's, and a template of the scheme of another digest that no process holds.
+		login := currentLogin(t, observer)
+		leftover := randomName(t, s.buildPrefix(login))
+		other := s.templateName(strings.Repeat("0", 64), login)
+		createRowDatabase(t, observer, leftover)
+		createRowDatabase(t, observer, other)
+		testcleanup.Add(t, func() { dropDatabases(t, observer, rowDatabases(t, observer, s.prefix)...) })
+		// endSessionsOn polls until no client session is on the build, a number of times the clock
+		// decides: the migrate waits on the server itself until its own sessions have ended, so the
+		// first look finds none in both modes.
+		migrate := func(databaseURL string) error {
+			err := migrateWithThisTree(databaseURL)
+			build := databaseOf(t, databaseURL)
+			testwait.Until(t, "the migrate's sessions on "+build+" to end", func() (int, bool) {
+				var sessions int
+				if err := observer.QueryRow(ctx, "select count(*) from pg_stat_activity where datname = $1 and backend_type = 'client backend'", build).Scan(&sessions); err != nil {
+					t.Fatalf("count the sessions on %s: %v", build, err)
+				}
+				return sessions, sessions == 0
+			})
+			return err
+		}
+		// Unbounded, so the wait for the build lock sets no lock_timeout, whose value the clock
+		// decides.
+		built, made, swept, err := serverTemplate(rowTemplateConn(t, shared.server), s, digest, migrate, time.Time{}, false)
+		setunset.Value(t, "serverTemplate, the build path: %s, made %t, swept %s, %v",
+			setunset.Normalize(built), made, setunset.Normalize(strings.Join(swept, ",")), err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setunset.Value(t, "the unfinished build is dropped: %t, the unheld template is swept: %t",
+			!databaseExists(t, observer, leftover), !databaseExists(t, observer, other))
+		copied := cloneRowTemplate(t, observer, s, built)
+		conn, err := pgx.Connect(ctx, databaseURL(urlOf(t, setunset.Upstream(t, DatabaseURLEnv)), copied))
+		if err != nil {
+			t.Fatalf("connect to the clone of the built template: %v", err)
+		}
+		var migrations int
+		var options string
+		err = conn.QueryRow(ctx, `select (select count(*) from schema_migrations),
+			(select coalesce(array_to_string(reloptions, ','), '') from pg_class where oid = 'embeddings'::regclass)`).Scan(&migrations, &options)
+		conn.Close(ctx)
+		if err != nil {
+			t.Fatalf("describe the clone of the built template: %v", err)
+		}
+		setunset.Value(t, "the built template: %d migrations, embeddings (%s)", migrations, options)
+		found, made, _, err := serverTemplate(rowTemplateConn(t, shared.server), s, digest, migrate, time.Time{}, false)
+		setunset.Value(t, "serverTemplate, the reused path: the same template %t, made %t, %v", found == built, made, err)
+	})
 
 	t.Run("Open", func(t *testing.T) {
 		database := Open(t)
@@ -169,7 +244,7 @@ func helpersScenario(t *testing.T) {
 	t.Run("a clone of no template", func(t *testing.T) {
 		failure := fatalOf(t, func(t testing.TB) {
 			ready(t)
-			clone(t, "storetest_setunset_no_template")
+			clone(t, "storetest_setunset_no_template", nil)
 		})
 		setunset.Value(t, "a clone of no template: %s", setunset.Normalize(failure))
 	})

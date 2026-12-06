@@ -12,27 +12,32 @@
 // of every other test of every package of the run, and the tests of a package could not run at
 // once.
 //
-// Dispatch's storetest and the daemon's testpg each make a template of the test binary's own and
-// drop it, and their clones, in the package's TestMain. This harness differs in three ways:
-//   - The template is its login's on the server, not the binary's, and nothing drops it: every
-//     broker test binary of a run, and of every later run of the same migration set on that
-//     server, that connects as one login copies that login's one template, so no binary owns it,
-//     and none could drop it while another copies it. There is one template per login and
-//     migration set, owned by that login, because Postgres copies a database only for its owner,
-//     for a superuser, or where the database is marked a template, and a copy keeps its template's
-//     owner of schema and tables: another login's template refuses the copy, and even marked a
-//     template it hands the copy a schema and tables that login owns. CI gives each job a server
-//     of its own. A server that outlives runs (a dev box's) keeps one template per login and
-//     migration set, which drop database reclaims when no run is using it. The name comes from
-//     the embedded migration files (store.MigrationsDigest) and the login alone, so a change to
-//     how Migrate applies them that leaves the files as they are reuses the template the earlier
-//     code built; drop it there to build it again.
+// The daemon's testpg makes a template of the test binary's own and drops it, and its clones, in
+// the package's TestMain. Dispatch's storetest does the same for a template its package makes of
+// its own (OpenFrom's, a Filled's), but Open's template is its login's on the server, one per
+// login and migration set, as this harness's is. This harness differs from Dispatch's in two
+// ways:
+//   - Nothing drops the template, where a process that builds Dispatch's Open template drops each
+//     other dispatch_shared_v1_ template of its login that no running test process holds, and
+//     never a broker_template_ one: every broker test binary of a run, and of every later run of
+//     the same migration set on that server, that connects as one login copies that login's one
+//     template, so no binary owns it, and none could drop it while another copies it. There is one
+//     template per login and migration set, owned by that login, because Postgres copies a
+//     database only for its owner, for a superuser, or where the database is marked a template,
+//     and a copy keeps its template's owner of schema and tables: another login's template refuses
+//     the copy, and even marked a template it hands the copy a schema and tables that login owns.
+//     CI gives each job a server of its own. A server that outlives runs (a dev box's) keeps one
+//     template per login and migration set, which drop database reclaims when no run is using it.
+//     The name comes from the embedded migration files (store.MigrationsDigest) and the login
+//     alone, so a change to how Migrate applies them that leaves the files as they are reuses the
+//     template the earlier code built; drop it there to build it again.
 //   - A test drops its own database in its own cleanup and waits for the drop's checkpoint, where
 //     Dispatch's drops run in the background and its TestMain waits for them: no package of the
 //     broker needs a TestMain for its databases, so nothing would wait for a drop left running.
-//   - This harness owns one admin pool per test binary for BROKER_TEST_DATABASE_URL: that login
-//     and database outlive the binary. Calls to testdb.DatabaseOn use direct connections so they
-//     cannot keep a temporary login or admin database open.
+//
+// This harness owns one admin pool per test binary for BROKER_TEST_DATABASE_URL: that login and
+// database outlive the binary. Calls to testdb.DatabaseOn use direct connections so they cannot
+// keep a temporary login or admin database open.
 //
 // A test binary that -timeout ends leaves the databases of the tests it was running behind
 // (broker_test_<hex>), as every harness here does on a kill; on a long-lived server they are
@@ -115,22 +120,22 @@ const testSchema = "broker_test"
 // URL of another login is another key, so each login's call finds that login's own template.
 var templates sync.Map
 
-// templateLockKey is the session advisory lock under which a process that finds no template of its
-// login (template) looks for it again, since another process may have finished it meanwhile, and
-// when it is still missing sweeps its login's unfinished builds and builds it. A template a process
-// finds before it takes the lock it uses without the lock: a database of the template's name
-// appears only through the rename that ends a build, once the build is whole, so a binary of one
-// login never waits on another login's build when its own template is there. Every broker test
-// binary of a run, and of every other run on the server, whatever its login, may ask at once.
+// templateLockKey is the session advisory lock a process takes when it finds no valid template
+// for its login (template). It looks again under the lock because another process may have
+// finished the template in the meantime. If it is still missing or invalid, the process drops
+// any invalid template, sweeps its login's unfinished builds, and builds the template. A database
+// of the template's name appears only through the rename that ends a build, so a valid one is
+// complete and is used without the lock.
+// Every broker test binary of a run, and of every other run on the server, whatever its login,
+// may ask at once.
 // Postgres keeps an advisory lock per database, so the lock is taken on a connection to the
 // server's postgres database (lockDatabase), whatever database the server's URL names, and under
 // the same key for every login: two binaries that name the same server through different
 // databases, or as different logins, take the one lock. Builds are swept per login: the sweep of
-// unfinished builds below drops every build of its own login it finds, which under the server's one
-// lock is never one another process is building, and leaves every other login's, which only that
-// login may drop. A process waits for the lock through the shared wait (takeTemplateLock), so one
-// behind a process that holds it and never gives it back fails naming the lock 30 s before the
-// test binary's deadline, not at go test's alarm.
+// unfinished builds below drops only builds of its own login. The sweep runs under the server's
+// one template lock, which every build takes, so no other process starts a build while it runs.
+// If a holder never releases the lock, the shared wait (takeTemplateLock) fails naming the lock
+// 30 s before the test binary's deadline, not at go test's alarm.
 const templateLockKey = "envoy broker storetest template"
 
 // lockDatabase is the database of the server templateLockKey is taken in: one every Postgres
@@ -143,13 +148,12 @@ const lockDatabase = "postgres"
 // store.MigrationsDigest>_<loginKey of the login>, owned by that login (a copy of a database
 // another login owns is refused, the package comment says why), migrated once by the first
 // process of that login to ask and left on the server for the next run of the same migration set.
-// It uses that database when it exists, without taking templateLockKey. Otherwise it takes the
-// lock, waiting for it through the shared wait (takeTemplateLock), whose give-up fails t naming
-// the lock, and looks again, and under the lock, where the template is still missing, it drops
-// what a process of the same login that died while building left, builds the template under a
-// name of its own, migrates it and closes it to connections (a database anyone is connected to
-// cannot be copied), and only then renames it, so a database of the template's name is always a
-// whole one.
+// It uses that database without the lock when it exists and is valid (datconnlimit <> -2).
+// Otherwise it takes templateLockKey through the shared wait (takeTemplateLock), whose give-up
+// fails t naming the lock, and looks again. If there is still no valid template, it drops any
+// invalid template and sweeps the login's unfinished builds. It builds under a separate name,
+// migrates it and closes it to connections (a database anyone is connected to cannot be copied).
+// Only then does it rename the build to the template's name.
 func template(t testing.TB, raw string) string {
 	t.Helper()
 	entry, _ := templates.LoadOrStore(testdb.ServerKey(raw), sync.OnceValues(func() (string, error) { return makeTemplate(raw) }))
@@ -177,8 +181,9 @@ func loginKey(login string) string {
 //
 // It times its work as testdbcost spans of no test's: a template another process made is a create
 // span marked reused, from before its connection until it found the template, its wait for the
-// lock included; the drop of each unfinished build is a drop span, the build a create span of its
-// own (makeBuild), and the rename that ends the build a rename span naming both names.
+// lock included; the drop of an invalid template of the template's name and that of each
+// unfinished build are drop spans, the build a create span of its own (makeBuild), and the rename
+// that ends the build a rename span naming both names.
 func makeTemplate(raw string) (string, error) {
 	digest, err := store.MigrationsDigest()
 	if err != nil {
@@ -205,11 +210,13 @@ func makeTemplate(raw string) (string, error) {
 	key := loginKey(login)
 	name := "broker_template_" + digest[:16] + "_" + key
 	builds := "broker_template_build_" + key
-	// find answers name where the template is on the server, and "" where it is not. A template it
-	// finds ends the reused span: another process made it, and this one only waited to find it.
+	// An interrupted drop database leaves its row with datconnlimit = -2 (Postgres 16, and 15.4,
+	// 14.9, 13.12, 12.16 and 11.21). find treats that invalid database as missing and returns "". A
+	// template it finds ends the reused span: another process made it, and this one only waited to
+	// find it.
 	find := func() (string, error) {
 		var exists bool
-		if err := conn.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", name).Scan(&exists); err != nil {
+		if err := conn.QueryRow(ctx, "select exists (select from pg_database where datname = $1 and datconnlimit <> -2)", name).Scan(&exists); err != nil {
 			return "", fmt.Errorf("look for the template: %w", err)
 		}
 		if !exists {
@@ -219,7 +226,9 @@ func makeTemplate(raw string) (string, error) {
 		reused.End(nil)
 		return name, nil
 	}
-	// A database of the template's name is a whole one, so one found here is used without the lock.
+	// A database of the template's name appears only through the rename that ends a build, so a
+	// valid one is complete and is used without the lock. An interrupted drop leaves an invalid
+	// one, which find skips and the build under the lock replaces.
 	if found, err := find(); err != nil || found != "" {
 		return found, err
 	}
@@ -232,11 +241,23 @@ func makeTemplate(raw string) (string, error) {
 	if found, err := find(); err != nil || found != "" {
 		return found, err
 	}
-	// Builds only happen under the lock, which is the server's, so any build of this login on the
-	// server now is one whose process died before it renamed it. The sweep is the login's own: it
-	// reads only the databases this login owns that bear its builds' name, since only a database's
-	// owner or a superuser may drop it, and another login's leftover is that login's to drop when it
-	// next builds, even where this login is a superuser.
+	// drop drops database, timed as a drop span of key.
+	drop := func(key, database string) error {
+		span := testdbcost.Start(nil, "drop", key, testdbcost.String("database", "template"), testdbcost.DB(database))
+		_, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{database}.Sanitize()+" with (force)")
+		span.End(err)
+		return err
+	}
+	// No valid template exists under the template lock, so any database of this name was left
+	// invalid by an interrupted drop. Postgres refuses to copy it or connect to it, and its name
+	// would block the final rename.
+	if err := drop("cipher.storetest.invalid", name); err != nil {
+		return "", fmt.Errorf("drop the invalid template %s: %w", name, err)
+	}
+	// A build can remain on the server if its process died before renaming it, a build step failed
+	// while its process lived on, or the connection holding the lock was lost. Sweep only databases
+	// this login owns that bear its builds' name. Only the owner or a superuser can drop a database,
+	// and another login's leftover is that login's to drop when it next builds.
 	rows, err := conn.Query(ctx, `select datname from pg_database
 		where datdba = (select oid from pg_roles where rolname = current_user) and starts_with(datname, $1)`, builds+"_")
 	if err != nil {
@@ -247,10 +268,7 @@ func makeTemplate(raw string) (string, error) {
 		return "", fmt.Errorf("list unfinished template builds: %w", err)
 	}
 	for _, leftover := range leftovers {
-		drop := testdbcost.Start(nil, "drop", "cipher.storetest.leftover", testdbcost.String("database", "template"), testdbcost.DB(leftover))
-		_, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{leftover}.Sanitize()+" with (force)")
-		drop.End(err)
-		if err != nil {
+		if err := drop("cipher.storetest.leftover", leftover); err != nil {
 			return "", fmt.Errorf("drop the unfinished template build %s: %w", leftover, err)
 		}
 	}
