@@ -874,7 +874,7 @@ func githubEnvelopeData(t *testing.T, topic, payload string) []byte {
 // intakeKeyWithoutWindow is intakeKey of an intake with the merge window off, for a test that
 // hands a durable its key function.
 func intakeKeyWithoutWindow(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
-	return intakeKey(msg, nil)
+	return intakeKey(msg, nil, nil)
 }
 
 // The repository a message's subject names decides whether the intake wants it: the one the
@@ -1031,7 +1031,7 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 			if tc.windowOff {
 				repos = nil
 			}
-			key, envelope, wanted := intakeKey(&natsgo.Msg{Subject: tc.subject, Data: data}, repos)
+			key, envelope, wanted := intakeKey(&natsgo.Msg{Subject: tc.subject, Data: data}, repos, nil)
 			if wanted != tc.wanted || key != tc.key {
 				t.Fatalf("intakeKey(%s) = key %q, wanted %t; want key %q, wanted %t", tc.subject, key, wanted, tc.key, tc.wanted)
 			}
@@ -1082,7 +1082,7 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode the envelope of %s: %v", item.Topic, err)
 		}
-		if key, _, wanted := intakeKey(&natsgo.Msg{Subject: item.Topic, Data: data}, nil); wanted {
+		if key, _, wanted := intakeKey(&natsgo.Msg{Subject: item.Topic, Data: data}, nil, nil); wanted {
 			keys[key]++
 		}
 	}

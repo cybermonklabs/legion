@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -300,7 +301,7 @@ func TestIntakeWritesTheDeployedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the envelope: %v", err)
 	}
-	handled, err := intake.route(ctx, &settings, string(envelope))
+	handled, err := intake.route(ctx, &settings, &contracts.Envelope{Payload: string(envelope)})
 	if err != nil || !handled {
 		t.Fatalf("route the deploy run's envelope = (%v, %v), want handled without error", handled, err)
 	}
