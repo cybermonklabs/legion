@@ -209,9 +209,7 @@ const sessionsThinking = "xhigh"
 const sessionsRunBound = 8 * time.Minute
 
 // sessionsGrace is how long a run waits, once the sessions whose work it reads have settled, for a
-// message one of them sent to show in its recipient's transcript. How long a session must stay
-// settled, sessionsSettle, is beside the read that decides it (sessionsQuietRead,
-// approved_version_news_transcript_test.go).
+// message one of them sent to show in its recipient's transcript.
 const sessionsGrace = 30 * time.Second
 
 // The words each document is written with and changed to. The id of the one check of A4's child,
@@ -764,16 +762,10 @@ func (r *sessionsRun) settled(member *sessionsMember, role claim.Role) bool {
 	return r.until(r.deadline, func() bool { return r.quiet(member, role, &since) })
 }
 
-// quiet reads role's claim on member once, with the activity report its current launch sent last
-// where it runs a process, and answers whether it has held no task, stood out of a turn and run no
-// background work not known to have ended, for sessionsSettle, since *since, the first read that
-// found it so (zero while it is busy): sessionsQuietRead decides. An async job or a subagent the
-// session runs between its turns, no report of that launch, and a report read before its latest
-// turn started keep it busy, so a session idle over its own background work never settles, and
-// the report that the work ended starts a whole wait of its own. The report is the store's (r.st),
-// the record the activity route writes, at the launch the listing names. A read of the store that
-// fails fails the run's harness. A wait that also watches for something else polls it beside its
-// own read.
+// quiet reads role's claim on member and applies sessionsQuietRead's completion rule with the
+// current launch's activity report from r.st, written by the activity route. *since tracks the
+// settle interval. A failed store read fails the run's harness. A wait that also watches for
+// something else polls quiet beside its own read.
 func (r *sessionsRun) quiet(member *sessionsMember, role claim.Role, since *time.Time) bool {
 	r.t.Helper()
 	quiet, err := sessionsQuietRead(r.claim(r.token(member, role)), r.st.ClaimActivity, time.Now, since)
@@ -781,17 +773,6 @@ func (r *sessionsRun) quiet(member *sessionsMember, role claim.Role, since *time
 		r.t.Fatal(err)
 	}
 	return quiet
-}
-
-// boundStop explains why managed work prevented completion when the merger run's bound passed.
-// A failed store read fails the harness, rather than counting as settled or as a prompt verdict.
-func (r *sessionsRun) boundStop(member *sessionsMember, role claim.Role) string {
-	r.t.Helper()
-	why, err := sessionsBoundStop(r.claim(r.token(member, role)), r.st.ClaimActivity, r.s.bound)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return why
 }
 
 // until polls ready every two seconds until it holds or until is past, and answers whether it held.

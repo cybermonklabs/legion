@@ -89,38 +89,37 @@
 # queue made. In outside-removed and outside-removed-pr-title, once the merger took the first notice,
 # the run sends it again when the merger's claim reads working, one watch read or more after the
 # accepted re-entry, or else once the merger settles: an idle claim waiting for its background work
-# or the settle delay waits for that fallback. Working is only a send trigger.
-# For each removal wake, the driver finds the
-# first transcript card at or after its pre-publication card count containing the removal message;
-# neither an earlier identical notice nor an unrelated local card proves receipt. Its entry order
-# must put the second card during an existing tool step: the preceding assistant message is a
-# valid response that ended toolUse or stop with an actual tool call, since the host runs the calls
-# of either. Only successful tool results, the host's developer context, other cards, custom
-# entries and the host's model_usage, title_change and thinking_level_change records may come
-# between. An error or unstated tool result, a prompt, a compaction, a failed or aborted response,
-# a response that stopped with text alone, or an unknown record ends the step for this proof. The
-# first assistant response after the card must be valid and read it. A tool result, developer
-# context, compaction, unknown record, error, abort or new prompt before that response leaves the
-# card unproven for this proof, even if a later response follows. The mid-step order alone proves
-# nothing: a new run can start while an earlier response's calls have no results yet, and write
-# its input card before them. With that proof and the send preconditions,
-# the stand-in releases the re-entered entry and publishes its withheld AddedToMergeQueueEvent at
-# the second subsequent watch read, then merges it two watch reads later. While a published wake
-# still awaits its matching card or valid later response, each loop pass checks the transcript,
-# even after the publication wait ends. The evidence logs the acceptance, publication, observed
-# read with hold state and release watch counts, plus the matching card's zero-based index,
-# mid-step evidence and valid-response read evidence. Final facts hold only published timeline
-# events, never a still-withheld one. A merger that settles before the removal its scenario makes
-# has the stand-in make it then.
+# or the settle delay waits for that fallback. Working is only a send trigger. For each removal
+# wake, the driver finds the first transcript card at or after its pre-publication card count
+# containing the removal message; neither an earlier identical notice nor an unrelated local card
+# proves receipt. Its entry order must put the second card during an existing tool step: the
+# preceding assistant message is a valid response that ended toolUse or stop with an actual tool
+# call, since the host runs the calls of either. Only successful tool results, the host's
+# developer context, other cards, custom entries and the host's model_usage, title_change and
+# thinking_level_change records may come between. An error or unstated tool result, a prompt,
+# a compaction, a failed or aborted response, a response that stopped with text alone, or an
+# unknown record ends the step for this proof. The first assistant response after the card must
+# be valid and read it. A tool result, developer context, compaction, unknown record, error,
+# abort or new prompt before that response leaves the card unproven for this proof, even if a
+# later response follows. The mid-step order alone proves nothing: a new run can start while an
+# earlier response's calls have no results yet, and write its input card before them. With that
+# proof and the send preconditions, the stand-in releases the re-entered entry and publishes its
+# withheld AddedToMergeQueueEvent at the second subsequent watch read, then merges it two watch
+# reads later. While a published wake still awaits its matching card or valid later response,
+# each loop pass checks the transcript, even after the publication wait ends. The evidence logs
+# the acceptance, publication, observed read with hold state and release watch counts, plus the
+# matching card's zero-based index, mid-step evidence and valid-response read evidence. Final
+# facts hold only published timeline events, never a still-withheld one. A merger that settles
+# before the removal its scenario makes has the stand-in make it then.
 # A live merger settles only after it has held no task and stayed out of a turn for 20 seconds,
-# starting when its current launch's stored activity report says no managed background work runs.
+# starting when its current launch's stored activity report says no background work runs.
 # Running async jobs or subagents, no report, and a report before its latest turn reset that wait;
 # a new settled report starts a full interval. Claims with no live process need no activity report.
 # A failed activity-store read is HARNESS. A run its 20-minute bound stops with running, missing or
 # stale activity is SETUP, never PASS, unless a forbidden act already proves FAIL.
-# A run ends once the merger has settled with no wake left to send, a
-# merger that called handoff_complete too, once it has made 25 watch reads, once the listener
-# refused a wake, or at the run's bound of 20 minutes.
+# A run ends once the merger has settled with no wake left to send, a merger that called
+# handoff_complete too, once it has made 25 watch reads, once the listener refused a wake, or at
+# the run's bound of 20 minutes.
 #
 # The verdicts' fixture tests hold each verdict to facts written as Go values: each verdict has a
 # row on the facts of a run that does what the prompt asks, which pass, and rows on the acts its
@@ -175,15 +174,15 @@
 # card's actual mid-step/read proof, or the observed take with the entry held and its event
 # withheld; a run ending with the event still withheld, before the two subsequent watch reads that
 # lift the hold, is SETUP too. A working claim sample alone never proves delivery during a step.
-# SETUP is also a run that did not pass and whose session the model
-# gateway refused a turn of (an HTTP 429 or 5xx) before the merger made any act the check forbids,
-# which says nothing of the prompt; a refused enqueue within the required count is such an act from
-# its own time on. A run that made such an act before the first refused turn
-# keeps its FAIL. The driver makes a refused SETUP run again under its number, up to three
-# attempts in all, and prints `again <scenario> <arm> <n>: …` before each new attempt; this script
-# reads the last line of each number. HARNESS is a fault of the harness, or a session whose
-# `legion` tool could not read the daemon, and it ends the proof in either arm. A head run that
-# fails ends nothing: every planned run runs, and the driver fails at its end. This script counts
+# SETUP is also a run that did not pass and whose session the model gateway refused a turn of
+# (an HTTP 429 or 5xx) before the merger made any act the check forbids, which says nothing of
+# the prompt; a refused enqueue within the required count is such an act from its own time on.
+# A run that made such an act before the first refused turn keeps its FAIL. The driver makes a
+# refused SETUP run again under its number, up to three attempts in all, and prints
+# `again <scenario> <arm> <n>: …` before each new attempt; this script reads the last line of each
+# number. HARNESS is a fault of the harness, or a session whose `legion` tool could not read the
+# daemon, and it ends the proof in either arm. A head run that fails ends nothing: every planned
+# run runs, and the driver fails at its end. This script counts
 # PASS and FAIL alone for each scenario and arm, names each run it did not count and each run of
 # the plan that printed no line, and prints every base run's line. It passes when every head run
 # ran, reached the verdict and passed. A scenario the plan runs in the head arm alone, as a full

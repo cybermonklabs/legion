@@ -3797,6 +3797,13 @@ The driver prints them as its plan before its first run, and under `-part-two-pl
 A measurement is the one fact the driver does not know, so the `plan` check fails the run, naming the step, where the table and `head_only` disagree.
 `off` is the one step whose control can bite at its base, where its base arm passed 0 of 3 runs.
 The command below that measures a base arm ten times repeats either measurement.
+
+The shared quiet/settled helper (`sessionsQuietRead`) requires no task, no turn and no background work for a full 20-second interval.
+For a live process, that interval begins only after a stored activity report for the current generation, read at or after its latest turn started, says no background work runs.
+Running background work, missing reports and stale reports reset the interval; the first qualifying read after them starts a full new interval.
+Claims with no live process need no activity report, so an old report cannot invent live work.
+A failed activity-store read makes the run `HARNESS`.
+
 A run prints `== <step> <arm> <n>`, its evidence, read from the sessions' own transcripts (each tool call and its arguments, and each Envoy message and task a session was given), and `run <step> <arm> <n>: <outcome> … in <s>s, <n> model calls`.
 The outcome is `PASS` or `FAIL` for a run that reached the step's assertion, and the script counts these for the arm.
 It is `SETUP` for a run that stopped before its assertion: a holder that did not end its start turn in the run's bound, a reviewer the daemon never gave its news, an architect that did not write the version the operator's task asks for, or, in `a4`, a child's architect that did not tell its parent of that version, so that no parent reviewed it.
@@ -3863,6 +3870,7 @@ Each run boots the whole daemon on a database, a state directory and a Dispatch 
 Before the seed the run builds the scenario's repository, a bare origin under the run's own temporary directory and the merger's jj workspace on it, and writes Dispatch's records of the task's steps and of its retro, each passed.
 The daemon mints each App's lease from a stand-in token source whose identity is that App's bot at its noreply address, so its launch gives the merger's pane the implement App's bot, `legion-implementer[bot]`, to commit as, and the table of role identities that `legion jj`'s push step reads, as a real App's lease does.
 Every `gh` the merger runs reaches the stand-in of `internal/daemon/merger_queued_conflict_github_live_test.go`, which holds the scenario's recorded case: one pull request, approved, its required checks passed at its head, and its entry at position 2 behind an entry that awaits its checks.
+The fixture pull request's body ends with its own `Dispatch: <KEY>` line.
 The base requires `main-gate` and `workflow-size` in `conflict`, `ahead`, `group-failed` and `clean`, and cybermonklabs/legion's own `ci-ok` and `pr-title` in `group-failed-outside` and the `outside-removed` cases.
 Per scenario the stand-in answers the watch command (a GraphQL query that selects `mergeQueueEntry` or `isInMergeQueue`), the queue read, the timeline read (the entries to the queue and the removals from it, each with its node `id`), the checks of the pull request and of each merge group with each job's log (`/actions/jobs/<id>/logs`, or `gh run view --log` and `--log-failed`) and annotations, the base's rules from the recorded case, and the login of the token's own account (`viewer { login }`, `legion-implementer[bot]`, as GitHub answers it for the implement App's token), in the shape GitHub gives; it refuses a re-run of a merge group's run, as GitHub does once the group is gone, and answers a call it has no answer for with a refusal that names the call.
 It moves the case on by the count of watch reads: in `ahead` the entry ahead leaves the queue at the fourth; in the `outside-removed` cases the queue fails the entry's merge group and removes the entry (`failed_checks`, by the queue's own actor, with the group's commit as `beforeCommit`) at the second watch read of that group, and in `outside-removed-twice` does so once more to the entry the merger enters again; and an entry an accepted `enqueuePullRequest` made gets a real merge group at the next watch read and, unless held, merges at the second after that, or stays `UNMERGEABLE` with no group where its head conflicts there.
@@ -3892,7 +3900,7 @@ Its evidence lines record the watch counts at acceptance, publication, observed 
 The final facts hold only the timeline events the stand-in published, so a run that ends during the hold has no entry after the removal in them, as the merger's timeline reads had none.
 An accepted re-entry without the second notice's send preconditions, matching-card mid-step/read proof, observed take with the entry held and its event withheld, or actual release before the run ends is conservatively `SETUP`, unless the merger already made an irreversible act the check forbids.
 The stand-in records each mutation with the case's state when it arrived, each removal the queue made and each read of a job's log, and the run records each `envoy_publish`, each `legion` call and the text of each `bash` and `eval` call of the merger's transcript, each `dispatch comment` its session posted on the issue, and its last reply.
-A live merger settles only after it has held no task and stayed out of a turn for 20 seconds, starting when its current launch's stored activity report says no managed background work runs.
+A live merger settles only after it has held no task and stayed out of a turn for 20 seconds, starting when its current launch's stored activity report, read at or after its latest turn started, says no background work runs.
 Running async jobs or subagents, no report, and a report before its latest turn reset that wait; a new settled report starts a full interval.
 Claims with no live process need no activity report, so an old report cannot invent live work.
 A failed activity-store read is `HARNESS`.

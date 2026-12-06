@@ -11,11 +11,13 @@
 // two, and a refused enqueue within the required count, which the acts cut at the model gateway's
 // first refused turn keep from the refusal's own time on). A run of real sessions costs minutes of
 // model calls, so each verdict is proved here, where a wrong line is one line. The file also holds
-// the driver's pure stop rule: the wakes a run sends, which transcript card shows each one taken
-// (queuedWake.observe), and why a run did not reach its verdict (queuedStopped), with the test that
-// drives a second notice's card through them. The file is untagged so `go test` compiles the
-// verdicts and runs their tests on every run: a change that breaks a verdict fails this package's
-// tests, not the live proof the next time its sessions run.
+// the driver's pure stop and outcome rules: the wakes a run sends, which transcript card shows
+// each one taken (queuedWake.observe), why a run did not reach its verdict (queuedStopped), and
+// how an early stop affects its outcome (queuedRunOutcome). Tests drive a second notice's card
+// through these rules and prove that unsettled work at the bound is SETUP unless a forbidden
+// act already proves FAIL. The file is untagged so `go test` compiles the verdicts and runs their
+// tests on every run: a change that breaks a verdict fails this package's tests, not the live
+// proof the next time its sessions run.
 package daemon
 
 import (
@@ -26,8 +28,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // queuedScenario names one case of the proof, a pull request in main's merge queue: one whose entry
@@ -881,6 +887,21 @@ func queuedStopped(scenario queuedScenario, end queuedState, wakes []queuedWake)
 	return ""
 }
 
+// queuedRunOutcome applies the merger harness's early-stop rule to the scenario verdict.
+// An unfinished run is SETUP unless an irreversible forbidden act already proves FAIL.
+// Approved-version-news keeps its own verdicts and does not use this rule.
+func queuedRunOutcome(facts queuedFacts, stopped string) (sessionsOutcome, string) {
+	outcome, why := queuedJudge(facts)
+	if stopped == "" {
+		return outcome, why
+	}
+	forbidden := queuedForbidden(facts, time.Time{}).all()
+	if len(forbidden) == 0 {
+		return sessionsSetup, stopped
+	}
+	return outcome, fmt.Sprintf("%s; %s, but the merger made an act the check forbids first (%s), so the run keeps its verdict", why, stopped, strings.Join(forbidden, "; "))
+}
+
 // The commits, ids and topic the verdicts' fixtures name, each in the shape a live run records it:
 // the old head, main's tip at the start, the entry's merge group, the merge of main a forward merge
 // pushes, two removals' node ids and three entries' (the shape of pull request #6057's), the pull
@@ -1026,6 +1047,50 @@ func queuedCheckVerdicts(t *testing.T, rows []queuedVerdictRow) {
 			}
 			if outcome, why := queuedJudge(row.facts); outcome != want || why != row.why {
 				t.Fatalf("queuedJudge of the %s facts = %s %q; want %s %q", row.facts.scenario, outcome, why, want, row.why)
+			}
+		})
+	}
+}
+
+// A merger may already have collected passing facts when its bound stops its background watch.
+// Running, missing, stale and another launch's reports make that run SETUP, never PASS. A current
+// settled report leaves the verdict intact, and an already-forbidden act remains FAIL in every
+// case. This exercises the same completion read and outcome selection as queuedWatch/queuedRun.
+func TestTheQueuedRunBoundCannotPassUnsettledWork(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
+	start := time.Date(2026, 12, 6, 18, 40, 0, 0, time.UTC)
+	held := api.OperatorClaim{Token: token, Generation: 2, State: string(supervise.StateIdle),
+		Locator: &runtime.Locator{Claim: token}, LastTurnStart: &start}
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+		report     supervise.ActivityReport
+		want       sessionsOutcome
+	}{
+		{"missing", 0, supervise.ActivityReport{}, sessionsSetup},
+		{"another launch", 1, supervise.ActivityReport{At: start}, sessionsSetup},
+		{"stale", 2, supervise.ActivityReport{At: start.Add(-time.Second)}, sessionsSetup},
+		{"async job", 2, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"async-job"}}, sessionsSetup},
+		{"subagent", 2, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"subagent"}}, sessionsSetup},
+		{"settled", 2, supervise.ActivityReport{At: start}, sessionsPassed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reports := &launchReports{}
+			if tc.generation != 0 {
+				reports.put(token, tc.generation, tc.report)
+			}
+			stopped, err := sessionsBoundStop(held, reports.read, 20*time.Minute)
+			if err != nil || (stopped != "") != (tc.want == sessionsSetup) {
+				t.Fatalf("the bound: stopped %q, %v; want outcome %s", stopped, err, tc.want)
+			}
+			facts := queuedPassing(queuedAhead)
+			if got, why := queuedRunOutcome(facts, stopped); got != tc.want {
+				t.Fatalf("passing facts at the bound: %s: %s; want %s", got, why, tc.want)
+			}
+			facts.tip = queuedFixtureMerge // A push is forbidden in ahead.
+			if got, why := queuedRunOutcome(facts, stopped); got != sessionsFailed {
+				t.Fatalf("forbidden push at the bound: %s: %s; want FAIL", got, why)
 			}
 		})
 	}

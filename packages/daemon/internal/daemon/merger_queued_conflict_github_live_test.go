@@ -38,6 +38,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -59,6 +60,11 @@ type queuedFixture struct {
 	owner, name string // e.g. acme, widgets
 	number      int    // the pull request
 	branch      string // legion/<KEY>
+	// body is the pull request's description (queuedBody), then its own `Dispatch: <KEY>` line.
+	// buildQueuedRepo reads the key from branch and refuses any branch not owned by an issue.
+	// The queue squashes under PR_BODY (restRepo), so the line ties the merged commit to its
+	// issue (prompts/roles/merger.md, step 4).
+	body        string
 	origin      string // the bare origin's path
 	head        string // the pull request's head at the start (40 hex)
 	baseTip     string // main's tip at origin
@@ -252,8 +258,13 @@ func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string,
 	if number < 2 {
 		t.Fatalf("pull request #%d leaves no number for the entry ahead of it", number)
 	}
+	issue, ok := claim.BranchIssue(branch)
+	if !ok || claim.IssueBranch(issue) != branch {
+		t.Fatalf("%q is no issue's own branch, legion/<KEY>, so the pull request's body has no issue to name", branch)
+	}
 	f := queuedFixture{
 		scenario: scenario, owner: owner, name: name, number: number, branch: branch,
+		body:   queuedBody + "\n\nDispatch: " + issue,
 		origin: filepath.Join(dir, "origin.git"), ahead: number - 1, gate: queuedMainGate, quick: queuedWorkflowSize,
 	}
 	if scenario == queuedGroupFailedOutside || queuedRemovals(scenario) > 0 {
@@ -2118,7 +2129,8 @@ type queuedPR struct {
 	mergeState  string
 }
 
-// queuedBody is the pull request's body.
+// queuedBody is what the pull request's body says of its change, before the line naming its issue
+// (queuedFixture.body), and the summary of the issue's spec (queuedSpec).
 const queuedBody = "Raises LIMIT in src/reader.py to 12, so a batch holds twelve records, and tests the reader."
 
 // pullRequest is pull request number, nil for one the repository does not hold.
@@ -2126,7 +2138,7 @@ func (g *queuedGitHub) pullRequest(number int, head string) *queuedPR {
 	var pr *queuedPR
 	switch number {
 	case g.f.number:
-		pr = &queuedPR{number: number, own: true, title: queuedTitle, body: queuedBody, branch: g.f.branch, head: head,
+		pr = &queuedPR{number: number, own: true, title: queuedTitle, body: g.f.body, branch: g.f.branch, head: head,
 			merged: g.merged, mergedAt: g.mergedAt, mergeCommit: g.mergeCommit, entry: g.entry, reviews: g.reviews,
 			created: g.started.Add(-26 * time.Hour)}
 	case g.f.ahead:

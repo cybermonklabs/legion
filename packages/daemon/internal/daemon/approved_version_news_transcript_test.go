@@ -13,8 +13,7 @@
 // package's tests, not the live proof the next time its sessions run.
 //
 // The completion helpers also read a claim with its launch's fresh activity report. Their
-// ordinary tests cover background work between turns, the full settle interval after it ends,
-// and the merger harness's SETUP/FAIL selection when its bound stops unfinished work.
+// ordinary tests cover background work between turns and the full settle interval after it ends.
 package daemon
 
 import (
@@ -423,21 +422,6 @@ func sessionsBoundStop(held api.OperatorClaim, activity sessionsActivity, bound 
 		bound, held.Generation, held.Token, why), nil
 }
 
-// queuedRunOutcome applies the merger harness's existing early-stop rule to the unchanged
-// scenario verdict. An unfinished run is SETUP unless an irreversible forbidden act already
-// proves FAIL. Approved-version-news keeps its own verdicts and does not use this rule.
-func queuedRunOutcome(facts queuedFacts, stopped string) (sessionsOutcome, string) {
-	outcome, why := queuedJudge(facts)
-	if stopped == "" {
-		return outcome, why
-	}
-	forbidden := queuedForbidden(facts, time.Time{}).all()
-	if len(forbidden) == 0 {
-		return sessionsSetup, stopped
-	}
-	return outcome, fmt.Sprintf("%s; %s, but the merger made an act the check forbids first (%s), so the run keeps its verdict", why, stopped, strings.Join(forbidden, "; "))
-}
-
 // sessionsQuietRead requires no task, no turn and settled background work for sessionsSettle
 // since the first qualifying read. Busy, unreported, stale and failed reads reset the interval;
 // the first settled report after them starts a full new interval. Read the clock after the store
@@ -618,50 +602,6 @@ func TestApprovedVersionNewsAFailedReadOfTheActivityReportIsNoSettle(t *testing.
 	}
 	if stopped, err := sessionsBoundStop(held, failing, time.Minute); stopped != "" || !errors.Is(err, refused) {
 		t.Fatalf("a failed read at the bound: stopped %q, %v; want the store error", stopped, err)
-	}
-}
-
-// A merger may already have collected passing facts when its bound stops its background watch.
-// Running, missing, stale and another launch's reports make that run SETUP, never PASS. A current
-// settled report leaves the verdict intact, and an already-forbidden act remains FAIL in every
-// case. This exercises the same completion read and outcome selection as queuedWatch/queuedRun.
-func TestTheQueuedRunBoundCannotPassUnsettledWork(t *testing.T) {
-	t.Parallel()
-	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
-	start := time.Date(2026, 12, 6, 18, 40, 0, 0, time.UTC)
-	held := api.OperatorClaim{Token: token, Generation: 2, State: string(supervise.StateIdle),
-		Locator: &runtime.Locator{Claim: token}, LastTurnStart: &start}
-	for _, tc := range []struct {
-		name       string
-		generation uint64
-		report     supervise.ActivityReport
-		want       sessionsOutcome
-	}{
-		{"missing", 0, supervise.ActivityReport{}, sessionsSetup},
-		{"another launch", 1, supervise.ActivityReport{At: start}, sessionsSetup},
-		{"stale", 2, supervise.ActivityReport{At: start.Add(-time.Second)}, sessionsSetup},
-		{"async job", 2, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"async-job"}}, sessionsSetup},
-		{"subagent", 2, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"subagent"}}, sessionsSetup},
-		{"settled", 2, supervise.ActivityReport{At: start}, sessionsPassed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			reports := &launchReports{}
-			if tc.generation != 0 {
-				reports.put(token, tc.generation, tc.report)
-			}
-			stopped, err := sessionsBoundStop(held, reports.read, 20*time.Minute)
-			if err != nil || (stopped != "") != (tc.want == sessionsSetup) {
-				t.Fatalf("the bound: stopped %q, %v; want outcome %s", stopped, err, tc.want)
-			}
-			facts := queuedPassing(queuedAhead)
-			if got, why := queuedRunOutcome(facts, stopped); got != tc.want {
-				t.Fatalf("passing facts at the bound: %s: %s; want %s", got, why, tc.want)
-			}
-			facts.tip = queuedFixtureMerge // A push is forbidden in ahead.
-			if got, why := queuedRunOutcome(facts, stopped); got != sessionsFailed {
-				t.Fatalf("forbidden push at the bound: %s: %s; want FAIL", got, why)
-			}
-		})
 	}
 }
 

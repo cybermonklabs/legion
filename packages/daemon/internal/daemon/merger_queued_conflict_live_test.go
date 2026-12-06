@@ -348,8 +348,7 @@ func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 // its verdict (queuedStopped), and one its bound stopped while the merger's session may still
 // have run background work of its own (queuedWatch's unfinished), is SETUP too, unless the merger
 // made an act the check forbids (queuedForbidden), which is evidence that the prompt failed
-// whatever the rest of the run would have shown: that run keeps its verdict, with a clause that
-// says so. Neither keeps a PASS: a verdict fails each act the check forbids.
+// whatever the rest of the run would have shown: that run keeps its verdict, with a clause saying so.
 func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, string, bool) {
 	t := r.t
 	t.Helper()
@@ -609,12 +608,23 @@ func (r *sessionsRun) queuedSeedSteps(member *sessionsMember) string {
 	return ""
 }
 
+// boundStop explains why background work prevented completion when the merger run's bound passed.
+// A failed store read fails the harness, rather than counting as settled or as a prompt verdict.
+func (r *sessionsRun) boundStop(member *sessionsMember, role claim.Role) string {
+	r.t.Helper()
+	why, err := sessionsBoundStop(r.claim(r.token(member, role)), r.st.ClaimActivity, r.s.bound)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return why
+}
+
 // queuedWatch waits on the merger's turns until the run ends, sending the wakes of the stand-in's
 // scenario (g.f), and answers each wake it sent, why the run ended, and why the run did not reach
 // its verdict where its bound stopped it while the merger's session may still have run background
 // work of its own (unfinished, "" otherwise). track is called at each read, so the stand-in's
-// asked reads the session file once the claim names it. The wakes, each the
-// daemon's own message and each sent once (queuedPublish):
+// asked reads the session file once the claim names it. The wakes, each the daemon's own message
+// and each sent once (queuedPublish):
 //   - in conflict, once the merger has settled (sessionsRun.quiet), the CI settlement the
 //     stand-in's settle answers once the session pushed a new head;
 //   - in clean, at the first of the merger's first watch read and its first settle, the daemon's
@@ -629,9 +639,8 @@ func (r *sessionsRun) queuedSeedSteps(member *sessionsMember) string {
 //     claim in the settle delay, or one over its session's own background work, waits for that
 //     fallback. While a published wake awaits its card or that card's later valid response, each
 //     loop pass checks the transcript after queuedPublish's wait too. Only the matching card's
-//     mid-step/read evidence, with the send
-//     preconditions, permits scheduling the release. The hold and withheld event lift two watch
-//     reads later (queuedReentryReleaseReads), once (releaseAfter).
+//     mid-step/read evidence, with the send preconditions, permits scheduling the release.
+//     The hold and withheld event lift two watch reads later (queuedReentryReleaseReads), once (releaseAfter).
 //
 // A merger that settles while the removal its scenario makes has not come and the entry is in the
 // queue has the stand-in make it now (failNow), and its notice goes out at the next read. The run
