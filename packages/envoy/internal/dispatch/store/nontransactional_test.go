@@ -576,7 +576,7 @@ func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 		}
 	}
 	if strings.Contains(out, "attempt=3") {
-		t.Errorf("the build timed out on every attempt:\n%s", out)
+		t.Errorf("the build timed out on three attempts:\n%s", out)
 	}
 }
 
