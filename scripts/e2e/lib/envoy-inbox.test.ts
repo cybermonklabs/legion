@@ -77,12 +77,9 @@ test("writes an envelope's dedupe key once, and each other envelope on its own l
   ]);
 });
 
-// Proof run 43996451813 (the deployment repository, at cb8eb857): the listener accepted twelve
-// notices on notifications.legion.alp22215.controller and the controller stand-in, registered for
-// that lane, recorded one. Each daemon keys a notice by its own outbox row (legion-outbox:<row>), and
-// the run's two daemons have a database each, so the second one's keys repeat the first one's on
-// another lane. A dedupe key names one envelope on one topic: the same key on another topic is
-// another message, and recording it is what the criteria read.
+// Each daemon keys a notice by its own outbox row (legion-outbox:<row>), so two daemons with a
+// database each repeat each other's keys on different lanes. A dedupe key names one envelope on
+// one topic: the same key on another topic is another message, which the test records.
 test("records an envelope whose dedupe key another topic already used", () => {
   const record = join(workDir(), "inbox.jsonl");
   const write = makeRecorder(record);
