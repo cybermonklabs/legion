@@ -25,6 +25,7 @@ import type {
 import type {
   ArtifactCreatedEventPayload,
   ArtifactHumanEditedEventPayload,
+  ArtifactReferencesIndexedEventPayload,
   ArtifactRemovedEventPayload,
   ArtifactRenamedEventPayload,
   ArtifactReviewEventPayload,
@@ -32,6 +33,7 @@ import type {
   BlockInvalidEventPayload,
   BlockRepairedEventPayload,
   DecisionKeptEventPayload,
+  DocumentRetiredEventPayload,
 } from "./dispatch-api-documents";
 import {
   type CheckResultEventPayload,
@@ -169,6 +171,10 @@ export type DispatchEvent =
       readonly type: "decision.kept";
       readonly payload: DecisionKeptEventPayload;
     })
+  | (DispatchEventBase & {
+      readonly type: "document.retired";
+      readonly payload: DocumentRetiredEventPayload;
+    })
   /** A priority's write: it names no owner, so `issue_key` is null and `project` empty, and it
    *  never notifies. */
   | (DispatchEventBase & {
@@ -229,6 +235,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "artifact.version";
       readonly payload: ArtifactVersionEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "artifact.references_indexed";
+      readonly payload: ArtifactReferencesIndexedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "artifact.human_edited";

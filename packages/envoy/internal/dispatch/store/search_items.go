@@ -11,6 +11,8 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // search_items (migration 20261201082431) holds one row for every item today's five keyword
@@ -340,10 +342,9 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 	return tag.RowsAffected(), nil
 }
 
-// lockSearchItemsQuery is the one lock every writer of search_items takes first, held to its
+// lockSearchItems takes the lock every writer of search_items holds to its
 // transaction's commit: the worker's batch (DrainSearchItemsQueue) and the fill's batch
-// (fillSearchItemsBatch) alike, blocking, as a two-int key the way api/issue_parent.go and
-// access/store.go key theirs.
+// (fillSearchItemsBatch) alike.
 //
 // Why. Both writers write a row from a read of the live tables, and a row written from an older
 // read must never land over one written from a newer read. Without the lock it could: a fill
@@ -359,7 +360,12 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 //
 // A person's write never takes this lock: the trigger in its transaction writes at most one queue
 // row and waits on nothing of the table's.
-const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
+func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
+	if _, err := advisorystore.LockSearchItems().Exec(ctx, tx); err != nil {
+		return fmt.Errorf("take the search items lock: %w", err)
+	}
+	return nil
+}
 
 // SearchItemsQueueBatch is how many queue rows one batch of DrainSearchItemsQueue takes.
 //
@@ -391,7 +397,7 @@ const deleteSearchItemsQuery = `
 type searchItemKey struct{ kind, id string }
 
 // DrainSearchItemsQueue runs one batch of the worker in a transaction of its own: it takes the
-// shared lock (lockSearchItemsQuery), takes the oldest SearchItemsQueueBatch queue rows, reads the
+// search items lock, takes the oldest SearchItemsQueueBatch queue rows, reads the
 // current row of each distinct item they name from its kind's source, writes the items a source
 // read and deletes the rows of the ones none did, and commits. It answers how many queue rows it
 // took, so the loop that calls it drains again at once while a batch comes back full
@@ -408,8 +414,8 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("begin a search items worker batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return 0, fmt.Errorf("take the search items lock: %w", err)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return 0, err
 	}
 	rows, err := tx.Query(ctx, drainSearchItemsQueueQuery, SearchItemsQueueBatch)
 	if err != nil {
@@ -498,7 +504,7 @@ const SearchItemsFillBatch = 200
 // SearchItemsFillBatchTarget is how long one batch of the fill may hold the search items lock
 // before the next batch reads fewer items (nextSearchItemsFillBatch).
 //
-// Why a time and not a count. The worker and the fill take one lock (lockSearchItemsQuery), so a
+// Why a time and not a count. The worker and the fill take one search items lock, so a
 // worker batch that comes while a fill batch holds it waits for that batch's commit: the fill
 // batch's length is added to the way to the table of every write whose queue row that worker
 // batch takes. That way, from a person's commit to the item's row, is bounded at two seconds at
@@ -649,18 +655,18 @@ type searchItemsFillBatchResult struct {
 	// finished is the pass recorded done, and newKind the cursor moved to the start of the next
 	// kind, whose items no batch of the pass has read.
 	finished, newKind bool
-	// held is how long the batch held the shared lock, from the moment it had it to its commit:
-	// the time a worker batch that came meanwhile waited behind it.
+	// held is how long the batch held the shared lock on the store's clock (clk), from the moment
+	// it had it to its commit: the time a worker batch that came meanwhile waited behind it.
 	held time.Duration
 }
 
 // fillSearchItemsBatch runs one batch of the fill in a transaction of its own and commits it,
 // answering the rows it inserted or changed, whether the pass is finished, whether it moved the
-// cursor to the next kind, and how long it held the shared lock, from the moment it had it to its
-// commit: the time a worker batch that came meanwhile waited behind it. The last two size the
-// next batch (nextSearchItemsFillBatch).
+// cursor to the next kind, and how long it held the shared lock on the store's clock (clk), from
+// the moment it had it to its commit: the time a worker batch that came meanwhile waited behind
+// it. The last two size the next batch (nextSearchItemsFillBatch).
 //
-// It takes the shared lock (lockSearchItemsQuery) before it reads anything, then the cursor,
+// It takes the search items lock before it reads anything, then the cursor,
 // then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
 // source: the very read the worker makes, by keyset rather than by id. It writes them and moves
 // the cursor to the last id it read. A batch that read fewer than limit has read the kind to its
@@ -673,17 +679,17 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 		return searchItemsFillBatchResult{}, fmt.Errorf("begin a search items fill batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("take the search items lock: %w", err)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return searchItemsFillBatchResult{}, err
 	}
-	locked := time.Now()
+	locked := s.clk().Now()
 	var kind, id string
 	var done bool
 	if err := tx.QueryRow(ctx, fillSearchItemsCursorQuery).Scan(&kind, &id, &done); err != nil {
 		return searchItemsFillBatchResult{}, fmt.Errorf("take the search items fill's cursor: %w", progressRowGone(ErrSearchItemsFillGone, err))
 	}
 	if done {
-		return searchItemsFillBatchResult{finished: true, held: time.Since(locked)}, nil
+		return searchItemsFillBatchResult{finished: true, held: s.clk().Now().Sub(locked)}, nil
 	}
 	source, at, err := searchItemSourceOf(kind)
 	if err != nil {
@@ -720,5 +726,5 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	if err := tx.Commit(ctx); err != nil {
 		return searchItemsFillBatchResult{}, fmt.Errorf("commit a search items fill batch: %w", err)
 	}
-	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: time.Since(locked)}, nil
+	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
 }

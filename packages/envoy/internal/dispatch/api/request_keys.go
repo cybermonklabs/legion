@@ -339,6 +339,9 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 // The idempotency fingerprint holds the route's whole pattern (writeRequestFields), so one key sent
 // to a /api/v1 route and then to its /api/v2 route is two requests under one key, 422 KEY_REUSED.
 func keyedMethod(route apiRoute) bool {
+	if route.NoRequestKey {
+		return false
+	}
 	switch route.Method {
 	case http.MethodPost, http.MethodPatch:
 		return true
@@ -438,6 +441,12 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 				route = selected
 			}
 		}
+		if refused, ok := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); ok {
+			// A request whose run withinGoingRun refused, left to its key: answered from the key
+			// or refused, and never run.
+			s.answerRefusedRun(w, r, mounted, wildcards, refused.login, refused.key, route)
+			return
+		}
 		key, present, err := requestKeyHeader(r)
 		if !present {
 			slog.Debug("dispatch: a write without an Idempotency-Key runs unkeyed", "method", method, "route", pattern)
@@ -460,8 +469,8 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		login := requestKeyLogin(actor, human)
 		// A repeat whose first request still runs is not spooled: a slow upload's repeats would
-		// each be written to disk again only to be told to wait. Its body is read off the
-		// connection and discarded, and the repeat is judged once it has arrived.
+		// each be written to disk again only to be told to wait. The repeat is judged once its
+		// body arrives; a rank route keeps that body only long enough to note the rank.
 		inFlight, err := s.requestKeyInFlight(r.Context(), login, key)
 		if err != nil {
 			w.Header().Set(contracts.IdempotencyKeyHeader, key)
@@ -504,6 +513,9 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			return
 		}
 		r.Body = io.NopCloser(replayable)
+		if mounted.RankWrite != "" && !mounted.decoded() {
+			noteRankWriteOfBody(r, mounted, body.bytes())
+		}
 
 		// Every answer from here on - run, replayed or refused, stored or not, a 5xx included - names
 		// the key back, so a check can tell a Dispatch that judged its key from one that ignored the
@@ -546,6 +558,23 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		answer.deliver()
 	}
 }
+
+// noteRankWriteOfBody notes what a buffered or drained keyed request names without interpreting
+// the rank itself. The handler still decides whether it is a valid move.
+func noteRankWriteOfBody(r *http.Request, route apiRoute, body []byte) {
+	var input struct {
+		Rank *rankWriteMember `json:"rank"`
+	}
+	if json.Unmarshal(body, &input) == nil && input.Rank != nil {
+		accesslog.NoteRankWrite(r.Context(), route.RankWrite)
+	}
+}
+
+// A pointer to rankWriteMember distinguishes any non-null value from null or an absent member,
+// without retaining the value.
+type rankWriteMember struct{}
+
+func (*rankWriteMember) UnmarshalJSON([]byte) error { return nil }
 
 // routeBody is the largest body a route reads and the 413 it answers one past that with: an
 // upload's file and a megabyte of fields (uploadArtifactFor) for an upload route, a handoff
@@ -718,14 +747,28 @@ func patternWildcards(pattern string) []string {
 }
 
 // writeRequestFields writes to digest everything a keyed request is judged by but its body: the
-// method, the route pattern, its path values, the query, and the media type with its parameters,
-// less a multipart boundary. Each is length-prefixed, so no two requests' fields run together into
-// one digest.
+// run of the command bar it is made for, where it names one, the method, the route pattern, its
+// path values, the query, and the media type with its parameters, less a multipart boundary. Each
+// is length-prefixed, so no two requests' fields run together into one digest.
 func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern string, wildcards []string) {
 	field := func(value string) {
 		var length [binary.MaxVarintLen64]byte
 		digest.Write(length[:binary.PutUvarint(length[:], uint64(len(value)))])
 		io.WriteString(digest, value)
+	}
+	// The run (contracts.GoingRunHeader), so a repeat under the key that names another run, or
+	// none, is the key reused (spec R4), spelled as withinGoingRun admits it (goingRunNamed) where
+	// it names one, and as sent, its values joined, where it names none withinGoingRun admits. It
+	// comes first, and only where the request names a run: a request that names none is judged by
+	// exactly the fields it always was, so a key a build before this one claimed still answers its
+	// repeat; and a request naming a run cannot run into one naming none, since that would take a
+	// method equal to a route pattern.
+	if runs := r.Header.Values(contracts.GoingRunHeader); len(runs) > 0 {
+		run, ok := goingRunNamed(runs)
+		if !ok {
+			run = strings.Join(runs, ", ")
+		}
+		field(run)
 	}
 	field(method)
 	field(pattern)
@@ -807,11 +850,16 @@ func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit i
 }
 
 // digestKeyedBody reads body to its end, at most one byte past limit, writing it to digest as
-// readKeyedBody does and keeping none of it, and answers how much it read: a repeat judged by its
-// digest alone (answerDrainedRepeat).
-func digestKeyedBody(body io.Reader, digest io.Writer, contentType string, limit int64) (int64, error) {
+// readKeyedBody does. A rank route that has not already decoded its body passes keep for the
+// access log. The caller discards the captured body if it is over the limit.
+func digestKeyedBody(body io.Reader, digest io.Writer, contentType string, limit int64, keep *bytes.Buffer) (int64, error) {
 	target, flush := bodyDigest(digest, contentType)
-	n, err := io.Copy(io.Discard, io.TeeReader(io.LimitReader(body, limit+1), target))
+	source := io.TeeReader(io.LimitReader(body, limit+1), target)
+	sink := io.Discard
+	if keep != nil {
+		sink = keep
+	}
+	n, err := io.Copy(sink, source)
 	if err != nil {
 		return n, err
 	}
@@ -840,6 +888,20 @@ func (b *keyedBody) reader() (io.Reader, error) {
 		return nil, err
 	}
 	return io.MultiReader(bytes.NewReader(b.head), b.spill), nil
+}
+
+// bytes reads the buffered body for the access log without moving the replay reader.
+// Rank routes fit in memory today. A failed logging read must not change the keyed answer.
+func (b *keyedBody) bytes() []byte {
+	if b.spill == nil {
+		return b.head
+	}
+	body := make([]byte, b.size)
+	n := copy(body, b.head)
+	if _, err := b.spill.ReadAt(body[n:], 0); err != nil {
+		return nil
+	}
+	return body
 }
 
 // close removes the body's temporary file, if it has one.
@@ -1041,7 +1103,8 @@ func (s *server) requestKeyInFlight(ctx context.Context, login, key string) (boo
 // (KEY_COMMITTED, or its recovery point). A key no row holds, one past its window and one whose
 // holder died with nothing committed report false: a repeat of the first request runs the handler
 // there. It judges no digest, since it runs before the body is spooled. It is how a check ahead of
-// this layer (refuseUploadToAClosedIssue) leaves a repeat to be answered as its first request was.
+// this layer (withinGoingRun, refuseUploadToAClosedIssue) leaves a repeat to be answered as its
+// first request was, through lookUpRequestKeyAnswers.
 func (s *server) requestKeyAnswersItself(ctx context.Context, login, key string) (bool, error) {
 	var answers bool
 	err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -1057,6 +1120,20 @@ func (s *server) requestKeyAnswersItself(ctx context.Context, login, key string)
 		return false, fmt.Errorf("look up an idempotency key: %w", err)
 	}
 	return answers, nil
+}
+
+// lookUpRequestKeyAnswers is requestKeyAnswersItself on ctx for a check ahead of this layer, which
+// answers a lookup that fails to r as this layer answers its own: under the key, which nothing has
+// claimed, so the client asks again under it. failed reports that it answered so, and that the
+// check must answer nothing more.
+func (s *server) lookUpRequestKeyAnswers(ctx context.Context, w http.ResponseWriter, r *http.Request, login, key string) (answers, failed bool) {
+	answers, err := s.requestKeyAnswersItself(ctx, login, key)
+	if err != nil {
+		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+		s.writeHandlerError(w, r, err)
+		return false, true
+	}
+	return answers, false
 }
 
 // claimRequestKey takes login's key for r, whose digest is digest, and answers whatever the key
@@ -1233,29 +1310,21 @@ func (s *server) answerHeldKey(
 }
 
 // answerDrainedRepeat answers a repeat whose key a first request still running held when it
-// arrived (requestKeyInFlight). Its body is read off the connection and discarded, never spooled,
-// and written on the way into the digest any keyed request is judged by; then the key is read again
-// and the repeat judged by that digest as claimRequestKey judges one (answerHeldKey), since a body
-// that takes a while to arrive outlives what the key held when it began: a first request that
-// answered meanwhile is replayed, a request whose body differs is 422 KEY_REUSED whether the first
-// has answered or not, and a first still running is 409 KEY_IN_FLIGHT. A key its first request
-// gave up meanwhile - released after a 5xx, its holder dead with nothing committed, on a route
-// that resumes its holder dead before its point's mark, its window past - would run the request,
-// which this one cannot, its body gone: it is told to ask again (writeKeyFreed), and that ask runs
-// it. route is the route's keyedRoute, so the key is judged and answered as claimRequestKey judges
-// and answers it.
+// arrived (requestKeyInFlight), from that key alone (answerFromKeyAlone), since a body that takes a
+// while to arrive outlives what the key held when it began: a first request that answered
+// meanwhile is replayed, a request whose body differs is 422 KEY_REUSED whether the first has
+// answered or not, and a first still running is 409 KEY_IN_FLIGHT. A key its first request gave up
+// meanwhile - released after a 5xx, its holder dead with nothing committed, on a route that resumes
+// its holder dead before its point's mark, its window past - would run the request, which this one
+// cannot, its body gone: it is told to ask again (writeKeyFreed), and that ask runs it. route is the
+// route's keyedRoute, so the key is judged and answered as claimRequestKey judges and answers it.
 //
 // A client that asked to be told to continue before it sends its body (Expect: 100-continue) is
 // answered 409 KEY_IN_FLIGHT at once, with nothing read: it has sent nothing, so the answer is as
-// fresh as the key, and a read would ask it for its whole body only to judge it.
-//
-// The body is read for at most bodyDrainLimit on Deps.BodyDrainClock (readFor): one that stops
-// arriving is answered 409 KEY_IN_FLIGHT, which is what the key said, and the connection closes
-// after it. Neither of those two answers reads the key again to judge the repeat; each names the
-// recovery point the key holds when it is answered (writeUnjudgedKeyInFlight). A body past the
-// route's limit is answered the route's 413 (routeRow.BodyLimit), as a first request's body past
-// it is. Either keeps the read's deadline for net/http's own reads after the answer; only a body
-// read to its end lifts it.
+// fresh as the key, and a read would ask it for its whole body only to judge it. A body that stops
+// arriving is answered 409 KEY_IN_FLIGHT too, which is what the key said. Neither of those two
+// answers reads the key again to judge the repeat; each names the recovery point the key holds
+// when it is answered (writeUnjudgedKeyInFlight).
 func (s *server) answerDrainedRepeat(
 	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
 ) {
@@ -1264,22 +1333,79 @@ func (s *server) answerDrainedRepeat(
 		s.writeUnjudgedKeyInFlight(w, r, route, login, key)
 		return
 	}
+	s.answerFromKeyAlone(w, r, mounted, wildcards, login, key, route, func(w http.ResponseWriter, stopped bool, freed json.RawMessage) {
+		if stopped {
+			s.writeUnjudgedKeyInFlight(w, r, route, login, key)
+			return
+		}
+		s.writeKeyFreed(w, r, route, key, freed)
+	})
+}
+
+// answerRefusedRun answers a keyed request whose run withinGoingRun refused and left to this
+// layer, login's key holding an answer when it looked (requestKeyAnswersItself): from that key
+// alone (answerFromKeyAlone) and never by its handler, so no write is made for a run withinGoingRun
+// refused. A repeat of a write already answered is answered what the key holds - its stored
+// answer, its route's keyedReplay of what it made, or the post it acted on as it stands now where
+// its route rereads one (keyedRereads) - so a retry after its run ended reads the write it made
+// (spec R4) and never the text of a post deleted since; one that names another run, or none, is
+// 422 KEY_REUSED, since the run is part of the digest (writeRequestFields); and a first still
+// running is 409 KEY_IN_FLIGHT, whose retry is judged again. A key that no longer holds an answer
+// - released after a 5xx since withinGoingRun looked, its holder dead with nothing committed, on a
+// route that resumes its holder dead before its point's mark, its window past - and a body that
+// stops arriving are answered the run's refusal, as withinGoingRun answers a refused run whose key
+// holds nothing, and the key is not claimed.
+func (s *server) answerRefusedRun(
+	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
+) {
+	s.answerFromKeyAlone(w, r, mounted, wildcards, login, key, route, func(w http.ResponseWriter, _ bool, _ json.RawMessage) {
+		writeGoingRequestNotFound(w, r)
+	})
+}
+
+// answerFromKeyAlone answers a keyed request to the mounted route from what login's key holds, and
+// neither runs its handler nor claims the key. Its body is read off the connection, never spooled,
+// and written on the way into the digest any keyed request is judged by; only a rank route keeps
+// the bytes long enough to note the rank (noteRankWriteOfBody). Then the key is read again and the
+// request judged by that digest as claimRequestKey judges a repeat
+// (answerHeldKey), by route, its keyedRoute, whose reread is its route's (apiRoute.Reread). Where
+// the key holds nothing that answers it, unanswered answers instead, with freed the recovery point
+// of a key its own first request gave up (keyAbandoned), which an ask again resumes from, and nil
+// for a key past its window, whose point is a request's long gone, and for a key that holds no
+// row.
+//
+// The body is read for at most bodyDrainLimit on Deps.BodyDrainClock (readFor): one that stops
+// arriving is answered by unanswered with stopped set, and the connection closes after it. A body
+// past the route's limit is answered the route's 413 (routeRow.BodyLimit), as a first request's
+// body past it is, in the route's shape (refuseKeyed). Either keeps the read's deadline for
+// net/http's own reads after the answer; only a body read to its end lifts it.
+func (s *server) answerFromKeyAlone(
+	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
+	unanswered func(w http.ResponseWriter, stopped bool, freed json.RawMessage),
+) {
 	limit, tooLarge := mounted.BodyLimit.Bytes, mounted.BodyLimit.TooLarge
 	digest := sha256.New()
 	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
 	lift := s.readFor(w)
-	size, err := digestKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), limit)
+	var body *bytes.Buffer
+	if mounted.RankWrite != "" && !mounted.decoded() {
+		body = new(bytes.Buffer)
+	}
+	size, err := digestKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), limit, body)
 	switch {
 	case err != nil:
 		w.Header().Set("Connection", "close")
 		w.Header().Set(contracts.IdempotencyKeyHeader, key)
-		s.writeUnjudgedKeyInFlight(w, r, route, login, key)
+		unanswered(w, true, nil)
 		return
 	case size > limit:
 		s.refuseKeyed(w, r, route, tooLarge, nil)
 		return
 	}
 	lift()
+	if body != nil {
+		noteRankWriteOfBody(r, mounted, body.Bytes())
+	}
 	w.Header().Set(contracts.IdempotencyKeyHeader, key)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
@@ -1300,7 +1426,7 @@ func (s *server) answerDrainedRepeat(
 			freed = held.recovery
 		}
 	}
-	s.writeKeyFreed(w, r, route, key, freed)
+	unanswered(w, false, freed)
 }
 
 // writeKeyFreed answers a repeat whose body was read and not kept while its first request gave the

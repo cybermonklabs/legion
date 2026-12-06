@@ -1029,10 +1029,10 @@ func TestCreateIssueForceNamesTitleMatchesWhenTheSearchFails(t *testing.T) {
 	}
 }
 
-// An issue create whose write-advice read fails still answers its check, on advice of its own.
+// An issue create whose Legion advice walk fails still answers its other advice and the check.
 func TestCreateIssueKeepsTheCheckWhenWriteAdviceFails(t *testing.T) {
 	t.Parallel()
-	handler, _ := newFailingAdviceHandler(t, "session_writes_since_human", 0)
+	handler, _ := newFailingAdviceHandler(t, "legion_managed_status", 0)
 	createAdviceProject(t, handler, "ADVISSUE")
 	spec := ""
 	existing := createAdviceIssue(t, handler, "ADVISSUE", "CSV export hangs for billing accounts", &spec)
@@ -1043,6 +1043,10 @@ func TestCreateIssueKeepsTheCheckWhenWriteAdviceFails(t *testing.T) {
 	})
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create with failed write advice: status=%d body=%s", response.Code, response.Body.String())
+	}
+	advice := adviceFromResponse(t, response.Code, response.Body.String())
+	if advice.IssueStatus != "triage" || advice.SessionWritesSinceHuman != 0 || advice.YourOpenAsks == nil || len(advice.YourOpenAsks) != 0 || advice.LegionManagedStatus != nil {
+		t.Fatalf("create with failed Legion walk: wrong advice in %s", response.Body.String())
 	}
 	suggestions := issueSuggestions(t, "the create with failed write advice", response)
 	if suggestions.Outcome != "found" || relatedIndex(suggestions.Related, existing.Key) < 0 {

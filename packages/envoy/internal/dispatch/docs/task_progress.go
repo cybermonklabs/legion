@@ -25,6 +25,11 @@ func RecordTaskProgress(ctx context.Context, tx pgx.Tx, artifactID string, tree 
 	return recordTaskProgress(ctx, tx, artifactID, pmdoc.CountTasks(tree))
 }
 
+// RecordPreparedTaskProgress queues an already computed count after the version it describes.
+func RecordPreparedTaskProgress(ctx context.Context, tx pgx.Tx, artifactID string, progress pmdoc.TaskProgress) error {
+	return recordTaskProgress(ctx, tx, artifactID, progress)
+}
+
 // recordTaskProgress writes progress onto the issue owning artifactID, when that artifact is its
 // primary document, naming the document's latest version, which the caller has written already:
 // the statement goes through write, so a joined transaction runs it in its write phase, after the
@@ -41,10 +46,8 @@ func recordTaskProgress(
 }
 
 // RecordTaskProgressMarkdown is RecordTaskProgress for a caller that holds the canonical markdown
-// it has just stored as the document's version rather than the tree: issue creation and an upload
-// insert their version row themselves, after the document write, and record the count once the
-// row exists so tasks_version names it. The markdown is read for its task items alone
-// (pmdoc.CountTasksMarkdown): a count never needs the whole document to fit the Proof schema.
+// it has just stored as the document's version rather than the tree. The markdown is read
+// for its task items alone (pmdoc.CountTasksMarkdown), so it need not fit the Proof schema.
 func RecordTaskProgressMarkdown(ctx context.Context, tx pgx.Tx, artifactID, markdown string) error {
 	progress, err := pmdoc.CountTasksMarkdown(markdown)
 	if err != nil {

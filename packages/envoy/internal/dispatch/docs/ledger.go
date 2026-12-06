@@ -24,13 +24,14 @@ import (
 
 // Ledger is what the document operations joined to one database transaction produce until it
 // ends: the events they generate, their writes to live documents (see liveWrite) and the versions
-// they write. Join is the only way to join a transaction, so an operation that has one always has
-// its ledger. Commit ends the transaction the way every caller must: it runs the transaction's
-// write queue, records the writes' authors and takes out the authors its versions listed in the
-// transaction itself, runs the steps registered to follow those writes (AfterWrites), commits,
-// marks the in-flight credits its versions listed consumed, records the writes' latest edit source
-// in their rooms, and publishes the writes to their rooms, in that order. Discard, which callers
-// defer right after Join, drops whatever a transaction that did not commit left behind.
+// they write. Join, and joinAtOnce for the decisions step's restore of one issue, are the only ways
+// to join a transaction, so an operation that has one always has its ledger. Commit ends the
+// transaction the way every caller must: it runs the transaction's write queue, records the
+// writes' authors and takes out the authors its versions listed in the transaction itself, runs
+// the steps registered to follow those writes (AfterWrites), commits, marks the in-flight credits
+// its versions listed consumed, records the writes' latest edit source in their rooms, and
+// publishes the writes to their rooms, in that order. Discard, which callers defer right after
+// Join, drops whatever a transaction that did not commit left behind.
 //
 // A joined transaction runs in two phases. Its read phase takes the locks it needs - advisory
 // locks, none of which gives it a transaction id - reads, and does every operation's document
@@ -52,21 +53,29 @@ import (
 // no `tx` and marks its ledger `ownTx` instead: a settlement (settleRoomWithin) and the block-id
 // backfill (backfillBlockIDs) are the two. A settlement's ledger queues its writes all the same
 // (writer), and the settlement runs the queue before it commits; the backfill's sets no writer,
-// so its writes run at once (write, store.RunWrite). Those are the ledgers document operations run
-// under: every operation that writes a document either joins its caller's transaction or runs in
-// the transaction of one of those two writers. A background pass with no document operation
-// queues its writes on a bare ledger (queueWrites).
+// so its writes run at once (write, store.RunWrite). The decisions step's restore of one issue
+// (DecisionStep.restoreIssue) is the third writer of a transaction of its own: it joins it with
+// joinAtOnce, whose ledger carries that `tx`, so Commit commits it, and sets no writer, so its
+// writes run at once, in the order it makes them, as the backfill's do. Those are the ledgers
+// document operations run under: every operation that writes a document either joins its caller's
+// transaction or runs in the transaction of one of those three writers. A background pass with no
+// document operation queues its writes on a bare ledger (queueWrites).
 type Ledger struct {
 	service *Service
 	tx      pgx.Tx
 	// writer is the transaction whose writes this ledger queues: the joined transaction, a
-	// writer's own transaction, or a background pass's (queueFor).
+	// writer's own transaction, or a background pass's (queueFor). It is nil on a ledger whose
+	// writes run at once: the block-id backfill's and the decisions step's restore's (joinAtOnce).
 	writer pgx.Tx
 	// ownTx marks a ledger whose operations run inside a transaction of the writer's own, which
 	// no caller joined: a settlement's (settleRoomWithin) and the block-id backfill's
 	// (backfillBlockIDs).
 	ownTx  bool
 	events []model.Event
+	// paidCreateDebts is the debt mark of each created spec whose first index this transaction
+	// paid before indexing a later version (payCreatedSpecDebt), whose lag the commit observes
+	// (observePaidCreateDebts).
+	paidCreateDebts []time.Time
 	// live holds, per document, the writes this transaction made to it; order is the order it
 	// first wrote them in.
 	live     map[string]*liveWrite
@@ -100,6 +109,10 @@ type Ledger struct {
 	// flushes are the room updates this transaction stored ahead of its own appends, one flush
 	// per document (flushThrough), which its commit marks stored.
 	flushes []*RoomFlush
+	// removals holds, per document, each answered ask a person's own write of this transaction
+	// took the block of out of that document, by ask id (answerDroppedAnsweredAsks), which the
+	// version the write leaves states on the ask's node (removalsOf).
+	removals map[string]map[string]heldRemoval
 	// queue is the transaction's write phase (WriteStep): every write its operations and its
 	// caller made, in the order they made them, which Commit sends as one batch before it commits.
 	// sealed is set once the write phase has begun or the ledger was discarded, after which
@@ -112,9 +125,10 @@ type Ledger struct {
 	batch       *store.WriteBatch
 	afterWrites []WriteStep
 	// artifacts is the address of each artifacts row this transaction creates and has not
-	// written yet, by artifact id (RegisterPendingArtifact), and issues the key of each issues
-	// row it creates and has not written yet (RegisterPendingIssue): the two rows a write
-	// indexing its own new issue's spec cites before either exists (refs.Pending).
+	// written yet (RegisterPendingArtifact), for block pointer checks and reference resolution,
+	// and issues the key of each issues row it creates and has not written yet
+	// (RegisterPendingIssue): the two rows a create that indexes its new issue's spec in its own
+	// transaction, its index deferral off, cites before either exists (refs.Pending).
 	artifacts map[string]refs.DocumentAddress
 	issues    map[string]struct{}
 	// rooms holds, per document whose stored history this transaction has queued a write to, the
@@ -339,7 +353,9 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 	l.sealed = true
 	queue := l.queue
 	l.queue = nil
-	var batch store.WriteBatch
+	// The batch is built for ctx, so the write phase is made for the run of the command bar ctx
+	// carries (store.WithRun), and the store's writers that queue on it name what it changed.
+	batch := store.NewWriteBatch(ctx)
 	for _, step := range queue {
 		if err := step(&batch); err != nil {
 			return batch.SendFailed(ctx, l.writer, err)
@@ -363,9 +379,15 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 func eventSink(ctx context.Context) func(model.Event) {
 	ledger := ledgerFrom(ctx)
 	return func(event model.Event) {
-		if ledger != nil {
-			ledger.events = append(ledger.events, event)
-		}
+		ledger.RecordEvent(event)
+	}
+}
+
+// RecordEvent records an appended event in append order for publication after Commit.
+// A discarded or failed transaction publishes none of its recorded events.
+func (l *Ledger) RecordEvent(event model.Event) {
+	if l != nil {
+		l.events = append(l.events, event)
 	}
 }
 
@@ -560,6 +582,36 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown))
 }
 
+// CreateIndexDeferral reports whether the create that joined this ledger defers its new spec's
+// block index, references and block graph to the settlement after its commit
+// (Deps.CreateIndexDeferral, DISPATCH_CREATE_INDEX_DEFERRAL): on, it owes them
+// (OweCreatedSpecIndex) and writes only the spec's typed nodes (CreatedSpecNodes.IndexTypedNodes);
+// off, it writes them all in its own transaction, as a version write writes its own
+// (IndexCreatedSpec), and owes nothing.
+func (l *Ledger) CreateIndexDeferral() bool {
+	return l.service.createIndexDeferral
+}
+
+// OweCreatedSpecIndex records the spec's remaining index debt before the asks' opening and the
+// version insert, so neither trigger enqueues the same work in the separate reference queues.
+// Typed nodes and their projections are the create's one exception. Only a create whose index
+// deferral is on owes it (CreateIndexDeferral). Postgres sends the wake only if the create
+// commits.
+func (l *Ledger) OweCreatedSpecIndex(artifactID string) error {
+	return l.Queue(func(b *store.WriteBatch) error {
+		b.Queue("owe the created spec's block index", `
+			with marked as (
+				insert into document_block_versions (artifact_id, store_owed_at, store_owed_rule, create_owed_at)
+				values ($1, statement_timestamp(), $2, statement_timestamp()) returning 1
+			)
+			select pg_notify($3, '') from marked
+		`, artifactID, l.service.markingRule, BlockIndexOwedChannel).QueryRow(func(row pgx.Row) error {
+			return row.Scan(nil)
+		})
+		return nil
+	})
+}
+
 // pendingRoom is a document's stored history (doc_updates) as the writes this transaction has
 // queued to it leave it. A transaction that queues a write to it holds its document lock from
 // before it read the history to the end, so nothing else changes it meanwhile, and these are
@@ -652,8 +704,9 @@ func (l *Ledger) RegisterPendingArtifact(artifactID string, address refs.Documen
 
 // RegisterPendingIssue records key as an issues row this transaction creates and has not written
 // yet: its insert is queued with the transaction's other writes, while the text the same
-// transaction indexes - the spec it seeds for that issue - can name the issue being created, and
-// no read of this transaction answers for the row (PendingIssue).
+// transaction indexes - the spec a create whose index deferral is off seeds and indexes for that
+// issue (IndexCreatedSpec) - can name the issue being created, and no read of this transaction
+// answers for the row (PendingIssue).
 func (l *Ledger) RegisterPendingIssue(key string) {
 	if l.issues == nil {
 		l.issues = make(map[string]struct{}, 1)
@@ -953,7 +1006,8 @@ func (l *Ledger) deferAnnouncement(artifactID string, version persistence.Versio
 // the advisory locks the appends took and the transaction still holds, so a listener that hears
 // it reads a head at or past that version, and hears nothing of a transaction that rolls back.
 // It is queued on the write phase's batch (commitWrites), the last statement after every append
-// it announces, so the transaction spends no round trip of its own on it.
+// it announces, so the transaction spends no round trip of its own on it; a transaction whose
+// ledger queues nothing (joinAtOnce) runs it at once, after those appends.
 func (l *Ledger) announceAppends(ctx context.Context) error {
 	if len(l.announced) == 0 {
 		return nil
@@ -965,7 +1019,7 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 		heads = append(heads, int64(announced.head))
 	}
 	l.announced = nil
-	return writeExec(ctx, l.writer, "announce the documents the transaction appended to", `
+	return writeExec(ctx, l.tx, "announce the documents the transaction appended to", `
 		select `+announceDocumentHead("announced.room", "announced.head", "$3::text")+`
 		from unnest($1::text[], $2::bigint[]) with ordinality as announced(room, head, position)
 		order by announced.position
@@ -1010,6 +1064,22 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 // produce in the returned ledger and queueing their writes for its Commit.
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{service: s, tx: tx, writer: tx}
+	return withLedger(ctx, ledger), ledger
+}
+
+// joinAtOnce joins the document operations run with the returned context to tx, as Join does,
+// and queues none of their writes: the ledger knows tx, so its operations run as inside a
+// transaction (inTransaction) and Commit commits it, and it sets no writer, so each write runs at
+// once, in the order the operations make it (write, store.RunWrite), and Commit's settlement
+// credit runs at once too. It is for the decisions step's restore (DecisionStep.restoreIssue),
+// whose transaction is one issue's restore and no more: a background pass under the step's own
+// advisory lock (takeRestoreLock) whose reads must see its own writes - an ask row it moved, a
+// version it wrote before the event that names it, a node it stated - and which no request waits
+// on, as the block-id backfill is (backfillBlockIDs). Every other caller joins with Join.
+//
+// kept for one release: decisions-step
+func (s *Service) joinAtOnce(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
+	ledger := &Ledger{service: s, tx: tx}
 	return withLedger(ctx, ledger), ledger
 }
 
@@ -1102,6 +1172,7 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	}
 	l.publish()
 	l.publishEvents()
+	l.observePaidCreateDebts()
 	l.storeVersionTrees(ctx)
 	for _, copy := range l.copies {
 		l.service.scheduleSettle(copy)
@@ -1115,6 +1186,18 @@ func (l *Ledger) publishEvents() {
 	for _, event := range l.events {
 		l.service.events.Publish(event)
 	}
+}
+
+// observePaidCreateDebts records, once the transaction has committed, the lag of each created
+// spec's index debt it paid (paidCreateDebts), as the block-index reconciliation records the lag
+// of each it pays.
+func (l *Ledger) observePaidCreateDebts() {
+	if l.service != nil {
+		for index := range l.paidCreateDebts {
+			l.service.observeCreatedSpecIndexLag(&l.paidCreateDebts[index])
+		}
+	}
+	l.paidCreateDebts = nil
 }
 
 // storeVersionTrees stores the display tree of the markdown every version this transaction wrote,

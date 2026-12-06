@@ -161,12 +161,12 @@ func newFakePGStats() *fakePGStats {
 			{Query: "select * from documents where id = $1", Calls: 40000, TotalMs: 4000, MeanMs: 0.1},
 		},
 		lockSamples: [][]pgLockObservation{{
-			{LockType: "advisory", Target: "commit_order_lock", Mode: "ExclusiveLock",
+			{LockType: "advisory", Target: "100:200", Mode: "ExclusiveLock",
 				WaiterQuery: "insert into events ($1)", BlockerQuery: "select pg_advisory_xact_lock($1, $2)", WaitMs: new(120.0)},
 			{LockType: "transactionid", Target: "row_wait", Mode: "ShareLock",
 				WaiterQuery: "update documents set body = $1", BlockerQuery: "update documents set body = $1", WaitMs: new(40.0)},
 		}, {
-			{LockType: "advisory", Target: "commit_order_lock", Mode: "ExclusiveLock",
+			{LockType: "advisory", Target: "100:200", Mode: "ExclusiveLock",
 				WaiterQuery: "insert into events ($1)", BlockerQuery: "select pg_advisory_xact_lock($1, $2)", WaitMs: new(300.0)},
 		}},
 		sizes: []int64{4 << 30},
@@ -241,9 +241,9 @@ func TestPGStatementsWritesTheStepsStatementsAndItsLockWaits(t *testing.T) {
 	}
 	// The longest wait first, with the statement at each end and the length pg_locks reported.
 	first := f.LockWaits[0]
-	if first.Target != "commit_order_lock" || first.WaiterQuery != "insert into events ($1)" ||
+	if first.Target != "100:200" || first.WaiterQuery != "insert into events ($1)" ||
 		first.BlockerQuery != "select pg_advisory_xact_lock($1, $2)" {
-		t.Errorf("the first lock wait is %+v, want the commit-order lock with the statement at each end", first)
+		t.Errorf("the first lock wait is %+v, want the advisory lock with the statement at each end", first)
 	}
 	if first.WaitMsMax == nil || *first.WaitMsMax != 300 || first.WaitMsMean == nil {
 		t.Errorf("the first lock wait's length is %+v, want a max of 300 ms and a mean", first)
@@ -484,7 +484,7 @@ func TestSummarizePGLockWaitsCountsEachWaitOnce(t *testing.T) {
 	at := time.Date(2026, 11, 6, 9, 0, 0, 0, time.UTC)
 	short := pgLockObservation{LockType: "relation", Target: "events", Mode: "RowExclusiveLock",
 		WaiterQuery: "insert into events ($1)", BlockerQuery: "vacuum", WaitMs: new(10.0)}
-	long := pgLockObservation{LockType: "advisory", Target: "commit_order_lock", Mode: "ExclusiveLock",
+	long := pgLockObservation{LockType: "advisory", Target: "100:200", Mode: "ExclusiveLock",
 		WaiterQuery: "insert into events ($1)", BlockerQuery: "commit", WaitMs: new(100.0)}
 	longer := long
 	longer.WaitMs = new(500.0)
@@ -496,8 +496,8 @@ func TestSummarizePGLockWaitsCountsEachWaitOnce(t *testing.T) {
 		t.Fatalf("the samples made %d groups, want 2: %+v", len(groups), groups)
 	}
 	first := groups[0]
-	if first.Target != "commit_order_lock" || first.Observations != 2 {
-		t.Errorf("the first group is %+v, want the commit-order lock seen twice", first)
+	if first.Target != "100:200" || first.Observations != 2 {
+		t.Errorf("the first group is %+v, want the advisory lock seen twice", first)
 	}
 	if first.WaitMsMax == nil || *first.WaitMsMax != 500 || first.WaitMsMean == nil || *first.WaitMsMean != 300 {
 		t.Errorf("the first group's lengths are %+v, want a max of 500 ms and a mean of 300 ms", first)
@@ -509,7 +509,7 @@ func TestSummarizePGLockWaitsCountsEachWaitOnce(t *testing.T) {
 		t.Errorf("the second group is %+v, want the relation lock seen once", groups[1])
 	}
 	// A server with no waitstart leaves the lengths unknown; the count and the span remain.
-	none := summarizePGLockWaits([]pgLockSample{{At: at, Waits: []pgLockObservation{{LockType: "advisory", Target: "commit_order_lock"}}}}, time.Second)
+	none := summarizePGLockWaits([]pgLockSample{{At: at, Waits: []pgLockObservation{{LockType: "advisory", Target: "100:200"}}}}, time.Second)
 	if len(none) != 1 || none[0].WaitMsMax != nil || none[0].WaitMsMean != nil || none[0].SeenForS != 1 {
 		t.Errorf("a wait with no length from the server reads as %+v, want null lengths and the sampled span", none)
 	}

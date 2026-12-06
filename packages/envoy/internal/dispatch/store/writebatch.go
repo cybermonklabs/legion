@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // WriteBatch is a transaction's write phase as its writers queue it: every write statement, in
@@ -23,17 +25,52 @@ import (
 // id sequence's currval), never read back in Go between them. A value the caller needs once the
 // batch has run - an event's id, a returned timestamp - is read by the statement's callback (Exec,
 // QueryRow, Query), which runs as Send reads that statement's result, in statement order.
+//
+// A batch is built for the context its transaction serves (NewWriteBatch) and carries the run of
+// the command bar that context names (Run), so a writer that queues on it reads the run off the
+// batch rather than off a context of its own: every statement of one write phase is made for one
+// run, or for none. The zero WriteBatch is made for no run.
 type WriteBatch struct {
 	batch pgx.Batch
 	// builds holds, beside each statement queued, the function that builds its arguments when
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
-	builds []func() ([]any, error)
+	builds   []func() ([]any, error)
+	advisory advisorystore.Batch
+	run      string
 	// resolvedPriorityPending records that this batch's transaction changed an issue's priority or
 	// parent_key, so issue_resolved's deferred triggers have not recomputed yet. Every event this
 	// batch appends omits resolved_priority from its issue_list, whether queued before or after
 	// MarkResolvedPriorityPending.
 	resolvedPriorityPending bool
 }
+
+// runContextKey is the context key WithRun carries a run under.
+type runContextKey struct{}
+
+// WithRun is ctx carrying run, the uuid of a run of the command bar - its interaction node's id,
+// in the lowercase form Postgres writes a uuid as text - for which every write made on that
+// context is made: a batch built for it carries the run (NewWriteBatch), and the graph store's
+// writers name each node such a write changes as changed by it. It is the one way a run reaches
+// a write. Its caller has proved the run live and the caller's own (api's withinGoingRun); nothing
+// here asks either again. The empty run is no run, so WithRun(ctx, "") takes a run off ctx.
+func WithRun(ctx context.Context, run string) context.Context {
+	return context.WithValue(ctx, runContextKey{}, run)
+}
+
+// RunOf is the run ctx carries (WithRun), and the empty string where it carries none.
+func RunOf(ctx context.Context) string {
+	run, _ := ctx.Value(runContextKey{}).(string)
+	return run
+}
+
+// NewWriteBatch is an empty write phase built for ctx: its writes are made for the run ctx
+// carries (RunOf), which the batch keeps for every statement queued on it (Run).
+func NewWriteBatch(ctx context.Context) WriteBatch {
+	return WriteBatch{run: RunOf(ctx)}
+}
+
+// Run is the run of the command bar the batch's writes are made for, the empty string for none.
+func (b *WriteBatch) Run() string { return b.run }
 
 // LatestEventID is the SQL expression for the id of the event this session appended last: the
 // events id sequence's currval, which the event's insert set (events.Broker.QueueAppend). A
@@ -81,6 +118,13 @@ func (b *WriteBatch) MarkResolvedPriorityPending() {
 // ResolvedPriorityPending reports whether this batch carries the pending-priority mark.
 func (b *WriteBatch) ResolvedPriorityPending() bool {
 	return b != nil && b.resolvedPriorityPending
+}
+
+// queueAdvisory preserves Queue's error context while tracking the lock's result in Send.
+func (b *WriteBatch) queueAdvisory(what string, take advisorystore.Take) {
+	sql, args := take.SQL()
+	queued := b.Queue(what, sql, args...)
+	b.advisory.Track(queued.query, take)
 }
 
 // QueueBuilt is Queue for a statement whose arguments build returns when Send reaches it, rather
@@ -191,8 +235,8 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	if b.batch.Len() == 0 {
 		return nil
 	}
-	queued, builds := b.batch.QueuedQueries, b.builds
-	b.batch, b.builds = pgx.Batch{}, nil
+	queued, builds, locks := b.batch.QueuedQueries, b.builds, b.advisory
+	b.batch, b.builds, b.advisory = pgx.Batch{}, nil, advisorystore.Batch{}
 	// measured is each statement's argument bytes once its arguments are built, -1 before: partEnd
 	// asks the size of the statement that starts the next part as well.
 	measured := make([]int, len(queued))
@@ -221,7 +265,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		end, buildErr := partEnd(start, len(queued), sendBound, size)
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
-			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+			if err := locks.Send(ctx, tx, &batch).Close(); err != nil {
 				return err
 			}
 			for index := start; index < end; index++ {
@@ -301,10 +345,10 @@ func valueBytes(value reflect.Value) int {
 	}
 }
 
-// RunWrite runs write's statements in tx at once, as a batch of their own (Send): what a write
-// step does in a transaction that queues no write phase.
+// RunWrite runs write's statements in tx at once, as a batch of their own (Send) built for ctx
+// (NewWriteBatch): what a write step does in a transaction that queues no write phase.
 func RunWrite(ctx context.Context, tx pgx.Tx, write func(*WriteBatch) error) error {
-	var batch WriteBatch
+	batch := NewWriteBatch(ctx)
 	if err := write(&batch); err != nil {
 		return batch.SendFailed(ctx, tx, err)
 	}

@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -63,14 +62,15 @@ func unmarked(kind, id string) string {
 const scopedNode = `(n.project_key is not null or n.parties is not null)`
 
 // unmarkedDocument is unmarked for a document, whose address a later row takes again where a
-// removal can take the row away: the store holds no node not gone naming a project or parties at
-// the row a's address that is that row's own - any such node, for a row no removal takes, and for
-// one a removal can take, one whose live statement was made for it (ownLiveStatement). A node
-// whose live statement is not the row's is a document a build before this one removed and then
-// made again at the address, and that row is owed its own live
-// statement as much as a row with none (classGone).
+// removal can take the row away: the row is not retired (retiredDocument, whose node the
+// retirement stated gone on purpose and which is owed no live one), and the store holds no node
+// not gone naming a project or parties at the row a's address that is that row's own - any such
+// node, for a row no removal takes, and for one a removal can take, one whose live statement was
+// made for it (ownLiveStatement). A node whose live statement is not the row's is a document a
+// build before this one removed and then made again at the address, and that row is owed its own
+// live statement as much as a row with none (classGone).
 func unmarkedDocument(a string) string {
-	return `not exists (select 1 from graph_nodes n where n.kind = '` + graphstore.KindArtifact + `' and n.id = ` + a + `.ref_key` +
+	return `not ` + retiredDocument(a) + ` and not exists (select 1 from graph_nodes n where n.kind = '` + graphstore.KindArtifact + `' and n.id = ` + a + `.ref_key` +
 		` and n.state <> '` + graphstore.StateGone + `' and ` + scopedNode + ` and (not ` + removableDocument(a) + ` or ` +
 		ownLiveStatement("n", a+".id::text", a+".issue_key") + `))`
 }
@@ -591,7 +591,9 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 				continue
 			}
 			stored, found := held[node.ID]
-			if found && stored.present && stored.own && stored.scoped {
+			// A document retired since the batch was read is owed no live node: its retirement
+			// stated it gone, in the transaction that retired it (retiredDocument).
+			if found && (stored.retired || stored.present && stored.own && stored.scoped) {
 				continue
 			}
 			node.Restates = found && stored.present && stored.own
@@ -659,22 +661,27 @@ func stateTuple(node graphstore.Node) graphstore.Tuple {
 
 // storedNode is what the store holds of one node of a batch: whether it is present, at any state
 // but gone, whether its live statement is its row's own, whether it names a project or parties,
-// and when its newest statement is dated.
+// whether it is the node of a retired document, and when its newest statement is dated.
 type storedNode struct {
-	present, own, scoped bool
-	newest               time.Time
+	present, own, scoped, retired bool
+	newest                        time.Time
 }
 
 // heldNodes answers, of the batch's ids, each node the store holds (storedNode). A node is its
 // row's own when, for a document a removal can take, its live statement was made for that row
 // (ownLiveStatement); any node of the other kinds, and of a document no removal takes, is its
-// row's own, since no later row takes its address.
+// row's own, since no later row takes its address. A document's node is a retired document's
+// where the row at its address is retired (retiredDocument): the retirement writes that node, gone,
+// in the transaction that retires the row, under the owner lock the batch holds by now, so a
+// retired row always has one here.
 func heldNodes(ctx context.Context, tx pgx.Tx, kind string, ids []string) (map[string]storedNode, error) {
 	rows, err := tx.Query(ctx, `
 		select n.id, n.state <> '`+graphstore.StateGone+`',
 		       coalesce((select not `+removableDocument("a")+` or `+ownLiveStatement("n", "a.id::text", "a.issue_key")+`
 		                 from artifacts a where n.kind = '`+graphstore.KindArtifact+`' and a.ref_key = n.id), true),
 		       `+scopedNode+`,
+		       coalesce((select `+retiredDocument("a")+`
+		                 from artifacts a where n.kind = '`+graphstore.KindArtifact+`' and a.ref_key = n.id), false),
 		       (select max(t.at) from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id)
 		from graph_nodes n where n.kind = $1 and n.id = any($2::text[])
 	`, kind, ids)
@@ -685,7 +692,7 @@ func heldNodes(ctx context.Context, tx pgx.Tx, kind string, ids []string) (map[s
 	var id string
 	var stored storedNode
 	var newest *time.Time
-	if _, err := pgx.ForEachRow(rows, []any{&id, &stored.present, &stored.own, &stored.scoped, &newest}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&id, &stored.present, &stored.own, &stored.scoped, &stored.retired, &newest}, func() error {
 		stored.newest = time.Time{}
 		if newest != nil {
 			stored.newest = *newest
@@ -707,13 +714,13 @@ func partiesRefused(parties []string) bool {
 }
 
 // lockObjectOwners takes the owner lock each row of ids stands under (objectKind.owners), each
-// once and in owner key order (events.LockOwnerRows, store.LockOwners).
+// once and in store.LockOwners order.
 func lockObjectOwners(ctx context.Context, tx pgx.Tx, kind objectKind, ids []string) error {
 	rows, err := tx.Query(ctx, kind.owners, ids)
 	if err != nil {
 		return fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
 	}
-	owners := events.OwnerRows{}
+	owners := store.OwnerRows{}
 	var issue, document string
 	if _, err := pgx.ForEachRow(rows, []any{&issue, &document}, func() error {
 		owners.Add(issue, document)
@@ -721,7 +728,7 @@ func lockObjectOwners(ctx context.Context, tx pgx.Tx, kind objectKind, ids []str
 	}); err != nil {
 		return fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
 	}
-	return events.LockOwnerRows(ctx, tx, owners)
+	return store.LockOwnerRows(ctx, tx, owners)
 }
 
 // scopeKinds are the kinds whose writers stored nodes before a node named its project, each with

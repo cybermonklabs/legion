@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"math"
 	"net/url"
 
@@ -13,6 +14,7 @@ import (
 type issuePage struct {
 	limit  int
 	offset int
+	order  string
 }
 
 // parseIssuePage reads the listing's paging parameters. With neither limit nor offset the
@@ -28,7 +30,7 @@ func parseIssuePage(query url.Values) (*issuePage, error) {
 	if !query.Has("limit") && !query.Has("offset") {
 		return nil, nil
 	}
-	page := &issuePage{limit: contracts.DefaultIssuePageLimit}
+	page := &issuePage{limit: contracts.DefaultIssuePageLimit, order: "status"}
 	if limit, present, valid := parseQueryInt(query, "limit", 1, contracts.MaxIssuePageLimit); present {
 		if !valid {
 			return nil, errorf(apicode.InvalidQuery,
@@ -61,5 +63,5 @@ func (p issuePage) of(issues []model.IssueSummary) model.IssueSummaryPage {
 // holding is the page a statement cut itself, with total the count that statement made of the
 // same snapshot, so the rows and the count cannot come from two readings of a moving table.
 func (p issuePage) holding(issues []model.IssueSummary, total int) model.IssueSummaryPage {
-	return model.IssueSummaryPage{Issues: issues, Total: total, Limit: p.limit, Offset: p.offset}
+	return model.IssueSummaryPage{Issues: issues, Total: total, Limit: p.limit, Offset: p.offset, Order: cmp.Or(p.order, "status")}
 }

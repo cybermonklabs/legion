@@ -477,6 +477,8 @@ type routeRow struct {
 	// RefusesClosedOwner is an upload the owner's closed state refuses before its body is
 	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner bool
+	// NoRequestKey prevents a read-only computation from storing or replaying its answer.
+	NoRequestKey bool
 	// Replay is how a repeat of a keyed write that commits a recovery point is answered
 	// (keyedReplay), including uploads and writes that deliver to sessions. Nil for a route
 	// that commits no recovery point.
@@ -490,6 +492,8 @@ type routeRow struct {
 	RefuseKey func(http.ResponseWriter, *http.Request, error, json.RawMessage)
 	// KeyedFor selects recovery for a decoded body variant without changing the default write.
 	KeyedFor func(*http.Request) (keyedRoute, bool)
+	// RankWrite names the collection whose rank the route's request can write (keyedWrites).
+	RankWrite string
 	// AnswerHoldsSecret is a route whose answer carries a credential, which an Idempotency-Key
 	// never keeps (keyedWrites).
 	AnswerHoldsSecret bool
@@ -584,7 +588,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
-		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		IDs: declaration.ID, Read: declaration.Read, RankWrite: declaration.RankWrite, CreatesCredential: declaration.CreatesCredential,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)

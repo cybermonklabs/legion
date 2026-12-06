@@ -79,6 +79,7 @@ func updatePointerTargets(t *testing.T, database *store.Store, typeName, attrNam
 // and indexed in one transaction as an upload of a new document is, and returns its uuid.
 func writeIndexedDocument(t *testing.T, database *store.Store, service *Service, slug, markdown string) string {
 	t.Helper()
+	prepared := mustPrepareSeed(t, markdown)
 	ctx := context.Background()
 	var id string
 	if err := database.Pool.QueryRow(ctx, `
@@ -89,7 +90,7 @@ func writeIndexedDocument(t *testing.T, database *store.Store, service *Service,
 		t.Fatalf("create document %s: %v", slug, err)
 	}
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		written, err := service.SeedText(ctx, id, markdown, model.Actor{Kind: "user", ID: "alice"})
+		written, err := service.SeedText(ctx, id, prepared, model.Actor{Kind: "user", ID: "alice"})
 		if err != nil {
 			return err
 		}

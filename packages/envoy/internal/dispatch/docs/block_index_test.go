@@ -41,6 +41,26 @@ func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	return database, blockIndexProcess(t, database, "")
 }
 
+func TestBlockIndexPromptlyRevisitsDebtBehindItsCursor(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	document := createOwedDocument(t, database, service, "CORE-1",
+		"00000000-0000-0000-0000-000000000001", "behind-cursor", "A new spec.\n", "")
+	liveAhead := liveAheadDocuments{}
+	var logged BlockIndexTick
+	wait, cursor := service.blockIndexTick(t.Context(), BlockIndexCursors{
+		Documents: "ffffffff-ffff-ffff-ffff-ffffffffffff",
+	}, liveAhead, &logged)
+	if cursor.Documents != "" || wait != blockIndexWakeGap {
+		t.Fatalf("pass at the end of the keyset returned cursor %q and wait %s, want a prompt pass from the start",
+			cursor.Documents, wait)
+	}
+	service.blockIndexTick(t.Context(), cursor, liveAhead, &logged)
+	if indexed := blockIndexAt(t, database, document); indexed == nil || *indexed != 1 {
+		t.Fatalf("the pass from the start left the earlier document indexed at %v; want version 1", indexed)
+	}
+}
+
 // blockIndexProcess is one process's document service on database, serving the build of commit
 // (the empty string: an unstamped build's), whose settle delay is an hour, so no timer settles a
 // document during a test. A test that builds a second one on the same database has a second
@@ -262,6 +282,38 @@ func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 	}
 	if excerptVersion == nil || *excerptVersion != 1 || excerptBlock == nil || *excerptBlock != holder {
 		t.Fatalf("the mention's excerpt is block %v at version %v, want block %s at version 1", excerptBlock, excerptVersion, holder)
+	}
+}
+
+func TestAnEventlessConversationIndexAppendsNoEvent(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	document := createOwedDocument(t, database, service, "CORE-1", "", "conversation-notes", shipItSpec, "")
+	// The upload route only accepts files and images for conversations, so model a stored
+	// document with the conversation ownership and no version event.
+	if _, err := database.Pool.Exec(t.Context(), `
+		update artifacts set issue_key = null, project_key = null, session_id = 'test-conversation'
+		where id = $1
+	`, document); err != nil {
+		t.Fatalf("set the document's conversation owner: %v", err)
+	}
+	settle(t, database, document)
+	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 || tick.OwedDocuments != 0 {
+		t.Fatalf("tick = %#v, want the conversation's document indexed", tick)
+	}
+	pairs := blockPairsOf(t, database, document)
+	if len(pairs) != 1 || pairs[0].SourceSeq != nil {
+		t.Fatalf("block mentions = %#v, want one with no event stamp", pairs)
+	}
+	rows := refsFrom(t, database, "artifact", document)
+	if len(rows) != 1 || rows[0].SourceSeq != nil {
+		t.Fatalf("document mentions = %#v, want one with no event stamp", rows)
+	}
+	var events int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) from events where artifact_id = $1::text::uuid or payload->>'artifact_id' = $1
+	`, document).Scan(&events); err != nil || events != 0 {
+		t.Fatalf("conversation's document has %d events (%v), want none", events, err)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Write writes every node and appends every tuple inside the caller's transaction. It appends
@@ -113,6 +114,16 @@ func Advance(ctx context.Context, tx pgx.Tx, issueKey, id string, actor model.Ac
 	return relate(ctx, tx, issueKey, id, true, actor, at)
 }
 
+// QueueAdvance appends the same tuple as Advance after the caller has checked both ends.
+func QueueAdvance(b *store.WriteBatch, issueKey, id string, actor model.Actor, at time.Time) error {
+	args, err := tupleParams([]Tuple{advanceTuple(issueKey, id, true, actor, at)})
+	if err != nil {
+		return err
+	}
+	b.Queue("append priority tuples", appendTuplesStatement, args...)
+	return nil
+}
+
 // Retract ends the relation Advance stated, by appending a second tuple that does not assert it.
 // Nothing is updated and nothing is deleted, so the history still holds when the issue advanced
 // the priority and who ended that.
@@ -121,11 +132,15 @@ func Retract(ctx context.Context, tx pgx.Tx, issueKey, id string, actor model.Ac
 }
 
 func relate(ctx context.Context, tx pgx.Tx, issueKey, id string, asserted bool, actor model.Actor, at time.Time) error {
-	return appendTuples(ctx, tx, []Tuple{{
+	return appendTuples(ctx, tx, []Tuple{advanceTuple(issueKey, id, asserted, actor, at)})
+}
+
+func advanceTuple(issueKey, id string, asserted bool, actor model.Actor, at time.Time) Tuple {
+	return Tuple{
 		FromKind: KindIssue, FromID: issueKey, Kind: RelationAdvances,
 		ToKind: KindPriority, ToID: id,
 		At: at, Who: actor, SourceEvent: NoEvent, Asserted: asserted,
-	}})
+	}
 }
 
 // The rows a node write lands on, beside the id it names. liveRow is every write but one: a
@@ -220,15 +235,17 @@ func appendTuples(ctx context.Context, tx pgx.Tx, tuples []Tuple) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select * from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
-			$6::timestamptz[], $7::jsonb[], $8::bigint[], $9::boolean[])
-	`, args...); err != nil {
+	if _, err := tx.Exec(ctx, appendTuplesStatement, args...); err != nil {
 		return fmt.Errorf("append priority tuples: %w", err)
 	}
 	return nil
 }
+
+const appendTuplesStatement = `
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select * from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
+			$6::timestamptz[], $7::jsonb[], $8::bigint[], $9::boolean[])
+	`
 
 // nodeParams is the node write's nine arrays, one per column, in nodeColumns' order.
 func nodeParams(nodes []Node) ([]any, error) {

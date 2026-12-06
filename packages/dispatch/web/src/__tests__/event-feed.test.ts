@@ -130,10 +130,16 @@ const READS = {
   handoffs: { key: ["handoffs", "CORE-1"] },
   inbox: { key: inboxQuery().queryKey },
   inboxThreads: { key: inboxThreadsQuery().queryKey },
+  issueCoverage: { key: ["issue", "CORE-1", "coverage"] },
   issuePanel: {
     data: { edges: [], node: { id: "CORE-1", kind: "issue" } },
     key: ["references", "to", "dispatch://CORE-1"],
   },
+  issuePlanPanel: {
+    data: { edges: [], node: { id: "artifact-4", kind: "artifact" } },
+    key: ["references", "to", "dispatch://CORE-1/artifact/plan-md"],
+  },
+  issueResults: { key: ["issue", "CORE-1", "results"] },
   labelledProjectList: { key: projectIssuesQuery("CORE", ["ui"]).queryKey },
   log: { key: ["events", "CORE-1"] },
   message: { key: messageQuery("CORE-1", "message-1").queryKey },
@@ -963,6 +969,58 @@ const rules: Record<string, Rule> = {
     refreshes: ["unrelatedDetail", "unrelatedPanel"],
     spares: ["issuePanel", "parentPanel", "inbox"],
   },
+  "a created spec's index refreshes its own panel and the cited issue's backlinks": {
+    event: event("artifact.references_indexed", {
+      artifact_id: "artifact-3",
+      references_changed: [{ id: "CORE-9", kind: "issue" }],
+    }),
+    refreshes: [
+      "specPanel",
+      "specPanelBySlug",
+      "unrelatedDetail",
+      "unrelatedPanel",
+      "referencesTab",
+      "specBlock",
+      "specBlockPinned",
+      "otherSpecBlock",
+      "decisions",
+      "issueCoverage",
+      "issueResults",
+    ],
+    spares: ["issuePlanPanel", "documentPanel", "parentPanel", "inbox"],
+  },
+  "an issue plan's index refreshes the plan's panel and the cited issue's backlinks": {
+    event: event("artifact.references_indexed", {
+      artifact_id: "artifact-4",
+      references_changed: [{ id: "CORE-9", kind: "issue" }],
+    }),
+    refreshes: [
+      "issuePlanPanel",
+      "unrelatedDetail",
+      "unrelatedPanel",
+      "referencesTab",
+      "issueCoverage",
+      "decisions",
+      "issueResults",
+    ],
+    spares: ["specPanel", "specPanelBySlug", "documentPanel", "specBlock", "specBlockPinned"],
+  },
+  "a project document's index refreshes its own panel and the cited issue's backlinks": {
+    event: event(
+      "artifact.references_indexed",
+      { artifact_id: "artifact-1", references_changed: [{ id: "CORE-9", kind: "issue" }] },
+      documentOwner
+    ),
+    refreshes: ["documentPanel", "unrelatedDetail", "unrelatedPanel"],
+    spares: [
+      "specPanel",
+      "issuePlanPanel",
+      "issueCoverage",
+      "issueResults",
+      "decisions",
+      "specBlock",
+    ],
+  },
   "a citation of an ask refreshes its reads, its Inbox row and its panel": {
     event: event("message.created", {
       id: "message-2",
@@ -1221,23 +1279,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["summary", "detail"],
     spares: ["projects", "inbox", "docSummary", "parentSummary"],
   },
-  "the first upload of an issue's decisions document refreshes the issue's decisions": {
-    event: event("artifact.created", {
-      artifact: { id: "artifact-4", name: "decisions.md", role: "decisions", slug: "decisions-md" },
-    }),
-    refreshes: ["decisions", "summary", "detail"],
-    spares: ["projects", "inbox", "docSummary"],
-  },
-  // A server built before document roles sends the decisions document with no role, and names it
-  // by its slug alone.
-  "the first upload of a decisions document with no role refreshes the issue's decisions": {
-    event: event("artifact.created", {
-      artifact: { id: "artifact-4", name: "decisions.md", slug: "decisions-md" },
-    }),
-    refreshes: ["decisions", "summary", "detail"],
-    spares: ["projects", "inbox", "docSummary"],
-  },
-  "the upload of another document of the issue leaves the issue's decisions alone": {
+  "the upload of a document of the issue leaves the issue's decisions alone": {
     event: event("artifact.created", {
       artifact: { id: "artifact-4", name: "notes.md", slug: "notes-md" },
     }),
@@ -2178,6 +2220,9 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     ask_id: "ask-1",
   }),
   "artifact.created": event("artifact.created", { artifact: { id: "artifact-3" } }),
+  "artifact.references_indexed": event("artifact.references_indexed", {
+    artifact_id: "artifact-3",
+  }),
   "artifact.renamed": event("artifact.renamed", {
     artifact: { id: "artifact-3", name: "Launch notes" },
     previous_name: "Lanuch notes",
@@ -2217,6 +2262,15 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     artifact_id: "artifact-3",
     block_id: "b-1",
     changed_version: 2,
+  }),
+  "document.retired": event("document.retired", {
+    artifact_id: "artifact-3",
+    name: "decisions.md",
+    reason: "Converted to decision blocks.",
+    ref_key: "CORE-1/decisions-md",
+    role: "decisions",
+    superseded_approval: null,
+    versions_through: 2,
   }),
   "handoff.recorded": event("handoff.recorded", {
     handoff_id: "handoff-1",

@@ -272,12 +272,16 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Renamed ${event.payload.previous_name} to ${event.payload.artifact.name}`;
     case "artifact.removed":
       return `Removed ${event.payload.artifact.name}`;
+    case "document.retired":
+      return `Retired ${event.payload.name}`;
     case "artifact.approved":
       return `Approved ${event.payload.name} v${event.payload.version}`;
     case "artifact.changes_requested":
       return `Changes requested on ${event.payload.name} v${event.payload.version}`;
     case "artifact.version":
       return `Saved ${event.payload.name} v${event.payload.version.number}`;
+    case "artifact.references_indexed":
+      return "Document references indexed";
     case "artifact.human_edited":
       return `Edited ${event.payload.name} v${event.payload.from_version} to v${event.payload.to_version}`;
     case "suggestion.accepted":

@@ -323,7 +323,7 @@ func (d *pgxStatsDB) topStatements(ctx context.Context, cols pgStatementColumns,
 }
 
 func (d *pgxStatsDB) lockWaits(ctx context.Context, waitstart bool) ([]pgLockObservation, error) {
-	rows, err := d.conn.Query(ctx, pgLockWaitsQuery(waitstart), commitOrderLockClassID, commitOrderLockObjID)
+	rows, err := d.conn.Query(ctx, pgLockWaitsQuery(waitstart))
 	if err != nil {
 		return nil, err
 	}
@@ -443,9 +443,8 @@ func pgResetFuncFor(fs []pgResetFunc) (pgResetFunc, error) {
 // pgLockWaitsQuery reads every ungranted heavyweight lock once, with the statement at each end of
 // the wait. Like the run's own sampler it names each waiter's blocker from the same scan -- a
 // granted holder of the same lock, the lowest pid -- and never calls pg_blocking_pids, which
-// takes exclusive access to the lock manager's shared state (locksampler.go). $1 and $2 are the
-// commit-order lock's classid and objid. waitstart says whether pg_locks has the column Postgres
-// 14 added, which the catalogue answers.
+// takes exclusive access to the lock manager's shared state (locksampler.go). waitstart says
+// whether pg_locks has the column Postgres 14 added, which the catalogue answers.
 func pgLockWaitsQuery(waitstart bool) string {
 	wait := "null::float8"
 	if waitstart {
@@ -476,7 +475,6 @@ w as (
 )
 select w.locktype, w.mode,
   case
-    when w.locktype = 'advisory' and w.classid = $1 and w.objid = $2 then 'commit_order_lock'
     when w.locktype = 'advisory' then w.classid::text || ':' || w.objid::text
     when w.locktype = 'object' and w.classid = 'pg_database'::regclass and w.objid = 0 then 'notify_commit_lock'
     when w.locktype in ('relation', 'tuple') and w.database in (0, (select oid from pg_database where datname = current_database())) then w.relation::regclass::text

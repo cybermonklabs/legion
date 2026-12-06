@@ -34,6 +34,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"named twice, "+
 			"or an empty artifact_id, and refuse_open_foreign_children beside any other status, are "+
 			"400 INVALID_ISSUE. "+
+			issuePatchRankText+
 			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
@@ -103,7 +104,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax),
 		Handler:  s.patchIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
-		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
+		Body:      requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
+		RankWrite: "board",
 		Shape: routeShape{
 			Status: http.StatusOK, Response: model.Issue{}, Advice: writeAdvice{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: statusChangeAnswer{}}},
@@ -143,6 +145,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
+			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			rankInvalidRefusal,
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 			specWriterNotArchitectRefusal,

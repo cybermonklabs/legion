@@ -37,6 +37,10 @@ type versionWrite struct {
 	authors          []model.Actor
 	capture          *authorCapture
 	docUpdateVersion *int64
+	// settled is who introduced each credited block of the document as the settlement writing the
+	// version read it (askBlockSources), which the version's typed nodes take their authors from
+	// (typedSources); nil for a version no settlement writes.
+	settled *askBlockSources
 	// closedIssue is set by a settlement of a closed issue's document (settlement.issueClosed),
 	// and by the version a joined transaction writes as that settlement would (SettleVersion),
 	// whose version moves no approval request and carries no approval (writeVersionTx): a move
@@ -57,6 +61,13 @@ type versionWrite struct {
 	// as the reopen's own move does (moveApprovalAsk, which takes those versions to hold that
 	// editor's text, since no stored version says whose text each added).
 	keptEditor *model.Actor
+	// steps names the phases of the decisions step whose own write this version is (restoreCase,
+	// conversionCase): set by the step's own version write (issueRestore.writeVersion), which
+	// hands them to snapshotVersion and which no route reaches, and zero for every other version,
+	// which the restore's and the conversion's carry cases do not reach.
+	//
+	// kept for one release: decisions-step
+	steps decisionStepCases
 }
 
 // mergeInto copies src into *dst, allocating *dst if it is nil and src holds anything; a nil or
@@ -345,6 +356,11 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if startErr != nil && !errors.Is(startErr, ErrDocOutsideSchema) {
 		return startErr
 	}
+	// No operation of the transaction has changed the fork yet: it is the document as the read
+	// found it (liveWrite.readTree).
+	if write.readTree == nil && startErr == nil && len(write.updates) == 0 {
+		write.readTree = before.Node()
+	}
 	// beforeKnown says beforeMarkdown is known without rendering the fork, and knownPath is the
 	// count of the path it was had by, bumped when it is first needed.
 	var beforeMarkdown string
@@ -431,21 +447,26 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		return err
 	}
 	// An agent's or API write is refused when a check block it introduces breaks a rule of a check
-	// CI proves or of `ci_repo`, or a block pointer it introduces names a block of a type its
-	// attribute does not allow, each compared with the tree before the write (nil when that tree
-	// was outside the schema: every pointer and every check block of a repair is introduced). The
-	// rules that read the check block alone run first, with the write's other checks of its text,
-	// and then those that read the database: the pointers' targets and a check's recorded result,
-	// in the order a new document's seed runs them (SeedText). The check blocks the write
-	// introduces are found once, for both refusals that read them.
+	// CI proves or of `ci_repo`, a block pointer it introduces names a block of a type its
+	// attribute does not allow, or a reading it introduces stands in an ask that holds no answer,
+	// each compared with the tree before the write (nil when that tree was outside the schema:
+	// every pointer, check block and reading of a repair is introduced). The rules that read the
+	// check block alone run first, with the write's other checks of its text, and then those that
+	// read the database: the pointers' targets and a check's recorded result, in the order a new
+	// document's seed runs them (SeedText), and the answers of the asks the readings stand in. The
+	// check blocks the write introduces are found once, for both refusals that read them.
 	introduced := introducedCIChecks(tree.Node(), weighedFrom)
 	if err := refuseCICheckText(introduced); err != nil {
 		return err
 	}
-	if err := refuseBlockPointers(ctx, op.tx, artifactID, tree.Node(), weighedFrom, offsets); err != nil {
+	pointers := pmdoc.IntroducedBlockPointers(tree.Node(), weighedFrom)
+	if err := s.refuseBlockPointers(ctx, op.tx, artifactID, tree.Node(), weighedFrom, pointers, introducedBlockTypes(pointers, offsets)); err != nil {
 		return err
 	}
 	if err := refuseCICheckBlocks(ctx, op.tx, artifactID, introduced); err != nil {
+		return err
+	}
+	if err := refuseReadingsWithoutAnswers(ctx, op.tx, artifactID, tree.Node(), weighedFrom); err != nil {
 		return err
 	}
 	// The tree before the write has served every use it has, so it is let go before the record's
@@ -617,36 +638,110 @@ func joinedSchemaError(err error, start func() error) error {
 	return producedSchemaError(err)
 }
 
-// refuseBlockPointers refuses tree, the tree a write to artifactID leaves (rendered as offsets),
-// when a `block[]` pointer it introduces over prior names a block the attribute may not name: one
-// no document holds, one of a type its targets do not allow, one of an issue that is neither the
-// document's own nor above it, or one outside the document where the attribute points only inside
-// it (pmdoc.CheckBlockPointers). Each target is read as the block index would hold it once the
-// write is indexed, with the writing document's issue and that issue's ancestors
-// (refs.BlockTargets), in the write's transaction. The refusal is pmdoc.ErrBlockPointer, which no
-// schema refusal path (joinedSchemaError) reclassifies. A browser's write (settlement) and the
-// reconciliation never come here: what a browser wrote is already stored, so it is never refused,
-// and a pointer of its at a block no document holds stays unresolved.
-func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
-	return pmdoc.CheckBlockPointers(tree, prior, func(targets []text.Ref) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
+// refuseBlockPointers refuses a write to artifactID that leaves tree over prior when a `block[]`
+// pointer it introduces names a block the attribute may not name: one no document holds, one of
+// a type its targets do not allow, one of an issue that is neither the document's own nor above
+// it, or one outside the document where the attribute points only inside it
+// (pmdoc.CheckIntroducedBlockPointers). introduced is those pointers, which the caller lists from
+// the two trees (pmdoc.IntroducedBlockPointers) and a prepared issue seed lists before its
+// transaction, and types the write's own block types by id. In the write's transaction,
+// refs.ResolveBlockTargets reads its own blocks from the proposed write and other blocks from
+// the index. An index miss in another document whose index is owed reads that document's latest
+// stored version, not a resident room or an unversioned edit.
+// It refuses too a tie the write introduces to something of another issue than the document's
+// own: a `shaped` value naming a block of another issue, or a `from_ask` naming an ask of another
+// issue (pmdoc.CheckIssueTies), which the editor refuses as well (proof-editor's
+// otherIssueRefusal).
+// The refusal is pmdoc.ErrBlockPointer; joinedSchemaError does not reclassify it.
+// Settlement and reconciliation never refuse a browser's already-stored write.
+// A pointer to a block no document holds stays unresolved, and a tie of a browser's write to
+// another issue is one the block index states nothing of (refs.DecisionFacts).
+func (s *Service) refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, introduced []pmdoc.BlockPointer, types map[string]string) error {
+	if err := pmdoc.CheckIntroducedBlockPointers(introduced, func(targets []text.Ref) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 		// The address is resolved here, inside the check's one call, so a write that
 		// introduces no pointer reads nothing for it.
 		address, err := addressOfDocument(ctx, tx, artifactID)
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
-		return refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), targets)
+		return refs.ResolveBlockTargets(ctx, tx, artifactID, address, types, targets,
+			func(id, markdown string, cursor int64, renderer *int) ([]pmdoc.BlockOffset, error) {
+				rendered, err := s.readOwedVersion(ctx, tx, id, markdown, cursor, renderer)
+				return rendered.offsets, err
+			})
+	}); err != nil {
+		return err
+	}
+	return pmdoc.CheckIssueTies(tree, prior, func() (string, error) {
+		// The document's issue as its address reads it, which answers for a document this
+		// transaction creates as well as for a stored one.
+		address, err := addressOfDocument(ctx, tx, artifactID)
+		if err != nil {
+			return "", err
+		}
+		return address.IssueKey, nil
 	})
+}
+
+// readOwedVersion renders the updates the latest version recorded, through plain reads.
+// Markdown alone lacks the IDs of untyped blocks. If compaction removed that prefix, use the
+// stored head only if it still renders as that version. Never read the live room: it can be
+// ahead of the version or be held by a concurrent writer.
+func (s *Service) readOwedVersion(ctx context.Context, q Queryer, artifactID, stored string, cursor int64, renderer *int) (renderedTree, error) {
+	// Read the cutoff and its rows in one snapshot, so a compaction cannot delete the
+	// version's update prefix between selecting it and reading it.
+	updates := func(use func([]byte) error) error {
+		return eachStoredUpdate(ctx, q, use, `
+			select u.update from doc_updates u
+			where u.artifact_id = $1 and u.version <= (
+				select case when $2::bigint >= (select min(version) from doc_updates where artifact_id = $1)
+					then least($2, head.version) else head.version end
+				from (select `+headVersion+` as version) head
+			)
+			order by u.version
+		`, artifactID, cursor)
+	}
+	doc, err := documentThrough(s.logger, artifactID, persistence.Version(cursor), updates, s.maxPendingItems)
+	if errors.Is(err, ErrDocumentUnloadable) || (err == nil && doc == nil) {
+		return renderedTree{}, nil // As in indexOwedDocument, an unreadable state supplies no blocks.
+	}
+	if err != nil {
+		return renderedTree{}, fmt.Errorf("load the stored version of %s: %w", artifactID, err)
+	}
+	tree, err := treeOfUnshared(doc)
+	if errors.Is(err, ErrDocOutsideSchema) {
+		return renderedTree{}, nil
+	}
+	if err != nil {
+		return renderedTree{}, err
+	}
+	markdown, offsets, err := documentMarkdownValidWithOffsets(tree)
+	if errors.Is(err, ErrDocOutsideSchema) {
+		return renderedTree{}, nil
+	}
+	if err != nil {
+		return renderedTree{}, err
+	}
+	if !holdsRendering(stored, renderer, markdown) {
+		return renderedTree{}, nil
+	}
+	return renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, nil
+}
+
+func introducedBlockTypes(introduced []pmdoc.BlockPointer, offsets []pmdoc.BlockOffset) map[string]string {
+	if len(introduced) == 0 {
+		return nil
+	}
+	return refs.BlockTypes(offsetBlocks(offsets))
 }
 
 // addressOfDocument is where document artifactID sits (refs.DocumentAddress): the address this
 // transaction recorded for an artifacts row it is creating (Ledger.RegisterPendingArtifact),
 // else the stored row's, read from its ref_key, issue_key, project_key and session_id columns. A
 // stored address is left without the document's own dispatch:// reference (DocumentAddress.Ref):
-// its one reader - refs.BlockTargets, which keys the write by its reference key and issue - reads
-// none of it, and the one reader of that field reads it off a pending address alone
-// (Ledger.PendingArtifact). A stored row's address carries no pending parent either: a
-// transaction that is not creating the document creates no issue for it.
+// ResolveBlockTargets keys the write by reference key and issue. The only reader of Ref
+// reads a pending address (Ledger.PendingArtifact). A stored row's address carries no pending
+// parent: a transaction that is not creating the document creates no issue for it.
 func addressOfDocument(ctx context.Context, tx pgx.Tx, artifactID string) (refs.DocumentAddress, error) {
 	if address, pending := pendingArtifact(ctx, artifactID); pending {
 		return address, nil
@@ -680,45 +775,153 @@ func mergeUpdates(updates [][]byte) ([]byte, error) {
 	}
 }
 
-// SeedRendering is the markdown a new document's seed of markdown stores, or the refusal that seed
-// makes of the text before it writes anything (SeedText): the steps of the seed that read nothing
-// but the text - its parse, its asks' content rule, its render, the weigh of that rendering
-// against the limits one document holds (weighRendering), and the three rules of a check CI proves
-// that read its attributes alone (refuseCICheckText). It reads and writes nothing. The markdown
-// round trip asked for a new document's refusals answers from it, so every refusal the seed makes
-// of a text alone is the round trip's too, in the same words, and the seed makes these before any
-// check that reads the database.
+// SeedRendering previews the markdown a new document's seed stores. It shares PrepareSeed's
+// parse, ask content rule, render, document limits and CI-check text rules, including their
+// refusals, but does not encode a Yjs update or read the database.
 func SeedRendering(markdown string) (string, error) {
-	seeded, _, err := seedRendering(markdown)
+	seeded, _, _, err := seedRendering(markdown)
 	return seeded.markdown, err
 }
 
-// seedRendering is the part of SeedText that reads the text alone: its parse over no live
-// document, as an upload is taken, with the read-back that parse made (parseWrittenReplacing), its
-// asks held to their content rule, its render with each block's offsets, that rendering weighed
-// against the limits one document holds, against no rendering before it, and its check blocks held
-// to the three rules of a check CI proves that read the block alone. SeedText and SeedRendering
-// share it, so the two refuse a text alike and store the same rendering of it, and the text is
-// parsed once and rendered once.
-func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error) {
+// seedRendering parses a new document and returns its rendering, read-back and CI checks.
+// It checks the asks' content rule, weighs the render against one document's limits, and
+// checks the three CI-check rules that read the text alone. PrepareSeed reuses these lists
+// and trees rather than extracting them again.
+func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, []introducedCICheck, error) {
 	tree, read, err := parseWrittenReplacing(nil, markdown)
 	if err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.WrittenReadBack{}, nil, err
 	}
 	if err := validateWrittenAskBlocks(tree); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
+		return renderedTree{}, pmdoc.WrittenReadBack{}, nil, &ErrInvalidAskBlock{Reason: err}
 	}
 	canonical, offsets, err := renderTreeWithOffsets(tree)
 	if err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.WrittenReadBack{}, nil, err
 	}
 	if err := weighRendering("", canonical); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.WrittenReadBack{}, nil, err
 	}
-	if err := refuseCICheckText(introducedCIChecks(tree, nil)); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+	checks := introducedCIChecks(tree, nil)
+	if err := refuseCICheckText(checks); err != nil {
+		return renderedTree{}, pmdoc.WrittenReadBack{}, nil, err
 	}
-	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, read, nil
+	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, read, checks, nil
+}
+
+// PreparedSeed is a new document's text checked and encoded by PrepareSeed. Its pointer
+// targets, issue ties, CI check results and readings' answers still need to be checked at the
+// document's address in SeedText.
+type PreparedSeed struct {
+	rendered           renderedTree
+	readBack           pmdoc.WrittenReadBack
+	update             []byte
+	introducedPointers []pmdoc.BlockPointer
+	blockTypes         map[string]string
+	checks             []introducedCICheck
+	progress           pmdoc.TaskProgress
+	// typed is whether the tree holds a decision, a reading or an ask block, the blocks an issue
+	// create's typed-node pass reads (CreatedSpecNodes), and asks the readable ask blocks it
+	// opens, both found before the create takes its locks. blockNodes is whether it holds a
+	// requirement, a check or a plan task, whose nodes the same pass writes
+	// (refs.PlanCreatedBlocks).
+	typed      bool
+	blockNodes bool
+	asks       []askBlock
+}
+
+// TaskProgress returns the count of task items in the seed's read-back.
+func (seed PreparedSeed) TaskProgress() pmdoc.TaskProgress { return seed.progress }
+
+// holdsCreatedNodes reports whether an issue create's pass over the prepared tree writes anything
+// (CreatedSpecNodes): its decisions, readings and asks, or its requirements, checks and plan tasks.
+func (seed PreparedSeed) holdsCreatedNodes() bool { return seed.typed || seed.blockNodes }
+
+// PrepareSeed does the work of seeding a new document that needs neither a transaction nor
+// the document's address.
+func PrepareSeed(markdown string) (PreparedSeed, error) {
+	return prepareSeed(markdown, maxUpdateItems)
+}
+
+func prepareSeed(markdown string, maxItems int) (PreparedSeed, error) {
+	rendered, read, checks, err := seedRendering(markdown)
+	if err != nil {
+		return PreparedSeed{}, err
+	}
+	update, err := encodeDocumentTree(rendered.tree)
+	if err != nil {
+		return PreparedSeed{}, fmt.Errorf("seed live document tree: %w", err)
+	}
+	if err := refuseUpdateItemCap(update, maxItems); err != nil {
+		return PreparedSeed{}, fmt.Errorf("seed live document: %w", err)
+	}
+	stamp, err := stampTree(read.Tree)
+	rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: err, pointers: pmdoc.BlockPointers(read.Tree)}
+	introduced := pmdoc.IntroducedBlockPointers(rendered.tree, nil)
+	blockTypes := introducedBlockTypes(introduced, rendered.offsets)
+	// One walk of the rendered blocks, before any lock, says whether the typed-node pass has work,
+	// whether the tree holds an ask, whose blocks are only then collected, and whether it holds a
+	// block whose node the create writes beside the typed ones.
+	typed, holdsAsk, blockNodes := false, false, false
+	for _, block := range rendered.offsets {
+		switch block.Type {
+		case "ask":
+			typed, holdsAsk = true, true
+		case refs.DecisionSupertag, refs.ReadingSupertag:
+			typed = true
+		default:
+			blockNodes = blockNodes || refs.CreatedBlockType(block.Type)
+		}
+	}
+	var asks []askBlock
+	if holdsAsk {
+		if asks, _, err = collectAskBlocksForSettlement(rendered.tree); err != nil {
+			return PreparedSeed{}, err
+		}
+	}
+	return PreparedSeed{
+		rendered:           rendered,
+		readBack:           read,
+		update:             update,
+		introducedPointers: introduced,
+		blockTypes:         blockTypes,
+		checks:             checks,
+		progress:           pmdoc.CountTasks(read.Tree),
+		typed:              typed,
+		blockNodes:         blockNodes,
+		asks:               asks,
+	}, nil
+}
+
+// storeRepairs makes the seed the one an issue create stores once its asks are open
+// (CreatedSpecNodes.OpenAsks): each write openAskBlock made of an ask block's server attributes on
+// the prepared tree (askReadableWrite, recorded in r) is made on the read-back too, and the tree is
+// rendered and encoded again, so the first version and the stored update hold the block as
+// settlement writes it. Only a fleet that holds a build reading ask attributes from the block
+// changes a new ask's block; on a fleet of one build r holds no repair and the seed stands as
+// prepared, neither rendered nor encoded again.
+func (seed *PreparedSeed) storeRepairs(r *settlementReconciliation) error {
+	if !r.changedTree() {
+		return nil
+	}
+	markdown, offsets, err := renderTreeWithOffsets(seed.rendered.tree)
+	if err != nil {
+		return err
+	}
+	update, err := encodeDocumentTree(seed.rendered.tree)
+	if err != nil {
+		return fmt.Errorf("seed live document tree: %w", err)
+	}
+	if err := refuseUpdateItemCap(update, maxUpdateItems); err != nil {
+		return fmt.Errorf("seed live document: %w", err)
+	}
+	r.repairLive(seed.readBack.Tree)
+	seed.readBack.Markdown = markdown
+	stamp, stampErr := stampTree(seed.readBack.Tree)
+	seed.rendered.markdown, seed.rendered.offsets = markdown, offsets
+	seed.rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: stampErr, pointers: seed.rendered.seed.pointers}
+	seed.update = update
+	return nil
 }
 
 // ReplacementRendering is the markdown the most permissive replacement of a whole document stores
@@ -741,60 +944,48 @@ func ReplacementRendering(markdown string) (string, error) {
 	return renderTree(tree)
 }
 
-// SeedText writes a new room's first Yjs update inside the caller's artifact
-// creation transaction. A new room is loaded from this update on first use.
+// SeedText checks the prepared pointer targets, issue ties, CI check results and readings'
+// answers and writes a new room's first Yjs update inside the caller's artifact creation
+// transaction.
+// An issue create writes only its typed nodes from this same prepared tree, and opens its asks
+// on it before this write (Ledger.CreatedSpecNodes); its remaining index stays owed until
+// reconciliation.
 //
-// The seed leaves the document owing a settlement, the one that stamps, indexes and versions what
-// it wrote, which its caller schedules once the transaction has committed, unless ctx marks it
-// CreateDocument's (withVersionedSeed) and its tree needs none (seedOwesSettlement). Such a seed
-// records nothing owed: its append writes no pending-settlement row, as a room's parked bytes
-// write none (withUnowedAppend, AppendParkedUpdate), and its commit records no latest edit source
-// and leaves its room no record (ledgerSeed.owesNothing). So no resumption, room load or Shutdown
-// finds a settlement owed and warms the room for one, and WriteDocumentText answers that the
-// document owes none.
-func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (string, error) {
+// The seed owes a settlement unless WriteDocumentText marked the append as unowed. Such a
+// seed writes no pending-settlement row and records no edit source or room state at commit.
+func (s *Service) SeedText(ctx context.Context, artifactID string, prepared PreparedSeed, actor model.Actor) (string, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return "", errUnjoined
 	}
-	// Every check of the text alone runs first (seedRendering), so a text that breaks one of them
-	// and a rule below as well is refused for the text, as the markdown round trip refuses it.
-	seeded, read, err := seedRendering(markdown)
-	if err != nil {
+	// A new document holds no pointer, no tie, no check block and no reading before this write, so
+	// every one it seeds is checked against what the database holds: a pointer's target, a tie's
+	// issue, a check's recorded result and the answer of the ask a reading stands in. PrepareSeed
+	// listed the pointers and the check blocks before the transaction.
+	if err := s.refuseBlockPointers(ctx, tx, artifactID, prepared.rendered.tree, nil, prepared.introducedPointers, prepared.blockTypes); err != nil {
 		return "", err
 	}
-	// A new document holds no pointer and no check block before this write, so every one it
-	// seeds is checked: a pointer's target and a check's recorded result, which the database
-	// holds. The check blocks are found again for the recorded result, which a create pays once.
-	if err := refuseBlockPointers(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets); err != nil {
+	if err := refuseCICheckBlocks(ctx, tx, artifactID, prepared.checks); err != nil {
 		return "", err
 	}
-	if err := refuseCICheckBlocks(ctx, tx, artifactID, introducedCIChecks(seeded.tree, nil)); err != nil {
+	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, prepared.rendered.tree, nil); err != nil {
 		return "", err
 	}
-	update, err := encodeDocumentTree(seeded.tree)
-	if err != nil {
-		return "", fmt.Errorf("seed live document tree: %w", err)
-	}
-	owes := !isVersionedSeed(ctx) || seedOwesSettlement(seeded.tree)
-	appendCtx := ctx
-	if !owes {
-		appendCtx = withUnowedAppend(ctx)
-	}
-	if _, err := s.persistence.AppendUpdateTx(appendCtx, tx, artifactID, update, true); err != nil {
+	if _, err := s.persistence.AppendUpdateTx(ctx, tx, artifactID, prepared.update, true); err != nil {
 		return "", fmt.Errorf("seed live document: %w", err)
 	}
-	// The seeding actor is the caller's own first version author (written directly by the
-	// caller, never through writeVersionTx), so it must not join `pending` - only the
-	// settlement that indexes the seeded ask blocks needs to know who wrote them. The ledger
-	// records it once the transaction commits (Ledger.creditRooms), so a seed that never commits
+	// The seeding actor is already the caller's first version author, so it must not
+	// join `pending`. The create's typed pass credits that actor now; document settlement
+	// still needs that credit for live repairs and for asks of other seeded documents.
+	// The ledger records it once the transaction commits (Ledger.creditRooms), so a seed that never commits
 	// leaves the document no state, and a seed that owes no settlement leaves it none either.
-	ledgerFrom(ctx).seeded(artifactID, seeded, actor, owes)
+	ledger := ledgerFrom(ctx)
+	ledger.seeded(artifactID, prepared.rendered, actor, !isUnowedAppend(ctx))
 	// The parse read its markdown back already, to refuse a document that reads back otherwise;
 	// the rest of the request reads the rendering through that parse rather than making a second
 	// one of it (Ledger.ReadBackOf).
-	ledgerFrom(ctx).wroteReadBack(artifactID, read)
-	return seeded.markdown, nil
+	ledger.wroteReadBack(artifactID, prepared.readBack)
+	return prepared.rendered.markdown, nil
 }
 
 // textRefusalError marks a refusal ReplaceText makes of its markdown alone: its parse's
@@ -829,6 +1020,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	if err != nil {
 		return "", err
 	}
+	by := dropperOf(ctx, actor)
 	// The live document's locks, in their order (see liveWrite), are taken by the write's one read
 	// of the document (applyLive, forkLive): its owner's lock and writer slot, then its advisory
 	// lock with the head. The upload's version clears every pending author and each in-flight
@@ -845,6 +1037,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// its layout, which a warm operation hands the room's update observer with it
 	// (replicaRendering), so taking it costs the observer no render either.
 	var written renderedTree
+	// roomRead is the tree the write read, the room's browser edits no settlement has versioned
+	// among it, nil for a repair, whose tree has no readable blocks.
+	var roomRead *pmdoc.Node
 	err = s.applyLiveOperation(ctx, artifactID, actor, &written, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
@@ -895,16 +1090,28 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		// A repair is a whole new document, held to every ask's content rule and to the bound
 		// an ask's wording shares, as RebuildDocument holds supplied markdown, and it keeps
-		// every open ask block.
+		// every open ask block, and every answered one where its writer is not a person.
 		if repairing {
 			if err := validateWrittenAskBlocks(target); err != nil {
 				return &ErrInvalidAskBlock{Reason: err}
 			}
-			if err := s.refuseDroppedAskBlocks(ctx, artifactID, target); err != nil {
+			if err := s.refuseDroppedAskBlocks(ctx, artifactID, target, by); err != nil {
+				return err
+			}
+		} else {
+			if err := refuseChangedAsks(current, target, readWrittenAskBlockStrictly, newAskMarkdown()); err != nil {
 				return &ErrInvalidAskBlock{Reason: err}
 			}
-		} else if err := refuseChangedAsks(current, target, readWrittenAskBlockStrictly, newAskMarkdown()); err != nil {
-			return &ErrInvalidAskBlock{Reason: err}
+			// A writer that is not a person may not take an answered ask's block out of the
+			// document or retype it (refuseDroppedAnsweredAsks), and a person's own upload that
+			// does records it as their removal (holdRemovals). Only the ask blocks this upload
+			// drops are read for one, so an upload that keeps every ask block reads no ask.
+			if dropped := droppedAskBlocks(current, target); len(dropped) > 0 {
+				if err := answerDroppedAnsweredAsks(ctx, s.queryFrom(ctx), artifactID, target, droppedBlock(dropped), by, false); err != nil {
+					return err
+				}
+			}
+			roomRead = current
 		}
 		var offsets []pmdoc.BlockOffset
 		var layout *pmdoc.Layout
@@ -1028,6 +1235,21 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		return "", wrapUnlessTooLarge(err, "replace live document")
 	}
+	// A person's deletion of an answered ask's block in the browser that no settlement has
+	// versioned is in the tree this write read already, so the drop above does not see it, and the
+	// upload's version lists the uploader alone and clears the room's pending authors, which name
+	// that person: it is held as that person's removal before the version is written, as the
+	// settlement this version stands in for holds it (holdRoomRemovals).
+	if roomRead != nil {
+		tx, _ := txFromContext(ctx)
+		authors, err := pendingRoomAuthors(ctx, tx, artifactID, joinedLiveWrite(ctx, artifactID))
+		if err == nil {
+			err = holdRoomRemovals(ctx, tx, artifactID, roomRead, authors)
+		}
+		if err != nil {
+			return "", err
+		}
+	}
 	// The parse read its markdown back already, to refuse a document that reads back otherwise;
 	// the rest of the request reads the rendering through that parse rather than making a second
 	// one of it (Ledger.ReadBackOf).
@@ -1126,6 +1348,33 @@ func placeList(places []string) string {
 	return strings.Join(places[:len(places)-1], ", ") + " and " + places[len(places)-1]
 }
 
+// personScopeKey marks the context of a write whose request credential holds the person scope
+// (WithPersonScope).
+type personScopeKey struct{}
+
+// WithPersonScope marks ctx, a document write's context, as a write whose request credential
+// holds the person scope, so the write is the person's own (writtenByPerson). A write route records
+// a bearer's write as the session the bearer names (api's bearerSessionActor) and drops the
+// credential from that actor, so a person's own token and an agent's token give one actor shape:
+// only the route, which still holds the credential, can say which it was.
+func WithPersonScope(ctx context.Context) context.Context {
+	return context.WithValue(ctx, personScopeKey{}, true)
+}
+
+// writtenByPerson reports whether a write is a person's own: its actor is a person (kind user: a
+// signed-in person at a browser, since a write route records every bearer as a session), or its
+// route marked it as the write of a credential holding the person scope (WithPersonScope). Every
+// other writer - an agent's session, a pod's service account, the deployment's shared token -
+// holds no person scope, and may not take an answered ask's block out of a document
+// (refuseDroppedAnsweredAsks).
+func writtenByPerson(ctx context.Context, actor model.Actor) bool {
+	if actor.Kind == "user" {
+		return true
+	}
+	marked, _ := ctx.Value(personScopeKey{}).(bool)
+	return marked
+}
+
 // refuseDroppedAskBlocks refuses a write whose result holds no block for an open ask of the
 // document: a question a person can still answer is not lost to a write. This is the
 // whole-document reading - every open ask row whose block the written tree does not hold - and it
@@ -1135,16 +1384,34 @@ func placeList(places []string) string {
 // write, so no set of dropped blocks narrows what it reads. An edit batch is held to its own
 // blocks instead (refuseBatchDroppedAskBlocks), which the gate of that route, droppedAskBlocks,
 // narrows to the blocks the batch dropped itself. A person's own editor is held to neither:
-// settlement retracts the ask of a block that leaves the document there.
-func (s *Service) refuseDroppedAskBlocks(ctx context.Context, artifactID string, target *pmdoc.Node) error {
+// settlement retracts the open ask of a block that leaves the document there, and records the
+// person's removal of an answered one (holdRoomRemovals).
+//
+// by is who writes it (dropperOf). A write that is not a person's own is refused for an answered
+// ask too, whose block the document's block index held and the written tree does not hold as an
+// ask block (refuseDroppedAnsweredAsks). The refusal is ErrInvalidAskBlock for an open ask, which
+// comes first, and ErrAnsweredAskKept for an answered one. A person's own write is taken, and
+// records as that person's removal each answered ask whose block the document's block index held
+// and the written tree does not (holdRemovals). The index is what the document held before this
+// write, so an ask whose block an earlier write took out is neither refused to an agent nor a
+// removal of a person's.
+func (s *Service) refuseDroppedAskBlocks(ctx context.Context, artifactID string, target *pmdoc.Node, by dropper) error {
+	q := s.queryFrom(ctx)
 	open, err := s.openAskBlocks(ctx, artifactID)
 	if err != nil {
 		return err
 	}
-	for id := range askBlockIDs(target) {
+	held := openAskBlockIDs(target)
+	for id := range held {
 		delete(open, id)
 	}
-	return refuseLostAskBlocks(open)
+	if err := refuseLostAskBlocks(open); err != nil {
+		return &ErrInvalidAskBlock{Reason: err}
+	}
+	return answerDroppedAnsweredAsks(ctx, q, artifactID, target, func(blockID string) bool {
+		_, kept := held[blockID]
+		return !kept
+	}, by, true)
 }
 
 // refuseBatchDroppedAskBlocks refuses an edit batch for the open asks of the blocks the batch
@@ -1152,8 +1419,12 @@ func (s *Service) refuseDroppedAskBlocks(ctx context.Context, artifactID string,
 // reading (ApplyOps, applyOpsUnconditional): a document can carry an open ask row whose block went
 // before this batch ran, and a batch that did not touch that block is not the write that lost it,
 // so refusing on it would name the caller a block they never wrote, with advice they cannot act
-// on.
-func (s *Service) refuseBatchDroppedAskBlocks(ctx context.Context, artifactID string, dropped map[string]struct{}) error {
+// on. A batch that is not a person's own (by, dropperOf) is refused for the answered asks of
+// those blocks too, after, the tree the batch leaves, being what tells a retyped block from a
+// removed one (refuseDroppedAnsweredAsks); a person's own batch records each as that person's
+// removal (holdRemovals).
+func (s *Service) refuseBatchDroppedAskBlocks(ctx context.Context, artifactID string, dropped map[string]struct{}, after *pmdoc.Node, by dropper) error {
+	q := s.queryFrom(ctx)
 	open, err := s.openAskBlocks(ctx, artifactID)
 	if err != nil {
 		return err
@@ -1163,7 +1434,19 @@ func (s *Service) refuseBatchDroppedAskBlocks(ctx context.Context, artifactID st
 			delete(open, id)
 		}
 	}
-	return refuseLostAskBlocks(open)
+	if err := refuseLostAskBlocks(open); err != nil {
+		return &ErrInvalidAskBlock{Reason: err}
+	}
+	return answerDroppedAnsweredAsks(ctx, q, artifactID, after, droppedBlock(dropped), by, false)
+}
+
+// droppedBlock answers whether a block is among dropped, the ask blocks a write dropped itself
+// (droppedAskBlocks).
+func droppedBlock(dropped map[string]struct{}) func(blockID string) bool {
+	return func(blockID string) bool {
+		_, lost := dropped[blockID]
+		return lost
+	}
 }
 
 // openAskBlocks is the block id of each open ask of the document.
@@ -1203,16 +1486,118 @@ func refuseLostAskBlocks(lost map[string]struct{}) error {
 	sort.Strings(blockIDs)
 	if len(blockIDs) == 1 {
 		return fmt.Errorf(
-			"this write removes the open decision block %s, whose question a person can still answer; "+
+			"this write removes the open ask block %s, whose question a person can still answer; "+
 				"answer or resolve its ask, or remove the block in the document editor, before this write",
 			blockIDs[0],
 		)
 	}
 	return fmt.Errorf(
-		"this write removes the open decision blocks %s, whose questions a person can still answer; "+
+		"this write removes the open ask blocks %s, whose questions a person can still answer; "+
 			"answer or resolve each ask, or remove the blocks in the document editor, before this write",
 		strings.Join(blockIDs, ", "),
 	)
+}
+
+// ErrAnsweredAskKept refuses a write that is not a person's own (writtenByPerson) when it would
+// take the block of an answered ask out of its document, or retype that block: a person's answered
+// decision stays in the document they decided it in, and only a person's own write moves it.
+// Nothing of the write is written.
+type ErrAnsweredAskKept struct {
+	// Asks are the answered asks the write would lose, in the order of their block ids.
+	Asks []KeptAsk
+}
+
+// KeptAsk is one answered ask a refused write would lose: Ask, the address of its node
+// (`dispatch://KEY/ask/<id>`); Question, its question as its row holds it; Block, the address of
+// its block; and RetypedTo, the type the write gives that block, or "" for a write that removes it.
+type KeptAsk struct {
+	Ask, Question, Block, RetypedTo string
+}
+
+func (e *ErrAnsweredAskKept) Error() string {
+	refusals := make([]string, len(e.Asks))
+	for index, ask := range e.Asks {
+		if ask.RetypedTo != "" {
+			refusals[index] = fmt.Sprintf("ask %s, asking %q, is answered; an agent cannot retype its ask block %s to %s",
+				ask.Ask, ask.Question, ask.Block, ask.RetypedTo)
+			continue
+		}
+		refusals[index] = fmt.Sprintf("ask %s, asking %q, is answered; an agent cannot remove its ask block %s from this document",
+			ask.Ask, ask.Question, ask.Block)
+	}
+	return strings.Join(refusals, ". ")
+}
+
+// refuseDroppedAnsweredAsks refuses a write that is not a person's own with ErrAnsweredAskKept for
+// each answered ask of the document whose block the write loses, or answers nil where it loses
+// none. lost answers whether the write loses the block of one id. after is the tree the write
+// leaves: one that still holds a block under that id, as another type, is a write that retyped the
+// block, and the refusal says so. standing narrows it to the asks whose block the document's block
+// index holds as an ask block, as it narrows a person's removals (answerDroppedAnsweredAsks), for a
+// write that replaces the document whole: an answered ask whose block a person removed earlier, or
+// one the decisions step's restore still owes, is no block this write drops. The asks are read
+// with their document's address, in the one statement, so the refusal names each ask's node and
+// its block's address and quotes its question.
+func refuseDroppedAnsweredAsks(ctx context.Context, q Queryer, artifactID string, after *pmdoc.Node, lost func(blockID string) bool, standing bool) error {
+	rows, err := q.Query(ctx, `
+		select k.id::text, k.block_id, k.question, k.issue_key,
+		       d.issue_key, coalesce(d.project_key, ''), d.session_id, d.slug, d.kind, d.is_primary
+		from asks k
+		join artifacts d on d.id = k.block_artifact_id
+		where k.block_artifact_id = $1 and k.state = 'answered' and k.block_id is not null
+		  and (not $2 or exists (
+			select 1 from document_blocks b
+			where b.artifact_id = k.block_artifact_id and b.block_id = k.block_id and b.type = 'ask'))
+		order by k.block_id
+	`, artifactID, standing)
+	if err != nil {
+		return fmt.Errorf("read answered ask blocks: %w", err)
+	}
+	defer rows.Close()
+	var kept []KeptAsk
+	var blockIDs []string
+	for rows.Next() {
+		var askID, blockID, question, project, slug, kind string
+		var askIssue, documentIssue, session *string
+		var primary bool
+		if err := rows.Scan(&askID, &blockID, &question, &askIssue, &documentIssue, &project, &session, &slug, &kind, &primary); err != nil {
+			return fmt.Errorf("scan answered ask block: %w", err)
+		}
+		if !lost(blockID) {
+			continue
+		}
+		ask := text.Ref{Project: project, Document: slug, ID: askID}
+		if askIssue != nil {
+			ask.IssueKey = *askIssue
+		}
+		kept = append(kept, KeptAsk{
+			Ask:      refs.AskRef(ask),
+			Question: question,
+			Block:    refs.BlockRef(refs.ArtifactRef(documentIssue, project, session, slug, kind, primary), blockID),
+		})
+		blockIDs = append(blockIDs, blockID)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read answered ask blocks: %w", err)
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	retyped := make(map[string]string, len(blockIDs))
+	for _, blockID := range blockIDs {
+		retyped[blockID] = ""
+	}
+	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
+		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		if held, wanted := retyped[id]; wanted && held == "" && node.Type != "ask" {
+			retyped[id] = node.Type
+		}
+		return true
+	})
+	for index, blockID := range blockIDs {
+		kept[index].RetypedTo = retyped[blockID]
+	}
+	return &ErrAnsweredAskKept{Asks: kept}
 }
 
 // droppedAskBlocks is each ask block before held that after does not, which is what a batch owes
@@ -1221,7 +1606,7 @@ func refuseLostAskBlocks(lost map[string]struct{}) error {
 // batch that drops none answers from memory and sends no statement. An ask block carrying no id is
 // passed over, as the open asks are read by block id and no row can point at none.
 func droppedAskBlocks(before, after *pmdoc.Node) map[string]struct{} {
-	kept := askBlockIDs(after)
+	kept := openAskBlockIDs(after)
 	var dropped map[string]struct{}
 	pmdoc.WalkAskBlocks(before, func(id string) {
 		if id == "" {
@@ -1658,9 +2043,11 @@ func (s *Service) JoinWrite(ctx context.Context, artifactID string) error {
 
 // SnapshotVersion returns the current immutable version, adding an unnamed version only when the
 // live content has changed since the previous one. The version a comment's anchor is pinned to
-// under WithCommentMarks is taken on a closed issue's document too.
+// under WithCommentMarks is taken on a closed issue's document too. A retired document
+// (RetireDocument), read under the owner's lock the version write takes, is given no version: the
+// write is refused with a RetiredDocumentError (retiredWriteRefusal).
 func (s *Service) SnapshotVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error) {
-	return s.snapshotVersion(ctx, artifactID, actor, false)
+	return s.snapshotVersion(ctx, artifactID, actor, false, decisionStepCases{})
 }
 
 // SettleVersion is SnapshotVersion written as the document's settlement writes its version
@@ -1698,11 +2085,13 @@ func (s *Service) SnapshotVersion(ctx context.Context, artifactID string, actor 
 // stamp, the ask blocks' repairs and the document's pending-settlement row, with the editor a
 // closed issue keeps past it (clearSettlementPending).
 func (s *Service) SettleVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error) {
-	return s.snapshotVersion(ctx, artifactID, actor, true)
+	return s.snapshotVersion(ctx, artifactID, actor, true, decisionStepCases{})
 }
 
-// snapshotVersion is SnapshotVersion, and SettleVersion where settles is set.
-func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor model.Actor, settles bool) (VersionResult, error) {
+// snapshotVersion is SnapshotVersion, and SettleVersion where settles is set. steps names the
+// phases of the decisions step whose own write the version is (versionWrite.steps): the step's own
+// version write passes them (issueRestore.writeVersion), and every other caller the zero value.
+func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor model.Actor, settles bool, steps decisionStepCases) (VersionResult, error) {
 	ctx = commentMarkOperation(ctx)
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -1742,19 +2131,31 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	// The owner's lock holds the issue's state under this write, and a closed issue refuses it -
 	// except the version a comment's anchor is pinned to, which a closed issue takes like the
 	// comment itself (WithCommentMarks, commentMarkOperation above), and the version a comment's
-	// delete settles, which a closed issue takes like the delete.
-	_, open, err := lockArtifactOwner(ctx, tx, artifactID)
+	// delete settles, which a closed issue takes like the delete. A retired document is refused
+	// whatever its issue.
+	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
 	if err != nil {
+		return VersionResult{}, err
+	}
+	if err := retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return VersionResult{}, err
 	}
 	if !open && !isOwnerVerified(ctx) {
 		return VersionResult{}, ErrIssueClosed
+	}
+	// A person's deletion of an answered ask's block in the browser that no settlement has
+	// versioned is in the room this version takes: it is held as the removal of the person among
+	// the room's authors, as the settlement this version stands in for holds it, against the room
+	// as the transaction read it before its own operations (holdRoomRemovals, roomReadTree).
+	if err := holdRoomRemovals(ctx, tx, artifactID, roomReadTree(ctx, artifactID, rendered.tree), capture.roomAuthors()); err != nil {
+		return VersionResult{}, err
 	}
 	closedIssue := settles && !open
 	result, err := s.writeVersionTx(ctx, tx, artifactID, rendered, actor, &versionWrite{
 		authors:          actorSlice(capture.authors),
 		capture:          &capture,
 		docUpdateVersion: rendered.head,
+		steps:            steps, // kept for one release: decisions-step
 		closedIssue:      closedIssue,
 		settlement:       settles,
 	})
@@ -2027,14 +2428,16 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				mutationErr = err
 				return
 			}
-			if err := requirePreconditionCoverage(start, ops, *precondition, before); err != nil {
+			unguarded, err := requirePreconditionCoverage(start, ops, *precondition, before)
+			if err != nil {
 				mutationErr = err
 				return
 			}
 			var written pmdoc.ValidDocument
-			if outcome, written, mutationErr = s.finishBatch(ctx, artifactID, tree, batch, len(ops)); mutationErr != nil {
+			if outcome, written, mutationErr = s.finishBatch(ctx, artifactID, tree, batch, len(ops), dropperOf(ctx, actor)); mutationErr != nil {
 				return
 			}
+			outcome.UnguardedBlocks = unguarded
 			mutationErr = recordInsertedText(ctx, artifactID, "", fragment, since, batch.writes, func() error {
 				if err := pmdoc.UpdateDocument(transaction, fragment, written); err != nil {
 					return err
@@ -2064,19 +2467,21 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 }
 
 // finishBatch is the tail both edit routes run once their batch has applied (ApplyOps,
-// applyOpsUnconditional): the block ids the result still lacks, the two ask rules it is held to,
-// and the outcome the route answers with, read back where the batch changed the document. tree is
-// the document the batch started from, the one this edit stamped the missing ask block ids on, and
-// the document returned is the one the route stores.
-func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdoc.Node, batch editBatch, ops int) (EditOutcome, pmdoc.ValidDocument, error) {
+// applyOpsUnconditional): the block ids the result still lacks, the ask rules it is held to, and
+// the outcome the route answers with, read back where the batch changed the document. tree is the
+// document the batch started from, the one this edit stamped the missing ask block ids on, and the
+// document returned is the one the route stores. by is who writes the batch (dropperOf): one that
+// is not a person's own may not drop or retype an answered ask's block either, and a person's own
+// records each it drops or retypes as their removal (refuseBatchDroppedAskBlocks).
+func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdoc.Node, batch editBatch, ops int, by dropper) (EditOutcome, pmdoc.ValidDocument, error) {
 	next := batch.tree
 	pmdoc.EnsureBlockIDs(next)
 	if err := validateEditedAskBlocks(tree, next); err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, &ErrInvalidAskBlock{Reason: err}
 	}
 	if dropped := droppedAskBlocks(batch.beforeTree, next); len(dropped) > 0 {
-		if err := s.refuseBatchDroppedAskBlocks(ctx, artifactID, dropped); err != nil {
-			return EditOutcome{}, pmdoc.ValidDocument{}, &ErrInvalidAskBlock{Reason: err}
+		if err := s.refuseBatchDroppedAskBlocks(ctx, artifactID, dropped, next, by); err != nil {
+			return EditOutcome{}, pmdoc.ValidDocument{}, err
 		}
 	}
 	outcome, written, err := batch.outcome(ops)
@@ -2122,7 +2527,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			return err
 		}
 		var written pmdoc.ValidDocument
-		if outcome, written, err = s.finishBatch(ctx, artifactID, tree, batch, len(ops)); err != nil {
+		if outcome, written, err = s.finishBatch(ctx, artifactID, tree, batch, len(ops), dropperOf(ctx, actor)); err != nil {
 			return err
 		}
 		return recordInsertedText(ctx, artifactID, "", fragment, since, batch.writes, func() error {
@@ -2189,9 +2594,11 @@ func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*b
 // such a block. Once the fleet is one build it writes the ones a version keeps (keptAskState): the
 // state, and for an answer who answered and when, which the release before's readers of a stored
 // version read the ask's state from, and never the answer's words. An ask with no block, and a
-// block the document no longer holds as an ask, are written nothing. It serves the roll window's
-// write and the form a version keeps (root-deletes.txt lists it under stored-ask-state), so it
-// goes with the last of those.
+// block the document no longer holds as an ask, are written nothing, and so is a block whose
+// document is retired (RetireDocument), read under the document owner's lock
+// (retiredUnderOwnerLock): the answer, resolution or decline is taken, and the retired document,
+// which takes no new text, gets none. It serves the roll window's write and the form a version
+// keeps (root-deletes.txt lists it under stored-ask-state), so it goes with the last of those.
 //
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
@@ -2205,6 +2612,10 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return errUnjoined
+	}
+	retired, err := retiredUnderOwnerLock(ctx, tx, *ask.BlockArtifactID)
+	if err != nil || retired {
+		return err
 	}
 	twoBuilds, err := anotherBuildServes(ctx, tx)
 	if err != nil {
@@ -2272,22 +2683,33 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 
 // NamedVersion records the live document as a deliberately named immutable version. Like
 // SeedText and SnapshotVersion it runs inside the caller's joined transaction, which credits
-// its authors and publishes its events when it commits (Ledger.Commit).
+// its authors and publishes its events when it commits (Ledger.Commit). It takes the document
+// owner's lock first, the lock its capture's read takes (joinRead) and holds to the version's
+// write, and refuses there a closed issue's document (ErrIssueClosed) and a retired document
+// (RetireDocument), which takes no new text, with a RetiredDocumentError (retiredWriteRefusal):
+// neither is read, so no room of a retired document is loaded for it, and neither is versioned.
 func (s *Service) NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return VersionResult{}, errUnjoined
 	}
-	rendered, capture, err := s.captureLiveTextAndAuthors(ctx, artifactID, &actor)
+	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
 	if err != nil {
 		return VersionResult{}, err
 	}
-	_, open, err := lockArtifactOwner(ctx, tx, artifactID)
-	if err != nil {
+	if err := retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return VersionResult{}, err
 	}
 	if !open {
 		return VersionResult{}, ErrIssueClosed
+	}
+	rendered, capture, err := s.captureLiveTextAndAuthors(ctx, artifactID, &actor)
+	if err != nil {
+		return VersionResult{}, err
+	}
+	// The room's removals no settlement holds yet, as SnapshotVersion holds them (holdRoomRemovals).
+	if err := holdRoomRemovals(ctx, tx, artifactID, roomReadTree(ctx, artifactID, rendered.tree), capture.roomAuthors()); err != nil {
+		return VersionResult{}, err
 	}
 	result, err := s.writeVersionTx(ctx, tx, artifactID, rendered, actor, &versionWrite{
 		named:            true,
@@ -2513,7 +2935,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 // and captureWrite), as a version stores it: once the fleet is one build (anotherBuildServes), each
 // ask block that has no ask row and is no copy of an ask has every attribute a version can store
 // taken off (withoutStoredAskAttributes), as settlement takes them off it
-// (unindexedAskResolution): it keeps none of the eight (R5), whatever state its live tree gives
+// (unindexedAskResolution): it keeps none of the eight (R10), whatever state its live tree gives
 // it, the state="resolved" a closed issue's settlement or the close's sweep wrote while another
 // build served among them. Each ask block that has an ask (keptAskBlocks) has only what no version
 // written then holds taken off, the answer's words and selection and an open state
@@ -2526,7 +2948,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 // build serves, whose pages read the attributes, which settlement keeps in step with each ask
 // meanwhile. The fleet is read only for a tree holding one (holdsStoredAskAttribute).
 //
-// The strip is R5's and stays. The roll window's read of the fleet goes with it, and the lighter
+// The strip is R10's and stays. The roll window's read of the fleet goes with it, and the lighter
 // strip of a block that has an ask goes with the form a version keeps.
 func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {
 	// kept for one release: roll-window-attributes
@@ -2807,18 +3229,26 @@ type renderedTree struct {
 	// document's advisory lock (captureLiveTextAndAuthors without a write of its own), which the
 	// version records as its update cursor; nil when the capture read none.
 	head *int64
+	seed *seedRenderingMetadata
+}
+
+// seedRenderingMetadata holds facts computed before a seed is written.
+// A nil *seedRenderingMetadata means the rendering was not made by PrepareSeed.
+type seedRenderingMetadata struct {
+	stamp    RenderStamp
+	stampErr error
+	pointers []pmdoc.BlockPointer
 }
 
 // writeVersionTx is the only path that changes the durable version protocol:
-// version writes index references and blocks, move open approval asks to the new version, carry a
-// human's approval to the version by carryApproval's rules (his answer to a decision block is the
-// whole change since the version he approved, the version holds the text he approved with its
-// decision blocks as their rows have them, or it holds that text with the questions the close
-// withdrew and the reopen opened again), refresh anchors, and retain their author capture until
-// the enclosing transaction commits. A nil spec records no version but keeps a transactional
-// tree mutation's anchors in the same path. A settlement's version of a closed issue's document
-// (versionWrite.closedIssue) neither moves an approval request nor carries an approval: each
-// appends an event that reaches a person, and that settlement wakes nobody.
+// version writes index references and blocks, move open approval asks to the new version, carry
+// the document's newest approval to the version by carryApproval's rules (every ask block of the
+// version agrees with its node, and the version holds the approved text byte for byte or every
+// difference from it is one of the carry cases, carryVerdict), refresh anchors, and retain their
+// author capture until the enclosing transaction commits. A nil spec records no version but keeps
+// a transactional tree mutation's anchors in the same path. A settlement's version of a closed
+// issue's document (versionWrite.closedIssue) neither moves an approval request nor carries an
+// approval: each appends an event that reaches a person, and that settlement wakes nobody.
 //
 // Everything the version is decided on runs where it is called: its number and time
 // (versionSlot), the update cursor it records, the row it returns, the index's plans, the move's
@@ -2849,8 +3279,10 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	}
 	// The version's references, its mentions' excerpts and its blocks are indexed from the render
 	// this version's markdown came from, in its own transaction, so GET /api/v1/references serves
-	// them without rendering the document.
-	changes, blocks, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered)
+	// them without rendering the document. What the index states carries the removals a person's
+	// own write of this transaction made of answered asks' blocks, which wait for the event that
+	// records this version with the rest of it (removalsOf).
+	changes, blocks, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled)
 	if err != nil {
 		return versionWriteResult{}, err
 	}
@@ -2858,22 +3290,22 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		// The open approval request follows the document version without leaving its thread or
 		// opening another Inbox row. The request then waits on its agent until it is handed back,
 		// unless this is a settlement's version (versionWrite.settlement), the request waited on
-		// the person and this version holds the text it named (restoresApprovedText: byte for byte,
-		// or, for a version another renderer version stored, as this build renders it), or differs
-		// from it in the server-owned attributes of its ask blocks alone, which keeps it with the
-		// person (MoveApprovalAsk). A move over versions written while the issue was closed names
-		// the editor a closed issue's settlement kept, where this version names SettlementActor only
-		// because it adds none of that editor's text (versionWrite.keptEditor).
+		// the person and this version holds the text it named (restoresApprovedText: byte for
+		// byte, or, for a version another renderer version stored, as this build renders it), or
+		// differs from it in the server-owned attributes of its ask blocks alone, which keeps it
+		// with the person (MoveApprovalAsk). A move over versions written while the issue was
+		// closed names the editor a closed issue's settlement kept, where this version names
+		// SettlementActor only because it adds none of that editor's text
+		// (versionWrite.keptEditor).
 		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, markdown, tree, actor, spec.keptEditor, spec.settlement, s.origins); err != nil {
 			return versionWriteResult{}, err
 		}
-		// A human's approval carries to the version this writes by carryApproval's rules: his
-		// answer to a decision block is the whole change since the version he approved, the
-		// version holds the approved text again, its blocks as their rows have them, or it holds
-		// that text with the questions the close withdrew and the reopen opened again. It runs
-		// after the move, so an open request already names this version when the carry answers
-		// it in his name.
-		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, eventSink(ctx)); err != nil {
+		// The document's newest approval carries to the version this writes by carryApproval's
+		// rules: every ask block of the version agrees with its node, and the version holds the
+		// approved text again or every difference from it is one of the carry cases
+		// (carryVerdict). It runs after the move, so an open request already names this version
+		// when the carry answers it in the approver's name.
+		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, spec.steps, eventSink(ctx)); err != nil {
 			return versionWriteResult{}, err
 		}
 	}

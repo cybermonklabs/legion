@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The bundled dispatch command lists issues across projects in board order when --project
+  is omitted, one page at a time with --limit and --offset. JSON rows include project.
+  It refuses an older server's status-first answer, and --all still needs --project.
+  Board-move help says a neighbour may be any visible project's issue.
+time: 2026-12-06T15:30:00Z
+custom:
+    Issue: board-rank-across-projects

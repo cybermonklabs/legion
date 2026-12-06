@@ -220,15 +220,7 @@ func TestDocumentSocketClosesARoomHoldingNewerContentWithItsOwnCode(t *testing.T
 // process behind a type migration takes exactly such writes until it reinstalls.
 func TestAWriteOfATypedBlockThisBuildDoesNotKnowIsRefused(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	tx, err := service.store.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin the write: %v", err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	writeCtx, ledger := service.Join(context.Background(), tx)
-	defer ledger.Discard()
-	_, err = service.SeedText(writeCtx, artifactID, "# Notes\n\n:::nosuch{#n1}\nA block of no declared type.\n:::\n", model.Actor{Kind: "user", ID: "writer"})
+	_, err := PrepareSeed("# Notes\n\n:::nosuch{#n1}\nA block of no declared type.\n:::\n")
 	if !errors.Is(err, ErrInvalidMarkdown) || !strings.Contains(err.Error(), `unknown typed block "nosuch"`) {
 		t.Fatalf("a write of the typed block nosuch answered %v, want ErrInvalidMarkdown naming the unknown typed block nosuch", err)
 	}

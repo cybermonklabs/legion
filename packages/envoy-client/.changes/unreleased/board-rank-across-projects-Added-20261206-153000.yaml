@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  dispatch issues without --project reads every project's issues in board order, paged with
+  --limit and --offset. Each text row keeps its project in its issue key, and each JSON row
+  carries project. A page that does not report rank order is refused with exit 1 rather than
+  presented as board order. --all without --project is a usage error (exit 2). With --project,
+  the request and text retain their status-first order. Board-move help says a neighbour may
+  be any visible project's issue.
+time: 2026-12-06T15:30:00Z
+custom:
+    Issue: board-rank-across-projects

@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // ReadContext carries the rows this ledger has queued to the reads made under it. A route hands
@@ -19,20 +18,23 @@ func TestLedgerReadContextResolvesARowTheLedgerHasOnlyQueued(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
 	tx, ledger := joinProbe(t, service)
-	// The insert of the issues row is queued with the transaction's other writes, so no read of
-	// the issues table answers for it yet (RegisterPendingIssue).
-	ledger.RegisterPendingIssue("LEDGER-7")
-	mentions := func(ctx context.Context) []text.Located {
-		// The comment is no row, so its author is nobody; the text writes no short id either.
-		reader := refs.NewReader(ctx, tx, model.Actor{}, "comment", "4a7f3b22-0f1c-4a6b-9a1e-2b7c8d9e0f11", service.origins)
-		return reader.Mentions("LEDGER-7 is where this lands")
+	const id = "4a7f3b22-0f1c-4a6b-9a1e-2b7c8d9e0f11"
+	const key, address = "LEDGER-7/notes", "dispatch://LEDGER-7/artifact/notes"
+	ledger.RegisterPendingArtifact(id, refs.DocumentAddress{RefKey: key, Ref: address})
+	counted := func(ctx context.Context) []model.ChangedReference {
+		t.Helper()
+		changes, err := refs.CountedChanges(ctx, tx, []refs.Target{{Kind: "artifact", ID: key}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return changes.Targets
 	}
-	if located := mentions(context.Background()); len(located) != 0 {
-		t.Fatalf("a read under the route's own context resolved %+v, want nothing: the row is only queued", located)
+	if got := counted(t.Context()); len(got) != 0 {
+		t.Fatalf("a read under the route's own context resolved %+v, want nothing: the row is only queued", got)
 	}
-	located := mentions(ledger.ReadContext(context.Background()))
-	want := text.Ref{Kind: "issue", IssueKey: "LEDGER-7", ID: "LEDGER-7"}
-	if len(located) != 1 || located[0].Ref != want {
-		t.Fatalf("a read under ReadContext resolved %+v, want the queued issue %+v", located, want)
+	got := counted(ledger.ReadContext(t.Context()))
+	want := model.ChangedReference{Kind: "artifact", ID: id, Ref: address}
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("a read under ReadContext resolved %+v, want the queued artifact %+v", got, want)
 	}
 }

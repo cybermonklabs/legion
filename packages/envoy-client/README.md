@@ -8,6 +8,21 @@ This package has no release of its own, so nothing renders its changelog entries
 readable as the fragment file that holds it, under `.changes/unreleased/`. `CHANGELOG.md` is the
 history before that and stops where the fragments begin.
 
+## Session answers
+
+`@legion/envoy-client/session-answers` owns the 72-hour window, serialized comparison words and
+capped rendering used by automatic-context hosts.
+`renderSessionAnswers(items, options)` returns `{ text, shown }`: the list text, or undefined
+when nothing renders, and the kind/id identities of the items actually printed.
+`sessionAnswersWithinWindow` filters source items, `sessionAnswersWindow` supplies their comparison
+words and window start, and `decodeSessionAnswerWord` reads a serialized word's identity and time.
+
+`readSessionAnswers({ includeSnapshot: true, … })` also returns a `SessionAnswersSnapshot` with
+the source items, render options and actual shown identities.
+An explicit omission at a cut has an empty snapshot that keeps that cut and shows no identities.
+Hosts can remove Stop-withdrawn message ids locally without changing ordinary history reads or
+the shared answer cache.
+
 ## Running the suite
 
 `bun run test` runs two `bun test` commands, each with the row-deadline preload
@@ -395,26 +410,28 @@ answers its URL and the agent bearer token it minted for the run. Among the test
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
-`--mention`, and `src/__tests__/result-role.live.test.ts` proves that a recorded result stores the
-role its session holds on the issue, not the role the call names, and what the CLI prints of it;
-each is the real CLI writing to that server, the server's record and the client's sentence
-together. They share `@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in
-`test/`), which holds the real CLI's `docEdit` and `read`, `runAs` (one run of the CLI as the
-session a row names, with its exit status and both streams), `holdRoles` (an issue's role holders,
-published as the Legion daemon publishes them), the person's and the machine's writes, and the
-issue and document a row writes about; each file keeps the constants and the sentences that are
-its own. The CLI each row runs is this checkout's entry `bin/dispatch.ts`, or the built `dispatch`
-whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a negative
-control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs
-`DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with the variable set it fails rather than skips.
-So, to run them here:
+`--mention`, `src/__tests__/result-role.live.test.ts` proves that a recorded result stores the
+role its session holds on the issue, not the role the call names, and what the CLI prints of it,
+and `src/__tests__/typed-block-insert.live.test.ts` proves that `dispatch doc-edit`'s insert
+anchored on a paragraph of a requirement lands inside that requirement; each is the real CLI
+writing to that server, the server's record and the client's sentence together. They share
+`@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in `test/`), which holds the
+real CLI's `docEdit`, `docEditOps` (one edit of the operations a row names) and `read`, `runAs`
+(one run of the CLI as the session a row names, with its exit status and both streams),
+`holdRoles` (an issue's role holders, published as the Legion daemon publishes them), the
+person's and the machine's writes, and the issue and document a row writes about; each file keeps
+the constants and the sentences that are its own. The CLI each row runs is this checkout's entry
+`bin/dispatch.ts`, or the built `dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as
+another tree's build for a negative control. A test that uses this stack runs only with
+`LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with
+the variable set it fails rather than skips. So, to run them here:
 
 ```sh
 cd packages/envoy-client
 LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   bun test src/__tests__/design-gate-advice.live.test.ts \
   src/__tests__/moved-approval-advice.live.test.ts src/__tests__/comment-mention.live.test.ts \
-  src/__tests__/result-role.live.test.ts
+  src/__tests__/result-role.live.test.ts src/__tests__/typed-block-insert.live.test.ts
 ```
 
 CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
@@ -1208,7 +1225,7 @@ target's origin and the body as one redacted line, as for any gateway's page.
 
 Successful write responses may include `advice`. The executor preserves that object as
 `details.advice` and appends short pointers after the subscription/follow suffix: a primary spec
-with no decision blocks, three or more session writes without a human response (with stronger
+with no ask blocks, three or more session writes without a human response (with stronger
 wording from six), a write while the issue is still in triage, and up to two still-open asks owned
 by the session. Ask replies do not trigger the write-cadence pointer and suppress an open-ask
 pointer when replying to that ask; a status-setting issue update does not trigger the triage
@@ -2291,10 +2308,14 @@ a move that makes the issue or a descendant inherit P0 follows the same scope ru
 `route`,
 and `external_links`: a non-empty list merges into the issue's existing links by URL rather than
 replacing them, and an explicit empty list (`--clear-external-links`) clears every link instead;
-`before` and `after` (`--before <KEY>` / `--after <KEY>`) move the issue on its project's board —
-above that issue, below it, or between the two — and go as the server's `rank` field on the same
-PATCH only when a neighbour is named, since a `rank` with neither neighbour ranks the issue last
-in its project. Closing an issue (`status: "done"`) requires `reason`, which it posts as an issue
+`before` and `after` (`--before <KEY>` / `--after <KEY>`) move the issue in the board order across
+projects — above that issue, below it, or between the two.
+A neighbour may be an issue of any project the caller may see.
+A key that does not exist or that the caller may not see gets the same refusal.
+An equal-rank move may answer `409 RANK_CONTENDED`: nothing was applied and the caller may retry.
+The command sends the server's `rank` field on the same PATCH only when a neighbour is named,
+since a `rank` with neither neighbour ranks the issue last in its project.
+Closing an issue (`status: "done"`) requires `reason`, which it posts as an issue
 message before the PATCH, so the close carries its note; an issue already closed when it is read
 is refused `ISSUE_CLOSED` before anything is posted. A failed post sends no PATCH, and
 a PATCH that fails after the post names the posted message. The result is one line —
@@ -2353,11 +2374,25 @@ A build older than the route answers no route: the
 write asks again as every write does, then the command refuses naming the route and sends no
 PATCH, since a PATCH would write the status without the option. The CLI's `--dry-run` prints the
 arguments and asks Dispatch nothing.
-`dispatch issues --json` prints `{issues, total, offset, limit}`, each issue with its status, its
-own `priority`, `resolved_priority` and `priority_from` (neither of the two from a Dispatch older
-than that walk), parent and labels, as one JSON object and nothing else.
+`dispatch issues` without `--project` lists issues across every project in board order:
+rank bytes, then creation time, then key.
+It sends `order=rank` and reads one page with `--limit` (default 50, max 250) and `--offset`
+(default 0).
+Each text row's issue key names its project.
+A nonempty page always prints its range, including a complete page:
+`2 issues across projects, in board order (showing 1-2 of 2)`.
+An empty listing prints `No issues across projects.`; an empty page past the end adds
+`(showing 0-0 of N)`.
+A page without `order: "rank"` is refused with exit 1:
+`this Dispatch is older than the order across projects: it lists in status order`.
+With `--project`, requests and text keep their status-first order.
+`--all` requires `--project`; across projects, walk the pages with `--limit` and `--offset`.
+As with any offset walk, changes between pages can repeat or omit rows.
+`dispatch issues --json` prints `{issues, total, offset, limit}`, each issue with its project,
+status, own `priority`, `resolved_priority` and `priority_from` (neither of the two from a Dispatch
+older than that walk), parent and labels, as one JSON object and nothing else.
 `dispatch request-approval` refuses, before it sends anything, while the version the request would
-name (the document's latest, `approval.latest_version`) holds a decision block open. It reads the
+name (the document's latest, `approval.latest_version`) holds an ask block open. It reads the
 live document's `ask` blocks (`GET /api/v1/artifacts/{id}/blocks`), then that version's markdown
 and the owner's asks (the issue's for an issue document, since the artifact route refuses those),
 and judges each block by its `state` on every line of the version that opens it, so a line quoting

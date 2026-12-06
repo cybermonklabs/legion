@@ -5,11 +5,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
-import {
-  buildDispatchReference,
-  DECISIONS_DOCUMENT_SLUG,
-  parseNodeReference,
-} from "../features/refs/routes";
+import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import {
   agentMessagesQuery,
@@ -612,7 +608,40 @@ function appendPersonPages(targets: RefreshTarget[], event: DispatchEvent): void
 // lists both, each row showing the head of the item's text, which an edit moves and a comment's
 // delete clears. A resolution, a reopen, an answer, a hand-back or a suggestion's verdict moves
 // neither the edge nor its text.
+// The first reference index also makes its blocks readable, including a block first read as 404.
 function appendDocumentPanel(targets: RefreshTarget[], event: DispatchEvent): void {
+  if (event.type === "artifact.references_indexed") {
+    const { artifact_id: id } = event.payload;
+    const addresses = eventAddresses(event);
+    targets.push(
+      referencePanels(
+        ({ node }) =>
+          (node.kind === "artifact" && node.id === id) ||
+          (node.kind === "block" && node.parent?.kind === "artifact" && node.parent.id === id)
+      ),
+      {
+        queryKey: ["references", "to"],
+        when: (data, query) => {
+          if (data !== undefined) return false;
+          // A read with no answer, a 404 or a first load still out at the event that fails, has no
+          // node to name its document. Its address still names the owner; the event carries no
+          // slug, so any document block of that owner may be it.
+          const address = query.queryKey[2];
+          if (typeof address !== "string" || addresses?.(address) !== true) {
+            return false;
+          }
+          const route = parseNodeReference(address);
+          return (
+            route !== undefined &&
+            "block" in route &&
+            route.block !== undefined &&
+            routeItem(route) === undefined
+          );
+        },
+      }
+    );
+    return;
+  }
   if (
     event.type !== "ask.opened" &&
     event.type !== "ask.edited" &&
@@ -878,6 +907,7 @@ function issueChanges(event: DispatchEvent): ReadonlySet<string> | undefined {
 function changesReferenceGraph(event: DispatchEvent): boolean {
   switch (event.type) {
     case "artifact.created":
+    case "artifact.references_indexed":
     case "artifact.renamed":
     case "artifact.version":
     case "ask.anchor_refreshed":
@@ -1112,6 +1142,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "artifact.changes_requested": "none",
   "artifact.created": "none",
   "artifact.human_edited": "none",
+  "artifact.references_indexed": "none",
   "artifact.removed": "none",
   "artifact.renamed": "none",
   "artifact.version": "version",
@@ -1139,6 +1170,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "comment.resolved": "none",
   "decision.kept": "none",
   "deploy.recorded": "none",
+  "document.retired": "none",
   "handoff.recorded": "none",
   "issue.claimed": "none",
   "issue.closed": "none",
@@ -1325,7 +1357,8 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   if (
     event.type === "artifact.version" ||
     event.type === "artifact.created" ||
-    event.type === "artifact.renamed"
+    event.type === "artifact.renamed" ||
+    event.type === "document.retired"
   ) {
     const created = event.type === "artifact.created";
     targets.push({
@@ -1614,6 +1647,16 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // issue's log and nothing more.
     return targets;
   }
+  if (event.type === "artifact.references_indexed") {
+    targets.push(
+      { exact: true, queryKey: ["issue", key, "coverage"] },
+      { exact: true, queryKey: ["issue", key, "results"] },
+      // Decision entries and shaped links are read from the indexed document nodes.
+      { exact: true, queryKey: ["decisions", key] }
+    );
+    appendDocumentPanel(targets, event);
+    return targets;
+  }
   if (event.type === "artifact.created" || event.type === "artifact.version") {
     targets.push(
       { queryKey: ["artifacts", key] },
@@ -1628,23 +1671,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     );
     if (event.type === "artifact.version") {
       targets.push({ queryKey: ["artifact", event.payload.artifact_id] });
-      // The Decisions view reads two of the issue's documents - its decisions.md for the
-      // decisions and its spec for each link's target - and the event names its document by
-      // name alone, which does not say which the spec is, so every version of the issue
-      // refreshes it. The query exists only while that tab is open.
+      // The Decisions view reads every document of the issue - each one's decision blocks and
+      // the spec nodes they shaped - and the event names its document by name alone, so every
+      // version of the issue refreshes it. The query exists only while that tab is open.
       targets.push({ exact: true, queryKey: ["decisions", key] });
     } else {
       // An uploaded document is an `attached_to` edge into its issue.
       targets.push(referencePanel(issueReference));
-      // An issue's decisions.md sends this event alone on its first upload, no version, and the
-      // outline and the margin beside the spec read the decisions under events alone
-      // (`EVENT_FRESH`), so without this they draw none of them until a reload. The server names
-      // that document by its role, which it writes as it creates the row; a server built before
-      // roles sends none, and names it by its slug alone.
-      const { role, slug } = event.payload.artifact;
-      if (role === "decisions" || (role === undefined && slug === DECISIONS_DOCUMENT_SLUG)) {
-        targets.push({ exact: true, queryKey: ["decisions", key] });
-      }
     }
     return targets;
   }
@@ -1665,6 +1698,19 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (event.type === "artifact.removed") {
       targets.push(referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
     }
+    return targets;
+  }
+  if (event.type === "document.retired") {
+    // A retirement takes the document out of the issue's document list, summary and Decisions
+    // view, states its artifact node gone (moving the backlink panel), and supersedes any
+    // standing approval on its own read.
+    targets.push(
+      { queryKey: ["artifacts", key] },
+      { queryKey: ["artifact", event.payload.artifact_id] },
+      { exact: true, queryKey: ["decisions", key] },
+      issueSummaryOf(key, event),
+      referencePanel(issueReference)
+    );
     return targets;
   }
   if (event.type === "artifact.approved" || event.type === "artifact.changes_requested") {
@@ -2022,7 +2068,8 @@ function addressUnder(address: string, owner: string, next: string): boolean {
 }
 
 /** The slug of the project document `event` is on, where its payload carries it: a created,
- *  renamed or removed document's own, an edited or a deleted comment's document's
+ *  renamed or removed document's own, a retired document's (its `ref_key` after the owner's
+ *  `/`), an edited or a deleted comment's document's
  *  (`artifact_slug`, which the read of a deleted comment's event keeps beside its delete marks),
  *  and an edited ask's document's, the one its anchor quotes (`anchor_artifact`), for an edit
  *  through the ask's own route or a document version's rewording of a block ask, whose event the
@@ -2039,6 +2086,10 @@ function projectDocumentSlug(event: DispatchEvent): string | undefined {
     case "artifact.removed":
     case "artifact.renamed":
       return event.payload.artifact.slug;
+    case "document.retired": {
+      const slash = event.payload.ref_key.indexOf("/");
+      return slash === -1 ? undefined : event.payload.ref_key.slice(slash + 1);
+    }
     case "ask.edited":
       return (
         event.payload.anchor_artifact?.slug ??
@@ -2161,11 +2212,11 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * event refreshes: those whose key holds an address it changes the words under, on an edit or a
  * delete of a comment or an issue message (its body, which a delete empties, and the marks the
  * read answers for the post, `edited_at`, `deleted_at` and `deleted_by`), an ask's edit (its
- * question) and a document's new version (its blocks' words), and none on any other event. The
- * issue page's names reads are kept fresh by events (`reference-target.ts`'s `EVENT_FRESH`),
- * never by their age, and a names read's key is the set of addresses it names, so a page that
- * comes to hold another set reads again under a key of its own: only a change of words under the
- * same address needs a rule.
+ * question), a document's new version (its blocks' words), and its first index (blocks a page
+ * already named as gone becoming readable). The issue page's names reads are kept fresh by
+ * events (`reference-target.ts`'s `EVENT_FRESH`), never by their age. A names read's key is the set
+ * of addresses it names, so a page that comes to hold another set reads again under a key of its
+ * own: a change under an address the page already names needs a rule too.
  * An issue's write that changes its title or its status (`issue.updated` naming `title`,
  * `status` or `closed_at` among its changes - a reopen among them - or naming none, as an older
  * server sends it, and every `issue.closed`) renames the issue's own address, since a names read
@@ -2218,9 +2269,10 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * reaches a read naming any document of its project, since it does not carry the slug its
  * addresses are written with (`eventAddresses`). It refreshes through the same `refreshQueries`
  * every other rule does, so a read already out, or begun under a second ago, is fetched again
- * once those rules allow; since the rule tests the read's key against the answer that lands, a
- * first read out at the event that then fails holds no answer to test and is not read again by
- * it, and window focus or a later event reads it again (`refetchFailedOnFocus`). A refetch that
+ * once those rules allow. The rule tests the read's key, which a first read out at the event
+ * keeps when it fails, so that read is fetched again too, once those rules allow (`RefreshTarget`,
+ * on a fetch out that fails); window focus also reads a read in error again
+ * (`refetchFailedOnFocus`). A refetch that
  * fails keeps the answer it would have replaced, so a post's correction writes its own marks
  * into each answer the cache holds as it arrives (`markCorrectedPost`): a read that then fails
  * names a deleted post by the deleted line and an edited one with its mark. An answer that a
@@ -2237,6 +2289,8 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     case "artifact.removed":
     case "artifact.renamed":
     case "artifact.version":
+    case "artifact.references_indexed":
+    case "document.retired":
     case "ask.edited":
     case "comment.edited":
     case "comment.deleted":

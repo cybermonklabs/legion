@@ -85,19 +85,22 @@ func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, cha
 	if err != nil {
 		return model.IssueEventPayload{}, err
 	}
+	return issueEventPayload(issue, changes, changed, ancestors), nil
+}
+
+func issueEventPayload(issue model.Issue, changes model.ReferenceChanges, changed, ancestors []string) model.IssueEventPayload {
 	payload := model.NewIssueEventPayload(issue, changes)
 	payload.Changed = changed
 	payload.Ancestors = ancestors
-	return payload, nil
+	return payload
 }
 
 // issueEdgeChanges names the issues whose reads an issue write moves through the issue's own
 // child_of and blocked_by edges. A retitle (retitled) names its parent and the issues it is blocked
 // by: the graph keeps those edges, but the excerpt they show (refs.Edges cuts it from an issue's
 // title) moves. Every issue the write added to or removed from blocked_by is named too, since its
-// referenced_by_count counts the edge. A create passes unsetIssue as before, which names every
-// blocker the new issue holds. CountedChanges names each target once, so a blocker both reasons
-// name appears once.
+// referenced_by_count counts the edge. CountedChanges names each target once, so a blocker both
+// reasons name appears once. A create queues its own counted changes directly.
 func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
 	targets := make([]refs.Target, 0, len(before.BlockedBy)+2*len(after.BlockedBy)+1)
 	name := func(key string) {

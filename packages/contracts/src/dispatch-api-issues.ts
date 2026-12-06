@@ -142,12 +142,14 @@ export const issueFields = {
   updated_at: z.string(),
   closed_at: z.string().nullable(),
   primary_artifact_id: z.string(),
-  /** The issue's Verification document, the one created as `verification.md`, its Plan, the one
-   *  created as `plan.md`, and its decisions document, the one created as `decisions.md`
-   *  (`Artifact.role`); `""` when the issue holds none. Absent from a Dispatch older than
-   *  document roles, and `decisions_artifact_id` from one older than the design gate's steps. */
+  /** The issue's Verification document, the one created as `verification.md`, and its Plan, the
+   *  one created as `plan.md` (`Artifact.role`); `""` when the issue holds none. Absent from a
+   *  Dispatch older than document roles. */
   verification_artifact_id: z.string().optional(),
   plan_artifact_id: z.string().optional(),
+  /** The id of the issue's decisions document while it stands, `""` once the decisions step
+   *  retires it. No reader of this build reads it; a page of the release before does. */
+  // kept for one release: compat-objects
   decisions_artifact_id: z.string().optional(),
   last_seq: z.number().int(),
 };
@@ -256,6 +258,16 @@ export const issueEventChangesFields = {
     .optional(),
   /** Present when the write used the registered controller's authority to make work P0. */
   p0_role: z.literal("controller").optional(),
+  /** On an `issue.updated` that another issue's write appended on this one: the kind of that write
+   *  and the issue it was of. A board move between equal neighbours rewrites the rank of each issue
+   *  of their run, in any project, keeping its place, and appends one such update on each, whose
+   *  `changed` is `["rank"]`, whose actor is the move's writer and whose cause is
+   *  `{kind: "rank", issue: <the moved issue>}`; such an event is quiet, and wakes no session.
+   *  Absent from every other event. */
+  cause: z
+    .strictObject({ kind: z.literal("rank"), issue: z.string() })
+    .readonly()
+    .optional(),
 };
 
 export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();
@@ -290,6 +302,8 @@ export const IssueEventPayloadSchema = z.object({
   thread_logins: issueEventChangesFields.thread_logins,
   p0_role: issueEventChangesFields.p0_role,
   forced: z.object({ past: z.array(z.string()) }).optional(),
+  /** Read loosely, as `forced` is: a kind a later Dispatch writes is kept, not refused. */
+  cause: z.object({ kind: z.string(), issue: z.string() }).optional(),
 });
 
 /**
@@ -335,12 +349,12 @@ export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>
 
 /**
  * `issue.role_holders_changed`: the Legion daemon's publication of an issue's role holders
- * (`PUT /api/v1/issues/{key}/role-holders`) changed the set. `holders` is the set it stored and
- * `previous_holders` the set it replaced, each in the route's order (Legion's six in workflow
- * order, then each role the deployment defines by name); the event's actor is the
- * daemon's session and its `created_at` the time of the write, so the issue's log says which
- * session held each role at a past time. A publication that stores the set already stored appends
- * none, and the log holds no change made before the release that writes the event. Quiet: it
+ * (`PUT /api/v1/issues/{key}/role-holders`) changed the fold, one session per role. `holders` is
+ * the fold it stored and `previous_holders` the fold it replaced, each in the route's order
+ * (Legion's six in workflow order, then each role the deployment defines by name); the event's
+ * actor is the daemon's session and its `created_at` the time of the write, so the issue's log says
+ * which session held each role at a past time. A publication that leaves the fold as it stands
+ * appends none, and the log holds no change made before the release that writes the event. Quiet: it
  * wakes nobody. Strict: the Go writer (`issueRoleHoldersChange` in
  * `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits exactly these three fields.
  */

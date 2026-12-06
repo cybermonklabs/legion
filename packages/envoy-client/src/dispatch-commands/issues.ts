@@ -9,9 +9,10 @@ import type {
   IssueDetails,
   IssueRouteStatus,
   IssueSummary,
+  IssueSummaryPage,
   SearchResultKind,
 } from "@legion/contracts";
-import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf } from "@legion/contracts";
+import { DEFAULT_ISSUE_PAGE_LIMIT, issueProject, issueStatusOptionsOf } from "@legion/contracts";
 import { actorText } from "../actor-text";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
@@ -673,6 +674,7 @@ function listedMember<K extends string>(
 function issueListingRow(row: IssueSummary, atCut: boolean) {
   return {
     key: row.key,
+    project: issueProject(row.key),
     title: row.title,
     status: row.status,
     priority: row.priority,
@@ -743,11 +745,11 @@ export function printsJson(tool: string, args: Readonly<Record<string, unknown>>
   return json === true && (tool === "dispatch_issues" || tool === "dispatch_results");
 }
 
-/** `dispatch issues`: one project's issues, filtered and paged as the arguments ask, as lines or,
- *  with `--json`, as one JSON object. */
+/** `dispatch issues`: one project's status-first listing or every project's board order, filtered
+ *  and paged as the arguments ask, as lines or, with `--json`, as one JSON object. */
 export async function issuesCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, input } = context;
-  const project = stringArg(args, "project");
+  const project = optionalString(args, "project");
   const status = optionalString(args, "status");
   const parent = optionalString(args, "parent");
   const label = optionalString(args, "label");
@@ -756,7 +758,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
   // The zod spec already refused anything but one of ISSUE_ROUTE_STATUSES.
   const routeStatus = optionalString(args, "route_status") as IssueRouteStatus | undefined;
   const filters = {
-    project,
+    ...defined("project", project),
     ...(status === undefined ? {} : { status }),
     ...(parent === undefined ? {} : { parent }),
     ...(label === undefined ? {} : { label }),
@@ -765,13 +767,12 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
     ...(routeStatus === undefined ? {} : { route_status: routeStatus }),
   };
   // --all reads the whole filtered listing in one request, which Dispatch answers as a bare
-  // array; argumentProblems has already refused it beside --limit or --offset. Everything
-  // else pages exactly as before, the tool's schema having refused a limit outside
-  // 1..MAX_ISSUE_PAGE_LIMIT and a negative or fractional offset.
+  // array; argumentProblems has already required --project and refused --limit or --offset
+  // beside it. Everything else pages, with the schema holding limit and offset to their bounds.
   // A token that carries a cut is answered at its cut whatever this read sends, and the listing
   // learns that cut from the answer (`AnswerCut`).
   const cut = new AnswerCut();
-  const page =
+  const page: IssueSummaryPage =
     optionalBoolean(args, "all") === true
       ? await client.listAllIssues(filters, cut).then((issues) => ({
           issues,
@@ -784,9 +785,15 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
           {
             limit: optionalNumber(args, "limit") ?? DEFAULT_ISSUE_PAGE_LIMIT,
             offset: optionalNumber(args, "offset") ?? 0,
+            ...(project === undefined ? { order: "rank" as const } : {}),
           },
           cut
         );
+  if (project === undefined && page.order !== "rank") {
+    throw new Error(
+      "this Dispatch is older than the order across projects: it lists in status order"
+    );
+  }
   const { total, limit, offset } = page;
   const issues = page.issues ?? [];
   const atCut = cut.cut !== undefined;
@@ -804,18 +811,17 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
     issues.some((row) => holdsSession(row.claim))
   );
   const isPartial = offset !== 0 || issues.length !== total;
-  const showing = !isPartial
-    ? ""
-    : issues.length === 0
-      ? `showing 0-0 of ${total}`
-      : pageSummaryText(offset, issues.length, total);
+  const showing =
+    issues.length === 0 ? `showing 0-0 of ${total}` : pageSummaryText(offset, issues.length, total);
+  const scope = project === undefined ? "across projects" : `in ${project}`;
   return {
     text:
       issues.length === 0
-        ? `No issues in ${project}.${isPartial ? ` (${showing})` : ""}`
+        ? `No issues ${scope}.${isPartial ? ` (${showing})` : ""}`
         : [
-            `${issues.length} ${issues.length === 1 ? "issue" : "issues"} in ${project}` +
-              (isPartial ? ` (${showing})` : ""),
+            `${issues.length} ${issues.length === 1 ? "issue" : "issues"} ${scope}` +
+              (project === undefined ? ", in board order" : "") +
+              (isPartial || project === undefined ? ` (${showing})` : ""),
             ...issues.map((row) => issueListingLine(row, agents)),
           ].join("\n"),
     details: listing,

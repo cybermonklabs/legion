@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The rename pass writes the new name of each rename pair (RepoRename) in place of its old name,
@@ -56,17 +58,8 @@ import (
 // generation and the sooner due time of the two, and counts the row among those it wrote, not
 // those it deleted.
 
-// repoRenameLockNamespace is the first key of the transaction advisory lock each line of the pass
-// takes ("RNAM"), with 0 as its second key. Two processes that boot at once take turns on each
-// line, and the second finds nothing left to write. It is the two-key form, which Postgres keeps
-// apart from the single-key locks. The other first keys of the two-key space are the copy locks'
-// (docs.copiedAsksLockNamespace), the owner locks' (OwnerLockNamespace), the owner lock gate's
-// (OwnerLockGateNamespace), the loop leases' (duty.leaseNamespace), the test hooks' (the api
-// package's testHookLockNamespace), a conditional edit's admission's
-// (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
-// lockProjectIssueDependencies) and the deployment's own issue dependencies' (api's
-// lockDeploymentIssueDependencies), none of them this one.
-const repoRenameLockNamespace int32 = 0x524E414D
+// Each line of the pass takes the repo-rename lock in advisorystore. Two processes that boot at once
+// take turns on each line, and the second finds nothing left to write.
 
 // repoRenameLockTimeout is how long a statement of the pass waits for a lock: the advisory lock
 // of a line that another process is writing, or a row that a request holds. A line that waits
@@ -194,7 +187,7 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 	if _, err := tx.Exec(ctx, repoRenameLockTimeout); err != nil {
 		return 0, 0, fmt.Errorf("set the lock timeout: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, 0)`, repoRenameLockNamespace); err != nil {
+	if _, err := advisorystore.LockRepoRename().Exec(ctx, tx); err != nil {
 		return 0, 0, fmt.Errorf("take the pass's lock: %w", err)
 	}
 	var held []string
@@ -772,11 +765,44 @@ var repoRenameLines = []repoRenameLine{
 			}
 		},
 	},
-	// A program's current deploy is its newest row under the repository's name
-	// (delivery.CurrentDeploys), so the rows recorded under the old name join the new name's
-	// history rather than leave the program with no deploy until its next one. No key of the
-	// table holds the repository, so nothing collides.
-	nameLine("deploys", "repo"),
+	{
+		// A program's current deploy is its newest row under the repository's name
+		// (delivery.CurrentDeploys), so the rows recorded under the old name join the new name's
+		// history rather than leave the program with no deploy until its next one. One key holds
+		// the repository, deploys_generation (repo, program, generation): a row under the old name
+		// whose program and generation a row under the new name holds, or another row under the old
+		// name that sorts first, keeps its place in the history with no generation rather than be
+		// deleted, since pull_request_deploys can name it.
+		fields: "deploys.repo, .generation",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				{
+					table: "deploys",
+					where: r.named("repo"),
+					write: "generation",
+					sql: `update deploys d set generation = null
+						where ` + r.named("d.repo") + ` and d.generation is not null
+						  and exists (
+							select 1 from deploys t
+							where (lower(t.repo) = ` + r.to() + ` or (` + r.named("t.repo") + ` and t.repo < d.repo))
+							  and t.program = d.program and t.generation = d.generation)`,
+				},
+				nameWrite(r, "deploys", "repo"),
+			}
+		},
+	},
+	{
+		// One row for each pull request, keyed by its repository in lower case and its number: a
+		// pull request under the new name keeps its row, as delivery_pull_requests keeps the row
+		// under the new name.
+		fields: "pull_request_deploys.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisions(r, "pull_request_deploys", "number"),
+				nameWrite(r, "pull_request_deploys", "repo"),
+			}
+		},
+	},
 	{
 		// Each pull request is copied under the new name (copyPullRequests), or deleted where it
 		// collides, and the old row of each copy is then deleted: a copy, as a run's is, so that a

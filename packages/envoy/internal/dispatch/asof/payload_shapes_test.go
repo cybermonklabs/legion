@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
 // testdata/capture.sh writes both: the shape list, one row per event type and top-level key set
@@ -55,8 +56,8 @@ var shapeReaders = map[string]func(*shapeSeed){
 	"message.created":          readMessageState,
 	"message.answered":         readMessageState,
 	"message.delivery":         readMessageDelivery,
-	"project.created":          readProjectSteps,
-	"project.updated":          readProjectSteps,
+	"project.created":          readProjectSettings,
+	"project.updated":          readProjectSettings,
 	"settings.project_default_assignee.updated": readProjectDefault,
 }
 
@@ -110,6 +111,35 @@ func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
 			shapeReaders[shape.eventType](seedShape(t, w, defaults, readCapturedEvent(t, shape)))
 		})
 	}
+}
+
+// A board move between equal neighbours appends on each issue of their run an issue.updated whose
+// payload is the whole issue at its new rank, its changed ["rank"] and a cause naming the moved
+// issue (model.IssueEventPayload.Cause), a member no shape production holds carries yet. The issues
+// shadow reads such a payload as it reads every whole-issue payload: each field it takes, the new
+// rank among them, is the payload's, and the cause changes none of them. The payload is the newest
+// captured issue.updated shape with those three members written into it.
+func TestTheIssuesShadowReadsTheRankOfAnUpdateAMoveCaused(t *testing.T) {
+	var newest payloadShape
+	for _, shape := range readPayloadShapes(t) {
+		if shape.eventType == "issue.updated" && shape.firstID > newest.firstID {
+			newest = shape
+		}
+	}
+	if newest.firstID == 0 {
+		t.Fatal("the shape list holds no issue.updated")
+	}
+	event := readCapturedEvent(t, newest)
+	event.payload["rank"] = "Ukz"
+	event.payload["changed"] = []any{"rank"}
+	event.payload["cause"] = map[string]any{"kind": "rank", "issue": "ACME-1"}
+	payload, err := json.Marshal(event.payload)
+	if err != nil {
+		t.Fatalf("encode the payload a move caused: %v", err)
+	}
+	event.Payload = payload
+	w := newWorld(t)
+	readIssueState(seedShape(t, w, &columnDefaults{w: w, values: map[string]any{}}, event))
 }
 
 // eventTypeLiteral is an event type as a SQL string literal: words of lower-case letters and
@@ -958,11 +988,22 @@ func readMessageDelivery(s *shapeSeed) {
 	}, "message_id = $1 and attempt = $2", messageID, int(attempt))
 }
 
-// readProjectSteps: a project.created or project.updated payload is the project
-// (api/project_gated_steps.go), and the shadow takes its gated steps from the newest at the cut.
-func readProjectSteps(s *shapeSeed) {
+// readProjectSettings checks the project settings the shadows take from project.created and
+// project.updated: gated_steps on projects, and rank_order on project_rank_orders. The project
+// holds the row the create writes: null, or the other setting where the payload carries one, so a
+// shadow that read the row in place of the payload fails. A payload that omits rank_order, or
+// holds null, gives the column's default, null, which reads priority_first
+// (deliveryrank.SettingColumn). The captured events predate rank_order, so each omits it.
+func readProjectSettings(s *shapeSeed) {
+	var present *string
+	if carried := s.optionalString("rank_order"); carried != "" {
+		other := otherThan([]string{string(deliveryrank.PriorityFirst), string(deliveryrank.BoardRankAlone)}, carried)
+		present = &other
+	}
+	s.exec(`insert into project_rank_orders (project_key, rank_order) values ('ACME', $1)`, present)
 	s.appendCaptured()
 	s.checkFields("projects", []payloadField{field("gated_steps", textsValue, "gated_steps")}, "key = $1", "ACME")
+	s.checkFields("project_rank_orders", []payloadField{field("rank_order", textValue, "rank_order")}, "project_key = $1", "ACME")
 }
 
 // readProjectDefault: a settings.project_default_assignee.updated payload names the project's

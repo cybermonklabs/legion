@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -233,13 +234,20 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 		})
 	}
 	assertListed(t, pool, ids)
+	moveRank := func(tx pgx.Tx, id, before, after string, at time.Time) (string, error) {
+		held, err := rankorder.Lock(ctx, tx, rankorder.PriorityList())
+		if err != nil {
+			t.Fatalf("lock the priority list: %v", err)
+		}
+		return Move(ctx, tx, held, id, before, after, bob, at)
+	}
 
 	// The third priority moves between the first two: after the first, before the second.
 	beforeMove := wholeLog(t, pool)
 	var moved string
 	writeOnce(t, pool, func(tx pgx.Tx) error {
 		var err error
-		moved, err = Move(ctx, tx, "third", "second", "first", bob, at.Add(time.Minute))
+		moved, err = moveRank(tx, "third", "second", "first", at.Add(time.Minute))
 		return err
 	})
 	assertOnlyAppended(t, beforeMove, wholeLog(t, pool), 1)
@@ -277,19 +285,19 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 
 	for name, move := range map[string]func(pgx.Tx) error{
 		"a neighbour that is the priority itself": func(tx pgx.Tx) error {
-			_, err := Move(ctx, tx, "third", "third", "", bob, at)
+			_, err := moveRank(tx, "third", "third", "", at)
 			return err
 		},
 		"a neighbour no row names": func(tx pgx.Tx) error {
-			_, err := Move(ctx, tx, "third", "", "fourth", bob, at)
+			_, err := moveRank(tx, "third", "", "fourth", at)
 			return err
 		},
 		"a neighbour whose state is gone": func(tx pgx.Tx) error {
-			_, err := Move(ctx, tx, "third", "", "retired", bob, at)
+			_, err := moveRank(tx, "third", "", "retired", at)
 			return err
 		},
 		"neighbours in the wrong order": func(tx pgx.Tx) error {
-			_, err := Move(ctx, tx, "third", "first", "second", bob, at)
+			_, err := moveRank(tx, "third", "first", "second", at)
 			return err
 		},
 	} {
@@ -298,7 +306,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 		}
 	}
 	if err := tryWrite(pool, func(tx pgx.Tx) error {
-		_, err := Move(ctx, tx, "fourth", "", "", bob, at)
+		_, err := moveRank(tx, "fourth", "", "", at)
 		return err
 	}); !errors.Is(err, ErrNoPriority) {
 		t.Errorf("moving a priority no row names answered %v, want %v", err, ErrNoPriority)
@@ -310,7 +318,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 // order, and the listing answers the priorities in the order they were written. The seventh key
 // is `a`, the one rank.Between writes after `Z`, and from there on a read that orders
 // `attributes->>'rank'` in the database's default collation answers `Z` as the last key and
-// hands every create after it `a` again (rankKey, rank.go).
+// hands every create after it `a` again (rankorder.PriorityRankKey).
 func TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt(t *testing.T) {
 	ctx := context.Background()
 	pool := storetest.Open(t).Pool

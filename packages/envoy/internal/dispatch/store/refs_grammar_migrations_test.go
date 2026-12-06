@@ -20,6 +20,47 @@ const (
 // for the kind `scope`, a document whose sources are.
 type owedSource struct{ kind, id string }
 
+// readOwedIn is every row of queue, a refs_*_owed table, with the enqueued_at it holds.
+func readOwedIn(t *testing.T, store *Store, queue string) map[owedSource]time.Time {
+	t.Helper()
+	rows, err := store.Pool.Query(context.Background(), `select kind, id::text, enqueued_at from `+queue)
+	if err != nil {
+		t.Fatalf("read %s: %v", queue, err)
+	}
+	defer rows.Close()
+	owed := map[owedSource]time.Time{}
+	for rows.Next() {
+		var source owedSource
+		var at time.Time
+		if err := rows.Scan(&source.kind, &source.id, &at); err != nil {
+			t.Fatalf("scan %s: %v", queue, err)
+		}
+		owed[source] = at
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate %s: %v", queue, err)
+	}
+	return owed
+}
+
+// assertOwedIn fails unless queue holds exactly the sources in want, and returns what it holds.
+func assertOwedIn(t *testing.T, store *Store, queue string, want ...owedSource) map[owedSource]time.Time {
+	t.Helper()
+	owed := readOwedIn(t, store, queue)
+	got := map[owedSource]bool{}
+	for source := range owed {
+		got[source] = true
+	}
+	wanted := map[owedSource]bool{}
+	for _, source := range want {
+		wanted[source] = true
+	}
+	if !reflect.DeepEqual(got, wanted) {
+		t.Fatalf("%s holds %v, want %v", queue, got, wanted)
+	}
+	return owed
+}
+
 func readOwedSources(t *testing.T, store *Store) map[owedSource]time.Time {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), `select kind, id::text, enqueued_at from refs_grammar_owed`)
@@ -313,4 +354,56 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	if len(owed) != 5 {
 		t.Fatalf("the fixture owed %v, want one row per source and one scope", owed)
 	}
+}
+
+// An issue create opens its spec's asks in its own transaction while version 1's index is owed as
+// create debt (migration 20261203230957), and that debt's settlement indexes the spec whole with
+// them present: neither the version nor those asks owe the grammar queue anything of the spec. An
+// ask opened on a later version of that spec, or on a document that holds no create debt, still
+// owes its document's scope, since text written before it may hold a `#id` it settles.
+func TestAnAskTheCreateOpensOwesNoScopeWhileItsDebtStands(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	seedCoreWithADefaultAssignee(t, store)
+	seedBlockIndexIssue(t, store)
+	write := func(what, query string, args ...any) {
+		t.Helper()
+		if _, err := store.Pool.Exec(ctx, query, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	openAsk := func(document, block string) owedSource {
+		t.Helper()
+		return owedSource{"ask", insertReturningID(t, store, `
+			insert into asks (issue_key, author, question, block_artifact_id, block_id)
+			values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which store?', $1, $2)
+			returning id::text`, document, block)}
+	}
+	created := insertReturningID(t, store, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ('CORE-1', 'CORE', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
+		returning id::text`)
+	write("owe the created spec's index", `
+		insert into document_block_versions (artifact_id, store_owed_at, store_owed_rule, create_owed_at)
+		values ($1, now(), 2, now())`, created)
+	write("write version 1", `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, 'See #a1.')`, created)
+	first := openAsk(created, "a1")
+	assertOwedSources(t, store, first)
+
+	write("drain the queue", `delete from refs_grammar_owed`)
+	write("write version 2", `insert into artifact_versions (artifact_id, number, markdown) values ($1, 2, 'See #a1 and #a2.')`, created)
+	assertOwedSources(t, store, owedSource{"artifact", created}, owedSource{"scope", created})
+	write("drain the queue", `delete from refs_grammar_owed`)
+	second := openAsk(created, "a2")
+	assertOwedSources(t, store, second, owedSource{"scope", created})
+
+	notes := insertReturningID(t, store, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('CORE-1', 'CORE', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')
+		returning id::text`)
+	write("write the notes' version 1", `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, 'See #n1.')`, notes)
+	write("drain the queue", `delete from refs_grammar_owed`)
+	third := openAsk(notes, "n1")
+	assertOwedSources(t, store, third, owedSource{"scope", notes})
 }

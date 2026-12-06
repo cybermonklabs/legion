@@ -51,6 +51,14 @@ func (s blockStand) stale() bool {
 	return *s.storeVersion != *s.latestIndexed
 }
 
+// neverIndexed says no pass has indexed the document whose row the stand is: the row is there,
+// as a document's first version leaves it, and stands at no version, and no release indexed any
+// version of it. An issue create's spec stands so until its index is paid (docs'
+// OweCreatedSpecIndex), holding no block row and only the nodes the create wrote of it.
+func (s blockStand) neverIndexed() bool {
+	return s.held && s.version == nil && s.latestIndexed == nil
+}
+
 // indexedAt is the row once a pass of marking rule rule at version has won the fence: standing at
 // that version on both columns, version among those indexed, and its mark cleared where the mark
 // was of rule or a lower rule. A mark of a higher rule stays, with its rule, for that rule's pass,
@@ -194,6 +202,8 @@ var RevisionFenceStatement = `
 		on conflict (artifact_id) do update set version = excluded.version, store_version = excluded.store_version,
 			store_owed_at = case when document_block_versions.store_owed_rule <= $3 then null
 				else document_block_versions.store_owed_at end,
+			create_owed_at = case when document_block_versions.store_owed_rule <= $3 then null
+				else document_block_versions.create_owed_at end,
 			windows_owed_at = coalesce(document_block_versions.windows_owed_at, excluded.windows_owed_at)
 		where document_block_versions.version is null or document_block_versions.version < excluded.version
 		   or document_block_versions.version = excluded.version and ` + OwedMarkListed("document_block_versions", "$3") + `
@@ -212,7 +222,7 @@ var RevisionFenceStatement = `
 // code ships, so a build of rule 1 already honours the marks of every later rule. It is declared
 // here, where docs and graphcensus both read it: docs' own tests import graphcensus, so graphcensus
 // cannot import docs.
-const BlockIndexMarkingRule = 1
+const BlockIndexMarkingRule = 2
 
 // OwedMarkListed is the condition under which a pass of the marking rule rule, a SQL expression,
 // lists as owed the document whose document_block_versions row row holds a mark of this build's

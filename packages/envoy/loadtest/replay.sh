@@ -362,6 +362,42 @@ drop_prepared_templates() {
   rm -f -- "$REPLAY_DIR"/prepared/*.json
 }
 
+# repair_replay_seed DB: bring a restored dump's data and replay maps up to what newer builds read.
+repair_replay_seed() {
+  psql_db "$1" <<'SQL' || die "repair of the replay seed in $1 failed"
+do $$
+begin
+  -- The default-assignee migration falls back to the first project.created event's actor.
+  -- The seed predates projects.default_assignee, so supply a login there, not on the project.
+  update public.events e
+  set actor = e.actor || jsonb_build_object('owner', p.email)
+  from (select email from public.people order by signed_in_at, email limit 1) p
+  where e.id in (
+    select distinct on (project_key) id
+    from public.events
+    where type = 'project.created' and project_key is not null
+    order by project_key, id
+  )
+    and e.actor->>'kind' <> 'user'
+    and coalesce(e.actor->>'owner', '') = ''
+    and not exists (
+      select 1 from public.issues i join public.people q on q.email = i.assignee
+      where i.project_key = e.project_key
+    );
+
+  -- The old maps have the same columns, including replay_anchors.quote_at.
+  if to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null then
+    alter table loadtest.replay_ids rename to loadtest_replay_ids;
+    alter table loadtest.loadtest_replay_ids set schema public;
+  end if;
+  if to_regclass('loadtest.replay_anchors') is not null and to_regclass('public.loadtest_replay_anchors') is null then
+    alter table loadtest.replay_anchors rename to loadtest_replay_anchors;
+    alter table loadtest.loadtest_replay_anchors set schema public;
+  end if;
+end $$;
+SQL
+}
+
 # restore_replay_seed MANIFEST DUMP_PARTS...: restore the joined dump once into $REPLAY_SEED_DB and
 # write seed-restored.json; the same dump sha256 restored before is kept, another one drops the old
 # restore and every prepared template first.
@@ -396,6 +432,7 @@ restore_replay_seed() {
   migration=$(sql "$REPLAY_SEED_DB" 'select max(version) from public.schema_migrations')
   [ "$migration" = "$(jq -r .seed.migration "$manifest")" ] ||
     die "the restored replay seed is at migration $migration, the manifest says $(jq -r .seed.migration "$manifest")"
+  repair_replay_seed "$REPLAY_SEED_DB"
   jq -n --arg sha "$want" --argjson migration "$migration" --argjson seconds "$seconds" \
     --arg pg "$("$PGBIN/postgres" --version)" --arg at "$(date -u +%FT%TZ)" \
     --argjson passed "$(jq '.seed.check.passed == true' "$manifest")" \
@@ -495,13 +532,16 @@ cmd_replay_prepare() {
   [ "$(jq -r .check_passed "$restored")" = true ] ||
     die "the restored replay seed's check did not pass (the manifest's seed.check.passed is not true); refusing to prepare it"
   local db=dispatch_replay_$BUILD_KEY rec=$REPLAY_DIR/prepared/$BUILD_KEY.json
-  if [ -f "$rec" ] && db_exists "$db" && [ "$(jq -r .seed_dump_sha256 "$rec")" = "$seed_sha" ]; then
+  if [ -f "$rec" ] && jq -e --arg sha "$seed_sha" \
+    '.seed_dump_sha256 == $sha and .seed_repaired == true' "$rec" >/dev/null && db_exists "$db"; then
     touch_prepared "$rec"
     note "prepared template $db for this build (envoy-dispatch from $BUILD_COMMIT) exists; reused"
     return 0
   fi
   local p
   for p in nats listener; do [ -x "$(binary_of "$p")" ] || die "no $(binary_of "$p"); run stack.sh setup first"; done
+  # A seed already restored before the repair was added also needs it before we copy it.
+  repair_replay_seed "$REPLAY_SEED_DB"
   local started=$SECONDS log=$LOGS/dispatch-replay-prepare-$BUILD_KEY.log
   mkdir -p -- "$REPLAY_DIR/prepared"
   rm -f -- "$rec"
@@ -549,7 +589,7 @@ cmd_replay_prepare() {
     --argjson seconds "$((SECONDS - started))" --argjson backfill "$backfill_seconds" \
     --argjson quiet "$QUIET_SECONDS" --arg at "$at" \
     '{key: $key, dispatch_commit: $commit, dispatch_binary_sha256: $binary_sha, seed_dump_sha256: $seed,
-      migration_before: $before, migration_after: $after, prepare_seconds: $seconds,
+      seed_repaired: true, migration_before: $before, migration_after: $after, prepare_seconds: $seconds,
       backfill_wait_seconds: $backfill, quiet_wait_seconds: $quiet, created_at: $at, last_used_at: $at}' >"$rec"
   note "prepared template $db in $((SECONDS - started)) s: $(jq -c . "$rec")"
   prune_prepared
@@ -580,6 +620,8 @@ cmd_reset_replay() {
   seed_sha=$(jq -r .seed_dump_sha256 "$rec")
   { [ -f "$restored" ] && [ "$(jq -r .seed_dump_sha256 "$restored")" = "$seed_sha" ]; } ||
     die "prepared template $db was made from seed dump $seed_sha, not the restored one; run stack.sh replay-prepare"
+  jq -e '.seed_repaired == true' "$rec" >/dev/null ||
+    die "prepared template $db predates the replay seed repair; run stack.sh replay-prepare"
   local last=$REPLAY_DIR/last-reset.json
   rm -f -- "$last"
   stop_one dispatch

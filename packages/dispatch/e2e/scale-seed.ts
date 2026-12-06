@@ -38,20 +38,23 @@
  * SQL writes them as the release before the block index does in
  * `docs/graph_previous_release_comment_test.go`'s `commentAsThePreviousRelease` and
  * `docs/block_index_fence_test.go`'s `recordIssueEvent`, in one transaction per issue: it takes its
- * transaction id first (`select pg_current_xact_id()`, the writer invariant `events/broker.go`'s
- * `lockEventOwner` keeps), inserts the comments, moves the issue's `last_seq` on by their count,
+ * transaction id first (`select pg_current_xact_id()`, the writer invariant `store.QueueOwnerRow`
+ * keeps), inserts the comments, moves the issue's `last_seq` on by their count,
  * and inserts one `comment.created` event for each in `seq` order, with no gap from the old
  * `last_seq`, `notify` false and published at once, whose payload is `model.CommentEventPayload`'s
  * fields, `id` among them (`api/events.go` reads it). The comments name no node, as that release's
  * do; the server's block index gives them their nodes and their blocks from those events
  * (`docs/block_index_roll.go`), and the seed waits for it (`awaitBlockIndexDrained`). The block
  * index reads only the events after its own cursor (`readEventsAfterCursor`), which it writes on
- * its first tick whose horizon has proven an event, at that horizon, and which never moves back. So
- * the seed waits for that cursor before its first comment (`awaitBlockIndexCursor`), else the
- * cursor would start past the events, and each transaction moves `events_id_seq` past the cursor
- * before it inserts, as the release before lands its events after the index's cursor: a row's
- * reset (`resetDatabase`, `e2e/seed.ts`) empties the events and restarts their ids, but keeps the
- * cursor where the last row left it, so the ids a row after the first draws are behind it. After
+ * its first tick whose horizon has proven an event, at that horizon, and which never moves back
+ * but where a tick finds the event log reset under it. So the seed waits for that cursor before
+ * its first comment (`awaitBlockIndexCursor`), else the cursor would start past the events, and
+ * each transaction moves `events_id_seq` past every build's cursor before it inserts, as the
+ * release before lands its events after the index's cursor. Reset handling is defined by
+ * `docs/block_index_roll.go`'s `startAgainIfTheEventLogWasReset`: `checkTheEventLogUnderTheCursor`
+ * checks the persisted pair through the pool or transaction, and `startAgainFromTheFirstEvent`
+ * recovers outside the transaction, across processes and restarts. The sequence move stays for
+ * older nullable cursor rows until their timestamps are bootstrapped. After
  * each transaction the seed reads back through the API what it wrote, and it stops where a count, a
  * `seq` or an event's comment differs, rather than let the row read a copy it did not write.
  */
@@ -457,8 +460,8 @@ async function writeCopy(shape: CopyShape): Promise<WrittenCopy> {
     name: "plan.md",
   });
   const roles = [issue.primary_artifact_id ?? "", verification.artifact.id, plan.artifact.id];
-  // Each role document is far under the 2,000 blocks a write indexes in its own request
-  // (`deferBlockIndexBlocks`, `docs/reference_excerpts.go`), so its blocks are read here at once.
+  // The blocks endpoint reads each live document, so these counts do not wait for the new
+  // spec's deferred block index.
   const roleBlocks = (await Promise.all(roles.map((id) => getArtifactBlocks(id)))).reduce(
     (sum, blocks) => sum + blocks.length,
     0

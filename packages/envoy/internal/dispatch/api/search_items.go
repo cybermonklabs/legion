@@ -17,14 +17,14 @@ const searchItemsWorkerInterval = time.Second
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // every searchItemsWorkerInterval it drains the queue 20261201082432's triggers fill
 // (store.DrainSearchItemsQueue), and drains again at once while a batch comes back full, until ctx
-// ends. The boot starts it in every process (cmd/dispatch/main.go).
+// ends. The boot starts it in every process (cmd/dispatch/startup_store_loops.go).
 //
 // It polls rather than waking on a notification because no trigger notifies: inside a person's
 // transaction the trigger writes at most one queue row and nothing else, so the poll is what finds
 // the row. An idle tick costs one short transaction that takes the queue's empty head.
 //
 // It takes no lease. Each batch takes, first in its own transaction, the one advisory lock every
-// writer of search_items takes, the fill's batches too (store's lockSearchItemsQuery), so two
+// writer of search_items takes, the fill's batches too (store's lockSearchItems), so two
 // processes' workers and the fill write the table one batch at a time, and each batch reads the
 // live tables only once it holds the lock.
 //
@@ -75,7 +75,7 @@ const searchItemsFillRetry = 5 * time.Minute
 
 // RunSearchItemsFill makes store.FillSearchItems' pass under searchItemsFillLease, and keeps
 // trying for that lease until the fill's record reads done, whichever process finishes it. The boot
-// starts it in the background (cmd/dispatch/main.go); this is the lease around it.
+// starts it in the background (cmd/dispatch/startup_store_loops.go); this is the lease around it.
 //
 // Its loop is runLeasedFill's (api/leased_fill.go), for the reasons given there:
 // duty.Exclusive makes one attempt, so the process that skipped tries again every

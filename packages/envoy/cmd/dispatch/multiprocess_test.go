@@ -352,6 +352,98 @@ func TestALiveStreamOnOneProcessCarriesTheOtherProcessesEvent(t *testing.T) {
 	})
 }
 
+func TestTwoProcessesNumberACreateStormInOneProjectDenselyAndOnce(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	pair := startPair(t, nil)
+	project := uniqueProjectKey(t, "NUM")
+	support := uniqueProjectKey(t, "SUP")
+	pair.a.createProject(t, project, "Numbered storm")
+	// An existing parent in another project leaves every number on the measured board unused.
+	pair.a.createProject(t, support, "Parent project")
+	parent, _ := pair.a.createIssueIn(t, support, "Parent of half the storm", "")
+
+	const count, workers = 200, 16
+	type result struct {
+		index int
+		httpAnswer
+		err error
+	}
+	start := make(chan struct{})
+	results := make(chan result, count)
+	processes := [2]*dispatchProcess{pair.a, pair.b}
+	for worker := range workers {
+		go func() {
+			process := processes[worker%2]
+			header := asUser(dispatchTestLogin)
+			<-start
+			for i := worker; i < count; i += workers {
+				body := fmt.Sprintf(`{"project":%q,"title":%q,"spec":"Storm spec.","force":true`, project, fmt.Sprintf("Storm issue %d", i))
+				if (i/2)%2 == 0 {
+					body += fmt.Sprintf(`,"parent":%q`, parent)
+				}
+				answer, err := process.trySend(http.MethodPost, "/api/v1/issues", body+"}", header)
+				results <- result{i, answer, err}
+			}
+		}()
+	}
+	close(start)
+	numbers := make([]bool, count+1)
+	for range count {
+		result := testwait.Receive(t, "a create from either process to answer", results)
+		if result.err != nil || result.status != http.StatusCreated {
+			t.Errorf("create %d on %s: err=%v status=%d body=%s", result.index, pair.name(processes[result.index%2]), result.err, result.status, result.body)
+			continue
+		}
+		var issue model.Issue
+		if err := json.Unmarshal(result.body, &issue); err != nil {
+			t.Errorf("decode create %d: %v", result.index, err)
+			continue
+		}
+		if n := issue.Number; n < 1 || n > count || numbers[n] || issue.Key != fmt.Sprintf("%s-%d", project, n) {
+			t.Errorf("create %d: key=%q number=%d, want a new number in 1..%d", result.index, issue.Key, n, count)
+		} else {
+			numbers[n] = true
+		}
+	}
+
+	// Every create appends to this board, including children of a parent on another board.
+	// The ranks must increase in number order, the order in which the creates took the lock.
+	rows, err := pair.database.Pool.Query(t.Context(),
+		`select number, rank, parent_key from issues where project_key = $1 order by number`, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var seen, children int
+	var previous string
+	for rows.Next() {
+		var number int
+		var rank string
+		var under *string
+		if err := rows.Scan(&number, &rank, &under); err != nil {
+			t.Fatal(err)
+		}
+		seen++
+		if number != seen || rank <= previous {
+			t.Errorf("stored issue %d: number=%d rank=%q, want number %d and rank after %q in C order", seen, number, rank, seen, previous)
+		}
+		previous = rank
+		if under != nil {
+			children++
+			if *under != parent {
+				t.Errorf("issue %d has parent %s, want %s", number, *under, parent)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if seen != count || children != count/2 {
+		t.Fatalf("stored issues=%d children=%d, want %d and %d", seen, children, count, count/2)
+	}
+}
+
 // ───── test sessions ────────────────────────────────────────────────────────
 
 const (
@@ -4160,8 +4252,9 @@ const (
 // two seconds, its MinGap) until it runs a pass of its own, because the other's pass may have
 // read before whatever woke it, so after the release each process runs at least one pass and no
 // count is held to one. The other ten are not observable, and this row says so rather than
-// pretending: refs-forms is a timer loop whose passes, on a database owing nothing, are one read
-// of refs_forms_owed and one count, so whether the two processes' passes meet is luck;
+// pretending: refs-forms-store is a timer loop whose passes, on a database owing nothing, are
+// a read of each of its three live queues and a count of each, and one pass of its bootstrap queue,
+// which it then stops reading, so whether the two processes' passes meet is luck;
 // issue-ask-repair's first leased pass is one IssueAskRepairInterval (10 min) in, the
 // boot's repair taking no lease; suggestion-outcomes is held only by the keyed writes'
 // maintenance sweep now (api.RunMaintenanceSweep, the suggestion outcome sweep taking no lease),
@@ -4244,7 +4337,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	// lists the App webhook's failed deliveries before it writes anything. What the release below
 	// needs is that pass to be inside that call, and the proof of that is the fake's own count:
 	// the fake counts the listing and only then holds it, so a counted listing means a pass is in
-	// the call or about to block in it. The pass's own log line is not that proof - main.go writes
+	// the call or about to block in it. The pass's own log line is not that proof - startup_github_loops.go writes
 	// it at boot, before the sweeper goroutine starts, so it is there before any GitHub call is
 	// made. The other process's skip is no proof either, since a tick that lands in the next
 	// period passes rather than skipping, and waiting for a skip here failed for exactly that
@@ -4275,7 +4368,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "document-compaction")
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
-		{"refs-forms", "a timer loop whose passes, on a database owing nothing, are one read of refs_forms_owed and one count, so whether the two processes' passes meet is luck"},
+		{"refs-forms-store", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed, refs_decisions_forms_owed and refs_store_forms_owed and one count of each, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the duty then stops reading, so whether the two processes' passes meet is luck"},
 		{"issue-ask-repair", "its first leased pass is one IssueAskRepairInterval (10 min) after each process started"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},
@@ -8506,7 +8599,7 @@ const hookViewerSession = "01a0e090-4848-7473-acc5-fc96e6a646d3"
 
 // startHookPair starts both processes as the browser harness starts its server: with the test
 // hooks, as every process here runs, and without NATS, so the agent conversation relay each
-// serves is the in-process source the publish hook feeds (main.go), one per process.
+// serves is the in-process source the publish hook feeds (startup_message_bus.go), one per process.
 func startHookPair(t *testing.T) *dispatchPair {
 	t.Helper()
 	pair := &dispatchPair{database: storetest.Open(t)}
@@ -8856,8 +8949,7 @@ func TestDashboardBuildsAnswersTheBuildsTheLiveProcessesServe(t *testing.T) {
 	// serves this tree's binary, so its row carries this build's schema numbers and owner lock
 	// protocol, as processes.Register writes them: a row without the schema numbers reads as a
 	// build that predates the fleet columns, which every document socket's admission and the ask
-	// attributes' fleet guard read as another build, and one at owner lock protocol 0 as a build
-	// before that protocol, which holds every owner lock in the legacy mode.
+	// attributes' fleet guard read as another build.
 	var instance string
 	if err := pair.database.Pool.QueryRow(ctx, `
 		insert into server_processes (instance, dashboard_build, signing_keys, schema_version, schema_creatable, owner_lock_protocol)

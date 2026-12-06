@@ -5,8 +5,8 @@ package docs
 // on every spec of a directory of markdown specs, at two revisions, and dumps what each write
 // answered and left, so a change to how the writes read and render the document can be judged by
 // comparing the two dumps byte for byte (cmp). The test skips unless DISPATCH_TOKEN_CORPUS names
-// the directory. The file is copied unchanged into the older revision, so it uses only what both
-// revisions have: the service's exported writes and reads, and the package's own test helpers.
+// the directory. Use each revision's copy of the test when comparing across a change to
+// the document write API.
 // runWriteCorpus is shared with the reads test, which observes every operation it runs.
 
 import (
@@ -113,6 +113,7 @@ func writeCorpusBlockIDs(prefix string) {
 // seed's canonical markdown, credited to the uploader, all in one committed transaction.
 func seedWriteCorpusDocument(t *testing.T, service *Service, slug, markdown string) string {
 	t.Helper()
+	prepared := mustPrepareSeed(t, markdown)
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -129,7 +130,7 @@ func seedWriteCorpusDocument(t *testing.T, service *Service, slug, markdown stri
 	}
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	canonical, err := service.SeedText(joined, artifactID, markdown, writeCorpusUploader)
+	canonical, err := service.SeedText(joined, artifactID, prepared, writeCorpusUploader)
 	if err != nil {
 		t.Fatalf("seed the document: %v", err)
 	}

@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -72,10 +73,11 @@ import (
 const apiTestParallelism = 8
 
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
-// the Dispatch harness's Main, which waits for their databases to drop and drops their templates.
-// The contract rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that
-// test's cleanup, so no broker harness wraps the run. Once the tests end it removes the counted
-// test binary that the walks of the list of terms share (removeCountedWalkBuild).
+// the Dispatch harness's Main, which waits for their databases to drop and drops the templates the
+// binary made for itself (Open's, the server's, stays on the server). The contract rows' broker
+// databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so no
+// broker harness wraps the run. Once the tests end it removes the counted test binary that the
+// walks of the list of terms share (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
@@ -84,6 +86,17 @@ func TestMain(m *testing.M) {
 	removeCountedWalkBuild()
 	os.Exit(code)
 }
+
+// createIndexDeferralFlag turns the create's index deferral on in every test server the run builds
+// (testServerOptions.createIndexDeferral, docs.Deps.CreateIndexDeferral), so that a test of main's
+// that the deferral must leave unchanged runs, unchanged, with it on: Verification v19's
+// c-index-after-commit names main's TestTheDecisionsReadAnswersEveryDecisionInOrder (part (1a))
+// and TestAVersionWrittenForARunNamesTheBlocksItChanged (part (2b)), which a run names with
+// `-run` and `-args -create-index-deferral` beside the package's run at the default. A test that
+// reads what a create writes with the deferral off (createIndexDeferral false, which the flag
+// overrides) fails under it, so a run with the flag names the tests it runs.
+var createIndexDeferralFlag = flag.Bool("create-index-deferral", false,
+	"run every test server with the create's index deferral on (DISPATCH_CREATE_INDEX_DEFERRAL=on)")
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
 func sharedAgentTokens(t testing.TB, setting string) *auth.SharedAgentTokens {
@@ -152,6 +165,9 @@ type testServerOptions struct {
 	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
 	// nil is the window off, as every test but the merge window's runs.
 	mergeWindowRepos []string
+	// mergeWindowQueueCaps is each of those repositories' queue cap
+	// (DepsInput.MergeWindowQueueCaps); nil gives none a cap.
+	mergeWindowQueueCaps mergewindow.QueueCaps
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
@@ -164,6 +180,18 @@ type testServerOptions struct {
 	// stays zero where documentClock is set, whose service runs docs.DefaultSettle
 	// (newRegisteredTestServer refuses the two together).
 	settle time.Duration
+	// settleCreatedSpecs runs the block-index pass for creates before returning to tests that
+	// use the index, for a server whose creates leave their spec's index to the reconciliation:
+	// one whose creates defer it (createIndexDeferral), or one whose bound a spec passes
+	// (deferBlockIndexBlocks).
+	settleCreatedSpecs bool
+	// createIndexDeferral is the document service's DISPATCH_CREATE_INDEX_DEFERRAL
+	// (docs.Deps.CreateIndexDeferral): true, a create leaves its spec's block index, references
+	// and block graph owed to the settlement after its commit, as every test of the deferral
+	// needs; false, the default and production's, the create writes them in its own transaction,
+	// as on main. A run with -create-index-deferral turns it on for every server
+	// (createIndexDeferralFlag).
+	createIndexDeferral bool
 	// deferBlockIndexBlocks is the docs.Deps.DeferBlockIndexBlocks the server's document service is
 	// built with; zero is production's.
 	deferBlockIndexBlocks int
@@ -286,6 +314,10 @@ type testServerOptions struct {
 	// (Deps.DashboardAssets), which GET /api/v2/source-maps/{file} reads a map from; nil is a
 	// server with none, as the Go test rigs are, which answers every map 404.
 	dashboardAssets DashboardAssets
+	// browserPeers admits a browser peer to the document service's rooms (connectBrowserPeer),
+	// which dials with the X-Dispatch-User header its Identity reads: a test that writes as a
+	// person's own editor does. Without it the service holds no identity and admits no peer.
+	browserPeers bool
 	// duplicateBound is the near-copy gate's bound (server.duplicateBound); zero keeps
 	// production's duplicateGateTimeout. A case that reads the gate's verdict passes
 	// nearCopyVerdictBound, so whether the machine met duplicateGateTimeout is not what it measures.
@@ -508,12 +540,13 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	origins := text.ServerOrigins(testServerURL, options.servedOrigins, options.formerOrigins)
 	var socketIdentity identity.Identity
-	if options.documentSocket {
+	if options.documentSocket || options.browserPeers {
 		socketIdentity = headerIdentity(database)
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
-		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks, Metrics: options.metrics,
+		CreateIndexDeferral: options.createIndexDeferral || *createIndexDeferralFlag,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
@@ -593,6 +626,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
+		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
 		Clock:                  options.clock,
 	})
 	if err != nil {
@@ -626,6 +660,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	// listener. A broadcast's deliveries and a keyed handler outlive the client that started them,
 	// so a test that did not wait for them would close its database under a worker still writing.
 	atEnd(func() { waitBackgroundOf(t, served) })
+	if options.settleCreatedSpecs {
+		return withSettledSpecIndexes(t, mux, database, documentService), database, deps, served
+	}
 	return mux, database, deps, served
 }
 

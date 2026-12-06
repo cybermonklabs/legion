@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // IssueDepthCap is the most links an issue may sit below its root: a create or reparent that
@@ -47,7 +48,27 @@ func IssueAncestors(ctx context.Context, q Queryer, key string) ([]string, error
 	if key == "" {
 		return ancestors, nil
 	}
-	if err := q.QueryRow(ctx, `
+	if err := scanIssueAncestors(q.QueryRow(ctx, issueAncestorsStatement, key, IssueDepthCap), key, &ancestors); err != nil {
+		return nil, err
+	}
+	return ancestors, nil
+}
+
+// QueueIssueAncestors reads the same chain as IssueAncestors, as part of the caller's batch.
+func QueueIssueAncestors(b *store.WriteBatch, key string, ancestors *[]string) {
+	b.Queue("", issueAncestorsStatement, key, IssueDepthCap).QueryRow(func(row pgx.Row) error {
+		return scanIssueAncestors(row, key, ancestors)
+	})
+}
+
+func scanIssueAncestors(row pgx.Row, key string, ancestors *[]string) error {
+	if err := row.Scan(ancestors); err != nil {
+		return fmt.Errorf("read the ancestors of %s: %w", key, err)
+	}
+	return nil
+}
+
+const issueAncestorsStatement = `
 		with recursive ancestors as (
 			select p.key, p.parent_key, 1 as depth
 			from issues i join issues p on p.key = i.parent_key where i.key = $1
@@ -57,11 +78,7 @@ func IssueAncestors(ctx context.Context, q Queryer, key string) ([]string, error
 			where a.depth < $2
 		)
 		select coalesce(array_agg(key order by depth), '{}') from ancestors
-	`, key, IssueDepthCap).Scan(&ancestors); err != nil {
-		return nil, fmt.Errorf("read the ancestors of %s: %w", key, err)
-	}
-	return ancestors, nil
-}
+	`
 
 // IssueDescendants is every issue below the issue key on `child_of`, at any status, read through
 // q: its children, their children, and so on, bounded by IssueDepthCap like the ancestor walk

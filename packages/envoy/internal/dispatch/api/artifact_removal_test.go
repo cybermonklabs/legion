@@ -718,7 +718,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		// The issue's owner lock is held, so the two writers queue for it in this order: the
 		// removal first (beginArtifactWrite), then a settlement that has read the document's row
 		// and waits for its owner's lock (lockArtifactOwner). Both wait on the one statement that
-		// takes the lock (store.OwnerLockStatement), and each reads the issue's row plainly only in
+		// takes the lock (storetest.OwnerLockStatement), and each reads the issue's row plainly only in
 		// the statement after it. The settlement is under way before the removal deletes anything,
 		// and it reads on only after the removal has committed.
 		holder, err := queueDatabase.Pool.Begin(ctx)
@@ -734,11 +734,11 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		from := logs.Len()
 		removal := startRequest(func() *httptest.ResponseRecorder { return removeDocument(t, queueHandler, document.ID) })
 		awaitLockWaits(t, ctx, queueDatabase, "the removal never queued for the issue's owner lock", func(waiting func(string) int) bool {
-			return waiting(store.OwnerLockStatement) == 1
+			return waiting(storetest.OwnerLockStatement) == 1
 		})
 		documents.SettleNow(document.ID)
 		awaitLockWaits(t, ctx, queueDatabase, "the settlement never queued for the issue's owner lock behind the removal", func(waiting func(string) int) bool {
-			return waiting(store.OwnerLockStatement) == 2
+			return waiting(storetest.OwnerLockStatement) == 2
 		})
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("let the issue's owner lock go: %v", err)
@@ -767,6 +767,25 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		}
 		assertNoRowNamesTheDocument(t, queueDatabase, document.ID)
 	})
+}
+
+// A rolled-back server has no statement for artifact_retirements. The removal's delete of the
+// artifact row must take the retirement row with it, as it takes the other cascading rows.
+func TestAnUntouchedRetiredDocumentIsRemovedWhole(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
+	issue := createInteractionIssue(t, handler, "TEST", "An untouched retired document", "# Spec\n")
+	document := emptyDocument(t, handler, issue.Key, "Draft notes")
+	retireTestDocument(t, database, document.ID)
+
+	removedDocument(t, handler, document.ID)
+
+	var held bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select exists (select 1 from artifacts where id = $1)`, document.ID).Scan(&held); err != nil || held {
+		t.Fatalf("the removed artifact row exists: %t (%v), want false", held, err)
+	}
+	assertNoRowNamesTheDocument(t, database, document.ID)
 }
 
 // Two document services run against one database, as two Dispatch processes do, and both hold a
@@ -994,7 +1013,7 @@ func loggedSince(logs *storetest.LockedLog, from int, substring string) string {
 // one row (migration 20261101182501), whose artifact_id is the keyset cursor: the highest document
 // id the pass has covered, and no row of that document's. A removal that deleted it where the
 // cursor equals the removed id left the table empty, and store.FillDocumentSearch, which the boot
-// runs before the server serves (cmd/dispatch/main.go), then failed its read of the row, so no
+// runs before the server serves (cmd/dispatch/startup_database.go), then failed its read of the row, so no
 // process could start again.
 //
 // The cursor is set rather than reached by a pass, since which document a pass ends on is the

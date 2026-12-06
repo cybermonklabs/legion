@@ -1088,16 +1088,14 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 // names the backends it last read running the statement). The title change runs in the Dispatch
 // process, so its backend is found by its statement, the owner-lock statement a PATCH sends first
 // (lockIssueOwners in internal/dispatch/api/issue_parent.go). A settlement sends the same statement
-// for the same lock
-// before it takes its document's advisory lock (settleRoomWithin calls lockArtifactOwner before
-// readLocked takes lockSettlementCursor), so while it waits there it holds no advisory lock but
-// the owner lock's gate, which every write of this build takes shared in that same statement
-// (store.OwnerLockGateNamespace), as the title change does: nothing the database shows tells the
-// two apart. The row calls this before the edit's settle timer can fire (inFlightSettleDelay), so
-// the backend waiting on the owner-lock statement behind holder is the title change's.
+// for the same lock before it takes its document's advisory lock (settleRoomWithin calls
+// lockArtifactOwner before readLocked takes lockSettlementCursor), so neither holds an advisory
+// lock while waiting. The row calls this before the edit's settle timer can fire
+// (inFlightSettleDelay), so the backend waiting on the owner-lock statement behind holder is
+// the title change's.
 func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) {
 	t.Helper()
-	storetest.WaitForStatementBehind(t, database, holder, store.OwnerLockStatement)
+	storetest.WaitForStatementBehind(t, database, holder, storetest.OwnerLockStatement)
 }
 
 // renameIssue changes the issue's title as the test's login and returns the status Dispatch
@@ -1768,7 +1766,7 @@ type dispatchOptions struct {
 	// Binary is the envoy-dispatch binary to run. Empty builds the command's own, unstamped
 	// (cmdtest.Build); a row whose processes serve given builds builds each once with
 	// cmdtest.BuildStamped and runs it here, and the two-build test names an earlier build's
-	// binary here (twobuild_test.go).
+	// binary here (twobuild_harness_test.go).
 	Binary string
 	// Env overrides and adds to the rows below, by name: a row the caller names wins over the
 	// one here, and a name not here is added. It is how a test gives the process a GitHub App,

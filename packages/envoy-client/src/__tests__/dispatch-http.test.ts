@@ -134,7 +134,27 @@ describe("DispatchClient", () => {
     expect(requests[0]?.url).toContain(
       "/api/v1/issues?project=DSP&updated_since=2026-09-10T12%3A00%3A00Z&limit=5&offset=10"
     );
+    expect(new URL(requests[0]?.url ?? "").searchParams.has("order")).toBe(false);
   });
+
+  test.each(["rank", "status"] as const)(
+    "sends the requested order %s and preserves it in the page",
+    async (order) => {
+      const served = { issues: [issue("DSP-1")], total: 1, limit: 50, offset: 0, order };
+      const { fetchImpl, requests } = fakeFetch([jsonResponse(served)]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl
+      );
+
+      const page = await client.listIssuePage({}, { limit: 50, offset: 0, order });
+      expect(requests.map((request) => new URL(request.url).search)).toEqual([
+        `?limit=50&offset=0&order=${order}`,
+      ]);
+      expect(page).toEqual(served);
+    }
+  );
 
   test("reads a paging Dispatch's page as served", async () => {
     const served = { issues: [issue("DSP-4")], total: 4, limit: 3, offset: 3 };
@@ -1920,6 +1940,8 @@ describe("DispatchClient", () => {
         changed_at: null,
         parent: null,
         parent_version: null,
+        state: "live",
+        visibility: "project",
       },
       revision: 1,
       indexed: true,
@@ -2392,11 +2414,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const callerKey = "askgate-doc.3f7a91";
 
     await expect(
-      client.projectArtifact(
-        "DSP",
-        { name: "decisions.md", content: "# Decisions", actor },
-        callerKey
-      )
+      client.projectArtifact("DSP", { name: "choices.md", content: "# Choices", actor }, callerKey)
     ).resolves.toMatchObject(uploaded);
 
     expect(keysOf(requests)).toEqual([callerKey, callerKey]);

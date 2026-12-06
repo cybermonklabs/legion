@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -129,7 +130,7 @@ type adviceAsks struct {
 // ordinary issue gains no query at all. status is the issue's status as the write committed it,
 // the same value writeAdvice reports. route names the caller for the two queries whose failure
 // is logged rather than returned (declinedAsksAdvice, legionManagedStatusAdvice). appending is
-// the event the write appends after the advice is read (writeAdvice), and asks what the write
+// the event the write appends after the advice is read (writeAdvice), and moved what the write
 // moves about the issue's open asks (adviceAsks). row is the issue row as the write leaves it
 // when the write reads its advice before it writes that row (writeAdviceBefore), nil to read
 // the stored one.
@@ -139,7 +140,7 @@ func (s *server) computeWriteAdvice(
 	route string,
 	issueKey string,
 	actor model.Actor,
-	asks adviceAsks,
+	moved adviceAsks,
 	status string,
 	appending string,
 	opensAQuestion bool,
@@ -170,17 +171,17 @@ func (s *server) computeWriteAdvice(
 	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
-	// An ask is open as its node holds it (askNodeStateOf), as every read of an answer reads it
+	// An ask is open as its node holds it (asks.NodeStateOf), as every read of an answer reads it
 	// (R3): the read takes one issue's asks, so it picks by the node alone.
 	rows, err := tx.Query(ctx, `
 		select id::text, question from asks a
 		where issue_key = $1
 		  and author->>'kind' = 'session' and author->>'id' = $2
-		  and ((`+askNodeStateOf("a")+` = 'open' and id::text <> all(coalesce($3::text[], '{}')))
+		  and ((`+asks.NodeStateOf("a")+` = 'open' and id::text <> all(coalesce($3::text[], '{}')))
 		    or id::text = any(coalesce($5::text[], '{}')))
 		order by created_at, id
 		limit $4
-	`, issueKey, actor.ID, asks.excluded, adviceOpenAskLimit, asks.opened)
+	`, issueKey, actor.ID, moved.excluded, adviceOpenAskLimit, moved.opened)
 	if err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
@@ -207,15 +208,9 @@ func (s *server) computeWriteAdvice(
 }
 
 // legionManagedStatusAdvice answers whether Legion owns the issue's status for a write's advice,
-// or nil when the walk failed. It is the last step of computeWriteAdvice and, with the declined
-// asks read before it, one of the two whose failure the advice survives: the two reads at the
-// top are what a session asked for, while this one decides a single line, and every issue is
-// created in triage, so returning an adviceQueryError here would put a third failure mode on
-// the path that runs for every session-authored `dispatch issue`. What that would cost a
-// creation is its issue state alone: the related-item check runs after the write commits
-// whatever the advice answered, and rides a suggestions-only advice when it failed
-// (withSuggestions). Nothing runs after this step, so the advice already assembled is complete
-// without it.
+// or nil when the walk failed. It is the last step of computeWriteAdvice and, like the declined
+// asks read, it can fail without dropping the rest of the advice. The first two reads are
+// required; this one only decides whether the answer carries the Legion triage field.
 //
 // The walk takes a savepoint of its own inside the advice savepoint, because a failed statement
 // aborts the transaction it ran in: run directly on the advice savepoint, its failure would also
@@ -312,7 +307,7 @@ func declinedAskHead(body string) string {
 }
 
 // declinedResolution is the SQL predicate, on resolution, an ask's resolution as its node holds it
-// (askNodeResolutionOf), that holds for an ask a person declined to answer
+// (asks.NodeResolutionOf), that holds for an ask a person declined to answer
 // (model.AskResolutionDeclined), as withdrawnAsk is the one for an ask a close withdrew. The
 // resolution is read off the node, as every read of an answer reads it (R3); it is none on an ask
 // the node holds other than resolved.
@@ -337,7 +332,7 @@ func (s *server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey strin
 	rows, err := tx.Query(ctx, `
 		select a.id::text, a.question, coalesce(r.resolution->>'reason', '')
 		from asks a
-		cross join lateral (select `+askNodeResolutionOf("a")+` as resolution) r
+		cross join lateral (select `+asks.NodeResolutionOf("a")+` as resolution) r
 		where a.issue_key = $1 and r.`+declinedResolution+`
 		order by a.created_at, a.id
 	`, issueKey)
@@ -403,13 +398,9 @@ type adviceIssueRow struct {
 	labels  []string
 }
 
-// writeAdviceBefore is writeAdvice for a write that reads its advice before it writes the issue
-// row the advice describes, so that the advice runs before the write's first statement and holds
-// no transaction id (INFRA-636): a create, whose row does not exist yet, and a patch, which may
-// change the row's labels, its parent or its status. status and row are the row as the write
-// leaves it, and asks what it moves about the issue's open asks (adviceAsks), so the answer is
-// the one the same read gave after the write; the write appends no counted event, puts no
-// question to a person, and a new issue has neither events nor asks.
+// writeAdviceBefore reads a patch's advice as the patch leaves the issue and its open asks,
+// before the first write assigns a transaction id (INFRA-636). The patch appends no counted
+// event and opens no question.
 func (s *server) writeAdviceBefore(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -422,6 +413,72 @@ func (s *server) writeAdviceBefore(
 ) *writeAdvice {
 	return s.adviseWrite(ctx, tx, route, issueKey, actor, asks, status, "", false, &row)
 }
+
+// newIssueAdvice reads only the Legion walk. Both event and ask queries are restricted to the
+// new key, and both tables require an issue row for that key. issue.created is not counted and
+// this route opens no ask before reading its advice. The walk starts from the supplied row, not
+// its key, and its ancestor labels are not ordered by the project owner lock.
+func (s *server) newIssueAdvice(ctx context.Context, tx pgx.Tx, route string, actor model.Actor, row adviceIssueRow) *writeAdvice {
+	advice := &writeAdvice{YourOpenAsks: []adviceAsk{}, IssueStatus: model.IssueStatusTriage}
+	if actor.Kind != "session" {
+		return advice
+	}
+	// Open the savepoint and set the bound together. Keep them ahead of SendBatch: pgx may
+	// prepare the walk before sending any statement in its batch, and both a failed prepare
+	// and a failed execution must be isolated and bounded.
+	const savepoint = "create_issue_advice"
+	// Send ROLLBACK TO and then RELEASE as a simple query. A prepared batch could try to
+	// prepare RELEASE while the transaction is still aborted.
+	undo := func() {
+		_, _ = tx.Exec(ctx, "rollback to savepoint "+savepoint+"; release savepoint "+savepoint)
+	}
+	if _, err := tx.Exec(ctx, "savepoint "+savepoint+"; "+adviceTimeout); err != nil {
+		if tx.Conn().PgConn().TxStatus() == 'E' {
+			undo()
+		}
+		s.logAdviceError(route, "", "savepoint", err)
+		return nil
+	}
+	if err := s.runAdviceQueryHook(ctx, tx, "legion_managed_status"); err != nil {
+		// A hook can fail without aborting the transaction; the savepoint still owns the timeout.
+		undo()
+		s.logAdviceError(route, "", "legion_managed_status", err)
+		return advice
+	}
+	var managed bool
+	var batch pgx.Batch
+	batch.Queue(legionManagedStatusOfRowSQL, row.parent, row.labels, row.project)
+	batch.Queue("set local statement_timeout = default")
+	batch.Queue("release savepoint " + savepoint)
+	results := tx.SendBatch(ctx, &batch)
+	query := "legion_managed_status"
+	err := results.QueryRow().Scan(&managed)
+	if err == nil {
+		query = "statement_timeout_reset"
+		_, err = results.Exec()
+	}
+	if err == nil {
+		query = "savepoint"
+		err = results.Close()
+	} else {
+		_ = results.Close()
+	}
+	if err != nil {
+		if tx.Conn().PgConn().TxStatus() == 'E' {
+			undo()
+		}
+		s.logAdviceError(route, "", query, err)
+		if query == "legion_managed_status" {
+			// Only this optional field failed; the empty event and ask results still stand.
+			return advice
+		}
+		return nil
+	}
+	advice.LegionManagedStatus = &managed
+	return advice
+}
+
+const adviceTimeout = "set local statement_timeout = '500ms'"
 
 // adviseWrite is writeAdvice and writeAdviceBefore: row nil reads the stored issue row.
 func (s *server) adviseWrite(
@@ -458,7 +515,7 @@ func (s *server) adviseWrite(
 	}
 	// Healthy advice queries complete in single-digit milliseconds. Bound them at 500 ms so a
 	// future plan regression cannot hold the issue's owner lock and a pool connection indefinitely.
-	if _, err := adviceTx.Exec(ctx, "set local statement_timeout = '500ms'"); err != nil {
+	if _, err := adviceTx.Exec(ctx, adviceTimeout); err != nil {
 		_ = adviceTx.Rollback(ctx)
 		s.logAdviceError(route, issueKey, "statement_timeout", err)
 		return nil
@@ -509,7 +566,7 @@ func (s *server) adviceSavepoint(ctx context.Context, tx pgx.Tx, route, issueKey
 	// Healthy advice queries complete in single-digit milliseconds. Bound them at 500 ms so a
 	// future plan regression cannot hold the write's row locks and a pool connection
 	// indefinitely.
-	if _, err := adviceTx.Exec(ctx, "set local statement_timeout = '500ms'"); err != nil {
+	if _, err := adviceTx.Exec(ctx, adviceTimeout); err != nil {
 		_ = adviceTx.Rollback(ctx)
 		s.logAdviceError(route, issueKey, field, err)
 		return nil, false
@@ -542,7 +599,7 @@ type editBlocks struct {
 	DecisionBlockChecks []decisionBlockCheck `json:"decision_block_checks,omitempty"`
 }
 
-// decisionBlockCheck is one added decision block's related-item check: the block, its
+// decisionBlockCheck is one added ask block's related-item check: the block, its
 // question, and the check's result.
 type decisionBlockCheck struct {
 	BlockID     string             `json:"block_id"`
@@ -588,7 +645,8 @@ type supersededApproval struct {
 // the one the advice is about, so the row names it nowhere.
 type supersededApprovalGate struct {
 	Issue string `json:"issue"`
-	Step  string `json:"step" enum:"decisions,criteria,spec"`
+	// kept for one release: steps-write-admits
+	Step string `json:"step" enum:"decisions,criteria,spec"`
 }
 
 // supersededApprovalAdvice reports the approval the write of version just made stale, or nil when
@@ -689,7 +747,10 @@ func (s *server) supersededApprovalAdvice(
 // working.
 //
 // The order is the issue's key and then the order a gate runs the steps in ($2,
-// model.GatedStepsKnown), the order the issue read lists an issue's own gates in.
+// model.GatedStepsKnown), the order the issue read lists an issue's own gates in. A row of a step
+// outside that list, the retired `decisions` step a daemon of the release before wrote, is left
+// out, and a project's stored list of that step alone reads as [spec], as every read of a stored
+// list does (gatedStepsWithout).
 func supersededApprovalGates(ctx context.Context, q docs.Queryer, artifactID string) ([]supersededApprovalGate, error) {
 	rows, err := q.Query(ctx, `
 		select g.issue, g.step
@@ -697,9 +758,12 @@ func supersededApprovalGates(ctx context.Context, q docs.Queryer, artifactID str
 		join issues i on i.key = g.issue
 		join projects p on p.key = i.project_key
 		where g.artifact_id = $1 and i.status <> 'done'
-			and coalesce(g.holds, g.step = any(p.gated_steps))
+		  and g.step = any($2::text[]) -- kept for one release: design-gate-rows
+		  and coalesce(g.holds, g.step = any(p.gated_steps) or (g.step = $3 and p.gated_steps = array[$4]::text[])) -- kept for one release: check-narrowings
 		order by g.issue, array_position($2::text[], g.step)
-	`, artifactID, model.GatedStepsKnown)
+	`, artifactID, model.GatedStepsKnown,
+		// kept for one release: check-narrowings
+		model.GatedStepSpec, retiredDecisionsStep)
 	if err != nil {
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}
@@ -931,7 +995,7 @@ var typedOpening = regexp.MustCompile(`:{3,}[A-Za-z0-9_-]+\{`)
 func readDocumentBlocks(markdown string) *documentBlocks {
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
-		slog.Warn("dispatch: decision block count failed", "error", err)
+		slog.Warn("dispatch: ask block count failed", "error", err)
 		return nil
 	}
 	return documentBlocksOf(tree)

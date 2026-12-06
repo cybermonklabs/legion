@@ -38,6 +38,12 @@ type Target struct {
 	ID   string
 }
 
+// refsSources is every kind of node a refs row's from_kind names: a document, an ask, a comment
+// and a message, the four sources whose text a write indexes into refs (Replacement) and whose
+// re-index it owes (queueSettleSourceOwed). None is a standing kind, so a predicate over a
+// refs row's source binds no staleness test (VisibleEnd, NodeKinds).
+var refsSources = KindsOf("artifact", string(ItemAsk), string(ItemComment), string(ItemMessage))
+
 // EditedTargets is what an edit of an ask's question or a comment's body from previous to body
 // moves beside the edges it inserts or deletes, found being body's references. Every edge such a
 // source writes shows the head of its text as its excerpt (Edges, itemExcerpt), cut against the
@@ -102,7 +108,7 @@ type Replacement struct {
 	insertedAt       *time.Time
 	changed          []Target
 	held             []Target
-	// forms says the replacement's settle deletes the source's row of the forms queue as well as
+	// forms says the replacement's settle deletes the source's rows of the forms queues as well as
 	// the whole grammar's (SettlingForms).
 	forms bool
 }
@@ -168,15 +174,16 @@ func (r Replacement) Held() []Target {
 	return r.held
 }
 
-// SettlingForms is the replacement settling the source's row of the forms queue too
-// (RefsFormsOwed), in the statement that settles the whole grammar's (queueSettleSourceOwed), so
-// the settle costs the write no statement of its own. A writer asks for it only where the
+// SettlingForms is the replacement settling the source's rows of the forms queues too
+// (RefsFormsOwed, and RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a delete from it relays
+// into), in the statements that settle the whole grammar's (queueSettleSourceOwed), so the settle
+// costs the write no more than a statement after the first. A writer asks for it only where the
 // replacement is the last of the writes that index the source's whole text - the blocks it holds,
-// an ask's parts - queued after every delete that index makes, each of which owes that queue the
-// source (migrations 20261117025906-20261117025910): a comment's or a message's references after
-// its blocks, a document's after its block index, the question of an ask after its parts. A
-// write that leaves the blocks for later, or queues them after the replacement, settles them
-// there instead (ItemIndexing.SettlingForms) or leaves the source owed.
+// an ask's parts - queued after every delete that index makes, each of which owes the first queue
+// the source (migrations 20261117025906-20261117025910): a comment's or a message's references
+// after its blocks, a document's after its block index, the question of an ask after its parts. A
+// write that leaves the blocks for later, or queues them after the replacement, settles them there
+// instead (ItemIndexing.SettlingForms) or leaves the source owed.
 func (r Replacement) SettlingForms() Replacement {
 	r.forms = true
 	return r
@@ -208,19 +215,28 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 // queueSettleSourceOwed queues the delete of the row one source owes the whole grammar's
 // re-index queue (RefsGrammarOwed), which a write settles once it has read the source's own text
 // with the whole grammar, and, with forms, of the row it owes the forms queue (RefsFormsOwed) too,
-// in the same statement: a write passes forms only once it has indexed the source's whole text,
-// its blocks too, after every delete that index made, which is the statement order of its write
-// phase. It runs in the write's own transaction, which holds that source's owner: every write of
-// the text was committed before this transaction read it, so whatever enqueued_at a row holds,
-// the text this write indexed is the text the row is owed for. It is the queues' four source
-// kinds that are settled this way - artifact, ask, comment and message, which are the from_kind
-// of every refs row too, so one statement serves them all. The fifth kind of the whole grammar's
-// queue, `scope`, names a document whose sources are owed a re-index, not a source whose refs
-// this writes, and only the scope drain settles it. A from_id that is no uuid (a test's synthetic
-// source) owes nothing, since the queues key their id as one, and queues nothing.
+// in the same statement, and of the rows it owes the queues a delete from that one relays into
+// (RefsStoreFormsOwed and RefsDecisionsFormsOwed, with RefsDecisionsFormsSeedOwed, the bootstrap
+// half of the second) in a statement after that one: a write passes forms only once it has indexed
+// the source's whole text, its blocks too, after every delete that index made, which is the
+// statement order of its write phase. The delete from RefsFormsOwed relays each row it removes
+// into RefsStoreFormsOwed and RefsDecisionsFormsOwed (migrations 20261206140100 and
+// 20261126040100), whoever sends it, at the end of its statement, so the rows it relays are
+// cleared by a statement that comes after it (settleRelayedFormsStatement), never by one beside it
+// in a common table expression, which would run before the relay and leave the row for good. It
+// runs in the write's own transaction, which holds that source's owner: every write of the text
+// was committed before this transaction read it, so whatever enqueued_at a row holds, the text
+// this write indexed is the text the row is owed for. It is the queues' four source kinds that are
+// settled this way - artifact, ask, comment and message, which are the from_kind of every refs row
+// too, so one statement serves them all. The fifth kind of the whole grammar's queue, `scope`,
+// names a document whose sources are owed a re-index, not a source whose refs this writes, and
+// only the scope drain settles it. A from_id that is no uuid (a test's synthetic source) owes
+// nothing, since the queues key their id as one, and queues nothing.
 //
 // A build older than a queue's table settles nothing of it, so a text it indexes stays owed in
-// that table until a build that reads its grammar indexes it (RefsFormsOwed).
+// that table until a build that reads its grammar indexes it (RefsFormsOwed); a build that settles
+// RefsFormsOwed and knows nothing of RefsStoreFormsOwed or RefsDecisionsFormsOwed leaves what the
+// relay wrote there owed, which is what those queues are for.
 func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms bool) {
 	id, ok := canonicalUUID(fromID)
 	if !ok {
@@ -233,6 +249,12 @@ func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms b
 			delete from refs_forms_owed where kind = $1 and id = $2::uuid`
 	}
 	b.Queue(fmt.Sprintf("settle the index owed by %s %s", fromKind, fromID), statement, fromKind, id)
+	// kept for one release: decisions-ref-repair
+	// kept for one release: store-forms-ref-repair
+	if forms {
+		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", fromKind, fromID),
+			settleRelayedFormsStatement, fromKind, id)
+	}
 }
 
 func scanTargets(rows pgx.Rows, err error) ([]Target, error) {
@@ -388,6 +410,9 @@ var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
 // the attribute may point into (pmdoc.CheckBlockPointers). A browser's edit is never refused, so
 // a pointer it leaves at a block no document holds stays unresolved.
 func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.ReferenceChanges, error) {
+	if len(changed) == 0 {
+		return model.ReferenceChanges{}, nil
+	}
 	// counted is a target to name and the target it is resolved by: a block is resolved through
 	// its document, the ref_key before the first '#', and any other target as itself.
 	type counted struct{ target, lookup Target }
@@ -396,54 +421,17 @@ func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.Ref
 	ordered := make([]counted, 0, len(changed))
 	seen := make(map[[2]string]struct{}, len(changed))
 	for _, target := range changed {
-		// A block of an ask, a comment or a message is counted as its item, the one its node id
-		// names, so two blocks of one item, or a block and the item's own row, count that item
-		// once.
-		if kind, itemID, _, ok := ParseItemBlockNode(target.ID); ok && target.Kind == kind.BlockKind() {
-			target = Target{Kind: string(kind), ID: itemID}
-		}
+		target, lookup := countedLookup(target)
 		if _, duplicate := seen[[2]string{target.Kind, target.ID}]; duplicate {
 			continue
 		}
 		seen[[2]string{target.Kind, target.ID}] = struct{}{}
-		lookup := target
-		if target.Kind == "block" {
-			document, _, _ := strings.Cut(target.ID, "#")
-			lookup = Target{Kind: "artifact", ID: document}
-		}
 		lookups[lookup.Kind] = append(lookups[lookup.Kind], lookup.ID)
 		ordered = append(ordered, counted{target: target, lookup: lookup})
 	}
-	issueKeys, err := resolveIssueTargets(ctx, q, lookups["issue"])
+	resolved, err := resolveCountedTargets(ctx, q, lookups)
 	if err != nil {
 		return model.ReferenceChanges{}, err
-	}
-	// resolveIssueTargets answers which keys name an issue, the set Reader.Issues reads as well;
-	// an issue is named as itself, and is no issue's content.
-	issues := make(map[string]resolvedTarget, len(issueKeys))
-	for key := range issueKeys {
-		issues[key] = resolvedTarget{reference: &model.ChangedReference{Kind: "issue", ID: key}}
-	}
-	asks, err := resolveAskTargets(ctx, q, lookups["ask"])
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	artifacts, err := resolveArtifactTargets(ctx, q, lookups["artifact"])
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	comments, err := resolveItemIssues(ctx, q, ItemComment, lookups["comment"])
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	messages, err := resolveItemIssues(ctx, q, ItemMessage, lookups["message"])
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	// resolved is each kind's resolved targets, keyed as the targets of that kind are looked up.
-	// A target of a kind none resolves names nothing.
-	resolved := map[string]map[string]resolvedTarget{
-		"issue": issues, "ask": asks, "artifact": artifacts, "comment": comments, "message": messages,
 	}
 	references := make([]model.ChangedReference, 0, len(ordered))
 	// owners is the issue of each content target, in the targets' order, an issue as often as
@@ -477,6 +465,64 @@ func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.Ref
 		issuesNamed[owner] = struct{}{}
 		references = append(references, model.ChangedReference{Kind: "issue", ID: owner})
 	}
+	return limitCountedChanges(references), nil
+}
+
+// countedLookup is the target an event names and the row used to resolve that target.
+func countedLookup(target Target) (Target, Target) {
+	if kind, itemID, _, ok := ParseItemBlockNode(target.ID); ok && target.Kind == kind.BlockKind() {
+		target = Target{Kind: string(kind), ID: itemID}
+	}
+	if target.Kind == "block" {
+		document, _, _ := strings.Cut(target.ID, "#")
+		return target, Target{Kind: "artifact", ID: document}
+	}
+	return target, target
+}
+
+func resolveCountedTargets(ctx context.Context, q Queryer, lookups map[string][]string) (map[string]map[string]resolvedTarget, error) {
+	resolved := make(map[string]map[string]resolvedTarget, len(lookups))
+	for _, kind := range [...]string{"issue", "ask", "artifact", "comment", "message"} {
+		keys := lookups[kind]
+		if len(keys) == 0 {
+			continue
+		}
+		targets, err := readCountedTargets(ctx, q, kind, keys)
+		if err != nil {
+			return nil, err
+		}
+		resolved[kind] = targets
+	}
+	return resolved, nil
+}
+
+func readCountedTargets(ctx context.Context, q Queryer, kind string, keys []string) (map[string]resolvedTarget, error) {
+	switch kind {
+	case "issue":
+		keys, err := resolveIssueTargets(ctx, q, keys)
+		if err != nil {
+			return nil, err
+		}
+		issues := make(map[string]resolvedTarget, len(keys))
+		for key := range keys {
+			issues[key] = changedIssue(key)
+		}
+		return issues, nil
+	case "ask":
+		return resolveAskTargets(ctx, q, keys)
+	case "artifact":
+		return resolveArtifactTargets(ctx, q, keys)
+	case "comment", "message":
+		return resolveItemIssues(ctx, q, ItemKind(kind), keys)
+	}
+	return nil, nil
+}
+
+func changedIssue(key string) resolvedTarget {
+	return resolvedTarget{reference: &model.ChangedReference{Kind: "issue", ID: key}}
+}
+
+func limitCountedChanges(references []model.ChangedReference) model.ReferenceChanges {
 	named := make(map[string]int, len(countedKinds))
 	for _, reference := range references {
 		named[reference.Kind]++
@@ -492,7 +538,7 @@ func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.Ref
 			changes.Targets = append(changes.Targets, reference)
 		}
 	}
-	return changes, nil
+	return changes
 }
 
 // resolvedTarget is a changed target as its resolver answers it for CountedChanges: reference,
@@ -557,19 +603,56 @@ func MergeChanges(first, second model.ReferenceChanges) model.ReferenceChanges {
 	return merged
 }
 
+const issueTargetsStatement = `select key from issues where key = any($1)`
+
+// QueueCountedIssueChanges resolves changed issue targets in a batch. keys is their known
+// set; orderedKeys gives the same set in the order to publish, which an earlier queued
+// statement can read. Like CountedChanges, it does not name a target that does not resolve.
+func QueueCountedIssueChanges(b *store.WriteBatch, keys []string, orderedKeys *[]string, changes *model.ReferenceChanges) {
+	if len(keys) == 0 {
+		return
+	}
+	b.Queue("resolve changed issue references", issueTargetsStatement, keys).Query(func(rows pgx.Rows) error {
+		found, err := scanIssueTargets(rows, len(keys))
+		if err != nil {
+			return err
+		}
+		references := make([]model.ChangedReference, 0, len(found))
+		for _, key := range *orderedKeys {
+			if _, ok := found[key]; ok {
+				references = append(references, model.ChangedReference{Kind: "issue", ID: key})
+				delete(found, key)
+			}
+		}
+		*changes = limitCountedChanges(references)
+		return nil
+	})
+}
+
 // resolveIssueTargets is which of keys names an issue: one whose row is stored, and one whose
 // row the reading transaction has queued and not written yet (Pending), which a new issue's
-// spec writing its own key bare names.
+// spec writing its own key bare names where the create indexes that spec in its own transaction.
 func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[string]struct{}, error) {
-	found := map[string]struct{}{}
 	if len(keys) == 0 {
-		return found, nil
+		return map[string]struct{}{}, nil
 	}
-	rows, err := q.Query(ctx, `select key from issues where key = any($1)`, keys)
+	rows, err := q.Query(ctx, issueTargetsStatement, keys)
 	if err != nil {
 		return nil, fmt.Errorf("resolve changed issue references: %w", err)
 	}
 	defer rows.Close()
+	found, err := scanIssueTargets(rows, len(keys))
+	if err != nil {
+		return nil, err
+	}
+	mergePending(ctx, found, keys, func(pending Pending, key string) (struct{}, bool) {
+		return struct{}{}, pending.PendingIssue(key)
+	})
+	return found, nil
+}
+
+func scanIssueTargets(rows pgx.Rows, size int) (map[string]struct{}, error) {
+	found := make(map[string]struct{}, size)
 	for rows.Next() {
 		var key string
 		if err := rows.Scan(&key); err != nil {
@@ -577,13 +660,7 @@ func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[str
 		}
 		found[key] = struct{}{}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	mergePending(ctx, found, keys, func(pending Pending, key string) (struct{}, bool) {
-		return struct{}{}, pending.PendingIssue(key)
-	})
-	return found, nil
+	return found, rows.Err()
 }
 
 // resolveAskTargets skips a citation that is not a uuid rather than casting the column to text:
@@ -653,6 +730,11 @@ func uuidsOf(ids []string) []uuid.UUID {
 	return parsed
 }
 
+const artifactTargetsStatement = `
+	select id::text, ref_key, issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary
+	from artifacts
+	where ref_key = any($1)`
+
 // resolveArtifactTargets resolves cited artifacts by the ref_key `refs` stores for them, the
 // address GET /api/v1/references?to= resolves too, into the entry a Referenced by panel is
 // matched by: the artifact's uuid (its node id in that read) and its dispatch:// address (the
@@ -662,19 +744,19 @@ func uuidsOf(ids []string) []uuid.UUID {
 // and not written yet is resolved from what that insert writes (Pending), which names no issue:
 // a new issue's spec citing its own address names a row this transaction has only queued.
 func resolveArtifactTargets(ctx context.Context, q Queryer, refKeys []string) (map[string]resolvedTarget, error) {
-	found := map[string]resolvedTarget{}
 	if len(refKeys) == 0 {
-		return found, nil
+		return nil, nil
 	}
-	rows, err := q.Query(ctx, `
-		select id::text, ref_key, issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary
-		from artifacts
-		where ref_key = any($1)
-	`, refKeys)
+	rows, err := q.Query(ctx, artifactTargetsStatement, refKeys)
 	if err != nil {
 		return nil, fmt.Errorf("resolve changed artifact references: %w", err)
 	}
 	defer rows.Close()
+	return scanArtifactTargets(ctx, rows, refKeys)
+}
+
+func scanArtifactTargets(ctx context.Context, rows pgx.Rows, refKeys []string) (map[string]resolvedTarget, error) {
+	found := make(map[string]resolvedTarget, len(refKeys))
 	for rows.Next() {
 		var id, refKey, project, slug, kind string
 		var issueKey, session *string
@@ -839,7 +921,7 @@ func Outgoing(ctx context.Context, q Queryer, who model.Actor, artifactID string
 		  and e.to_kind not in `+itemBlockKinds+`
 		  and (e.to_kind <> 'block' or d.node_id is not null)
 		  and `+VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3")+`
-		  and `+VisibleEnd("e.to_kind", "e.to_id", true, "$3")+`
+		  and `+VisibleEnd(AnyKind, "e.to_kind", "e.to_id", true, "$3")+`
 		  and (e.to_kind <> 'block' or `+VisibleKind("artifact", "a.ref_key", "$3")+`)
 		order by e.to_kind, e.to_id, v.number
 	`, artifactID, nodeKinds, VisibilityArg(who))

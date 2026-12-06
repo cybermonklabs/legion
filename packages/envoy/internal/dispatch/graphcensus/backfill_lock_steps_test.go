@@ -20,11 +20,12 @@ import (
 // TestEveryBackfillBatchTakesTheStoreLockOrder is the backfill's half of the check c-lock-order
 // for the batches backfill_fence_test.go and
 // TestTheBlockBatchTakesEveryOwnerRowBeforeAnyFenceRow do not prove: writeBlockRefBatch,
-// writeCommentBatch, writeRoleBatch and writeSessionBatch, and the two batches of the passes over
+// writeCommentBatch, writeRoleBatch and writeSessionBatch, the two batches of the passes over
 // the project of every node, writeObjectBatch and writeScopeBatch (projects_lock_steps_test.go),
-// each a store write call site graphstore's TestEveryStoreWriteCallSiteIsListed lists.
-// graphstore's TestEveryStoreWriteTakesOneLockOrder cannot run them, since this package imports
-// graphstore.
+// the three writers of an older pod's runs, writeOwedRun, writeRunFrames and writeGoneRun, and
+// writeEndedPreventions, each a store write call site graphstore's
+// TestEveryStoreWriteCallSiteIsListed lists. graphstore's TestEveryStoreWriteTakesOneLockOrder
+// cannot run them, since this package imports graphstore.
 //
 // Each subtest seeds the rows one batch writes from, then holds, each in a transaction of its own,
 // a row of every step the batch takes and a row of every step it does not take, and runs the real
@@ -41,9 +42,13 @@ func TestEveryBackfillBatchTakesTheStoreLockOrder(t *testing.T) {
 	t.Run("writeCommentBatch takes its comments' owner rows, then every node row ascending, then the tuple append and the comments rows", requireTheCommentBatchLockOrder)
 	t.Run("writeRoleBatch takes no owner row, then its node rows ascending and the part_of tuple", requireTheRoleBatchLockOrder)
 	t.Run("writeSessionBatch takes no owner row, then its node rows ascending", requireTheSessionBatchLockOrder)
-	t.Run("writeObjectBatch takes its documents' owner locks in ascending owner key, then each run's node rows ascending and its tuples, and no event", requireTheObjectBatchLockOrder)
+	t.Run("writeObjectBatch takes its documents' owner locks by kind then hash, then each run's node rows ascending and its tuples, and no event", requireTheObjectBatchLockOrder)
 	t.Run("writeScopeBatch over block nodes takes the owner lock, the fence, then the node rows ascending and the project tuple, and no projection row", requireTheBlockScopeBatchLockOrder)
 	t.Run("writeScopeBatch over a comment node takes no owner lock and no fence, then the node row and the project tuple", requireTheCommentScopeBatchLockOrder)
+	t.Run("writeOwedRun takes no owner row, then the run's going_requests row, then its node rows ascending and the tuple append", requireTheOwedRunLockOrder)
+	t.Run("writeRunFrames takes no owner row and no run row, then the run's interaction node row and the tuple append", requireTheRunFramesLockOrder)
+	t.Run("writeGoneRun takes no owner row, then the run's interaction node row, which it moves", requireTheGoneRunLockOrder)
+	t.Run("writeEndedPreventions takes the checks' owner row, then the tuple append, and no node row", requireTheEndedPreventionsLockOrder)
 }
 
 // requireTheBlockRefBatchLockOrder holds writeBlockRefBatch to its steps. The batch is one of the
@@ -333,7 +338,7 @@ const (
 
 // TestTheBlockBatchTakesEveryOwnerRowBeforeAnyFenceRow holds writeBlockBatch over two documents of
 // two issues to the order lockBlockDocuments takes their locks in: both owner locks first, in
-// ascending owner key, the order events.Broker.LockOwners takes several owner locks in, and only
+// kind then signed hashtext order, as events.Broker.LockOwners takes several owner locks, and only
 // then each document's document_block_versions row, in document id order. The documents' ids sort
 // the other way round from their issues' keys, so a batch that took one document's owner lock and
 // fence row before the next document's owner lock, in document id order, would take issue
@@ -341,7 +346,7 @@ const (
 //
 // Each of the four rows is held in a transaction of its own while the real Backfill runs
 // (followTheBackfill), and the order the run queues behind them in is held to the invariants
-// (lockstep.RequireTheStoreLockOrder): the owner rows first and in ascending owner key, the fence
+// (lockstep.RequireTheStoreLockOrder): the owner locks first and by kind then hash, the fence
 // rows before the rows they guard and in document id order. The test then reads that both blocks
 // name their nodes, so the run it followed is the one that committed.
 func TestTheBlockBatchTakesEveryOwnerRowBeforeAnyFenceRow(t *testing.T) {
@@ -399,7 +404,7 @@ const askBatchSession = "session-ask-batch-follower"
 
 // TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows holds writeAskBatch and writeAskFollowerBatch,
 // each over the asks of two issues, to the store's lock order (lockstep.RequireTheStoreLockOrder):
-// both issues' owner locks first, each once and in ascending owner key, the order
+// both issues' owner locks first, each once and by kind then signed hashtext, the order
 // lockBlockDocuments takes a block batch's owners in, and only then the batch's asks or
 // ask_followers rows. A writer of an ask's answer or of its followers, and a settlement of an
 // ask's document, takes the ask's owner lock before its rows and before the authors' nodes, so a

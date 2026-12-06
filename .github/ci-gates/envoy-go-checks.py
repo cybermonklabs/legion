@@ -7,6 +7,9 @@ GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     (f"{ENVOY}/loadtest/run-step.test.sh", at("envoy-go-checks", LOADTEST_RUN_STEP)),
     (f"{ENVOY}/loadtest/run-step.sh", "packages/envoy/loadtest/run-step.test.sh runs it"),
     (f"{ENVOY}/loadtest/run-series.sh", "packages/envoy/loadtest/run-step.test.sh runs it"),
+    (f"{ENVOY}/loadtest/replay.test.sh", at("envoy-go-checks", LOADTEST_REPLAY)),
+    (f"{ENVOY}/loadtest/replay.sh", "packages/envoy/loadtest/replay.test.sh sources it"),
+    (f"{ENVOY}/loadtest/stack.sh", "packages/envoy/loadtest/replay.test.sh runs it"),
     (f"{ENVOY}/loadtest/common.test.sh", at("envoy-go-checks", LOADTEST_LOCK)),
     (f"{ENVOY}/loadtest/common.sh", "packages/envoy/loadtest/common.test.sh sources it; run-step.sh and run-series.sh source it"),
     # The chart archive render-nats.sh renders, vendored so that the step downloads no chart.
