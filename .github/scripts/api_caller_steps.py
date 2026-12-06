@@ -19,6 +19,8 @@ This is a source check, not a shell interpreter: dynamically generated commands 
 HTTP behavior still need the proof route each row names. The isolated listener's inline route
 is checked for its request function, body-free header reads and terminal contract fields;
 its real-run proof, not this source check, establishes that the observations match requests.
+GitHub prints each step's run text in the job log, and the reading takes the first record marker
+on a log line for a record, so a recorded job's run texts must not hold a literal one (case g).
 """
 import json
 import re
@@ -48,6 +50,8 @@ WRITE_SCOPES = ('contents', 'id-token', 'attestations', 'actions', 'packages')
 DEPLOY_KEY_REF = re.compile(r"secrets\s*(\.\s*DEPLOY_KEY\b|\[\s*['\"]DEPLOY_KEY['\"]\s*\])", re.IGNORECASE)
 RELEASE_PUSH = '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh"'
 MATRIX = '${{ toJSON(matrix) }}'
+# The record markers the reading reads a log line by.
+RECORD_MARKERS = ('api-record: ', 'api-inline: ')
 # A checkout ref read from env, which own_checkout resolves through the step's, job's and workflow's env.
 ENV_REF = re.compile(r'\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}')
 CLIENTS = {'gh', 'curl', 'node', 'go', 'mise', 'none'}
@@ -320,6 +324,7 @@ class ApiCallerCheck:
             refuse = lambda index, message, case: self.refuse(path, job_id, index + 1, steps_node.value[index], message, case)
             if not active:
                 continue
+            self.check_markers(path, job_id, steps, steps_node)
             expected_route = ('inline' if path.name == 'image-candidate.yaml' and job_id == 'listener'
                               else 'release-push' if is_credentialed(path, document, job) else 'action')
             for index, row in active:
@@ -452,6 +457,21 @@ class ApiCallerCheck:
         if first <= opening:
             refuse(first, 'the release API caller precedes api-record-open.', 'e')
 
+    def check_markers(self, path, job_id, steps, steps_node):
+        """Case g: no run text of a recorded job, or of a composite action it runs, holds a marker."""
+        for index, (step, node) in enumerate(zip(steps, steps_node.value)):
+            for source, source_step in self.reach.sources(step, path):
+                lines = str(source_step.get('run', '')).splitlines()
+                number, marker = next(((n, m) for n, text in enumerate(lines, 1) for m in RECORD_MARKERS if m in text), (0, None))
+                if not marker:
+                    continue
+                line = number + first_line(mapping_get(node, 'run')) - 1 if source == path else None
+                where = f'{path}:{line}' if source == path else f'{source}, run-body line {number}'
+                self.refuse(path, job_id, index + 1, node,
+                            f'the run text at {where} holds the literal {marker.strip()!r}: GitHub prints a step\'s run text in '
+                            'the job log, where the reading takes that line for a record that does not parse and reads the job '
+                            'unreadable. Build the line from a variable instead.', 'g', line=line)
+
     def check_inline(self, job, steps, refuse, first):
         if job.get('permissions') != {'actions': 'read', 'packages': 'write'} or any(self.is_recorder(s) or str(s.get('uses', '')).startswith('actions/checkout@') for s in steps):
             refuse(first, 'the isolated listener keeps actions: read and packages: write, no checkout and no recorder action.', 'f')
@@ -463,19 +483,21 @@ class ApiCallerCheck:
                 end = opening.end() + closing.end()
                 functions.append((opening[2], opening.start(), end, text[opening.start():end]))
         # A request function prints its api-inline lines itself, or through a function of the
-        # step that prints them, called in command position.
-        printers = [name for name, _, _, body in functions if 'api-inline:' in body]
+        # step that prints them, called in command position. A line built from `marker=api-inline`
+        # prints the marker too; case g refuses the literal marker in the run text.
+        prints = lambda body: 'api-inline:' in body or ('$marker: ' in body and re.search(r'\bmarker=api-inline\b', body))
+        printers = [name for name, _, _, body in functions if prints(body)]
         request_functions = [(start, end) for _, start, end, body in functions
                              if re.search(r'\bgh\s+api\s+-i\b', body) and (
-                                 'api-inline:' in body
+                                 prints(body)
                                  or any(re.search(rf'(?m)^\s*{re.escape(name)}\b', body) for name in printers))]
         for number in raw_gh(text):
             offset = sum(len(line) + 1 for line in text.splitlines()[:number - 1])
             if not any(start <= offset < end for start, end in request_functions):
                 refuse(first, 'a listener gh request is outside its inline recording function.', 'f')
-        required = ('api-inline:', 'request_start', 'response', 'job_open', 'job_close',
+        required = ('request_start', 'response', 'job_open', 'job_close',
                     'expected_request_count', 'response_count', 'last_request_seq', 'unacknowledged_ids', 'observation_digest')
-        if (any(part not in text for part in required) or not re.search(r'trap\s+[^\n]*\bEXIT\b', text)
+        if (not prints(text) or any(part not in text for part in required) or not re.search(r'trap\s+[^\n]*\bEXIT\b', text)
                 or not re.search(r'\bgh\s+api\s+-i\b', text) or '--max-redirs 0' not in text
                 or any(str(s.get('uses', '')).startswith('actions/download-artifact@') for s in steps)):
             refuse(first, 'each listener request must use its inline request function (gh api -i; curl headers with --max-redirs 0), emit contract start/response objects, and close from EXIT with all five summary fields.', 'f')

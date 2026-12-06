@@ -68,7 +68,7 @@ LIST_ROUTE='/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts'
 ZIP_ROUTE='/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip'
 
 yq '.jobs.listener.steps[] | select(.name == "Fetch the run'"'"'s archives") | .run' "$workflow" > "$work/step.sh"
-if ! grep -q 'api-inline: ' "$work/step.sh"; then
+if ! grep -q 'marker=api-inline' "$work/step.sh"; then
   echo "image-candidate.yaml's listener has no step named Fetch the run's archives with its lines" >&2
   exit 1
 fi

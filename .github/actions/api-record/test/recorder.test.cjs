@@ -66,6 +66,38 @@ function fileSink(t, x) {
   const sink = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', fd, 'ignore'] }); fs.closeSync(fd); t.after(() => sink.kill());
   return { pid: sink.pid, file };
 }
+// Resolves once /proc/<pid>/fd/<fd> links to what accept takes.
+async function untilLink(pid, fd, accept, what) {
+  for (const end = Date.now() + 10000; ;) {
+    let link = null;
+    try { link = fs.readlinkSync(`/proc/${pid}/fd/${fd}`); } catch { /* Not started yet. */ }
+    if (link !== null && accept(link)) return link;
+    assert.ok(Date.now() < end, `fd ${fd} of process ${pid} never became ${what}`);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+// A pipe one of a step's own fds writes, made by the step's shell as a process substitution whose
+// reader never reads. Node's stdio 'pipe' is a socketpair on Linux, while the runner's is a pipe.
+// This test opens the pipe's read end from /proc, so it holds that end, as Runner.Worker does.
+function readEnd(pid, fd) {
+  const reader = fs.createReadStream(null, { fd: fs.openSync(`/proc/${pid}/fd/${fd}`, fs.constants.O_RDONLY) });
+  let text = ''; reader.on('data', b => { text += b; });
+  return { reader, text: () => text };
+}
+// A step's top-level bash whose stdout is a pipe this test reads, standing in for the runner's.
+// After this test holds the read end, the shell runs body, and this returns once the shell has
+// moved its own fd 1 to target for it, as bash does for the redirect of a function call or a loop,
+// keeping the pipe on a saved fd. The step's process group is killed after the test.
+async function redirectedStep(t, body, target) {
+  const script = `exec > >(exec sleep 3600); echo ready >&2; read -r _; ${body}`;
+  const step = spawn('bash', ['-c', script, 'step', target], { stdio: ['pipe', 'ignore', 'pipe'], detached: true });
+  t.after(() => { try { process.kill(-step.pid, 'SIGKILL'); } catch { /* Already gone. */ } });
+  await once(step.stderr, 'data');
+  const output = readEnd(step.pid, 1);
+  step.stdin.write('\n');
+  await untilLink(step.pid, 1, link => link === target, target);
+  return { pid: step.pid, ...output };
+}
 // floor_us of epoch nanoseconds, computed here apart from the recorder.
 function floorUtc(ns) {
   const micros = ns / 1000n - (ns % 1000n < 0n ? 1n : 0n);
@@ -86,6 +118,42 @@ test("each line reaches the step's output pipe as its record is made, whatever t
   while (outputRows(sink.text()).length < 2) await once(sink.stdout, 'data');
   assert.deepEqual(outputRows(sink.text()).map(r => r.kind), ['job_open', 'request_start']);
   assert.equal(fs.readFileSync(path.join(x.dir, 'printed.txt'), 'utf8').trim().split('\n').length, 2);
+});
+for (const [name, script, file] of [
+  ["a record reaches the runner's pipe while the step's shell redirects a function call to /dev/null", 'f() { sleep 3600; }; f > /dev/null', false],
+  ["a record reaches the runner's pipe while the step's shell redirects a function call to a file", 'f() { sleep 3600; }; f > "$1"', true],
+  ["a record reaches the runner's pipe while a while-loop group is redirected to a file", 'while :; do sleep 3600; done > "$1"', true],
+]) {
+  test(name, { timeout: 30000 }, async t => {
+    const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'api-record-step-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const target = file ? path.join(dir, 'redirected') : '/dev/null';
+    const step = await redirectedStep(t, script, target);
+    const x = rig(t, { API_RECORD_TEST_CHANNEL_PID: String(step.pid), API_RECORD_TEST_WORKER_PID: String(process.pid) });
+    start(x.recorder);
+    assert.equal(rows(x.recorder).some(row => row.summary?.reason === 'channel_write_failed'), false, 'a record failed its channel write');
+    const sent = fs.readFileSync(path.join(x.dir, 'journal.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => `api-record: ${line}\n`).join('');
+    while (step.text().length < sent.length) await once(step.reader, 'data');
+    assert.equal(step.text(), sent);
+    assert.deepEqual(close(x.recorder).row.summary.unacknowledged_ids, []);
+    if (file) assert.equal(fs.readFileSync(target, 'utf8').includes('api-record: '), false);
+  });
+}
+test('a pipe the worker does not hold is not used', { timeout: 30000 }, async t => {
+  // The named worker, a sleep with no pipe, holds none of the step's. The step's fd 1 is /dev/null
+  // and its fd 2 a pipe whose read end this test holds and reads.
+  const worker = spawn('sleep', ['3600'], { stdio: 'ignore' }); t.after(() => worker.kill('SIGKILL'));
+  const step = spawn('bash', ['-c', 'exec 2> >(exec sleep 3600); exec sleep 3600'], { stdio: 'ignore', detached: true });
+  t.after(() => { try { process.kill(-step.pid, 'SIGKILL'); } catch { /* Already gone. */ } });
+  await once(worker, 'spawn');
+  await untilLink(step.pid, 2, link => link.startsWith('pipe:['), 'a pipe');
+  const errors = readEnd(step.pid, 2);
+  const x = rig(t, { API_RECORD_TEST_CHANNEL_PID: String(step.pid), API_RECORD_TEST_WORKER_PID: String(worker.pid) });
+  start(x.recorder);
+  assert.ok(rows(x.recorder).some(row => row.summary?.reason === 'channel_write_failed'));
+  assert.equal(fs.existsSync(path.join(x.dir, 'printed.txt')), false);
+  const ended = once(errors.reader, 'end'); process.kill(-step.pid, 'SIGKILL'); await ended;
+  assert.equal(errors.text(), '');
 });
 test('no job + main part runs: open written locally, ready written', t => {
   const x = rig(t); assert.deepEqual(rows(x.recorder).map(r => r.kind).slice(0, 1), ['job_open']);
@@ -334,10 +402,11 @@ test("the Runner.Worker's start is O on CLOCK_MONOTONIC; with no Runner.Worker t
   assert.deepEqual(api.runnerContext({ pid: 44, read, ticks: 100, monotonic: () => { order.push('mono'); return samples.shift(); } }),
     { worker_start_ns: '10000000100', stepPid: 44, origin_estimate: { start_tick_ns: '10000000', uptime_resolution_ns: '10000000', sample_gap_ns: '200' } });
   assert.deepEqual(order, ['/proc/44/stat', '/proc/33/stat', 'mono', '/proc/uptime', 'mono']);
+  assert.equal(api.processParents(44, reader(host)).workerPid, 33);
   // A container's step process: its parent pid reads 0 inside the container's PID namespace.
   const container = { '/proc/9/stat': stat(9, 'node', 7, 50), '/proc/7/stat': stat(7, 'sh', 0, 40), '/proc/uptime': '20.00 0.00\n' };
   assert.deepEqual(api.runnerContext({ pid: 9, read: reader(container), ticks: 100, monotonic: () => 20000000000n }), { worker_start_ns: null, stepPid: 7 });
-  assert.deepEqual(api.processParents(9, reader(container)), { worker: null, stepPid: 7 });
+  assert.deepEqual(api.processParents(9, reader(container)), { worker: null, workerPid: null, stepPid: 7 });
   // PID 1, the container's init, is never a step, though its parent pid reads 0 too.
   const orphan = { '/proc/9/stat': stat(9, 'node', 1, 50), '/proc/1/stat': stat(1, 'tail', 0, 1) };
   assert.equal(api.processParents(9, reader(orphan)), null);

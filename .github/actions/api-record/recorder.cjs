@@ -148,8 +148,8 @@ function readStat(text) {
   if (open < 0 || after < open) throw new Error('invalid process stat');
   return { comm: first.slice(open + 1, after), fields: first.slice(after + 2).trim().split(/\s+/) };
 }
-// The step's top-level process, whose fd 1 carries the step's output to the job log, and the
-// nearest Runner.Worker where one is a parent. On a runner host the step's process is the child of
+// The step's top-level process, whose output reaches the job log, and the nearest Runner.Worker
+// and its pid where one is a parent. On a runner host the step's process is the child of
 // the nearest Runner.Worker, walked as .github/scripts/gh-read.sh#_gh_read_deadline walks. A
 // container job's steps cannot see Runner.Worker: the runner starts each step's process from
 // outside the container's PID namespace, so its parent pid reads 0 there. PID 1, the container's
@@ -161,13 +161,35 @@ function processParents(pid, read) {
     visited.add(pid);
     let stat;
     try { stat = readStat(read(`/proc/${pid}/stat`)); } catch { break; }
-    if (stat.comm === 'Runner.Worker') return { worker: stat, stepPid: child };
+    if (stat.comm === 'Runner.Worker') return { worker: stat, workerPid: pid, stepPid: child };
     const parent = Number(stat.fields[1]);
-    if (parent === 0) return { worker: null, stepPid: pid };
+    if (parent === 0) return { worker: null, workerPid: null, stepPid: pid };
     child = pid;
     pid = parent;
   }
   return null;
+}
+// The step's fd that carries its output to the job log: the first of fds 1, 2 and the rest
+// ascending whose link is a pipe the Runner.Worker holds. bash applies the redirect of a function
+// call, of a while loop or of a group to its own process, so while such a command runs the step's
+// fd 1 can be /dev/null or a file, and bash keeps the runner's pipe on a saved fd (10 or above).
+// With the worker's fds readable and no such fd, there is none: a redirect target is never written.
+// Where the worker's fds cannot be read, or there is no worker (a container job), fd 1 is the
+// channel when it is a pipe. Only /proc/<pid>/fd links are read, never what a file holds.
+function channelFd(stepPid, workerPid) {
+  const links = pid => {
+    const out = new Map();
+    for (const name of fs.readdirSync(`/proc/${pid}/fd`)) {
+      try { out.set(Number(name), fs.readlinkSync(`/proc/${pid}/fd/${name}`)); } catch { /* Closed since the listing. */ }
+    }
+    return out;
+  };
+  let pipes;
+  try { pipes = new Set([...links(workerPid).values()].filter(link => /^pipe:\[\d+\]$/.test(link))); } catch { return 1; }
+  let fds;
+  try { fds = links(stepPid); } catch { return null; }
+  const order = [1, 2, ...[...fds.keys()].filter(fd => fd !== 1 && fd !== 2).sort((a, b) => a - b)];
+  return order.find(fd => pipes.has(fds.get(fd))) ?? null;
 }
 // worker_start_ns is the Runner.Worker's estimated start O on CLOCK_MONOTONIC. The /proc
 // start tick and uptime's printed resolution both limit it; the adjacent monotonic readings
@@ -424,18 +446,27 @@ class Recorder {
   }
   channel(bytes) {
     if (bytes.length >= 4096) return false;
-    let pid;
+    let pid, worker = null;
     if (this.env.API_RECORD_TEST === '1') {
       pid = Number(this.env.API_RECORD_TEST_CHANNEL_PID);
       if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+      // Test mode names the worker too; without it, fd 1 is the channel when it is a pipe.
+      if (this.env.API_RECORD_TEST_WORKER_PID) {
+        worker = Number(this.env.API_RECORD_TEST_WORKER_PID);
+        if (!Number.isSafeInteger(worker) || worker <= 1) return false;
+      }
     } else {
-      pid = processParents(process.pid, p => fs.readFileSync(p, 'latin1'))?.stepPid;
+      const parents = processParents(process.pid, p => fs.readFileSync(p, 'latin1'));
+      pid = parents?.stepPid;
       if (!pid) return false;
+      worker = parents.workerPid;
     }
+    const target = worker ? channelFd(pid, worker) : 1;
+    if (target === null) return false;
     let fd;
     try {
-      fd = fs.openSync(`/proc/${pid}/fd/1`, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NONBLOCK | fs.constants.O_NOCTTY);
-      // Open again for every record: a step may replace fd 1 after the preceding observation.
+      fd = fs.openSync(`/proc/${pid}/fd/${target}`, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NONBLOCK | fs.constants.O_NOCTTY);
+      // Open again for every record: a step may move its output after the preceding observation.
       if (!fs.fstatSync(fd).isFIFO()) return false;
       return fs.writeSync(fd, bytes, 0, bytes.length) === bytes.length;
     } catch { return false; } finally { if (fd !== undefined) fs.closeSync(fd); }

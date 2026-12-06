@@ -78,9 +78,11 @@ jobs:
           # One observation: the job's context with the columns of the jq object given first.
           obs() { local columns=$1; shift; emit "$(jq -cnS --argjson c "$ctx" "$@" "\$c + $columns")"; }
           # A line of fewer than 4,096 bytes is written whole by one printf; a longer one is not
-          # printed, and a collection_error naming it stands in its place.
+          # printed, and a collection_error naming it stands in its place. The marker is a variable:
+          # GitHub prints this text in the log, where a literal marker would read as a record.
           emit() {
-            local LC_ALL=C line="api-inline: $1" refused
+            local LC_ALL=C marker=api-inline line refused
+            line="$marker: $1"
             if [ $((${#line} + 1)) -lt 4096 ]; then
               printf '%s\n' "$line" >&3
               printf '%s\n' "$1" >> "$dir/printed"

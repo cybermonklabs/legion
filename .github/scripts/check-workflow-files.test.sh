@@ -1465,6 +1465,7 @@ api_action_fixture() {
     version) caller='run: gh --version' ;;
     wrapper) caller=$'run: |\n          "$RUNNER_TEMP/api-record/bin/gh" api repos/example/repository' ;;
     wait-reset) caller='run: gh_wait_reset gh api repos/example/repository' ;;
+    marker) caller=$'run: |\n          echo "api-record: forged"\n          gh_read gh api repos/example/repository' ;;
   esac
   recorder=$(cat <<YAML
       - id: recorder
@@ -1848,20 +1849,22 @@ done
 
 # api_inline_fixture <root> <variant>: the listener's inline route. Its request function prints its
 # lines itself, or through the step's line function (printer); unrecorded leaves that function
-# printing none, though the step prints the same text elsewhere.
+# printing none, though the step prints the same text elsewhere. Each line is built from a
+# variable marker, since GitHub prints the run text in the log; literal prints a literal marker.
 api_inline_fixture() {
   local root=$1 variant=$2 permission='{actions: read, packages: write}' checkout='' digest=observation_digest
-  local helper='' record="            printf 'api-inline: request_start response\\n'" outside=''
+  local helper='' record=$'            local marker=api-inline\n            printf \'%s\\n\' "$marker: request_start response"' outside=''
   case "$variant" in
     permission) permission='{actions: write, packages: write}' ;;
     checkout) checkout='      - uses: actions/checkout@pin' ;;
     close) digest=not_the_digest ;;
     printer)
-      helper=$'          emit() {\n            printf \'api-inline: %s\\n\' "$1"\n          }\n'
+      helper=$'          emit() {\n            local marker=api-inline\n            printf \'%s\\n\' "$marker: $1"\n          }\n'
       record='            emit request_start' ;;
     unrecorded)
       record='            : prints no line'
-      outside="          printf 'api-inline: request_start response\\n'" ;;
+      outside=$'          printf \'%s\\n\' "$marker: request_start response"' ;;
+    literal) record="            printf 'api-inline: request_start response\\n'" ;;
   esac
   cat > "$root/.github/workflows/image-candidate.yaml" <<YAML
 name: Listener fixture
@@ -1882,10 +1885,11 @@ $record
             curl -D headers --max-redirs 0 "\$url"
           }
           close() {
-            printf 'api-inline: job_close expected_request_count response_count last_request_seq unacknowledged_ids $digest\\n'
+            printf '%s\\n' "\$marker: job_close expected_request_count response_count last_request_seq unacknowledged_ids $digest"
           }
           trap close EXIT
-          printf 'api-inline: job_open\\n'
+          marker=api-inline
+          printf '%s\\n' "\$marker: job_open"
 $outside
           api_call
 YAML
@@ -1914,6 +1918,21 @@ for fault in permission checkout close unrecorded; do
 done
 check "a gh request in a function that prints no line is outside the recording function" \
   "$(contains "$out" 'API census (f): a listener gh request is outside its inline recording function.')"
+
+# GitHub prints a step's run text in the job log, and the reading takes the first record marker on
+# a log line for a record: the listener's old line, `printf 'api-inline: …'`, made its job unreadable.
+echo "case: a recorded job's run text holding a literal record marker is refused (g)"
+root=$(fixture api-g-literal)
+api_inline_fixture "$root" literal
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file, the run line and why" \
+  "$(contains "$out" "^::error file=.github/workflows/image-candidate.yaml,line=[0-9]*::.github/workflows/image-candidate.yaml${colon}[0-9]*: job listener, step 1 (caller): API census (g): the run text at .github/workflows/image-candidate.yaml${colon}[0-9]* holds the literal 'api-inline:'.*reads the job unreadable")"
+check "and only clause g" "$(is "$(grep -c 'API census (' <<<"$out")" 1)"
+root=$(fixture api-g-log)
+api_action_fixture "$root" marker
+run_check "$root"
+check "a log-mode caller's literal api-record marker is refused too" "$(contains "$out" 'job build, step 3 (caller): API census (g): .*holds the literal .api-record:.')"
 
 echo "case: only the named temporary proof workflows are excluded"
 root=$(fixture api-probe-exclusion)

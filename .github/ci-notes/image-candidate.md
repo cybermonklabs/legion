@@ -63,6 +63,9 @@ Its step "Fetch the run's archives" makes the job's GitHub requests in its own `
 
 Each request goes through the step's one function `call`, which takes the request's number and prints `api-inline: ` and the request's start before it is sent, and its response once its body has ended, with the time its headers came.
 A request that ends with no answer or a 5xx is sent again, three tries at most with sleeps of 1 and 2 seconds, each try a request of its own.
+The step's line function builds each line from a variable, `marker=api-inline`, never from a literal `api-inline: `.
+GitHub prints a step's `run:` text in its log, and the reading takes the first `api-inline: ` or `api-record: ` on a log line for a record, so a literal one in that text made each listener job of run 47710403333 unreadable.
+Rule 12 of .github/scripts/check-workflow-files.sh refuses either literal in the `run:` text of any job the census records (.github/scripts/api_caller_steps.py, case g).
 Each line holds one logical observation of the recorder's schema, every column of `.github/actions/api-record/recorder.cjs#COLUMNS` but `written_at` (.github/ci-notes/api-record.md#what-a-record-contains): the job's context as the recorder reads it; INT64 columns as decimal strings and times in UTC with six fractional digits; the status and the five `x-ratelimit-*` headers, null where absent.
 The job has no clock anchor (.github/ci-notes/api-record.md#the-shared-clock), so its `job_open` holds no summary, every offset is null and so is the job's start, which the reading fills from its inventory.
 The step reads `/proc/sys/kernel/random/uuid` only for its job-instance id, not a process start or a clock anchor.

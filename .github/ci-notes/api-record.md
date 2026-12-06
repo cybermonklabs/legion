@@ -40,13 +40,18 @@ The recorder action takes only `matrix`, `job-workflow` and `github-token`; it h
 The census does not freeze OIDC grants or add a permission gate; existing CI security checks still apply.
 The two cancel jobs keep their grants and permissions unchanged, as do the credentialed release jobs and the isolated listener.
 
-Each `api-record: <canonical JSON>` line is written as its record is made to the step's output pipe.
+Each `api-record: <canonical JSON>` line is written as its record is made to the runner's pipe for the step's output.
 The recorder finds the step's top-level process, the child of the nearest `Runner.Worker`, by the parent walk of `.github/scripts/gh-read.sh#_gh_read_deadline`.
 A container job's steps cannot see `Runner.Worker`: the runner starts each step's process from outside the container's PID namespace, so inside it that process's parent pid reads 0.
 Where no `Runner.Worker` is a parent, the walk takes that process as the step's top-level process, never PID 1, the container's own init.
 The walk reads only `/proc/<pid>/stat`, never an argv or an environment.
 The container route waits on its real-run probe, `.github/workflows/api-record-container-probe.yaml`; until that probe holds, a container job's records are not claimed to reach the log as they are made.
-The recorder opens `/proc/<pid>/fd/1` and checks with `fstat` before every write that the descriptor is still a pipe.
+Bash applies the redirect of a function call, a `while` loop or a `{ …; }` group to its own process, so while such a command runs the step process's fd 1 can be `/dev/null` or a file, and bash keeps the runner's pipe on a saved fd.
+The proof's composite step ran `gh_read … > /dev/null` that way in host runs 47687637530, 47700877337 and 47710403333, and its records failed their writes to fd 1.
+So before every write the recorder lists the `pipe:[<inode>]` links of the nearest `Runner.Worker`'s fds and opens the step process's first fd, in the order 1, 2, then the rest ascending, that links to one of those pipes.
+It reads only those `/proc/<pid>/fd` links, never what a file holds, and checks with `fstat` that the opened descriptor is a pipe.
+Where the worker's fds can be read and no fd of the step links to one of its pipes, the write fails, so a redirect's `/dev/null` or file never receives a record.
+Only where the worker's fds cannot be read, or no `Runner.Worker` is a parent, does the recorder write to fd 1, and only when it is a pipe.
 A caller's command substitution, stderr file or `--stderr` option therefore does not capture the record line.
 
 A record is acknowledged only when the channel took its whole line as the record was made; an append to the job's local journal acknowledges nothing, and the reading counts a record as stored only when it reads the line back.
@@ -72,6 +77,8 @@ An earlier host-only channel probe passed on 2026-12-06 (run 47649752299): a cal
 That probe is not runtime proof of this producer or of the container route.
 A force-cancel before the job writes its close leaves its coverage incomplete.
 The isolated listener writes its own `api-inline:` observations as each call is made, with a contract close from its EXIT trap.
+It builds each line from a variable, `marker=api-inline`: GitHub prints every step's `run:` text in the job log, and a literal `api-inline: ` or `api-record: ` there reads as a record that does not parse, which makes the job unreadable.
+Rule 12 of `.github/scripts/check-workflow-files.sh` therefore refuses either literal in the `run:` text of a job the census records, or of a composite action such a job runs.
 
 ## The shared clock
 

@@ -132,8 +132,10 @@
 #      github.sha) with literal job-workflow and matrix inputs; both are unconditional except
 #      browser-image's build job's matching conditions; a Node caller without its step-local
 #      preload; a bare gh outside
-#      gh-read's bridge; a credentialed release job without release-push.sh's open/close pair; or
-#      image-candidate's isolated listener without its inline observations.
+#      gh-read's bridge; a credentialed release job without release-push.sh's open/close pair;
+#      image-candidate's isolated listener without its inline observations; or a literal
+#      `api-record: ` or `api-inline: ` in a run text of a recorded job or of a composite action
+#      it runs, which GitHub prints in the log where the reading takes it for a record.
 #      .github/scripts/api_caller_steps.py reuses rule 6's shell reachability. Each refusal names
 #      the workflow file, job, step and line; .github/ci-notes/api-record.md describes the routes.
 #
