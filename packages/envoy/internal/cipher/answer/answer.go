@@ -39,8 +39,8 @@
 // (NoteCallerEnded). A request with no Recorder notes nothing, so a handler notes whether or not
 // it runs behind Middleware.
 //
-// It is a leaf: the standard library, internal/metrics and internal/clock, so the packages that
-// note on it (api, approval, oauth, requests) take nothing else through it.
+// It is a leaf: the standard library, the Prometheus client library and internal/clock, so the
+// packages that note on it (api, approval, oauth, requests) take nothing else through it.
 package answer
 
 import (
@@ -62,8 +62,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // RefusalMessage is the line one refusal of the broker writes, at WARN. It is the one message a
@@ -161,13 +162,34 @@ const (
 // counter's code label stays a small set.
 var codePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 
-// NewAnswers registers broker_answers_total on r and answers it, for Middleware, which serves the
-// API port, EdgeMiddleware, which serves the edge, and the airlock's proxy port, which count their
-// answers on the one counter (Count, CountCarried, CountCallerEnded); its HELP names the three
-// ports and the port label the edge's samples alone carry (PortEdge).
-func NewAnswers(r *metrics.Registry) *metrics.Counter {
-	return r.NewCounter("broker_answers_total",
-		"Answers of the broker's API port, its edge and its airlock's proxy port, by outcome (served, refused, rate_limited, pending, failed, cancelled), the code the answer named and the caller's class; the edge's answers also carry the label port=edge, which the other two ports' do not.")
+// Metrics is broker_answers_total, which Middleware, serving the API port, EdgeMiddleware, serving
+// the edge, and the airlock's proxy port count their answers on (Count, CountCarried,
+// CountCallerEnded). A nil *Metrics counts nothing.
+type Metrics struct {
+	// answers is broker_answers_total, by outcome, code, caller_class and port: PortEdge on the
+	// edge's samples, and empty on the API port's and the airlock's, which the scrape writes as
+	// port="" and Prometheus stores as no port label.
+	answers *prometheus.CounterVec
+}
+
+// NewAnswers registers broker_answers_total on r and answers it; its HELP names the three ports
+// and the port label the edge's samples alone carry (PortEdge).
+func NewAnswers(r prometheus.Registerer) *Metrics {
+	answers := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "broker_answers_total",
+		Help: "Answers of the broker's API port, its edge and its airlock's proxy port, by outcome (served, refused, rate_limited, pending, failed, cancelled), the code the answer named and the caller's class; the edge's answers also carry the label port=edge, which the other two ports' do not.",
+	}, []string{"outcome", "code", "caller_class", "port"})
+	r.MustRegister(answers)
+	return &Metrics{answers: answers}
+}
+
+// count counts one answer of outcome naming code for a caller of class, at port: PortEdge for the
+// edge's and "" for the API port's and the airlock's.
+func (m *Metrics) count(outcome, code, class, port string) {
+	if m == nil {
+		return
+	}
+	m.answers.WithLabelValues(outcome, code, class, port).Inc()
 }
 
 // recorderKey carries the request's Recorder on its context.
@@ -214,8 +236,9 @@ type Recorder struct {
 
 // PortEdge is the value of the port field of the edge's refusal lines and of the port label of
 // its broker_answers_total samples (EdgeMiddleware). The API port's and the airlock's proxy port's
-// lines and samples carry no port, so a filter or an alert that leaves the edge out reads
-// port!="edge", which every one of theirs matches.
+// lines carry no port, and their samples an empty one, which Prometheus stores as no label, so a
+// filter or an alert that leaves the edge out reads port!="edge", which every one of theirs
+// matches.
 const PortEdge = "edge"
 
 // EdgeMiddleware is Middleware for the broker's edge, whose callers are anyone on the internet:
@@ -223,7 +246,7 @@ const PortEdge = "edge"
 // mux's own 404 and 405 (an answer to a path or a method the edge serves no route for, which a
 // scanner sends at its own rate) and the refusals a handler marks NoteQuiet are counted and write
 // no line.
-func EdgeMiddleware(next http.Handler, answers *metrics.Counter) http.Handler {
+func EdgeMiddleware(next http.Handler, answers *Metrics) http.Handler {
 	return middleware(next, answers, PortEdge, clock.Real())
 }
 
@@ -233,13 +256,13 @@ func EdgeMiddleware(next http.Handler, answers *metrics.Counter) http.Handler {
 // from the request Middleware hands next, so next is the mux itself: a handler between the two
 // that hands the mux a request of its own (r.WithContext) leaves every line's route empty. It
 // reads each request's arrival on the wall clock (MiddlewareOn with a nil clock).
-func Middleware(next http.Handler, answers *metrics.Counter) http.Handler {
+func Middleware(next http.Handler, answers *Metrics) http.Handler {
 	return MiddlewareOn(next, answers, nil)
 }
 
 // MiddlewareOn is Middleware with clk the clock each request's arrival is read on (Arrived): the
 // one the port's handlers count a promised answer's time on, nil for clock.Real().
-func MiddlewareOn(next http.Handler, answers *metrics.Counter, clk clock.Clock) http.Handler {
+func MiddlewareOn(next http.Handler, answers *Metrics, clk clock.Clock) http.Handler {
 	if clk == nil {
 		clk = clock.Real()
 	}
@@ -248,7 +271,7 @@ func MiddlewareOn(next http.Handler, answers *metrics.Counter, clk clock.Clock) 
 
 // middleware is Middleware for the port port names, "" for the API port and PortEdge for the edge,
 // with each arrival read on clk.
-func middleware(next http.Handler, answers *metrics.Counter, port string, clk clock.Clock) http.Handler {
+func middleware(next http.Handler, answers *Metrics, port string, clk clock.Clock) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &Recorder{ResponseWriter: w, id: NewID(), correlation: CorrelationID(r), arrived: clk.Now(), class: CallerPublic, port: port}
 		// The request the mux is handed, whose Pattern names the route once next has returned.
@@ -631,7 +654,7 @@ func (rec *Recorder) release() {
 // added to a JSON object that names none. The line is written before the body, so whoever reads
 // the answer can find its line. An answer whose caller had gone (NoteCallerEnded) writes no line
 // and is counted cancelled.
-func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
+func (rec *Recorder) finish(r *http.Request, answers *Metrics) {
 	if rec.status == 0 {
 		// A handler that wrote nothing answers 200 with no body, which net/http sends once it
 		// returns.
@@ -650,7 +673,7 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 		answerCode = refusalCode(rec.status, fields, noted)
 	}
 	if ended {
-		answers.Inc(rec.labels(outcome(outcomeCancelled), code(answerCode), callerClass(class))...)
+		answers.count(outcomeCancelled, answerCode, class, rec.port)
 	} else {
 		if Refused(rec.status, answerCode) && !rec.unrouted(r) && !quiet {
 			line := RefusalLine{ID: rec.id, Status: rec.status, Code: answerCode, Method: r.Method, Route: r.Pattern,
@@ -686,28 +709,15 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 // of the edge writes but one whose caller had gone (NoteCallerEnded), and the airlock's proxy port
 // each answer it writes itself but one of 500 and above whose caller had gone (CountCallerEnded).
 // An answer net/http writes before any handler runs is counted by neither.
-func Count(answers *metrics.Counter, status int, answerCode, class string) {
+func Count(answers *Metrics, status int, answerCode, class string) {
 	countAt(answers, status, answerCode, class, "")
 }
 
-// countAt is Count for the port port names, whose samples carry it as their port label when it
-// is not empty (PortEdge).
-func countAt(answers *metrics.Counter, status int, answerCode, class, port string) {
+// countAt is Count for the port port names: PortEdge for the edge's answers, whose samples carry
+// it as their port label, and "" for the others'.
+func countAt(answers *Metrics, status int, answerCode, class, port string) {
 	answerCode = countedCode(status, answerCode)
-	labels := [][2]string{outcome(outcomeOf(status, answerCode)), code(answerCode), callerClass(class)}
-	if port != "" {
-		labels = append(labels, portLabel(port))
-	}
-	answers.Inc(labels...)
-}
-
-// labels is a sample's labels for this answer's port: labels, then port when the answer is the
-// edge's.
-func (rec *Recorder) labels(labels ...[2]string) [][2]string {
-	if rec.port != "" {
-		labels = append(labels, portLabel(rec.port))
-	}
-	return labels
+	answers.count(outcomeOf(status, answerCode), answerCode, class, port)
 }
 
 // unrouted reports whether this is an edge answer the mux wrote itself for a request the edge
@@ -724,8 +734,8 @@ func (rec *Recorder) unrouted(r *http.Request) bool {
 // proxy port forwarded to a service, whose status is the service's own. It is served whatever
 // that status is, because the service chose it and the broker refused nothing, and its code is
 // HTTP_<status>.
-func CountCarried(answers *metrics.Counter, status int, class string) {
-	answers.Inc(outcome(outcomeServed), code(httpCode(status)), callerClass(class))
+func CountCarried(answers *Metrics, status int, class string) {
+	answers.count(outcomeServed, httpCode(status), class, "")
 }
 
 // CountCallerEnded counts one answer the broker wrote to a caller that had already gone: outcome
@@ -734,8 +744,8 @@ func CountCarried(answers *metrics.Counter, status int, class string) {
 // airlock's proxy port counts by it each answer of 500 and above it writes itself whose request's
 // context ended with context.Canceled: a command that closed its connection or ended its request
 // before the proxy answered, whom nobody's answer reaches.
-func CountCallerEnded(answers *metrics.Counter, status int, answerCode, class string) {
-	answers.Inc(outcome(outcomeCancelled), code(countedCode(status, answerCode)), callerClass(class))
+func CountCallerEnded(answers *Metrics, status int, answerCode, class string) {
+	answers.count(outcomeCancelled, countedCode(status, answerCode), class, "")
 }
 
 // countedCode is the code label an answer of status naming answerCode is counted under:
@@ -746,13 +756,6 @@ func countedCode(status int, answerCode string) string {
 	}
 	return answerCode
 }
-
-// The labels of broker_answers_total, in the order every sample names them: outcome, code and
-// caller_class on every sample, then port on the edge's alone.
-func outcome(value string) [2]string     { return [2]string{"outcome", value} }
-func code(value string) [2]string        { return [2]string{"code", value} }
-func callerClass(value string) [2]string { return [2]string{"caller_class", value} }
-func portLabel(value string) [2]string   { return [2]string{"port", value} }
 
 // refusal reports whether status is a refusal's: 400 to 499.
 func refusal(status int) bool { return status >= 400 && status < 500 }

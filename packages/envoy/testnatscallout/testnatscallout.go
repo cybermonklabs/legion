@@ -24,8 +24,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -33,11 +31,12 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -77,7 +76,7 @@ type Hub struct {
 	// counts its decisions (natscallout.NewMetrics), which a test reads to see why a connection was
 	// refused: the log has only one line a minute of them.
 	log      *logtest.Buffer
-	registry *metrics.Registry
+	registry *prometheus.Registry
 	// settings and deps are the service's, which StartService starts again after a StopService.
 	settings natscallout.Settings
 	deps     natscallout.Deps
@@ -131,7 +130,7 @@ func Start(t testing.TB, services string, verify Verifier) *Hub {
 		return path
 	}
 	log := &logtest.Buffer{}
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	h := &Hub{
 		url: url, server: server,
 		adminKey: adminKey, serviceKey: keys.ServicePublic, adminSign: admin.Sign,
@@ -309,20 +308,33 @@ func (h *Hub) Tokens() []string {
 // and password nor a session's token), service_token_not_verified (the Verifier's error),
 // service_not_listed, token_not_live or token_too_long. The service counts a decision as it answers
 // it, so a test that has just seen a refusal waits for its count. It may run off the test's
-// goroutine, so a counter line it cannot read is reported with Errorf, never FailNow.
+// goroutine, so a collection error is reported with Errorf, never FailNow.
 func (h *Hub) Refused(t testing.TB, label string) int {
 	t.Helper()
+	families, err := h.registry.Gather()
+	if err != nil {
+		t.Errorf("testnatscallout: gather the decision counter: %v", err)
+		return 0
+	}
 	total := 0
-	for line := range strings.SplitSeq(string(h.registry.Text("broker_nats_callout_decisions_total")), "\n") {
-		if !strings.HasPrefix(line, "broker_nats_callout_decisions_total{") || !strings.Contains(line, `outcome="refused",reason="`+label+`"}`) {
+	for _, family := range families {
+		if family.GetName() != "broker_nats_callout_decisions_total" {
 			continue
 		}
-		n, err := strconv.Atoi(line[strings.LastIndex(line, " ")+1:])
-		if err != nil {
-			t.Errorf("testnatscallout: a decision counter line %q: %v", line, err)
-			continue
+		for _, sample := range family.Metric {
+			var outcome, reason string
+			for _, pair := range sample.Label {
+				switch pair.GetName() {
+				case "outcome":
+					outcome = pair.GetValue()
+				case "reason":
+					reason = pair.GetValue()
+				}
+			}
+			if outcome == "refused" && reason == label {
+				total += int(sample.GetCounter().GetValue())
+			}
 		}
-		total += n
 	}
 	return total
 }

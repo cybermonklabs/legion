@@ -13,12 +13,14 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -465,7 +467,7 @@ func TestARereadWhoseContextEndsBeforeItRecordsItsValueReadAnswersThatError(t *t
 	// ErrValueUnchecked and that deadline's, nothing was written and APP_KEY is still served; and,
 	// once load has run, the version was read again - the boot's read, the reread's and the
 	// load's - and refused.
-	endedUnrecorded := func(t *testing.T, cur *policy.Current, registry *metrics.Registry, gained func() string, err error, load func()) {
+	endedUnrecorded := func(t *testing.T, cur *policy.Current, registry *prometheus.Registry, gained func() string, err error, load func()) {
 		t.Helper()
 		if !errors.Is(err, policy.ErrValueUnchecked) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("RefreshOne(APP_KEY) whose deadline passed before it recorded its value read = %v, want ErrValueUnchecked and context.DeadlineExceeded", err)
@@ -799,7 +801,7 @@ func TestThePolicyWritesAChangeOfASecretsStateNotEachLoad(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewCurrent: %v", err)
 		}
-		registry := metrics.New()
+		registry := prometheus.NewRegistry()
 		policy.NewUnservableSecrets(registry, cur)
 		ctx := context.Background()
 		refresh := func() error { return cur.Refresh(ctx) }
@@ -920,7 +922,7 @@ func TestThePolicyWritesAChangeOfASecretsStateNotEachLoad(t *testing.T) {
 				t.Fatalf("%s logged:\n%s\nwant:\n%s", step.name, got, step.lines)
 			}
 			slices.Sort(step.series)
-			if got, want := samplesOf(t, registry, "broker_unservable_secrets"), strings.Join(step.series, ""); got != want {
+			if got, want := samplesOf(t, registry, "broker_unservable_secrets"), strings.Join(step.series, ""); !metricstest.Equal(t, got, want) {
 				t.Fatalf("after %s broker_unservable_secrets reads\n%s\nwant one series for each refused secret\n%s", step.name, got, want)
 			}
 			if moved := cur.Get().Version != version; moved != step.moves {
@@ -942,7 +944,7 @@ func TestThePolicyWritesAChangeOfASecretsStateNotEachLoad(t *testing.T) {
 func TestAFailingReloadLogsOnceUntilItLoadsAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &failingSecrets{Store: memory.New(policytest.Secret("DEEL_API_KEY", owner, policy.TierAgent, "v"))}
-		registry := metrics.New()
+		registry := prometheus.NewRegistry()
 		loader := policy.Loader{Store: store, Prefix: policytest.Prefix, StoreReads: policy.NewStoreReads(registry)}
 		logged := policytest.CaptureLog(t)
 		if _, err := policy.NewCurrent(t.Context(), loader, time.Minute); err != nil {
@@ -1000,7 +1002,7 @@ func TestADottedSecretsStateLinesNameItsStoreID(t *testing.T) {
 	}
 	store := memory.New(tagged("github"))
 	logged := policytest.CaptureLog(t)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	cur := policytest.MeteredProfiledCurrent(t, store, registry, policytest.Declaring(policytest.KindsFile(), "legion"))
 	gained := logChecker(logged)
 
@@ -1009,7 +1011,7 @@ func TestADottedSecretsStateLinesNameItsStoreID(t *testing.T) {
 	if got := gained(); !strings.HasPrefix(got, refused) || strings.Count(got, "\n") != 2 || strings.Count(got, policy.ProfilesAppliedMessage) != 1 {
 		t.Fatalf("the first load logged:\n%s\nwant the refusal's line, then the profiles line:\n%s", got, refused)
 	}
-	if got, want := samplesOf(t, registry, "broker_unservable_secrets"), unservable(id, policy.ReasonNameKindMismatch, policy.OwnerShared); got != want {
+	if got, want := samplesOf(t, registry, "broker_unservable_secrets"), unservable(id, policy.ReasonNameKindMismatch, policy.OwnerShared); !metricstest.Equal(t, got, want) {
 		t.Fatalf("after the first load broker_unservable_secrets reads\n%s\nwant the one series of the secret's id\n%s", got, want)
 	}
 

@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -39,7 +41,7 @@ func (s *stalledScrape) Write(p []byte) (int, error) {
 // stallScrape starts one scrape of registry and holds it at the decision counter's first series
 // line, once a first decision has made that series. It releases the scrape before the service's
 // own cleanup closes the service, which waits for every request.
-func stallScrape(t *testing.T, url string, registry *metrics.Registry) {
+func stallScrape(t *testing.T, url string, registry *prometheus.Registry) {
 	t.Helper()
 	requireRefusedAtOnce(t, url, "first")
 	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the first refusal recorded", func() bool {
@@ -47,7 +49,7 @@ func stallScrape(t *testing.T, url string, registry *metrics.Registry) {
 	})
 	stalled := &stalledScrape{writeGate: newWriteGate(), name: "broker_nats_callout_decisions_total", header: http.Header{}}
 	t.Cleanup(stalled.release)
-	go registry.Handler().ServeHTTP(stalled, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	go promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(stalled, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	stalled.awaitHeld(t, "the decision counter's series in the scrape")
 }
 
@@ -55,7 +57,7 @@ func stallScrape(t *testing.T, url string, registry *metrics.Registry) {
 // until answer returns, and answer records the decision (Metrics.record) after it sends it; were
 // the registry to hold the decision counter's lock across its write to a scrape, as its handler
 // once did, a stopped scrape would hold every request recording behind it in its slot.
-// metrics.Registry.Handler renders the text under its locks and writes it holding none. With one
+// promhttp.HandlerFor gathers the registry before it writes to the client. With one
 // slot and a scrape stopped on the decision counter's line, a connection holding no credential is
 // refused in the slot, and a live session connecting after it must be admitted inside half a
 // second, with the replica then holding nothing.
@@ -65,7 +67,7 @@ func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	service := startService(t, url, keys, Deps{Introspect: introspector(live), Metrics: NewMetrics(registry)}, Decide)
 	stallScrape(t, url, registry)
 
@@ -84,7 +86,7 @@ func TestAStalledScrapeHoldsNoneOfTheDeployedSlots(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	service := startService(t, url, keys, Deps{Introspect: introspector(live), Metrics: NewMetrics(registry)}, Decide)
 	stallScrape(t, url, registry)
 

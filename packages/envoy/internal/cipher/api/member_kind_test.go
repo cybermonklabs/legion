@@ -11,10 +11,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // TestAnUncheckableMemberKindIsAnsweredUnderItsOneCode: the API port answers a refusal the broker
@@ -64,7 +67,7 @@ func TestACallerThatEndedIsNoDispatchFailure(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			capture := &logtest.Recorder{}
 			logtest.SetDefault(t, capture)
-			registry := metrics.New()
+			registry := prometheus.NewRegistry()
 			handler := answer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				writeMemberKindUncheckable(w, "the release", &projectaccess.MemberKindUncheckable{Person: "uma@example.com", Err: row.failure})
 			}), answer.NewAnswers(registry))
@@ -83,8 +86,8 @@ func TestACallerThatEndedIsNoDispatchFailure(t *testing.T) {
 				t.Errorf("the refusal for %v wrote %d ERROR lines, want %d", row.failure, errorLines, row.errors)
 			}
 			scrape := httptest.NewRecorder()
-			registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-			if want := `broker_answers_total{outcome="` + row.outcome + `",code="HTTP_503"`; !strings.Contains(scrape.Body.String(), want) {
+			promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			if want := `broker_answers_total{outcome="` + row.outcome + `",code="HTTP_503",caller_class="public"} 1` + "\n"; !metricstest.Contains(t, scrape.Body.String(), want) {
 				t.Errorf("the refusal for %v was not counted %s:\n%s", row.failure, row.outcome, scrape.Body.String())
 			}
 		})

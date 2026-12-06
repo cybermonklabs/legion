@@ -19,11 +19,12 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -229,7 +230,7 @@ type operatorRig struct {
 	hold      *holdStub
 	gen       uint64
 	decisions *decisionLog
-	registry  *metrics.Registry
+	registry  *prometheus.Registry
 	service   *Service
 	// listens counts listen's connects, which go to each member in turn.
 	listens atomic.Int64
@@ -792,7 +793,7 @@ func newOperatorRigSigned(t *testing.T, read func(context.Context) (natshold.Rea
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	r := &operatorRig{keys: keys, adminSeed: adminSeed, signer: signer, hold: &holdStub{}, decisions: newDecisionLog(), registry: metrics.New()}
+	r := &operatorRig{keys: keys, adminSeed: adminSeed, signer: signer, hold: &holdStub{}, decisions: newDecisionLog(), registry: prometheus.NewRegistry()}
 	r.cluster = startCalloutCluster(t, keys, adminKey)
 	if read == nil {
 		read = r.hold.read

@@ -37,6 +37,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
@@ -75,7 +77,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wake"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -388,7 +389,7 @@ func main() {
 	// here, before the loader that counts through it takes the first load, so the boot's own
 	// reads are counted with every read after them; broker_unservable_secrets, which reads the
 	// live policy, is registered on it once that first load has answered (LoadPolicy).
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	// The broker's two clients of the Dispatch at BROKER_PROJECT_ACCESS_URL, both nil when it is
 	// unset. Project access is read by the token exchange, every enrollment and secret request, an
 	// approval, a release and every airlock connection, so one cache of Dispatch's answers serves
@@ -1497,9 +1498,9 @@ func peerReread(current *policy.Current, dropAirlockName func(string)) func(cont
 //
 // GET /livez is natscallout.Livez on the auth service this broker started, which answers the whole
 // of it, the broker that runs no auth service included.
-func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscallout.Service]) http.Handler {
+func metricsHandler(registry *prometheus.Registry, callout *atomic.Pointer[natscallout.Service]) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", registry.Handler())
+	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 	mux.Handle("GET /livez", natscallout.Livez(callout.Load))
 	return mux
 }
@@ -1659,7 +1660,7 @@ func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) *g
 // the store-read counter on registry, groupReader, which the loader's Current stamps on every set
 // it makes live and names each full load's groups to, and whether the uppercase names are off
 // (BROKER_UPPERCASE_NAMES).
-func policyLoader(cfg config.Config, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader record.Directory) policy.Loader {
+func policyLoader(cfg config.Config, secretStore secretstore.Store, profiles policy.Profiles, registry prometheus.Registerer, groupReader record.Directory) policy.Loader {
 	// The policy serves each profile by its name, checked against its source at every publish,
 	// and folds each profile's digest into its version, so an edit of a profile's entry ends that
 	// name's grants. With no profiles file it serves no profile and refuses every github-app
@@ -1680,7 +1681,7 @@ const firstGroupReadsWait = 15 * time.Second
 // waits up to wait for those reads, so the pod does not serve its first requests with no group
 // read yet. A read still under way after the wait goes on, and its group admits nobody until it
 // ends; a failed one is read again at the next load (groups.Reader.Want).
-func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry *metrics.Registry, wait time.Duration) (*policy.Current, error) {
+func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry prometheus.Registerer, wait time.Duration) (*policy.Current, error) {
 	groupReader.Start(serving)
 	current, err := policy.NewCurrent(serving, loader, policyRefresh)
 	if err != nil {

@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -21,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -83,7 +85,7 @@ type rig struct {
 	// rig built callingOn it, and nil, the real clock, on every other.
 	call     *clocktest.Fake
 	logs     *logs
-	registry *metrics.Registry
+	registry *prometheus.Registry
 }
 
 // rigOption is what a rig's client and gate are built with beyond newRigWith's own settings.
@@ -116,7 +118,7 @@ func newRig(dispatchURL string, account ciphertoken.Account, st *store.Store, op
 func newRigWith(dispatchURL string, account ciphertoken.Account, st *store.Store, requireDeadline bool, options ...rigOption) *rig {
 	clock := clocktest.New(rigStart)
 	logged := &logs{}
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	r := &rig{clock: clock, logs: logged, registry: registry}
 	cfg := hold.Config{Log: slog.New(logged), Metrics: registry, Now: clock.Now, RequireDeadline: requireDeadline}
 	for _, option := range options {
@@ -140,7 +142,7 @@ func newRigWith(dispatchURL string, account ciphertoken.Account, st *store.Store
 func (r *rig) unchecked(t *testing.T, lastAnswer string) int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	r.registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	promhttp.HandlerFor(r.registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	series := `broker_hold_unchecked_total{last_answer="` + lastAnswer + `"} `
 	for sample := range strings.Lines(recorder.Body.String()) {
 		if value, ok := strings.CutPrefix(strings.TrimSpace(sample), series); ok {
@@ -595,7 +597,7 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 	}
 
 	logged := &logs{}
-	second := &rig{client: r.client, clock: r.clock, logs: logged, registry: metrics.New()}
+	second := &rig{client: r.client, clock: r.clock, logs: logged, registry: prometheus.NewRegistry()}
 	second.gate = hold.New(hold.Config{Access: r.client, Log: slog.New(logged), Metrics: second.registry, Now: r.clock.Now})
 	noTime, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()

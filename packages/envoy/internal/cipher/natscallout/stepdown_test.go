@@ -12,9 +12,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -131,7 +132,7 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
 	cluster := startCalloutCluster(t, keys, adminKey)
-	first := startReplica(t, cluster, keys, listed, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(metrics.New())}, Decide)
+	first := startReplica(t, cluster, keys, listed, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(prometheus.NewRegistry())}, Decide)
 
 	admin, err := testnats.ConnectSeed(t, cluster.URL(), adminSeed)
 	require.NoError(t, err)
@@ -214,7 +215,7 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 		first.Close()
 		jsreadAlone, err := config.ParseNATSServices("jsread/-/*=" + stepdownAccount)
 		require.NoError(t, err)
-		registry := metrics.New()
+		registry := prometheus.NewRegistry()
 		second := startReplica(t, cluster, keys, jsreadAlone, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(registry)}, Decide)
 		// Each client connects to the member the second replica is connected to, so its
 		// authorization request reaches that replica with no route between them, past any interest

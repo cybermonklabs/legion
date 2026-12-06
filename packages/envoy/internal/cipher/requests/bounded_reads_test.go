@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -22,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // silentKeptProcess is a broker process's Dispatch client as cmd/cipherd builds one, keeping its
@@ -35,7 +36,7 @@ func silentKeptProcess(t *testing.T, st *store.Store) keptProcess {
 	p := keptProcess{
 		client:   projectaccess.New(projectaccesstest.NewSilent(t), projectaccesstest.StaticAccount("token"), nil),
 		logs:     &logtest.Recorder{},
-		registry: metrics.New(),
+		registry: prometheus.NewRegistry(),
 	}
 	now := time.Now()
 	p.client.UseClock(func() time.Time { return now })

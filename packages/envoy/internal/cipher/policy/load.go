@@ -10,10 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // RefusedMessage is the line Current writes, at ERROR, when a secret under the prefix becomes one
@@ -386,7 +387,7 @@ type Loader struct {
 	// counted as it is made, so a call the store fails is counted too: it was asked of the store
 	// all the same. In production: NewStoreReads on the registry the metrics port serves. A nil
 	// counter counts nothing, which is every Loader a test builds that is not about the count.
-	StoreReads *metrics.Counter
+	StoreReads *prometheus.CounterVec
 	// Groups is the broker's group reader (groups.Reader): Current stamps it on every set it
 	// makes live (Set.Groups), so each decision asks it who is a member of a group. A nil
 	// directory admits nobody to any group.
@@ -424,7 +425,7 @@ func (l Loader) clock() time.Time {
 // A failed store call fails the whole load.
 func (l Loader) Load(ctx context.Context) (*Set, error) {
 	now := l.clock()
-	l.StoreReads.Inc(readList)
+	l.countRead(readList)
 	listings, err := l.Store.List(ctx, l.Prefix, secretstore.ReadOptions{})
 	if err != nil {
 		return nil, err
@@ -540,7 +541,7 @@ func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 	if err != nil {
 		return Lookup{}, err
 	}
-	l.StoreReads.Inc(readDescribe)
+	l.countRead(readDescribe)
 	ls, err := l.Store.Describe(ctx, id, secretstore.ReadOptions{})
 	switch {
 	case errors.Is(err, secretstore.ErrNotFound):

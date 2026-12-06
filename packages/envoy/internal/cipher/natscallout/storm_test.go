@@ -21,12 +21,13 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -624,7 +625,7 @@ func withRefusalWork(t *testing.T, cost time.Duration) {
 }
 
 // refusedFor is how many connections registry counts refused under label, of every kind.
-func refusedFor(t *testing.T, registry *metrics.Registry, label string) int {
+func refusedFor(t *testing.T, registry *prometheus.Registry, label string) int {
 	t.Helper()
 	return countedFor(t, registry, func(line string) bool {
 		return strings.HasPrefix(line, "broker_nats_callout_decisions_total{") && strings.Contains(line, `outcome="refused",reason="`+label+`"}`)
@@ -632,7 +633,7 @@ func refusedFor(t *testing.T, registry *metrics.Registry, label string) int {
 }
 
 // recordedFor is how many requests registry counts, answered or dropped, of every kind and reason.
-func recordedFor(t *testing.T, registry *metrics.Registry) int {
+func recordedFor(t *testing.T, registry *prometheus.Registry) int {
 	t.Helper()
 	return countedFor(t, registry, func(line string) bool {
 		return strings.HasPrefix(line, "broker_nats_callout_decisions_total{") || strings.HasPrefix(line, "broker_nats_callout_dropped_total{")
@@ -647,7 +648,7 @@ func recordedFor(t *testing.T, registry *metrics.Registry) int {
 // dropped, and an answer the hub got past that timeout is counted admitted although its client
 // was refused. The replica counts each request after it acts on it, so the counts are read at
 // once and can miss the request the failure is about.
-func decisionCounts(t *testing.T, registry *metrics.Registry) string {
+func decisionCounts(t *testing.T, registry *prometheus.Registry) string {
 	t.Helper()
 	var lines []string
 	for _, line := range strings.Split(scrape(t, registry), "\n") {
@@ -659,7 +660,7 @@ func decisionCounts(t *testing.T, registry *metrics.Registry) string {
 }
 
 // countedFor is the sum of registry's counter lines that counts says to count.
-func countedFor(t *testing.T, registry *metrics.Registry, counts func(line string) bool) int {
+func countedFor(t *testing.T, registry *prometheus.Registry, counts func(line string) bool) int {
 	t.Helper()
 	total := 0
 	for _, line := range strings.Split(scrape(t, registry), "\n") {
@@ -695,7 +696,7 @@ type stormRead struct {
 // the hub's log names every request it gave up on. The service counts each answer only after it
 // has sent it, so the read waits until registry has counted one for each client that was admitted
 // or refused.
-func readStorm(t *testing.T, server *testnats.Server, registry *metrics.Registry, errs []error, took []time.Duration) stormRead {
+func readStorm(t *testing.T, server *testnats.Server, registry *prometheus.Registry, errs []error, took []time.Duration) stormRead {
 	t.Helper()
 	var storm stormRead
 	for index, err := range errs {
@@ -728,7 +729,7 @@ func readStorm(t *testing.T, server *testnats.Server, registry *metrics.Registry
 // signature and the hub's work on the CONNECT before the timer starts, all in this one test
 // process. Under the race detector on four loaded CPUs those took up to 0.8 s, and clients the hub
 // had answered in time came back after more than two seconds.
-func requireEveryClientHeardInsideTheHubsTimeout(t *testing.T, server *testnats.Server, registry *metrics.Registry, errs []error, took []time.Duration) int {
+func requireEveryClientHeardInsideTheHubsTimeout(t *testing.T, server *testnats.Server, registry *prometheus.Registry, errs []error, took []time.Duration) int {
 	t.Helper()
 	storm := readStorm(t, server, registry, errs, took)
 	require.Zero(t, storm.gaveUp, "the hub gave up on %d requests it sent the service", storm.gaveUp)
@@ -754,7 +755,7 @@ func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
 	server, url := startDebugCalloutServer(t, keys)
 	sessions := sessionsNamed(t, "ses_storm", stormRequests)
 	deps := slowIntrospect(100*time.Millisecond, sessions...)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	deps.Metrics = NewMetrics(registry)
 	startService(t, url, keys, deps, Decide)
 
@@ -776,7 +777,7 @@ func TestTheHubCountsAStormAnsweredPastItsTimeout(t *testing.T) {
 	server, url := startDebugCalloutServer(t, keys)
 	sessions := sessionsNamed(t, "ses_late_storm", stormRequests)
 	deps := slowIntrospect(100*time.Millisecond, sessions...)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	deps.Metrics = NewMetrics(registry)
 	startService(t, url, keys, deps, Decide)
 
@@ -799,7 +800,7 @@ func TestAFloodOfConnectionsHoldingNoCredentialIsAnsweredInsideTheHubsTimeout(t 
 	withWaitingBound(t, 16)
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	startService(t, url, keys, Deps{Metrics: NewMetrics(registry)}, Decide)
 
 	errs := make([]error, stormRequests)

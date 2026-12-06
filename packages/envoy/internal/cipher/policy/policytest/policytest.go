@@ -17,11 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // Prefix is the namespace every Secret sits under.
@@ -328,14 +329,14 @@ func Narrowed(s memory.Secret) memory.Secret {
 // registers them: broker_policy_store_reads_total counted from the first load on
 // (policy.NewStoreReads), and broker_unservable_secrets once that load answered
 // (policy.NewUnservableSecrets).
-func MeteredCurrent(t testing.TB, store secretstore.Store, registry *metrics.Registry, services ...string) *policy.Current {
+func MeteredCurrent(t testing.TB, store secretstore.Store, registry prometheus.Registerer, services ...string) *policy.Current {
 	t.Helper()
 	return MeteredProfiledCurrent(t, store, registry, "", services...)
 }
 
 // MeteredProfiledCurrent is MeteredCurrent with file as the deployment's profiles file (Profiles),
 // or none for "", as BROKER_PROFILES_FILE is set or not.
-func MeteredProfiledCurrent(t testing.TB, store secretstore.Store, registry *metrics.Registry, file string, services ...string) *policy.Current {
+func MeteredProfiledCurrent(t testing.TB, store secretstore.Store, registry prometheus.Registerer, file string, services ...string) *policy.Current {
 	t.Helper()
 	loader := Loader(store, services...)
 	if file != "" {
@@ -347,7 +348,7 @@ func MeteredProfiledCurrent(t testing.TB, store secretstore.Store, registry *met
 // Metered is loader's policy with the policy's two metrics on registry, as MeteredCurrent says,
 // for a caller that sets more of the loader than Loader does, as cmd/cipherd/main.go sets its
 // ProjectChecks.
-func Metered(t testing.TB, loader policy.Loader, registry *metrics.Registry) *policy.Current {
+func Metered(t testing.TB, loader policy.Loader, registry prometheus.Registerer) *policy.Current {
 	t.Helper()
 	loader.StoreReads = policy.NewStoreReads(registry)
 	cur := current(t, loader)

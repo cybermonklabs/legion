@@ -32,11 +32,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // errHeld is a person whose credentials Dispatch holds until they sign in again.
@@ -98,8 +99,9 @@ type Config struct {
 	Access *projectaccess.Client
 	// Log is where the gate's WARN and ERROR lines go; nil is slog.Default().
 	Log *slog.Logger
-	// Metrics is the registry broker_hold_unchecked_total is counted on; nil counts nothing.
-	Metrics *metrics.Registry
+	// Metrics is the registry broker_hold_unchecked_total is registered and counted on; nil
+	// counts nothing.
+	Metrics prometheus.Registerer
 	// Now is the clock the gate's memories are timed by; nil is time.Now. In production it and
 	// Clock are both the wall clock; a test may move them as two timelines. Now is not Clock's
 	// Now because the callers that set Now alone, to a moment their tests move, check under
@@ -122,9 +124,10 @@ type Config struct {
 
 // Gate is the check. A nil *Gate is a broker with no Dispatch to ask, and holds nobody.
 type Gate struct {
-	access    *projectaccess.Client
-	log       *slog.Logger
-	unchecked *metrics.Counter
+	access *projectaccess.Client
+	log    *slog.Logger
+	// unchecked is broker_hold_unchecked_total, by last_answer; nil counts nothing.
+	unchecked *prometheus.CounterVec
 	now       func() time.Time
 	// clock is Config.Clock, clock.Real() when that is nil.
 	clock clock.Clock
@@ -156,8 +159,11 @@ func New(cfg Config) *Gate {
 		g.clock = clock.Real()
 	}
 	if cfg.Metrics != nil {
-		g.unchecked = cfg.Metrics.NewCounter("broker_hold_unchecked_total",
-			"Checks of a person the broker served while Dispatch could not be asked whether it holds them, at most one a minute per person, by the last answer Dispatch gave for them: not_held or none.")
+		g.unchecked = prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "broker_hold_unchecked_total",
+			Help: "Checks of a person the broker served while Dispatch could not be asked whether it holds them, at most one a minute per person, by the last answer Dispatch gave for them: not_held or none.",
+		}, []string{"last_answer"})
+		cfg.Metrics.MustRegister(g.unchecked)
 	}
 	return g
 }
@@ -317,7 +323,9 @@ func (g *Gate) unasked(ctx context.Context, person string, cause error) (time.Ti
 	if due {
 		g.log.Warn("broker: Dispatch could not be asked whether a person is held; serving on its last answer",
 			"person", person, "last_answer", lastAnswer, "error", cause)
-		g.unchecked.Inc([2]string{"last_answer", lastAnswer})
+		if g.unchecked != nil {
+			g.unchecked.WithLabelValues(lastAnswer).Inc()
+		}
 	}
 	return until, nil
 }

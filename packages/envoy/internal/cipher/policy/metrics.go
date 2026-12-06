@@ -1,17 +1,17 @@
 package policy
 
-import "github.com/sjawhar/envoy/internal/metrics"
+import "github.com/prometheus/client_golang/prometheus"
 
 // The read label of broker_policy_store_reads_total: what one call the policy made to the store
 // was.
-var (
+const (
 	// readList is one Store.List, the whole-namespace listing a Load takes.
-	readList = [2]string{"read", "list"}
+	readList = "list"
 	// readDescribe is one Store.Describe, the single-name read a LoadOne takes.
-	readDescribe = [2]string{"read", "describe"}
+	readDescribe = "describe"
 	// readValue is one Store.Read of a type secret's value, which Current makes once for each
 	// version and type it lists, to decode it.
-	readValue = [2]string{"read", "value"}
+	readValue = "value"
 )
 
 // NewStoreReads registers broker_policy_store_reads_total on r and answers it, for the Loader's
@@ -20,9 +20,19 @@ var (
 // Secret Manager the whole project shares. It is built before the Loader's first load, which
 // NewCurrent takes before any *Current exists, so the boot's own reads, its value reads included,
 // are counted too. NewUnservableSecrets is the other half, registered once that Current exists.
-func NewStoreReads(r *metrics.Registry) *metrics.Counter {
-	return r.NewCounter("broker_policy_store_reads_total",
-		"Calls the policy made to the secret store, by read: list for a whole-namespace load, describe for one secret's reread, value for one type secret's value read at a version or type the pod had not decoded.")
+func NewStoreReads(r prometheus.Registerer) *prometheus.CounterVec {
+	reads := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "broker_policy_store_reads_total",
+		Help: "Calls the policy made to the secret store, by read: list for a whole-namespace load, describe for one secret's reread, value for one type secret's value read at a version or type the pod had not decoded.",
+	}, []string{"read"})
+	r.MustRegister(reads)
+	return reads
+}
+
+func (l Loader) countRead(read string) {
+	if l.StoreReads != nil {
+		l.StoreReads.WithLabelValues(read).Inc()
+	}
 }
 
 // NewUnservableSecrets registers broker_unservable_secrets on r, read from c's live policy
@@ -36,18 +46,33 @@ func NewStoreReads(r *metrics.Registry) *metrics.Counter {
 // registered once NewCurrent has, after NewStoreReads, whose counter the first load already
 // counts through. The labels are store metadata the owners write, never a caller's text, and
 // never a value.
-func NewUnservableSecrets(r *metrics.Registry, c *Current) {
-	r.NewGaugeSetFunc("broker_unservable_secrets",
-		"Secrets under the namespace the policy refuses to serve, one series of value 1 each, by the secret's store id, the reason and its owner tag (empty when that tag is missing or malformed).",
-		func() []metrics.GaugeSample {
-			refused := c.Get().Refused
-			samples := make([]metrics.GaugeSample, 0, len(refused))
-			for id, refusal := range refused {
-				samples = append(samples, metrics.GaugeSample{
-					Labels: [][2]string{{"secret", id}, {"reason", refusal.Reason}, {"owner", refusal.Owner}},
-					Value:  1,
-				})
-			}
-			return samples
-		})
+func NewUnservableSecrets(r prometheus.Registerer, c *Current) {
+	r.MustRegister(&unservableSecrets{
+		current: c,
+		desc: prometheus.NewDesc("broker_unservable_secrets",
+			"Secrets under the namespace the policy refuses to serve, one series of value 1 each, by the secret's store id, the reason and its owner tag (empty when that tag is missing or malformed).",
+			[]string{"secret", "reason", "owner"}, nil),
+	})
+}
+
+// unservableSecrets reads the live policy on every collection. A refused secret that becomes
+// servable leaves the next scrape, and a policy with no refusals emits no sample.
+type unservableSecrets struct {
+	current *Current
+	desc    *prometheus.Desc
+}
+
+func (c *unservableSecrets) Describe(descs chan<- *prometheus.Desc) {
+	descs <- c.desc
+}
+
+func (c *unservableSecrets) Collect(samples chan<- prometheus.Metric) {
+	for id, refusal := range c.current.Get().Refused {
+		sample, err := prometheus.NewConstMetric(c.desc, prometheus.GaugeValue, 1, id, refusal.Reason, refusal.Owner)
+		if err != nil {
+			samples <- prometheus.NewInvalidMetric(c.desc, err)
+			continue
+		}
+		samples <- sample
+	}
 }

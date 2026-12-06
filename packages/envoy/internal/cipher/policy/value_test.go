@@ -11,11 +11,13 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // undecodable is a stored value no type's decoder reads: it is not JSON.
@@ -49,13 +51,13 @@ func (r *refusingReads) refuse(refusing bool) {
 }
 
 // valueCurrent is the Current a pod boots over store, read through its refusals (bootThrough).
-func valueCurrent(t *testing.T, store *refusingReads) (*policy.Current, *metrics.Registry, fmt.Stringer) {
+func valueCurrent(t *testing.T, store *refusingReads) (*policy.Current, *prometheus.Registry, fmt.Stringer) {
 	t.Helper()
 	return bootThrough(t, store)
 }
 
 // valueReads is how many values the policy over registry has read: its read="value" count.
-func valueReads(t *testing.T, registry *metrics.Registry) int {
+func valueReads(t *testing.T, registry *prometheus.Registry) int {
 	t.Helper()
 	for line := range strings.Lines(samplesOf(t, registry, "broker_policy_store_reads_total")) {
 		if count, ok := strings.CutPrefix(line, `broker_policy_store_reads_total{read="value"} `); ok {
@@ -120,7 +122,7 @@ func TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest(t *testi
 	if got, want := gained(), noProfilesLine+valueRefusedLine(bad, typeOwner, true, decodeWhy(t, policy.TypeAzureLogin, undecodable)); got != want {
 		t.Fatalf("the first load logged:\n%s\nwant:\n%s", got, want)
 	}
-	if got, want := samplesOf(t, registry, "broker_unservable_secrets"), unservable(bad, policy.ReasonValueMalformed, typeOwner); got != want {
+	if got, want := samplesOf(t, registry, "broker_unservable_secrets"), unservable(bad, policy.ReasonValueMalformed, typeOwner); !metricstest.Equal(t, got, want) {
 		t.Fatalf("broker_unservable_secrets reads\n%s\nwant\n%s", got, want)
 	}
 	if n := valueReads(t, registry); n != 2 {
@@ -337,7 +339,7 @@ func TestAMintTheDecoderRefusesRefusesTheSecretTheLoadCouldNotRead(t *testing.T)
 	if got, want := gained(), refusedLine(id, policy.ReasonValueMalformed, typeOwner, false, ""); got != want {
 		t.Fatalf("the mint's refusal logged:\n%s\nwant:\n%s", got, want)
 	}
-	if got, want := samplesOf(t, registry, "broker_unservable_secrets"), unservable(id, policy.ReasonValueMalformed, typeOwner); got != want {
+	if got, want := samplesOf(t, registry, "broker_unservable_secrets"), unservable(id, policy.ReasonValueMalformed, typeOwner); !metricstest.Equal(t, got, want) {
 		t.Fatalf("broker_unservable_secrets reads\n%s\nwant\n%s", got, want)
 	}
 
@@ -399,7 +401,7 @@ func TestASecretThatLeavesTheListingDropsItsValueRefusal(t *testing.T) {
 		if n := valueReads(t, registry); n != step.reads {
 			t.Fatalf("after %s the policy has read %d values; want %d", step.name, n, step.reads)
 		}
-		if got := samplesOf(t, registry, "broker_unservable_secrets"); got != step.series {
+		if got := samplesOf(t, registry, "broker_unservable_secrets"); !metricstest.Equal(t, got, step.series) {
 			t.Fatalf("after %s broker_unservable_secrets reads\n%s\nwant\n%s", step.name, got, step.series)
 		}
 	}
@@ -408,9 +410,9 @@ func TestASecretThatLeavesTheListingDropsItsValueRefusal(t *testing.T) {
 // bootThrough is the Current a pod boots over store, with the store-read counter and
 // broker_unservable_secrets on a registry of its own as main wires them, and the lines it writes
 // captured from before its first load.
-func bootThrough(t *testing.T, store secretstore.Store) (*policy.Current, *metrics.Registry, fmt.Stringer) {
+func bootThrough(t *testing.T, store secretstore.Store) (*policy.Current, *prometheus.Registry, fmt.Stringer) {
 	t.Helper()
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	loader := policy.Loader{Store: store, Prefix: policytest.Prefix, StoreReads: policy.NewStoreReads(registry)}
 	logged := policytest.CaptureLog(t)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
@@ -448,7 +450,7 @@ func TestAValueThatIsNotTextIsRefusedAndReadOnce(t *testing.T) {
 	if got, want := gained(), noProfilesLine+valueRefusedLine(id, typeOwner, true, secretstore.ErrValueNotText.Error()); got != want {
 		t.Fatalf("the first load logged:\n%s\nwant:\n%s", got, want)
 	}
-	if got, want := samplesOf(t, registry, "broker_unservable_secrets"), unservable(id, policy.ReasonValueMalformed, typeOwner); got != want {
+	if got, want := samplesOf(t, registry, "broker_unservable_secrets"), unservable(id, policy.ReasonValueMalformed, typeOwner); !metricstest.Equal(t, got, want) {
 		t.Fatalf("broker_unservable_secrets reads\n%s\nwant\n%s", got, want)
 	}
 	refresh(t, cur)

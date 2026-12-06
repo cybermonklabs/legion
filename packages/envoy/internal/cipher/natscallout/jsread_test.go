@@ -14,9 +14,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -40,7 +41,7 @@ type jsreadHub struct {
 	server   *testnats.Server
 	url      string
 	js       nats.JetStreamContext
-	registry *metrics.Registry
+	registry *prometheus.Registry
 }
 
 // startJSReadHub starts a jsreadHub whose auth service admits services.
@@ -59,7 +60,7 @@ func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
 	require.NoError(t, err)
 	_, err = js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: jsreadDurable, AckPolicy: nats.AckExplicitPolicy})
 	require.NoError(t, err)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	settings := serviceSettings(t, url, keys)
 	settings.Services = services
 	startServiceWith(t, settings, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(registry)}, Decide)

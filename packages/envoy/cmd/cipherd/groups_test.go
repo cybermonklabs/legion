@@ -11,12 +11,13 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // The group, its member, an outsider and the reader account of the wiring test: example names
@@ -73,7 +74,7 @@ func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 	reader := newGroupReader(cfg, iam.URL, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer}))
 
 	local := memory.New(policytest.Secret("TEAM_TOKEN", record.GroupPrefix+wiredGroup, policy.TierAgent, "team-v1"))
-	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, local, policy.Profiles{}, metrics.New(), reader), reader, metrics.New(), firstGroupReadsWait)
+	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, local, policy.Profiles{}, prometheus.NewRegistry(), reader), reader, prometheus.NewRegistry(), firstGroupReadsWait)
 	if err != nil {
 		t.Fatalf("loadFirstPolicy: %v", err)
 	}

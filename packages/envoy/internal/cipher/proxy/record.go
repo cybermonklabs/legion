@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // The codes the proxy port's own answers name: the refusal line and the count read them, one for
@@ -152,7 +151,7 @@ func (s *Server) record(hijacked int, next func(http.ResponseWriter, *http.Reque
 // is counted cancelled under its code (answer.CountCallerEnded), as the API port counts an answer
 // whose caller had gone. Every other answer is counted by its status and its code, a 503 that a
 // read's bound ended among them, which is the broker's own failure.
-func (w *answerWriter) count(ctx context.Context, answers *metrics.Counter) {
+func (w *answerWriter) count(ctx context.Context, answers *answer.Metrics) {
 	status := w.status
 	if status == 0 {
 		status = http.StatusInternalServerError

@@ -12,13 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,7 +47,7 @@ type keptRig struct {
 	client   *projectaccess.Client
 	clock    *fakeClock
 	logs     *logtest.Recorder
-	registry *metrics.Registry
+	registry *prometheus.Registry
 }
 
 // newKeptRig is a client of the Dispatch at url, presenting account, keeping in keeper.
@@ -54,7 +56,7 @@ func newKeptRig(url string, account projectaccesstest.StaticAccount, keeper proj
 		client:   projectaccess.New(url, account, nil),
 		clock:    &fakeClock{now: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)},
 		logs:     &logtest.Recorder{},
-		registry: metrics.New(),
+		registry: prometheus.NewRegistry(),
 	}
 	r.client.UseClock(r.clock.read)
 	r.client.Keep(keeper, slog.New(r.logs), r.registry)
@@ -76,7 +78,7 @@ func (r *keptRig) unchecked(t *testing.T, kept string) int {
 func (r *keptRig) sample(t *testing.T, metric, kept string) int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	r.registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	promhttp.HandlerFor(r.registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	series := metric + `{kept="` + kept + `"} `
 	for sample := range strings.Lines(recorder.Body.String()) {
 		if value, ok := strings.CutPrefix(strings.TrimSpace(sample), series); ok {

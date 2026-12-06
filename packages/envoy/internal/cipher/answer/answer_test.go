@@ -18,12 +18,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,7 +35,7 @@ var idPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // rig is one recorded handler: the logger its lines go to and the registry it counts on.
 type rig struct {
 	log      *logtest.Recorder
-	registry *metrics.Registry
+	registry *prometheus.Registry
 	handler  http.Handler
 }
 
@@ -48,16 +50,16 @@ func newRig(t *testing.T, next http.Handler) *rig {
 // clock.Real()).
 func newRigOn(t *testing.T, clk clock.Clock, next http.Handler) *rig {
 	t.Helper()
-	return newRigOf(t, next, func(next http.Handler, answers *metrics.Counter) http.Handler {
+	return newRigOf(t, next, func(next http.Handler, answers *answer.Metrics) http.Handler {
 		return answer.MiddlewareOn(next, answers, clk)
 	})
 }
 
 // newRigOf is newRig behind the recorder middleware builds: answer.Middleware or
 // answer.EdgeMiddleware.
-func newRigOf(t *testing.T, next http.Handler, middleware func(http.Handler, *metrics.Counter) http.Handler) *rig {
+func newRigOf(t *testing.T, next http.Handler, middleware func(http.Handler, *answer.Metrics) http.Handler) *rig {
 	t.Helper()
-	r := &rig{log: &logtest.Recorder{}, registry: metrics.New()}
+	r := &rig{log: &logtest.Recorder{}, registry: prometheus.NewRegistry()}
 	logtest.SetDefault(t, r.log)
 	recorded := middleware(next, answer.NewAnswers(r.registry))
 	r.handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -96,14 +98,7 @@ func (r *rig) lines(t *testing.T) []map[string]any {
 // count is the sample of broker_answers_total naming labels, 0 when the scrape holds none.
 func (r *rig) count(t *testing.T, labels string) string {
 	t.Helper()
-	w := httptest.NewRecorder()
-	r.registry.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	for line := range strings.Lines(w.Body.String()) {
-		if value, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "broker_answers_total{"+labels+"} "); ok {
-			return value
-		}
-	}
-	return "0"
+	return fmt.Sprint(metricstest.Value(t, r.registry, "broker_answers_total", labels))
 }
 
 // writeJSON answers status with the body text, as the broker's JSON writers do.

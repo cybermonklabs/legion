@@ -8,11 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // accessTestServices are the three services the access-word tests register, matching Legion's
@@ -200,7 +201,7 @@ func TestAPersonsWordGoesToThatPersonAlone(t *testing.T) {
 // file profile of its own name under profile:<name> with github-app-by-name.
 func TestAnAppByItsOwnNameIsRefusedAndNamesItsWords(t *testing.T) {
 	store := memory.New(aliceApp(policy.TierAgent))
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	cur := policytest.MeteredCurrent(t, store, registry, accessTestServices...)
 	set := cur.Get()
 

@@ -11,10 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls is Create's member-kind rule on a Dispatch
@@ -44,14 +46,14 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls(t *testing.T) {
 	// keeping is a client of a broker process keeping in svc's store, logging to logs and counting
 	// on registry; its clock stands still, so every read it makes falls in one minute whatever the
 	// box's load.
-	keeping := func(logs *logtest.Recorder, registry *metrics.Registry) *projectaccess.Client {
+	keeping := func(logs *logtest.Recorder, registry *prometheus.Registry) *projectaccess.Client {
 		client := projectaccess.New(dispatch.URL, dispatch.Account, nil)
 		now := time.Now()
 		client.UseClock(func() time.Time { return now })
 		client.Keep(svc.Store, slog.New(logs), registry)
 		return client
 	}
-	logs, registry := &logtest.Recorder{}, metrics.New()
+	logs, registry := &logtest.Recorder{}, prometheus.NewRegistry()
 	enrol := func(cred Credential, runtimeID string) error {
 		_, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: runtimeID, Thumbprint: "tp-" + runtimeID})
 		return err
@@ -67,7 +69,7 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls(t *testing.T) {
 	unchecked := func(t *testing.T, kept string) int {
 		t.Helper()
 		recorder := httptest.NewRecorder()
-		registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		series := `broker_member_kind_unchecked_total{kept="` + kept + `"} `
 		for sample := range strings.Lines(recorder.Body.String()) {
 			if value, ok := strings.CutPrefix(strings.TrimSpace(sample), series); ok {
@@ -84,7 +86,7 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls(t *testing.T) {
 	outsiderLogin := mintCredential(t, svc, str(outsider), nil, "outsider-laptop")
 	umaLogin := mintCredential(t, svc, str(unasked), nil, "uma-devbox")
 
-	svc.Projects = keeping(&logtest.Recorder{}, metrics.New())
+	svc.Projects = keeping(&logtest.Recorder{}, prometheus.NewRegistry())
 	if err := enrol(inesLogin, "ines-devbox-1"); err != nil || enrolled(t, inesLogin) != 1 {
 		t.Fatalf("Create under %s's machine login while Dispatch answers = %v with %d enrollments, want one", ines, err, enrolled(t, inesLogin))
 	}

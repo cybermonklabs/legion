@@ -46,6 +46,12 @@ The docs site's "Operating the broker" page
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
 
+`GET /metrics` on the `BROKER_METRICS_LISTEN_ADDR` port is served by the Prometheus client library.
+The broker passes its own registry to each package; it uses no default or shared global registry.
+The existing metric families keep their names, types, labels, help and histogram buckets.
+API and airlock answers carry `port=""`, which Prometheus stores as no port label; edge answers carry `port="edge"`.
+`GET /livez` on that port still reports the NATS auth service's liveness.
+
 `envoy-broker` with no argument serves.
 It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".

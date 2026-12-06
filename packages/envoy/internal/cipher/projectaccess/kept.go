@@ -14,9 +14,10 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // keepTimeout bounds the write of one answer to the Keeper, and keptReadTimeout the read of the
@@ -100,8 +101,8 @@ type keeping struct {
 	// kindUnchecked and projectUnchecked count the member-kind reads and the project reads
 	// answered from what was kept (broker_member_kind_unchecked_total and
 	// broker_project_visibility_unchecked_total); nil counts nothing.
-	kindUnchecked    *metrics.Counter
-	projectUnchecked *metrics.Counter
+	kindUnchecked    *prometheus.CounterVec
+	projectUnchecked *prometheus.CounterVec
 	// unkept is, for each person, the latest answer of the person route naming a kind other than
 	// full that no write has kept: while Dispatch cannot be asked it stands over an older kept
 	// answer, so a kind this process last read as not full is never served on an older full. It is
@@ -155,7 +156,7 @@ type keptNote struct {
 // broker_member_kind_unchecked_total and broker_project_visibility_unchecked_total are counted on
 // registry (nil counts nothing). It is set before c is first used, as UseClock is. A client never
 // given a keeper keeps nothing and fails every read Dispatch does not answer.
-func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registry) {
+func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry prometheus.Registerer) {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -171,10 +172,15 @@ func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registr
 		projectNoted:   map[accessKey]keptNote{},
 	}
 	if registry != nil {
-		kept.kindUnchecked = registry.NewCounter("broker_member_kind_unchecked_total",
-			"Member-kind reads the broker answered from the kind it kept for the person because Dispatch could not be asked, at most one a minute per person, by that kind: full, served; restricted, none, unreadable or stale (older than the serving bound), refused.")
-		kept.projectUnchecked = registry.NewCounter("broker_project_visibility_unchecked_total",
-			"Project reads of the request machine's person rule the broker answered from the answer it kept for the person and project because Dispatch could not be asked, at most one a minute per person and project, by that answer: public, visible or missing, served; not_visible, none, unreadable or stale (older than the serving bound), refused.")
+		kept.kindUnchecked = prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "broker_member_kind_unchecked_total",
+			Help: "Member-kind reads the broker answered from the kind it kept for the person because Dispatch could not be asked, at most one a minute per person, by that kind: full, served; restricted, none, unreadable or stale (older than the serving bound), refused.",
+		}, []string{"kept"})
+		kept.projectUnchecked = prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "broker_project_visibility_unchecked_total",
+			Help: "Project reads of the request machine's person rule the broker answered from the answer it kept for the person and project because Dispatch could not be asked, at most one a minute per person and project, by that answer: public, visible or missing, served; not_visible, none, unreadable or stale (older than the serving bound), refused.",
+		}, []string{"kept"})
+		registry.MustRegister(kept.kindUnchecked, kept.projectUnchecked)
 	}
 	c.kept = kept
 }
@@ -254,7 +260,9 @@ func (c *Client) keptKind(ctx context.Context, person string, cause error) (stri
 		kept = keptStale
 	}
 	if noted(c, c.kept.kindNoted, person, kept) {
-		c.kept.kindUnchecked.Inc([2]string{"kept", kept})
+		if c.kept.kindUnchecked != nil {
+			c.kept.kindUnchecked.WithLabelValues(kept).Inc()
+		}
 		switch kept {
 		case keptFull:
 			c.kept.log.Warn(KeptFullMessage, "person", person, "as_of", member.AsOf.UTC().Format(time.RFC3339Nano), "error", cause)
@@ -564,7 +572,9 @@ func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (A
 		kept = keptStale
 	}
 	if noted(c, c.kept.projectNoted, key, kept) {
-		c.kept.projectUnchecked.Inc([2]string{"kept", kept})
+		if c.kept.projectUnchecked != nil {
+			c.kept.projectUnchecked.WithLabelValues(kept).Inc()
+		}
 		switch kept {
 		case keptPublic, keptVisible, keptMissing:
 			c.kept.log.Warn(KeptProjectMessage, "person", key.person, "project", key.project, "kept", kept,

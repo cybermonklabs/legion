@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // edgeRequestMessage is the line the broker writes at INFO for each request its edge answers
@@ -34,7 +33,7 @@ const edgeIdleTimeout = 620 * time.Second
 // newEdgeServer is the edge's own server: edgeHandler over mux, on the read and write timeouts of
 // apiServer, the API port's server, since what the edge serves is the API's own handlers, and on
 // edgeIdleTimeout in place of the API's idle timeout.
-func newEdgeServer(mux http.Handler, answers *metrics.Counter, log *slog.Logger, apiServer *http.Server) *http.Server {
+func newEdgeServer(mux http.Handler, answers *answer.Metrics, log *slog.Logger, apiServer *http.Server) *http.Server {
 	return &http.Server{
 		Handler:           edgeHandler(mux, answers, log),
 		ReadHeaderTimeout: apiServer.ReadHeaderTimeout,
@@ -49,7 +48,7 @@ func newEdgeServer(mux http.Handler, answers *metrics.Counter, log *slog.Logger,
 // route; the request deadline around that; and, outermost, the edge's access log on log, so every
 // request a handler of the edge is handed writes its line, the 404 and 405 the mux answers and a
 // refusal before any route among them, with the status the broker answered with.
-func edgeHandler(mux http.Handler, answers *metrics.Counter, log *slog.Logger) http.Handler {
+func edgeHandler(mux http.Handler, answers *answer.Metrics, log *slog.Logger) http.Handler {
 	return edgeAccessLog(withRequestDeadline(answer.EdgeMiddleware(mux, answers), requestDeadline), log)
 }
 

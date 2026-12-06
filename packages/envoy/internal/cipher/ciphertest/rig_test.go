@@ -19,7 +19,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"golang.org/x/oauth2"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -248,7 +251,7 @@ func TestTheRigsRegistryServesThePolicysMetrics(t *testing.T) {
 	scrape := func(metric string) string {
 		t.Helper()
 		recorder := httptest.NewRecorder()
-		rig.Registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		promhttp.HandlerFor(rig.Registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		var samples strings.Builder
 		for line := range strings.Lines(recorder.Body.String()) {
 			if strings.HasPrefix(line, metric+"{") {
@@ -287,10 +290,10 @@ func TestTheRigsRegistryServesThePolicysMetrics(t *testing.T) {
 		}, `broker_policy_store_reads_total{read="describe"} 3` + "\n" + `broker_policy_store_reads_total{read="list"} 1` + "\n", ""},
 	} {
 		step.act()
-		if got := scrape("broker_policy_store_reads_total"); got != step.reads {
+		if got := scrape("broker_policy_store_reads_total"); !metricstest.Equal(t, got, step.reads) {
 			t.Fatalf("after %s the store reads are\n%s\nwant\n%s", step.name, got, step.reads)
 		}
-		if got := scrape("broker_unservable_secrets"); got != step.unservables {
+		if got := scrape("broker_unservable_secrets"); !metricstest.Equal(t, got, step.unservables) {
 			t.Fatalf("after %s broker_unservable_secrets reads\n%s\nwant\n%s", step.name, got, step.unservables)
 		}
 	}

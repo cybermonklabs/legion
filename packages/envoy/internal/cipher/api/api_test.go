@@ -27,6 +27,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
@@ -49,7 +51,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -95,7 +96,7 @@ type testServer struct {
 	// account off it.
 	ServiceLogins map[string]string
 	// registry is the server's own metrics, the answer recorder's broker_answers_total among them.
-	registry *metrics.Registry
+	registry *prometheus.Registry
 	// sessions is the store the enrollment route binds session names through
 	// (enroll.Service.Sessions). A test pairs two accounts on it (SetSessionPairs) before the
 	// server serves an enrollment, as cmd/cipherd reads BROKER_SESSION_ACCOUNT_PAIRS into it before
@@ -173,7 +174,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	// Behind the answer recorder (answer.Middleware), which cmd/cipherd wraps the mux in, inside
 	// withRequestDeadline, counting on a registry of the server's own, so every answer a test reads
 	// is the one a deployment sends.
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	handler := answer.MiddlewareOn(mux, answer.NewAnswers(registry), clk)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)

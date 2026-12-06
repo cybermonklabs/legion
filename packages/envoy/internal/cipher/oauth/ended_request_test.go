@@ -15,11 +15,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,7 +41,7 @@ func TestAnOAuthRequestThatEndedWritesNoFailureLine(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newFixture(t)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	answers := answer.NewAnswers(registry)
 	entered := make(chan struct{}, 1)
 	var live atomic.Bool
@@ -118,7 +120,7 @@ func TestAnOAuthRequestThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newFixture(t)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	answers := answer.NewAnswers(registry)
 	server := httptest.NewServer(answer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bound, cancel := context.WithTimeout(r.Context(), 100*time.Millisecond)
@@ -161,7 +163,7 @@ func TestAnExchangeThatEndedDuringItsKeyWaitWritesNoFailureLine(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newExchangeFixture(t, func(*oauth.Config) {})
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	answers := answer.NewAnswers(registry)
 	// The exchange runs hooks.Trade alone, and only on the trade of one of the broker's own access
 	// tokens, so a pod's trade needs no hook.
@@ -270,7 +272,7 @@ func TestAnOAuthRevocationThatEndedWritesNoFailureLine(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newFixture(t)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	answers := answer.NewAnswers(registry)
 	server := httptest.NewServer(answer.Middleware(http.HandlerFunc(f.provider.Revoke), answers))
 	t.Cleanup(server.Close)
@@ -344,7 +346,7 @@ func TestAnOAuthRevocationThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newFixture(t)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	answers := answer.NewAnswers(registry)
 	holdAccessTokens(t, f)
 	server := httptest.NewServer(answer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -370,9 +372,9 @@ func TestAnOAuthRevocationThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 }
 
 // answersSampled is the sum of registry's broker_answers_total samples whose labels hold labels.
-func answersSampled(registry *metrics.Registry, labels string) int {
+func answersSampled(registry *prometheus.Registry, labels string) int {
 	recorder := httptest.NewRecorder()
-	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	total := 0
 	for line := range strings.Lines(recorder.Body.String()) {
 		if !strings.HasPrefix(line, "broker_answers_total{") || !strings.Contains(line, labels) {

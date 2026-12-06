@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -377,7 +378,7 @@ func TestARevokeRecordsItsGenerationAndAnApprovalCheckedBeforeItIsRefused(t *tes
 func (ts *testServer) approvalsWithoutGeneration(t *testing.T) int {
 	t.Helper()
 	w := httptest.NewRecorder()
-	ts.registry.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	promhttp.HandlerFor(ts.registry, promhttp.HandlerOpts{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	for line := range strings.Lines(w.Body.String()) {
 		if value, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "broker_machine_login_approvals_without_generation_total "); ok {
 			n, err := strconv.Atoi(value)

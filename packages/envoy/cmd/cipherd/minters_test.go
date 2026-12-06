@@ -14,6 +14,10 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -21,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // appScope is the scope of a github-app profile of the one account that reads its repositories'
@@ -170,7 +173,7 @@ func TestTypeMintersShareOneRetryBudget(t *testing.T) {
 	}))
 	defer google.Close()
 	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
-	retry := secrets.NewRetry(metrics.New())
+	retry := secrets.NewRetry(prometheus.NewRegistry())
 	retry.Now = func() time.Time { return now }
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
 	minters := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: github.URL, AirlockTestGoogleTokenURL: google.URL}, nil, nil, nil, nil, nil, retry, nil, nil).Minters
@@ -207,7 +210,7 @@ func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 	defer service.Close()
 	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme-org": 7}, Answer: proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensFailOnce}})
 	service.AnswerWith(stand.Answer)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	retry := secrets.NewRetry(registry)
 	// The second attempt's jittered wait is the retry's own, which this row does not test, so the
 	// row takes it from the test: the attempt starts at once.
@@ -221,12 +224,12 @@ func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 		t.Fatalf("a github-app mint through one 503 = %q, %v; want acme-org's token", minted.Value, err)
 	}
 	recorder := httptest.NewRecorder()
-	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	for _, sample := range []string{
 		`broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1`,
 		`broker_mint_attempts_total{type="github-app",outcome="ok",attempt="2"} 1`,
 	} {
-		if !strings.Contains(recorder.Body.String(), sample+"\n") {
+		if !metricstest.Contains(t, recorder.Body.String(), sample+"\n") {
 			t.Errorf("the registry serves\n%s\nwant the sample %s", recorder.Body.String(), sample)
 		}
 	}
@@ -244,7 +247,7 @@ func TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub(t *testing.T) 
 	defer service.Close()
 	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme-org": 7}})
 	service.AnswerWith(stand.Answer)
-	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, nil, secrets.NewRetry(metrics.New()), nil, nil)
+	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, nil, secrets.NewRetry(prometheus.NewRegistry()), nil, nil)
 	giveBack := machine.GiveBacks[policy.TypeGitHubApp]
 	if giveBack == nil || len(machine.GiveBacks) != 1 {
 		t.Fatalf("the machine's GiveBacks hold %d types, github-app's %t; want github-app's alone", len(machine.GiveBacks), giveBack != nil)

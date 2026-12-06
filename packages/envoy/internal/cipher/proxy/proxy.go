@@ -44,6 +44,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
@@ -54,7 +55,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fold"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // readHeaderTimeout bounds how long a connection on this port may take to send the head of a
@@ -165,7 +165,7 @@ type Options struct {
 	// port writes is counted on under caller class airlock, beside the API port's answers; an
 	// answer net/http writes itself before any handler runs is counted nowhere. Nil counts
 	// nothing.
-	Answers *metrics.Counter
+	Answers *answer.Metrics
 	// Dial is how every upstream connection is made; nil is a net.Dialer. It is handed the
 	// address the proxy resolved and checked, never a host name, so a replacement of it
 	// cannot reach a name's second answer (address.go). A test replaces it.
@@ -268,7 +268,7 @@ type Server struct {
 
 	// answers is Options.Answers, which record counts each answer a handler of the port writes
 	// on.
-	answers *metrics.Counter
+	answers *answer.Metrics
 	// resolve answers the addresses a host has, the ones refuseLocalAddress reads. It is
 	// Options.Resolve, and net.DefaultResolver's lookup for a proxy given none.
 	resolve func(ctx context.Context, host string) ([]netip.Addr, error)

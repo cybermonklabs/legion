@@ -30,6 +30,7 @@ import (
 	"authelia.com/provider/oauth2"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/jackc/pgx/v5"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
@@ -40,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 var (
@@ -163,10 +163,15 @@ const ApprovalInFlightWindow = 50 * time.Second
 // carries no approver_session_generation, which only ApprovalInFlightWindow decides against a
 // replacement. Dispatch in this tree sends no approver fields, so every approve it relays is
 // counted; once a Dispatch that sends them is deployed everywhere and the counter stays at zero,
-// the fallback can come out.
-func NewApprovalsWithoutGeneration(r *metrics.Registry) *metrics.Counter {
-	return r.NewCounter("broker_machine_login_approvals_without_generation_total",
-		"Machine-login approves that carried no approver_session_generation, from a Dispatch that sends no approver fields; the no-generation fallback (machine.ApprovalInFlightWindow) comes out once it stays at zero.")
+// the fallback can come out. It is a vector of no labels, so its one series is written from the
+// first approve it counts, and a broker that counted none writes no sample.
+func NewApprovalsWithoutGeneration(r prometheus.Registerer) *prometheus.CounterVec {
+	approvals := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "broker_machine_login_approvals_without_generation_total",
+		Help: "Machine-login approves that carried no approver_session_generation, from a Dispatch that sends no approver fields; the no-generation fallback (machine.ApprovalInFlightWindow) comes out once it stays at zero.",
+	}, nil)
+	r.MustRegister(approvals)
+	return approvals
 }
 
 type Service struct {
@@ -215,7 +220,7 @@ type Service struct {
 
 	// ApprovalsWithoutGeneration counts each approve ApplyDecision is handed that carries no
 	// session generation (NewApprovalsWithoutGeneration); nil counts nothing.
-	ApprovalsWithoutGeneration *metrics.Counter
+	ApprovalsWithoutGeneration *prometheus.CounterVec
 }
 
 // jtiRetentionMargin is how long past a request object's expiry its jti is remembered, mirroring
@@ -480,8 +485,8 @@ func personLoginCheck(dpopJKT, scope string) func(record.RequestObject) error {
 // written once, on the credential (dispatch_scopes, migration 0053) and on the login's session
 // (decideDevice), and never change.
 func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bool, login, code string, account store.IssuerSubject, generation *int64, scopes *[]string) (state, credentialID string, err error) {
-	if approve && generation == nil {
-		s.ApprovalsWithoutGeneration.Inc()
+	if approve && generation == nil && s.ApprovalsWithoutGeneration != nil {
+		s.ApprovalsWithoutGeneration.WithLabelValues().Inc()
 	}
 	var denier serviceDenier
 	if !approve {

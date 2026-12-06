@@ -14,10 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -109,7 +111,7 @@ type federationRig struct {
 	minter    *secrets.AnthropicFederation
 	iam       *ciphertokentest.IAMStand
 	anthropic *anthropicStand
-	registry  *metrics.Registry
+	registry  *prometheus.Registry
 
 	mu  sync.Mutex
 	now time.Time
@@ -118,7 +120,7 @@ type federationRig struct {
 func newFederationRig(t *testing.T) *federationRig {
 	t.Helper()
 	ciphertokentest.NewMetadataStand(t)
-	r := &federationRig{iam: ciphertokentest.NewIAMStand(t), anthropic: newAnthropicStand(t), registry: metrics.New(), now: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
+	r := &federationRig{iam: ciphertokentest.NewIAMStand(t), anthropic: newAnthropicStand(t), registry: prometheus.NewRegistry(), now: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
 	identity := &ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: r.iam.Server.URL}
 	r.minter = &secrets.AnthropicFederation{
 		Accounts:      map[string]string{"FED_ADMIN": federationAccount},
@@ -298,7 +300,7 @@ func TestTheFederationExchangeIsSentOnce(t *testing.T) {
 	if exchanged := r.anthropic.requests(); len(exchanged) != 1 {
 		t.Fatalf("Anthropic got %d exchanges of a 503, want one", len(exchanged))
 	}
-	if samples := attemptSamples(r.registry); !strings.Contains(samples, `broker_mint_attempts_total{type="anthropic-federation",outcome="upstream",attempt="1"} 1`+"\n") ||
+	if samples := attemptSamples(r.registry); !metricstest.Contains(t, samples, `broker_mint_attempts_total{type="anthropic-federation",outcome="upstream",attempt="1"} 1`+"\n") ||
 		strings.Contains(samples, `attempt="2"`) {
 		t.Fatalf("the attempts counter holds\n%s\nwant one upstream attempt under anthropic-federation and no second", samples)
 	}

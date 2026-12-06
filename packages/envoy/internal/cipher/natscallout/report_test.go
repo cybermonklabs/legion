@@ -14,7 +14,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -87,7 +88,7 @@ func TestTheDropMetricMovesWhileTheLogIsStalled(t *testing.T) {
 	withRefusingBound(t, 0)
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	log, _ := startWithStalledLog(t, url, keys, Deps{Metrics: NewMetrics(registry)})
 	log.stalled.Store(true)
 
@@ -118,7 +119,7 @@ func TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick(t *testing.T) {
 	target, entered, release := holdDeliveries(t)
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	service := startService(t, url, keys, Deps{Metrics: NewMetrics(registry)}, Decide)
 	target.Store(service)
 

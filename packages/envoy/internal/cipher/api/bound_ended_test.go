@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -49,7 +51,7 @@ type boundAnswer struct {
 func (ts *testServer) outcomesCounted(t *testing.T, callerClass string) map[string]string {
 	t.Helper()
 	w := httptest.NewRecorder()
-	ts.registry.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	promhttp.HandlerFor(ts.registry, promhttp.HandlerOpts{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	got := map[string]string{}
 	for line := range strings.Lines(w.Body.String()) {
 		if !strings.HasPrefix(line, "broker_answers_total{") || !strings.Contains(line, `caller_class="`+callerClass+`"`) {

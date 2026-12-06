@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -127,7 +129,7 @@ func (ts *testServer) endedCounted(t *testing.T, callerClass, cancelledLabels st
 	t.Helper()
 	testwait.Until(t, "the ended call of "+callerClass+" to be counted", func() (struct{}, bool) {
 		w := httptest.NewRecorder()
-		ts.registry.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		promhttp.HandlerFor(ts.registry, promhttp.HandlerOpts{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		for line := range strings.Lines(w.Body.String()) {
 			if strings.HasPrefix(line, "broker_answers_total{") && strings.Contains(line, `caller_class="`+callerClass+`"`) &&
 				(strings.Contains(line, `outcome="cancelled"`) || strings.Contains(line, `outcome="failed"`)) {

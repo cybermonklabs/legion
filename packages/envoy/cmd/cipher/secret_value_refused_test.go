@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -97,7 +100,7 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 	scrape := func(metric string) string {
 		t.Helper()
 		answer := httptest.NewRecorder()
-		rig.Registry.Handler().ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		promhttp.HandlerFor(rig.Registry, promhttp.HandlerOpts{}).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		var samples strings.Builder
 		for line := range strings.Lines(answer.Body.String()) {
 			if strings.HasPrefix(line, metric+"{") {
@@ -147,7 +150,7 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 	if n := lines(policy.RefusedMessage); n != 1 {
 		t.Fatalf("the reread wrote %d %q lines for %s; want 1", n, policy.RefusedMessage, id)
 	}
-	if got := scrape("broker_unservable_secrets"); got != refusedSeries {
+	if got := scrape("broker_unservable_secrets"); !metricstest.Equal(t, got, refusedSeries) {
 		t.Fatalf("broker_unservable_secrets after the reread reads\n%s\nwant\n%s", got, refusedSeries)
 	}
 	if got := valueReadsCounted(); got != "1" {
@@ -164,7 +167,7 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 	if got := valueReadsCounted(); got != "1" {
 		t.Fatalf("after a reload the broker has read %s values; want still 1", got)
 	}
-	if got := scrape("broker_unservable_secrets"); got != refusedSeries {
+	if got := scrape("broker_unservable_secrets"); !metricstest.Equal(t, got, refusedSeries) {
 		t.Fatalf("broker_unservable_secrets after a reload reads\n%s\nwant\n%s", got, refusedSeries)
 	}
 

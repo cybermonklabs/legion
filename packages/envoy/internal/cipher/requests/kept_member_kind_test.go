@@ -19,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -26,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // keptProcess is one broker process's Dispatch client, keeping in a store: the lines it logs and
@@ -35,12 +37,12 @@ import (
 type keptProcess struct {
 	client   *projectaccess.Client
 	logs     *logtest.Recorder
-	registry *metrics.Registry
+	registry *prometheus.Registry
 }
 
 // newKeptProcess is a client of dispatch keeping its answers in st, as cmd/cipherd builds one.
 func newKeptProcess(dispatch *projectaccesstest.Server, st *store.Store) keptProcess {
-	p := keptProcess{client: projectaccess.New(dispatch.URL, dispatch.Account, nil), logs: &logtest.Recorder{}, registry: metrics.New()}
+	p := keptProcess{client: projectaccess.New(dispatch.URL, dispatch.Account, nil), logs: &logtest.Recorder{}, registry: prometheus.NewRegistry()}
 	now := time.Now()
 	p.client.UseClock(func() time.Time { return now })
 	p.client.Keep(st, slog.New(p.logs), p.registry)
@@ -57,7 +59,7 @@ func (p keptProcess) unchecked(t *testing.T, kept string) int {
 func (p keptProcess) sample(t *testing.T, metric, kept string) int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	p.registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	promhttp.HandlerFor(p.registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	series := metric + `{kept="` + kept + `"} `
 	for sample := range strings.Lines(recorder.Body.String()) {
 		if value, ok := strings.CutPrefix(strings.TrimSpace(sample), series); ok {

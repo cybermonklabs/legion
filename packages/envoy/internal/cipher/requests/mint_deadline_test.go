@@ -13,12 +13,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // mintAttemptTimeout is the timeout each attempt of a mint call runs under (secrets'
@@ -72,7 +75,7 @@ func TestAMintUnderTheReleasesBoundStartsNoRetryItCannotFinish(t *testing.T) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}))
 	defer google.Close()
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	retry := secrets.NewRetry(registry)
 	retry.Now = fake.Now
 	retry.Sleep = func(_ context.Context, wait time.Duration) error {
@@ -128,8 +131,8 @@ func TestAMintUnderTheReleasesBoundStartsNoRetryItCannotFinish(t *testing.T) {
 		t.Fatalf("the log holds\n%s\nwant a line that opens %q", loggedText(capture), want)
 	}
 	recorder := httptest.NewRecorder()
-	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if want := `broker_mint_attempts_total{type="google-login",outcome="upstream",attempt="2"} 1` + "\n"; !strings.Contains(recorder.Body.String(), want) || strings.Contains(recorder.Body.String(), `attempt="3"`) {
+	promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `broker_mint_attempts_total{type="google-login",outcome="upstream",attempt="2"} 1` + "\n"; !metricstest.Contains(t, recorder.Body.String(), want) || strings.Contains(recorder.Body.String(), `attempt="3"`) {
 		t.Fatalf("the registry serves\n%s\nwant %s and no attempt 3", recorder.Body.String(), want)
 	}
 }

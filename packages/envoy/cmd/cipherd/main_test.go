@@ -38,6 +38,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -1191,9 +1192,9 @@ func TestTheBrokerServesItsMetricsOnAPortOfItsOwn(t *testing.T) {
 	if after[`read="describe"`] != reads[`read="describe"`]+1 || after[`read="list"`] != reads[`read="list"`] {
 		t.Fatalf("one reread moved the store reads from %v to %v; want one more read=\"describe\" and no more read=\"list\"", reads, after)
 	}
-	unservable := scrapeMetric(t, metricsAddr, "broker_unservable_secrets")
-	if want := map[string]float64{`secret="example/agent-secrets/untagged-key",reason="owner-tag-malformed",owner=""`: 1}; !maps.Equal(unservable, want) {
-		t.Fatalf("broker_unservable_secrets reads %v; want the one refused secret alone, %v", unservable, want)
+	unservable := metricsScrape(t, metricsAddr)
+	if want := `broker_unservable_secrets{secret="example/agent-secrets/untagged-key",reason="owner-tag-malformed",owner=""} 1` + "\n"; strings.Count(unservable, "\nbroker_unservable_secrets{") != 1 || !metricstest.Contains(t, unservable, want) {
+		t.Fatalf("broker_unservable_secrets reads %s; want the one refused secret alone, %s", unservable, want)
 	}
 
 	for _, row := range []struct {
@@ -1249,9 +1250,9 @@ func TestTheBrokerRefusesUppercaseNamesWhenTheSwitchIsOff(t *testing.T) {
 		"BROKER_PROFILES_FILE=" + profilesFile(t, `{"profiles": []}`),
 		"BROKER_UPPERCASE_NAMES=off",
 	}})
-	unservable := scrapeMetric(t, broker.MetricsAddr(t), "broker_unservable_secrets")
-	if want := map[string]float64{`secret="example/agent-secrets/typesafe-api-key",reason="name-malformed",owner="shared"`: 1}; !maps.Equal(unservable, want) {
-		t.Fatalf("broker_unservable_secrets reads %v; want the uppercase secret alone, %v", unservable, want)
+	unservable := metricsScrape(t, broker.MetricsAddr(t))
+	if want := `broker_unservable_secrets{secret="example/agent-secrets/typesafe-api-key",reason="name-malformed",owner="shared"} 1` + "\n"; strings.Count(unservable, "\nbroker_unservable_secrets{") != 1 || !metricstest.Contains(t, unservable, want) {
+		t.Fatalf("broker_unservable_secrets reads %s; want the uppercase secret alone, %s", unservable, want)
 	}
 	if status, _, answer := broker.sessionReread(t, databaseURL, "TYPESAFE_API_KEY"); status != http.StatusOK || answer["served"] != false || answer["reason"] != policy.ReasonNameMalformed {
 		t.Errorf("a session's reread of TYPESAFE_API_KEY = status %d, %v; want it refused %s, as the load refuses it", status, answer, policy.ReasonNameMalformed)

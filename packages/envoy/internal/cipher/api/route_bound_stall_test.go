@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
@@ -172,7 +173,7 @@ type endedOutcomes struct{ cancelled, failed int }
 func (ts *testServer) endedOutcomes(t *testing.T) endedOutcomes {
 	t.Helper()
 	w := httptest.NewRecorder()
-	ts.registry.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	promhttp.HandlerFor(ts.registry, promhttp.HandlerOpts{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	var got endedOutcomes
 	for line := range strings.Lines(w.Body.String()) {
 		sample, ok := strings.CutPrefix(strings.TrimSpace(line), "broker_answers_total{")

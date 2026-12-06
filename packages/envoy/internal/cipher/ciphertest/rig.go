@@ -26,6 +26,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
@@ -46,7 +47,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -182,9 +182,9 @@ type Rig struct {
 	// registry: broker_policy_store_reads_total, counted from the first load on, and
 	// broker_unservable_secrets, registered once that load answered; and, for a Rig built
 	// WithDispatchAccess, the hold gate's broker_hold_unchecked_total and the Dispatch client's
-	// broker_member_kind_unchecked_total. A test reads them through Registry.Handler(), the scrape
-	// main serves.
-	Registry *metrics.Registry
+	// broker_member_kind_unchecked_total. A test reads them by gathering Registry or serving it
+	// through promhttp.HandlerFor, as main does.
+	Registry *prometheus.Registry
 	// Policy is the broker's live policy, for a test that reloads it as the broker's five-minute
 	// reload does (Refresh): the rig's own reload runs once an hour, so never within a test.
 	Policy *policy.Current
@@ -454,7 +454,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The loader serves a secret tagged with a project only where the broker can ask Dispatch
 	// whether that project is private, as main's does (policy.Loader.ProjectChecks).
 	// Its profiles are WithProfiles's file, or none.
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	// The Dispatch client keeps each person answer in this rig's store and counts on its registry,
 	// as main's does, before anything is built on it.
 	if config.projectAccess != nil {

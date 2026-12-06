@@ -16,21 +16,21 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -92,26 +92,15 @@ func connectAnswer(t *testing.T, r *rig, target string, headers ...string) proxy
 }
 
 // answersCounted is registry's broker_answers_total sample naming labels, 0 when it has none.
-func answersCounted(t *testing.T, registry *metrics.Registry, labels string) int {
+func answersCounted(t *testing.T, registry *prometheus.Registry, labels string) int {
 	t.Helper()
-	w := httptest.NewRecorder()
-	registry.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	for line := range strings.Lines(w.Body.String()) {
-		if value, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "broker_answers_total{"+labels+"} "); ok {
-			n, err := strconv.Atoi(value)
-			if err != nil {
-				t.Fatalf("broker_answers_total{%s} is no count: %q", labels, value)
-			}
-			return n
-		}
-	}
-	return 0
+	return int(metricstest.Value(t, registry, "broker_answers_total", labels))
 }
 
 // answersCountedReach waits for registry's sample naming labels to reach want: an answer is
 // counted once its handler returns, which for a streamed answer is after the client has read
 // it. A count past want fails the row.
-func answersCountedReach(t *testing.T, registry *metrics.Registry, labels string, want int) {
+func answersCountedReach(t *testing.T, registry *prometheus.Registry, labels string, want int) {
 	t.Helper()
 	got := testwait.Until(t, fmt.Sprintf("broker_answers_total{%s} to reach %d", labels, want), func() (int, bool) {
 		got := answersCounted(t, registry, labels)
@@ -147,7 +136,7 @@ const boundCaller = testGrantID + "@" + testEnrollID
 // is unset. The check that the table drove every site then leaves their sites out and logs them;
 // with a database every site counts.
 func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	answers := answer.NewAnswers(registry)
 	plain := func(t *testing.T) *rig { return newRig(t, Options{Answers: answers}) }
 	refused := fmt.Errorf("%w: AUTO_TOKEN", requests.ErrSecretNotInStore)
@@ -587,7 +576,7 @@ func TestAnAirlockRefusalLineStaysUnderOneLogEntryWhateverHostTheCallerNames(t *
 // each counted: the 200 of the CONNECT its client opened, and the call's own on the decrypted
 // connection.
 func TestEveryAnswerOfTheAirlockThatIsNoRefusalIsCountedAndWritesNoRecord(t *testing.T) {
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	answers := answer.NewAnswers(registry)
 	for _, row := range []struct {
 		name string

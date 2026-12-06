@@ -13,8 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -25,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -299,7 +302,7 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 	logged := policytest.CaptureLog(t)
 	// answers counts each answer the recorder sees, as the broker's own server does around this
 	// route.
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	answers := answer.NewAnswers(registry)
 
 	for _, ended := range []struct {
@@ -324,8 +327,8 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 		}
 	}
 	scrape := httptest.NewRecorder()
-	registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if want := `broker_answers_total{outcome="cancelled",code="HTTP_503",caller_class="session"} 2` + "\n"; !strings.Contains(scrape.Body.String(), want) {
+	promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `broker_answers_total{outcome="cancelled",code="HTTP_503",caller_class="session"} 2` + "\n"; !metricstest.Contains(t, scrape.Body.String(), want) {
 		t.Fatalf("the two rereads whose callers went away are counted\n%s\nwant %s", scrape.Body.String(), want)
 	}
 
@@ -366,7 +369,7 @@ func TestARereadThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	api.Register(mux, api.Deps{PublicURL: oneSessionBroker, Proof: verifier, Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t), NotifyReread: (&recordingNotifier{}).notify})
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	answers := answer.NewAnswers(registry)
 	logged := policytest.CaptureLog(t)
 
@@ -381,8 +384,8 @@ func TestARereadThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 		t.Fatalf("a reread whose store outlasted the request's bound: %d %s, logged %q; want 500 and the ERROR line", got.Code, strings.TrimSpace(got.Body.String()), logged.String())
 	}
 	scrape := httptest.NewRecorder()
-	registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if want := `broker_answers_total{outcome="failed",code="HTTP_500",caller_class="session"} 1` + "\n"; !strings.Contains(scrape.Body.String(), want) || strings.Contains(scrape.Body.String(), `outcome="cancelled"`) {
+	promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `broker_answers_total{outcome="failed",code="HTTP_500",caller_class="session"} 1` + "\n"; !metricstest.Contains(t, scrape.Body.String(), want) || strings.Contains(scrape.Body.String(), `outcome="cancelled"`) {
 		t.Fatalf("the reread that outlasted its bound is counted\n%s\nwant %s and nothing cancelled", scrape.Body.String(), want)
 	}
 }

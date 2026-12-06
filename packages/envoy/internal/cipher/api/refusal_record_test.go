@@ -15,9 +15,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -114,18 +113,7 @@ func (ts *testServer) sessionCall(t *testing.T, key *ecdsa.PrivateKey, enrollmen
 // answersCounted is ts's broker_answers_total sample naming labels, 0 when it has none.
 func (ts *testServer) answersCounted(t *testing.T, labels string) int {
 	t.Helper()
-	w := httptest.NewRecorder()
-	ts.registry.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	for line := range strings.Lines(w.Body.String()) {
-		if value, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "broker_answers_total{"+labels+"} "); ok {
-			n, err := strconv.Atoi(value)
-			if err != nil {
-				t.Fatalf("broker_answers_total{%s} is no count: %q", labels, value)
-			}
-			return n
-		}
-	}
-	return 0
+	return int(metricstest.Value(t, ts.registry, "broker_answers_total", labels))
 }
 
 // refusalRecords are the records under answer.RefusalMessage that name answerID, each attribute

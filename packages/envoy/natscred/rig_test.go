@@ -23,6 +23,9 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/require"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -31,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -51,7 +53,7 @@ type rig struct {
 	log *logtest.Buffer
 	// registry counts the service's decisions (natscallout.NewMetrics), which a test reads to see
 	// why a connection was refused: the log has only one line a minute of them.
-	registry *metrics.Registry
+	registry *prometheus.Registry
 
 	// settings and deps are the auth service's, which startService starts again after a stop.
 	settings natscallout.Settings
@@ -107,7 +109,7 @@ func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
 	listed, err := config.ParseNATSServices(services)
 	require.NoError(t, err)
 	log := &logtest.Buffer{}
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	deps.Log = slog.New(slog.NewTextHandler(log, nil))
 	deps.Metrics = natscallout.NewMetrics(registry)
 	r := &rig{
@@ -146,7 +148,7 @@ func (r *rig) stopService() { r.service.Close() }
 func (r *rig) refused(t *testing.T, label string) int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	r.registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	promhttp.HandlerFor(r.registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	total := 0
 	for _, line := range strings.Split(recorder.Body.String(), "\n") {
 		if !strings.HasPrefix(line, "broker_nats_callout_decisions_total{") || !strings.Contains(line, `outcome="refused",reason="`+label+`"}`) {

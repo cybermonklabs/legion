@@ -7,11 +7,13 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // pendingLine is the one line Current writes when it first finds the secret whose whole name in the
@@ -43,7 +45,7 @@ func TestASecretWithoutAValueIsPendingForItsFirstTenMinutes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		created := time.Now()
 		store := memory.New(createdWithoutValue("WAITING_KEY", created))
-		registry := metrics.New()
+		registry := prometheus.NewRegistry()
 		logged := policytest.CaptureLog(t)
 		cur := policytest.MeteredCurrent(t, store, registry)
 		id := policytest.ID("WAITING_KEY")
@@ -87,7 +89,7 @@ func TestASecretWithoutAValueIsPendingForItsFirstTenMinutes(t *testing.T) {
 		if want += refusedLine(id, policy.ReasonNoCurrentValue, owner, false, ""); logged.String() != want {
 			t.Fatalf("at the window's end: logged\n%s\nwant\n%s", logged, want)
 		}
-		if got, want := samplesOf(t, registry, "broker_unservable_secrets"), unservable(id, policy.ReasonNoCurrentValue, owner); got != want {
+		if got, want := samplesOf(t, registry, "broker_unservable_secrets"), unservable(id, policy.ReasonNoCurrentValue, owner); !metricstest.Equal(t, got, want) {
 			t.Fatalf("at the window's end: broker_unservable_secrets reads\n%s\nwant\n%s", got, want)
 		}
 	})

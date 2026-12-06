@@ -8,9 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/time/rate"
-
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // The retry's numbers. A mint runs inside the release of a grant, which its caller waits for
@@ -80,7 +79,7 @@ type Retry struct {
 	Draw func(ceiling time.Duration) time.Duration
 	// attempts counts each attempt in broker_mint_attempts_total by type, outcome and attempt;
 	// nil counts nothing. NewRetry sets it.
-	attempts *metrics.Counter
+	attempts *prometheus.CounterVec
 
 	// budget is the process-wide retry budget, built at the first draw (take), since a Retry is
 	// a struct a caller may build itself; once guards that build, and the limiter its own draws.
@@ -89,9 +88,13 @@ type Retry struct {
 }
 
 // NewRetry is the broker's Retry, counting its attempts on r as broker_mint_attempts_total.
-func NewRetry(r *metrics.Registry) *Retry {
-	return &Retry{attempts: r.NewCounter("broker_mint_attempts_total",
-		"Attempts of the calls the minters make upstream, by the secret's type, the outcome (ok, upstream, rate_limited, refused, cancelled) and the attempt's number (1 to 3).")}
+func NewRetry(r prometheus.Registerer) *Retry {
+	attempts := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "broker_mint_attempts_total",
+		Help: "Attempts of the calls the minters make upstream, by the secret's type, the outcome (ok, upstream, rate_limited, refused, cancelled) and the attempt's number (1 to 3).",
+	}, []string{"type", "outcome", "attempt"})
+	r.MustRegister(attempts)
+	return &Retry{attempts: attempts}
 }
 
 // MintAttempts is the attempts the upstream call a mint failed at made, which the broker's
@@ -193,10 +196,10 @@ func (r *Retry) startOnce(secretType string) *mintRetry {
 
 // count counts one attempt of a call in broker_mint_attempts_total.
 func (m *mintRetry) count(outcome string, attempt int) {
-	if m.retry == nil {
+	if m.retry == nil || m.retry.attempts == nil {
 		return
 	}
-	m.retry.attempts.Inc([2]string{"type", m.secretType}, [2]string{"outcome", outcome}, [2]string{"attempt", strconv.Itoa(attempt)})
+	m.retry.attempts.WithLabelValues(m.secretType, outcome, strconv.Itoa(attempt)).Inc()
 }
 
 // again reports whether a call whose attempt numbered attempt failed with err, a failure classify

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
@@ -50,12 +51,12 @@ func TestTheBinaryRecordsARefusalAndCountsEveryAnswer(t *testing.T) {
 		t.Errorf("the refusal's record quotes its message %q, or the refusal said none: %v", message, record)
 	}
 	refused := `outcome="refused",code="SECRET_NAME_INVALID",caller_class="public"`
-	if got := scrapeMetric(t, metricsAddr, "broker_answers_total")[refused]; got != 1 {
+	if got := metricstest.ValueOf(t, metricsScrape(t, metricsAddr), "broker_answers_total", refused); got != 1 {
 		t.Errorf("broker_answers_total{%s} = %v after one such refusal; want 1", refused, got)
 	}
 
 	served := `outcome="served",code="HTTP_202",caller_class="public"`
-	before := scrapeMetric(t, metricsAddr, "broker_answers_total")[served]
+	before := metricstest.ValueOf(t, metricsScrape(t, metricsAddr), "broker_answers_total", served)
 	status, header, body = post(t, "http://"+broker.Addr+"/v1/secrets/NO_SUCH_SECRET/reread")
 	absent := header.Get(answer.Header)
 	if status != http.StatusAccepted || body["accepted"] != true || body["reason"] != api.RereadAcceptedReason || len(body) != 2 || len(absent) != 32 {
@@ -71,7 +72,7 @@ func TestTheBinaryRecordsARefusalAndCountsEveryAnswer(t *testing.T) {
 	if found := recordsWith(broker.Log(), answer.RefusalMessage, map[string]any{"answer_id": id}); len(found) != 1 {
 		t.Errorf("the refusal wrote %d records; want 1: %v", len(found), found)
 	}
-	if got := scrapeMetric(t, metricsAddr, "broker_answers_total")[served]; got != before+1 {
+	if got := metricstest.ValueOf(t, metricsScrape(t, metricsAddr), "broker_answers_total", served); got != before+1 {
 		t.Errorf("broker_answers_total{%s} went from %v to %v over the absent reread; want one more", served, before, got)
 	}
 }

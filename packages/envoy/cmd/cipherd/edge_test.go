@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -608,10 +609,9 @@ func TestTheEdgesGateRefusalsAreCountedAndWriteNoLine(t *testing.T) {
 		t.Errorf("the edge wrote %d refusal lines, want 1, the device login's own refusal %s: %v", len(lines), controlID, lines)
 	}
 	samples := map[string]string{}
-	for line := range strings.Lines(metricsScrape(t, broker.MetricsAddr(t))) {
-		if strings.HasPrefix(line, `broker_answers_total{outcome="refused",code="`) && strings.Contains(line, `port="edge"`) {
-			code, _, _ := strings.Cut(strings.TrimPrefix(line, `broker_answers_total{outcome="refused",code="`), `"`)
-			samples[code] = strings.TrimSpace(line[strings.LastIndexByte(line, ' ')+1:])
+	for _, sample := range metricstest.Samples(t, metricsScrape(t, broker.MetricsAddr(t))) {
+		if sample.Metric["__name__"] == "broker_answers_total" && sample.Metric["outcome"] == "refused" && sample.Metric["port"] == "edge" {
+			samples[string(sample.Metric["code"])] = strconv.FormatFloat(float64(sample.Value), 'g', -1, 64)
 		}
 	}
 	if want := map[string]string{"EDGE_WORKSPACE_LOGIN": "1", "REQUEST_INVALID": "3", "EDGE_GRANT_REFUSED": "1"}; !maps.Equal(samples, want) {

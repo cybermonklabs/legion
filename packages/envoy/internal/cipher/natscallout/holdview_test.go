@@ -17,10 +17,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testpool"
@@ -91,7 +92,7 @@ func (s *holdStub) called() int {
 
 // holdUnknownGauge is broker_nats_callout_hold_unknown's value as registry renders it, or "" for
 // none.
-func holdUnknownGauge(t *testing.T, registry *metrics.Registry) string {
+func holdUnknownGauge(t *testing.T, registry *prometheus.Registry) string {
 	t.Helper()
 	for _, line := range strings.Split(scrape(t, registry), "\n") {
 		if value, ok := strings.CutPrefix(line, "broker_nats_callout_hold_unknown "); ok {
@@ -146,7 +147,7 @@ func TestTheHoldViewMapsEveryReading(t *testing.T) {
 		{"a known reading after an unknown one", []step{unknown(holdAnswer{err: refused}), known(5, natsgrant.OperatorPhasePrepare)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			registry := metrics.New()
+			registry := prometheus.NewRegistry()
 			stub := &holdStub{}
 			view := NewHoldView(stub.read, signer.HoldKeys, nil, NewMetrics(registry))
 			for index, step := range row.steps {
@@ -164,7 +165,7 @@ func TestTheHoldViewMapsEveryReading(t *testing.T) {
 		})
 	}
 	t.Run("no read: the setting off", func(t *testing.T) {
-		registry := metrics.New()
+		registry := prometheus.NewRegistry()
 		view := NewHoldView(nil, signer.HoldKeys, nil, NewMetrics(registry))
 		require.Nil(t, view, "a view over no read is the setting off, which is no view")
 		phase, known := view.State(t.Context())
@@ -364,7 +365,7 @@ func TestAnUnsignedOrReplayedHoldRowReadsUnknown(t *testing.T) {
 	pool, schema := holdPool(t)
 	table := holdTable{pool: pool, signer: newHoldSigner(t)}
 	now := time.Now()
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	read := func(ctx context.Context) (natshold.Reading, bool, error) { return natshold.Read(ctx, pool, schema) }
 	running := Deps{
 		ServiceToken: serviceTokens(map[string]platformToken{"listener-token": {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)}}),

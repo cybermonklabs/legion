@@ -280,6 +280,7 @@ packages/envoy:
       - cipherclient
       - internal/cipher/ciphertest/requestseed
       - internal/cipher/ciphertest/podclient
+      - internal/cipher/ciphertest/metricstest
       - internal/cipher/dispatchread
       - internal/cipher/enroll/enrolltest
       - internal/cipher/groups/groupstest

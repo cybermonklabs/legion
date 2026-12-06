@@ -17,8 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,9 +66,9 @@ func (c *retryClock) slept() []time.Duration {
 
 // testRetry is a Retry on a clock the test sets, drawing its jitter with draw (the real draw when
 // nil), and counting its attempts on a registry of its own.
-func testRetry(draw func(time.Duration) time.Duration) (*secrets.Retry, *retryClock, *metrics.Registry) {
+func testRetry(draw func(time.Duration) time.Duration) (*secrets.Retry, *retryClock, *prometheus.Registry) {
 	clock := &retryClock{now: time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)}
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	retry := secrets.NewRetry(registry)
 	retry.Now, retry.Sleep, retry.Draw = clock.Now, clock.Sleep, draw
 	return retry, clock, registry
@@ -78,9 +81,9 @@ func atTheTop(ceiling time.Duration) time.Duration { return ceiling }
 func atTheBottom(time.Duration) time.Duration { return 0 }
 
 // attemptSamples is every sample of broker_mint_attempts_total the registry serves.
-func attemptSamples(registry *metrics.Registry) string {
+func attemptSamples(registry *prometheus.Registry) string {
 	recorder := httptest.NewRecorder()
-	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	var samples strings.Builder
 	for line := range strings.Lines(recorder.Body.String()) {
 		if strings.HasPrefix(line, "broker_mint_attempts_total{") {
@@ -235,7 +238,7 @@ func TestMintCallRetriesA503TwiceAndMintsAtTheThird(t *testing.T) {
 				`broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="2"} 1`,
 				`broker_mint_attempts_total{type="github-app",outcome="ok",attempt="3"} 1`,
 			} {
-				if !strings.Contains(samples, sample+"\n") {
+				if !metricstest.Contains(t, samples, sample+"\n") {
 					t.Errorf("the attempts counter holds\n%s\nwant the sample %s", samples, sample)
 				}
 			}
@@ -301,7 +304,7 @@ func TestMintCallRetriesWhatItsClassifierRetries(t *testing.T) {
 			samples := attemptSamples(registry)
 			for number, outcome := range tc.outcomes {
 				sample := `broker_mint_attempts_total{type="github-app",outcome="` + outcome + `",attempt="` + strconv.Itoa(number+1) + `"} 1`
-				if !strings.Contains(samples, sample+"\n") {
+				if !metricstest.Contains(t, samples, sample+"\n") {
 					t.Errorf("the attempts counter holds\n%s\nwant the sample %s", samples, sample)
 				}
 			}
@@ -365,7 +368,7 @@ func TestMintCallRetriesATransportFailure(t *testing.T) {
 	if waits := clock.slept(); !slices.Equal(waits, []time.Duration{2 * time.Second}) {
 		t.Fatalf("the mint waited %v; want one wait at the first ceiling", waits)
 	}
-	if samples := attemptSamples(registry); !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1`+"\n") {
+	if samples := attemptSamples(registry); !metricstest.Contains(t, samples, `broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1`+"\n") {
 		t.Fatalf("the attempts counter holds\n%s\nwant the transport failure as attempt 1's upstream outcome", samples)
 	}
 }
@@ -409,7 +412,7 @@ func TestMintCallTriesACancelledContextOnce(t *testing.T) {
 	if waits := clock.slept(); len(waits) != 0 {
 		t.Fatalf("the mint waited %v; want no wait", waits)
 	}
-	if samples := attemptSamples(registry); !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",outcome="cancelled",attempt="1"} 1`+"\n") {
+	if samples := attemptSamples(registry); !metricstest.Contains(t, samples, `broker_mint_attempts_total{type="github-app",outcome="cancelled",attempt="1"} 1`+"\n") {
 		t.Fatalf("the attempts counter holds\n%s\nwant attempt 1 counted as cancelled", samples)
 	}
 }
@@ -441,7 +444,7 @@ func TestAMintsTransportFailureWhileItsContextLivesIsTheUpstreams(t *testing.T) 
 	if class := secrets.MintErrorClass(err); err == nil || class != "upstream" {
 		t.Fatalf("Mint whose every token call failed while its context lives = %v, of class %q; want an upstream failure", err, class)
 	}
-	if samples := attemptSamples(registry); strings.Contains(samples, `outcome="cancelled"`) || !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1`+"\n") {
+	if samples := attemptSamples(registry); strings.Contains(samples, `outcome="cancelled"`) || !metricstest.Contains(t, samples, `broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1`+"\n") {
 		t.Fatalf("the attempts counter holds\n%s\nwant the attempts counted upstream and none cancelled", samples)
 	}
 }
@@ -487,7 +490,7 @@ func TestAMintCallItsDeadlineEndsIsTheUpstreams(t *testing.T) {
 	if waits := clock.slept(); len(waits) != 0 {
 		t.Fatalf("the mint waited %v; want no wait", waits)
 	}
-	if samples := attemptSamples(registry); strings.Contains(samples, `outcome="cancelled"`) || !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1`+"\n") {
+	if samples := attemptSamples(registry); strings.Contains(samples, `outcome="cancelled"`) || !metricstest.Contains(t, samples, `broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1`+"\n") {
 		t.Fatalf("the attempts counter holds\n%s\nwant attempt 1 counted upstream and none cancelled", samples)
 	}
 }
@@ -605,7 +608,7 @@ func TestMintCallMakesItsFirstAttemptWhateverTheDeadlineLeaves(t *testing.T) {
 	if waits := clock.slept(); len(waits) != 0 {
 		t.Fatalf("the mint waited %v; want no wait", waits)
 	}
-	if samples := attemptSamples(registry); !strings.Contains(samples, `broker_mint_attempts_total{type="google-login",outcome="upstream",attempt="1"} 1`+"\n") || strings.Contains(samples, `attempt="2"`) {
+	if samples := attemptSamples(registry); !metricstest.Contains(t, samples, `broker_mint_attempts_total{type="google-login",outcome="upstream",attempt="1"} 1`+"\n") || strings.Contains(samples, `attempt="2"`) {
 		t.Fatalf("the attempts counter holds\n%s\nwant attempt 1 counted upstream and no attempt 2", samples)
 	}
 }
@@ -669,7 +672,7 @@ func TestMintCallRetriesOnlyWhenTheDeadlineHoldsTheWaitAndAnAttempt(t *testing.T
 			}
 			samples := attemptSamples(registry)
 			last := `broker_mint_attempts_total{type="google-login",outcome="upstream",attempt="` + strconv.Itoa(tc.attempts) + `"} 1`
-			if !strings.Contains(samples, last+"\n") || strings.Contains(samples, `attempt="`+strconv.Itoa(tc.attempts+1)+`"`) {
+			if !metricstest.Contains(t, samples, last+"\n") || strings.Contains(samples, `attempt="`+strconv.Itoa(tc.attempts+1)+`"`) {
 				t.Fatalf("the attempts counter holds\n%s\nwant the sample %s and no later attempt", samples, last)
 			}
 		})
@@ -741,7 +744,7 @@ func TestGoogleMintersRetryA503AndAnswerInvalidGrantAtOnce(t *testing.T) {
 			if sent[0].body == "" || sent[1].body != sent[0].body {
 				t.Fatalf("the two attempts sent %q and %q; want the one body twice", sent[0].body, sent[1].body)
 			}
-			if samples := attemptSamples(registry); !strings.Contains(samples, `broker_mint_attempts_total{type="`+tc.secretType+`",outcome="ok",attempt="2"} 1`+"\n") {
+			if samples := attemptSamples(registry); !metricstest.Contains(t, samples, `broker_mint_attempts_total{type="`+tc.secretType+`",outcome="ok",attempt="2"} 1`+"\n") {
 				t.Fatalf("the attempts counter holds\n%s\nwant attempt 2's ok under type %s", samples, tc.secretType)
 			}
 		})
@@ -762,7 +765,7 @@ func TestRetryBudgetStopsManyMintsFailingAtOnce(t *testing.T) {
 	defer server.Close()
 	var mu sync.Mutex
 	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
-	retry := secrets.NewRetry(metrics.New())
+	retry := secrets.NewRetry(prometheus.NewRegistry())
 	retry.Now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
 	mint := func() error {

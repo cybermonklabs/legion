@@ -35,6 +35,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -529,10 +530,9 @@ func TestARevokeWhoseCallerHungUpWritesNothingAndNoErrorLine(t *testing.T) {
 	if after := ts.writtenRows(t); !slices.Equal(after, before) {
 		t.Fatalf("rows written = %v after the revoke whose caller hung up, want %v as before", after, before)
 	}
-	scrape := httptest.NewRecorder()
-	ts.registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if want := `broker_answers_total{outcome="cancelled"`; !strings.Contains(scrape.Body.String(), want) {
-		t.Fatalf("the revoke whose caller hung up was not counted cancelled:\n%s", scrape.Body.String())
+	samples := metricstest.Text(t, ts.registry, "broker_answers_total")
+	if want := `outcome="cancelled"`; !strings.Contains(samples, want) {
+		t.Fatalf("the revoke whose caller hung up was not counted cancelled:\n%s", samples)
 	}
 }
 
@@ -595,10 +595,9 @@ func TestARevokeWhoseCallerHungUpAfterTheMemberKindReadWritesNoErrorLine(t *test
 	if after := ts.writtenRows(t); !slices.Equal(after, before) {
 		t.Fatalf("rows written = %v after the revoke whose caller hung up, want %v as before", after, before)
 	}
-	scrape := httptest.NewRecorder()
-	ts.registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if want := `broker_answers_total{outcome="cancelled"`; !strings.Contains(scrape.Body.String(), want) {
-		t.Fatalf("the revoke whose caller hung up after the member-kind read was not counted cancelled:\n%s", scrape.Body.String())
+	samples := metricstest.Text(t, ts.registry, "broker_answers_total")
+	if want := `outcome="cancelled"`; !strings.Contains(samples, want) {
+		t.Fatalf("the revoke whose caller hung up after the member-kind read was not counted cancelled:\n%s", samples)
 	}
 }
 

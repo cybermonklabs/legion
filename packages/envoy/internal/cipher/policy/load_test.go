@@ -14,12 +14,14 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -514,10 +516,10 @@ func TestLoadOneMakesNoCallForAnIDPastSecretsManagersNameLimit(t *testing.T) {
 
 // samplesOf is every sample of metric the registry serves, one per line in the order the scrape
 // writes them.
-func samplesOf(t *testing.T, registry *metrics.Registry, metric string) string {
+func samplesOf(t *testing.T, registry *prometheus.Registry, metric string) string {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	var samples strings.Builder
 	for line := range strings.Lines(recorder.Body.String()) {
 		if strings.HasPrefix(line, metric+"{") {
@@ -534,7 +536,7 @@ func samplesOf(t *testing.T, registry *metrics.Registry, metric string) string {
 // makes no call and counts nothing.
 func TestLoadCountsEachStoreReadByWhatItRead(t *testing.T) {
 	store := &failingSecrets{Store: memory.New(policytest.Secret("SERVED", owner, policy.TierAgent, "v"))}
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	loader := policy.Loader{Store: store, Prefix: policytest.Prefix, StoreReads: policy.NewStoreReads(registry)}
 	ctx := context.Background()
 

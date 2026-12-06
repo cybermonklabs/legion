@@ -663,7 +663,7 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 	var cut error
 	outcomes := make([]valueOutcome, 0, len(reads))
 	for _, read := range reads {
-		c.loader.StoreReads.Inc(readValue)
+		c.loader.countRead(readValue)
 		value, err := c.loader.Store.Read(ctx, read.source, secretstore.ReadOptions{})
 		if err != nil && ctx.Err() != nil {
 			cut = ctx.Err()

@@ -14,12 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/metricstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -528,7 +531,7 @@ func TestAFailedMintsLineNamesItsAttempts(t *testing.T) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}))
 	defer google.Close()
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	retry := secrets.NewRetry(registry)
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
 	machine.Minters = map[string]Minter{
@@ -549,8 +552,8 @@ func TestAFailedMintsLineNamesItsAttempts(t *testing.T) {
 		t.Fatalf("the log holds\n%s\nwant a line that opens %q", loggedText(capture), want)
 	}
 	recorder := httptest.NewRecorder()
-	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if want := `broker_mint_attempts_total{type="google-login",outcome="upstream",attempt="3"} 1` + "\n"; !strings.Contains(recorder.Body.String(), want) {
+	promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `broker_mint_attempts_total{type="google-login",outcome="upstream",attempt="3"} 1` + "\n"; !metricstest.Contains(t, recorder.Body.String(), want) {
 		t.Fatalf("the registry serves\n%s\nwant %s", recorder.Body.String(), want)
 	}
 }
@@ -582,7 +585,7 @@ func TestAMintWhoseReleaseEndedWritesNoFailureLine(t *testing.T) {
 		}
 	}))
 	defer google.Close()
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	retry := secrets.NewRetry(registry)
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
 	machine.Minters = map[string]Minter{
@@ -601,8 +604,8 @@ func TestAMintWhoseReleaseEndedWritesNoFailureLine(t *testing.T) {
 		t.Fatalf("a release whose context ended logged a mint failure:\n%s", loggedText(capture))
 	}
 	recorder := httptest.NewRecorder()
-	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if want := `broker_mint_attempts_total{type="google-login",outcome="cancelled",attempt="1"} 1` + "\n"; !strings.Contains(recorder.Body.String(), want) {
+	promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `broker_mint_attempts_total{type="google-login",outcome="cancelled",attempt="1"} 1` + "\n"; !metricstest.Contains(t, recorder.Body.String(), want) {
 		t.Fatalf("the registry serves\n%s\nwant %s", recorder.Body.String(), want)
 	}
 }
@@ -629,7 +632,7 @@ func TestAMintThatPassesItsReleasesBoundIsAnUpstreamFailure(t *testing.T) {
 		}
 	}))
 	defer google.Close()
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	retry := secrets.NewRetry(registry)
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
 	machine.Minters = map[string]Minter{
@@ -653,8 +656,8 @@ func TestAMintThatPassesItsReleasesBoundIsAnUpstreamFailure(t *testing.T) {
 		t.Fatalf("the log holds\n%s\nwant a line that opens %q", loggedText(capture), want)
 	}
 	recorder := httptest.NewRecorder()
-	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if want := `broker_mint_attempts_total{type="google-login",outcome="upstream",attempt="1"} 1` + "\n"; !strings.Contains(recorder.Body.String(), want) || strings.Contains(recorder.Body.String(), `outcome="cancelled"`) {
+	promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `broker_mint_attempts_total{type="google-login",outcome="upstream",attempt="1"} 1` + "\n"; !metricstest.Contains(t, recorder.Body.String(), want) || strings.Contains(recorder.Body.String(), `outcome="cancelled"`) {
 		t.Fatalf("the registry serves\n%s\nwant %s and nothing cancelled", recorder.Body.String(), want)
 	}
 }

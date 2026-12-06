@@ -17,10 +17,12 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -175,7 +177,7 @@ func TestABudgetSpentWaitingForASlotNamesTheWait(t *testing.T) {
 	}
 	log := &logtest.Buffer{}
 	deps.Log = slog.New(slog.NewTextHandler(log, nil))
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	deps.Metrics = NewMetrics(registry)
 	// The holder keeps the one slot until the waiter's refusal is counted, so the waiter's is the
 	// first refusal, whose detail the reporter's line carries (report).
@@ -220,7 +222,7 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	holder, extra := newSession(t, "ses_holder", 15*time.Minute), newSession(t, "ses_extra", 15*time.Minute)
 	waiters := sessionsNamed(t, "ses_waiting", 2)
 	log := &logtest.Buffer{}
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	deps := Deps{Introspect: introspector(append([]*session{holder, extra}, waiters...)...), Log: slog.New(slog.NewTextHandler(log, nil)), Metrics: NewMetrics(registry)}
 	holding, release := make(chan struct{}), make(chan struct{})
 	service := startService(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
@@ -286,7 +288,7 @@ func TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute(t *testing.T
 	var asked atomic.Int32
 	introspect := introspector(dropped)
 	log := &logtest.Buffer{}
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	deps := Deps{
 		Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 			asked.Add(1)
@@ -620,7 +622,7 @@ func TestARequestTheHubHasGivenUpOnIsDroppedWhateverTheBrokersClockReads(t *test
 			var asked atomic.Int32
 			introspect := introspector(live, late)
 			log := &logtest.Buffer{}
-			registry := metrics.New()
+			registry := prometheus.NewRegistry()
 			deps := Deps{
 				Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 					asked.Add(1)
@@ -669,10 +671,10 @@ func TestARequestTheHubHasGivenUpOnIsDroppedWhateverTheBrokersClockReads(t *test
 }
 
 // scrape is registry's whole Prometheus text, as the broker's metrics port serves it.
-func scrape(t *testing.T, registry *metrics.Registry) string {
+func scrape(t *testing.T, registry *prometheus.Registry) string {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	return recorder.Body.String()
 }
 
@@ -689,7 +691,7 @@ func TestARequestDroppedPastThePendingLimitIsCounted(t *testing.T) {
 	target, entered, release := holdDeliveries(t)
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	service := startService(t, url, keys, Deps{Metrics: NewMetrics(registry)}, Decide)
 	target.Store(service)
 

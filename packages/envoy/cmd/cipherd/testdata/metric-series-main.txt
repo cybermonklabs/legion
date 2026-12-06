@@ -1,0 +1,13 @@
+broker_answers_total counter {caller_class,code,outcome,port}
+broker_answers_total counter {caller_class,code,outcome}
+broker_hold_unchecked_total counter {last_answer}
+broker_machine_login_approvals_without_generation_total counter {}
+broker_member_kind_unchecked_total counter {kept}
+broker_mint_attempts_total counter {attempt,outcome,type}
+broker_nats_callout_decisions_total counter {kind,outcome,reason}
+broker_nats_callout_dropped_total counter {reason}
+broker_nats_callout_hold_unknown gauge {}
+broker_nats_callout_seconds histogram {}
+broker_policy_store_reads_total counter {read}
+broker_project_visibility_unchecked_total counter {kept}
+broker_unservable_secrets gauge {owner,reason,secret}

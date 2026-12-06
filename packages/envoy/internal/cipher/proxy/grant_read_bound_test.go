@@ -27,6 +27,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -34,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -195,7 +196,7 @@ func airlockAnswers(outcome, code string) string {
 // countedOnceAs fails t unless registry counts the proxy's one answer under code once, as outcome,
 // and never as other. The proxy counts an answer once its handler returns, which is after the line
 // a row waits on, so this waits for the first count under either outcome.
-func countedOnceAs(t *testing.T, registry *metrics.Registry, code, outcome, other string) {
+func countedOnceAs(t *testing.T, registry *prometheus.Registry, code, outcome, other string) {
 	t.Helper()
 	counts := testwait.Until(t, "the proxy to count its "+code+" answer", func() ([2]int, bool) {
 		counts := [2]int{answersCounted(t, registry, airlockAnswers(outcome, code)), answersCounted(t, registry, airlockAnswers(other, code))}
@@ -228,7 +229,7 @@ func TestAProxyBuiltAsTheBrokerBuildsItBoundsItsGrantReadsAtTheReleaseDeadline(t
 func TestAGrantReadWhoseCallerWentAwayWritesNoError(t *testing.T) {
 	t.Parallel()
 	grants := newStalledGrants(1)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	r := newRig(t, Options{Grants: grants, Answers: answer.NewAnswers(registry)})
 	client := r.client(workerPlaceholder)
 	ctx, leave := context.WithCancel(testwait.Context(t))
@@ -269,7 +270,7 @@ func TestAGrantReadWhoseCallerWentAwayWritesNoError(t *testing.T) {
 func TestAGrantReadPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
 	grants := newStalledGrants(1)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	r := newRig(t, Options{Grants: grants, Answers: answer.NewAnswers(registry)})
 	r.proxy.grantReadBound = shortBound
 	reply, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder)
@@ -312,7 +313,7 @@ func connectHeld(t *testing.T, r *rig) net.Conn {
 func TestAHoldCheckWhoseCallerWentAwayWritesNoError(t *testing.T) {
 	t.Parallel()
 	gate, keeper := stalledHold(t)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	r := newRig(t, Options{Hold: gate, Answers: answer.NewAnswers(registry)})
 	r.grants.setConnection(workerPlaceholder, heldConnection())
 	conn := connectHeld(t, r)
@@ -332,7 +333,7 @@ func TestAHoldCheckWhoseCallerWentAwayWritesNoError(t *testing.T) {
 func TestAHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
 	gate, _ := stalledHold(t)
-	registry := metrics.New()
+	registry := prometheus.NewRegistry()
 	r := newRig(t, Options{Hold: gate, Answers: answer.NewAnswers(registry)})
 	r.proxy.grantReadBound = shortBound
 	r.grants.setConnection(workerPlaceholder, heldConnection())

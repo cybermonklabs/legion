@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
@@ -31,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // The two people of the hold's rows: ada, whom Dispatch holds once a row says so, and bob, whom it
@@ -116,7 +117,7 @@ type heldRig struct {
 	store     *store.Store
 	clock     *testClock
 	account   *standInAccount
-	registry  *metrics.Registry
+	registry  *prometheus.Registry
 	accepts   atomic.Int64
 	stand     *heldStand
 	heldWords string
@@ -125,7 +126,7 @@ type heldRig struct {
 // newHeldRig builds the rig with ada's grant and bob's, the proxy counting its answers on answers,
 // broker_answers_total on registry, which it makes there when answers is nil: a table that counts
 // many rigs' answers on one counter hands its own.
-func newHeldRig(t *testing.T, registry *metrics.Registry, answers *metrics.Counter) *heldRig {
+func newHeldRig(t *testing.T, registry *prometheus.Registry, answers *answer.Metrics) *heldRig {
 	t.Helper()
 	return newHeldRigWith(t, registry, answers, false)
 }
@@ -135,7 +136,7 @@ func newHeldRig(t *testing.T, registry *metrics.Registry, answers *metrics.Count
 // person only on an answer with a deadline, so the stand-in then answers ada not held until a day
 // after the rig's clock starts, and bob until two days after, as an IAP deployment's Dispatch
 // answers each person with their last active Workspace Directory answer plus 24 hours.
-func newHeldRigWith(t *testing.T, registry *metrics.Registry, answers *metrics.Counter, requireDeadline bool) *heldRig {
+func newHeldRigWith(t *testing.T, registry *prometheus.Registry, answers *answer.Metrics, requireDeadline bool) *heldRig {
 	t.Helper()
 	if answers == nil {
 		answers = answer.NewAnswers(registry)
@@ -493,7 +494,7 @@ func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 			status: http.StatusServiceUnavailable, code: "HOLD_UNCHECKABLE", words: unkeptHeldAnswer, refusedTo: "after the unkept hold"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			h := newHeldRig(t, metrics.New(), nil)
+			h := newHeldRig(t, prometheus.NewRegistry(), nil)
 			ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
 			bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
 
@@ -522,7 +523,7 @@ func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 	}
 
 	t.Run("Dispatch refuses the broker's own account", func(t *testing.T) {
-		h := newHeldRig(t, metrics.New(), nil)
+		h := newHeldRig(t, prometheus.NewRegistry(), nil)
 		ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
 		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
 
@@ -570,7 +571,7 @@ func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 // person's deadline passed (the lapsed row fails naming ada served).
 func TestHeldAirlockCarriedCallUnderADeadline(t *testing.T) {
 	t.Run("Dispatch holds ada", func(t *testing.T) {
-		h := newHeldRigWith(t, metrics.New(), nil, true)
+		h := newHeldRigWith(t, prometheus.NewRegistry(), nil, true)
 		ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
 		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
 
@@ -585,7 +586,7 @@ func TestHeldAirlockCarriedCallUnderADeadline(t *testing.T) {
 	})
 
 	t.Run("ada's deadline passes", func(t *testing.T) {
-		h := newHeldRigWith(t, metrics.New(), nil, true)
+		h := newHeldRigWith(t, prometheus.NewRegistry(), nil, true)
 		ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
 		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
 
@@ -631,7 +632,7 @@ func (h *heldRig) dispatchDown() {
 // fails naming her served.
 func TestHeldAirlockCarriedCallWhileDispatchIsDown(t *testing.T) {
 	t.Run("a hold the broker kept", func(t *testing.T) {
-		h := newHeldRig(t, metrics.New(), nil)
+		h := newHeldRig(t, prometheus.NewRegistry(), nil)
 		ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
 		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
 
@@ -647,7 +648,7 @@ func TestHeldAirlockCarriedCallWhileDispatchIsDown(t *testing.T) {
 	})
 
 	t.Run("a deadline passed", func(t *testing.T) {
-		h := newHeldRigWith(t, metrics.New(), nil, true)
+		h := newHeldRigWith(t, prometheus.NewRegistry(), nil, true)
 		ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
 		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
 
