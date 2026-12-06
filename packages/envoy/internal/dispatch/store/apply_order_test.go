@@ -693,6 +693,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"issue_key": "null", "artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
+	"refs_decisions_forms_owed.kind":      {meets: "refs_decisions_forms_owed_kind_check", literal: "'comment'"},
+	"refs_decisions_forms_seed_owed.kind": {meets: "refs_decisions_forms_seed_owed_kind_check", literal: "'comment'"},
 	"related_checks": {
 		meets: "related_checks_check, an issue's check; related_checks_check1 and related_checks_check2, of no ask and no block; " +
 			"related_checks_check3 and related_checks_search_check, one made with its search and one not made with its reason",
