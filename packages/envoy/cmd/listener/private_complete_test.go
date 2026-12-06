@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestTheListenerReadsOnlyACompleteBucket(t *testing.T) {
@@ -500,6 +501,10 @@ func TestEveryListenerModeRunsAsOnMainWhenAllIsPublic(t *testing.T) {
 			awaitListenerSnapshot(t, r)
 			s := newTextSession("ses_mode_public", "PUB", "mode-public")
 			credential := r.token(s.id, "reader@example.com", "PUB")
+			if mode.kind == "dispatch" {
+				requireDispatchListenerAsOnMain(t, r, s, credential)
+				return
+			}
 			requireStatus(t, r.call(t, http.MethodPost, credential, "/v1/interests/subscribe", s.registration(t)), http.StatusOK, "all-public registration")
 			r.claim(t, credential, s.id, s.role(), "")
 			before := r.lastSeq(t)
@@ -523,6 +528,83 @@ func TestEveryListenerModeRunsAsOnMainWhenAllIsPublic(t *testing.T) {
 				requireSnapshotGitHubEvent(t, r)
 			}
 		})
+	}
+}
+
+// requireDispatchListenerAsOnMain asserts what the listener beside envoy-dispatch does on main for
+// s, a session of a public project acting under credential. Dispatch's NATS user holds no
+// session-consumer call (natsgrant.Dispatch), so that listener gives no session a consumer and
+// registers none: a registration that asks for consumer delivery is refused 503 no_grant, and one
+// that asks for none 409 not_requested, before any grant is weighed (sessionDelivery.consumerFor),
+// each writing nothing of s. With s never registered, its claim is 404 (roleSetHandler), and a send
+// to it is 404 with an agent wake reported and nothing stored on its agent subject (sendHandler),
+// while a topic publish names no registration and is stored as on every other listener. The
+// unscoped read of s's registry entry is 404, holding none of its text.
+func requireDispatchListenerAsOnMain(t *testing.T, r *privateRig, s textSession, credential string) {
+	t.Helper()
+	subscribeRefusalOf(t, r.call(t, http.MethodPost, credential, "/v1/interests/subscribe", s.registration(t))).
+		requireRefused(t, http.StatusServiceUnavailable, "no_grant")
+	requireNeverRegistered(t, r, s, "a registration asking for consumer delivery")
+	subscribeRefusalOf(t, r.call(t, http.MethodPost, credential, "/v1/interests/subscribe", registrationWithoutDelivery(t, s))).
+		requireRefused(t, http.StatusConflict, "not_requested")
+	requireNeverRegistered(t, r, s, "a registration asking for no consumer delivery")
+	requireStatus(t, r.post(t, credential, "/v1/roles/set", map[string]any{"session_id": s.id, "role": s.role()}),
+		http.StatusNotFound, "the claim of a session the listener never registered")
+	before := r.lastSeq(t)
+	send := r.post(t, credential, "/v1/messages/send", sendFields(s.id, s.id, "all-public send", "PUB"))
+	requireStatus(t, send, http.StatusNotFound, "a send to a session the listener never registered")
+	requireWakeStoredOnce(t, r, before, "the agent wake of the send", `"kind":"agent_message","session":"`+s.id+`"`, bus.LegionWakeTopic)
+	for _, message := range r.storedSince(t, before) {
+		if message.subject == "notifications.agent."+s.id {
+			t.Errorf("the send to a session the listener never registered stored event %s on its agent subject", message.item.EventID)
+		}
+	}
+	before = r.lastSeq(t)
+	publish := r.post(t, credential, "/v1/messages/publish", publishFields(s.id, "notifications.legion.pub.PUB-1", "all-public publish"))
+	requireStatus(t, publish, http.StatusOK, "all-public publish")
+	requireStoredOnce(t, r, before, "all-public publish", eventOf(t, publish), "notifications.legion.pub.PUB-1")
+	requireNeverRegistered(t, r, s, "its claim, a send to it and its publish")
+}
+
+// subscribeRefusalOf is the registration refusal answer carries, read as
+// sessionConsumerRig.refusedSubscribe reads one off the bare routes.
+func subscribeRefusalOf(t *testing.T, answer *httptest.ResponseRecorder) subscribeRefusal {
+	t.Helper()
+	refusal := subscribeRefusal{raw: answer.Body.String(), status: answer.Code}
+	if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
+		t.Fatalf("decode the registration's answer %d %s: %v", answer.Code, refusal.raw, err)
+	}
+	return refusal
+}
+
+// registrationWithoutDelivery is s's registration with no delivery field, from a client that names
+// no plugin: a registration that asks for no session consumer.
+func registrationWithoutDelivery(t *testing.T, s textSession) string {
+	t.Helper()
+	var body listenerwire.SubscribeRequest
+	if err := json.Unmarshal([]byte(s.registration(t)), &body); err != nil {
+		t.Fatalf("decode the registration of %s: %v", s.id, err)
+	}
+	body.Delivery = nil
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode the registration of %s without delivery: %v", s.id, err)
+	}
+	return string(encoded)
+}
+
+// requireNeverRegistered fails the test unless, after what, the listener holds neither an interest
+// row nor a session entry of s (requireNothingWritten) and the unscoped read of its registry entry
+// is 404 with none of its text.
+func requireNeverRegistered(t *testing.T, r *privateRig, s textSession, what string) {
+	t.Helper()
+	r.requireNothingWritten(t, s.id)
+	read := r.callBearer(t, http.MethodGet, privateRigSharedToken, "/v1/registry/"+s.id, "")
+	requireStatus(t, read, http.StatusNotFound, "the registry read of "+s.id+" after "+what)
+	for _, sentinel := range s.sentinels() {
+		if strings.Contains(read.Body.String(), sentinel) {
+			t.Errorf("the registry read of %s after %s holds %s: %s", s.id, what, sentinel, read.Body.String())
+		}
 	}
 }
 
