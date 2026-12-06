@@ -24,10 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // privateProjectsAccount is the account of the bucket's reader's fixture entry.

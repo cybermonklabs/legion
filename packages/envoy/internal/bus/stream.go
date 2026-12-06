@@ -91,13 +91,13 @@ const (
 	// PrivateProjectsBucket holds one key per closing or private project, the project's key,
 	// whose value names the project's Slack channels and the people who see it, and the one key
 	// limited-members, whose value names each limited member with the projects that person sees
-	// (internal/privatebucket, the values' one Go shape, whose Bucket this is). A project's key
-	// exists exactly while the project is closing or private: Dispatch writes the bucket, and the
-	// listeners read it to hold each message of such a project to the sessions that see it
-	// (cmd/listener/private_projects.go). It is deliberately in no list of the buckets a static grant
-	// reaches (ListenerBuckets): only the auth service grants its calls, so a hub that runs none
-	// refuses both its write and its read, which both sides read as no project being closing or
-	// private and no person being limited.
+	// (the public package privatebucket, the values' one Go shape, whose Bucket this is). A
+	// project's key exists exactly while the project is closing or private: Dispatch writes the
+	// bucket, and the listeners read it to hold each message of such a project to the sessions that
+	// see it (cmd/listener/private_projects.go). It is deliberately in no list of the buckets a
+	// static grant reaches (ListenerBuckets): only the auth service grants its calls, so a hub that
+	// runs none refuses both its write and its read, which both sides read as no project being
+	// closing or private and no person being limited.
 	PrivateProjectsBucket = "envoy_private_projects"
 )
 

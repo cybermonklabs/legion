@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // Permissions are one NATS user's publish and subscribe allow lists, and the deny lists nats-server

@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // privateProjectsState is what the view knows of the bucket.
@@ -607,7 +607,7 @@ func (v *privateProjects) completeLocked() bool {
 		return false
 	}
 	marker, ok := held.value.(privatebucket.Reconciled)
-	return ok && marker.Complete(bus.StreamState{Created: v.created}, v.now(), 0)
+	return ok && marker.Complete(privatebucket.StreamState{Created: v.created}, v.now(), 0)
 }
 
 // answersLocked reports, under mu, whether any project answers private, and whether any answers

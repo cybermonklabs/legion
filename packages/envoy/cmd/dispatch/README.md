@@ -4969,6 +4969,7 @@ For either kind, a personal or broker token also needs each private project on i
 
 Every Envoy listener reads which projects are closing or private, who sees each, and who is a limited member from the NATS key-value bucket `envoy_private_projects`, and holds a closing or private project's messages to the people who see it (`packages/envoy/deploy/README.md`, "Closing and private projects").
 Dispatch is its only writer (`internal/dispatch/access`).
+Dispatch uses the public `privatebucket.Client`, `Connection` and bounded `Handle` operations, which expose no NATS connection, JetStream context or bus handle.
 A project is closing or private while its `visibility` is `private` or its `closing_since` is set.
 The bucket holds one key for each such project, which names its Slack channels and the people who see it, and the key `limited-members`, which names each limited member with every project the person sees.
 A project's key also names `private_since`, the time of the key's first put, from which the project's messages are stored in the private form: Dispatch keeps it in `projects.private_since` and writes it unchanged at each later put of the key, a put into a recreated bucket among them.

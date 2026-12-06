@@ -3,7 +3,7 @@ package api
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/privatebucket"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // TestTheListenersFailClosedBoundIsUnderTheClosingFloor: the longest a listener can go on reading a

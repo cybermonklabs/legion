@@ -275,23 +275,23 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 // one way, as one forward, and none counts it a forward that failed. The pause between those sends
 // is waited on the real clock (clock.Real), whatever clk is, so a forward whose window a test
 // holds on a fake clock is still sent again between the stream's refusals until the test ends it.
-func startRoleForward(client *bus.Client, clk clock.Clock) func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
-	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+func startRoleForward(client *bus.Client, clk clock.Clock) func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (contracts.StoredAck, error), error) {
+	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (contracts.StoredAck, error), error) {
 		deadline := clk.Now().Add(timeout)
 		forward, err := client.StartRequestStoredTo(subject, item, msgID, timeout)
 		if err != nil {
 			return nil, err
 		}
-		return func() (bus.StoredAck, error) {
+		return func() (contracts.StoredAck, error) {
 			ctx, cancel := clk.WithDeadline(context.Background(), deadline)
 			defer cancel()
 			ctx, cancelShown := clock.WithShownDeadline(ctx)
 			defer cancelShown()
-			return publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
+			return publishPastInProcess(ctx, clock.Real(), func() (contracts.StoredAck, error) {
 				if forward == nil {
 					var err error
 					if forward, err = client.StartRequestStoredTo(subject, item, msgID, deadline.Sub(clk.Now())); err != nil {
-						return bus.StoredAck{}, err
+						return contracts.StoredAck{}, err
 					}
 				}
 				// Every forward StartRequestStoredTo returned is waited for, which releases its

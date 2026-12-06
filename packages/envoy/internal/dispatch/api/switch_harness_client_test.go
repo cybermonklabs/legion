@@ -39,10 +39,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 type switchHarnessHTTPClient struct {
@@ -757,7 +757,7 @@ func newSwitchHarnessRegression(t *testing.T) *switchHarnessRegression {
 	confirmers := closingRegressionConfirmers()
 	confirmers["ci-exchange"] = "system:serviceaccount:closing-regression:ci"
 	rig.github = newSwitchHarnessGitHub(t, rig.Dir)
-	bucket := access.NewBucket(func(context.Context) (access.BusClient, error) { return publisher, nil }, 1, database.Pool)
+	bucket := access.NewBucket(func(context.Context) (access.BusClient, error) { return privatebucket.NewClient(publisher), nil }, 1, database.Pool)
 	handler, _, deps, served := buildTestServer(t, testServerOptions{
 		store: database, system: database, lifetime: ctx, oidc: verifier, accessAccounts: []string{switchHarnessAccessSubject},
 		closingConfirmers: confirmers, repositoryStoppers: []string{"ci-exchange"},

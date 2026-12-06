@@ -8,22 +8,17 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/privatebucket"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
-// The bucket envoy_private_projects (internal/privatebucket) holds one key for each closing or
+// The bucket envoy_private_projects (privatebucket) holds one key for each closing or
 // private project and the key limited-members, and every listener reads it to hold such a
 // project's messages to the people who see it. Dispatch writes it inside
 // each access write that changes what it holds, before the write's transaction commits, and the
@@ -53,16 +48,15 @@ const (
 	settleLongestWait = 10 * time.Second
 )
 
-// BusClient is the bus connection a Bucket's calls go through: the server's own client
-// (*bus.Client), whose JetStream context and connection a handle on the bucket is opened on, and
-// again once the client has replaced them. ConnectsBySeed reports a client that connects by an
-// nkey seed (bus.Client.ConnectsBySeed): a hub that stores a client's seed holds no private
-// project, so the bucket asks it for nothing.
+// BusClient is the bus connection a Bucket's calls go through: the server's own client, or a
+// command's, as privatebucket.NewClient wraps it (*privatebucket.Client), whose connection
+// (Current) a handle on the bucket is opened on, and again once the client has replaced it.
+// ConnectsBySeed reports a client that connects by an nkey seed (bus.Client.ConnectsBySeed): a
+// hub that stores a client's seed holds no private project, so the bucket asks it for nothing.
 type BusClient interface {
-	JS() nats.JetStreamContext
-	Connection() *nats.Conn
 	Connected() bool
 	ConnectsBySeed() bool
+	Current() privatebucket.Connection
 }
 
 // Beginner opens a transaction: the system pool (*store.Pool) the settles' and the reconcile's
@@ -79,9 +73,9 @@ type Bucket struct {
 	replicas int
 	pool     Beginner
 
-	mu sync.Mutex
-	js nats.JetStreamContext
-	kv bus.KeyValue
+	mu   sync.Mutex
+	conn privatebucket.Connection
+	kv   privatebucket.Handle
 	// pending is each key whose settle after an access write failed, which the bucket's one
 	// retrier settles (retrySettles), and retrying is whether that retrier runs.
 	pending  map[string]struct{}
@@ -108,68 +102,56 @@ func (b *Bucket) writes() bool {
 	return b != nil && b.connect != nil
 }
 
-// handle opens or creates the bucket on the client's current connection. A seed client is
-// refused before any request: a hub that accepts its seed holds no private project.
-// cached reports a handle kept from an earlier open, which onBucket replaces after a loss.
-func (b *Bucket) handle(ctx context.Context) (kv bus.KeyValue, cached bool, err error) {
+// handle opens or creates the bucket on the client's current connection, kept until the client
+// replaces that connection or a call finds the bucket gone (onBucket). One read of Current
+// decides whether the cached handle serves and where an open goes.
+// A seed client is refused before any request: a hub that accepts its seed holds no private project.
+// cached reports a handle kept from an earlier open.
+func (b *Bucket) handle(ctx context.Context) (kv privatebucket.Handle, cached bool, err error) {
 	client, err := b.connect(ctx)
 	if err != nil {
-		return bus.KeyValue{}, false, fmt.Errorf("%w: %w", ErrBucketUnavailable, err)
+		return privatebucket.Handle{}, false, fmt.Errorf("%w: %w", ErrBucketUnavailable, err)
 	}
 	if client.ConnectsBySeed() {
-		return bus.KeyValue{}, false, fmt.Errorf("%w: %w", ErrBucketUnavailable, seedRefusal{})
+		return privatebucket.Handle{}, false, fmt.Errorf("%w: %w", ErrBucketUnavailable, privatebucket.ErrSeedClient)
 	}
 	if !client.Connected() {
-		return bus.KeyValue{}, false, fmt.Errorf("%w: NATS is not connected", ErrBucketUnavailable)
+		return privatebucket.Handle{}, false, fmt.Errorf("%w: NATS is not connected", ErrBucketUnavailable)
 	}
-	js := client.JS()
+	conn := client.Current()
 	b.mu.Lock()
-	if b.js == js && b.kv.Opened() {
+	if b.conn == conn && b.kv.Opened() {
 		kv = b.kv
 		b.mu.Unlock()
 		return kv, true, nil
 	}
 	b.mu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, privatebucket.WriteTimeout)
-	defer cancel()
-	kv, err = bus.EnsureKeyValue(ctx, client.Connection(), js, privatebucket.KeyValueConfig(b.replicas))
+	kv, err = conn.Ensure(ctx, b.replicas)
 	if err != nil {
 		err = fmt.Errorf("%w: open it: %w", ErrBucketUnavailable, err)
-		return bus.KeyValue{}, false, err
+		return privatebucket.Handle{}, false, err
 	}
 	b.mu.Lock()
-	b.js, b.kv = js, kv
+	b.conn, b.kv = conn, kv
 	b.mu.Unlock()
 	return kv, false, nil
 }
 
-// seedRefusal is why a client that connects by an nkey seed (BusClient.ConnectsBySeed) is refused
-// the bucket without a request (handle). It matches bus.ErrPublishDenied, so every caller reads it
-// as the hub's refusal of the bucket, while its text names the seed, since no publish was sent.
-type seedRefusal struct{}
-
-func (seedRefusal) Error() string {
-	return "this NATS client connects by an nkey seed, so the hub holds no private project and Dispatch asks it for no bucket"
-}
-
-func (seedRefusal) Is(target error) bool { return target == bus.ErrPublishDenied }
-
 // onBucket runs do on a handle that creates a missing bucket, even for a delete-only write.
 // A seed client asks for nothing. A handle kept from an earlier
-// open still names a bucket the hub has deleted since, and each call through it then fails as gone:
-// when do fails so on a kept handle, b drops that handle and runs do once more on a handle opened
-// again, which finds the bucket missing or creates it. So the first write that meets a lost bucket
-// reads it as a process that never held a handle on it would.
-func (b *Bucket) onBucket(ctx context.Context, do func(bus.KeyValue) error) error {
+// open still names a bucket the hub has deleted since, and each call through it then fails as gone
+// (privatebucket.Gone): when do fails so on a kept handle, b drops that handle and runs do once
+// more on a handle opened again, which creates the missing bucket.
+func (b *Bucket) onBucket(ctx context.Context, do func(privatebucket.Handle) error) error {
 	kv, cached, err := b.handle(ctx)
 	if err != nil {
 		return err
 	}
-	if err = do(kv); err == nil || !cached || !gone(err) {
+	if err = do(kv); err == nil || !cached || !privatebucket.Gone(err) {
 		return err
 	}
 	b.mu.Lock()
-	b.kv = bus.KeyValue{}
+	b.kv = privatebucket.Handle{}
 	b.mu.Unlock()
 	if kv, _, err = b.handle(ctx); err != nil {
 		return err
@@ -177,49 +159,30 @@ func (b *Bucket) onBucket(ctx context.Context, do func(bus.KeyValue) error) erro
 	return do(kv)
 }
 
-// gone reports whether err, a call's failure on the bucket, says the bucket's stream no longer
-// exists: the hub answered so (bus.BucketMissing), or nothing answered the call's subject, as no
-// stream takes a put, a delete or a direct read of a deleted bucket's keys.
-func gone(err error) bool {
-	return bus.BucketMissing(err) || errors.Is(err, nats.ErrNoResponders) ||
-		errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, jetstream.ErrNoStreamResponse)
-}
-
 // noKeyToDelete is err, the end of a write on the bucket (onBucket), or nil for a write that puts
 // no key (puts false) and finds no bucket: a bucket that does not exist holds no key to delete, so
 // that write has nothing left to do.
 func noKeyToDelete(puts bool, err error) error {
-	if !puts && bus.BucketMissing(err) {
+	if !puts && privatebucket.Missing(err) {
 		return nil
 	}
 	return err
 }
 
 // absentOrRefused reports whether err, a reconcile's failure to read the bucket, says the bucket
-// holds no key: the bucket does not exist (bus.BucketMissing), or the hub refuses it, which no
-// access write can have written either.
+// holds no key: the bucket does not exist (privatebucket.Missing), or the hub refuses it
+// (privatebucket.Refused), which no access write can have written either.
 func absentOrRefused(err error) bool {
-	return bus.BucketMissing(err) || errors.Is(err, bus.ErrPublishDenied)
-}
-
-// call is do, one call on the bucket, waited for within ctx and privatebucket.WriteTimeout
-// (bus.Bounded), and whether it may have reached the bucket: a call that answered, and one still
-// in flight when the wait ended, may have; one the hub refused, nats.go refused before sending it,
-// or that never started while nats.go reconnects did not.
-func call[T any](ctx context.Context, kv bus.KeyValue, do func() (T, error)) (value T, sent bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, privatebucket.WriteTimeout)
-	defer cancel()
-	value, answered, err := bus.Bounded(ctx, kv.Conn(), do)
-	unsent := errors.Is(err, bus.ErrReconnecting) || answered && (errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrRefused))
-	return value, !unsent, err
+	return privatebucket.Missing(err) || privatebucket.Refused(err)
 }
 
 // put writes value at its key, encoded for the connection's max payload. It answers whether the
-// write may have reached the bucket, and privatebucket.ErrValueTooLarge, naming both sizes, for a
-// value larger than one message; ErrBucketUnavailable for any other failure.
-func put(ctx context.Context, kv bus.KeyValue, value privatebucket.Value) (sent bool, err error) {
+// write may have reached the bucket (privatebucket.Handle.Put), and privatebucket.ErrValueTooLarge,
+// naming both sizes, for a value larger than one message; ErrBucketUnavailable for any other
+// failure.
+func put(ctx context.Context, kv privatebucket.Handle, value privatebucket.Value) (sent bool, err error) {
 	key := value.Key()
-	data, err := privatebucket.Encode(value, kv.Conn().MaxPayload())
+	data, err := privatebucket.Encode(value, kv.MaxPayload())
 	if err != nil {
 		return false, err
 	}
@@ -227,20 +190,17 @@ func put(ctx context.Context, kv bus.KeyValue, value privatebucket.Value) (sent 
 }
 
 // putData writes data at key, as put does.
-func putData(ctx context.Context, kv bus.KeyValue, key string, data []byte) (sent bool, err error) {
-	_, sent, err = call(ctx, kv, func() (uint64, error) { return kv.Put(key, data) })
-	switch {
-	case err == nil:
-		return sent, nil
-	case errors.Is(err, bus.ErrTooLarge):
-		return sent, fmt.Errorf("%w: the value of key %q: %w", privatebucket.ErrValueTooLarge, key, err)
+func putData(ctx context.Context, kv privatebucket.Handle, key string, data []byte) (sent bool, err error) {
+	sent, err = kv.Put(ctx, key, data)
+	if err == nil || errors.Is(err, privatebucket.ErrValueTooLarge) {
+		return sent, err
 	}
 	return sent, fmt.Errorf("%w: write key %q: %w", ErrBucketUnavailable, key, err)
 }
 
 // deleteKey deletes key from the bucket.
-func deleteKey(ctx context.Context, kv bus.KeyValue, key string) error {
-	if _, _, err := call(ctx, kv, func() (struct{}, error) { return struct{}{}, kv.Delete(key) }); err != nil {
+func deleteKey(ctx context.Context, kv privatebucket.Handle, key string) error {
+	if err := kv.Delete(ctx, key); err != nil {
 		return fmt.Errorf("%w: delete key %q: %w", ErrBucketUnavailable, key, err)
 	}
 	return nil
@@ -251,18 +211,18 @@ func deleteKey(ctx context.Context, kv bus.KeyValue, key string) error {
 // names no limited member, while anything else stored there, a JetStream answer a client had the
 // server store on the key among them, is no record, and the write that reads it replaces it with
 // the tables' value.
-func limitedMembersStand(ctx context.Context, kv bus.KeyValue) (held []byte, stands bool, err error) {
-	entry, _, err := call(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(privatebucket.LimitedMembersKey) })
-	if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, nats.ErrKeyDeleted) {
-		return nil, true, nil
-	}
+func limitedMembersStand(ctx context.Context, kv privatebucket.Handle) (held []byte, stands bool, err error) {
+	value, found, err := kv.Get(ctx, privatebucket.LimitedMembersKey)
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: read key %q: %w", ErrBucketUnavailable, privatebucket.LimitedMembersKey, err)
 	}
-	if _, err := privatebucket.Decode(privatebucket.LimitedMembersKey, entry.Value()); err != nil {
+	if !found {
+		return nil, true, nil
+	}
+	if _, err := privatebucket.Decode(privatebucket.LimitedMembersKey, value); err != nil {
 		return nil, false, nil
 	}
-	return entry.Value(), true, nil
+	return value, true, nil
 }
 
 // closedProjectKeys is the key of each project of keys that is closing or private as q reads it
@@ -414,8 +374,8 @@ type bucketChange struct {
 // dispatch_app under its caller's viewer still reads every project and person. A write that
 // reaches the bucket also reads limited-members and replaces a value there that is no record, and
 // puts no limited-members value the bucket already holds (put). A change that reaches no key reads
-// and writes nothing of the bucket and needs no bus. A write that puts a key creates a bucket that
-// does not exist, including a delete-only change. A seed client asks for nothing.
+// and writes nothing of the bucket and needs no bus. Every write that reaches the bucket creates
+// it if it does not exist, including a delete-only change. A seed client asks for nothing.
 func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChange) error {
 	if !w.bucket.writes() {
 		return nil
@@ -446,7 +406,7 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 			return err
 		}
 		puts := len(keys) > 0 || limited
-		err = w.bucket.onBucket(ctx, func(kv bus.KeyValue) error {
+		err = w.bucket.onBucket(ctx, func(kv privatebucket.Handle) error {
 			held, stands, err := limitedMembersStand(ctx, kv)
 			if err != nil {
 				return err
@@ -481,8 +441,8 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 // value whose bytes are held, the record the bucket holds at its key, is not put again, and its
 // key is recorded as written all the same, so a transaction that does not commit settles it as it
 // settles a put (settling).
-func (w *BucketWrite) put(ctx context.Context, kv bus.KeyValue, value privatebucket.Value, held []byte) error {
-	data, err := privatebucket.Encode(value, kv.Conn().MaxPayload())
+func (w *BucketWrite) put(ctx context.Context, kv privatebucket.Handle, value privatebucket.Value, held []byte) error {
+	data, err := privatebucket.Encode(value, kv.MaxPayload())
 	if err != nil {
 		return err
 	}
@@ -599,7 +559,7 @@ func (b *Bucket) settle(ctx context.Context, keys []string) error {
 				}
 			}
 			puts := len(values) > 0 || limited
-			err = b.onBucket(ctx, func(kv bus.KeyValue) error {
+			err = b.onBucket(ctx, func(kv privatebucket.Handle) error {
 				for _, project := range values {
 					if _, err := put(ctx, kv, project); err != nil {
 						return err
@@ -757,23 +717,17 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 	if len(members) > 0 {
 		want, keys = append(want, privatebucket.NewLimitedMembers(members)), append(keys, privatebucket.LimitedMembersKey)
 	}
-	var kv bus.KeyValue
+	var kv privatebucket.Handle
 	held := map[string][]byte{}
-	var scanned bus.StreamState
-	err = b.onBucket(ctx, func(handle bus.KeyValue) error {
+	var scanned privatebucket.StreamState
+	err = b.onBucket(ctx, func(handle privatebucket.Handle) error {
 		kv = handle
 		clear(held)
 		var err error
 		if scanned, err = handle.ReadStreamState(ctx); err != nil {
 			return fmt.Errorf("%w: read its generation: %w", ErrBucketUnavailable, err)
 		}
-		scanCtx, cancel := context.WithTimeout(ctx, privatebucket.WriteTimeout)
-		defer cancel()
-		if _, err := kvwatch.ScanExistingKeys(scanCtx, handle, jetstream.AllKeys, "the bucket "+privatebucket.Bucket, privatebucket.WriteTimeout, slog.Default(),
-			func(entry kvwatch.Entry) error {
-				held[entry.Key] = entry.Value // each watched message owns its payload (kvwatch.Entry)
-				return nil
-			}); err != nil {
+		if err := handle.Scan(ctx, func(key string, value []byte) { held[key] = value }); err != nil {
 			return fmt.Errorf("%w: read its keys: %w", ErrBucketUnavailable, err)
 		}
 		return nil
@@ -795,7 +749,7 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 	var failed []string
 	var failures []error
 	for _, value := range want {
-		data, err := privatebucket.Encode(value, kv.Conn().MaxPayload())
+		data, err := privatebucket.Encode(value, kv.MaxPayload())
 		if err == nil && bytes.Equal(held[value.Key()], data) {
 			continue
 		}
@@ -828,19 +782,11 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 	}
 	data, err := privatebucket.Encode(privatebucket.Reconciled{
 		ReconciledAt: reconciledAt.UTC(), Generation: scanned.Created.UTC(),
-	}, kv.Conn().MaxPayload())
+	}, kv.MaxPayload())
 	if err != nil {
 		return err
 	}
-	message := nats.NewMsg("$KV." + privatebucket.Bucket + "." + privatebucket.ReconciledKey)
-	message.Data = data
-	message.Header.Set(nats.ExpectedLastSeqHdr, strconv.FormatUint(current.LastSeq, 10))
-	b.mu.Lock()
-	js := b.js
-	b.mu.Unlock()
-	if _, _, err := call(ctx, kv, func() (*nats.PubAck, error) {
-		return js.PublishMsg(message, nats.Context(ctx))
-	}); err != nil {
+	if err := kv.PutReconciled(ctx, data, current.LastSeq); err != nil {
 		return fmt.Errorf("%w: write key %q: %w", ErrBucketUnavailable, privatebucket.ReconciledKey, err)
 	}
 	return nil

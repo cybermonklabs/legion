@@ -108,10 +108,10 @@ func pauseBeforeRetry(ctx context.Context) bool {
 // role lane hands the wait over and reports it later. The outcome is the stream's acknowledgement
 // that it stored the forward, nothing more: the holder answers no receipt and reads the stored
 // copy from its session consumer (startRoleForward).
-func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window time.Duration) (bus.StoredAck, error) {
+func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window time.Duration) (contracts.StoredAck, error) {
 	wait, err := cfg.forwardRole(subject, item, msgID, window)
 	if err != nil {
-		return bus.StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	return wait()
 }

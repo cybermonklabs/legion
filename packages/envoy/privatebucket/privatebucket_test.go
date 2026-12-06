@@ -5,8 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/privatebucket"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // TestTheProjectValueCarriesItsPrivateSince: a project's value round-trips with its
@@ -127,7 +126,7 @@ func TestTheReconciledValueIsAnExactRecord(t *testing.T) {
 			if _, err := privatebucket.Decode(privatebucket.ReconciledKey, []byte(bad)); !errors.Is(err, privatebucket.ErrNotARecord) {
 				t.Errorf("Decode(%s) = %v, want ErrNotARecord", bad, err)
 			}
-			if privatebucket.Complete(bus.StreamState{Created: generation}, []byte(bad), at, 0) {
+			if privatebucket.Complete(privatebucket.StreamState{Created: generation}, []byte(bad), at, 0) {
 				t.Error("Complete accepted a marker that is not an exact record")
 			}
 		})

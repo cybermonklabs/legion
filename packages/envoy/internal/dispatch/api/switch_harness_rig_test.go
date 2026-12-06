@@ -52,10 +52,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 const (
@@ -576,10 +576,11 @@ func newSwitchHarnessRig(t *testing.T, ports switchHarnessPorts) *switchHarnessR
 		t.Fatal(err)
 	}
 	rig.github = newSwitchHarnessGitHub(t, rig.Dir)
-	var bucketBus access.BusClient = rig.bus
+	bucketBus := privatebucket.NewClient(rig.bus)
 	var bucketControls *switchHarnessBucketControls
 	if options.ProcessProof {
-		bucketBus, bucketControls = newSwitchHarnessBusClient(ctx, rig.bus)
+		wrapped, controls := newSwitchHarnessBusClient(ctx, rig.bus)
+		bucketBus, bucketControls = privatebucket.NewClient(wrapped), controls
 	}
 	privateBucket := access.NewBucket(func(context.Context) (access.BusClient, error) { return bucketBus, nil }, 1, rig.Database.Pool)
 	renamePairs, err := store.ReadRepoRenames(ctx, rig.Database.Pool)

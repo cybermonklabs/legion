@@ -26,11 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 func TestTheListenerReadsOnlyACompleteBucket(t *testing.T) {
@@ -367,7 +367,7 @@ func reconcileListenerSnapshot(t *testing.T, r *privateRig, db *dispatchstore.St
 	}
 }
 func listenerSnapshotReconcile(ctx context.Context, r *privateRig, db *dispatchstore.Store, beforePut func(string, []byte) error) error {
-	client := &listenerSnapshotClient{conn: r.admin, js: &listenerSnapshotJS{JetStreamContext: r.adminJS, beforePut: beforePut}}
+	client := privatebucket.NewClient(&listenerSnapshotClient{conn: r.admin, js: &listenerSnapshotJS{JetStreamContext: r.adminJS, beforePut: beforePut}})
 	return access.ReconcilePrivateBucket(ctx, access.NewBucket(func(context.Context) (access.BusClient, error) { return client, nil }, 1, db.Pool))
 }
 func awaitListenerSnapshot(t *testing.T, r *privateRig) {

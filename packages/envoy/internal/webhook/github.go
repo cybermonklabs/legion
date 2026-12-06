@@ -238,8 +238,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 // publishResult is how a `github published` line names the stream's answer to one publish:
 // duplicate when the stream already held the message from an earlier publish, and stored
 // otherwise. A duplicate that answers the bus's resend after the connection closed under its first
-// send (bus.StoredAck.Resent) may name the copy that first send stored, so it is this publish's
-// own copy and stored, as the listener's sender limit reads it (cmd/listener's
+// send (contracts.StoredAck.Resent) may name the copy that first send stored, so it is this
+// publish's own copy and stored, as the listener's sender limit reads it (cmd/listener's
 // senderCharge.published).
 func publishResult(duplicate, resent bool) string {
 	if duplicate && !resent {

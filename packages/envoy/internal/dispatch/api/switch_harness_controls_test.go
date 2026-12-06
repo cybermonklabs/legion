@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 var errSwitchHarnessBucketFault = errors.New("switch harness: private bucket dependency fault")
@@ -116,7 +116,7 @@ type switchHarnessBucketControls struct {
 }
 
 type switchHarnessBusClient struct {
-	access.BusClient
+	*bus.Client
 	controls *switchHarnessBucketControls
 	mu       sync.Mutex
 	js       *switchHarnessJetStream
@@ -124,24 +124,24 @@ type switchHarnessBusClient struct {
 
 // The wrapper retains the client's actual NATS connection, including for raw
 // stale-generation writes. Only the private bucket's mutation methods are wrapped.
-func newSwitchHarnessBusClient(ctx context.Context, real access.BusClient) (access.BusClient, *switchHarnessBucketControls) {
+func newSwitchHarnessBusClient(ctx context.Context, real *bus.Client) (*switchHarnessBusClient, *switchHarnessBucketControls) {
 	controls := &switchHarnessBucketControls{
 		Writes:     &switchHarnessBucketControl{ctx: ctx},
 		Deletes:    &switchHarnessBucketControl{ctx: ctx},
 		connection: real.Connection,
 	}
-	return &switchHarnessBusClient{BusClient: real, controls: controls}, controls
+	return &switchHarnessBusClient{Client: real, controls: controls}, controls
 }
 
 func (c *switchHarnessBusClient) JS() nats.JetStreamContext {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	real := c.BusClient.JS()
+	real := c.Client.JS()
 	if real == nil {
 		return nil
 	}
-	// access.Bucket caches handles by JetStream identity. Preserve that identity
-	// until the actual bus replaces its context after reconnecting.
+	// privatebucket.Client keeps each Connection's identity stable until the bus replaces it.
+	// Preserve the wrapped JetStream context until the actual context changes.
 	if c.js == nil || c.js.JetStreamContext != real {
 		c.js = &switchHarnessJetStream{JetStreamContext: real, controls: c.controls}
 	}
@@ -542,7 +542,7 @@ func (p *switchHarnessDatabasePause) endOperation(ctx context.Context, key switc
 }
 
 var (
-	_ access.BusClient      = (*switchHarnessBusClient)(nil)
+	_ access.BusClient      = (*privatebucket.Client)(nil)
 	_ nats.JetStreamContext = (*switchHarnessJetStream)(nil)
 	_ nats.KeyValue         = (*switchHarnessKeyValue)(nil)
 	_ pgx.QueryTracer       = (*switchHarnessDatabasePause)(nil)

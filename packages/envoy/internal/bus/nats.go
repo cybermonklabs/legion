@@ -3539,7 +3539,7 @@ func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) err
 // True means "the stream already held this MsgId", not "this call published
 // nothing new": the reconnect retry (sendStored) republishes after a failure that
 // may have landed, so the very publish that put the message on the subject can
-// come back a duplicate. PublishAckWithin tells that case apart (StoredAck.Resent).
+// come back a duplicate. PublishAckWithin tells that case apart (contracts.StoredAck.Resent).
 func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error) {
 	ctx, cancel := clock.WithShownTimeout(c.ownClock(), context.Background(), publishBound)
 	defer cancel()
@@ -3566,25 +3566,6 @@ func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error
 func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contracts.Envelope) (bool, error) {
 	ack, err := c.PublishAckWithin(ctx, item)
 	return ack.Duplicate, err
-}
-
-// StoredAck is the stream's acknowledgement of a stored publish (PublishStoredAck,
-// PublishAckWithin): the stream sequence of the copy the stream holds under the publish's message
-// id, whether an earlier publish stored that copy, and whether the acknowledgement answers a
-// resend. A duplicate's Sequence is that earlier copy's, which nats-server names in its answer, so
-// a caller can read the copy the stream already holds (NextStoredMessage at that sequence).
-//
-// Resent is a publish sent a second time after the connection closed under the first
-// (sendStored). The first may have reached the stream before the close, so a Duplicate that comes
-// with Resent may name the copy this very call stored: a caller that charges nothing for a repeat
-// of an earlier message (cmd/listener's sender limit, and its keep of a role message) reads such a
-// verdict as the call's own copy rather than as a repeat. cmd/listener's publishPastInProcess sets
-// it for the same reason on the answer to a publish it made again after the stream refused, as
-// still in process, a send of the same call that nothing had answered (ErrUnacknowledged).
-type StoredAck struct {
-	Sequence  uint64
-	Duplicate bool
-	Resent    bool
 }
 
 // PublishStoredAck publishes item to the notification stream on subject, under Nats-Msg-Id msgID,
@@ -3614,12 +3595,12 @@ type StoredAck struct {
 // over JetStream, so it must be one the deployed stream captures, or nothing answers the publish. A
 // failure after a send that nothing answered wraps ErrUnacknowledged, since the stream may hold the
 // copy (sendStored).
-func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
+func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (contracts.StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
-		return StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
-		return StoredAck{}, subjectNotDeployed(subject)
+		return contracts.StoredAck{}, subjectNotDeployed(subject)
 	}
 	return c.publishStoredEnvelope(ctx, subject, item, msgID)
 }
@@ -3630,15 +3611,15 @@ func (c *Client) PublishStoredAck(ctx context.Context, subject string, item cont
 // callers decide the path before it, PublishStoredAck by its own refusal of a subject the deployed
 // stream does not capture (undeployedOnFreshRead), and publishJetStream through its caller,
 // PublishAckOn.
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string) (contracts.StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
-		return StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
-		return StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	options := []nats.PubOpt{nats.Context(ctx)}
 	if msgID != "" {
@@ -3659,9 +3640,10 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 }
 
 // publishJetStream publishes item to the notification stream with ctx as its bound, and returns the
-// stream's acknowledgement (StoredAck). Its one caller, PublishAckOn, has taken item's path from
-// its own caller's judgement (PublishTakesJetStream) and refused a topic this build stores that
-// the deployed stream does not capture (undeployedOnFreshRead), so this reads no verdict again: it
+// stream's acknowledgement (contracts.StoredAck). Its one caller, PublishAckOn, has taken item's
+// path from its own caller's judgement (PublishTakesJetStream) and refused a topic this build
+// stores that the deployed stream does not capture (undeployedOnFreshRead), so this reads no
+// verdict again: it
 // checks the topic (checkSubject) and publishes through publishStoredEnvelope, the body
 // PublishStoredAck runs after its own refusal. The MsgId,
 // where the envelope earns one, is the dedupe key and the topic together, because one upstream
@@ -3697,9 +3679,9 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // the stream may hold while the caller is answered failure; that is the acknowledgement's own
 // ambiguity, which the MsgId's duplicate window absorbs for an envelope that earns one, and which
 // the failure names (ErrUnacknowledged, sendStored).
-func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
+func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope) (contracts.StoredAck, error) {
 	if err := checkSubject(item.Topic); err != nil {
-		return StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	return c.publishStoredEnvelope(ctx, item.Topic, item, EnvelopeMsgID(item, item.Topic))
 }
@@ -3759,7 +3741,7 @@ func unacknowledged(err error, mayHold bool) error {
 // Once one send of the call is such a send, every failure after it wraps it too, the resend's and
 // that of the reconnect before the resend, since the first send may have stored the message. The
 // resend's acknowledgement is Resent, since its Duplicate may name the copy the first send stored.
-func (c *Client) sendStored(ctx context.Context, subject string, data []byte, options ...nats.PubOpt) (StoredAck, error) {
+func (c *Client) sendStored(ctx context.Context, subject string, data []byte, options ...nats.PubOpt) (contracts.StoredAck, error) {
 	publishCtx := requestContext(options)
 	publish := func() (*nats.PubAck, error) {
 		js := c.JS()
@@ -3775,7 +3757,7 @@ func (c *Client) sendStored(ctx context.Context, subject string, data []byte, op
 	resent := false
 	if err != nil && (errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected)) {
 		if err := c.ensureConnWithContext(ctx); err != nil {
-			return StoredAck{}, unacknowledged(err, mayHold)
+			return contracts.StoredAck{}, unacknowledged(err, mayHold)
 		}
 		sentAt = time.Now()
 		resent = true
@@ -3785,11 +3767,11 @@ func (c *Client) sendStored(ctx context.Context, subject string, data []byte, op
 	}
 	if err != nil {
 		if denied := c.deniedPublish(subject, sentAt); denied != nil {
-			return StoredAck{}, denied
+			return contracts.StoredAck{}, denied
 		}
-		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, len(data))), mayHold)
+		return contracts.StoredAck{}, unacknowledged(storedRefusal(c.refused(err, len(data))), mayHold)
 	}
-	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent}, nil
+	return contracts.StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent}, nil
 }
 
 // ErrCursorMoved is wrapped by the error of a PublishCursorAt the stream refused because its
@@ -3846,15 +3828,15 @@ func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byt
 // ErrDuplicateInProcess while a clustered stream is still storing an earlier publish under the
 // same id, and ctx's error when ctx ends first; a failure after a send nothing answered wraps
 // ErrUnacknowledged, since the stream may hold the copy.
-func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
+func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (contracts.StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
-		return StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	if !StreamCaptures(subject) {
-		return StoredAck{}, fmt.Errorf("the notification stream does not capture %q", subject)
+		return contracts.StoredAck{}, fmt.Errorf("the notification stream does not capture %q", subject)
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
-		return StoredAck{}, subjectNotDeployed(subject)
+		return contracts.StoredAck{}, subjectNotDeployed(subject)
 	}
 	var id nats.PubOpt
 	if msgID != "" {
@@ -3879,14 +3861,14 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 // extra is one option rather than a variadic list because each caller has exactly one or none:
 // a list would have the caller build a slice and this method append to it, where the two sends
 // below build sendStored's own variadic slice once, exactly as each caller built it before.
-func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, extra nats.PubOpt) (StoredAck, error) {
+func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, extra nats.PubOpt) (contracts.StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
-		return StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
-		return StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	// The caller can reuse data when this call returns, even if nats.go has not returned yet.
 	if ctx.Done() != nil {
@@ -4097,7 +4079,7 @@ type PendingForward struct {
 // still in the life replies was subscribed in. Once nats.go reports the connection lost, a
 // reconnect's handshake can hold nats.go's connection lock, which the unsubscribe waits for. So a
 // reply taken then, also one that was waiting in the inbox, ends the inbox off that goroutine.
-func (f *PendingForward) Wait() (StoredAck, error) {
+func (f *PendingForward) Wait() (contracts.StoredAck, error) {
 	replied := false
 	defer func() { endReplies(f.replies, replied && lifeCurrent(f.life)) }()
 	for {
@@ -4113,9 +4095,9 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 			// The server's no-responders answer: nothing, not even a stream, took the forward.
 			if errors.Is(err, nats.ErrNoResponders) {
 				replied = true
-				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, err)
+				return contracts.StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, err)
 			}
-			return StoredAck{}, err
+			return contracts.StoredAck{}, err
 		}
 		ack, ok := readPublishAcknowledgement(response.Data)
 		if !ok {
@@ -4126,21 +4108,21 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 			// passed over.
 			if ack.Stream != "" && ack.Duplicate {
 				replied = true
-				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, ErrDuplicateWithoutSequence)
+				return contracts.StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, ErrDuplicateWithoutSequence)
 			}
 			continue
 		}
 		replied = true
 		// The stream's error answer to the forward, which no later reply changes.
 		if ack.Error != nil {
-			return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
+			return contracts.StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
 		}
-		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
+		return contracts.StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
 	}
 	if f.unconfirmed != nil {
-		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
+		return contracts.StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
 	}
-	return StoredAck{}, ErrForwardNotStored
+	return contracts.StoredAck{}, ErrForwardNotStored
 }
 
 // ErrDuplicateWithoutSequence is wrapped by a forward's Wait when the stream answered it as a

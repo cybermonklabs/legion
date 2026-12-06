@@ -299,7 +299,7 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 			topic, countOrNone(recipients), countOrNone(connected), sessionID)
 	}
 	ack, err := client.PublishAckOn(ctx, listenerTestEnvelope(topic, "transport-decided-once"), jetStream)
-	if err != nil || ack != (bus.StoredAck{}) {
+	if err != nil || ack != (contracts.StoredAck{}) {
 		t.Fatalf("the send on the transport decided, core NATS, answered %+v, %v; want no acknowledgement and no error", ack, err)
 	}
 	if _, err := js.GetLastMsg(bus.Stream, topic); !errors.Is(err, natsgo.ErrMsgNotFound) {

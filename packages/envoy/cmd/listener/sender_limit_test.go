@@ -351,13 +351,13 @@ func (rig *senderLimitRig) requireCount(t *testing.T, sender string, has bool) {
 // interceptForwards has every role forward the rig's routes make go through intercept, handed the
 // forward's number among them, from 1, and the forward itself, which intercept makes or does not,
 // and answers in its place. It answers the count of the forwards the routes made so far.
-func (rig *senderLimitRig) interceptForwards(intercept func(n int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error)) *int {
+func (rig *senderLimitRig) interceptForwards(intercept func(n int, forward func() (func() (contracts.StoredAck, error), error)) (func() (contracts.StoredAck, error), error)) *int {
 	forwards := 0
 	delivery := *rig.deps.delivery
 	forwardRole := delivery.forwardRole
-	delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (contracts.StoredAck, error), error) {
 		forwards++
-		return intercept(forwards, func() (func() (bus.StoredAck, error), error) { return forwardRole(subject, item, msgID, timeout) })
+		return intercept(forwards, func() (func() (contracts.StoredAck, error), error) { return forwardRole(subject, item, msgID, timeout) })
 	}
 	rig.deps.delivery = &delivery
 	return &forwards
@@ -368,7 +368,7 @@ func (rig *senderLimitRig) interceptForwards(intercept func(n int, forward func(
 // wait answers natsgo.ErrTimeout, as the wait for an acknowledgement that never arrives ends.
 // Every later forward goes out as it would. It answers the count of the forwards made so far.
 func (rig *senderLimitRig) loseFirstForwardAck(then func()) *int {
-	return rig.interceptForwards(func(n int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
+	return rig.interceptForwards(func(n int, forward func() (func() (contracts.StoredAck, error), error)) (func() (contracts.StoredAck, error), error) {
 		if n > 1 {
 			return forward()
 		}
@@ -381,7 +381,7 @@ func (rig *senderLimitRig) loseFirstForwardAck(then func()) *int {
 			return nil, err
 		}
 		then()
-		return func() (bus.StoredAck, error) { return bus.StoredAck{}, natsgo.ErrTimeout }, nil
+		return func() (contracts.StoredAck, error) { return contracts.StoredAck{}, natsgo.ErrTimeout }, nil
 	})
 }
 
@@ -930,11 +930,11 @@ func TestSenderLimitCost(t *testing.T) {
 		t.Cleanup(func() { rig.deps.delivery = original })
 		delivery := *original
 		sends := 0
-		delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+		delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (contracts.StoredAck, error) {
 			sends++
 			ack, err := original.keepPublish(ctx, subject, item, msgID)
 			if sends == 1 && err == nil {
-				return bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged,
+				return contracts.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged,
 					fmt.Errorf("%w: nats: duplicate message id is in process", bus.ErrDuplicateInProcess))
 			}
 			return ack, err
@@ -1092,7 +1092,7 @@ func TestSenderLimitCost(t *testing.T) {
 		// out, after the send resolved its holder live, so no acknowledgement arrives and every
 		// later resolution waits out the window.
 		var thaw func()
-		frozen.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
+		frozen.interceptForwards(func(_ int, forward func() (func() (contracts.StoredAck, error), error)) (func() (contracts.StoredAck, error), error) {
 			if thaw == nil {
 				thaw = server.Freeze(t)
 				t.Cleanup(thaw)

@@ -31,9 +31,9 @@ func publishedLine(topic, targetID, result string) string {
 
 // A publish whose connection closes under it after its first send reached the stream is sent
 // again on the connection the bus dials in its place, and the stream answers the resend as a
-// duplicate of the copy that first send stored (bus.StoredAck.Resent). The github published line
-// reads the stored acknowledgement, so it logs that copy as this delivery's own: result=stored,
-// with resent=true beside it (a real NATS server, its replies held by a proxy).
+// duplicate of the copy that first send stored (contracts.StoredAck.Resent). The github published
+// line reads the stored acknowledgement, so it logs that copy as this delivery's own:
+// result=stored, with resent=true beside it (a real NATS server, its replies held by a proxy).
 func TestAResendWhoseFirstTryWasStoredLogsStored(t *testing.T) {
 	logged := captureLog(t)
 	_, uri := testnats.Start(t)

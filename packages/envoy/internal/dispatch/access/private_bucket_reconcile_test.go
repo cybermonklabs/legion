@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // reconcileEvery is the period of the rows' reconcile (ReconcilePrivateBucketEvery): short, so a
@@ -147,7 +147,7 @@ func TestDispatchRecreatesALostBucket(t *testing.T) {
 
 	t.Run("recreated_within_one_period", func(t *testing.T) {
 		r := hub.rig(t)
-		bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) { return hub.writer, nil })
+		bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) { return privatebucket.NewClient(hub.writer), nil })
 		runReconcile(t, bucket)
 		pool.awaitRunsAfter(t, 0, 2)
 		r.requireValue("after the start's run", "PRIV", priv)
@@ -192,9 +192,9 @@ func TestDispatchRecreatesALostBucket(t *testing.T) {
 		refused.Store(true)
 		bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) {
 			if refused.Load() {
-				return hub.refused, nil
+				return privatebucket.NewClient(hub.refused), nil
 			}
-			return hub.writer, nil
+			return privatebucket.NewClient(hub.writer), nil
 		})
 		const failed, succeeded = "dispatch: reconcile the bucket", "dispatch: the reconcile made the bucket"
 		runReconcile(t, bucket)
@@ -228,7 +228,7 @@ func TestAReconcileReadsAMissingOrRefusedBucketAsHoldingNoKey(t *testing.T) {
 		{natsgo.ErrStreamNotFound, true},
 		{jetstream.ErrStreamNotFound, true},
 		{fmt.Errorf("%w: read its keys: %w", ErrBucketUnavailable, jetstream.ErrStreamNotFound), true},
-		{fmt.Errorf("%w: %w", ErrBucketUnavailable, seedRefusal{}), true},
+		{fmt.Errorf("%w: %w", ErrBucketUnavailable, privatebucket.ErrSeedClient), true},
 		{fmt.Errorf("%w: NATS is not connected", ErrBucketUnavailable), false},
 		{fmt.Errorf("%w: read its keys: %w", ErrBucketUnavailable, natsgo.ErrNoResponders), false},
 	} {
@@ -258,7 +258,7 @@ func TestDispatchKeepsTheBucketWithNoPrivateProject(t *testing.T) {
 	t.Run("recreatedWithinTheReconcilePeriodAfterLoss", func(t *testing.T) {
 		r := hub.rig(t)
 		r.nothingPrivate()
-		bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) { return hub.writer, nil })
+		bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) { return privatebucket.NewClient(hub.writer), nil })
 		runReconcile(t, bucket)
 		pool.awaitRunsAfter(t, 0, 2)
 		old := r.requireCompleteSnapshot().Generation
@@ -288,7 +288,7 @@ func TestDispatchKeepsTheBucketWithNoPrivateProject(t *testing.T) {
 	t.Run("seedClientAsksForNone", func(t *testing.T) {
 		r := hub.rig(t)
 		r.nothingPrivate()
-		counted := &countedBusClient{BusClient: hub.bySeed}
+		counted := &countedBusClient{BusClient: privatebucket.NewClient(hub.bySeed)}
 		bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) { return counted, nil })
 		before := hub.bySeed.Connection().Stats().OutMsgs
 		runReconcile(t, bucket)
@@ -376,7 +376,7 @@ func TestTheReconciledKeyMarksACompleteSnapshot(t *testing.T) {
 		defer unblock()
 		once := sync.Once{}
 		js := &snapshotFaultJS{JetStreamContext: hub.writer.JS(), put: func(string, []byte) error { once.Do(func() { close(entered); <-release }); return nil }}
-		client := snapshotFaultClient{BusClient: hub.writer, js: js}
+		client := privatebucket.NewClient(snapshotFaultClient{Client: hub.writer, js: js})
 		bucket := NewBucket(func(context.Context) (BusClient, error) { return client, nil }, 1, r.database.Pool)
 		done := make(chan error, 1)
 		go func() { done <- ReconcilePrivateBucket(r.ctx, bucket) }()
@@ -401,7 +401,7 @@ func TestTheReconciledKeyMarksACompleteSnapshot(t *testing.T) {
 			}
 			return nil
 		}}
-		client := snapshotFaultClient{BusClient: hub.writer, js: js}
+		client := privatebucket.NewClient(snapshotFaultClient{Client: hub.writer, js: js})
 		bucket := NewBucket(func(context.Context) (BusClient, error) { return client, nil }, 1, r.database.Pool)
 		if err := ReconcilePrivateBucket(r.ctx, bucket); err == nil {
 			t.Fatal("a failed project write succeeded")
@@ -417,7 +417,7 @@ func TestTheReconciledKeyMarksACompleteSnapshot(t *testing.T) {
 		unblock := sync.OnceFunc(func() { close(release) })
 		defer unblock()
 		js := &snapshotFaultJS{JetStreamContext: hub.writer.JS(), publish: func(msg *natsgo.Msg) error { entered <- msg; <-release; return nil }}
-		client := snapshotFaultClient{BusClient: hub.writer, js: js}
+		client := privatebucket.NewClient(snapshotFaultClient{Client: hub.writer, js: js})
 		bucket := NewBucket(func(context.Context) (BusClient, error) { return client, nil }, 1, r.database.Pool)
 		done := make(chan error, 1)
 		go func() { done <- ReconcilePrivateBucket(r.ctx, bucket) }()
@@ -451,7 +451,7 @@ func TestTheReconciledKeyMarksACompleteSnapshot(t *testing.T) {
 			once.Do(func() { hub.drop(t); hub.put(t, "FILL", []byte("new generation")) })
 			return nil
 		}}
-		client := snapshotFaultClient{BusClient: hub.writer, js: js}
+		client := privatebucket.NewClient(snapshotFaultClient{Client: hub.writer, js: js})
 		bucket := NewBucket(func(context.Context) (BusClient, error) { return client, nil }, 1, r.database.Pool)
 		if err := ReconcilePrivateBucket(r.ctx, bucket); err == nil {
 			t.Fatal("a run spanning two generations succeeded")
@@ -469,7 +469,7 @@ func TestTheReconciledKeyMarksACompleteSnapshot(t *testing.T) {
 			hub.put(t, "FILL", []byte("intervening write"))
 			return nil
 		}}
-		client := snapshotFaultClient{BusClient: hub.writer, js: js}
+		client := privatebucket.NewClient(snapshotFaultClient{Client: hub.writer, js: js})
 		bucket := NewBucket(func(context.Context) (BusClient, error) { return client, nil }, 1, r.database.Pool)
 		if err := ReconcilePrivateBucket(r.ctx, bucket); err == nil {
 			t.Fatal("an intervening stream write did not refuse the marker")
@@ -479,11 +479,11 @@ func TestTheReconciledKeyMarksACompleteSnapshot(t *testing.T) {
 		}
 	})
 	at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
-	info := bus.StreamState{Created: at.Add(-time.Hour)}
+	info := privatebucket.StreamState{Created: at.Add(-time.Hour)}
 	data := wantValue(t, privatebucket.Reconciled{ReconciledAt: at, Generation: info.Created})
 	for _, row := range []struct {
 		name  string
-		info  bus.StreamState
+		info  privatebucket.StreamState
 		now   time.Time
 		bound time.Duration
 		want  bool
@@ -491,7 +491,7 @@ func TestTheReconciledKeyMarksACompleteSnapshot(t *testing.T) {
 		{"staleReconciledReadsUnknown", info, at.Add(time.Minute + time.Nanosecond), time.Minute, false},
 		{"withinTheBoundReadsComplete", info, at.Add(time.Minute - time.Nanosecond), time.Minute, true},
 		{"atTheBoundReadsComplete", info, at.Add(time.Minute), time.Minute, true},
-		{"missingBucketReadsUnknown", bus.StreamState{}, at, time.Minute, false},
+		{"missingBucketReadsUnknown", privatebucket.StreamState{}, at, time.Minute, false},
 		{"watchHasNoAgeBound", info, at.Add(24 * time.Hour), 0, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -502,16 +502,16 @@ func TestTheReconciledKeyMarksACompleteSnapshot(t *testing.T) {
 	}
 }
 
-func (r *bucketRig) snapshotInfo() bus.StreamState {
+func (r *bucketRig) snapshotInfo() privatebucket.StreamState {
 	r.t.Helper()
 	info, err := r.hub.observer.JS().StreamInfo("KV_" + privatebucket.Bucket)
 	if errors.Is(err, natsgo.ErrStreamNotFound) {
-		return bus.StreamState{}
+		return privatebucket.StreamState{}
 	}
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return bus.StreamState{Created: info.Created, LastSeq: info.State.LastSeq}
+	return privatebucket.StreamState{Created: info.Created, LastSeq: info.State.LastSeq}
 }
 func (r *bucketRig) requireCompleteSnapshot() privatebucket.Reconciled {
 	r.t.Helper()
@@ -546,7 +546,7 @@ func (p *snapshotTransactionPool) Begin(ctx context.Context) (pgx.Tx, error) {
 }
 
 type snapshotFaultClient struct {
-	BusClient
+	*bus.Client
 	js natsgo.JetStreamContext
 }
 

@@ -96,15 +96,15 @@ func newLegionHandoff(client *bus.Client, registry *store.Registry, sessions *se
 // on, and the stream's verdict on it (bus.Client.PublishRetained): whether the stream already held
 // a copy under its MsgId, so it stored nothing new, the sequence of the copy it holds, and whether
 // that verdict answers a resend, which may name this very hand-off's own copy
-// (bus.StoredAck.Resent). A send repeated under one idempotency key, a role publish repeated under
-// one key, and every listener's copy of one bus message after the first all find one. A request
-// a hand-off answers is answered the copy the stream holds (answerHandedOff), and the route that
-// made it marks its sender's charge by the verdict, as a publish's own verdict marks it
+// (contracts.StoredAck.Resent). A send repeated under one idempotency key, a role publish repeated
+// under one key, and every listener's copy of one bus message after the first all find one. A
+// request a hand-off answers is answered the copy the stream holds (answerHandedOff), and the
+// route that made it marks its sender's charge by the verdict, as a publish's own verdict marks it
 // (senderCharge.published).
 type legionHandedOff struct {
 	listenerwire.LegionHandoff
 	subject string
-	ack     bus.StoredAck
+	ack     contracts.StoredAck
 }
 
 // handOffToLegion publishes target to its agent's daemon in place of the answer a message no
@@ -222,7 +222,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	}
 	subject := answer.form(listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID))
 	msgID := "legion.handoff." + handoff.Envelope.DedupeKey + ":" + subject
-	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
+	ack, err := publishPastInProcess(ctx, clock.Real(), func() (contracts.StoredAck, error) {
 		return h.client.PublishRetained(ctx, subject, data, msgID)
 	})
 	if err != nil {
@@ -270,7 +270,7 @@ func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHand
 		return nil, false, nil
 	}
 	if err != nil {
-		record.charge.published(bus.StoredAck{}, err)
+		record.charge.published(contracts.StoredAck{}, err)
 		return nil, false, err
 	}
 	if handed == nil {
@@ -317,8 +317,8 @@ func handedOffSendResponse(item contracts.Envelope, expectsReply json.RawMessage
 //
 // A copy that cannot be read is an error wrapping errStoredCopyUnread, with *item untouched, which
 // each route answers as it answers a hand-off whose publish failed, here the 503 with Retry-After:
-// 1 under storedCopyUnreadablePrefix. After a resend (bus.StoredAck.Resent) the copy may be this
-// request's own, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and the 503 says
+// 1 under storedCopyUnreadablePrefix. After a resend (contracts.StoredAck.Resent) the copy may be
+// this request's own, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and the 503 says
 // maybe_stored. Each route marks the sender's charge for the hand-off by the stream's verdict on
 // its publish, as publishHeld marks a send's own (senderCharge.published).
 func answerHandedOff(ctx context.Context, reader storedReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope) (duplicate bool, err error) {

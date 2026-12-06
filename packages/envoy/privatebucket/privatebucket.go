@@ -4,6 +4,13 @@
 // LimitedMembers at LimitedMembersKey, and a Reconciled marker at ReconciledKey.
 // Encode and Decode keep every writer and reader on one exact record format.
 //
+// It is also the one way Dispatch reaches the bucket on Envoy's bus (client.go): a Client, which
+// cmd/dispatch wraps around its bus client, answers its Connection, whose opens answer a Handle
+// on the bucket, through which internal/dispatch/access reads, writes, deletes and scans keys. Each
+// call is bounded by WriteTimeout, and none of them hands out a NATS connection, a JetStream
+// context or a bus handle. The listener reads the bucket through a watch of its own
+// (cmd/listener/private_projects.go) and takes only the values and their rules from here.
+//
 // The package links no database code, neither pgx nor internal/dispatch/store, because the
 // listener links neither (TestEdgeListenerLinksNoDispatchStore in cmd/listener).
 package privatebucket
@@ -27,8 +34,8 @@ import (
 // Bucket is the bucket's name, written once as bus.PrivateProjectsBucket.
 const Bucket = bus.PrivateProjectsBucket
 
-// LimitedMembersKey is the one key of the bucket that is no project's: its value is
-// LimitedMembers. No project key (contracts.ProjectKeyPattern) can be it.
+// LimitedMembersKey is the key whose value is LimitedMembers.
+// No project key (contracts.ProjectKeyPattern) can be it.
 const LimitedMembersKey = "limited-members"
 
 // ReconciledKey marks a successful full reconciliation. It names no project or person.
@@ -57,8 +64,9 @@ const (
 	// the bucket even with no closing or private project or limited member. Each successful run
 	// writes ReconciledKey last, so a lost bucket returns complete within this period.
 	ReconcileEvery = 15 * time.Second
-	// WriteTimeout bounds each call Dispatch makes on the bucket (internal/dispatch/access): its
-	// create, a read of a key, and a put or a delete of one. Dispatch makes them holding the
+	// WriteTimeout bounds each call Dispatch makes on the bucket (internal/dispatch/access,
+	// through Connection and Handle): its create or open, a read of the stream state, a read
+	// of one or every key, and a put or delete. Dispatch makes them holding the
 	// bucket's advisory lock, inside the transaction of the access write that fails when they
 	// fail, so a hub that does not answer fails that write rather than holding the lock every
 	// other access write waits on. 5 seconds is the wait nats.go gives one JetStream API request
@@ -77,7 +85,9 @@ var (
 	ErrNotARecord = errors.New("privatebucket: not a record")
 	// ErrValueTooLarge is Encode's refusal of a value larger than the max payload of the
 	// connection that would write it (nats.Conn.MaxPayload), which the hub refuses as one
-	// message. The error Encode answers names the key, the value's size and the limit.
+	// message, and Handle.Put's of a value the bus refuses for its size. The error Encode answers
+	// names the key, the value's size and the limit, and the error Put answers wraps the bus's,
+	// which names them too.
 	ErrValueTooLarge = errors.New("privatebucket: value larger than the connection's max payload")
 )
 
@@ -292,14 +302,14 @@ func (r Reconciled) record() any { return r }
 
 // Complete checks the generation and optional age of a marker already accepted by Decode.
 // A watch uses bound 0: later writes arrive through that generation's watch, irrespective of age.
-func (r Reconciled) Complete(info bus.StreamState, now time.Time, bound time.Duration) bool {
+func (r Reconciled) Complete(info StreamState, now time.Time, bound time.Duration) bool {
 	return r.check() == nil && r.Generation.Equal(info.Created) &&
 		(bound == 0 || now.Sub(r.ReconciledAt) <= bound)
 }
 
 // Complete reports whether value is an exact Reconciled record for info's generation, within
 // bound of now. A missing bucket has a zero StreamState. Bound 0 checks generation alone.
-func Complete(info bus.StreamState, value []byte, now time.Time, bound time.Duration) bool {
+func Complete(info StreamState, value []byte, now time.Time, bound time.Duration) bool {
 	decoded, err := Decode(ReconciledKey, value)
 	if err != nil {
 		return false
@@ -459,7 +469,7 @@ func decodeExact(data []byte, record any) error {
 	return nil
 }
 
-// KeyValueConfig is the bucket's configuration for Dispatch's create of it (bus.EnsureKeyValue),
+// KeyValueConfig is the bucket's configuration for Dispatch's create of it (Connection.Ensure),
 // which Dispatch makes before its first key write and a listener never makes: Bucket; one value
 // per key (History 1), since a reader takes only a key's latest value; no age (TTL), since a key
 // lives exactly as long as what it says does; file storage; and replicas copies, the count of the
