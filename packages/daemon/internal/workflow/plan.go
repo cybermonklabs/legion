@@ -85,8 +85,9 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 // is default, which runs the project's default steps, or owner-alone, which runs the one step of
 // plan.OwnerAloneSteps (defaultRows), and the issue takes from its owner no plan but a version that
 // changes nothing but the text of its running task default (versionRefusal). It is the one answer
-// the three readers of the group read: the first step (planFirstStep), register_plan (planGiven)
-// and stop_task (taskStopped).
+// every reader of the group reads: the first step (planFirstStep), register_plan (planGiven),
+// stop_task (taskStopped), and admission, which reads it through TakesNoPlan
+// (record.ReadFirstPhases) for the phase the first step starts in.
 func takesNoPlan(group record.Assignment) bool {
 	word := config.PlanGroup(group.Plan)
 	return word == config.PlanGroupDefault || word == config.PlanGroupOwnerAlone

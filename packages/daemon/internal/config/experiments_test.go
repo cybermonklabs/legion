@@ -347,9 +347,11 @@ func TestAVariantNamesHowItsIssuesAreDone(t *testing.T) {
 
 // Each rule of `plan` refuses its own fault with its own words: a word that is none of the three,
 // a word of the words' own grammar that is none of them (lower-case letters, digits and `-`, as
-// `owner-alone` is, so a typo of it is named as written), an arm that names none beside an arm
-// that does, an experiment that sets it and draws for a whole tree, and two experiments of one
-// project that both set it. Each row's control is its file with the fault taken out, which loads.
+// `owner-alone` is, so a typo of it is named as written), a value of no name's shape, which is
+// refused by its line and the three words and is nowhere in the error, since such a value can be a
+// pasted token, an arm that names none beside an arm that does, an experiment that sets it and
+// draws for a whole tree, and two experiments of one project that both set it. Each row's control
+// is its file with the fault taken out, which loads.
 func TestThePlanOfAVariantIsRefused(t *testing.T) {
 	cases := []struct{ name, block, fixed, want string }{
 		{name: "a word that is none of the three",
@@ -360,6 +362,10 @@ func TestThePlanOfAVariantIsRefused(t *testing.T) {
 			block: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner-alon}, {name: b, plan: default}]}}",
 			fixed: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner-alone}, {name: b, plan: default}]}}",
 			want:  `projects.DEMO.experiments.planning.variants.a.plan must be owner, default or owner-alone (got "owner-alon")`},
+		{name: "a value of no name's shape, which is named by its line alone",
+			block: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: Owner-Alone}, {name: b, plan: default}]}}",
+			fixed: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner-alone}, {name: b, plan: default}]}}",
+			want:  "projects.DEMO.experiments.planning.variants.a.plan at line 7 has no key's shape (lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits): it must be owner, default or owner-alone"},
 		{name: "an arm that names no plan beside one that does",
 			block: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner}, {name: b}]}}",
 			fixed: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner}, {name: b, plan: default}]}}",
