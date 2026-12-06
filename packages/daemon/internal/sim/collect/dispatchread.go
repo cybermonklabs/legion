@@ -115,6 +115,8 @@ type issueFacts struct {
 	related      []string
 	parents      []string
 	attributions []raw.DispatchAttribution
+	todos        []time.Time
+	lastStatus   string
 }
 
 // readDispatch reads, with GET alone, the project's settings events and the events of every
@@ -367,6 +369,10 @@ func (f *issueFacts) keep(event raw.DispatchEvent, element json.RawMessage) {
 		f.attributions = append(f.attributions, *event.Attribution)
 	}
 	if event.Issue != nil {
+		if event.Issue.Status == "todo" && f.lastStatus != "todo" {
+			f.todos = append(f.todos, event.At)
+		}
+		f.lastStatus = event.Issue.Status
 		f.related = append(f.related, event.Issue.BlockedBy...)
 		if event.Issue.Parent != "" && !slices.Contains(f.parents, event.Issue.Parent) {
 			f.parents = append(f.parents, event.Issue.Parent)

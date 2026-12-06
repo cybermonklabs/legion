@@ -537,6 +537,16 @@ type PodReleased struct {
 	Generation  uint64
 }
 
+// PodGone is a UID-specific observation that an issue's pod is absent or replaced.
+// A round-ending line names the ended pod in its round, not necessarily in its pod field:
+// the latter can name the replacement. The runtime's replacement line names the ended UID
+// directly and the issue through its claim.
+type PodGone struct {
+	LineHead
+	Issue string
+	Pod   string
+}
+
 // ParseLogLine reads one daemon log line as the daemon's JSON handler writes it (one JSON object of
 // time, level, msg and the attributes; a Cloud Logging export's jsonPayload) as the type of its
 // kind. A line of a msg the reader does not keep (Keeps) is nil with no error. A line that is not
@@ -749,6 +759,20 @@ var logKinds = []logKind{
 		read: readPodReleased},
 	{msg: "outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod",
 		read: readPodReleased},
+	{msg: "sandbox runtime: the pod of a finished update round is replaced", read: func(h LineHead, a *lineAttrs) LogLine {
+		return PodGone{LineHead: h, Issue: a.claim("claim").Issue, Pod: a.str("pod")}
+	}},
+	{msg: "supervise: the pod this issue's claims record is not there, and no update round is open over it; nothing is decided of this issue",
+		read: func(h LineHead, a *lineAttrs) LogLine {
+			return PodGone{LineHead: h, Issue: a.str("issue"), Pod: a.str("pod")}
+		}},
+	{msg: "supervise: every worker of this update round has answered; the pod is replaced and the round is over", read: readRoundPodGone},
+	{msg: "supervise: the pod of this update round is replaced and the round is over", read: readRoundPodGone},
+	{msg: "supervise: the pod this issue's update round was opened over is gone, and the pod in its place has drifted from nothing; the round is over", read: readRoundPodGone},
+	{msg: "supervise: the pod this issue's update round was opened over is gone; the round is over", read: readRoundPodGone},
+	{msg: "supervise: no claim of this issue records a pod, and the issue's Sandbox no longer holds the pod its update round was opened over", read: readRoundPodGone},
+	{msg: "supervise: the pod of an open update round is gone; the roles that had not answered lost what they had not pushed", read: readRoundPodGone},
+	{msg: "supervise: the pod of this issue's update round is not there, and every claim of the round had answered; nothing was lost and the round is over", read: readRoundPodGone},
 }
 
 // readPassMovedSlots reads an `admission: a pass moved slots` line. The daemon's JSON handler
@@ -798,6 +822,16 @@ func readProcessStop(h LineHead, a *lineAttrs) LogLine {
 // its releases wrote (PodReleased).
 func readPodReleased(h LineHead, a *lineAttrs) LogLine {
 	return PodReleased{LineHead: h, Issue: a.str("issue"), Tree: a.str("tree"), Generation: a.generation("generation")}
+}
+
+// readRoundPodGone reads the round's own UID, even when pod or sandboxPod names its replacement.
+func readRoundPodGone(h LineHead, a *lineAttrs) LogLine {
+	issue, round := a.str("issue"), a.str("round")
+	uid, podRound := strings.CutPrefix(round, "pod:")
+	if a.err == nil && (!podRound || uid == "") {
+		a.err = fmt.Errorf("has round %q, where a pod:<UID> round is read", round)
+	}
+	return PodGone{LineHead: h, Issue: issue, Pod: uid}
 }
 
 // logKindOf is the kind of the lines of msg, nil for a msg the reader does not keep.

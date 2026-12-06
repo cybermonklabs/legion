@@ -287,13 +287,12 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"that stopped may differ, and a clone may be added; every other flag it was run with must be the same, "+
 			"but the gathered logs and their manifests under --refresh-logs")
 	cmd.Flags().BoolVar(&flags.refreshLogs, "refresh-logs", false,
-		"with --resume, read the daemon's and the launcher's lines again from the --log, --launcher-log and "+
-			"--log-manifest files given now, and take from them the lines of an issue pod's start and teardown "+
-			"alone: those the directory's log lacks join it, those the files no longer hold leave it, every other "+
-			"line of it stays as it stands, and the launcher's lines are written again. Files whose other lines "+
-			"are not the log's, or whose pod lines name an issue no other line names, are refused, with the log and "+
-			"collect.json as they were; the provider's record, every answer of Dispatch and GitHub and every git "+
-			"verdict stay as the directory holds them")
+		"with --resume, read the daemon and launcher files and their manifests again. "+
+			"Within the log reach, add and correct pod starts, teardowns and UID-specific replacement or absence observations. "+
+			"Keep every other log line unchanged. Refuse files whose other lines differ, or whose pod lines change the "+
+			"issues named by the log. A refusal leaves the log and collect.json unchanged. "+
+			"Also add pre-reach gate registrations and changes in a separate carried file. They change no git want. "+
+			"Write the launcher lines again. Keep the provider record, cached Dispatch and GitHub answers and git verdicts")
 	cmd.Flags().StringVar(&flags.merges, "merges", collect.MergesAll,
 		"which merges the git phase makes: all of them; none, under which each head a run reads the merge "+
 			"state at is read with the paths it changes, its merge base and its tip, and every merge left is an "+

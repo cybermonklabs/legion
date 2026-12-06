@@ -101,7 +101,8 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 				c.lines.keep(parsed)
 			}
 		}
-		return nil
+		_, _, err := c.reuse(raw.RawCarriedGatesFile)
+		return err
 	}
 	type kept struct {
 		at  time.Time
@@ -136,12 +137,14 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 		return err
 	}
 	seen := map[[sha256.Size]byte]bool{}
+	c.gatheredGates = true
 	for _, file := range files {
 		want, err := wantedDigest(file, digests)
 		if err != nil {
 			return err
 		}
-		err = readElements(file, want, func(file string, at int, element []byte) error {
+		firstGate := len(c.gates)
+		sum, err := readElementsSource(file, want, true, func(file string, at int, element []byte) error {
 			line, ok := daemonLine(element)
 			if !ok {
 				return nil
@@ -154,7 +157,11 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 				return nil
 			}
 			when := parsed.Head().Time
-			if when.Before(c.reach) || !when.Before(c.end) {
+			if !when.Before(c.end) {
+				return nil
+			}
+			if when.Before(c.reach) {
+				c.carryGate(line, parsed)
 				return nil
 			}
 			identity, err := lineIdentity(line)
@@ -170,6 +177,9 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 		})
 		if err != nil {
 			return err
+		}
+		for i := firstGate; i < len(c.gates); i++ {
+			c.gates[i].source.SourceSHA256 = sum
 		}
 	}
 	return nil
@@ -260,6 +270,8 @@ func issuesOfLine(line raw.LogLine) []string {
 		return []string{l.Claim.Issue}
 	case raw.PodReleased:
 		return []string{l.Issue, l.Tree}
+	case raw.PodGone:
+		return []string{l.Issue}
 	case raw.QueueLeftNothingRead:
 		return []string{l.Issue}
 	case raw.QueueLeftReadOnce:
@@ -530,27 +542,34 @@ func filesOf(paths []string, keep func(name string) bool) ([]string, error) {
 // where the two differ, before whatever the reading of its elements found: a file that did not
 // arrive whole is no file to read.
 func readElements(file, want string, keep func(file string, at int, element []byte) error) error {
+	_, err := readElementsSource(file, want, false, keep)
+	return err
+}
+
+// readElementsSource also returns the source file's digest where a carried fact needs it.
+func readElementsSource(file, want string, hashSource bool, keep func(file string, at int, element []byte) error) (string, error) {
 	handle, err := os.Open(file)
 	if err != nil {
-		return fmt.Errorf("collect: %w", err)
+		return "", fmt.Errorf("collect: %w", err)
 	}
 	defer handle.Close()
 	var source io.Reader = handle
 	digest := sha256.New()
-	if want != "" {
+	if want != "" || hashSource {
 		source = io.TeeReader(handle, digest)
 	}
 	read := readElementsFrom(source, file, keep)
-	if want == "" {
-		return read
+	if want == "" && !hashSource {
+		return "", read
 	}
 	if _, err := io.Copy(io.Discard, source); err != nil {
-		return fmt.Errorf("collect: read %s: %w", file, err)
+		return "", fmt.Errorf("collect: read %s: %w", file, err)
 	}
-	if got := hex.EncodeToString(digest.Sum(nil)); got != want {
-		return fmt.Errorf("collect: %s has the sha256 %s, and its manifest gives %s: the file did not arrive whole", file, got, want)
+	got := hex.EncodeToString(digest.Sum(nil))
+	if want != "" && got != want {
+		return "", fmt.Errorf("collect: %s has the sha256 %s, and its manifest gives %s: the file did not arrive whole", file, got, want)
 	}
-	return read
+	return got, read
 }
 
 // readElementsFrom hands keep each JSON element the source holds, which is the elements of the

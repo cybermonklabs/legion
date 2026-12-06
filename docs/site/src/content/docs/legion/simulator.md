@@ -54,6 +54,12 @@ mkdir -p "$TMPDIR/window" && cd "$TMPDIR/window"
 
 The collection reads the daemon's lines from local files, one JSON object a line or one JSON array a file, gzipped or not.
 Export one file for each hour of the window's reach, and write one manifest of sha256 digests a day, which the collection checks each file against.
+Include the earlier gate history of trees that already exist when the reach begins.
+For each tree's current generation, the collection keeps the last registration of each design step and its later gate changes.
+It writes those original lines with their source digests in `carried/gates.jsonl`, apart from `log.jsonl`.
+`collect.json` names that carried file, and `raw.json` checks its digest.
+No other work before the reach enters the window.
+
 
 The daemon's own lines:
 
@@ -395,9 +401,10 @@ It prints the same heads, verdicts, conflicts and pairs as well: a verdict taken
 
 #### Add the pod lines the gathered lines lacked
 
-A pod's lifetime runs from the first launch of a role in it to the outbox's line of its teardown.
-A window collected from lines that lacked those teardowns reads each pod as living on past them: to the next launch in another pod, to the issue's leave, or to the window's end.
-Gather the lines of each pod's start and teardown, and resume the collection with `--refresh-logs` beside `--resume`, naming the files it was collected from and the new ones:
+A pod's lifetime ends at its teardown, at UID-specific proof that it is absent or replaced, or at the issue's leave.
+A launch in another pod also ends the old lifetime.
+Without those lines, the reader can charge a dead pod until a later launch or the window's end.
+Gather the missing pod lines and earlier gate history, then resume with `--refresh-logs` beside `--resume`:
 
 ```sh
 sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'add the pod lines of a recorded window' collect \
@@ -406,12 +413,19 @@ sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'add the pod lines of a recorded
   ... every other flag of the run, unchanged ...
 ```
 
-It reads the daemon's and the launcher's lines again from the `--log` and `--launcher-log` files given now, holds each file to the `--log-manifest` files given now, and takes from them the lines of an issue pod's start and teardown alone: `supervise: started a role's process in its issue pod`, and each wording of the outbox's `released the idle pod of an issue` and `released the pod of an issue no role can use`.
+It reads the gathered daemon and launcher files again and checks them against the manifests given now.
+Within the reach, it adds and corrects pod starts, outbox teardowns, runtime replacements and UID-specific observations that a pod is gone.
+For a round-ending observation, the ended UID comes from `round: "pod:<UID>"`, not from a `pod` field that can name its replacement.
+An observation about an older UID never closes a newer pod.
 The pod lines `log.jsonl` lacks join it at their moments, after its lines of the same moment; those no file given holds leave it; and every other line of it stays where it stands, byte for byte.
 A copy of a line, in another file or with its members in another order, is that one line.
 Every other line of the files must be a line of `log.jsonl`, and every other line of `log.jsonl` that the reader reads must be a line of the files, `supervise: launched` among them: its incarnation places the pod, and the work with it.
 The pod lines may name no issue that no other line names, since the collection read Dispatch for each issue its lines name and a refresh reads no issue again.
 A refresh that breaks either rule is refused, naming the lines, and leaves `log.jsonl` and `collect.json` as they were: the window of those files is a new collection's, and `--verdicts-from` naming this directory spares that collection the merges this one made.
+The refresh also adds the earlier gate facts to `carried/gates.jsonl`.
+Those facts change no git want, so cached git verdicts remain valid.
+The reader uses them only to seed gates, without changing boots or down spans.
+
 
 The launcher's lines are written again from the files given.
 The provider's record, every answer of Dispatch and GitHub and every verdict of git stay as the directory holds them: the refresh sends no request for an answer the directory holds and makes no merge whose verdict it holds, and its `--provider`, its window and every other flag must be the run's own.
@@ -426,6 +440,14 @@ A refresh needs the directory's `collect.json` and a whole `log.jsonl`, and it w
 
 `build` checks every file of the raw directory against its manifest, rebuilds the recorded timeline, the resolved priorities, the merge queue stays and the git verdicts, and writes one gzip-compressed window file.
 It prints that file's sha256 and its size.
+The reader reconstructs admitted parents' children waits from their live tree, gate and open-child state.
+A notice proves a wait but is not required to begin one, and a renewed notice is no phase move.
+Link waits start with the issue's first work segment, including an architect at work without a slot.
+Where a tree predates the reach and the supplied history holds no registration, the window lists its gate history as unread.
+An approval alone never becomes a registration.
+A built merge-state read describes the move that ends its stretch.
+An earlier merge-forward conflict remains fitting evidence, but a successful merge endpoint is not a new conflict.
+
 The file holds each repository file path of the window once and each set of those paths as differences between neighbouring paths of that list, which is what keeps the window of a long busy record inside the size a file store takes.
 It names the format it was written in, and every command that reads a window refuses a file of an earlier format, naming it and saying to build the window again.
 `run`, `score` and `forecast` take `--sha256`, which refuses a file that is not the one you mean.

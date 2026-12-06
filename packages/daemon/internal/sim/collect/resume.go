@@ -87,6 +87,7 @@ type marker struct {
 	LauncherLogs []string `json:"launcherLogs"`
 	Provider     string   `json:"provider"`
 	Manifests    []string `json:"manifests"`
+	CarriedGates string   `json:"carriedGates,omitempty"`
 }
 
 // markerOf is the marker of the configuration cfg.
@@ -211,6 +212,9 @@ func (c *collection) marker() marker {
 	held := markerOf(c.cfg)
 	if len(c.collectors) > 1 {
 		held.Collectors = slices.Clone(c.collectors)
+	}
+	if c.files[raw.RawCarriedGatesFile] != "" || c.takes(raw.RawCarriedGatesFile) {
+		held.CarriedGates = raw.RawCarriedGatesFile
 	}
 	return held
 }
@@ -514,6 +518,8 @@ func kindOf(name string) (rawKind, bool) {
 	switch name {
 	case raw.RawLogFile:
 		return ofLines(func(line []byte) error { _, err := raw.ParseLogLine(line); return err })
+	case raw.RawCarriedGatesFile:
+		return ofLines(func(line []byte) error { _, _, err := raw.ParseCarriedGateLine(line); return err })
 	case raw.RawLauncherFile:
 		return ofLines(func(line []byte) error { _, err := raw.ParseLauncherEntry(line); return err })
 	case raw.RawProviderFile:

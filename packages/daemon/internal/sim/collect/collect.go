@@ -136,10 +136,10 @@ type Config struct {
 	// RefreshLogs has a resume read the daemon's and the launcher's lines again, from the files
 	// Logs and LauncherLogs name now, each held to the Manifests named now, where any other resume
 	// is held to the paths the directory was collected with and reuses the lines it wrote. It adds
-	// and corrects the lines of an issue pod's start and teardown (raw.PodStarted,
-	// raw.PodReleased) alone: every other line of the directory's log stays where it stands, byte
-	// for byte, and files whose other lines are not the log's, or whose pod lines name an issue
-	// no other line names, are refused with the log and the marker as they were (refreshLogs).
+	// and corrects pod starts, teardowns and UID-specific replacement or absence observations.
+	// Every other in-reach log line stays where it stands, byte for byte. Files whose other
+	// lines differ, or whose pod lines change the issues named, are refused before any write.
+	// Pre-reach gate registrations and changes are added separately and change no git want.
 	// The provider's record, every answer of Dispatch and GitHub and every git verdict the
 	// directory holds are kept as any resume keeps them. It needs Resume, and a directory this
 	// collector marked whose log is whole.
@@ -311,14 +311,16 @@ func GitWants(ctx context.Context, cfg Config) ([]Want, error) {
 // collection is one run of Collect: its configuration, the reach of its inputs, what each system
 // gave it, and the sha256 of every file it has written.
 type collection struct {
-	cfg        Config
-	reach, end time.Time
-	out        string
-	guard      *gitGuard
-	dispatch   *dispatchReader
-	github     *githubReader
-	lines      lineFacts
-	issues     map[string]*issueFacts
+	cfg           Config
+	reach, end    time.Time
+	out           string
+	guard         *gitGuard
+	dispatch      *dispatchReader
+	github        *githubReader
+	lines         lineFacts
+	gates         []carriedGate
+	gatheredGates bool
+	issues        map[string]*issueFacts
 	// work is what the record this collection has written makes of the work the window holds:
 	// the issue each pull request is of, and the end of each stretch of each issue's recorded
 	// work. The git phase reads it from the directory before it merges anything, through the
@@ -438,6 +440,9 @@ func (c *collection) read(ctx context.Context) error {
 		return err
 	}
 	if err := c.readDispatch(ctx); err != nil {
+		return err
+	}
+	if err := c.writeCarriedGates(); err != nil {
 		return err
 	}
 	return c.readGitHub(ctx)

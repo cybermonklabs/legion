@@ -105,9 +105,10 @@ func mergedForward(iss *window.Issue, open, end time.Time) bool {
 // buildStretchReads gives a window whose log holds no read of a pull request's merge state one
 // read at the end of each stretch of each issue's recorded work (StretchEnds): the pull request
 // the issue's work stood on there, the head it stood on at that moment and the commit its own base
-// branch stood at (window.Repository.BranchOf), answered conflicting where the stretch ended in a
-// conflict. Each is marked as a read the reader built, so a run counts the decisions it answers
-// apart from those of the daemon's own reads (R2).
+// branch stood at (window.Repository.BranchOf). Its answer is conflicting only where the ending
+// move's trigger or cause names a conflict. An earlier forward merge remains a historical
+// conflict for fitting (StretchEnd.Conflict), not the outcome of a successful endpoint.
+// Each read is marked Built so a run counts it apart from the daemon's own reads (R2).
 //
 // A window whose log holds one read holds the daemon's reads of every state it read, and the
 // reader builds none: the record answers those reads itself.
@@ -125,7 +126,7 @@ func buildStretchReads(w *window.Window) {
 				continue
 			}
 			answer := window.MergeableMergeable
-			if end.Conflict {
+			if Trigger(end.Move.Trigger) == TriggerConflict || IsConflict(end.Move.Cause) {
 				answer = window.MergeableConflicting
 			}
 			base := repo.BranchOf(pull)

@@ -13,13 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
 
-// podLine says whether the line is one a refresh of the gathered logs adds and corrects: the
-// start of a role's process in an issue's pod, and the teardown of that pod, which the window's
-// reader reads into the lifetimes of the issue's pods. The launch of a role (raw.Launched) is no
-// such line: it places the pod by its incarnation, and the work as well.
+// podLine identifies starts, teardowns and UID-specific proofs of replacement or absence.
+// A launch is not one: it places the work as well as the pod.
 func podLine(line raw.LogLine) bool {
 	switch line.(type) {
-	case raw.PodStarted, raw.PodReleased:
+	case raw.PodStarted, raw.PodReleased, raw.PodGone:
 		return true
 	}
 	return false
@@ -219,9 +217,9 @@ func (c *collection) refreshedLog(logged []loggedLine, added []gatheredPod, extr
 		if extra.count > 0 {
 			differ = append(differ, fmt.Sprintf("the files give lines it does not hold, %d in all (%s)", extra.count, extra))
 		}
-		return nil, 0, fmt.Errorf("collect: --refresh-logs adds and corrects the lines of an issue pod's start and "+
-			"teardown alone, and the other lines of the files given are not those of %s in %s: %s. Those lines are the "+
-			"window's work and what the collection read Dispatch, GitHub and git by, %s",
+		return nil, 0, fmt.Errorf("collect: --refresh-logs corrects pod starts and ends alone within the log reach. "+
+			"Pre-reach gate facts are carried separately and change no git want. The other lines given differ "+
+			"from %s in %s: %s. Those lines determine the window's work and its Dispatch, GitHub and git reads, %s",
 			raw.RawLogFile, c.out, strings.Join(differ, "; and "), c.refreshRefused())
 	}
 
@@ -248,9 +246,9 @@ func (c *collection) refreshedLog(logged []loggedLine, added []gatheredPod, extr
 			differ = append(differ, fmt.Sprintf("they name no more %s, which a line of %s names",
 				strings.Join(lost, ", "), raw.RawLogFile))
 		}
-		return nil, 0, fmt.Errorf("collect: --refresh-logs adds and corrects the lines of an issue pod's start and "+
-			"teardown alone, and those lines may name no issue the other lines do not: %s. The collection read the "+
-			"events of each issue its lines name, and a refresh reads no issue again, %s",
+		return nil, 0, fmt.Errorf("collect: --refresh-logs corrects pod starts and ends alone within the log reach. "+
+			"Pre-reach gate facts are carried separately and change no git want. Pod lines may not change the issues "+
+			"named by the log: %s. The collection read each named issue's events, and a refresh reads no issue again, %s",
 			strings.Join(differ, "; and "), c.refreshRefused())
 	}
 	// The pod lines name issues alone, and the refreshed log names the issues the log named.
