@@ -1,4 +1,4 @@
-// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it in the step "Check guide layout and rollback carry", behind the guide_layout filter, which names the guides below, every Markdown file of docs/testing, docs/rollbacks and docs/rollbacks/sections and the checker it spawns.
+// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it in the step "Check guide layout and rollback carry", behind the guide_layout filter, which names the guides below, every Markdown file of scripts/e2e/docs, docs/testing, docs/rollbacks and docs/rollbacks/sections and the checker it spawns.
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,12 +18,20 @@ const GUIDES = [
   "docs/testing.md",
 ];
 const TESTING = "docs/testing";
+/** The directory of the E2E documents, one per script, with the helper documents nested under lib/. */
+const E2E_DOCS = "scripts/e2e/docs";
 
-/** Every Markdown file of `directory`, as a path from the repository root, in sorted order. */
-function markdownFiles(directory: string) {
+/**
+ * Every Markdown file of `directory`, read recursively from the directory as it stands, as a path
+ * from the repository root, in sorted order.
+ */
+function markdownFiles(directory: string): string[] {
   return readdirSync(resolve(REPO_ROOT, directory), { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-    .map((entry) => `${directory}/${entry.name}`)
+    .flatMap((entry) => {
+      const path = `${directory}/${entry.name}`;
+      if (entry.isDirectory()) return markdownFiles(path);
+      return entry.isFile() && entry.name.endsWith(".md") ? [path] : [];
+    })
     .sort();
 }
 
@@ -34,17 +42,19 @@ function testingGuideFiles() {
   return files;
 }
 
+/** Every script and helper document lives in its own Markdown file under the E2E index. */
+function e2eDocFiles() {
+  const files = markdownFiles(E2E_DOCS);
+  if (files.length === 0) throw new Error(`${E2E_DOCS} has no Markdown documents`);
+  return files;
+}
+
 function guideFiles() {
-  return [...GUIDES, ...testingGuideFiles()];
+  return [...GUIDES, ...testingGuideFiles(), ...e2eDocFiles()];
 }
 
 /** The rollback directory holds migration entries and a directory for section-only pages. */
 const ROLLBACKS = "docs/rollbacks";
-
-/** The migration pages, section-only pages, and rollback README. */
-function rollbackFiles() {
-  return [ROLLBACKS, `${ROLLBACKS}/sections`].flatMap(markdownFiles).sort();
-}
 
 /** Runs the script as a contributor does: `bun scripts/semantic-line-breaks.ts [--write] <files>`. */
 function run(args: string[]) {
@@ -76,7 +86,7 @@ test("the repository guides keep the layout", () => {
 test("the rollback files keep the layout", () => {
   // The files are read from the directory, so a new one is checked with no edit here; a directory
   // with no Markdown file, which would check nothing, fails rather than passing empty.
-  const files = rollbackFiles();
+  const files = markdownFiles(ROLLBACKS);
   expect(files).not.toEqual([]);
   const { exitCode, stdout, stderr } = run(files);
   expect(stdout).toBe("");
@@ -165,8 +175,7 @@ test("the repository guides hold no raw HTML block, which the checker skips", ()
     visit(tree, false);
   }
   expect(found).toEqual([]);
-  // Parsing the three guides took 5.6 s on an issue pod on 2026-11-16, past bun's default 5 s,
-  // and grows with them; the deadline is for a parse that hangs, not a measure of its speed.
+  // Parsing the guides can outlast Bun's default deadline, which is for a parse that hangs, not a measure of its speed.
 }, 60_000);
 
 test("--write changes none of the repository guides, which the checker accepts", () => {

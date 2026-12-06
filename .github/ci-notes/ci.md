@@ -444,17 +444,17 @@ contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
-## guide_layout_files: The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
+## guide_layout_files: The repository guides, every Markdown file under scripts/e2e/docs, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
 
-The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
-the README among them, and every docs/rollbacks/sections/*.md page, that
-scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test itself, and
-the rollback layout tests and the Git tests of the carry command that the step runs beside it,
-with their shared fixtures, the layout module and the carry command: the guide-layout step's
-filter, guide_layout, is them, and the tooling-checks job's filter names them too, since a job's
-`if:` tests one changes output and that step runs in no job the tooling_checks filter did not
-select. No other step of the job reads a guide, a testing page or a rollback file, so the step's
-own gate is what keeps it off every other change.
+The repository guides, every Markdown file under `scripts/e2e/docs`, every docs/testing/*.md rule
+and every docs/rollbacks/*.md file, the README among them, and every docs/rollbacks/sections/*.md
+page, that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test
+itself, and the rollback layout tests and the Git tests of the carry command that the step runs
+beside it, with their shared fixtures, the layout module and the carry command: the guide-layout
+step's filter, guide_layout, is them, and the tooling-checks job's filter names them too, since a
+job's `if:` tests one changes output and that step runs in no job the tooling_checks filter did not
+select. No other step of the job reads a guide, a script document, a testing page or a rollback
+file, so the step's own gate is what keeps it off every other change.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 
@@ -884,8 +884,8 @@ not match.
 ## dispatch_memory: `go test -tags memory ./cmd/dispatch`. memory_profile_test.go
 
 `go test -tags memory ./cmd/dispatch`.
-`packages/envoy/cmd/dispatch/memory_profile_test.go#TestProfileTheColdEditOfTheHeaviestDocuments` reads three guides only
-when DISPATCH_EDIT_PROFILE_OUT is set, which CI never sets, so they are
+`packages/envoy/cmd/dispatch/memory_profile_test.go#TestProfileTheColdEditOfTheHeaviestDocuments` reads two guides and every Markdown file under
+`scripts/e2e/docs` only when DISPATCH_EDIT_PROFILE_OUT is set, which CI never sets, so they are
 not here. `packages/envoy/cmd/dispatch/nats_unreachable_test.go#testnats.Start`, which carries no tag, starts the
 in-process NATS.
 
