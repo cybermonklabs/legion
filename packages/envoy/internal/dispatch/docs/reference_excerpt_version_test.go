@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"maps"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,19 +28,11 @@ type staleFirstLoad struct {
 	document string
 	stale    LoadedDocument
 
-	mu    sync.Mutex
-	loads int
+	loads atomic.Int64
 }
 
 func (s *staleFirstLoad) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
-	if room != s.document {
-		return s.VersionedStore.LoadDocument(ctx, room)
-	}
-	s.mu.Lock()
-	s.loads++
-	first := s.loads == 1
-	s.mu.Unlock()
-	if first {
+	if room == s.document && s.loads.Add(1) == 1 {
 		return s.stale, nil
 	}
 	return s.VersionedStore.LoadDocument(ctx, room)
@@ -48,9 +40,7 @@ func (s *staleFirstLoad) LoadDocument(ctx context.Context, room string) (LoadedD
 
 // documentLoads is how many loads of document the store has answered, the first with stale.
 func (s *staleFirstLoad) documentLoads() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.loads
+	return int(s.loads.Load())
 }
 
 // heldCut is what a mention row holds, as values: its excerpt's block and text, "" for none, and
@@ -234,11 +224,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	if err != nil {
 		t.Fatalf("load version %d of the document again: %v", older, err)
 	}
-	var olderText string
-	if err := database.Pool.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1 and number = $2`,
-		document, older).Scan(&olderText); err != nil {
-		t.Fatalf("read version %d's stored text: %v", older, err)
-	}
+	olderText := storedVersionMarkdown(t, database, document, older)
 	if rendered, err := foldLoaded(document, probe); err != nil || rendered.read == nil || rendered.read.markdown != olderText {
 		t.Fatalf("the captured load renders as %+v (%v), want version %d's stored text %q", rendered.read, err, older, olderText)
 	}
@@ -254,8 +240,11 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	}
 	// The rows the first pass must leave as they are: each owed, holding version 1's cut.
 	owedRows := heldCuts(t, database, document)
+	if len(owedRows) != len(before) {
+		t.Fatalf("the upload of version %d left the mention rows %+v, want each owed, holding version %d's cut: %+v", listed, owedRows, older, before)
+	}
 	for target, cut := range before {
-		if held, want := owedRows[target], (heldCut{block: cut.block, text: cut.text}); len(owedRows) != len(before) || held != want {
+		if held, want := owedRows[target], (heldCut{block: cut.block, text: cut.text}); held != want {
 			t.Fatalf("the upload of version %d left the mention rows %+v, want each owed, holding version %d's cut: %+v", listed, owedRows, older, before)
 		}
 	}

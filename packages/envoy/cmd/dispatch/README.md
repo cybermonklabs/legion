@@ -2334,15 +2334,20 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   A document it cannot read or record is deferred in `reference_excerpt_backoff` (`0152`), keyed by the version that failed:
   one minute after the first failure, doubling to at most six hours, plus up to a fifth again of jitter;
   a success deletes the row, and a newer version starts again from one.
-  The reconciliation compares the text it read with the stored text of the version it listed.
-  It reads `artifact_versions` once through `(artifact_id, number)` under the owner lock.
-  The comparison uses the existing renderer-version rule when another renderer wrote the stored text.
-  If the version does not hold the read text, the reconciliation writes no mention or freshness row and defers the document.
-  The existing retry timer runs a later pass without another wake.
-  An unreadable read, or one with no text and no blocks, uses the listed version's stored markdown with no blocks.
-  This is also the block index's fallback.
   A document holding an element this build cannot read (`DOC_NEWER_CONTENT`), which a newer build wrote while two builds serve one database, is deferred the same way, its mentions left owed for a build that reads it.
   A deferred document stays out of the batches until it falls due, so documents that keep failing neither hold the loop at 2 s nor keep the ones sorting after them waiting, and the earliest due time is the loop's only timer.
+
+  The reconciliation compares the read text with the listed version's stored text, accepting identical bytes.
+  The comparison reads that version's row once, by its key `(artifact_id, number)`, under the owner lock.
+  For another renderer version's text, or text with no renderer stamp, the comparison also accepts a re-rendering that matches the read text.
+  It parses and renders that text again only when the bytes differ.
+  If the version does not hold the read text, the reconciliation writes no mention or freshness row and defers the document.
+  The loop reads a deferred document again when it is due, without another wake.
+
+  An unreadable read, or one with no text and no blocks, represents that version's markdown with no blocks.
+  This follows the block index's fallback rule.
+  No block holds a mention, so these reads record no excerpt.
+  The keyed read only confirms that the version stores markdown.
 
 - The edit notice sweep (`docs.Service.RunEditNotices`, lease `edit-notices`) is woken by a row trigger on `document_edit_notices` (`0157`) that notifies `dispatch_edit_notices` each time a writer gives a notice a due time:
   a person's settled version opening or moving its quiet window, from either build.

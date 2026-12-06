@@ -764,7 +764,11 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 // whose writes are queued runs it in its read phase, and that parse and render hold no
 // transaction id.
 func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
-	return versionHoldsRendering(ctx, tx, artifactID, earlier, markdown)
+	stored, stamp, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
+	if err != nil {
+		return false, err
+	}
+	return stored != nil && holdsRendering(*stored, stamp, markdown), nil
 }
 
 // carriedAtNamedVersion reports whether the version this carry approves is the version the open

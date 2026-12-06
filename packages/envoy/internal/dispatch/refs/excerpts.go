@@ -96,26 +96,25 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 // rows during a roll and after a rollback: a null excerpt_version is owed, and a set one, s, says
 // that the row holds, for every version of its document from s to the latest that a writer of
 // either build recorded, the cut that version's write made, or the cut a reconciliation stored
-// at s. This build's reconciliation records only from version s's text, comparing its read with
-// that version's stored text under the owner lock (docs' recordReconciledExcerpts); the release
-// before's reconciliation cuts live text, which can hold an edit not yet saved as a version.
-// A document owed whole (OweExcerpts) is the one exception: its latest
-// version has been recorded by no writer, its rows hold the cuts of the versions before it, and
-// no reader of this build serves them (StoredExcerpts) until its pass records it. That build
-// reads no owed row, so while a process of it lives the version write sets each row null as well
-// (ClearExcerpts), and a process of it that starts later owes the document's rows in the first
-// pass its MarkStaleExcerpts makes, the document's freshness being below its latest version. The
+// at s. A document owed whole (OweExcerpts) is the one exception: its latest version has been
+// recorded by no writer, its rows hold the cuts of the versions before it, and no reader of this
+// build serves them (StoredExcerpts) until its pass records it. That build reads no owed row, so
+// while a process of it lives the version write sets each row null as well (ClearExcerpts), and
+// a process of it that starts later owes the document's rows in the first pass its
+// MarkStaleExcerpts makes, the document's freshness being below its latest version. The
 // freshness is the stamp that build puts on every row, kept once for the document. Where it is
 // version, this build checked every row at version, and a row stamped below it is one this build
 // left as it was, which that build alone would have stamped version and its guard
 // (excerpt_version null or below version) would skip; so a replay of a version this build
-// checked writes only owed rows, as that guard does. Where this build's reconciliation cut text,
-// it defers a read of text the listed version does not hold, with no row or freshness written.
-// An unreadable read or one holding no text and no blocks uses that version's stored markdown
-// with no blocks instead (docs' recordReconciledExcerpts). Where the freshness is
-// behind - a new version, or the block-index pass after a version too large to cut, which checks
-// no cut and moves no freshness - a row that build's reconciliation wrote from an older or a live
-// text differs, and is written at the step that build writes it.
+// checked writes only owed rows, as that guard does. Where it is behind - a new version, or the
+// block-index pass after a version too large to cut, which checks no cut and moves no freshness -
+// a row that build's reconciliation wrote from an older or a live text differs, and is written at
+// the step that build writes it. That build's reconciliation cuts the document's live text, which
+// can hold an edit not yet saved as a version. This build's reconciliation records only from the
+// listed version's text: under the owner lock it compares its read with that version's stored
+// text, and defers a read of other text with no row or freshness written (docs'
+// recordReconciledExcerpts). A read that is unreadable, or holds no text and no blocks, stands
+// for that stored text with no blocks, so its mentions are stored with no excerpt.
 //
 // A reconciliation of the previous build takes no owner lock and reads no latest version, and the
 // record needs no lock of its own against it. Its write of a row this build's version write left as

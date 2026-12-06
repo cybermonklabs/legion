@@ -1798,39 +1798,24 @@ func holdsRendering(stored string, stamp *int, rendering string) bool {
 	return stored == rendering || pmdoc.OtherRenderer(stamp) && readsAs(stored, rendering)
 }
 
-// versionHoldsRendering reports whether version number of artifactID holds rendering, the document
-// as this build renders it, by the rule holdsRendering keeps: byte for byte, or, for a version
-// another renderer version wrote or none stamped (pmdoc.OtherRenderer), as stored text this build
-// reads as rendering (readsAs). A version that stores no markdown, or does not exist, holds no
-// text and compares false. The stored text and its renderer stamp are read once through the
-// version's key (readVersionText), with rendering's size filter, so a version this renderer
-// version wrote reads no text of a different size. Another renderer version's text is parsed and
-// rendered only once its bytes differ. It writes nothing, so a transaction whose writes are
-// queued runs it in its read phase without taking a transaction id.
-func versionHoldsRendering(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering string) (bool, error) {
-	stored, stamp, err := readVersionText(ctx, tx, artifactID, number, &rendering)
-	if err != nil {
-		return false, err
-	}
-	return stored != nil && holdsRendering(*stored, stamp, rendering), nil
-}
-
-// readVersionText reads the markdown and renderer stamp of version number of artifactID through
-// its key (artifact_id, number), in one statement. Where rendering is not nil it fetches markdown
-// only where its byte size is rendering's (octet_length, which reads the stored size without
-// decompressing it) or another renderer version wrote it or none stamped it, since only those
-// texts can hold rendering (holdsRendering). A nil rendering selects the version's own markdown
-// with no size filter: the excerpt reconciliation uses it with no blocks where the live read
-// was unreadable or held no text and no blocks (recordReconciledExcerpts). A missing version or
-// one that stores no markdown answers nil text and no error, as does a text the size filter
-// excludes; the caller decides whether it holds the rendering it compared or has text to index.
+// readVersionText reads a version's markdown and renderer stamp through (artifact_id, number),
+// in one statement. With rendering, it fetches text only if its byte size matches or
+// pmdoc.OtherRenderer applies. octet_length reads the stored size without decompressing the text.
+// Only these cases can match holdsRendering.
+//
+// A nil rendering requests no text. A non-nil empty-string result then confirms that the version
+// stores markdown. The excerpt reconciliation needs only that presence check when it records no
+// blocks (recordReconciledExcerpts).
+//
+// A missing version or a null markdown answers nil, without an error. So does a text excluded by
+// the size filter.
 func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string) (stored *string, stamp *int, err error) {
 	var size any
 	if rendering != nil {
 		size = len(*rendering)
 	}
 	err = tx.QueryRow(ctx, `
-		select case when $3::integer is null or octet_length(markdown) = $3 or renderer_version is distinct from $4 then markdown end, renderer_version
+		select case when $3::integer is null then '' when octet_length(markdown) = $3 or renderer_version is distinct from $4 then markdown end, renderer_version
 		from artifact_versions
 		where artifact_id = $1 and number = $2 and markdown is not null
 	`, artifactID, number, size, pmdoc.RendererVersion).Scan(&stored, &stamp)

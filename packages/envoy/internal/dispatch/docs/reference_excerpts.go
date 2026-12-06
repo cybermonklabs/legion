@@ -635,11 +635,12 @@ const ReferenceExcerptLease = "reference-excerpts"
 // one database, is deferred the same way, its mentions left owed for a build that reads it. A cut
 // from text other than the version the pass listed is deferred too, its mentions and freshness
 // left as they were, so a later pass reads it again with no new wake. One keyed read under the
-// document owner's lock takes that version's stored text for comparison, or as text with no
-// blocks where the live read was unreadable or held no text and no blocks (readVersionText).
-// The first pass each process runs also runs refs.MarkStaleExcerpts, once per process, and a marking
-// that fails is tried again by the next pass. A mention owed an excerpt is answered with the
-// document's name until this stores one.
+// document owner's lock compares the cut with that version's stored text (readVersionText). A
+// read that was unreadable, or held no text and no blocks, stands for that stored text with no
+// blocks, which holds no excerpt: its mentions are stored with none, and the keyed read only
+// confirms that the version stores markdown. The first pass each process runs also runs
+// refs.MarkStaleExcerpts, once per process, and a marking that fails is tried again by the next
+// pass. A mention owed an excerpt is answered with the document's name until this stores one.
 func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	s.runReferenceExcerptReconciliation(ctx, leases, wake, referenceExcerptSchedule)
 }
@@ -763,23 +764,24 @@ func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int
 // and is deferred (refs.DeferExcerptsAt), its mentions and freshness left as they were until a
 // later pass reads it again. A matching read's excerpts are recorded by the record rule
 // (refs.RecordExcerpts). A document whose stored history does not load or whose tree is outside the
-// schema has no block to show, as does a read holding no text and no blocks. Those reads use the
-// listed version's stored markdown with no blocks, as the block index does (indexOwedDocument,
-// windowDocument), through that same keyed read (readVersionText), so its mentions keep the
-// document's name until its next version. A document holding an element this build does not know
-// (ErrDocNewerContent) is one a newer build wrote while two builds serve one database: its mentions
-// stay owed, for a build that reads it, and it is deferred so the batches after it are read. A
-// document it cannot read or
-// record for any other reason is logged and deferred too (retryBase after its first failure), its
-// mentions left owed, so one document never holds back the rest of its batch nor the batches
-// after it; a recorded document's backoff row is deleted. documents counts the ones recorded, and
-// full reports a full batch at least one of whose documents it recorded, skipped or deferred, so
-// the next batch reads documents this one did not, or a version this one did not read. A recorded
-// or a removed document leaves the drift a batch reads, and a deferred one is left out of it until
-// its retry falls due, unless a newer version has replaced the one it was deferred at. A document
-// skipped for a newer version leaves it where that version recorded its rows; where that version
-// was too large to cut, or unrendered, the document stays owed whole at that version
-// (refs.OweExcerpts), and the next batch lists it again at that version.
+// schema has no block to show, and neither has a read holding no text and no blocks. Each such
+// read stands for the listed version's stored markdown with no blocks, as in the block index
+// (indexOwedDocument, windowDocument). That text holds no excerpt, so its mentions are stored with
+// none and keep the document's name until its next version; the keyed read only confirms that the
+// version stores markdown (readVersionText). A document holding an element this build does not
+// know (ErrDocNewerContent) is one a newer build wrote while two builds serve one database: its
+// mentions stay owed, for a build that reads it, and it is deferred so the batches after it are
+// read. A document it cannot read or record for any other reason is logged and deferred too
+// (retryBase after its first failure), its mentions left owed, so one document never holds back
+// the rest of its batch nor the batches after it; a recorded document's backoff row is deleted.
+// documents counts the ones recorded, and full reports a full batch at least one of whose
+// documents it recorded, skipped or deferred, so the next batch reads documents this one did not,
+// or a version this one did not read. A recorded or a removed document leaves the drift a batch
+// reads, and a deferred one is left out of it until its retry falls due, unless a newer version
+// has replaced the one it was deferred at. A document skipped for a newer version leaves it where
+// that version recorded its rows; where that version was too large to cut, or unrendered, the
+// document stays owed whole at that version (refs.OweExcerpts), and the next batch lists it again
+// at that version.
 //
 // What this pass leaves out as not yet due (refs.DriftedExcerptsAt) is judged at the pass's start,
 // and each deferral (refs.DeferExcerptsAt) counts its wait from the moment it is made, both on the
@@ -837,8 +839,9 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			}
 			reader := refs.NewReader(ctx, s.store.Pool, record.Writer, "artifact", document.FromID, s.origins)
 			excerpts = refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), s.origins)
-			// As in indexOwedDocument, a read holding no text and no blocks uses the listed
-			// version's stored markdown with no blocks, read under the owner lock below.
+			// As in indexOwedDocument, a read holding no text and no blocks stands for the
+			// listed version's stored markdown with no blocks. That holds no excerpt, so the
+			// record below only confirms, under the owner lock, that the version stores markdown.
 			if markdown != "" || len(blocks) != 0 {
 				cut = &markdown
 			}
@@ -896,17 +899,20 @@ const (
 	excerptReadMismatch
 )
 
-// recordReconciledExcerpts records the excerpts reconciliation cut for document in one transaction
-// under its owner's lock (lockArtifactOwner). A removed document or one whose latest version has
-// moved past document.Version (rule 1 of the record rule) rolls back with nothing written and
-// reports excerptSkipped. Otherwise one keyed read takes that version's stored text and renderer
-// stamp (readVersionText). Where cut holds the text the excerpts were cut from, the stored text
-// must hold that rendering (holdsRendering); a mismatch rolls back with nothing
-// written, including no freshness, and reports excerptReadMismatch. A nil cut selects the
-// version's own stored markdown with no blocks, as the block index does for an unreadable read or
-// one holding no text and no blocks (indexOwedDocument, windowDocument). A missing version or one
-// storing no markdown reports excerptReadMismatch too. Otherwise it commits the record rule
-// (refs.RecordExcerpts) and reports excerptRecorded.
+// recordReconciledExcerpts records a document's reconciled excerpts under its owner's lock
+// (lockArtifactOwner). A removed document or one whose latest version passed document.Version
+// rolls back with nothing written and reports excerptSkipped.
+//
+// Otherwise one keyed read checks the listed version (readVersionText). With a non-nil cut, it
+// reads that version's text and renderer stamp. The stored text must hold the cut's rendering
+// (holdsRendering). Byte matches are accepted. For another renderer stamp or no stamp, readsAs can
+// also accept the text. A mismatch rolls back with no mention or freshness written and reports
+// excerptReadMismatch.
+//
+// A nil cut represents the version's stored markdown with no blocks, as in indexOwedDocument
+// and windowDocument. No block holds a mention, so excerpts is empty. The keyed read fetches no
+// text and only confirms that the version stores markdown. A missing version or null markdown
+// reports excerptReadMismatch. Otherwise it commits refs.RecordExcerpts and reports excerptRecorded.
 func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string) (excerptRecordOutcome, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {

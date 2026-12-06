@@ -1,13 +1,11 @@
 kind: Fixed
 body: |-
-  Reference excerpt reconciliation now checks the text against the document version it listed
-  before it stores mention excerpts.
-  If the version does not hold the read text, the reconciliation leaves mentions and freshness
-  unchanged.
+  Reference excerpt reconciliation now checks the text it read against the document version it listed, before it stores mention excerpts.
+  If the version does not hold the read text, the reconciliation leaves mentions and freshness unchanged.
   It retries the document without another wake.
-  One keyed read checks the version under the document owner's lock.
-  An unreadable read, or one with no text and no blocks, uses that version's stored text with no
-  blocks.
+  The check reads the listed version's row once, by its key, under the document owner's lock.
+  An unreadable read, or one with no text and no blocks, stands for that version's stored text with no blocks.
+  That text holds no excerpt, so the mentions are stored with none, and the check only confirms that the version stores text.
 time: 2026-12-06T12:01:59Z
 custom:
     Issue: INFRA-8239
