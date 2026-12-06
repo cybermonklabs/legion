@@ -7,8 +7,7 @@
 # packages under gotestsum, through .github/scripts/go-test.sh, and counts the skips in the
 # jsonfile that run writes, and fails on any.
 # On CI, the jsonfile is $RUNNER_TEMP/go-test-events/database-skips-*.jsonl, kept for the job's
-# artifact with go-test.sh's rerun report beside it. Locally it is a temporary file, removed on
-# exit.
+# artifact. Locally it is a temporary file, removed on exit.
 #
 #   database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [-run=PATTERN] [PACKAGE...]
 #   database-skips.sh --report FILE [PACKAGE...]
@@ -21,13 +20,12 @@
 #   .github/scripts/go-test.sh go test -count=1 [-race] [-skip PATTERN] [-run PATTERN] -timeout D PACKAGE...
 #
 # which runs `gotestsum --format standard-verbose` over them, so the test log on stdout holds each
-# test's `=== RUN` line and its `--- PASS`, `--- FAIL` or `--- SKIP` line as the tests run, and in
-# a merge group runs a failed test once more (go-test.sh's header says when, and what it refuses
-# to rerun). Then it reads the jsonfile, every attempt of the run, taking each test's result from
-# the last attempt that ran it (.github/scripts/go-test.jq, last_attempt_results): a test that
-# failed once and passed on its rerun passed. `--var NAME` names a variable the packages need, and
-# repeats; with none it is BROKER_TEST_DATABASE_URL. When a named variable is unset or empty it
-# prints `database_skips=UNKNOWN` naming it and exits 1, and runs no test. `--race` adds -race.
+# test's `=== RUN` line and its `--- PASS`, `--- FAIL` or `--- SKIP` line as the tests run. Then it
+# reads the jsonfile, taking each test's result from the last attempt that ran it
+# (.github/scripts/go-test.jq, last_attempt_results). `--var NAME` names a variable the packages
+# need, and repeats; with none it is BROKER_TEST_DATABASE_URL. When a named variable is unset or
+# empty it prints `database_skips=UNKNOWN` naming it and exits 1, and runs no test.
+# `--race` adds -race.
 # `--timeout D` sets the -timeout, and without it the -timeout is ${GO_TEST_TIMEOUT:-15m}. The
 # -timeout bounds each package's test binary, not the run, since go test runs the packages
 # several at a time, so a caller that must bound the run sets a limit of its own (CI's steps do).
@@ -75,8 +73,7 @@
 # test's own `--- PASS` or `--- SKIP`), go test's build output and, for a run of its own,
 # go-test.sh's stderr. The output is read per run of a test, so a test a binary runs twice under
 # one name - with -count, or a TestMain that calls m.Run twice - that fails in one run and passes
-# in the other still has its failure's lines printed, and a failed first attempt's lines are
-# printed beside a failed rerun's.
+# in the other still has its failure's lines printed.
 set -euo pipefail
 # sort and comm compare the test lists under one collation, whatever the caller's locale.
 export LC_ALL=C

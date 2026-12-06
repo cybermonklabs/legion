@@ -1230,8 +1230,8 @@ const storeTestParallelism = 8
 
 // TestMain sets the package's default -parallel, runs its tests, then drops every template
 // openMigratedTestStore built. A drop that fails fails the run, with a line that starts with
-// `TestMain check failed: `, which keeps a merge group's retry (.github/scripts/go-test.sh) from
-// rerunning a failed test alone.
+// `TestMain check failed: `, which names in the log the check that failed the package, since go
+// test names no test for such a failure.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())

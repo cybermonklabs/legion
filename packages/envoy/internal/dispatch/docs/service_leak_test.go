@@ -139,8 +139,8 @@ func leakCheckDeadline(start time.Time) (time.Time, bool) {
 // prints what it found to stderr, and reports whether a service is still alive. It fails the run
 // for one: TestMain (persistence_test.go) turns a true here into a non-zero exit code when the
 // tests themselves passed. A service still alive also prints a line that starts with
-// `TestMain check failed: `, which keeps a merge group's retry (.github/scripts/go-test.sh) from
-// rerunning a failed test alone; the count line it prints on every run carries no such mark. A
+// `TestMain check failed: `, which names in the log the check that failed the package, as go
+// test does not; the count line it prints on every run carries no such mark. A
 // service never shut down is given leakWaitBudget to be collected: one
 // still alive then means a test built a service and never shut it down, so that service, its rooms
 // and their documents stayed in memory for the rest of the binary's life, and the lines after the

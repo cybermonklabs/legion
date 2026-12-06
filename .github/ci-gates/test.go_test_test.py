@@ -1,5 +1,5 @@
 # The go_test_test filter's gate: what job test reads.
-GATE = harness("go_test_test", "Test the Go test runner, its retry and its trace", f"{SCRIPTS}/go-test.test.sh", [
+GATE = harness("go_test_test", "Test the Go test runner and its trace", f"{SCRIPTS}/go-test.test.sh", [
     (f"{SCRIPTS}/go-test-trace.test.sh", "the step's second harness, of the trace and the check of its records"),
     (f"{SCRIPTS}/go-test.sh", "the script under test, which go-test.test.sh copies into its fixture repository"),
     (f"{SCRIPTS}/go-test.jq", "the jsonfile reader go-test.sh includes, copied beside it"),
@@ -12,8 +12,8 @@ GATE = harness("go_test_test", "Test the Go test runner, its retry and its trace
     (f"{SCRIPTS}/workflow_paths.py", "`.github/scripts/ci_filter_coverage.py#PathsFilter` is imported with it, copied beside it"),
     (f"{SCRIPTS}/go-cpu-exec.py", "GOFLAGS' -exec program, as envoy-go's jobs name it, which go-test.test.sh copies into "
                                   "its fixture repository and runs behind the trace's wrapper"),
-    ("packages/envoy/scripts/database-skips.sh", "the skip counter two cases run under the runner, copied into the fixture module"),
-    ("packages/envoy/scripts/backend-count.sh", "the store counter two cases run under the runner, copied into the fixture module"),
+    ("packages/envoy/scripts/database-skips.sh", "the skip counter one case runs under the runner, copied into the fixture module"),
+    ("packages/envoy/scripts/backend-count.sh", "the store counter one case runs under the runner, copied into the fixture module"),
     (f"{SCRIPTS}/race_memory.py", "the sampler go-test.sh --race-memory runs gotestsum under, copied beside it"),
     (f"{SCRIPTS}/harness-pool.sh", "the pool one case queues its go tests through, run from the repository where it is"),
     (f"{SCRIPTS}/harness_line_times.py", "the stamper harness-pool.sh starts beside each harness it queues"),

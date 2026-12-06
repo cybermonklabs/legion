@@ -421,10 +421,9 @@ packages/envoy/scripts/backend-count.sh PACKAGE... -- TEST...
 
 It runs only the named tests in only the named packages, `go test -count=1 -timeout 5m -run
 '^(TEST|…)$' PACKAGE...` under gotestsum through `.github/scripts/go-test.sh`, each package a
-`./` path under `packages/envoy`, and in a merge group a failed test runs once more (go-test.sh's
-header says when). It reads each subtest's result in the last attempt
-that ran it, so a test that failed once and passed on its rerun counts by its rerun, and prints
-`TEST aws=N gcp=M memory=K` for each, then `go_test_exit=E`, go-test.sh's exit status. It exits
+`./` path under `packages/envoy`. It reads each subtest's result in the last attempt that ran it,
+and prints `TEST aws=N gcp=M memory=K` for each, then `go_test_exit=E`, go-test.sh's exit
+status. It exits
 1 when no package or no test is named, when a package is not a `./` path, when a name is not a Go
 test name, when a named test has no passing run on some store (a test in none of the named
 packages included), when a test failed in its last attempt, or when go-test.sh failed. It counts
@@ -441,8 +440,7 @@ in its time budget; the job runs it as "Count the store-form rows on each backen
 `./cmd/cipher/` and `./internal/cipher/api/`, as those tests' one run: the job's unit
 step skips them by name (`BACKEND_COUNT_TESTS` in `.github/scripts/ci_job_reads.py`).
 On CI the run's jsonfile is `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run
-for the job's artifact, with go-test.sh's rerun report beside it. Locally the jsonfile is a
-temporary file, deleted on exit.
+for the job's artifact. Locally the jsonfile is a temporary file, deleted on exit.
 
 ## database-skips.sh
 
@@ -466,9 +464,8 @@ its default table, `./internal/cipher/...` and `./cmd/cipherd/`, less the packag
 auth service's `natscallout`, which opens no database, is the one today (`DATABASE_SKIPS_PATTERN`
 in `.github/scripts/ci_job_reads.py`, which refuses the script when `DEFAULT_EXCEPT` says
 anything else). That is one `go-test.sh go test -count=1 -timeout 15m` from `packages/envoy`,
-which prints gotestsum's test log as the tests run and in a merge group runs a failed test once
-more (go-test.sh's header says when); then it reads the jsonfile, taking each test's result from
-the last attempt that ran it. `--var NAME` names a
+which prints gotestsum's test log as the tests run; then it reads the jsonfile, taking each
+test's result from the last attempt that ran it. `--var NAME` names a
 variable the packages need, and repeats; with none it is
 `BROKER_TEST_DATABASE_URL`. A named variable that is unset or empty prints
 `database_skips=UNKNOWN` naming it, and nothing runs.
@@ -491,8 +488,8 @@ before any test runs. `--report` reads a `go test -json` report instead and runs
 refuses the six options that shape a run (`--var`, `--race`, `--timeout`, `--skip`,
 `--count-table`, `-run`).
 On CI each test run's jsonfile is `$RUNNER_TEMP/go-test-events/database-skips-*.jsonl`, kept for
-the job's artifact with go-test.sh's rerun report beside it. Locally the jsonfile is a temporary
-file, deleted on exit. `--report` writes no events file.
+the job's artifact. Locally the jsonfile is a temporary file, deleted on exit. `--report` writes
+no events file.
 
 It names the packages as `go list` does under the run's own flags, so a pattern spelled
 `./cmd/./cipherd/` counts the package it runs. It prints `SKIP PACKAGE TEST` for each skip of a
@@ -581,8 +578,7 @@ module's `go.mod`. A workspace that does not use the module, or that holds a rep
 refused, and so is a module whose `go.mod` replaces nats-server, since the hooked copy would
 take the replacement's place. It reads go's JSON with `jq`: what
 `go work edit -json`, `go list -m -json` and `go mod download -json` print, and the run's
-events, which gotestsum writes. In a merge group a failed test runs once more (go-test.sh's
-header says when).
+events, which gotestsum writes.
 Nothing else of nats-server changes, the repository's own files are never written, and no other
 build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.1 and 2.15.3: 2.10.29 writes `o.dat` in
@@ -618,9 +614,7 @@ five refusals (a package whose tests all skip, an unknown `-drop` point, an empt
 `-C`, and a module that replaces nats-server), verbose test output with no gotestsum summary, the
 same in a merge group, two passing packages with interleaved events, a skip-only package whose
 `ok` event follows another package's output chunk with no newline, and a failing package whose
-`--- FAIL` event follows another package's output chunk with no newline. It sets
-`GO_TEST_RETRY=off` for every run, since its fixtures fail on purpose and each case reads one
-attempt.
+`--- FAIL` event follows another package's output chunk with no newline.
 `ci.yaml`'s `envoy-go-race` job runs that test, then the script three times: with no `-server`,
 so on the version the workspace links, and with `-server 2.15.3`, each on
 `./internal/testnats/hooktest/` and `./cmd/listener/` (whose forced-order row holds
@@ -633,9 +627,9 @@ ported. Each job counts the 10 minutes of each step in its time budget.
 
 The log shows Go's verbose output, read from the run's events, which gotestsum writes, once the
 run ends: the script prints none of gotestsum's own log but go-test.sh's lines, since its summary
-repeats each failed test's output. CI keeps the events, every attempt's, in
-`$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`, with go-test.sh's rerun report beside them. A
-local run deletes the temporary events file on exit.
+repeats each failed test's output. CI keeps the events in
+`$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A local run deletes the temporary events
+file on exit.
 
 ## store-forms-check.sh
 
@@ -769,8 +763,7 @@ The `go-*` mutants compare against the model this checkout built, at
 `internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model` (`lake build` in
 `internal/cipher/proxyrules/lean`); the script reads no `AIRLOCK_MODEL` of its caller's.
 With no name it runs every mutant; a name is a patch's file name with or without
-`.patch`. The comparison fuzz test runs under `.github/scripts/go-test.sh` with the retry off
-(a run against a mutant is expected to fail). It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or
+`.patch`. The comparison fuzz test runs under `.github/scripts/go-test.sh`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or
 `SKIPPED:` line per mutant. It exits 1 when any was not caught, else 3 when any was not run or
 none ran, else 0, and 2 when a tool it needs is missing (`go`, `jq`, GNU `patch` or `git`,
 `gotestsum` for the `go-*` and `lean-*` mutants, coreutils `timeout` for the `proxy-*`,

@@ -77,9 +77,8 @@
 #        with no name, every mutant of the four testdata/mutants directories; a name is a patch's
 #        file name, with or without the .patch suffix (for example go-carries-value).
 #
-# The comparison fuzz test runs under .github/scripts/go-test.sh, with its retry off: a run
-# against a mutant is expected to fail, so a rerun would only run the failure again. Its trace is
-# off too, since the copy it runs in is no checkout of this repository. The script needs go and
+# The comparison fuzz test runs under .github/scripts/go-test.sh, with its trace off, since the
+# copy it runs in is no checkout of this repository. The script needs go and
 # jq (go-test.sh reads each run's events with jq, and this script reads each test binary
 # run's with it), GNU patch or git (the patches are plain unified diffs, and `git apply -p1`
 # applies them where patch is not installed), gotestsum for the go-* and lean-* mutants, whose
@@ -124,9 +123,6 @@ POLICY_MUTANT_DIR="$ENVOY_DIR/internal/cipher/policy/testdata/mutants"
 REQUESTS_MUTANT_DIR="$ENVOY_DIR/internal/cipher/requests/testdata/mutants"
 MODEL="$AIRLOCK_PKG_DIR/lean/.lake/build/bin/airlock-model"
 GO_TEST="$REPO_DIR/.github/scripts/go-test.sh"
-# The comparison fuzz test's run against a mutant is expected to fail, so it takes no merge
-# group's retry.
-export GO_TEST_RETRY=off
 # This script's go tests run in a copy, no checkout of this repository: go-test.sh's case for off.
 export GO_TEST_TRACE=off
 # The comparison fuzz test's bound: the run takes about a second in CI (the airlock-lean job's own

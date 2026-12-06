@@ -13,19 +13,16 @@
 #   go-test.sh go test -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|...)$' [-skip "$GO_TEST_SKIP"] PACKAGE...
 #
 # which prints the test log to stdout as the tests run, each test's `=== RUN` line and its
-# `--- PASS`, `--- FAIL` or `--- SKIP` line, and in a merge group runs a failed test once more
-# from its root test (go-test.sh's header says when). Then it reads the jsonfile, taking each
-# subtest's result from the last attempt that ran it (.github/scripts/go-test.jq,
-# last_attempt_results), and prints one line per named test, `TEST aws=N gcp=M memory=K`, each
-# count the passes of `TEST/<store>` in any of the packages, then `go_test_exit=E`, go-test.sh's
-# exit status. A test that failed once and passed on its rerun is counted by its rerun. It counts
+# `--- PASS`, `--- FAIL` or `--- SKIP` line. Then it reads the jsonfile, taking each subtest's
+# result from the last attempt that ran it (.github/scripts/go-test.jq, last_attempt_results), and
+# prints one line per named test, `TEST aws=N gcp=M memory=K`, each count the passes of
+# `TEST/<store>` in any of the packages, then `go_test_exit=E`, go-test.sh's exit status. It counts
 # only the tests it is given, so another test's store subtests cannot stand in for a named test's,
 # and a named test that lives in none of the packages reads 0 on every store. The database broker
 # suites' skips are database-skips.sh's count, not this one's.
 #
 # On CI, the jsonfile is $RUNNER_TEMP/go-test-events/backend-count-*.jsonl, kept for the job's
-# artifact with go-test.sh's rerun report beside it. Locally it is a temporary file, removed on
-# exit.
+# artifact. Locally it is a temporary file, removed on exit.
 #
 # It exits 1 when no package or no test is named, when a package is not a ./ path, when a name is
 # not a Go test name, when the registry holds no store, when a named test has no passing run on

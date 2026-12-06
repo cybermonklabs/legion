@@ -2213,7 +2213,7 @@ The job `broker-client`: The secrets broker's TypeScript client, which packages/
 
 The job `worker-image`: The worker image's pull-request build: worker-image.yaml builds the head and publishes its sha- tag only. Main's image builds are release.yaml's call of the same workflow.
 
-The `ci-ok` job's `timeout-minutes: 189`: The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the hold does not), with four over for the checkout, the two refusals, the classes' read and the step that names each Go test that passed only on its retry. That step's own `timeout-minutes: 3` holds it to its share of those four, so a stalled download of the Go jobs' test events ends there rather than using the job's whole budget; the checkout, the two refusals and the classes' read take seconds.
+The `ci-ok` job's `timeout-minutes: 189`: The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the hold does not), with four over for the checkout, the two refusals and the classes' read, which take seconds.
 
 ## Why changes, pr-title, cancel-started and ci-ok run on arm64
 
@@ -4604,7 +4604,7 @@ idle (run 45950904157, job 140346269806), and together the step took 291 (run 45
 pattern is read before any run starts, so a refused list fails the step with no run to orphan;
 each run's go test runs under .github/scripts/go-test.sh with a jsonfile of its own, as every Go
 test step's does
-([below](#why-a-go-test-step-runs-its-go-test-under-gotestsum-and-a-merge-group-runs-a-failed-test-once-more));
+([below](#why-a-go-test-step-runs-its-go-test-under-gotestsum));
 each run's output is printed whole under its own heading as that run ends, and the script fails
 naming each package that failed. Each go test's -timeout is 25m, which fires before the runner
 cancels this job at its 32 minutes, so a hung test prints the dump that names it. A script and
@@ -4754,8 +4754,7 @@ The detector goes to the test binary alone, as go test's -exec 'env GODEBUG=chec
 on each of these three lines (ci_job_reads.py's CLEANUP_DETECTOR). GODEBUG on the go command
 itself makes the go tool run the detector too, and it prints `checkfinalizers: queue: 0
 finalizers + 0 cleanups` lines of its own to its standard error: gotestsum lists them under
-`=== Errors` in its summary, and go-test.sh reads a line there as a reason to refuse a merge
-group's retry.
+`=== Errors` in its summary, where they are the go tool's lines and not the tests'.
 
 ## The real-process memory tests, and why they are a job of their own
 
@@ -5106,55 +5105,25 @@ smoke's own wall, with at most three cores' worth of the suites' CPU running at 
 slot shortens nothing, since the smoke starts first and ends last. In the legs, leg 1's seven suites
 and leg 2's eleven start six at a time, longest first.
 
-## Why a Go test step runs its go test under gotestsum, and a merge group runs a failed test once more
+## Why a Go test step runs its go test under gotestsum
 
-A merge group runs every job its diff selects, and a Go test that fails once in a hundred runs then
-fails a group whose change could not have broken it. So a Go test step writes its go test command after
-.github/scripts/go-test.sh, as it stands, and the script runs it under gotestsum 1.13.0, which
-.github/actions/install-gotestsum installs from the rows .github/ci-tools.yaml pins: in a merge
-group, with `--rerun-fails=1 --rerun-fails-run-root-test --rerun-fails-abort-on-data-race`, a test
-that failed runs once more from its root test, and a pass then passes the step; on a pull request a
-test that fails once fails its step. gotestsum reruns nothing after a data race, a panic or a
-passed -timeout, a build error, more than 10 failed tests, or an error line of go test's own.
-Where a test binary ended inside a test (an os.Exit, a log.Fatal or a kill), go-test.sh, as the go
-gotestsum runs, writes such a line, since a rerun of that test alone would not run the tests after
-it. It writes one too where a test of a package failed and the package printed a line that starts
-with `TestMain check failed: `: a TestMain check that fails after the tests prints that line on
-the path where it fails (docs/testing.md#a-testmain-check-marks-its-failure), since a rerun of the
-failed tests alone would run the check without the tests it judged. A line a TestMain prints on
-every run, as packages/envoy/internal/dispatch/docs' count of services, carries no such mark, so
-a failed test of a run whose check passed runs once more; a check that fails without the mark is
-rerun as any failed test is.
-go-test.sh also fails a package that failed with no test failing whatever a rerun did.
-GO_TEST_RETRY=off is the switch that takes the retry away from a run whose expected result is a
-failure (airlock-mutants.sh's comparison fuzz test against a mutant) or whose -run a rerun of the
-root test would widen (kind's runtime legs), where a job runs such a run under go-test.sh.
-airlock-mutants.sh sets it itself for that comparison, the one go test it runs under go-test.sh:
-the mutants step of airlock-lean runs that script, and so does its own harness, over a fixture
-tree and a stand-in go. Its named tests' test binary runs and the `go test -c` that builds each
-binary do not go through go-test.sh, so no retry reaches them; kind's runtime legs are no job of
-ci.yaml.
-packages/envoy/scripts/forced-order.test.sh sets it off for every run of forced-order.sh it makes,
-since its fixtures fail on purpose and each case reads one attempt. Beside that harness and
-go-test.sh's own, which sets the event and GO_TEST_RETRY each case needs, the runs CI makes under
-go-test.sh whose expected result is a failure are airlock-lean's mutants' comparison fuzz tests
-and those of packages/envoy/scripts/database-skips.test.sh (envoy-go-skips), through
-database-skips.sh: each mutant's comparison and each planted test fails on every attempt or panics
-on its -timeout, and
-database-skips.test.sh's stand-in gotestsum writes no jsonfile on any event, so a merge group's
-rerun changes no verdict. The command keeps its own words, so
+A Go test step writes its go test command after .github/scripts/go-test.sh, as it stands, and the
+script runs it under gotestsum 1.13.0, which .github/actions/install-gotestsum installs from the
+rows .github/ci-tools.yaml pins, so the log names each test's result and the run's events are
+kept. gotestsum runs go test once: a test that fails fails its step, in a merge group as on a pull
+request, and no step runs a failed Go test again. go-test.sh also fails a package that failed with
+no test failing (a TestMain check after its tests passed, or a wrapper's own exit) and names it,
+since go test names no test for such a failure. The command keeps its own words, so
 check-ci-filters.sh, the test-reach search and go-test-step-expansion.py read it with the
 wrapper taken off.
 
 Each call writes its test2json events, gotestsum's jsonfile, to
-$RUNNER_TEMP/go-test-events/<name>.jsonl and its rerun report beside it, and the job's step after
-its last go test step, .github/actions/go-test-events-upload, uploads that directory as the
-artifact go-test-events-<check run id> (docs/testing.md#which-tests-a-ci-job-ran): the record of
-each test's result that ci-ok reads to name, in its summary, each test that passed only on its
-retry (.github/actions/ci-ok-retries, .github/scripts/ci-ok-retries.sh). database-skips.sh and
-backend-count.sh run their go test under the same script and count each test by the last attempt
-that ran it (.github/scripts/go-test.jq's last_attempt_results), so a test that failed once and
-passed on its rerun is counted as passed. packages/envoy/infra/scripts/natslive.sh runs its three
+$RUNNER_TEMP/go-test-events/<name>.jsonl, and the job's step after its last go test step,
+.github/actions/go-test-events-upload, uploads that directory as the artifact
+go-test-events-<check run id> (docs/testing.md#which-tests-a-ci-job-ran): the record of each
+test's result. database-skips.sh and backend-count.sh run their go test under the same script
+and read each test's result from the jsonfile (.github/scripts/go-test.jq's
+last_attempt_results). packages/envoy/infra/scripts/natslive.sh runs its three
 go tests under it at once and names each one's jsonfile itself (GO_TEST_JSONFILE, a file mktemp
 makes in that directory). go-test.sh's own choice takes the first `<job>-<n>.jsonl` it creates
 itself, so runs that start together get a file each; a run the harness pool started takes the pool
@@ -5483,13 +5452,7 @@ queue's refs needs no token at all.
 
 The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq,
 ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), and the
-gh-read.sh and runner-shutdown.sh they source, and the retry report's action, ci-ok-retries.sh and
-the go-test.jq it includes, so the .github cone is the whole checkout it needs.
-
-The retry report, "Name each Go test that passed only on its retry", runs before the verdict,
-so the hold stays the step right after it, under `!cancelled()`, with `continue-on-error`: it
-downloads the go-test-events-* artifacts the Go jobs uploaded and writes the job's summary, and what it
-reads or fails to read changes no verdict.
+gh-read.sh and runner-shutdown.sh they source, so the .github cone is the whole checkout it needs.
 
 ## Why a draft pull request is refused in a step
 

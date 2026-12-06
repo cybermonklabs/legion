@@ -26,8 +26,8 @@
 # run traced.
 #
 # THE RECORD is GO_TEST_READS_DIR/<the package's directory>/<n>.json, its directory relative to the
-# checkout (`_outside/<absolute path>` for one outside it), n the next number free there, so a rerun
-# of a package keeps the first attempt's record beside its own. GO_TEST_READS_DIR is the `reads`
+# checkout (`_outside/<absolute path>` for one outside it), n the next number free there, so each
+# run of a package in the job keeps a record of its own. GO_TEST_READS_DIR is the `reads`
 # directory that go-test.sh sets beside the run's jsonfile, else
 # ${RUNNER_TEMP:-${TMPDIR:-/tmp}}/go-test-events/reads. The file is claimed empty before the binary
 # starts and holds the record once the binary's slice of the stream is complete:

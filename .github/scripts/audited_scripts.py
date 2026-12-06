@@ -159,7 +159,7 @@ AUDITED_SCRIPTS = {
             "--var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m":
                 "go test -count=1 -race -timeout 70m",
         },
-        sha256="58392df773060bd38932888e124b4abe12f77014e227bcf53b21fb8214d3acfd",
+        sha256="d4e05ae8bcacd63292c21aab8280fbd6eb49f21b5aee1440084f5e6c99127161",
     ),
     # It moves into packages/envoy (`cd "$(dirname "$0")/.."`) and runs one `go test -count=1
     # -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|…)$'` under .github/scripts/go-test.sh over the
@@ -176,7 +176,7 @@ AUDITED_SCRIPTS = {
                 f"go test -count=1 -timeout 5m -run '^({'|'.join(BACKEND_COUNT_TESTS)})$' "
                 "./cmd/cipher/ ./internal/cipher/api/",
         },
-        sha256="727cb2ebb52c4b93f7a8addafea32daee91a75be46e0ab8e2329bd26ac9f7789",
+        sha256="1efa7daa96a00f83a3642f2c59be1a9d9b16cbf6b32a742b2f41928b08c0340d",
     ),
     # It moves into packages/envoy/infra (`cd "$(dirname "$0")/.."`) and, given `run`, runs one
     # `go test -count=1 -race` under .github/scripts/go-test.sh, whose gotestsum writes the run's
@@ -193,7 +193,7 @@ AUDITED_SCRIPTS = {
         commands={
             "run": "go list ./... | grep -Ev '/internal/textcheck$' | xargs go test -count=1 -race",
         },
-        sha256="7c004c7772e2c2d5482c6d1853cce564bd6b097dd1541d103527fdc1e6ba8e9b",
+        sha256="0471b72e923925b2f67a5847f2550277ef31ca723e4faf5b1e886d56f2ed23da",
     ),
     # It moves into packages/envoy/infra (`cd "$(dirname "$0")/.."`), takes the packages to run as
     # its arguments and refuses none, reads each one's -run from go-tagged-tests.sh's natslive list
@@ -213,7 +213,7 @@ AUDITED_SCRIPTS = {
                                    "  go test -count=1 -timeout 25m -tags natslive -run \"$pattern\" \"$pkg\"\n"
                                    "done",
         },
-        sha256="c39b195ea12b79bd008305f1cc6da950acacf27d8f6b36a0c8b65f3cf3b5ba4f",
+        sha256="e678e75310cea4950bd81db27ae1a605fe11ad33b101dcf4f62c38f09630b916",
     ),
     # It moves into the module its -C names, from the caller's directory (packages/envoy without
     # one), builds a hooked copy of nats-server, and runs one `go test -tags odatrace -race
@@ -237,7 +237,7 @@ AUDITED_SCRIPTS = {
             "-C packages/daemon ./internal/testnats/": "packages/daemon",
             "-C packages/daemon -server 2.15.3 ./internal/testnats/": "packages/daemon",
         },
-        sha256="c983324f62b81ab02632d659597fbc96350b39b75adbb860713325954398e95a",
+        sha256="421b5b5a034d12b963d5180705a2ea15ce5f3fb24b9672dc99f3ee5654e43c4a",
         search_only=True,
     ),
     # forced-order.sh's own test, which envoy-go-race's leg 6 runs from packages/envoy with no
@@ -246,14 +246,13 @@ AUDITED_SCRIPTS = {
     # skips itself, the refusal that case holds; the other four refusals are refused before
     # anything is built, the summary case and the
     # same in a merge group run forced-order.sh over a module the test writes under its temporary
-    # directory, and the three stream cases run a stand-in go that compiles nothing. Every run has
-    # GO_TEST_RETRY=off, which changes no test a run selects. So the step runs that package's tests,
-    # under forced-order.sh's command. The test-reach search alone reads it, as it does that
-    # script.
+    # directory, and the three stream cases run a stand-in go that compiles nothing. So the step
+    # runs that package's tests, under forced-order.sh's command. The test-reach search alone reads
+    # it, as it does that script.
     "packages/envoy/scripts/forced-order.test.sh": AuditedScript(
         module="packages/envoy",
         commands={"": f"{FORCED_ORDER} ./internal/testnats/hooktest/skiponly/"},
-        sha256="83f1bae6609bbf1601639a07623bbb27e3dde91ab58dba1ebbe91352b70a41ff",
+        sha256="ca8e550cb33393d7007f7336bd0603d8e07e1b7d9139d5fb73062010955b12ab",
         search_only=True,
     ),
 }

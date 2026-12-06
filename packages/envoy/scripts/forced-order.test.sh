@@ -10,8 +10,6 @@ envoy="$(dirname "$here")"
 out="$(mktemp -d)"
 trap 'rm -rf -- "$out"' EXIT
 failed=0
-# Its fixtures fail on purpose and each case reads one attempt: no run here takes the merge-group retry.
-export GO_TEST_RETRY=off
 
 # The stand-in: a line forced-order.sh prints when go mod download fails, and its exit status.
 early="$out/early-failure.sh"
@@ -127,7 +125,7 @@ summary() {
     ! grep -qE '^(DONE |=== (Skipped|Failed|(SKIP|FAIL):))' "$out/$name.no-color.log" &&
     grep -q '^FAIL[[:space:]]\+example.com/summary/mixed' "$out/$name.log" &&
     ! grep -qF 'no TestForcedOrder test ran in:' "$out/$name.log" &&
-    grep -qF "go-test.sh: the retry is off (GITHUB_EVENT_NAME=$event, GO_TEST_RETRY=off)" "$out/$name.log"; then
+    grep -qF 'go-test.sh: the command: gotestsum --format standard-verbose ' "$out/$name.log"; then
     echo "PASS $name: Go's verbose verdict and one events file of one attempt, with no appended summary"
   else
     echo "FAIL $name: exit $status"
@@ -136,8 +134,7 @@ summary() {
   fi
 }
 summary summary "${GITHUB_EVENT_NAME:-}"
-# A merge group retries a failed test unless GO_TEST_RETRY is off, and would run the planted
-# failure twice.
+# A merge group runs the planted failure once, as a pull request does.
 summary summary-merge-group merge_group
 
 # Both packages' PASS lines can arrive before either package's ok line. A single count

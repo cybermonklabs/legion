@@ -1031,8 +1031,8 @@ func makeEagerly(raw string, filled []Filled) {
 }
 
 // withDropFails prints each drop that failed and answers code, or 1 where code is 0 and one did.
-// Where one did, it prints a line that starts with `TestMain check failed: ` too, which keeps a
-// merge group's retry (.github/scripts/go-test.sh) from rerunning a failed test alone.
+// Where one did, it prints a line that starts with `TestMain check failed: ` too, which names in
+// the log the check that failed the package, since go test names no test for such a failure.
 func withDropFails(code int) int {
 	shared.dropMu.Lock()
 	defer shared.dropMu.Unlock()

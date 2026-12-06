@@ -81,7 +81,7 @@ check "its words are the command's" "$(is "$(command_of "$line")" "go test -coun
 check "its text is the line" "$(is "$(text_of "$line")" "$line")"
 
 echo "case: a variable set before the command"
-line='GO_TEST_RETRY=off go test -v -count=1 -timeout 29m ./internal/dispatch/docs/'
+line='RACE_MEM_LIMIT_KB=8388608 go test -v -count=1 -timeout 29m ./internal/dispatch/docs/'
 check "the variable is dropped" "$(is "$(command_of "$line")" "go test -v -count=1 -timeout 29m ./internal/dispatch/docs/")"
 check "the text begins at go" "$(is "$(text_of "$line")" "go test -v -count=1 -timeout 29m ./internal/dispatch/docs/")"
 
@@ -113,7 +113,7 @@ check "a deeper relative path is still the wrapper" \
   "$(is "$(command_of '../../../.github/scripts/go-test.sh go test ./pkg')" "go test ./pkg")"
 
 echo "case: a -run pattern keeps its quoting"
-line="GO_TEST_RETRY=off go test -run '^(TestOne|TestTwo)\$' ./pkg"
+line="RACE_MEM_LIMIT_KB=8388608 go test -run '^(TestOne|TestTwo)\$' ./pkg"
 check "the text keeps the quotes the line wrote" \
   "$(is "$(text_of "$line")" "go test -run '^(TestOne|TestTwo)\$' ./pkg")"
 

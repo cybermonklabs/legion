@@ -27,7 +27,7 @@
 # PATH, run exits 127 before testing and prints the script's own
 # "race-unit.sh: gotestsum is not on PATH" message.
 # gotestsum keeps test2json events in $RUNNER_TEMP/go-test-events/race-unit-*.jsonl for the job's
-# artifact, with go-test.sh's rerun report beside it, or in a temporary file removed on exit.
+# artifact, or in a temporary file removed on exit.
 set -euo pipefail
 
 EXCLUDE='/internal/textcheck$'
@@ -69,6 +69,6 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
 	events=$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/race-unit-XXXXXX")
 else
 	events=$(mktemp --suffix=.jsonl -t race-unit-XXXXXX)
-	trap 'rm -f "$events" "${events%.jsonl}.rerun-fails.txt"' EXIT
+	trap 'rm -f "$events"' EXIT
 fi
 GO_TEST_JSONFILE="$events" ../../../.github/scripts/go-test.sh go test "${flags[@]}" -race "${packages[@]}"

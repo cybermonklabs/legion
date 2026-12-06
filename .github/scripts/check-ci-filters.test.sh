@@ -5655,7 +5655,7 @@ check "the report names the command, the name it sets and that the filter takes 
 echo "case: a claimed simple go command under go-test.sh, with its option and its variables"
 root=$(fixture go-test-wrapper)
 replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" \
-  "run: GO_TEST_RETRY=off ../.github/scripts/go-test.sh --race-memory go test ./cmd/app ./lib"
+  "run: JOB_STATUS=success ../.github/scripts/go-test.sh --race-memory go test ./cmd/app ./lib"
 run_check "$root"
 check "passes, the command reduced to the Run's closure" "$(is "$status" 0)"
 check "counts the job's files, as the bare command's" "$(contains "$out" '^report: app: 8 files (filter app)$')"

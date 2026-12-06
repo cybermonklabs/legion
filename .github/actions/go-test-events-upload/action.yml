@@ -1,10 +1,9 @@
 name: Upload the go test events
 description: >-
   Uploads `$RUNNER_TEMP/go-test-events/<name>.jsonl`, one file per go test run, each written by
-  the `--jsonfile` of the gotestsum .github/scripts/go-test.sh runs, with its rerun report beside
-  it, and the `reads` directory beside them, where .github/scripts/go-test-trace.sh keeps the
-  record of what each test binary read of the repository. The artifact is named
-  `go-test-events-<check run id>`,
+  the `--jsonfile` of the gotestsum .github/scripts/go-test.sh runs, and the `reads` directory
+  beside them, where .github/scripts/go-test-trace.sh keeps the record of what each test binary
+  read of the repository. The artifact is named `go-test-events-<check run id>`,
   so a reader can fetch the job's events by the id in its URL.
   Then it holds each package's traced reads to what the changes job's filters attribute to that
   package's tests (`.github/scripts/ci_filter_coverage.py reads-check`, over the run's ci-filters
