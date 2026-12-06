@@ -11819,9 +11819,13 @@ From then on no cause cancels the release.
 From that commit until the teardown finishes, every start of a role of the issue waits for the teardown, a start queued before the teardown row included, such as a worker start whose admission slot comes while the teardown waits for its retry.
 Each later attempt of the teardown row asks the runtime again, until the runtime answers with no error, and then records the release in a record that names the release's mark (`pod_releases.issue_release_id`) and finishes its own steps.
 The release of a pod no claim owns takes only the pod its launcher read clean (`record.IssueRelease.PodUID`), so under the same launch turn the daemon first reads whether the runtime still holds that pod.
-Where it does not, the store is asked without a commit (`IssueRelease`), which cancels a release for two causes only, `overtaken` and `unauthorized` (`paused` is the workspace check's alone), and the daemon changes one answer of it:
-an answer that the release acts, for a mark that is neither committed nor recorded as having taken its pod, becomes a cancel with the cause `overtaken`, since the pod in the old pod's place is one no read showed clean.
+A release whose workspace check read the disk but not every head of it then reads the stops of the project's pauses again, owed and landed, and asks whether one covers the pod the teardown takes: the pod the launcher read, else the pod the runtime holds for the issue (`stoppedAfterCheck`, `internal/daemon/outbox.go`).
+Where the runtime no longer holds the pod the launcher read, or a stop covers the pod, the store is asked without a commit (`IssueRelease`), which cancels a release for two causes only, `overtaken` and `unauthorized` (`paused` is the workspace check's alone), and the daemon changes one answer of it:
+an answer that the release acts, for a mark that is neither committed nor recorded as having taken its pod, becomes a cancel.
+For a pod that is gone the cancel's cause is `overtaken`, since the pod in the old pod's place is one no read showed clean.
 That cancel logs `outbox: the pod the release's launcher read is no longer the issue's pod; the teardown takes nothing and the release is cancelled`, which tells it from an `overtaken` cancel that the store decided itself.
+For a stop that covers the pod the cancel records the hold `pause_stopped_after_check`, since the check's read did not count a commit that the stopped role may have left on a head no working copy and no bookmark reaches.
+That cancel logs `outbox: a project's pause stopped a role in the pod after the release's workspace check, which did not read every head of its disk; the teardown takes nothing and the release is cancelled` ([Pausing a project](#pausing-a-project) says what follows).
 Every other answer stands as the store gave it, with its own hold, recorded in `pod_holds` under the name the cancel's log line gives in its `hold` field:
 
 - a release that is over (a cancel or a finish took its mark) does nothing and records no hold;
@@ -12283,7 +12287,11 @@ These are the removals:
 
 A launch asks about a pod that is not live too, unless the pod is already being deleted or its Sandbox is already suspended: no launcher of such a pod can read every head, so where a stop covers it the read cannot be made, and the launch keeps it (`pauseStopRead`).
 The two releases add the stops that the claims' machines owe to the stops of the store's rows before their rules read the pod (`withOwedStops`, `internal/daemon/idle.go`), and read the pod as covered only where the runtime names the issue's live pod (`pods.IdleView.PauseStopCovers`).
-An idle release whose workspace check ran before the pause began read the disk before any stop of that pause, and finishes as above.
+A release whose workspace check read the disk but not every head of it, since no stop covered the pod when its pass read the stops, reads the stops again, owed and landed, under the pod's launch turn just before its teardown takes the pod (`stoppedAfterCheck`, `internal/daemon/outbox.go`).
+Where a stop now covers the pod, as where a pause began after the check and stopped a role of the pod before the release's own role stop reached it, the teardown takes nothing and cancels the release with the hold `pause_stopped_after_check`, which leaves the pod and its roles as any cancel leaves them.
+It logs `outbox: a project's pause stopped a role in the pod after the release's workspace check, which did not read every head of its disk; the teardown takes nothing and the release is cancelled`, with the issue, the pod's UID, the check's scope (`workspaceReadScope`) and the hold.
+The next pass decides the pod afresh and, since the stop covers it, reads every head of its disk.
+A teardown run again after the runtime's read committed its release, or after its record landed, is past its point of no return and finishes the release whatever the stops say (`CommitIssueRelease`, `internal/store/issue_release.go`).
 A close, a park or a linger of the issue's tree, the end of a production check's look and a tree's teardown are outside this rule, and take the pod as they take any other.
 
 A keep tells no role of the issue, and the daemon starts no stopped role to push its work.

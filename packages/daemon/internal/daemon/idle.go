@@ -955,7 +955,9 @@ func (r *outbox) settleGivenUp(ctx context.Context, issue string, release int64,
 // cause on every cancel it decides, and those three are all it names: the pod was given work, the
 // store no longer authorizes the release, or the project was paused before the release's
 // workspace check ran (store.ReleaseCausePaused: #4115's project pause starts no release). A check
-// that declines the release names its own hold (declineRelease).
+// that declines the release names its own hold (declineRelease), and so does a teardown that a
+// stop of a project's pause made after the release's check cancels
+// (workflow.IdleHoldPauseStoppedAfterCheck, outbox.releaseIssue).
 func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 	switch cause {
 	case store.ReleaseCauseOvertaken:
@@ -996,7 +998,9 @@ func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 // role, since no role's shim reads it, and the mark still names the role told. Its decline tells
 // nobody (declineFor). The teardown then takes the pod the read was made over or nothing
 // (record.IssueRelease.PodUID), so a pod that took that pod's place is never torn down on its read.
-// The teardown carries the read's scope (record.IssueRelease.ReadScope), which its line names.
+// The teardown carries the read's scope (record.IssueRelease.ReadScope), which its line names. A
+// teardown over the ordinary read reads the stops again, and a stop that covers the pod by then
+// cancels the release (outbox.stoppedAfterCheck), so the next pass reads every head.
 func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
 	told := decision.Roles[0]
 	if open := openRoleIn(view, decision.Roles); open != "" {
@@ -1165,7 +1169,9 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 // (pods.IdleView.PauseStopCovers: R7 of dispatch://INFRA-6576), whether or not the pause's hold
 // still stands: a role the pause stopped can have left a commit on a head that no working copy and
 // no bookmark reaches, which only that read counts. The teardown carries the read's scope
-// (record.IssueRelease.ReadScope), which its line names, and none where no check reads the disk.
+// (record.IssueRelease.ReadScope), which its line names, and none where no check reads the disk. A
+// teardown over the ordinary read reads the stops again, and a stop that covers the pod by then
+// cancels the release (outbox.stoppedAfterCheck), so the next pass reads every head.
 //
 // The teardown carries the release's boundary flag. The store requires some row of a release to
 // be its boundary (store.ReleaseIdleIssue), and no reader of this release reads it: the

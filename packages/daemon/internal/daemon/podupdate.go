@@ -3372,6 +3372,10 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 // supervise.Machine.OwedPauseStops), never from Machine.Claim, which waits out a decision that may
 // wait on this very launch turn, as roundPodEndsAtLaunch reads them. A read of the store's rows that
 // fails is the launch's error, which fails the launch before anything of the pod is touched.
+//
+// A release's teardown asks it too, of the pod it takes, under the runtime's pod lock, where the
+// release's workspace check did not read every head of the disk (outbox.stoppedAfterCheck); a
+// read that fails there is the teardown's error, which takes nothing.
 func (s *supervision) pauseStopCoversAtLaunch(ctx context.Context, issue, podUID string) (bool, error) {
 	owed := map[string]pods.PauseStopPods{issue: s.issueOwedStops(issue)}
 	stops, err := s.pauseStopPods(ctx, []string{issue}, owed)
