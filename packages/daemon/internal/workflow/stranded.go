@@ -77,7 +77,8 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 //
 //   - A worker of one of its issue's steps: the role of a running step of the issue
 //     (record.Issue.Running), held or not, each at the phase its place derives, which for a held
-//     issue is the phase its hold is from, or of the step a stop of its task ended
+//     issue is the phase its hold is from, and its retro for a parent held for its children
+//     (record.RunningOf), or of the step a stop of its task ended
 //     (record.Store.StoppedStep), held there with its issue. Only a start
 //     of that phase brings back a failed or a retired worker, so either is stranded once no such
 //     start is queued (StartFor, the rule promotion reads). A suspended one is stranded when the
@@ -105,7 +106,7 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 // rule's (supervise.RequestAskedRetry). So the rule this report states is unchanged in meaning — a
 // claim no queued start will reach — and what was wrong was the states it read.
 //
-// Two shapes of retired worker reach the report through record.Issue.WorkingPhase. One is a
+// Two shapes of retired worker reach the report through record.StandsAt. One is a
 // retired claim of the issue's own phase: the worker that left the phase it still owns. The
 // other is a retired claim of the phase a hold took the issue from, which is why a held issue's
 // retired worker is reported until its architect's retry_or_escalate queues that phase's start;
@@ -268,7 +269,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		batch := candidates[start:end]
 		keys := make([]record.RoleRunKey, len(batch))
 		for i, candidate := range batch {
-			keys[i] = record.RoleRunKey{Token: candidate.claim.Token, Issue: candidate.issue.Key, Role: candidate.claim.Role, Generation: candidate.issue.Generation}
+			keys[i] = record.RunKey(candidate.claim.Token, candidate.issue, candidate.claim.Role)
 		}
 		runs, err := s.RoleRuns(ctx, tx, keys)
 		if err != nil {
@@ -276,7 +277,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		}
 		for _, candidate := range batch {
 			run := runs[candidate.claim.Token]
-			if candidate.claim.RuleHolds() || StartFor(run, candidate.root, candidate.issue.Generation, candidate.current) {
+			if candidate.claim.RuleHolds() || StartFor(run, candidate.root, candidate.issue.GenerationOf("start", candidate.claim.Role), candidate.current) {
 				stranded = append(stranded, candidate.claim)
 			}
 		}

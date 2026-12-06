@@ -2043,15 +2043,17 @@ type CheckResultRetracted struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// SpecCheckResultKindRun is the kind of every result a CI job writes for a check of the spec
-// files: one run of the check's test (SpecCheckResult.Kind).
+// SpecCheckResultKindRun is the kind of every result of a check of the spec files, whether a CI
+// job wrote it with its results token or Dispatch's own read of a CI-results run wrote it: one run
+// of the check's test (SpecCheckResult.Kind).
 const SpecCheckResultKindRun = "run"
 
-// SpecCheckResult is one result a CI job wrote for a check of the spec files at the commit it
-// tested (POST /api/v1/projects/{key}/results): Dispatch's id and record number for it, its kind,
-// and the in-toto statement of the run. Seq orders the results as Dispatch recorded them, and
-// the read orders by it. Nothing updates a stored result: another run, attempt or leg is another
-// one.
+// SpecCheckResult is one result of a check of the spec files at the commit a CI run tested, which
+// a CI job wrote with its results token (POST /api/v1/projects/{key}/results) or Dispatch's own
+// read of a CI-results run wrote (SpecCheckRecorder names which): Dispatch's id and record number
+// for it, its kind, and the in-toto statement of the run. Seq orders the results as Dispatch
+// recorded them, and the read orders by it. Nothing updates a stored result: another run, attempt
+// or leg is another one.
 type SpecCheckResult struct {
 	ID          string               `json:"id"`
 	Seq         int64                `json:"seq"`
@@ -2138,6 +2140,24 @@ type SpecCheckRead struct {
 	Repository string `json:"repository"`
 	RunID      string `json:"run_id"`
 	Attempt    int    `json:"attempt"`
+}
+
+// SpecCheckRunRead is one read Dispatch recorded of an attempt of a CI-results run
+// (spec_check_run_reads): the run's repository (owner/name, lowercased), its id and the attempt
+// read, spelled as the recorder.read of a result that read wrote spells them; the path of the
+// run's own workflow file and its event as GitHub names them; the outcome, recorded (the read
+// wrote the run's results) or refused (the run failed a condition of the read and it wrote
+// none); a refusal's code and words, each the empty string on a recorded read; how many results
+// the read wrote, 0 on a refusal; and when its row was written, in UTC.
+type SpecCheckRunRead struct {
+	SpecCheckRead
+	WorkflowPath string    `json:"workflow_path"`
+	Event        string    `json:"event"`
+	Outcome      string    `json:"outcome" enum:"recorded,refused"`
+	ReasonCode   string    `json:"reason_code"`
+	Reason       string    `json:"reason"`
+	Results      int       `json:"results"`
+	ReadAt       time.Time `json:"read_at"`
 }
 
 // CheckResult is one result recorded against a `check` block of an issue's Verification
@@ -2826,11 +2846,14 @@ type AskFollower struct {
 }
 
 // AskFollowerEventPayload is the payload of ask.follower_added and
-// ask.follower_removed: which session joined or left which ask, and who did it.
+// ask.follower_removed: which session joined or left which ask, and who did it, and the ask's
+// question map document (AskEventPayload.ScopeArtifactID).
 type AskFollowerEventPayload struct {
 	AskID     string `json:"ask_id"`
 	SessionID string `json:"session_id"`
 	By        Actor  `json:"by"`
+	// ScopeArtifactID is the ask's scope at the write, as AskEventPayload.ScopeArtifactID.
+	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
 }
 
 // ThreadFollowerEventPayload is the payload of thread.follower_added and thread.follower_removed:
@@ -2868,6 +2891,14 @@ type AskEventPayload struct {
 	// [] when nobody has a row. ask.asked_of carries the two people the hand-on moved the ask
 	// between instead (api/ask_asked_of.go, movedLogins). Absent on every other ask event.
 	ThreadLogins []string `json:"thread_logins,omitzero"`
+	// ScopeArtifactID is the document whose question map the event changes: the ask's scope at
+	// the write, as the index reads it for no reader (refs.AskScopeColumn, refs.AskScopeOf) - the
+	// document its block is on, else the one its anchor names, else the one that owns it, else its
+	// issue's spec. It is one id, the ask's own document, not every map that holds a copy of the
+	// ask. Absent for an ask on no document (an issue's ask whose issue holds no spec, which only
+	// raw SQL makes) and on every event written before the field. It is never on Ask itself,
+	// which is /api/v1's ask answer, whose bytes do not change.
+	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
 }
 
 // NewReferenceChangesPayload states what a write moved on a typed event payload.
@@ -2880,11 +2911,13 @@ func NewReferenceChangesPayload(changes ReferenceChanges) ReferenceChangesPayloa
 }
 
 // NewAskEventPayload builds the payload of an `ask.*` event. A transition that writes no text
-// (answered, resolved, an anchor refresh) passes an empty ReferenceChanges.
-func NewAskEventPayload(ask Ask, changes ReferenceChanges) AskEventPayload {
+// (answered, resolved, an anchor refresh) passes an empty ReferenceChanges. scopeArtifactID is the
+// ask's scope at the write (AskEventPayload.ScopeArtifactID), "" for an ask on no document.
+func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID string) AskEventPayload {
 	return AskEventPayload{
 		Ask:                     ask,
 		ReferenceChangesPayload: NewReferenceChangesPayload(changes),
+		ScopeArtifactID:         scopeArtifactID,
 	}
 }
 
@@ -2999,20 +3032,25 @@ type AskEditEventPayload struct {
 	// when a thread reply left the request waiting on its agent, unless it keeps the request
 	// waiting on the human.
 	Quiet bool `json:"quiet,omitempty"`
+	// ScopeArtifactID is the ask's scope at the write, as AskEventPayload.ScopeArtifactID.
+	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
 }
 
-// NewAskEditEventPayload builds the payload of an `ask.edited` event.
+// NewAskEditEventPayload builds the payload of an `ask.edited` event; scopeArtifactID is the ask's
+// scope at the write (AskEventPayload.ScopeArtifactID).
 func NewAskEditEventPayload(
 	ask Ask,
 	previous AskEditPrevious,
 	editedBy Actor,
 	changes ReferenceChanges,
+	scopeArtifactID string,
 ) AskEditEventPayload {
 	return AskEditEventPayload{
 		Ask:                     ask,
 		ReferenceChangesPayload: NewReferenceChangesPayload(changes),
 		Previous:                previous,
 		EditedBy:                editedBy,
+		ScopeArtifactID:         scopeArtifactID,
 	}
 }
 
@@ -4225,6 +4263,8 @@ type Message struct {
 	// RepliesToBlock is the node id messages.replies_to_block stores, null for a message that
 	// names no block; ReplyBlock is read from it, and only for a message that names one.
 	RepliesToBlock *string `json:"-"`
+	// SendRequestKey is private to the author and is never serialized as part of the message.
+	SendRequestKey *string `json:"-"`
 }
 
 // MessageDelivery records one attempt to reach a live agent with a targeted message.
