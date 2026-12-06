@@ -375,9 +375,11 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 		t.Fatalf("lock the report's issues read: %v", err)
 	}
 
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	reported := strandedReportDone(&o)
 	runCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(runCtx, cfg, quietLogger(), fakeRuntime(fake.NewRuntime(), &built{})) }()
+	go func() { done <- run(runCtx, cfg, quietLogger(), o) }()
 	t.Cleanup(func() {
 		if locked {
 			_ = lock.Rollback(context.Background())
@@ -398,9 +400,21 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 		select {
 		case err := <-done:
 			t.Fatalf("the daemon exited before /healthz answered: %v", err)
+		case <-reported:
+			t.Fatal("the stranded report finished before /healthz answered while its store read was locked")
 		default:
 		}
-		return answersHealthz(base)
+		if !answersHealthz(base) {
+			return false
+		}
+		// The request may have waited for boot: check again after its answer so a report run
+		// synchronously before the API cannot pass by timing out during that request.
+		select {
+		case <-reported:
+			t.Fatal("/healthz answered only after the stranded report finished while its store read was locked")
+		default:
+		}
+		return true
 	})
 	if err := lock.Rollback(ctx); err != nil {
 		t.Fatalf("release the report lock: %v", err)

@@ -964,7 +964,8 @@ func holdOpen(t *testing.T, dir string) {
 // deleter has exited and before the remover's close waits on it leaves the exit to that wait,
 // which reads the deleter's own exit status, and the guard forgets the pid once it has.
 func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the reaper waits on every exited child of the whole process, so it would take
+	// the exit status another test's own wait reads.
 	requireRoleNamespaces(t)
 	guard := &pidGuard{}
 	remover, err := startContainedRemover(guard, false, useContainedDeleter(t), coverUnder(t, namespaceScratch(t, "")), nil)

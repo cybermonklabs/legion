@@ -821,7 +821,10 @@ func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
 		t.Fatalf("the child in the role's namespaces: %v", err)
 	}
 	ended := make(chan error, 1)
-	go func() { ended <- child.Wait() }()
+	go func() {
+		ended <- child.Wait()
+		close(ended)
+	}()
 	t.Cleanup(func() {
 		_ = child.Process.Kill()
 		<-ended
