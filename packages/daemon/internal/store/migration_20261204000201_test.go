@@ -55,11 +55,11 @@ const waitedStartsKept = `select task || ' from ' || quote_literal(step_wait_fro
 // The way back the migration's header gives, run alone after task a's start kept what a move back
 // out of testing tells, drops the four columns and deletes the version row, leaves each task where
 // it stood with its wait, and the same write of a task lands after it. Migrate then adds the
-// columns again, with nothing kept on any task. The way back runs again with no error, as each
-// project's session of a rollback runs it: where the columns are gone, and where plan_tasks is
-// gone, which the way back of 20261117034837 drops. A rollback of the release runs this way back
-// and then that of 20261204000200_step_wait, which drops the wait this test leaves standing
-// (TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk, internal/daemon, runs the two).
+// columns again, with nothing kept on any task. The test reruns only this way-back block with its
+// columns already gone, then with plan_tasks dropped by plain SQL. It leaves step_wait standing
+// until that table drop and does not model a full release rollback.
+// TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk in internal/daemon runs this block and
+// 20261204000200_step_wait's together.
 //
 // The fault it catches is a column added with no default, which refuses the release before's write
 // of a task on a database the two releases share (its control: start_report not null with no

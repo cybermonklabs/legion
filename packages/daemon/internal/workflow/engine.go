@@ -79,12 +79,12 @@ type Config struct {
 	// in an engine built without it, judges every owner whose report explains no wait silent at
 	// the fire.
 	WorkerSilence time.Duration
-	// ProductionCheckBound is how long a closed issue's production check waits for its deploy
-	// before its last look (config.Config.ProductionCheckBound, `production_check_hours`): the
-	// check's bound_at is its open plus this. Zero takes the shipped 14 days.
+	// ProductionCheckBound is how long a production check runs from its opening before its last
+	// look (config.Config.ProductionCheckBound, `production_check_hours`): the check's bound_at is
+	// its open plus this. Zero takes the shipped 14 days.
 	ProductionCheckBound time.Duration
 	// ProductionCheckRole is the project's `production_check` (config.Project.ProductionCheck):
-	// the role that works the production check a merge closing an issue opens, and empty for the
+	// the role that works the production check a merged issue's close waits for, and empty for the
 	// project that opens none. It decides the checks opened under this configuration, never one
 	// already open, whose role its own row holds.
 	ProductionCheckRole claim.Role
@@ -181,6 +181,14 @@ type Config struct {
 	// (supervise.MessageMarked). nil tells nobody, and the mark still stands in the store for the
 	// next launch and the next boot to read.
 	MessageMarked func(token claim.Token, mark time.Time)
+	// PublishRoleHolders queues the role-holder publication of issue, due at nextAt, and wakes the
+	// issue's board lane once the fact's transaction commits: the one queue-and-wake path, which the
+	// daemon wires to workflowRuntime.enqueueRoleHolders (store.EnqueueRoleHolders, then the board
+	// lane's wake on commit). enter calls it when a phase worker's entry moves the step's worker to a
+	// different claim, so Dispatch's fold reaches the claim that works the step now rather than wait
+	// for the next outbox sweep. Nil queues and wakes nothing: an engine built without a workflow's
+	// outbox, and every test that drives no publication.
+	PublishRoleHolders func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
 	// Hooks are the deployment's hooks (`hooks`, config.Config.Hooks), each put in front of the
 	// roles it names every Every moves back of what it selects. The empty list fires nothing:
 	// the one hook a deployment that writes no key runs is the configuration's default
@@ -369,6 +377,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.dispatchAskRestored(ctx, tx, fact)
 	case intake.HandoffComplete:
 		return e.handoff(ctx, tx, fact)
+	case intake.DefectReport:
+		return e.defectReport(ctx, tx, fact)
+	case intake.DefectWithdrawal:
+		return e.defectWithdrawal(ctx, tx, fact)
 	case intake.PullRequestOpened:
 		return e.pullRequestOpened(ctx, tx, fact)
 	case intake.PullRequestSynchronized:
@@ -415,6 +427,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.mergeStateUnread(ctx, tx, fact)
 	case intake.MergeQueueReadDone:
 		return e.mergeQueueReadDone(ctx, tx, fact)
+	case intake.CloseChecksRead:
+		return e.closeChecksRead(ctx, tx, fact)
+	case intake.DispatchResultChanged:
+		return e.resultChanged(ctx, tx, fact)
 	case intake.ConflictConfirmDone:
 		return e.conflictConfirmDone(ctx, tx, fact)
 	case intake.PullRequestMissing:
@@ -607,6 +623,19 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
+	// A change of what Dispatch shows of an issue, its status or its parent, changes what the close
+	// of each issue above it in verifying waits for, whoever wrote it: the echo of the daemon's own
+	// status write among them, since a read made before that write reached Dispatch saw the old
+	// status (D15). The read reads the children from Dispatch after the change.
+	recordedParent := ""
+	if issue.Parent != nil {
+		recordedParent = *issue.Parent
+	}
+	if fact.Status != issue.DispatchStatus || fact.Parent != recordedParent {
+		if err := e.askAncestorsRead(ctx, tx, *issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	// The engine reacts to a newer status alone: an event carrying the status the record holds is
 	// an edit, which it leaves to the observation admission records (admit's recordObservation).
 	if fact.Status == issue.Status {
@@ -638,6 +667,11 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		// backlog on Dispatch and write over that.
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
+		}
+		if issue.Phase == phase.Verifying && fact.Status == record.DoneStatus {
+			if err := e.personClosedPast(ctx, tx, issue); err != nil {
+				return intake.Result{}, err
+			}
 		}
 		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status)
 	}
@@ -864,6 +898,17 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 		return false, err
 	}
 	if agent {
+		// The owning architect's done on a child whose work merged is set back like any other
+		// session's write, and the child's close is judged, since its checks decide it (D16, door 7).
+		if fact.Status == record.DoneStatus {
+			byChecks, err := e.closesByChecks(ctx, tx, issue)
+			if err != nil {
+				return false, err
+			}
+			if byChecks {
+				return true, e.architectsDoneSetBack(ctx, tx, issue.Key, fact.ActorSession)
+			}
+		}
 		return true, nil
 	}
 	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
@@ -872,10 +917,13 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 
 // owningArchitectsMove says whether fact, the write of a session that holds a claim in issue's
 // tree, is the owning architect's move of issue out of the workflow, which sessionStatusWrite does
-// not set back. Four conditions make it one:
+// not set back. Five conditions make it one:
 //   - The status is done, backlog, icebox or triage (record.OutOfWorkflow).
 //   - The issue is not the tree root, which leaves the workflow only by the architect's sign-off
 //     or close_root.
+//   - A done is of a child whose current generation's work has not merged: a merged child closes
+//     by its checks or a person (closesByChecks), so its architect's done is set back, and it is
+//     told why.
 //   - The session holds the architect claim of an issue of the tree, in any state
 //     (record.Store.ArchitectIssueOfSession).
 //   - That architect owns the issue by the rule of the API's operations on a child
@@ -886,6 +934,12 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	if !record.OutOfWorkflow(fact.Status) || claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
+	}
+	if fact.Status == record.DoneStatus {
+		byChecks, err := e.closesByChecks(ctx, tx, issue)
+		if err != nil || byChecks {
+			return false, err
+		}
 	}
 	architect, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession)
 	if err != nil || !held {
@@ -1014,7 +1068,7 @@ func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if resolution.Refusal != "" {
 		return e.refuseChild(ctx, tx, root, fact.Key, fact.Parent, fact.ResolvedRepo, resolution)
 	}
-	if err := e.enterChild(ctx, tx, root, fact, root.Generation, resolution); err != nil {
+	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), resolution); err != nil {
 		return err
 	}
 	e.HearRepository(ctx, resolution.GitHubRepo)
@@ -1068,8 +1122,8 @@ func recordedResolution(issue record.Issue) Resolution {
 // A done child's open production check stays open, at its look, through the new run, as a
 // re-admitted root's does: no look starts while the run holds the child (endLookPending,
 // checkWakeDue), and the check closes by its own report, at its bound (checkBound), when the run's
-// merge opens the check that replaces it (openCheck), or when the run leaves the workflow with no
-// merge (leave). Only the task of its look ends here (RetireOpenLook), so the new run's worker on
+// merge stands the child in verifying, as replaced by that merge (closeEarlierCheck), or when the
+// run leaves the workflow with no merge (leave). Only the task of its look ends here (RetireOpenLook), so the new run's worker on
 // the checking role's claim is never sent it. Its open retro after the close ends as stopped by the
 // todo, with no rating (EndOpenRetro), and the ended retro refuses the retro's report. The run's
 // generation fences a completion left by an interrupted phase, and the look id keeps a completion
@@ -1094,15 +1148,11 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	// workflow's leave and what came after it left it. The new run's starts hand each its task;
 	// whether a start brings a stopped claim back is supervise's table to decide, and a start
 	// resumes the recorded session, or a new one once supervise's Machine.forgetSession has dropped
-	// it. These starts ask for no new session themselves, and decide nothing: none of them
-	// launches again the agent of a claim held for OpenAI's cyber-policy refusal
-	// (supervise.ErrHeldForCyberPolicy), and the outbox's refusal of the start of its phase holds
-	// the issue for the architect above it (the daemon outbox's heldStartRefused), whose retry
-	// starts that agent again in a new session.
+	// it. These starts ask for no new session themselves, and decide nothing.
 	if err := e.RetireOpenLook(ctx, tx, child.Key); err != nil {
 		return err
 	}
-	if err := e.EndOpenRetro(ctx, tx, child); err != nil {
+	if err := e.EndOpenRetro(ctx, tx, child, record.RetroEndTodo); err != nil {
 		return err
 	}
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
@@ -1190,10 +1240,20 @@ func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) e
 // as the run the stop ended (pastReportOf). A task with plan rows takes it the same way, whatever
 // step it stands at now; the test of the run itself is ranUnreported, on row, role's row where the
 // task stands as the caller read it in this transaction.
+//
+// Verifying is a phase no role works, so a completion there is refused like any other, but for one:
+// the merger's completion of the generation that merged, while the record still owes it
+// (Issue.MergerCompletionOwed). The merger completes in the turn that merged, and the merge can
+// land first, so its completion is of the merge it left (phase.LeftBy answers merging), recorded on
+// its own row and on the generation it worked, and refused neither HANDOFF_NOT_CURRENT_PHASE nor
+// HANDOFF_STALE_GENERATION (D7). A next change waits for it (changeDue).
 func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, role claim.Role, token claim.Token) (bool, error) {
 	at := issue.Phase
 	if record.HeldForChildren(issue) || record.HeldFor(issue, record.HoldTaskStopped) {
 		at = record.StandsAt(issue)
+	}
+	if role == claim.RoleMerger && at == phase.Verifying && issue.MergerCompletionOwed {
+		return e.ranUnreported(issue, row, token), nil
 	}
 	if at == phase.Admitted || phase.LeftBy(role, at) == "" {
 		return false, nil
@@ -1322,7 +1382,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// later call under that key is judged by the fence again. The row read here, on the walk of the
 	// completion's scope (completionScope), is the one pastCompletion reads below, and that scope is
 	// the one pastCompletion and returnToOf read, since nothing is written before them.
-	row, err := e.phaseRowOn(ctx, tx, *issue, s.walk, fact.Role)
+	row, rowPlace, rowFound, err := e.stepRowOn(ctx, tx, *issue, s.walk, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1330,9 +1390,8 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// Two claims of one issue can hold one role — the agent of a key on a step of another role,
-	// beside that role's own claim of an earlier version of the plan — and the role's row names the
-	// one that works its step (record.WorkerClaim). A completion from the other is no report of
+	// Two claims of one issue can hold one role (record.WorkerClaim), and the step's worker is one
+	// of them (stepWorkerOf, record.StepWorkerAt). A completion from the other is no report of
 	// the step: taken, it would move the issue and write its own claim on the row, and every later
 	// start and message of the step would reach it. It is refused before this transaction writes
 	// anything (intake.StepWorkerFence says what the route can have recorded by then), and left
@@ -1340,7 +1399,11 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// claim. A row that runs no step of the plan names no worker, and a completion that names no
 	// claim, from a route before the claim was carried, is judged by its role as before.
 	if row.StepTask != "" {
-		if refusal := intake.StepWorkerFence(issue.Key, fact.Role, fact.Claim, row.Claim); refusal != nil {
+		worker, err := stepWorkerOf(*issue, s.walk, fact.Role, row, rowPlace, rowFound)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if refusal := intake.StepWorkerFence(issue.Key, fact.Role, fact.Claim, worker); refusal != nil {
 			return intake.Result{Refusal: refusal, Unspent: true}, nil
 		}
 	}
@@ -1451,7 +1514,17 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return intake.Result{}, err
 	}
 	if !current {
-		return intake.Result{}, e.reportEndedStep(ctx, tx, s, reported, fact.Role, fact.HandoffRecord)
+		if err := e.reportEndedStep(ctx, tx, s, reported, fact.Role, fact.HandoffRecord); err != nil {
+			return intake.Result{}, err
+		}
+		// The merger's completion of the merged generation, taken in verifying (leftItsPhase),
+		// is the moment a next change waits for (mergerCompleted). It is read on the copy of the
+		// task the completion is of, the task that merges, whose copy stands in verifying while its
+		// issue does (scopeStanding).
+		if fact.Role == claim.RoleMerger && issue.Phase == phase.Verifying && issue.MergerCompletionOwed {
+			return intake.Result{}, e.mergerCompleted(ctx, tx, issue.Key)
+		}
+		return intake.Result{}, nil
 	}
 	switch issue.Phase {
 	case phase.Planning:
@@ -1506,7 +1579,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // tells the architect of the hold and of the worker-died that comes with it. The controller is told
 // neither: the hold is the architect's to retry or escalate, and only the escalation reaches the
 // controller (retryOrEscalate). The hold is of the task whose step the failed claim runs
-// (scopeOfAgent, holdTask: for a plan of several tasks the task whose step the claim's agent runs,
+// (scopeOfRole, holdTask: for a plan of several tasks the task whose step the claim's agent runs,
 // so the failure of one task's agent holds that task), and the issue stands where its tasks put it
 // (putScope): an issue whose plan holds several tasks is held only where no other task runs, and
 // the held notice names the task and its step (heldSummary); an issue of one task is held with its
@@ -1568,15 +1641,6 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // as a report of pending would (endFailedLook): a done issue has no phase to hold, and the look's
 // next wake starts the claim again, a backoff out that doubles with each failed look in a row. A
 // failure of that role between looks counts the same (failedBetweenLooks), and either is told.
-//
-// A claim that failed on OpenAI's cyber-policy refusal (supervise.CauseCyberPolicy) is the
-// exception to each "starts it again" above: no start of the daemon's own launches its agent again
-// (supervise.ErrHeldForCyberPolicy), so a notice that would promise one says that the role does
-// not start again by itself instead (noStartOfItsOwn), and nothing of the cause or of who brings it
-// back: agents are told what they do, which is the same for every failure. A held phase is held
-// as for any cause, and its retry, the architect's or a person's decision, starts the agent in a
-// new session. A role outside its issue's phase holds nothing now, and the start of its phase,
-// should the issue come to it, holds the issue then (the daemon outbox's heldStartRefused).
 func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFailed) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -1601,14 +1665,11 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		// A root's own architect is the owner of the root's acceptance as a child's is of the
 		// child's, so its failure there starts it again at once, each time, and the controller is
 		// told each time, with the failure's cause and how it stops the owner; both rows say so.
-		restarted := ""
-		if noStartOfItsOwn(fact) == "" {
-			restart, err := e.restartFailedOwner(ctx, tx, *issue)
-			if err != nil {
-				return intake.Result{}, err
-			}
-			restarted = rootRestartSentence(*issue, restart)
+		restart, err := e.restartFailedOwner(ctx, tx, *issue)
+		if err != nil {
+			return intake.Result{}, err
 		}
+		restarted := rootRestartSentence(*issue, restart)
 		died.Reason += restarted
 		if err := e.notice(ctx, tx, issue.Key, died); err != nil {
 			return intake.Result{}, err
@@ -1625,10 +1686,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
-		if again := noStartOfItsOwn(fact); again != "" {
-			failed.Reason = fmt.Sprintf("%s's own architect failed; its notices come to you until it runs again, and %s", issue.Key, again)
-			return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
-		}
 		restart, err := e.restartFailedOwner(ctx, tx, *issue)
 		switch {
 		case err != nil:
@@ -1643,7 +1700,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		failed.Reason = childRestartReason(*issue, restart)
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
 	}
-	// The failure of the role an open check records ends the look of its closed issue's production
+	// The failure of the role an open check records ends the look of its merged issue's production
 	// check, as its bound would, and counts it a failed look, so the next look is named a backoff
 	// out that doubles with each failed look in a row (endFailedLook). Which role that is the check's
 	// own row says (record.ProductionCheck.Role, the role it opened under), never the setting as it
@@ -1657,7 +1714,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// linger with a look still open at the reopen) takes the live-phase path below instead, where
 	// the failure holds the phase and is told; its stale look ends at the look's own bound
 	// (check_look), which endLookPending keeps for the run.
-	if !record.InWorkflow(*issue) {
+	if !record.RunsAgain(*issue) {
 		check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 		if err != nil {
 			return intake.Result{}, err
@@ -1665,7 +1722,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		checking := check != nil && check.Open() && fact.Role == check.Role
 		if checking {
 			// Only the failure of the claim of the worker on the check role's step ends its look.
-			if checking, err = e.claimWorks(ctx, tx, *issue, nil, fact.Role, fact.Claim); err != nil {
+			if checking, err = e.claimWorks(ctx, tx, *issue, fact.Role, fact.Claim); err != nil {
 				return intake.Result{}, err
 			}
 		}
@@ -1688,20 +1745,14 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
-	// The failure is of the step the failed claim runs (scopeOfAgent), whatever the plan's count of
-	// tasks: the copy of the issue read for that step's task, which stands in that task's own phase
-	// and hold. For a plan of several tasks that is the task whose step the claim's agent runs, so
-	// the failure of one task's agent holds that task; for a plan of one task, and a claim no task's
-	// step is, the task of the step the role runs (scopeOfRoleOn). A role that runs no step of the
-	// plan and stands at no held or stopped one is read on the task that stands where the issue
-	// stands (standingScopeOn), whose phase the role works or not. A run with no plan rows is read on
-	// its issue.
-	s, err := e.scopeOfAgent(ctx, tx, *issue, fact.Role, fact.Claim)
+	// Read the failed claim's task, including a held or stopped step (scopeOfRole), rather than
+	// another task whose step happens to have the same role.
+	s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	view := s.issue
-	working := view.WorkingPhase()
+	working := record.StandsAt(view)
 	failure := noticeFailure(fact)
 	works, err := record.WorksAt(ctx, e.store, tx, view, working, fact.Role)
 	if err != nil {
@@ -1710,19 +1761,19 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if !works {
 		// A merge owed to the role whose claim failed is asked again at the ready of that role's
 		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
-		// after the role's own clauses, so the "it" of noStartOfItsOwn still names the role.
+		// after the role's own clauses, and only for the claim that failed.
 		owed, err := e.owedAskClause(ctx, tx, s, fact.Role, fact.Claim)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		reason := joinReason(fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working), noStartOfItsOwn(fact))
+		reason := fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working)
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: view.Phase, Failure: failure,
 			Reason: reason + owed})
 	}
-	// Two claims of one issue can hold one role: only the failure of the claim of the worker on the
-	// role's step of s's task (claimWorks: the agent of that task's step for a plan of several
-	// tasks) holds the task (intake.ClaimFailed.Claim, the role's own claim where it names none).
-	if works, err := e.claimWorks(ctx, tx, s.issue, s.plan, fact.Role, fact.Claim); err != nil || !works {
+	// Two claims of one issue can hold one role (record.WorkerClaim): only the failure of the claim
+	// of the worker on the role's step of the failure's task (claimWorksOn, ScopeWorker) holds that
+	// task (intake.ClaimFailed.Claim, the role's own claim where it names none).
+	if works, err := e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim); err != nil || !works {
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -1732,7 +1783,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		}
 		reason := fmt.Sprintf("%s, a claim of the %s, does not work %s's phase %s, and nothing is held", failed, fact.Role, issue.Key, working)
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: view.Phase, Failure: failure,
-			Reason: joinReason(reason, noStartOfItsOwn(fact))})
+			Reason: reason})
 	}
 	if view.Phase == phase.Held {
 		return intake.Result{}, nil
@@ -1784,38 +1835,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
-}
-
-// noStartOfItsOwn is the clause a worker-died notice of a claim that failed on OpenAI's
-// cyber-policy refusal (supervise.CauseCyberPolicy) says in place of a start of the daemon's own
-// that will not come, and "" for a fact of any other cause: a child's own architect's and a role's
-// outside its issue's phase (claimFailed), and the checking role's of a production check
-// (checkRoleFailedReason). It is the one place that cause is read for a notice. No start of the
-// daemon's own launches such a claim's agent again (supervise.ErrHeldForCyberPolicy), and the
-// clause says that and no more: it names neither the cause's mechanics nor who brings the agent
-// back, since the notice goes to an agent, which acts on a failure the same way whatever failed
-// it. The operator's command lives in the operator's surfaces (supervise.RetryCommand). Two
-// notices carry no clause, since neither promises a start: the held phase's, whose retry the
-// architect decides and which starts the agent in a new session (supervise's freshSession), and the
-// tree architect's, which the controller answers by restarting the tree, whose promotion starts
-// the architect's agent in a new session (StartPromotedArchitect).
-func noStartOfItsOwn(fact intake.ClaimFailed) string {
-	if fact.Cause != supervise.CauseCyberPolicy {
-		return ""
-	}
-	return "it does not start again by itself"
-}
-
-// joinReason is a worker-died's reason with clause after it (noStartOfItsOwn), joined as
-// deathReason joins its own parts, and either alone where the other is empty.
-func joinReason(reason, clause string) string {
-	switch {
-	case clause == "":
-		return reason
-	case reason == "":
-		return clause
-	}
-	return reason + "; " + clause
 }
 
 // deathReason is what a worker-died notice says of how a claim ended: the whole reason on the two
@@ -2278,7 +2297,7 @@ func missingList(list []record.VolumeMissing) string {
 // A lost session of a keyed claim names the agent, and names its step only while it works that
 // step. Only the current plan can identify a keyed agent: a token named for its role can belong
 // to a keyed or an unkeyed step. The plan is read on the task whose step a fact of the role's claim
-// is of (scopeOfAgent), and the step on the place that task's copy stands at.
+// is of (scopeOfRole), and the step on the place that task's copy stands at.
 func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.SessionLost) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -2291,7 +2310,7 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 			return intake.Result{}, err
 		}
 		if _, agent, ok := token.Cut(); ok {
-			s, err := e.scopeOfAgent(ctx, tx, *issue, fact.Role, fact.Claim)
+			s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
 			if err != nil {
 				return intake.Result{}, err
 			}
@@ -2799,16 +2818,17 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return intake.Result{}, err
 		}
-		if fact.Claim != "" {
-			role, err := heldStepRole(ctx, e.store, tx, s.issue)
-			if err != nil {
-				return intake.Result{}, err
-			}
-			if refusal, err := e.stepMovedRefusal(ctx, tx, s.issue, s.plan, role, fact.Claim); err != nil || refusal != nil {
-				return intake.Result{Refusal: refusal}, err
-			}
+		// The role the hold is from is the role of the step that works the held task there
+		// (heldStepRole), read once: the refusal compares the claim of that role's step, and
+		// retryHold starts that role again.
+		role, err := heldStepRole(ctx, e.store, tx, s.issue)
+		if err != nil {
+			return intake.Result{}, err
 		}
-		return intake.Result{}, e.retryHold(ctx, tx, s, fact)
+		if refusal, err := e.stepMovedRefusal(ctx, tx, s, role, fact.Claim); err != nil || refusal != nil {
+			return intake.Result{Refusal: refusal}, err
+		}
+		return intake.Result{}, e.retryHold(ctx, tx, s, role, fact)
 	default:
 		return intake.Result{}, nil
 	}
@@ -2850,36 +2870,37 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why s
 }
 
 // retryHold is the owner's retry of the hold of s's task (fact): it restores the phase the hold is
-// from and starts the role of the step the hold keeps there again (retryPhase).
-func (e *Engine) retryHold(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.RetryOrEscalate) error {
+// from and starts role, the role of the step the hold keeps there (heldStepRole), again
+// (retryPhaseAs).
+func (e *Engine) retryHold(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, fact intake.RetryOrEscalate) error {
 	// The architect's own words where it named any, which the restarted role's task and the log
 	// line for the release both carry; a decision that names none keeps the daemon's.
-	_, err := e.retryPhase(ctx, tx, s, cmp.Or(fact.Reason, "retry held phase"), false)
+	_, err := e.retryPhaseAs(ctx, tx, s, role, cmp.Or(fact.Reason, "retry held phase"), false)
 	return err
 }
 
-// stepMovedRefusal refuses a restart of role's phase of issue asked for one claim, asked, where the
-// record names another claim on role's step now (stepWorker, on stored, the plan of issue's run,
-// where issue is the copy read for one task: the agent of that task's step for a plan of several
-// tasks), read here under the fact's lock: the start the restart queues hands the step's entry to
-// that other claim, whose step was entered for it after the caller read the step, and starting it
-// again would send the retry's task to an agent the caller did not ask about. A restart that names
-// no claim is the architect's of the role's step as it stands, and is never refused here. The
-// operator's retry names its claim's token whole, the role's own included (api's
+// stepMovedRefusal refuses a restart of role's step of s's task asked for one claim, asked, where
+// the record names another claim on that step now (ScopeWorker, the worker of the step of s's
+// task, over the issue's phases rows), read here under the fact's lock: the start the restart
+// queues on that task hands the step's entry to that other claim, whose step was entered for it
+// after the caller read the step, and starting it again would send the retry's task to an agent
+// the caller did not ask about. Where two tasks each stand at a step of one role, the claim is
+// held to the worker of s's task's step, never to the role's latest row across the issue. A restart
+// that names no claim is the architect's of the role's step as it stands, and is never refused
+// here. The operator's retry names its claim's token whole, the role's own included (api's
 // restartWorkedPhase, intake.RestartPhase.Claim), so a step that moved from the role's own claim to
-// a keyed agent's is refused too.
-// An issue whose key names no claim has no worker to refuse a restart for.
-func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role,
-	asked claim.Token) (*intake.Refusal, error) {
-	if asked == "" {
+// a numbered agent's is refused too. An issue whose key names no claim (recordsSteps) has no worker
+// to refuse a restart for.
+func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, asked claim.Token) (*intake.Refusal, error) {
+	if asked == "" || !recordsSteps(s.issue) {
 		return nil, nil
 	}
-	now, err := e.stepWorker(ctx, tx, issue, stored, role, nil)
-	if err != nil || now == "" || now == asked {
+	now, err := e.scopeWorkerOf(ctx, tx, s, role, nil)
+	if err != nil || now == asked {
 		return nil, err
 	}
 	return refused("PHASE_NOT_RESTARTED", fmt.Sprintf("the %s's step of %s is the claim %s's now, not %s's, so nothing restarted it",
-		role, issue.Key, now, asked)).Refusal, nil
+		role, s.issue.Key, now, asked)).Refusal, nil
 }
 
 // restartPhase is the operator's retry of a phase worker through `legion claims retry` (api's
@@ -2891,24 +2912,20 @@ func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, issue record.I
 // role. A restart that asks for a new session (`--fresh-session`) says so on the start it
 // queues, so the claim forgets its recorded session in the retry that start makes and no refusal
 // above can leave a session discarded for a restart that never happened. An issue its plan holds
-// is refused as the architect's retry is (planHoldRefusal). The phase is that of the step the
-// restarted claim runs, or of the held or stopped task whose step is that claim's, read for that
-// step's task, so the restart releases and starts that task alone; a claim that runs no step of the
-// plan and stands at no held or stopped one is read on the task that stands where the issue
-// stands, whose phase the role works or not. scopeOfAgent reads all three on one read of the plan,
-// by the claim's agent for a plan of several tasks and by its role otherwise (scopeOfRoleOn), the
-// last through standingScopeOn.
+// is refused as the architect's retry is (planHoldRefusal). scopeOfRole reads the claim's running
+// step, then its held or stopped task, before falling back to the role's task. The restart
+// releases and starts that task alone.
 func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.RestartPhase) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	s, err := e.scopeOfAgent(ctx, tx, *issue, fact.Role, fact.Claim)
+	s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	view := s.issue
-	working := view.WorkingPhase()
+	working := record.StandsAt(view)
 	works, err := record.WorksAt(ctx, e.store, tx, view, working, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
@@ -2927,16 +2944,16 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 	if lingers {
 		return refusedLingering(*issue, fmt.Sprintf("the operator's restart of the %s", fact.Role)), nil
 	}
-	if refusal, err := e.stepMovedRefusal(ctx, tx, s.issue, s.plan, fact.Role, fact.Claim); err != nil || refusal != nil {
+	if refusal, err := e.stepMovedRefusal(ctx, tx, s, fact.Role, fact.Claim); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
 	_, err = e.retryPhase(ctx, tx, s, operatorRetryReason, fact.FreshSession)
 	return intake.Result{}, err
 }
 
-// retryPhase gives s's task back the phase it works (record.Issue.WorkingPhase) — a held task
-// leaves its hold for the phase that hold is from — and starts that phase's worker, told why it
-// runs again. It re-decides no CI
+// retryPhase gives s's task back the phase it stands at (record.StandsAt) — a held task leaves its
+// hold for that phase, as record.PlacedAt's rule has a put-back of a held phase read it — and
+// starts that phase's worker, told why it runs again. It re-decides no CI
 // result: a settlement that reached the issue while it was held moved nothing, as it would
 // have moved nothing had it arrived with the issue in its phase (dispatch://INFRA-714/spec
 // R1), so there is no standing red left for the retry to act on, and the restored worker reads
@@ -2985,19 +3002,29 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // child holds the start, and otherwise the phase the move took the issue to, read back from the
 // record because the move's own row chose that target (transition).
 func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason string, freshSession bool) (phase.Phase, error) {
-	held := s.issue.Phase == phase.Held
-	from := s.issue.WorkingPhase()
-	// The role of the step that works the task at from (heldStepRole), read before any hold is
-	// cleared.
+	// The role of the step that works the task at the phase it stands at (heldStepRole), read
+	// before any hold is cleared.
 	role, err := heldStepRole(ctx, e.store, tx, s.issue)
 	if err != nil {
 		return "", err
 	}
-	// The retry keeps the task's place (moveTask): it puts back the phase the task works, the phase
-	// that place derives, so the task never moved. The held task is released at that place first
-	// (releaseTask), so it runs again as the issue does. Its running steps are read again with the
-	// hold gone, so a reader of the issue after the release reads them as a fresh read gives, none
-	// of them held.
+	return e.retryPhaseAs(ctx, tx, s, role, reason, freshSession)
+}
+
+// retryPhaseAs is retryPhase that starts role, the role of the step that works s's task at the
+// phase it stands at (record.StandsAt), which its caller read before any hold was cleared
+// (heldStepRole).
+func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, reason string, freshSession bool) (phase.Phase, error) {
+	held := s.issue.Phase == phase.Held
+	from := record.StandsAt(s.issue)
+	var err error
+	// The retry moves no task (moveTask): from is the phase the task's place derives
+	// (record.PlacedAt) wherever the run has plan rows, since its callers release or refuse a
+	// parent held for its children, the one issue whose two phases differ, before they reach here
+	// (releaseHeldRoot, planHoldRefusal), so the task never moved. The held task is released at that
+	// place first (releaseTask), so it runs again as the issue does. Its running steps are read
+	// again with the hold gone, so a reader of the issue after the release reads them as a fresh
+	// read gives, none of them held.
 	if held {
 		if err := e.releaseTask(ctx, tx, &s); err != nil {
 			return "", err
@@ -3176,14 +3203,16 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	if why := backwardRefusal(*issue, w, fact, served, two); why != "" {
 		return refused("BACKWARD_REFUSED", why), nil
 	}
-	// A merged pull request refuses the move in every phase: in merging, where a root's close can
-	// wait on the rest of its tree (closeMerged), and in an earlier phase whose pull request merged
-	// early, which the architect is told of (merged).
+	// The merge of the task's own pull request refuses the move in every phase: in merging, which
+	// the merged pull request has finished (PhaseFinished) and which the merge leaves for verifying
+	// (closeMerged), and in an earlier phase whose pull request merged early, which the architect is
+	// told of (merged). A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase)
+	// is no merge of the issue and refuses nothing.
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if pr != nil && pr.State == record.PullRequestMerged {
+	if record.IssueMerged(pr) {
 		return refused("BACKWARD_REFUSED", fmt.Sprintf("the %s's move of %s to %s changed nothing: its pull request has merged; a merged change never moves back",
 			fact.Requester, issue.Key, fact.To)), nil
 	}
@@ -3199,7 +3228,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	if lingers {
 		return refusedLingering(*issue, fmt.Sprintf("the %s's backward move to %s", fact.Requester, fact.To)), nil
 	}
-	row, err := e.phaseRowOn(ctx, tx, *issue, w, fact.Requester)
+	row, rowPlace, rowFound, err := e.stepRowOn(ctx, tx, *issue, w, fact.Requester)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -3215,15 +3244,21 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 		return intake.Result{Refusal: staleBackwardMove(issue.Key, fact.Requester, issue.Phase, row.Entry, fact.PhaseEntry)}, nil
 	}
 	// A phase worker's move is its step's worker's decision: two claims of one issue can hold one
-	// role — the agent of a key on a step of another role, beside that role's own claim of an
-	// earlier version of the plan — and the move names the claim that asked it (By). A claim the
-	// role's row does not name on its step works nothing the move would send back, so its move is
-	// refused, unspent. A row that runs no step of the plan names no worker, and a move that names
-	// no claim, from a route before the claim was carried, is judged by its role as before.
-	if fact.Requester != claim.RoleArchitect && fact.By != "" && row.StepTask != "" && row.Claim != "" && fact.By != row.Claim {
-		return intake.Result{Refusal: refused("BACKWARD_REFUSED", fmt.Sprintf(
-			"%s is a claim of the %s of %s, and %s works its step: only that claim's move sends the step back; this move changed nothing",
-			fact.By, fact.Requester, issue.Key, row.Claim)).Refusal, Unspent: true}, nil
+	// role (record.WorkerClaim), and the move names the claim that asked it (By). A claim that does
+	// not work the step (stepWorkerOf, record.StepWorkerAt) works nothing the move would send back,
+	// so its move is refused, unspent. A row that runs no step of the plan names no worker, and a
+	// move that names no claim, from a route before the claim was carried, is judged by its role as
+	// before.
+	if fact.Requester != claim.RoleArchitect && fact.By != "" && row.StepTask != "" {
+		worker, err := stepWorkerOf(*issue, w, fact.Requester, row, rowPlace, rowFound)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if fact.By != worker {
+			return intake.Result{Refusal: refused("BACKWARD_REFUSED", fmt.Sprintf(
+				"%s is a claim of the %s of %s, and %s works its step: only that claim's move sends the step back; this move changed nothing",
+				fact.By, fact.Requester, issue.Key, worker)).Refusal, Unspent: true}, nil
+		}
 	}
 	return intake.Result{}, e.transition(ctx, tx, s, TriggerBackward, target, row, pr, fact.Reason)
 }
@@ -3242,22 +3277,27 @@ func staleBackwardMove(issue string, requester claim.Role, p phase.Phase, curren
 }
 
 // endChildrenFirst is what the refusals over children, sign_off's and close_root's while an issue
-// beneath is still in the workflow or a Dispatch child is open (acceptanceHolds), tell the
-// architect to do: wait for its status write to be taken, end a child by that write
-// (record.EndChildRule), and ask the person about a child that no move fits. hold is what the
-// architect holds until the person answers.
+// beneath is still in the workflow (one that waits in verifying refuses close_root's alone) or a
+// Dispatch child is open (acceptanceHolds), tell the architect to do: wait for its status write to
+// be taken, end a child by that write (record.EndChildRule), and ask the person about a child that
+// no move fits. hold is what the architect holds until the person answers.
 func endChildrenFirst(hold string) string {
 	return endChildWords + " When a child can neither finish nor take one of these moves, ask the person. Hold the " + hold + " until they answer."
 }
 
 // endChildWords is the sentence on a status the daemon has not taken yet, then the rules for
 // ending a child (record.StatusNotTakenYet, record.EndChildRule), which the architect's refusals
-// over children still in the workflow, the pr-merged notice and the retro-held notice carry.
-// endChildrenFirst puts it before its sentence on asking the person (sign_off's and close_root's
-// refusals, acceptanceHolds); the architect's WAITING_ON_CHILDREN refusal (waitingRefusal),
-// waitingForTree and retroHeldNotice end with it. The notices over open children end a child by
-// childrenLeave instead.
+// over children still in the workflow and the retro-held notice carry. endChildrenFirst puts it
+// before its sentence on asking the person (sign_off's and close_root's refusals,
+// acceptanceHolds); the architect's WAITING_ON_CHILDREN refusal (waitingRefusal) and
+// retroHeldNotice end with it. The notices over open children end a child by childrenLeave
+// instead.
 const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
+
+// endRootWords is who ends a root whose merge moves nothing, a merge into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase): the end of the notice of that merge
+// (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase).
+const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
 
 // childrenLeave is what the awaiting-children notice (awaitingChildrenNotice) and the
 // children-first notice (ChildrenFirstNotice) say of ending a child: a child of another project is
@@ -3317,7 +3357,7 @@ func (h acceptanceHold) holding() string {
 // childrenAcceptedAfter and ownTreeChildMover, what the sign-off's refusal over an open Dispatch
 // child and the retro-held notice of a parent such a child holds tell the owner.
 const (
-	beneathAccepted       = "A parent is accepted only once no issue beneath it is still in the workflow"
+	beneathAccepted       = "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying"
 	restingAfter          = "The design-gate step of each rests on an approval of %[1]s, so %[1]s"
 	restingTreeMover      = "Each is a tree of its own: its own architect, or a person, moves it."
 	restingAcceptedAfter  = restingAfter + " is accepted after them. " + restingTreeMover
@@ -3420,9 +3460,11 @@ func heldAcceptanceBack(w Walk) string {
 
 // acceptanceHeld reads the three holds on issue's acceptance and on its close, in R8's order, and
 // answers the first that holds; each later one is read only when the one before it holds nothing.
-// First, an issue beneath it in its own tree that is still in the workflow (record.OpenBeneath,
-// SIGNOFF_CHILD_IN_WORKFLOW). Then a root of any tree whose design-gate step rests on its approval
-// and is still in the workflow (record.RestingRoots, SIGNOFF_RESTING_ROOT_IN_WORKFLOW): the checks
+// First, an issue beneath it in its own tree whose work has still to happen (record.WorkBeneath,
+// SIGNOFF_CHILD_IN_WORKFLOW): a child in verifying has merged its work and holds no acceptance
+// (D10), though close_root, which ends the tree, refuses on it first (OpenBeneath). Then a root
+// of any tree whose design-gate step rests on its approval and is still in the workflow
+// (record.RestingRoots, SIGNOFF_RESTING_ROOT_IN_WORKFLOW): the checks
 // of the issues under an ancestor prove its requirements together, so it is accepted only after
 // them. Then a Dispatch child of it that is still open, one that runs as a tree of its own included
 // (childrenOpen, SIGNOFF_CHILD_OPEN). A root that rests on the issue's approval and is a Dispatch
@@ -3434,7 +3476,14 @@ func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return acceptanceHold{}, err
 	}
-	if open := record.OpenBeneath(issue, members); len(open) > 0 {
+	return e.acceptanceHeldOver(ctx, tx, issue, members)
+}
+
+// acceptanceHeldOver is acceptanceHeld over the members of issue's tree its caller already read
+// (treeMembers), so a caller that reads them for a rule of its own, as closeRootRefusal does for
+// the issues beneath a root (record.OpenBeneath), reads the tree once.
+func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) (acceptanceHold, error) {
+	if open := record.WorkBeneath(issue, members); len(open) > 0 {
 		return acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(open, ", ")}, nil
 	}
 	resting, err := record.RestingRoots(ctx, tx, e.store, issue.Key)
@@ -3459,8 +3508,9 @@ func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Iss
 // never released is open until it is closed or in icebox. The judgement is the admission pass's
 // own of every started parent (record.OpenChildWaits), which leaves out a child of issue's own
 // tree that the daemon itself holds at admitted under an accepted ancestor, as OpenBeneath leaves
-// it out: otherwise the sign-off's hold and that ancestor's merge, which waits for issue, would
-// wait on each other for ever. members is issue's tree where the caller has read it already
+// it out: otherwise the sign-off's hold would wait on a child that the daemon's own hold keeps
+// from starting while that ancestor stands in retro or merging (record.HeldUnderAccepted,
+// record.AcceptedPhase). members is issue's tree where the caller has read it already
 // (acceptanceHeld), and nil for one to read it only when Dispatch shows a child under issue at
 // all, which is what the guard on every phase start reads (childrenHolding).
 func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
@@ -3482,16 +3532,18 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 }
 
 // signOff is the architect's acceptance of the step before it: it moves the issue from accepting
-// to the task's next step, or to retro where the acceptance is the task's last step (the default
+// to the task's next step, or to merging, with the retro beside it, where the acceptance is the task's last step (the default
 // steps), and starts that step's role told the report of the step the owner accepted: the handoff
 // on the phases row of the role of the step before accepting, with the pull request. An issue with
 // no plan rows walks today's line, where that step is the review, so its retro is told the
 // review's handoff, as the approval told it before acceptance existed. Outside accepting it
 // changes nothing and says so.
 //
-// It is refused while any issue beneath the one being accepted is still in the workflow
-// (OpenBeneath), with SIGNOFF_CHILD_IN_WORKFLOW naming them, since a parent is accepted only once
-// no issue beneath it is still in the workflow (dispatch://INFRA-980). It is accepted on a head
+// It is refused while any issue beneath the one being accepted whose work has still to happen is
+// in the workflow (record.WorkBeneath, through acceptanceHeld), with SIGNOFF_CHILD_IN_WORKFLOW
+// naming them, since a parent is accepted only once the work of every issue beneath it has
+// happened (dispatch://INFRA-980): a child that waits in verifying has merged its work and holds
+// no sign-off (D10), though the issue's own close waits for it. It is accepted on a head
 // that need not carry its children's merges, once each check a role runs has a pass at that head
 // whose observed line names a base commit that carries every needed child's merge, and no base
 // carries that merge before the child merges: accepted first, the parent would reach retro and the
@@ -3572,6 +3624,18 @@ func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
 	return claim.Role(w.Steps[place.Position-2].Role), nil
 }
 
+// oweSlot records the approval with a request for admission to account for its slot in this
+// fact. It updates the issue too, so a start written before admission sees the binding.
+func (e *Engine) oweSlot(ctx context.Context, tx pgx.Tx, issue *record.Issue, binding record.SlotBinding) error {
+	binding.Owed = true
+	if err := e.store.BindSlot(ctx, tx, issue.Key, binding); err != nil {
+		return err
+	}
+	issue.SlotBinding = &binding
+	noteSlotOwed(ctx)
+	return nil
+}
+
 // SignOffRefusal is the refusal the architect's sign_off fact meets as the daemon records its
 // issue now, nil where the sign-off is taken: the fences every architect's request meets
 // (requestRefusal: the tree's architect, the generation and the run of accepting the route read),
@@ -3616,7 +3680,9 @@ func signOffAccepts(issue record.Issue, w Walk, pr *record.PullRequest) bool {
 
 // transitionSnapshot is the snapshot a transition of issue, a task's copy, looks its walk's row up
 // with, pr that task's pull-request row: the one builder transition and signOffAccepts share, so
-// the judgement of whether a sign-off accepts reads the row the transition takes.
+// the judgement of whether a sign-off accepts reads the row the transition takes. transition adds
+// to it whether the close waits (Snapshot.CloseWaits) for a merge alone, which no sign-off's row
+// reads.
 func transitionSnapshot(issue record.Issue, pr *record.PullRequest) Snapshot {
 	return Snapshot{Phase: issue.Phase, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
 }
@@ -3664,6 +3730,16 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// another task's step at the same phase.
 	ended := w.endingRole(issue.Phase)
 	snapshot := transitionSnapshot(issue, pr)
+	// The merge's two rows are chosen by whether the close waits (closeWait): the predicate is read
+	// as at an entry into verifying now, so no read made before the merge counts, and a merge alone
+	// closes nothing (D4, "A merge is not sufficient by itself").
+	if trigger == TriggerPullRequestMerged {
+		view, err := e.closeWaitFrom(ctx, tx, issue, e.now())
+		if err != nil {
+			return err
+		}
+		snapshot.CloseWaits = !view.wait.Done()
+	}
 	row, ok := w.row(issue.Phase, trigger, target, snapshot)
 	// A failed step of a task with plan rows that names no step to return to returns its work to
 	// the step its plan reads, or its task stops where no step before it can take the work
@@ -3680,14 +3756,31 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return err
 	}
 	if stops {
-		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, record.StandsAt(issue), stepSite{}, handoff))
+		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, record.PlacedAt(issue), stepSite{}, handoff))
+	}
+	// A move back out of merging into the task's steps, including one that stops the task at a step
+	// of a role the deployment no longer defines (stopLostRole), ends the open retro beside the merge
+	// of its run stopped, as a return (endRetroAtReturn), since the merger sent the work back.
+	movedBack := w.MovesBack(row)
+	if issue.Phase == phase.Merging && movedBack {
+		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
+			return err
+		}
 	}
 	// A move into the step of a role the deployment no longer defines starts no role: the task
 	// stops where it stands, naming the step (stopLostRole), and the step it stood at ends as the
 	// move would have ended it. A move to done moves into no step: the last step of a line with no
 	// merge stays the task's place (Row.ToPlace), and nothing starts there.
 	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
-		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, record.StandsAt(issue), stepSite{}, handoff))
+		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, record.PlacedAt(issue), stepSite{}, handoff))
+	}
+	if trigger == TriggerReviewApproved && pr != nil && handoff.Decision != nil && e.cfg.SlotRule.OrMain().BindsPastReview {
+		binding := record.SlotBinding{Tree: issue.Tree, Generation: issue.Generation, Task: w.Task,
+			PullRequest: pr.Number, ReviewEntry: handoff.Entry, Head: handoff.Decision.Head, ApprovedAt: e.now()}
+		if err := e.oweSlot(ctx, tx, &s.issue, binding); err != nil {
+			return err
+		}
+		issue = s.issue
 	}
 	// Two counters move here, and they count different things. Every move back to an earlier phase
 	// counts the task a pass: the tester's fail, a review's request for changes and a worker's
@@ -3709,9 +3802,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// move back asks for its work to be done again, and the completion of the entry before it
 	// does not answer for that however its commit reads (record.PhaseRow.EntryMovedBack,
 	// intake.EntryFence, which the completion route and the workflow's handoff both judge). It is
-	// read here and not below because issue.Phase is moved onto row.To a few lines down, which
-	// would leave the start comparing a phase with itself; the start is handed it with the phase
-	// the move left (enter). A move back is one by the order of the walk's task (Walk.MovesBack),
+	// read above (movedBack), where a move back out of merging also ends the retro beside the
+	// merge, and not below, because issue.Phase is moved onto row.To a few lines down, which would
+	// leave the start comparing a phase with itself; the start is handed it with the phase the
+	// move left (enter). A move back is one by the order of the walk's task (Walk.MovesBack),
 	// its places for an issue with plan rows, so a task in another order than today's counts its
 	// own moves back, a move from one step that runs as step back to another counts as one, and an
 	// issue with no plan rows counts by today's line.
@@ -3729,10 +3823,18 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if err != nil {
 		return err
 	}
-	movedBack := w.MovesBack(row)
+	// A move back out of the retro or the merge is a return for a cause that stays, and it carries
+	// each open defect reported in this generation (carryReturn), which the start task of the phase
+	// it reaches names: the returned work takes them, and this generation's merge ends them (D7).
+	var carried []record.Defect
 	if movedBack {
 		if err := e.recordPass(ctx, tx, s, issue.Phase, row.To, pr, len(open) > 0); err != nil {
 			return err
+		}
+		if record.AcceptedPhase(record.StandsAt(issue)) {
+			if carried, err = e.carryReturn(ctx, tx, issue); err != nil {
+				return err
+			}
 		}
 	}
 	if trigger == TriggerReviewRejected {
@@ -3748,10 +3850,11 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return e.holdForChildren(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, open, ended)
 	}
 	// A parent whose last step is not the owner's acceptance moves into its retro by that step's
-	// pass or by a move back out of merging, and while any of the three holds on its acceptance
-	// holds it — an issue beneath it still in the workflow, a root that rests on its approval still
-	// in the workflow, an open Dispatch child of it — Legion holds it before its retro instead
-	// (retroHeld, holdBeforeRetro).
+	// pass or by a move back out of merging, or into merging by that pass on the line of the retro
+	// beside the merge (Walk.afterSteps), and while any of the three holds on its acceptance holds
+	// it — an issue beneath it whose work has still to happen (record.WorkBeneath), a root that
+	// rests on its approval still in the workflow, an open Dispatch child of it — Legion holds it
+	// before its retro, and its merge on that line, instead (retroHeld, holdBeforeRetro).
 	held, err := e.retroHeld(ctx, tx, issue, w, row.To)
 	if err != nil {
 		return err
@@ -3759,27 +3862,17 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if held.code != "" {
 		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended)
 	}
+	// A merge whose close waits stands the issue in verifying, where no role works and nothing
+	// starts (enterVerifying). Only the task that merges walks the merge (plan.Line), so s is that
+	// task, done at its merge, the row's own place (Row.ToPlace).
+	if row.To == phase.Verifying {
+		return e.enterVerifying(ctx, tx, s, trigger, row.ToPlace, handoff, pr)
+	}
 	from, written, err := e.arrive(ctx, tx, &s, trigger, row.To, row.ToPlace, nil, handoff, pr, reason)
 	if err != nil {
 		return err
 	}
 	issue, w = s.issue, s.walk
-	// An issue the daemon moves into retro or merging is accepted (record.Accepted), so it leaves
-	// R1's first condition, and every step of another root that waits on it as an ancestor ends
-	// its wait (dispatch://INFRA-3320). A step that stands open on it stays open (R3).
-	if record.Accepted(issue) {
-		if err := e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, row.To)); err != nil {
-			return err
-		}
-	}
-	// starting is the role the move starts, read after arrive, on the walk moveTask moved: the role
-	// the step at the task's new place names (Walk.endingRole, the role whose step a later move of
-	// the task out of that phase ends), so a step of the task is never read as another task's step
-	// at the same phase, as startAgent reads the role whose token it names.
-	starting := w.endingRole(issue.Phase)
-	if _, err := e.clearHandoff(ctx, tx, issue, w, starting); err != nil {
-		return err
-	}
 	// The move out of admitted is where the run's work starts, and so where the plan it carries
 	// out is written (WritePlan): the run's plan node, the plan whose first step is the start below.
 	// The node, the move's write and the start each read w, the walk this transition read once, of
@@ -3804,58 +3897,45 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// starts the next role the same way: that role keeps its turn, its jobs, its process and its
 	// session, and the start waits for none of them.
 	//
-	// If GitHub already merged the pull request when the issue reaches merging, no merger starts and
-	// the merge can close the issue, unless it was recorded as a merge into another issue's
-	// branch. Then the issue stays in merging until a person or the architect writes done
-	// and ends the standing step. closeMergedTelling does
-	// the close rather than a second transition because it waits for the issues beneath it
-	// still in the workflow (for a root, the rest of its tree). An issue that arrives there and
-	// waits must be told why: the notice its architect got at the merge could not say it, since the
-	// issue was elsewhere then. The move reads merging's rule (record.MergedInMerging) at the phase it enters.
-	mergedAlready := record.MergedInMerging(pr, row.To)
-	// A merge GitHub has already made is one of two moves that start a step no phase worker's
-	// start begins: no merger runs it, so it starts here under the agent its step names
-	// (startStandingStep), and its close ends it. Every other move starts what a move into its
-	// phase starts (start): the phase's worker, and for accepting, whose role is the architect, a
-	// child's failed architect started again and the accepting step. The start names pr, the pull
-	// request of the task as the move read it (readPull), with no read of its own. Where the step's
-	// agent does a step of another task, the step waits for it (waitForAgent) and keeps this start
-	// whole: the report of the step that ended, the move's reason, and its mark of a move back with
-	// the phase it left, which the start after the wait tells and raises in its turn, naming the pull
-	// request as its own standing reads it then.
-	if mergedAlready {
-		if err := e.startStandingStep(ctx, tx, s); err != nil {
-			return err
-		}
-	} else if err := e.start(ctx, tx, s, starting, record.WaitedStart{StartReport: startReport(issue, handoff), StartReason: reason, StepWaitFrom: from,
-		StartMovedBack: movedBack}, readPull(pr)); err != nil {
+	// The rest of the move is the part a move into a phase shares with the release of a parent held
+	// before its retro (startMove): the end of the waits on an issue the move accepts, the clear of
+	// the starting role's handoff, the start of the phase's step, the retro beside the merge, the
+	// news, the move's notice, which the release has none of, the merge forward and the take of a
+	// merge already made.
+	//
+	// starting is the role the move starts and whose handoff startMove clears, read after arrive, on
+	// the walk moveTask moved: the role the step at the task's new place names (Walk.endingRole, the
+	// role whose step a later move of the task out of that phase ends), so a step of the task is
+	// never read as another task's step at the same phase, as startAgent reads the role whose token
+	// it names. A move of the table can enter a step of a role the deployment defines (phase.Step),
+	// which phase.RoleFor names no role for, so only the moved task's step names its role; the
+	// release of a held parent enters only the retro or the merge, and reads its role by phase
+	// (StartHeldRetro). Where the step's agent does a step of another task, the step waits for it
+	// (waitForAgent) and keeps this start whole: the report of the step that ended and the pull
+	// request, the move's reason, and its mark of a move back with the phase it left, which the
+	// start after the wait tells and raises in its turn. The gate's opening of a next change starts
+	// its first phase, whose task names each reason the change carries, whatever its kind
+	// (carriedByChange, D7), and a move back out of the retro or the merge names the defects it
+	// carries (withCarried).
+	starting := w.endingRole(issue.Phase)
+	changing, err := e.carriedByChange(ctx, tx, trigger, issue)
+	if err != nil {
 		return err
 	}
-	if err := e.queueMovedNews(ctx, tx, issue); err != nil {
+	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting,
+		start: record.WaitedStart{StartReport: startReport(issue, handoff),
+			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
+		notice: noticeFor(trigger, issue, from, row.To, handoff, reason, ended)}); err != nil {
 		return err
-	}
-	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, row.To, handoff, reason, ended)); err != nil {
-		return err
-	}
-	// The merge forward follows the move (mergeForwardOnEntry): a move into implementing drops
-	// it, a move while another role's merge forward of the head is open holds the worker it
-	// starts, and a move at a head held in a confirmed conflict asks for it where the merge comes
-	// next. It comes after the start, so the worker of the phase entered is
-	// started before the hold that tells it to wait for the merge.
-	if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {
-		return err
-	}
-	if mergedAlready {
-		if pr.MergedIntoIssueBase {
-			return nil
-		}
-		return e.closeMergedTelling(ctx, tx, s, pr)
 	}
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
 	// one task of an issue to done, and of the last task of a plan of several, whose others are
 	// each done. A task that does not merge is done at its last step while another task waits or
 	// runs, and the issue goes on: each task whose needs that move made done starts, on the plan the
-	// move's write read (startReady).
+	// move's write read (startReady). The merge's move to done, where the close waits for nothing,
+	// is the first: the task that merges is the last task of its plan to be done. A merge already
+	// made enters merging, never done, so the move that takes it (startMove, closeMerged) is the end
+	// of its move.
 	if written.Phase == phase.Done {
 		return e.leave(ctx, tx, written, "done")
 	}
@@ -3863,6 +3943,112 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
 	}
 	return nil
+}
+
+// moveStart is what a caller of startMove says of its move: into, the phase the move entered;
+// role, the role whose handoff startMove clears and whose worker start starts there with start,
+// what the start tells and raises (record.WaitedStart: the report of the step that ended with the
+// pull request, the move's reason, the phase the move left and whether it went back,
+// Walk.MovesBack), which a step that waits for its agent keeps whole for the start after the wait;
+// notice, the notice of the move, which Engine.notice sends after the news and which the zero
+// Notice leaves unsent; and skipsMergeForward, a move that leaves the record's merge forward as it
+// stands, where every other move applies the merge policy of the phase it entered
+// (mergeForwardOnEntry).
+type moveStart struct {
+	into              phase.Phase
+	role              claim.Role
+	start             record.WaitedStart
+	notice            record.Notice
+	skipsMergeForward bool
+}
+
+// startMove starts what the move of s's task into move.into starts once the move is written, on s,
+// the scope of that task as the move left it (its copy of the issue and its walk), with pr, the
+// pull request of s's task as the caller read it, nil for none. It is the one body of that part of
+// a move, which every move of the table that enters the phase its row names (transition) and the
+// release of a parent held before its retro (StartHeldRetro) both run, so each change to it reaches
+// both; what one caller does otherwise its call says, beside it. In its order:
+//
+//   - The end of the waits on issue, where the move leaves it accepted (record.Accepted): an issue
+//     the daemon moves into retro or merging leaves R1's first condition, and every step of another
+//     root that waits on it as an ancestor ends its wait (endPendingOn, movedAccepted;
+//     dispatch://INFRA-3320). A step that stands open on it stays open (R3). The release hands in
+//     its parent standing in its retro or its merge with no hold, so accepted as the pass of its
+//     last step makes it.
+//   - The clear of the handoff move.role reported for its previous phase (clearHandoff), so that
+//     role's recorded handoff is always its current phase's.
+//   - The start of the step of the phase entered. A pull request GitHub already merged when the
+//     issue reaches merging (record.MergedInMerging) leaves no merger to start: the merge step is
+//     one of two a move starts that no phase worker's start begins, so it starts here under the
+//     agent its step names (startStandingStep), and its close ends it. Every other move starts
+//     what a move into its phase starts (start): the phase's worker, and for accepting, whose role
+//     is the architect, a child's failed architect started again and the accepting step.
+//   - On the line of the retro beside the merge, a move into merging gives the implementer the
+//     retro of the run as a task of no phase beside the merger it started, or beside a merge GitHub
+//     already made, before the move takes that merge, so the retro goes on while the issue waits in
+//     verifying (giveRetroBesideMerge).
+//   - The reconcile of the tree's news (queueMovedNews), then the move's notice.
+//   - The merge forward (mergeForwardOnEntry): a move into implementing drops it, a move while
+//     another role's merge forward of the head is open holds the worker it starts, and a move at a
+//     head held in a confirmed conflict asks for it where the merge comes next. It comes after the
+//     start, so the worker of the phase entered is started before the hold that tells it to wait
+//     for the merge.
+//   - The take of a merge already made where the move takes it (mergeClosesAtMove, closeMerged):
+//     the merge's own move, into verifying, where the close waits, or into done, where it waits
+//     for nothing. A merge into another issue's branch takes nothing, and the issue stays in
+//     merging until a person for a root, or a person or its architect for a child, writes done and
+//     ends the standing step. The issues beneath the issue are a term of what its close waits for
+//     (record.CloseFacts.Beneath), so the issue waits for them in verifying, and the document of
+//     its close wait names them (enterVerifying).
+func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {
+	issue, w := s.issue, s.walk
+	if record.Accepted(issue) {
+		if err := e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, move.into)); err != nil {
+			return err
+		}
+	}
+	if _, err := e.clearHandoff(ctx, tx, issue, w, move.role); err != nil {
+		return err
+	}
+	if record.MergedInMerging(pr, move.into) {
+		if err := e.startStandingStep(ctx, tx, s); err != nil {
+			return err
+		}
+	} else if err := e.start(ctx, tx, s, move.role, move.start, readPull(pr)); err != nil {
+		return err
+	}
+	if w.RetroBesideMerge && move.into == phase.Merging {
+		if err := e.giveRetroBesideMerge(ctx, tx, s, pr); err != nil {
+			return err
+		}
+	}
+	if err := e.queueMovedNews(ctx, tx, issue); err != nil {
+		return err
+	}
+	if err := e.notice(ctx, tx, issue.Key, move.notice); err != nil {
+		return err
+	}
+	if !move.skipsMergeForward {
+		if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {
+			return err
+		}
+	}
+	if !mergeClosesAtMove(pr, move.into) {
+		return nil
+	}
+	return e.closeMerged(ctx, tx, s, pr)
+}
+
+// mergeClosesAtMove is whether a move into into takes the merge of its issue on pr, its pull
+// request row, nil for none: pr merged before the move into merging (record.MergedInMerging), into
+// no other Legion issue's branch (record.PullRequest.MergedIntoIssueBase). The move takes it
+// (closeMerged): the issue waits in verifying for its close, or closes where its close waits for
+// nothing. A merge into such a branch takes nothing, at the move as at the merge (merged) and the
+// boot's sweep (sweepMerged): the issue stays in merging. It is the statement that the move's take
+// (startMove) and the task of the retro beside the merge (handRetroTask) read, so that the task
+// says the merger merges beside it only where a merger starts.
+func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
+	return record.MergedInMerging(pr, into) && !pr.MergedIntoIssueBase
 }
 
 // arrive writes the move of s's task into to, at place on s's walk, on trigger, in the caller's
@@ -3873,24 +4059,32 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 // move's own, where moveReason posts one), and the issue's write and its mark of movement. A hold,
 // where one is given, overlays the phase the task's new place derives, which its From names, and
 // holds the task too (holdTask), whose hold the issue's derivation reads, for every run with plan
-// rows. Wherever the issue's write puts the issue in held, the hold it stands in is dated
-// (holdBegan): the hold given, or another task's hold where the move leaves no task running, as a
-// task's move to done does while another task stands stopped. holdBegan reads the phase the issue's
-// record stood in before the write. Where the run has plan rows and its tasks put the issue in
-// held, that phase is read from the record, since s's copy stands where the moved task stood, so
-// an issue that stood held already keeps the moment its hold began; a run with no plan rows writes
-// its copy as the record. s's copy is left standing where its task now stands. The status written
-// is the one of the phase the issue's write puts it in, read once on the copy and the tasks as the
-// move leaves them (tasksStanding), carrying the move's reason, in one row, whatever the plan's
-// count of tasks; the write (putStanding) then writes none of its own. So a move of one task of a
-// parent that waits on its children over another task's held start writes no status: the issue
-// stays in awaiting_children. For a plan of one task and a run with no plan rows that phase is to,
-// or held where a hold is given.
+// rows. Its running steps are then read again under that hold (readRunning), whatever the hold,
+// since moveTask read them with no hold: the task's hold marks its step held
+// (record.RunningStep.Held), and a parent's hold for its children from merging reads its step at
+// its retro (record.RunningOf), so the caller reads on the copy it holds the steps a fresh read of
+// it gives. Wherever the issue's write puts the issue in held, the hold it stands in is dated
+// (holdBegan): the hold
+// given, or another task's hold where the move leaves no task running, as a task's move to done
+// does while another task stands stopped. holdBegan reads the phase the issue's record stood in
+// before the write. Where the run has plan rows and its tasks put the issue in held, that phase is
+// read from the record, since s's copy stands where the moved task stood, so an issue that stood
+// held already keeps the moment its hold began; a run with no plan rows writes its copy as the
+// record. s's copy is left standing where its task now stands. The status written is the one of
+// the phase the issue's write puts it in, read once on the copy and the tasks as the move leaves
+// them (tasksStanding), carrying the move's reason, in one row, whatever the plan's count of
+// tasks; the write (putStanding) then writes none of its own. So a move of one task of a parent
+// that waits on its children over another task's held start writes no status: the issue stays in
+// awaiting_children. For a plan of one task and a run with no plan rows that phase is to, or held
+// where a hold is given. A move to verifying puts the issue there over its done tasks
+// (derivedStanding), with verifying's status.
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk
+	// The task of a merged issue is done at its merge, whether the issue closes there or waits in
+	// verifying for its close.
 	state := record.TaskRunning
-	if to == phase.Done {
+	if to == phase.Done || to == phase.Verifying {
 		state = record.TaskDone
 	}
 	said := moveReason(trigger, issue.Phase, to, reason)
@@ -3907,6 +4101,13 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 		overlay.From = issue.Phase
 		issue.Phase, issue.Hold = phase.Held, &overlay
 		if err := e.holdTask(ctx, tx, s, overlay.Reason); err != nil {
+			return "", record.Issue{}, err
+		}
+		// moveTask read the running steps with no hold, and the task's hold marks its step held
+		// (record.RunningStep.Held), so they are read again under the hold: at the phase the hold
+		// is from, or at the retro for a parent held for its children from merging
+		// (record.RunningOf).
+		if err := e.readRunning(ctx, tx, issue); err != nil {
 			return "", record.Issue{}, err
 		}
 	}
@@ -3972,10 +4173,25 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 		}
 	}
 	// The move out of admitted is where the run starts, for the issue and each issue above it
-	// (markRunStarted).
+	// (markRunStarted). The start writes the run's row of run_retros, and with it the line the run
+	// walks (record.RunRetro.RetroBesideMerge), while s's walk and its plan were read before that row
+	// stood, when a run with no row reads as a run whose row holds retro_beside_merge false
+	// (walkOfTask, walkLine): so both take the line the row now records, which the start that
+	// follows the move tells its worker (stepsLine), and a task startReady starts after this one on
+	// the same plan walks too.
 	if from == phase.Admitted && issue.CarriesRun() {
 		if err := e.markRunStarted(ctx, tx, *issue); err != nil {
 			return "", record.Issue{}, err
+		}
+		if w.Stored {
+			run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return "", record.Issue{}, err
+			}
+			if run != nil && run.RetroBesideMerge != w.RetroBesideMerge {
+				w.walkLine(run.RetroBesideMerge)
+				s.plan.RetroBesideMerge = run.RetroBesideMerge
+			}
 		}
 	}
 	// The journal names the task, and the phase the issue stands in beside the task's, only where
@@ -4025,7 +4241,10 @@ func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Iss
 // trigger). The hold asks nothing of the merge forward: the retro is where the merge comes next
 // (classify.MergeComesNext), where a move asks nothing (mergeForwardOnEntry). An ask made in
 // implementing stays on the record, neither the hold nor its release (StartHeldRetro) asks it
-// again, and the move into merging asks the merger.
+// again, and the move into merging asks the merger. On the line of the retro beside the merge, to
+// is merging, which the pass of the last step moves into: the task moves to its merge's place, the
+// hold is from merging, and the parent is held before its merge and its retro, which its release
+// starts together (StartHeldRetro).
 func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold, ended claim.Role) error {
 	from, _, err := e.arrive(ctx, tx, &s, trigger, to, place, &record.Hold{Reason: record.HoldForChildren}, handoff, pr, reason)
@@ -4208,7 +4427,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	if err := e.planFirstStep(ctx, tx, issue); err != nil {
 		return err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranch{Generation: issue.Generation}); err != nil {
+	if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
 		return err
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
@@ -4380,6 +4599,135 @@ func claimNamed(issue record.Issue, role claim.Role, token claim.Token) (claim.T
 	return record.SuperviseClaimNamed(project, issue.Key, role, token)
 }
 
+// stepWorker is the claim of the worker on role's step. An issue whose key names no claim
+// (recordsSteps) has no worker. Read the worker from workers if the caller already read the
+// issue's phases rows in this fact, or from the record in tx otherwise (workerClaim).
+func (e *Engine) stepWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, workers *stepWorkers) (claim.Token, error) {
+	if !recordsSteps(issue) {
+		return "", nil
+	}
+	if workers != nil {
+		return workers.of(role)
+	}
+	return e.workerClaim(ctx, tx, issue, role)
+}
+
+// workerNamed is the claim a supervise row for the worker on role's step of issue names
+// (claimNamed of stepWorker): none for the role's own token, or if the issue has no worker.
+func (e *Engine) workerNamed(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, workers *stepWorkers) (claim.Token, error) {
+	worker, err := e.stepWorker(ctx, tx, issue, role, workers)
+	if err != nil {
+		return "", err
+	}
+	return claimNamed(issue, role, worker)
+}
+
+// ScopeWorker is the claim of the worker on role's step of s's task, read from rows, the issue's
+// phases rows: the worker of that step (stepWorkerOf, record.StepWorkerAt) over role's row where
+// s's task stands (roleRowIn, the one rule of a role's row on a walk). A task's scope reads its own
+// task's row, so where two tasks of one plan each stand at a step of one role, each names the claim
+// of its own step. A scope with no plan rows reads the role's row now (record.RowNow).
+func ScopeWorker(s TaskScope, role claim.Role, rows []record.PhaseRow) (claim.Token, error) {
+	if !recordsSteps(s.issue) {
+		return "", nil
+	}
+	row, place, found := roleRowIn(rows, s.issue, s.walk, role)
+	return stepWorkerOf(s.issue, s.walk, role, row, place, found)
+}
+
+// StepWorker is one of an issue's open steps as OpenStepWorkers names it.
+type StepWorker struct {
+	Step  record.RunningStep
+	Scope TaskScope
+	Token claim.Token
+	Row   record.PhaseRow
+}
+
+// OpenStepWorkers is the worker of each of issue's open steps (OpenStepsOf, in task id order), on
+// stored, the plan of issue's run, and rows, its phases rows: the step; the scope of its task, at
+// the phase the step runs as (scopeOfStepOn); the claim of the worker on that step, ScopeWorker on
+// that scope; and the step's role's row read from that scope, stamped with the issue and the role
+// (phaseRowIn). A claim that works two of the steps is named once, for the first. It is the one rule
+// by which a repair that starts or weighs a phase worker takes the worker's claim, its row and the
+// scope its start is built on, each of one step: admission's selection of phase workers, for its
+// owed-entry repair and the tick's silent list (admit's phaseWorkersOf), the boot's resume
+// (suspendedPhaseOwners) and the silence repairs (phaseWorkerRecord). So where two tasks each stand
+// at a step of one role, each step's start carries its own task's claim, row and entry, never the
+// role's row now across the issue, and a repair that starts from a claim takes the step whose
+// worker that claim is, as the ready of a claim does (readyStepOf).
+func OpenStepWorkers(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow) ([]StepWorker, error) {
+	var workers []StepWorker
+	for _, step := range OpenStepsOf(issue) {
+		s, err := scopeOfStepOn(issue, stored, step)
+		if err != nil {
+			return nil, err
+		}
+		token, err := ScopeWorker(s, step.Role, rows)
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(workers, func(named StepWorker) bool { return named.Token == token }) {
+			continue
+		}
+		workers = append(workers, StepWorker{Step: step, Scope: s, Token: token, Row: phaseRowIn(rows, s.issue, s.walk, step.Role)})
+	}
+	return workers, nil
+}
+
+// openStepWorkers is OpenStepWorkers over issue's phases rows and the plan of its run, read from
+// the record in tx: the reading of one issue that the boot's resume (suspendedPhaseOwners) and the
+// silence repairs (phaseWorkerRecord) both make, where admission reads the rows and the plans of
+// all its candidates in one statement each (admit's readSteps).
+func (e *Engine) openStepWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]StepWorker, error) {
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, fmt.Errorf("read the phases rows of %s: %w", issue.Key, err)
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	return OpenStepWorkers(issue, stored, rows)
+}
+
+// scopeWorkerOf reads ScopeWorker from the rows already held in this fact, or from the store.
+// A caller holding only a task copy may pass TaskScope{issue: issue}; its ViewTask is resolved
+// against the run's plan here before reading the worker. A copy naming no task is role-level.
+func (e *Engine) scopeWorkerOf(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, workers *stepWorkers) (claim.Token, error) {
+	if !recordsSteps(s.issue) {
+		return "", nil
+	}
+	if s.plan == nil && !s.walk.Stored && s.issue.ViewTask != "" {
+		var err error
+		s, err = e.scopeOf(ctx, tx, s.issue, s.issue.ViewTask)
+		if err != nil {
+			return "", err
+		}
+	}
+	if workers != nil {
+		return ScopeWorker(s, role, workers.rows)
+	}
+	rows, err := e.store.Phases(ctx, tx, s.issue.Key)
+	if err != nil {
+		return "", fmt.Errorf("read the phases rows of %s: %w", s.issue.Key, err)
+	}
+	return ScopeWorker(s, role, rows)
+}
+
+// scopeWorkerNamed is the claim a supervise row for the worker on role's step of s's task names
+// (claimNamed of ScopeWorker, through scopeWorkerOf): none for the role's own token, or where the
+// issue records no steps.
+func (e *Engine) scopeWorkerNamed(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, workers *stepWorkers) (claim.Token, error) {
+	if !recordsSteps(s.issue) {
+		return "", nil
+	}
+	worker, err := e.scopeWorkerOf(ctx, tx, s, role, workers)
+	if err != nil {
+		return "", err
+	}
+	return claimNamed(s.issue, role, worker)
+}
+
 // claimOf is the claim a row or fact of role on issue that names named stands for: named, or the
 // role's own token where it names none (record.ClaimOrOwn under issue's project token), as a writer
 // names a claim only where it is not that token (claimNamed).
@@ -4389,6 +4737,32 @@ func claimOf(issue record.Issue, role claim.Role, named claim.Token) (claim.Toke
 		return "", err
 	}
 	return record.ClaimOrOwn(project, issue.Key, role, named)
+}
+
+// claimWorks is whether the claim a fact of role on issue names (claimOf: named, else the role's
+// own token) is the claim of the worker on role's step (Engine.workerClaim, read in tx): a fact of
+// another claim of the role, two of which an issue can hold, is no fact of the step's worker. A
+// reader that holds the fact's task reads claimWorksOn.
+func (e *Engine) claimWorks(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, named claim.Token) (bool, error) {
+	of, err := claimOf(issue, role, named)
+	if err != nil {
+		return false, err
+	}
+	worker, err := e.workerClaim(ctx, tx, issue, role)
+	return err == nil && worker == of, err
+}
+
+// claimWorksOn is claimWorks on s's task: whether the claim a fact of role names (claimOf) is the
+// claim of the worker on role's step of s's task (ScopeWorker, over the issue's phases rows read in
+// tx), so where two tasks each stand at a step of one role, a fact of one task's claim is no fact
+// of the other task's worker.
+func (e *Engine) claimWorksOn(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, named claim.Token) (bool, error) {
+	of, err := claimOf(s.issue, role, named)
+	if err != nil {
+		return false, err
+	}
+	worker, err := e.scopeWorkerOf(ctx, tx, s, role, nil)
+	return err == nil && worker == of, err
 }
 
 // claimTarget is one claim a request for every claim of an issue reaches: a stored claim by its
@@ -4405,8 +4779,8 @@ type claimTarget struct {
 // (record.Store.IssueClaims), named by its token only where it is not its role's own, whether or
 // not its agent ever reported a handoff — its architect among them, which admission starts with a
 // root's tree and a child's first phase start starts for a child (StartFirstPhase). Two claims can
-// hold one role — the claim of an agent on a step of another role, beside that role's own claim —
-// so a list of roles names no claim the issue holds twice and none of them once. except is the
+// hold one role (record.WorkerClaim), so a list of roles names no claim the issue holds twice and
+// none of them once. except is the
 // claims left out, none for none: the
 // claims whose work goes on after a close, the claim of the worker on a merged child's checking
 // role's step (Engine.checkRole), whose claim the check's own close retires (closeCheck), and the
@@ -4446,7 +4820,7 @@ func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue
 		named[c.Token] = true
 	}
 	for _, role := range record.IssueRoles(workers.rows) {
-		worker, err := e.stepWorker(ctx, tx, issue, nil, role, &workers)
+		worker, err := e.stepWorker(ctx, tx, issue, role, &workers)
 		if err != nil {
 			return nil, fmt.Errorf("the %s of %s: %w", role, issue.Key, err)
 		}
@@ -4476,31 +4850,103 @@ func (e *Engine) phaseRow(ctx context.Context, tx pgx.Tx, issue record.Issue, ro
 // phaseRowOn is phaseRow on w, the walk of issue's run as the caller holds it in tx, so a caller
 // that read the walk reads it once.
 func (e *Engine) phaseRowOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, error) {
+	row, _, _, err := e.stepRowOn(ctx, tx, issue, w, role)
+	return row, err
+}
+
+// stepRowOn is phaseRowOn with the place of the row in the task and how it was found (stepRowIn),
+// by which the step-worker fences name the worker of the row's step (stepWorkerOf).
+func (e *Engine) stepRowOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, record.TaskPlace, record.RowFound, error) {
 	rows, err := e.store.Phases(ctx, tx, issue.Key)
 	if err != nil {
-		return record.PhaseRow{}, err
+		return record.PhaseRow{}, record.TaskPlace{}, 0, err
 	}
-	return phaseRowIn(rows, issue, w, role), nil
+	row, place, found := stepRowIn(rows, issue, w, role)
+	return row, place, found, nil
 }
 
 // phaseRowIn is phaseRowOn on rows, issue's phases rows as the caller read them in tx, so a caller
 // that reads two rows, or the rows for something else too, reads them once.
 func phaseRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role) record.PhaseRow {
-	row, _, _ := roleRowIn(rows, issue, w, role)
-	row.Issue, row.Role = issue.Key, role
+	row, _, _ := stepRowIn(rows, issue, w, role)
 	return row
+}
+
+// stepRowIn is role's row among rows, issue's phases rows, where the task of w stands, with its
+// place in the task and how it was found (roleRowIn), stamped with the issue and the role, also
+// where the record holds none.
+func stepRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, record.TaskPlace, record.RowFound) {
+	row, place, found := roleRowIn(rows, issue, w, role)
+	row.Issue, row.Role = issue.Key, role
+	return row, place, found
 }
 
 // roleRowIn is role's row among rows, issue's phases rows, where the task of w, the walk of
 // issue's run, stands, with its place in the task and how it was found (record.RoleRowAt): the one
 // rule of the row every read and write of a role on a walk reads and every entry of a role raises.
 // A walk with no plan rows reads no task, so each role reads its one row (record.RowNow).
-func roleRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, int, record.RowFound) {
+func roleRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, record.TaskPlace, record.RowFound) {
 	var task string
 	if w.Stored {
 		task = w.Task
 	}
 	return record.RoleRowAt(rows, role, task, w.Place, w.Steps, w.Merges, record.StandsAt(issue))
+}
+
+// workerClaim reads the worker of role's latest step, with no task scope.
+func (e *Engine) workerClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return record.ReadWorkerClaim(ctx, e.store, tx, project, issue.Key, role)
+}
+
+// rowWorker reads the worker named by one phases row under issue's project token.
+func rowWorker(issue record.Issue, role claim.Role, row record.PhaseRow) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return record.WorkerClaimOfRow(project, issue.Key, role, row)
+}
+
+// stepWorkerOf reads StepWorkerAt on the task's walk, including its claim-selection rule.
+func stepWorkerOf(issue record.Issue, w Walk, role claim.Role, row record.PhaseRow, place record.TaskPlace, found record.RowFound) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return record.StepWorkerAt(project, issue.Key, role, row, found, place, w.Steps, w.ClaimsByTask)
+}
+
+// stepWorkers holds one read of an issue's phases rows under its project token.
+type stepWorkers struct {
+	issue   string
+	project string
+	rows    []record.PhaseRow
+}
+
+func (e *Engine) workersOf(ctx context.Context, tx pgx.Tx, issue record.Issue) (stepWorkers, error) {
+	return readStepWorkers(ctx, e.store, tx, issue)
+}
+
+// readStepWorkers is workersOf for a reader with no engine (MergeForwardAskEnded).
+func readStepWorkers(ctx context.Context, phases record.PhaseReader, tx pgx.Tx, issue record.Issue) (stepWorkers, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return stepWorkers{}, err
+	}
+	rows, err := phases.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return stepWorkers{}, fmt.Errorf("read the phases rows of %s: %w", issue.Key, err)
+	}
+	return stepWorkers{issue: issue.Key, project: project, rows: rows}, nil
+}
+
+// of reads a role's latest worker. A task-specific reader uses ScopeWorker instead.
+func (w stepWorkers) of(role claim.Role) (claim.Token, error) {
+	return record.WorkerClaim(w.project, w.issue, role, w.rows)
 }
 
 // issueForBranch is the issue whose branch branch is (claim.BranchIssue): the issue's own branch

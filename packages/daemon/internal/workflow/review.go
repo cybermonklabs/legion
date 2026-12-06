@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -685,13 +687,12 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // a copy held for its stopped task, the worker of the step the stop ended, which is no running step
 // (record.Store.StoppedStep of record.StandsAt), the implementer of that task, whose code the checks
 // ran on, and the architect that owns the issue (owningArchitect) - each on its own role topic
-// (record.RoleMessage), the way the daemon reaches a role holder with a message. Each worker is the
-// claim of its own task's step (taskWorker: on a plan of several tasks the agent the plan names for
-// that step, as the settlement's wake reads it, wakeOnSettlement's taskStepWorker), and the claim
-// the role's phases row names only where claims do not go by task, so the agent of another task's
-// step of the same role, which that row can name, is told nothing of this pull request. In merging
-// the implementer is not told: the merge and what breaks it are the merger's to decide, and the
-// merger asks the implementer when it needs it. A claim named twice, the implementer holding the
+// (record.RoleMessage), the way the daemon reaches a role holder with a message. Each task's worker
+// is the claim of its own step (ScopeWorker), as the settlement's wake reads it
+// (wakeOnSettlement), so another task's worker of the same role hears nothing of this pull request.
+// In merging the implementer is not told: the merge and what breaks it are the merger's to decide,
+// and the merger asks the implementer when it needs it. A held issue keeps the worker of each step
+// at the phase it stands at (record.StandsAt). A claim named twice, the implementer holding the
 // step, is told once, and a task where no step works names no worker of a step (addressRoles).
 // told is what the settlement standing for the head said before this one (settledView), so a
 // second settlement of the same head that leaves the same conclusions tells nobody again, and so
@@ -772,13 +773,14 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 	}
 	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
-	// Each worker is addressed at the claim of its own task's step (taskWorker, on the copy read for
-	// that task), the claim the settlement's wake names (wakeOnSettlement's taskStepWorker), so the
-	// claims left out below are the ones this settlement woke; addressRoles reads the role's phases
-	// row, which can name another task's agent, only where claims do not go by task. The
-	// implementer is the settled task's, and the role's row's where the settlement reaches no one
-	// task.
+	// Resolve each task's workers on that task's scope, as the settlement's wake does, so the
+	// claims left out below are the ones this settlement woke. A settlement that reaches no one
+	// task reads the role's worker.
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	workers, err := e.workersOf(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
@@ -786,9 +788,20 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		if role == claim.RoleArchitect {
 			return nil
 		}
-		of := issue
-		of.ViewTask = task
-		worker, _, err := taskWorker(of, stored, role)
+		if task == "" && stored != nil && len(stored.Tasks) == 1 {
+			task = stored.Tasks[0].Task
+		}
+		var worker claim.Token
+		var err error
+		if task != "" {
+			s, ok := scopeOrNoPlan(issue, stored, task)
+			if !ok {
+				return fmt.Errorf("tell the checks of %s to task %s: its plan holds no such task", issue.Key, task)
+			}
+			worker, err = ScopeWorker(s, role, workers.rows)
+		} else {
+			worker, err = workers.of(role)
+		}
 		if err != nil {
 			return err
 		}
@@ -815,7 +828,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 			return err
 		}
 	}
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, &workers)
 	if err != nil {
 		return err
 	}
@@ -1019,18 +1032,25 @@ func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, pr record.PullR
 	return session, err
 }
 
-// reviewersClaim is the claim of the worker on issue's reviewer's step (stepWorker) and the
-// session the claims record holds for it (record.Store.ClaimSession), the session of that claim's
-// current launch: the one reading of who issue's reviewer is, for every judgement of a review-App
-// review (byReviewer). enter writes record.PhaseRow.Claim at the worker's entry, before its
-// first review. The claim is the one that row names if it runs a step of the plan and holds a
-// claim of the issue's project (record.RowWorkerClaim). A row with no StepTask or no claim
-// reads as the reviewer's own token. The session is "" when the claim has no row or records
-// none: the outbox makes the claim with none, and only the
-// registration of the reviewer's agent writes one.
+// reviewersClaim is the claim of the worker on issue's reviewer's step (scopeWorkerOf) and the
+// session the claims record holds for it (record.Store.ClaimSession). A copy read for a task
+// (Issue.ViewTask) reads that task's own scope and row; a copy with no task reads the role's row
+// now. ScopeWorker applies record.StepWorkerAt, so a missing step row uses the claim its entry
+// will record. enter records that claim before the first review. The session is empty when the
+// claim has no row or records none: only registration of the reviewer's agent writes one.
 // An issue whose key names no claim has no reviewer claim and no session to read.
 func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Token, string, error) {
-	token, err := e.viewWorker(ctx, tx, issue, claim.RoleReviewer)
+	if !recordsSteps(issue) {
+		return "", "", nil
+	}
+	s := noPlanScope(issue)
+	if issue.ViewTask != "" {
+		var err error
+		if s, err = e.scopeOf(ctx, tx, issue, issue.ViewTask); err != nil {
+			return "", "", err
+		}
+	}
+	token, err := e.scopeWorkerOf(ctx, tx, s, claim.RoleReviewer, nil)
 	if err != nil || token == "" {
 		return "", "", err
 	}
@@ -1755,9 +1775,20 @@ func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, issue recor
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	reviewer, err := e.viewWorker(ctx, tx, issue, claim.RoleReviewer)
-	if err != nil {
-		return err
+	var reviewer claim.Token
+	if recordsSteps(issue) {
+		s := noPlanScope(issue)
+		if issue.ViewTask != "" {
+			var err error
+			if s, err = e.scopeOf(ctx, tx, issue, issue.ViewTask); err != nil {
+				return err
+			}
+		}
+		var err error
+		reviewer, err = e.scopeWorkerOf(ctx, tx, s, claim.RoleReviewer, nil)
+		if err != nil {
+			return err
+		}
 	}
 	if reviewer != "" {
 		if err := e.enqueue(ctx, tx, issue.Key, record.RoleMessage{Role: string(reviewer),
@@ -2013,21 +2044,22 @@ func taskSentence(w Walk) string {
 	return fmt.Sprintf(" %s: %s.", planTaskLabel, w.Task)
 }
 
-// recordRound counts w's task one more review round, which only a review that requested changes
-// ends, and tells the architect once for each value review_round_cap holds, its notice naming the
-// task before its reason (taskLabel). The counts are the task's, where recordPass keeps them. The
-// move's own pair and the deployment's hooks are counted where every backward move passes
-// (recordPass), so a round and a move are counted apart: this one is the cap's, and everything it
-// writes it writes in the move's own transaction. The cap's message on the issue keeps its fixed
-// start, which a reader of a fleet counts the cap by, and ends naming the task (taskSentence).
+// recordRound counts the task of w, the walk the move reads, one more review round, which only a
+// review that requested changes ends, and tells the architect and prompts the agents of the task
+// once for each value review_round_cap holds, its notice naming the task before its reason
+// (taskLabel). The counts are the task's, where recordPass keeps them. The move's own pair and the
+// deployment's hooks are counted where every backward move passes (recordPass), so a round and a
+// move are counted apart: this one is the cap's, and everything it writes it writes in the move's
+// own transaction. The cap's message on the issue keeps its fixed start, which a reader of a fleet
+// counts the cap by, and ends naming the task (taskSentence).
 //
 // The cap excludes rounds with an open, unwithdrawn merge request at the current head, the
 // same exception recordPass uses. A conflict without an open request does not excuse a
 // request for changes. Rounds still includes both kinds.
 //
-// A conflict round posts neither the cap's message nor its notice, whatever the counted rounds
-// stand at: it leaves that number as the round before it left it, and a notice is itself a way
-// of counting, waking the architect to decide a round nobody spent.
+// A conflict round posts neither the cap's message, nor its notice, nor its prompt, whatever the
+// counted rounds stand at: it leaves that number as the round before it left it, and a notice is
+// itself a way of counting, waking the architect to decide a round nobody spent.
 //
 // The cap's message and its pr-blocked notice go once for each value the cap holds, and not on
 // every counted round at or above it: the round that tells writes the cap it read into
@@ -2035,6 +2067,10 @@ func taskSentence(w Walk) string {
 // <, because a cap lowered under a row that already told a higher value must tell once at the new
 // value, which < would never do. A raised cap tells again at its new number, and a new
 // generation tells again from its own first crossing, because clearGeneration clears the mark.
+//
+// The round that tells also prompts the agents of the task (capAgents, capPrompt,
+// record.CapPrompt), under the same mark and in the same transaction as the notice, so a conflict
+// round prompts nobody, and neither does a later round at the same cap.
 //
 // Nothing here holds the move back: the transition starts the next role whatever the counts read. A write that fails is still an error of the move's transaction, as
 // every other write of that transaction is, and is returned rather than swallowed.
@@ -2044,7 +2080,8 @@ func taskSentence(w Walk) string {
 // and empty otherwise. The round counts as any other, and the cap's message names the issue as
 // waiting on those children rather than as started. Only the pr-blocked notice, which the
 // architect reads, then adds that a child of another project is not the architect's to release or
-// end (otherProjectChild); the post on the issue leaves that out.
+// end (otherProjectChild); the post on the issue leaves that out. The round that tells prompts the
+// agents of the task all the same, since the mark it writes tells that value of the cap once.
 func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest,
 	waitingOn []record.OpenChild,
 ) error {
@@ -2071,18 +2108,135 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if tell {
 		message := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, %d conflict rounds not counted.",
 			e.cfg.ReviewRoundCap, counted, counts.ConflictRounds)
-		reason := message
+		agents, err := e.capAgents(ctx, tx, issue, w)
+		if err != nil {
+			return err
+		}
+		architectOnly := ""
 		if len(waitingOn) > 0 {
 			message += fmt.Sprintf(" %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s.",
 				issue.Key, openChildNames(waitingOn))
-			reason = message + " " + otherProjectChild
+			architectOnly = " " + otherProjectChild
 		}
+		message += capPrompted(w, agents)
 		if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: message + taskSentence(w)}); err != nil {
 			return err
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: taskLabel(w) + reason}); err != nil {
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: taskLabel(w) + message + architectOnly}); err != nil {
 			return err
+		}
+		prompt := capPrompt(issue.Key, task, e.cfg.ReviewRoundCap, counted, agents)
+		for _, to := range agents {
+			if err := e.enqueue(ctx, tx, to.issue, record.CapPrompt{Role: to.role, Claim: to.token, Body: prompt}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// capAgent is one agent the review round cap prompts: its step's worker claim and the type of that
+// step, which says whether it writes the task's patch.
+type capAgent struct {
+	addressedRole
+	typ plan.Type
+}
+
+// capAgents is every agent the review round cap prompts on issue: the agent of each step of the
+// task of w, the walk of its run, whose role has the type implementation, testing or review, a
+// deployment's own role of one of those types included, as the plan's rows store each step's
+// type. They come in the order of the steps, once for each worker claim, each resolved by the
+// task's step-worker rule (ScopeWorker, record.StepWorkerAt) at that step's own place. Two agents
+// of one role are both prompted; two steps one claim works prompt it once. The owner's acceptance
+// is a step of the type review whose agent is the owner, which the cap's pr-blocked notice tells,
+// so it is not prompted; a step of any other type is not, and neither is the merger, which works
+// no step of a task. An agent whose claim cannot be named is logged and left out, and the move
+// goes on (logUnnamable).
+func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) ([]capAgent, error) {
+	workers, err := e.workersOf(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	agents := make([]capAgent, 0, len(w.Steps))
+	unnamable := e.logUnnamable(ctx, "workflow: the review round cap's prompt could not name this agent, so it is not prompted", "task", w.Task)
+	for _, step := range w.Steps {
+		if !slices.Contains(capPromptTypes, step.Type) || step.PlanAgent().Owner() {
+			continue
+		}
+		role := claim.Role(step.Role)
+		at := w
+		at.Place = record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}
+		token, err := ScopeWorker(TaskScope{issue: issue, walk: at}, role, workers.rows)
+		if err != nil {
+			if err := unnamable(roleRecipient{issue: issue.Key, role: role, row: issue.Key}, err); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if slices.ContainsFunc(agents, func(to capAgent) bool { return to.token == token }) {
+			continue
+		}
+		agents = append(agents, capAgent{addressedRole: addressedRole{token: token, role: role, issue: issue.Key}, typ: step.Type})
+	}
+	return agents, nil
+}
+
+// capPromptTypes are the types of the steps whose agents the review round cap prompts (capAgents).
+var capPromptTypes = []plan.Type{plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
+
+// capWriters names each agent whose step has the type implementation by its claim's agent
+// (factAgent), the role's own where the token names none, including a deployment's own role.
+// A round the cap counts returns the work to such a step (returnOf), so a task the cap prompts has one;
+// where its agent's claim could not be named (capAgents), the step is named by its type.
+func capWriters(agents []capAgent) string {
+	var writers []string
+	for _, to := range agents {
+		if to.typ == plan.TypeImplementation {
+			writers = append(writers, "the "+string(factAgent(to.role, to.token)))
+		}
+	}
+	if len(writers) == 0 {
+		return "the agent of the task's implementation step"
+	}
+	return listed(writers, "or")
+}
+
+// capPrompt is the prompt the review round cap sends each of agents (capAgents): the issue, the
+// task, the cap and the counted rounds, each agent's name (factAgent) and role topic, and the ask.
+// The name is the token's agent, or the role's own where the token names none. The agents of the
+// task's implementation steps (capWriters) record the list and close it with one final patch, and
+// every other agent reads that patch against the list.
+func capPrompt(issue, task string, value, counted int, agents []capAgent) string {
+	topics := make([]string, len(agents))
+	for i, to := range agents {
+		topics[i] = fmt.Sprintf("the %s at `%s%s`", factAgent(to.role, to.token), notify.RoleTopicPrefix, to.token)
+	}
+	return fmt.Sprintf("Task %s of %s reached review_round_cap=%d with %d counted review rounds, so Legion prompts each agent of the task's implementation, testing and review steps: %s. "+
+		"Talk to each other directly on Envoy, on those role topics, and agree on one list of every finding still open, each with its file, its line and what closes it. "+
+		"Then %s records that list on %s and closes it with one final patch, and every other agent reads that patch against the list. "+
+		"An observation that is no correctness defect in the patch's own lines goes on the issue and starts no round. "+
+		"This prompt moves no phase and holds no step: the round ends as every review round ends, with an approval or a request for changes.",
+		task, issue, value, counted, listed(topics, "and"), capWriters(agents), issue)
+}
+
+// capPrompted is the sentence the cap's message adds for agents, the agents of w's task it
+// prompted (capPrompt), and "" where it prompted none. It names the task by the one rule the
+// message's own task sentence names it by (taskSentence): on a run with plan rows, which can hold
+// more than one task, and not on a run with none, which has no task to name. Each agent's prompt
+// names the task whatever the run (capPrompt). Each recipient is named by the token's agent
+// (factAgent), the role's own where the token names none, so two agents of one role stay distinct.
+func capPrompted(w Walk, agents []capAgent) string {
+	if len(agents) == 0 {
+		return ""
+	}
+	named := make([]string, len(agents))
+	for i, to := range agents {
+		named[i] = "the " + string(factAgent(to.role, to.token))
+	}
+	of := ""
+	if taskSentence(w) != "" {
+		of = " of task " + w.Task
+	}
+	return fmt.Sprintf(" Legion prompted %s%s to agree on one list of every finding still open, which %s records on the issue and closes with one final patch.",
+		listed(named, "and"), of, capWriters(agents))
 }

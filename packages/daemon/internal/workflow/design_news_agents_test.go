@@ -40,11 +40,11 @@ func holderRecords(t *testing.T, pool *pgxpool.Pool, tree, issue string) map[cla
 // The architect of an accepting step holds the issue in the holder form, so the move into
 // accepting writes the record of that step's agent by the fresh agent's rule (startNamedStep,
 // Engine.baselineTold), under the name agentOf gives the agent of the accepting step's place: the
-// name the issue's running step there carries (record.RunningStep.Agent) and the one the gate's
-// opening settles for it (acceptingStepAgent). On an issue with no plan rows that is the
-// architect's own name, the role phase.RoleFor answers at accepting, and its record is written from
-// the issue's own record at version 3, since no step of the task ran before it under an agent with
-// a record of its own. agentOf is never asked at admitted, where no step stands
+// name of the claim the issue's running step there carries (record.RunningStep.RunsAsAgent) and the
+// one the gate's opening settles for it (acceptingStepAgent). On an issue with no plan rows that is
+// the architect's own name, the role phase.RoleFor answers at accepting, and its record is written
+// from the issue's own record at version 3, since no step of the task ran before it under an agent
+// with a record of its own. agentOf is never asked at admitted, where no step stands
 // (TestAnIssueAtAdmittedRunsNoStep). A record written under the accepting step's own role,
 // acceptance, would leave the architect's step reading the issue's own record, which every agent
 // with no record of its own reads and credits too.
@@ -74,7 +74,7 @@ func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T)
 		return err
 	})
 	architect := claim.Agent(claim.RoleArchitect)
-	if agent := acceptingStepAgent(*issue); agent != architect || len(issue.Running) != 1 || issue.Running[0].Agent != architect {
+	if agent := acceptingStepAgent(*issue); agent != architect || len(issue.Running) != 1 || issue.Running[0].RunsAsAgent != architect {
 		t.Fatalf("%s's accepting step names the agent %q and its running steps are %+v, want the architect's step of agent %q",
 			key, agent, issue.Running, architect)
 	}
@@ -88,9 +88,10 @@ func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T)
 // a at the implementer's step 1, worked by implementer-a, and task b at the reviewer's step 2,
 // worked by reviewer-b (twoRunningTasks): claims go by task on that plan of several tasks, so each
 // step runs on the claim of the agent the plan names for it, and its agent's record is that
-// claim's name (record.PlaceAgent). The issue's own record took version 2 of the spec, each agent's
-// entry wrote its own record from it, and reviewer-b's record has since taken version 3, which the
-// gate stands approved at. The gate's opening of version 3 reaches each open step's agent on that
+// claim's name (record.PlaceAgents, record.RunningStep.RunsAsAgent). The issue's own record took
+// version 2 of the spec, each agent's entry wrote its own record from it, and reviewer-b's record
+// has since taken version 3, which the gate stands approved at. The gate's opening of version 3
+// reaches each open step's agent on that
 // agent's own record (tellGateMoved): implementer-a, owed 2 to 3, is told the opening by the task
 // that carries that news, so its record owes the opening and it is sent no role message;
 // reviewer-b, owed nothing, is sent the opened message on its own claim, which works the reviewer's
@@ -174,7 +175,7 @@ func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {
 // keep their own versions and record their different obligations. The next close tells both
 // claims and clears both obligations.
 //
-// Negative control: append the gate recipients without the StepAgentClaim lookup or claim field.
+// Negative control: append the gate recipients without the StepWorkerOfRunning lookup or claim field.
 // addressRoles then resolves both steps to b's claim, sends a's opening message to b and leaves
 // b's opening record at number 0.
 func TestTwoTasksOfOneRoleAreEachToldTheOpeningOnTheirOwnClaim(t *testing.T) {
@@ -269,8 +270,8 @@ func TestTwoTasksOfOneRoleAreEachToldTheOpeningOnTheirOwnClaim(t *testing.T) {
 	}
 }
 
-// Both tasks share keyed agent k. A gate close reaches k once, even when the role row names an
-// unrelated claim. Negative control: remove addressRoles' token deduplication; k gets two messages.
+// Both tasks share keyed agent k. A gate close reaches k once, even when the role's newest row
+// names an unrelated historical task. Removing addressRoles' token deduplication sends k twice.
 func TestAGateMoveTellsASharedKeyedClaimOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -279,7 +280,7 @@ func TestAGateMoveTellsASharedKeyedClaimOnce(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)})
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, "other"),
-		StepTask: "b", StepPlace: 1, Entry: 1})
+		StepTask: "historical", StepPlace: 1, Entry: 1})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	if err := store.Transact(engine.OpenFact(t.Context()), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -345,7 +346,7 @@ func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T
 // session ses-a as the session of key a (claims.session_agent, supervise.Claim.SessionAgent), and
 // key a's record implementer was written for ses-a while the tree's gate stood approved at 2. The
 // gate stands approved at 3 when the owner's plan names key b at the implementer's step 1, which
-// runs in the implementer's claim (record.StepToken), and the move into implementing enters key b:
+// runs in the implementer's claim (record.PlaceClaim), and the move into implementing enters key b:
 // its record implementer is written from the gate at 3, for no session. The control: the plan
 // names key a there, the agent of the claim's session, whose entry keeps its record for ses-a at 2.
 // The fault: the entry names the claim's session whatever agent it is, so key b keeps the record

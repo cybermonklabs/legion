@@ -818,17 +818,18 @@ func (m *newsModel) markOpenings(rows ...*newsModelRow) {
 	}
 }
 
-// stepRecord is the record of the agent of the child's running step (record.Issue.Running) as that
-// agent reads it (newsModelRow.reads): the one record of the child an opening of the gate settles
-// (tellGateMoved, workflow.OpenStepsOf) and the reconcile weighs and settles (record.OwedNews), the
-// tester's while the child stands in testing and the reviewer's while it stands in reviewing.
+// stepRecord is the record of the agent of the child's running step (record.Issue.Running, under
+// the name of the step's claim, record.RunningStep.RunsAsAgent) as that agent reads it
+// (newsModelRow.reads): the one record of the child an opening of the gate settles (tellGateMoved,
+// workflow.OpenStepsOf) and the reconcile weighs and settles (record.OwedNews), the tester's while
+// the child stands in testing and the reviewer's while it stands in reviewing.
 func (m *newsModel) stepRecord() *newsModelRecord {
 	m.t.Helper()
 	child := readIssue(m.t, m.r.pool, pathChild)
 	if child == nil || len(child.Running) == 0 {
 		m.fail("%s runs no step, want the step of its tester or its reviewer: %+v", pathChild, child)
 	}
-	return m.child.reads(child.Running[0].Agent)
+	return m.child.reads(child.Running[0].RunsAsAgent)
 }
 
 // rows is the two told rows the model follows, and agents every claim that credits one.

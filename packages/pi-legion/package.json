@@ -38,6 +38,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@legion/contracts": "workspace:*",
+    "@legion/dispatch-e2e": "workspace:*",
     "@legion/envoy-client": "workspace:*",
     "@legion/pi-shared": "workspace:*",
     "@legion/test-fixtures": "workspace:*",

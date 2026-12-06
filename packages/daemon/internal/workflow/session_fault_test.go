@@ -175,8 +175,8 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 // session, and the issue is told that the agent k, on its implementer step, lost it.
 //
 // The fault it catches is a lost session read as a keyed agent's only where the agent is named for
-// its role (its control: Walk.keyedAgent's `(w.ClaimsByTask || step.RunsInAgentClaim())` written
-// `step.RunsInAgentClaim()`, under which the issue is told that the implementer lost it).
+// its role (its control: Walk.keyedAgent passing false to step.RunsAsAgent instead of
+// w.ClaimsByTask, under which the issue is told that the implementer lost it).
 func TestALostSessionOfAKeyedAgentOfSeveralTasksNamesThatAgent(t *testing.T) {
 	t.Parallel()
 	pool, engine, root := aWaitsWhileMWorks(t)

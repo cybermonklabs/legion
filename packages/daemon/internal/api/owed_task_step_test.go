@@ -69,7 +69,7 @@ func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *
 	}); err != nil {
 		t.Fatalf("seed the plan and b's pull request of %s: %v", key, err)
 	}
-	s := &server{pool: st.Pool(), records: records}
+	s := &server{pool: st.Pool(), records: records, project: testProject}
 	// owedOf is the claim of the agent named for role, serving run 1, and the owed route's position
 	// of that claim.
 	owedOf := func(role claim.Role) (supervise.Claim, completionPosition) {
@@ -78,7 +78,7 @@ func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *
 		if err != nil {
 			t.Fatalf("the claim of %s on %s: %v", role, key, err)
 		}
-		position, err := s.handoffPosition(ctx, key, token)
+		position, err := s.handoffPosition(ctx, key, role, token)
 		if err != nil {
 			t.Fatalf("read the position of %s on %s: %v", token, key, err)
 		}

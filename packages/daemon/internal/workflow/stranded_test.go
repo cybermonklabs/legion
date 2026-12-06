@@ -24,15 +24,15 @@ type strandedStore struct {
 	record.Store
 	issues        []record.Issue
 	slots         []record.Slot
-	entries       map[record.PhaseRole]record.PhaseEntry
+	phases        map[string][]record.PhaseRow
 	queued        map[claim.Token][]record.QueuedSupervise
 	claims        map[claim.Token]supervise.Claim
 	roleRunCalls  int
 	roleRunsCalls int
 }
 
-// Issues is the fixture's issues as the store reads them: each has no plan rows, so one that names
-// no running steps reads the one step of its phase (record.RunningOf), at the phase and the hold
+// Issues is the fixture's issues as the store reads them. Where the fixture names no running
+// steps, RunningOf derives the one step of its phase with no plan rows, at the phase and the hold
 // the test left it with.
 func (s *strandedStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) {
 	issues := make([]record.Issue, len(s.issues))
@@ -51,10 +51,10 @@ func (s *strandedStore) StoppedStep(context.Context, pgx.Tx, record.Issue) (reco
 	return record.RunningStep{}, false, nil
 }
 
-// PhaseEntries is the fixture's phases rows; a fixture that gives none has issues with no plan
-// rows, whose worker of each role is the role's own claim.
-func (s *strandedStore) PhaseEntries(context.Context, pgx.Tx, []string) (map[record.PhaseRole]record.PhaseEntry, error) {
-	return s.entries, nil
+// PhasesOf is the fixture's full phases rows, keyed by issue. A fixture that gives none has
+// issues with no plan rows, whose worker of each role is the role's own claim.
+func (s *strandedStore) PhasesOf(context.Context, pgx.Tx, []string) (map[string][]record.PhaseRow, error) {
+	return s.phases, nil
 }
 
 func (s *strandedStore) Slots(context.Context, pgx.Tx) ([]record.Slot, error) { return s.slots, nil }
@@ -91,7 +91,7 @@ func slotsOf(keys ...string) []record.Slot {
 	return slots
 }
 
-func (s *strandedStore) RoleRun(_ context.Context, _ pgx.Tx, token claim.Token, _ string, _ claim.Role, _ uint64) (record.RoleRun, error) {
+func (s *strandedStore) RoleRun(_ context.Context, _ pgx.Tx, token claim.Token, _ record.Issue, _ claim.Role) (record.RoleRun, error) {
 	s.roleRunCalls++
 	return s.roleRun(token), nil
 }
@@ -100,7 +100,7 @@ func (s *strandedStore) RoleRuns(_ context.Context, _ pgx.Tx, keys []record.Role
 	s.roleRunsCalls++
 	runs := make(map[claim.Token]record.RoleRun, len(keys))
 	for _, key := range keys {
-		runs[key.Token] = s.roleRun(key.Token)
+		runs[key.Token()] = s.roleRun(key.Token())
 	}
 	return runs, nil
 }
@@ -217,8 +217,8 @@ func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 	s := &strandedStore{
 		issues: []record.Issue{issue},
 		slots:  slotsOf("LEGION-1"),
-		entries: map[record.PhaseRole]record.PhaseEntry{
-			{Issue: "LEGION-1", Role: claim.RoleTester}: {Entry: 1, Claim: keyedToken, StepTask: "task-1"},
+		phases: map[string][]record.PhaseRow{
+			"LEGION-1": {{Issue: "LEGION-1", Role: claim.RoleTester, Entry: 1, Claim: keyedToken, StepTask: "task-1", StepPlace: 1}},
 		},
 		claims: map[claim.Token]supervise.Claim{own.Token: own, keyed.Token: keyed},
 	}
@@ -493,16 +493,16 @@ func TestStrandedReadsRoleRunsInBatches(t *testing.T) {
 
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a, Stranded judges each claim
-// against its own step's agent (worksItsRolesStep, record.StepWorkerClaimOf) and not against the
+// against its own step's worker (worksItsRolesStep, record.StepWorkerOfRunning) and not against the
 // role's phases row:
 //   - when both tasks run and impl-b fails (while the role's own claim also stands failed), impl-b
 //     alone is reported stranded;
 //   - when only task b runs and both impl-a and impl-b stand failed, impl-b alone is reported
 //     stranded and a's impl-a is not.
 //
-// The fault it catches is worksItsRolesStep reading the role's phases row (its control:
-// worksItsRolesStep reading record.WorkerClaimOf in place of record.StepWorkerClaimOf, under which
-// subtest 1 misses impl-b and subtest 2 reports impl-a instead of impl-b).
+// The fault it catches is worksItsRolesStep reading the role's row now. Replace its
+// record.StepWorkerOfRunning call with record.WorkerClaim on the same full rows and the step's
+// role: subtest 1 then misses impl-b and subtest 2 reports impl-a instead of impl-b.
 func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-1"
@@ -520,11 +520,11 @@ func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
 		return c
 	}
 	stepA := record.RunningStep{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
-		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-a", ClaimsByTask: true}
+		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-a", RunsAsAgent: "impl-a"}
 	stepB := record.RunningStep{Task: "b", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
-		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", ClaimsByTask: true}
-	entries := map[record.PhaseRole]record.PhaseEntry{
-		{Issue: key, Role: claim.RoleImplementer}: {Entry: 2, Claim: implA, StepTask: "a"},
+		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", RunsAsAgent: "impl-b"}
+	phases := map[string][]record.PhaseRow{
+		key: {{Issue: key, Role: claim.RoleImplementer, Entry: 2, Claim: implA, StepTask: "a", StepPlace: 1}},
 	}
 
 	for _, tc := range []struct {
@@ -549,11 +549,12 @@ func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			issue := strandedIssue(key, key, phase.Implementing)
 			issue.Running = tc.running
+			issue.ClaimsByTask = true
 			saved := make(map[claim.Token]supervise.Claim, len(tc.claims))
 			for _, c := range tc.claims {
 				saved[c.Token] = c
 			}
-			s := &strandedStore{issues: []record.Issue{issue}, slots: slotsOf(key), entries: entries, claims: saved}
+			s := &strandedStore{issues: []record.Issue{issue}, slots: slotsOf(key), phases: phases, claims: saved}
 			got, err := Stranded(context.Background(), nil, s, "LEGION", nil, tc.claims, nil, strandedNow)
 			if err != nil {
 				t.Fatalf("Stranded: %v", err)

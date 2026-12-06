@@ -14,23 +14,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// workerToken is the claim of the agent that works role's step of issue now, read in a standalone
-// read-only transaction, as a completion reads its position (handoffPosition). On an issue whose
-// plan holds several tasks (record.ClaimsByTask) it is the agent the plan names for role's step of
-// task (record.PlanAgentClaim), task being the plan task the request names (planTask), else the
-// task of the one running step of role; a request that names none while two or more running steps
-// of the issue are role's cannot say which agent it means, and is refused (tasksOfRole), naming
-// those tasks. A request that names a plan task the plan does not hold, or one that has no step of
-// role (planTaskOfRole), is refused too (planTaskNotOfRole), naming the plan's tasks or the tasks
-// that have one, and never reads the role's phases row, which names whichever task's agent
-// completed last. Elsewhere (a plan of one task, a run with no plan rows), and where the plan names
-// no agent for the step, it is the claim the role's phases row names while that row runs a step of
-// the plan, and the role's own token otherwise (record.ReadWorkerClaim, the read the outbox makes
-// for the claim a row acts on, its workerToken). The operator's spawn and the controller's agent
-// door name a claim by its issue and role, and so reach the claim that works that role's step
-// rather than a claim of the role's name that runs none. A daemon built with no record cannot say
-// which claim that is, so it refuses, as every route that reads the record does. On any error the
-// token is "".
+// workerToken is the claim that works role's step of issue, read in a standalone read-only
+// transaction. On a plan of several tasks, task selects the request's planTask; without one,
+// exactly one running step of role selects its task. Several matches are refused with the task
+// names (tasksOfRole), and an explicit task must belong to the plan and have a step of role
+// (planTaskOfRole). A running step reads its own worker (record.StepWorkerOfRunning). Otherwise
+// the task's role row and place select the worker through record.RoleRowAt and StepWorkerAt,
+// including a plan of one task. A run with no plan rows, or no selected task, reads the role's
+// current worker (record.WorkerClaim). A sibling task's row never selects a planned step's worker.
+// The operator's spawn and the controller's agent door use this lookup and recheck it before
+// acting (worksStep). Missing record dependencies and read errors return no token.
 func (s *server) workerToken(ctx context.Context, issue string, role claim.Role, task string) (claim.Token, error) {
 	if s.pool == nil || s.records == nil {
 		return "", errors.New("record dependencies are unavailable")
@@ -41,35 +34,56 @@ func (s *server) workerToken(ctx context.Context, issue string, role claim.Role,
 			if err != nil {
 				return "", err
 			}
+			var stored *record.StoredPlan
 			if recorded != nil {
-				stored, err := s.records.Plan(ctx, tx, issue, recorded.Generation)
+				stored, err = s.records.Plan(ctx, tx, issue, recorded.Generation)
 				if err != nil {
 					return "", err
 				}
-				if record.ClaimsByTask(stored) {
-					running := recorded.Running
-					if task == "" {
-						var tasks []string
-						for _, step := range running {
+			}
+			byTask := record.ClaimsByTask(stored)
+			if byTask {
+				if task == "" {
+					matches := 0
+					for _, step := range recorded.Running {
+						if step.Role == role {
+							task = step.Task
+							matches++
+						}
+					}
+					if matches > 1 {
+						tasks := make([]string, 0, matches)
+						for _, step := range recorded.Running {
 							if step.Role == role {
 								tasks = append(tasks, step.Task)
 							}
 						}
-						if len(tasks) > 1 {
-							return "", &tasksOfRole{issue: issue, role: role, tasks: tasks}
-						}
-						if len(tasks) == 1 {
-							task = tasks[0]
-						}
-					} else if err := planTaskOfRole(issue, role, task, stored, running); err != nil {
-						return "", err
+						return "", &tasksOfRole{issue: issue, role: role, tasks: tasks}
 					}
-					if token, ok, err := record.PlanAgentClaim(s.project, issue, stored, task, role); err != nil || ok {
-						return token, err
+				} else if err := planTaskOfRole(issue, role, task, stored, recorded.Running); err != nil {
+					return "", err
+				}
+			} else if stored != nil && len(stored.Tasks) == 1 {
+				task = stored.Tasks[0].Task
+			}
+			rows, err := s.records.Phases(ctx, tx, issue)
+			if err != nil {
+				return "", err
+			}
+			if stored != nil && task != "" {
+				for _, step := range recorded.Running {
+					if step.Task == task && step.Role == role {
+						return record.StepWorkerOfRunning(s.project, issue, step, rows)
 					}
 				}
+				if planned, ok := stored.TaskOf(task); ok {
+					merging, merges := stored.MergingTask()
+					steps := stored.Steps[task]
+					row, at, found := record.RoleRowAt(rows, role, task, planned.Place, steps, merges && task == merging, record.StandsAt(*recorded))
+					return record.StepWorkerAt(s.project, issue, role, row, found, at, steps, byTask)
+				}
 			}
-			return record.ReadWorkerClaim(ctx, s.records, tx, s.project, issue, role)
+			return record.WorkerClaim(s.project, issue, role, rows)
 		})
 }
 

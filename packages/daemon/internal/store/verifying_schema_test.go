@@ -9,24 +9,32 @@ import (
 )
 
 // verifyingOutboxKinds are the outbox kinds the done-by-checks migration (close_read and
-// close_wait_publish) and the merged-new-work migration (merge_read) add. They are on no lane of
-// record.OutboxLanes, so TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan, which
-// reads its kinds from the lanes, leaves them out.
+// close_wait_publish) and the merged-new-work migration (merge_read) add to outbox_kind_check.
+// They also belong to record.OutboxLanes. Keeping this list lets migration tests name those three
+// schema additions when checking an older kind list or seeding a database before its upgrade.
 var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish", "merge_read"}
 
+// This is a forward-upgrade version inventory, not a way-back execution sequence.
 // The outbox admits every kind of a lane, project_controller_publish and task_branch among them,
 // and the three of verifyingOutboxKinds, and refuses merge_holds_changed, on each database shape
 // that TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan builds, seeded and
 // upgraded as it does them, and on one more: a database of every migration below
-// 20261201223437_done_by_checks. It lacks that one and the seventeen above it:
-// 20261205170634_claim_role_entries, 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
-// 20261204104442_task_pull_request_kinds, 20261204062900_join_wait, 20261204000300_delivery_branch,
-// 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held,
-// 20261203110224_claim_session_agent, 20261203085337_phase_step_key,
-// 20261203030347_outbox_kinds, 20261203030000_merged_into_issue_base,
-// 20261202160500_branch_refusals, 20261202072700_pull_requests_by_task, 20261202072600_task_copies
-// and 20261201223438_merged_new_work, with any later migration. The upgrade applies them in
-// version order, as a fresh database does.
+// 20261201223437_done_by_checks. It lacks that one and the twenty-five above it,
+// 20261201223438_merged_new_work, the task copies' 20261202072600_task_copies, the pull requests
+// by task's 20261202072700_pull_requests_by_task, 20261202160500_branch_refusals,
+// 20261203030000_merged_into_issue_base, the outbox kinds' 20261203030347_outbox_kinds,
+// 20261203085337_phase_step_key, 20261203110224_claim_session_agent,
+// 20261203131223_step_suspension_and_delivery_agent, 20261203182604_pod_resume_claim,
+// 20261203182606_release_suspends_claims, the held task's 20261204000100_task_held, the step
+// wait's 20261204000200_step_wait, the waited starts' 20261204000201_waited_starts, the delivery
+// branch's 20261204000300_delivery_branch, 20261204000400_tree_run,
+// 20261204000500_stacked_merge_snapshots, the join wait's 20261204062900_join_wait, the cap
+// prompt's 20261204085751_cap_prompt, the task pull request kinds'
+// 20261204104442_task_pull_request_kinds, 20261204140411_claim_start_plan_task,
+// 20261204223521_plan_added, the starting time's 20261205154717_claim_starting_since,
+// 20261205170634_claim_role_entries and the release holds'
+// 20261205174728_release_cyber_policy_holds, with any later migration, and the upgrade applies them
+// after every other list, in version order, as a fresh database does.
 // The task copies' 20261202072600 is the last migration that writes outbox_kind_check: of the
 // migrations above it, the outbox kinds' 20261203030347 replaces it and every other writes none.
 // It stands above the merged-new-work migration's 20261201223438, the done-by-checks
@@ -37,9 +45,9 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // every migration that writes a kind list, puts its list in the table outbox_kinds and replaces
 // the check with a foreign key to that table. The initial list preserves the kinds from
 // 20261201223438 and 20261201022639 (project_controller_publish, close_read, close_wait_publish
-// and merge_read) beside task_branch, without merge_holds_changed. 20261204104442 adds
-// task_pull_requests_close and task_copy_remove to the table; the lane scan below includes both.
-// 20261201223437,
+// and merge_read) beside task_branch, without merge_holds_changed. Above it, the cap prompt's
+// 20261204085751 adds cap_prompt to the table and 20261204104442 adds task_pull_requests_close and
+// task_copy_remove (kindsAboveOutboxKinds); the lane scan below includes all three. 20261201223437,
 // 20261201223438, 20261202072600 and 20261203030347 are this release's (inThisRelease), so that
 // the case of a database of every migration outside this release applies each of them after
 // every other list: the first three because the lists outside it leave out the four kinds, and

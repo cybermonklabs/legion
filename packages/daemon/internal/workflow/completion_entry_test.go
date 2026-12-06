@@ -21,7 +21,8 @@ const stepHead = "0123456789abcdef0123456789abcdef01234567"
 // test on a refusal.
 func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, summary, handoffRecord string) {
 	t.Helper()
-	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: wakeTokenOf(t, key, role), Summary: summary, Commit: stepHead,
+	token := wakeTokenOf(t, key, role)
+	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: token, Summary: summary, Commit: stepHead,
 		HandoffRecord: handoffRecord, HandoffVersion: 1}
 	if result := applyFacts(t, pool, engine)(string(role)+"-"+handoffRecord+"-"+summary, fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion of %s was refused: %+v", role, key, result.Refusal)

@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// branchRefusalsVersion is the version of the migration this file tests, so the test can name the
-// store of the release before it whatever lands beside it.
+// branchRefusalsVersion is the migration's stamp, so the test can build the schema through it or
+// through every lower stamp without equating that boundary with a shipped release.
 const branchRefusalsVersion = 20261202160500
 
 // branchRefusalsRelease names the release whose way back the migration's header carries, as a
@@ -23,22 +23,27 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // it: one transaction, here on a connection of its own. The store holds, for two projects, a
 // refusal of each issue's branch row and a branch-refused notice in each of the outbox's two notice
 // kinds, and beside them rows the release before reads: a notice and a controller notice of other
-// kinds, and a branch row. Thirteen migrations stand above this one:
-// 20261205170634_claim_role_entries, 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
-// 20261204104442_task_pull_request_kinds, 20261204062900_join_wait, 20261204000300_delivery_branch,
-// 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held,
-// 20261203110224_claim_session_agent, 20261203085337_phase_step_key, 20261203030347_outbox_kinds
-// and 20261203030000_merged_into_issue_base.
-// The store is migrated through the outbox kinds, so only the ways back of the last two run,
-// newest first: the outbox kinds' and then 20261203030000's.
-// This way back then deletes the two branch-refused notices, which the release before does not
-// decode, keeps every other row of the outbox and every issue, drops the table and deletes the
-// migration's version row. The store is then the store the release before migrated, every
-// migration below this one, which is the store that release boots on, but for the order of the
-// outbox's kind check, which the outbox kinds' way back writes from the rows of outbox_kinds in
-// the order of their names (withoutTheKindCheck): that check must admit the kinds the release
-// before's check admits. The rollback file says each statement runs again with no error, so the
-// branch refusals' block runs a second time and must leave the store as the first run left it.
+// kinds, and a branch row. Twenty-one migrations stand above this one by stamp.
+// The following is a version-order schema inventory, not a way-back execution sequence:
+// 20261203030000_merged_into_issue_base, the outbox kinds' 20261203030347,
+// 20261203085337_phase_step_key, 20261203110224_claim_session_agent,
+// 20261203131223_step_suspension_and_delivery_agent, 20261203182604_pod_resume_claim,
+// 20261203182606_release_suspends_claims, 20261204000100_task_held, 20261204000200_step_wait,
+// 20261204000201_waited_starts, 20261204000300_delivery_branch, 20261204000400_tree_run,
+// 20261204000500_stacked_merge_snapshots, 20261204062900_join_wait, 20261204085751_cap_prompt,
+// 20261204104442_task_pull_request_kinds, 20261204140411_claim_start_plan_task,
+// 20261204223521_plan_added, 20261205154717_claim_starting_since,
+// 20261205170634_claim_role_entries and 20261205174728_release_cyber_policy_holds. The store is
+// migrated through the outbox kinds and holds none of the nineteen migrations above them. It runs
+// the outbox kinds' way back, then 20261203030000's, then this migration's. This last block deletes
+// the two branch-refused notices the older daemon cannot decode, keeps every other outbox row
+// and every issue, drops the table and deletes its version row. The test compares the result
+// against every stamp below branchRefusalsVersion, except for the order of outbox_kind_check,
+// which the outbox kinds' way back writes from the table's rows in name order
+// (withoutTheKindCheck). It checks the admitted kinds separately. Both databases retain the
+// lower-stamped claim backstop and idle decline migrations; this is not the guide's full release
+// rollback. The block runs a second time to check that its statements leave the same store
+// without an error.
 // The roll forward then applies this migration, 20261203030000 and the outbox kinds' again, and no
 // migration above them, which the store never held: the table comes back, empty, and the schema
 // is the one this release migrated.

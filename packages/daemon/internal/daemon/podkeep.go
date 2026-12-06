@@ -236,10 +236,9 @@ func keptMoment(readAt time.Time, group []supervise.Claim) time.Time {
 // standing where keep says (workflow.OpenStepsOf of the issue the keep reads,
 // record.IssueStanding), the first in task id order whose claim records a process in round's pod
 // and is not gone: the one claim a round's keep tells by a message of its own (recordPodKept). The
-// worker of a step is a claim, not a role: on a plan of several tasks the agent the plan names for
-// the step, and otherwise the claim the record gives the step's role, which can be the agent of a
-// key beside the role's own claim (record.StepWorkerClaim over the issue's phases rows, read in a
-// transaction of its own).
+// worker of a step is a claim, not a role: each planned step reads its own row, or the claim
+// name it runs as before that row exists (record.StepWorkerOfRunning over full phase rows).
+// This keeps task-keyed and numbered agents distinct from the role's own claim.
 func (s *supervision) openPhaseWorker(ctx context.Context, issue string, group []supervise.Claim, round string,
 	keep pods.StepStanding) (supervise.Claim, bool, error) {
 	steps := workflow.OpenStepsOf(record.IssueStanding(issue, keep))
@@ -255,7 +254,7 @@ func (s *supervision) openPhaseWorker(ctx context.Context, issue string, group [
 		return supervise.Claim{}, false, fmt.Errorf("read the workers of %s's open steps: %w", issue, err)
 	}
 	for _, step := range steps {
-		worker, _, err := record.StepWorkerClaim(s.plan.project, issue, step, rows)
+		worker, err := record.StepWorkerOfRunning(s.plan.project, issue, step, rows)
 		if err != nil {
 			return supervise.Claim{}, false, fmt.Errorf("the %s of %s: %w", step.Role, issue, err)
 		}

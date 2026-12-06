@@ -60,8 +60,8 @@ func seedTwoTasks(t *testing.T, h *harness, key string) {
 	}
 }
 
-// A completion of an issue whose plan holds several tasks is of the task of the step its claim's
-// agent runs (record.Issue.StepOfAgent): with task a at its tester's step and task b at its
+// A completion of an issue whose plan holds several tasks is of the task of the step its claim
+// runs (record.Issue.StepOfClaimAgent): with task a at its tester's step and task b at its
 // implementer's, while the issue stands in implementing, the tester's completion is keyed by a's
 // phase, testing, and a's pass, never the issue's phase, and the fact names task a. A completion
 // of an agent that runs no step of the issue, the reviewer's, is refused HANDOFF_NOT_CURRENT_PHASE

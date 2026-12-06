@@ -77,12 +77,12 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 	reviewer, err := claim.NewToken("legion", issue, claim.RoleReviewer)
 	must(t, err)
 	member := Issue{Key: issue, Project: "LEGION", Running: []RunningStep{
-		{Agent: "first", Role: claim.RoleTester},
-		{Agent: "second", Role: claim.RoleReviewer},
+		{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Agent: "first", RunsAsAgent: "first", Role: claim.RoleTester},
+		{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Agent: "second", RunsAsAgent: "second", Role: claim.RoleReviewer},
 	}}
 	phases := &phaseReadsByIssue{Store: phaseRowsStore{rows: []PhaseRow{
-		{Issue: issue, Role: claim.RoleTester, Claim: implementer, StepTask: "a", Entry: 2},
-		{Issue: issue, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", Entry: 3},
+		{Issue: issue, Role: claim.RoleTester, Claim: implementer, StepTask: "a", StepPlace: 1, Entry: 2},
+		{Issue: issue, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", StepPlace: 1, Entry: 3},
 	}}, reads: map[string]int{}}
 	claims := NewNewsClaims(member, nil)
 	for _, want := range []struct {
@@ -104,12 +104,12 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a, PhaseHolder answers impl-b's
-// claim for impl-b's step (StepWorkerClaim) and impl-a's claim for impl-a's step, never the role's
+// claim for impl-b's step (StepWorkerOfRunning) and impl-a's claim for impl-a's step, never the role's
 // row's claim for impl-b.
 //
 // The fault it catches is PhaseHolder finding the step by its agent and then answering WorkerClaim
 // from the role's phases row (its control: PhaseHolder reading WorkerClaim in place of
-// StepWorkerClaim, under which impl-b is answered a's impl-a).
+// StepWorkerOfRunning, under which impl-b is answered a's impl-a).
 func TestPhaseHolderAnswersEachTasksStepsAgentClaim(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-802"
@@ -118,14 +118,14 @@ func TestPhaseHolderAnswersEachTasksStepsAgentClaim(t *testing.T) {
 	implB, err := claim.AgentToken("legion", issue, "impl-b")
 	must(t, err)
 	member := Issue{
-		Key: issue, Project: "LEGION", Phase: phase.Implementing,
+		Key: issue, Project: "LEGION", Phase: phase.Implementing, ClaimsByTask: true,
 		Running: []RunningStep{
-			{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-a", ClaimsByTask: true},
-			{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", ClaimsByTask: true},
+			{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-a", RunsAsAgent: "impl-a"},
+			{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", RunsAsAgent: "impl-b"},
 		},
 	}
 	phases := phaseRowsStore{rows: []PhaseRow{
-		{Issue: issue, Role: claim.RoleImplementer, Claim: implA, StepTask: "a", Entry: 2},
+		{Issue: issue, Role: claim.RoleImplementer, Claim: implA, StepTask: "a", StepPlace: 1, Entry: 2},
 	}}
 	claims := NewNewsClaims(member, nil)
 	for _, want := range []struct {
@@ -183,10 +183,10 @@ func TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask(t *testing.T) {
 	second, err := claim.AgentToken("legion", issue, "implementer-2")
 	must(t, err)
 	member := Issue{
-		Key: issue, Project: "LEGION", Tree: issue, Phase: phase.Implementing,
+		Key: issue, Project: "LEGION", Tree: issue, Phase: phase.Implementing, ClaimsByTask: true,
 		Running: []RunningStep{
-			{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer", ClaimsByTask: true},
-			{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer-2", ClaimsByTask: true},
+			{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer", RunsAsAgent: "implementer"},
+			{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer-2", RunsAsAgent: "implementer-2"},
 		},
 	}
 	records := owedHoldersStore{member: member, rows: []PhaseRow{
@@ -208,5 +208,33 @@ func TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask(t *testing.T) {
 			t.Errorf("the holder of %s = claim %s on entry %d of plan task %q (held %t), want claim %s on entry %d of plan task %q, its own step's row",
 				keys[i].Agent, holder.Token, holder.Entry, holder.PlanTask, held, want.token, want.entry, want.task)
 		}
+	}
+}
+
+// Without plan rows, the holder's claim, entry and task all come from the role's row now, even
+// beside an older row matching RunningOf's synthetic default step. Reading StepRowOf in either
+// StepWorkerOfRunning or ownRow would select the older claim or entry.
+func TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-804"
+	own, err := claim.NewToken("legion", issue, claim.RoleImplementer)
+	must(t, err)
+	second, err := claim.AgentToken("legion", issue, "implementer-2")
+	must(t, err)
+	member := IssueStanding(issue, pods.StepStanding{Phase: phase.Implementing})
+	member.Project, member.Tree = "LEGION", issue
+	records := owedHoldersStore{member: member, rows: []PhaseRow{
+		{Issue: issue, Role: claim.RoleImplementer, Claim: own, StepTask: member.Running[0].Task, StepPlace: member.Running[0].Place.Position, Entry: 1},
+		{Issue: issue, Role: claim.RoleImplementer, Claim: second, StepTask: "a", StepPlace: 1, Entry: 7},
+	}}
+	key := ToldKey{Issue: issue, Audience: AudienceHolder, Agent: "implementer"}
+	holders, err := ReadOwedHolders(t.Context(), nil, records, NewNewsClaims(member, nil), []ToldKey{key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, held := holders[key]
+	if !held || holder.Token != second || holder.Entry != 7 || holder.PlanTask != "a" {
+		t.Fatalf("the unplanned holder = claim %s on entry %d of plan task %q (held %t), want recorded claim %s on entry 7 of task a",
+			holder.Token, holder.Entry, holder.PlanTask, held, second)
 	}
 }

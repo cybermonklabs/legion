@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -15,11 +16,10 @@ import (
 // booted is the daemon's boot (intake.DaemonBooted). It does three things, in this order.
 //
 // First, the upgrade's sweep (sweepMerged): an issue of this project that awaits its merge on a
-// pull request already merged is one the migration moved out of production_check, and the merge
-// that would have closed it will never come again, so the boot closes it as the merge would have
-// (closeMerged) — unless an issue beneath it is still in the workflow, which leaves it where it
-// is to close when the last of them leaves (leave's closeAwaitingMerge), so the deploy suspends no
-// running child under a mass of lingers.
+// pull request already merged is one a release before left there, and the merge will never come
+// again, so the boot takes it as the merge would have (closeMerged): the issue waits in verifying,
+// where its close waits for the issues beneath it and its checks, and no running child is
+// suspended under a mass of lingers. Each issue in verifying is then read again and judged.
 //
 // Second, the status repair (correctStatuses): every issue the daemon works whose recorded
 // Dispatch status is not the status of its phase gets the Dispatch status write that corrects it,
@@ -154,8 +154,9 @@ type phaseOwners struct {
 // tree: a root that arrived from another tree carries one while the tree of its own has still to
 // be opened (record.KeepsSlot).
 // A phase its own terminating fact has already met is given no owner either (PhaseFinished): a
-// merged root stands in merging for as long as the rest of its tree runs, and resuming its merger
-// there would hand it the same phase again at every boot, for days.
+// root whose pull request merged into another issue's branch stands in merging, since that merge
+// moves nothing (record.PullRequest.MergedIntoIssueBase), until a person closes it, and resuming
+// its merger there would hand it the same phase again at every boot, for days.
 // The owner of admitted and of accepting is an architect and no phase worker, so no issue in
 // either is given one. On a root it is the root's own architect, which admission starts with the
 // tree. On a child it is the architect that owns it: its own while that claim holds its role,
@@ -180,8 +181,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 	}
 	owners := phaseOwners{issues: issues, running: record.RunningRoots(issues, facts)}
 	for _, issue := range issues {
-		steps := OpenStepsOf(issue)
-		if len(steps) == 0 || record.OutOfWorkflow(issue.Status) {
+		if len(OpenStepsOf(issue)) == 0 || record.OutOfWorkflow(issue.Status) {
 			continue
 		}
 		root, ok := byKey[issue.Tree]
@@ -203,47 +203,65 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		if finished {
 			continue
 		}
-		// Each running step's worker is an owner of its own, read at the phase its step runs as
-		// (IssueAtStep), two steps of one role among them: two tasks at steps of one role run under
-		// two agents where the plan names two. The worker is the claim that works the step
-		// (taskStepWorker, over one read of the issue's phases rows and one of the plan of its run):
-		// for a plan of several tasks the agent the plan names for the step of its task, else the
-		// claim the record gives the role's step (record.WorkerClaim), so a suspended agent on a step
-		// of another role is found under its own claim, and one claim that works two steps, of one
-		// role or of two, is answered once, for the first.
-		workers, err := e.workersOf(ctx, tx, issue)
+		// Each running step's worker is an owner of its own, on the scope of its step's task at the
+		// phase the step runs as, with the claim and the row of that step (openStepWorkers), so two
+		// tasks of one role each resume their own worker. A suspended agent on a step of another
+		// task or another role is found under its own claim, and one claim that works two steps is
+		// answered once, for the first. The rows and the plan are read only for an issue that holds
+		// a suspended claim of the role of one of those steps, and each owner's run is the one read
+		// of that claim (suspendedRuns).
+		runs, err := e.suspendedRuns(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err
 		}
-		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if len(runs) == 0 {
+			continue
+		}
+		workers, err := e.openStepWorkers(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err
 		}
-		var answered []claim.Token
-		for _, step := range steps {
-			token, err := taskStepWorker(issue, stored, step.Task, step.Role, workers)
-			if err != nil {
-				return phaseOwners{}, err
+		for _, worker := range workers {
+			if run, suspended := runs[worker.Token]; suspended {
+				owners.suspended = append(owners.suspended, suspendedOwner{scope: worker.Scope, root: root, role: worker.Step.Role, token: worker.Token, run: run})
 			}
-			if slices.Contains(answered, token) {
-				continue
-			}
-			answered = append(answered, token)
-			run, err := e.store.RoleRun(ctx, tx, token, issue.Key, step.Role, issue.Generation)
-			if err != nil {
-				return phaseOwners{}, err
-			}
-			if held := run.Claim; held == nil || held.State != supervise.StateSuspended {
-				continue
-			}
-			standing, err := scopeOfStepOn(issue, stored, step)
-			if err != nil {
-				return phaseOwners{}, err
-			}
-			owners.suspended = append(owners.suspended, suspendedOwner{scope: standing, root: root, role: step.Role, token: token, run: run})
 		}
 	}
 	return owners, nil
+}
+
+// suspendedRuns is the run of each stored claim of issue (record.Store.IssueClaims) of the role of
+// one of its open steps (OpenStepsOf) whose claim stands suspended, by token, read in one batch of
+// their runs (record.Store.RoleRuns). Only a stored claim stands suspended, so an issue with none
+// here has no suspended owner, and the boot's read of the owners (suspendedPhaseOwners) reads no
+// rows and no plan of it.
+func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[claim.Token]record.RoleRun, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	open := OpenStepsOf(issue)
+	var keys []record.RoleRunKey
+	for _, held := range claims {
+		if slices.ContainsFunc(open, func(step record.RunningStep) bool { return step.Role == held.Role }) {
+			keys = append(keys, record.RunKey(held.Token, issue, held.Role))
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	runs, err := e.store.RoleRuns(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	maps.DeleteFunc(runs, func(_ claim.Token, run record.RoleRun) bool {
+		return run.Claim == nil || run.Claim.State != supervise.StateSuspended
+	})
+	return runs, nil
 }
 
 // startSuspendedOwner owes owner the start the boot gives a claim the daemon itself suspended,
@@ -278,15 +296,18 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 	return false, e.started(ctx, tx, owner.scope, owner.role, resume, 0, startMarks{resumeTask: true, ruleResume: true, reasserts: true})
 }
 
-// sweepMerged closes every issue of the project that awaits a merge GitHub already reported
-// (booted): the merge of the pull request of its task that merges
-// (record.Store.MergePullRequestRow), whose close is that task's (pullRequestScope), so a merged
-// pull request of another task of its plan closes nothing. Each is re-read before its close: a
-// child's close may have closed the merged issues above it (closeAwaitingMerge), and a root's close
-// lingers the tree its children then close under. A root whose tree still runs is left where it
-// stands by closeMerged, which owns that rule, and the sweep tells nobody of the wait: a restart
-// must not repeat the architect's notice, and a root can now wait for days across many boots.
-// The sweep skips merges into the branches of other issues' pull requests.
+// sweepMerged takes every merge of the project's issues that GitHub already reported while the
+// issue awaited it (booted): the merge of the pull request of its task that merges
+// (record.Store.MergePullRequestRow), which that task takes (pullRequestScope), so a merged pull
+// request of another task of its plan takes nothing. A release before left such an issue in
+// merging, waiting for the issues beneath it, and the boot moves it into verifying, whose close
+// waits for those issues as a term (closeMerged; D16, door 4). Each is re-read before its move: a
+// child's close may have moved the merged issues above it. An issue it moves is told close-waits
+// once, at that move. The sweep skips merges recorded as merges into the branches of other issues'
+// pull requests (record.PullRequest.MergedIntoIssueBase). Then it reads again and judges each
+// issue that stands in verifying (judgeEachVerifying): a read whose row a restart stopped runs
+// again as the durable row it is, and one queued where none stands answers a read the release
+// before never made. Nothing is told again of a wait that stood in verifying before the boot.
 func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
@@ -313,19 +334,32 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if pr.MergedIntoIssueBase {
 			continue
 		}
+		if !issue.Merge.Merged() {
+			// A merge the release before recorded on the pull request's row alone, before the
+			// snapshot's column: the row is the evidence of it, and the snapshot is written from it
+			// as the merge's apply writes it, with the row's merged_at, which a row written before
+			// pull_requests had that column holds none of, so its time stays unknown.
+			if _, err := e.store.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: pr.MergeSHA, Base: pr.Base,
+				Repo: pr.Repo, MergedAt: pr.MergedAt}); err != nil {
+				return err
+			}
+			if issue, err = e.store.Issue(ctx, tx, listed.Key); err != nil || issue == nil {
+				return err
+			}
+		}
 		s, err := e.pullRequestScope(ctx, tx, *issue, *pr)
 		if err != nil {
 			return err
 		}
-		waiting, err := e.closeMerged(ctx, tx, s, pr)
-		if err != nil {
+		if err := e.closeMerged(ctx, tx, s, pr); err != nil {
 			return err
 		}
-		if len(waiting) > 0 {
-			continue
-		}
-		e.logOnCommit(ctx, "workflow: the boot closes an issue whose pull request merged before the upgrade", "issue", issue.Key,
+		e.logOnCommit(ctx, "workflow: the boot takes the merge of an issue whose pull request merged before the upgrade", "issue", issue.Key,
 			"tree", issue.Tree, "pullRequest", pr.Number, "phase", issue.Phase)
 	}
-	return nil
+	issues, err = e.store.Issues(ctx, tx)
+	if err != nil {
+		return err
+	}
+	return e.judgeEachVerifying(ctx, tx, issues)
 }

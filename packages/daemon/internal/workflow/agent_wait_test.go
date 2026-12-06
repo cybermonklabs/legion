@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,7 +33,7 @@ type keyedTask struct {
 // seedKeyed writes version 1 of the owner's plan of key at generation, holding tasks (seedTasks),
 // with the agent of each step named by the base's one rule of a name (record.NameAgents), where
 // each key the steps name holds its own word as its name: so the steps of key k are one agent, k,
-// in every task, and a step with no key is the agent of its own role (record.RoleName). Taking a
+// in every task, and a step with no key is the agent of its own role (claim.RoleAgentName). Taking a
 // key off a step gives that step an agent of its own.
 func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
 	t.Helper()
@@ -47,7 +48,7 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 			}
 		}
 	}
-	named := record.NameAgents(nil, steps, held)
+	named := record.NameAgents(nil, held, nil, steps)
 	seeded := make([]planTask, len(tasks))
 	for i, task := range tasks {
 		seeded[i] = planTask{id: task.id, steps: task.steps, needs: task.needs, state: task.state, place: task.place}
@@ -412,10 +413,9 @@ func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwn
 // m's step, once, at m's phase; and a failed claim of k (failedClaimOf) holds m and leaves a
 // waiting.
 // A completion of k that names no task, which the engine reads as the task of the step k runs, is
-// m's: m is done, and a is not. A running step's agent is the name of the claim that runs it
-// (record.PlaceAgent), which on this plan of several tasks, where claims go by task, is the agent
-// the plan names for the step: so the step k runs is m's, and k's completion comes from k's own
-// claim.
+// m's: m is done, and a is not. The running step's RunsAsAgent names its claim
+// (record.PlaceAgents), which on this plan of several tasks is also the plan's agent name.
+// Thus the step k runs is m's, and k's completion comes from k's own claim.
 //
 // The fault it catches is a reader that gives a step that never started the work of its agent (its
 // control: the issue's read of its running steps without the filter of the wait, so a's step is
@@ -428,7 +428,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Run("its reads, the boot's resume and a failed claim of the implementer", func(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
 		issue := issueOf(t, pool, engine, root.Key)
-		if step, ok := issue.StepOfAgent("k"); !ok || step.Task != "m" || len(issue.Running) != 1 {
+		if at := slices.IndexFunc(issue.Running, func(step record.RunningStep) bool { return step.Agent == "k" }); at < 0 || issue.Running[at].Task != "m" || len(issue.Running) != 1 {
 			t.Fatalf("the running steps of %s = %+v, want m's alone, of agent k: a's step waits", root.Key, issue.Running)
 		}
 
@@ -446,6 +446,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 
 	t.Run("k's completion moves m", func(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
+		// On this multi-task plan k's stored name is also its claim name (RunsAsAgent(true)).
 		completed := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
 			Claim: agentClaim(t, root.Key, "k"), Summary: "done", Commit: "head", HandoffRecord: "k-m", HandoffVersion: 1}
 
@@ -457,17 +458,15 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	})
 }
 
-// The boot's owner of the step of a plan of one task is the claim the role's phases row names, as
-// on a run with no plan rows, whatever agent the plan names for the step: task m, `implementer:k`,
-// the plan's one task, runs at its implementer's step, whose start went to the implementer's own
-// claim (record.ClaimsByTask: a plan of one task reads the role's row). Of the implementer's own
-// claim and k's, both suspended, the boot's resume names the implementer's own, once, at
-// implementing. Its twin of several tasks is TestAStepThatWaitsIsNoRunningStep, whose boot names
-// k's claim.
+// The boot's owner of the step of a plan of one task is the claim that step's phases row names:
+// task m, `implementer:k`, runs at its implementer's step, whose start went to the implementer's
+// own claim (record.PlanStep.RunsAsAgent(false)). Of the implementer's own claim and k's, both
+// suspended, the boot's resume names the implementer's own, once, at implementing. Its twin of
+// several tasks is TestAStepThatWaitsIsNoRunningStep, whose boot names k's claim.
 //
 // The fault it catches is a plan of one task read by the agent its plan names (its control:
-// suspendedPhaseOwners reading taskWorker on a plan of any count of tasks, under which the boot
-// names k, whose claim no start of the step went to).
+// OpenStepWorkers taking its token from Step.Agent instead of ScopeWorker, under which the
+// boot names k, whose claim no start of the step went to).
 func TestTheBootsOwnerOfAPlanOfOneTaskIsTheRolesClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -706,8 +705,9 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 // The faults it catches are: handOnAgents skipping every issue in awaiting_children (its control:
 // `if issue == nil || issue.Phase == phase.AwaitingChildren {` in internal/workflow/run_end.go,
 // under which c stays waiting in (1) and (2)); handOn reading the busy agent off the stored issue
-// (its control: `if _, busy := issue.StepOfAgent(agent); busy {` in internal/workflow/run_end.go,
-// under which handOn logs a hand-on of k to c while b still runs on k in (3), and c's start waits
+// (its control: a check that any running step of the stored issue's Running names agent as its
+// plan agent, RunningStep.Agent, in place of agentBusyIn in internal/workflow/run_end.go, under
+// which handOn logs a hand-on of k to c while b still runs on k in (3), and c's start waits
 // again in waitForAgent); handOnAgents trying only the first waiter of each agent (its control: a
 // map of tried agents in handOnAgents's loop over waiting that skips later waiters of an
 // already-tried agent, under which c stays waiting in (4)); waitForAgent not skipping held

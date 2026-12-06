@@ -363,11 +363,11 @@ func readError(failed error) string {
 // claim the check names (checkedClaim). Its pod is the one the runtime holds for the issue now, so
 // a later pass can tell a decline taken in a pod a relaunch since replaced
 // (pods.IdleDecline.Stands). That claim is told that the release waits for its push
-// (declineMessage). Two claims of one issue can hold one role, a keyed agent and the role's
-// own claim among them, so addressing the role alone could tell the wrong claim. The store
-// queues the message if the work or its recipient differs from the decline on record
-// (store's recordDecline). A read that failed
-// tells nobody, since there is nothing the claim can push on its word; it is a log line and a hold
+// (declineMessage). Two claims of one issue can hold one role, a keyed or numbered agent and
+// the role's own claim among them, so addressing the role alone could tell the wrong claim.
+// The store queues the message if the work or its recipient differs from the decline on record
+// (store's recordDecline). A failed read tells nobody, since there is nothing the claim can push
+// on its word; it is a log line and a hold
 // record, and the decline lets the pass ask again after an hour (pods.DeclineUnreadRetry).
 func (r *outbox) roleDecline(issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
 	pod := ""

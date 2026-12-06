@@ -199,7 +199,8 @@ func TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain(t *testing.
 // and c, d and e wait. b passes: c's reviewer starts and d waits. a passes, on stepRoot's #42 on
 // the issue's branch, which a took: d still waits, for c. c passes: d's tester starts. d passes:
 // e's implementer starts, and the issue stands in implementing. e passes, on its own pull request
-// on its own branch: its retro, since e merges.
+// on its own branch: its merge, with its retro beside it, since e merges and this run walks the
+// retro beside the merge.
 //
 // The fault it catches is a task that starts before its needs are done (its control: needsDone
 // answering true for every task, so c starts at the first step beside a and b, and the assertion
@@ -258,9 +259,9 @@ func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 	seedTaskPRs(t, pool, root.Key, "e")
 	taskMoves(t, pool, engine, root.Key, "e", TriggerImplementationReady, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "e", record.TaskRunning, record.TaskPlace{Kind: record.PlaceRetro})
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Retro || issue.Hold != nil {
-		t.Fatalf("%s after e passed stands in %s (hold %+v), want retro: e is the task that merges", root.Key, issue.Phase, issue.Hold)
+	assertTask(t, tasks, "e", record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge})
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Merging || issue.Hold != nil {
+		t.Fatalf("%s after e passed stands in %s (hold %+v), want merging, with the retro beside it: e is the task that merges", root.Key, issue.Phase, issue.Hold)
 	}
 }
 
@@ -370,65 +371,76 @@ func TestAReadyStartOfAPlanOfOneTaskReadsThePlanTwice(t *testing.T) {
 // changes the steps of the running a and is refused with the one reason that names a, and a keeps
 // the steps it started with: its review approved, a is done at step 2, its last. g, whose need is
 // done, starts and runs its changed steps, its tester's pass moving it to its new review; no tester
-// of k ever starts. Each role's steps name one key, whose agent holds its role's name.
+// of k ever starts. The cases cover the shared keys above and distinct keys for each new agent.
 //
 // The fault it catches is a version that changes what runs (its control: plan.RunningChange taking
 // every change of a running task, under which version 3 is taken and the assertion of the refusal
 // fails).
 func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Implementing)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "g", steps: []string{"tester:g"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
-		planTask{id: "k", steps: []string{"tester:g"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
-		planTask{id: "z", steps: []string{"implementer:a"}, agents: []claim.Agent{"implementer"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
-	apply := applyFacts(t, pool, engine)
-	aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
-	fBlock := keyed(t, "f", "", []string{"implementer:a"}, "g")
-	gChanged := keyed(t, "g", "", []string{"tester:g", "reviewer:ar"}, "a")
-	zBlock := keyed(t, "z", "", []string{"implementer:a"}, "f")
+	for _, tc := range []struct {
+		name                                          string
+		kStep, zStep, fStep, gReviewer, changedTester string
+	}{
+		{"shared keys across tasks", "tester:g", "implementer:a", "implementer:a", "reviewer:ar", "tester:g"},
+		{"distinct keys across tasks", "tester:k", "implementer:z", "implementer:f", "reviewer:gr", "tester:at"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Implementing)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "g", steps: []string{"tester:g"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
+				planTask{id: "k", steps: []string{tc.kStep}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
+				planTask{id: "z", steps: []string{tc.zStep}, agents: []claim.Agent{"implementer"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
+			apply := applyFacts(t, pool, engine)
+			aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
+			fBlock := keyed(t, "f", "", []string{tc.fStep}, "g")
+			gChanged := keyed(t, "g", "", []string{"tester:g", tc.gReviewer}, "a")
+			zBlock := keyed(t, "z", "", []string{tc.zStep}, "f")
 
-	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, aBlock, fBlock, gChanged, zBlock)))
+			mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, aBlock, fBlock, gChanged, zBlock)))
 
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
-	assertTask(t, tasks, "f", record.TaskWaiting, record.TaskPlace{})
-	assertTask(t, tasks, "g", record.TaskWaiting, record.TaskPlace{})
-	assertTask(t, tasks, "z", record.TaskWaiting, record.TaskPlace{})
-	if _, ok := tasks["k"]; ok {
-		t.Fatalf("the plan of %s holds k after version 2 removed it", root.Key)
-	}
-	if got := stepWords(t, pool, engine, root.Key, "g"); !slices.Equal(got, []string{"tester:g", "reviewer:ar"}) {
-		t.Fatalf("task g's steps after version 2 = %v, want tester:g reviewer:ar", got)
-	}
+			tasks := tasksOf(t, pool, engine, root.Key)
+			assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+			assertTask(t, tasks, "f", record.TaskWaiting, record.TaskPlace{})
+			assertTask(t, tasks, "g", record.TaskWaiting, record.TaskPlace{})
+			assertTask(t, tasks, "z", record.TaskWaiting, record.TaskPlace{})
+			if _, ok := tasks["k"]; ok {
+				t.Fatalf("the plan of %s holds k after version 2 removed it", root.Key)
+			}
+			if got, want := stepWords(t, pool, engine, root.Key, "g"), []string{"tester:g", tc.gReviewer}; !slices.Equal(got, want) {
+				t.Fatalf("task g's steps after version 2 = %v, want %v", got, want)
+			}
 
-	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		keyed(t, "a", "", []string{"implementer:a", "tester:g"}), fBlock, gChanged, zBlock))
+			result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
+				keyed(t, "a", "", []string{"implementer:a", tc.changedTester}), fBlock, gChanged, zBlock))
 
-	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("version 3, which changes the steps of the running a, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
-	}
-	if got := stepWords(t, pool, engine, root.Key, "a"); !slices.Equal(got, []string{"implementer:a", "reviewer:ar"}) {
-		t.Fatalf("task a's steps after version 3 was refused = %v, want the steps it started with", got)
-	}
+			if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
+				t.Fatalf("version 3, which changes the steps of the running a, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
+			}
+			if got := stepWords(t, pool, engine, root.Key, "a"); !slices.Equal(got, []string{"implementer:a", "reviewer:ar"}) {
+				t.Fatalf("task a's steps after version 3 was refused = %v, want the steps it started with", got)
+			}
 
-	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
-	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
-	assertTask(t, tasks, "g", record.TaskRunning, stepPlace(1))
-	taskMoves(t, pool, engine, root.Key, "g", TriggerTesterPassed, "")
+			taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+			taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")
+			tasks = tasksOf(t, pool, engine, root.Key)
+			assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
+			assertTask(t, tasks, "g", record.TaskRunning, stepPlace(1))
+			taskMoves(t, pool, engine, root.Key, "g", TriggerTesterPassed, "")
 
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "g", record.TaskRunning, stepPlace(2))
-	if a, g := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "a"), startsOfTask(t, pool, root.Key, claim.RoleReviewer, "g"); len(a) != 1 || len(g) != 1 {
-		t.Fatalf("the reviewer's starts of %s are a's %+v and g's %+v, want a's review, then g's on its changed steps", root.Key, a, g)
-	}
-	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "k"); len(starts) != 0 {
-		t.Fatalf("the tester's starts of k = %+v, want none: k never started", starts)
+			tasks = tasksOf(t, pool, engine, root.Key)
+			assertTask(t, tasks, "g", record.TaskRunning, stepPlace(2))
+			if a, g := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "a"), startsOfTask(t, pool, root.Key, claim.RoleReviewer, "g"); len(a) != 1 || len(g) != 1 {
+				t.Fatalf("the reviewer's starts of %s are a's %+v and g's %+v, want a's review, then g's on its changed steps", root.Key, a, g)
+			}
+			if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "k"); len(starts) != 0 {
+				t.Fatalf("the tester's starts of k = %+v, want none: k never started", starts)
+			}
+		})
 	}
 }
 
@@ -735,7 +747,10 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	if b := tasks["b"].Counts; b.Pass != 1 {
 		t.Fatalf("task b counts %d passes, want 1: its own one return", b.Pass)
 	}
-	capped := "task a: Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted."
+	// The cap prompts the agents of task a and says so before the end of its notice (capPrompted).
+	capped := "task a: Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
+		" Legion prompted the implementer and the reviewer of task a to agree on one list of every finding still open," +
+		" which the implementer records on the issue and closes with one final patch."
 	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != capped {
 		t.Fatalf("the pr-blocked notices of %s = %+v, want the one of review_round_cap naming task a: %q", root.Key, notices, capped)
 	}

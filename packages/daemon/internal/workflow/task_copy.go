@@ -115,12 +115,12 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 // from the plan it reads itself where the caller passed none; a run with no plan rows, and a plan
 // none of whose tasks holds a branch other than the issue's own, name none. The task is the plan
 // task the start names; for a start that names none (a news-only start among them), it is the task
-// of its worker's running step (record.Issue.StepOfAgent) where that step is of the start's role
-// and phase. The worker is the agent of the claim the start names, and for a start that names no
-// claim the agent of the claim the role's phases row names (record.ReadWorkerClaim). A claim that
-// names no agent (claim.Token.Cut), a worker that runs no such step, and an issue the record does
-// not hold select no task; the start is then refused, as is a start whose task the plan does not
-// hold: its branch is unknown.
+// of its worker's running step (record.Issue.StepOfClaimAgent) where that step is of the start's
+// role and phase. The worker is the agent of the claim the start names, and for a start that names
+// no claim the agent of the claim the role's phases row names (record.ReadWorkerClaim). A claim
+// that names no agent (claim.Token.Cut), a worker that runs no such step, and an issue the record
+// does not hold select no task; the start is then refused, as is a start whose task the plan does
+// not hold: its branch is unknown.
 func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key string, start *record.SuperviseRequest, stored *record.StoredPlan) error {
 	if stored == nil {
 		var err error
@@ -150,7 +150,7 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 					return err
 				}
 			}
-			if step, ok := issue.StepOfAgent(tokenAgent(token)); ok && step.Role == start.Role && step.Phase == start.Phase {
+			if step, ok := issue.StepOfClaimAgent(tokenAgent(token)); ok && step.Role == start.Role && step.Phase == start.Phase {
 				id = step.Task
 			}
 		}

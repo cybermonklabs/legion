@@ -442,6 +442,13 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('InboxBody | - | form | if (mode === "columns" && focusInPane())', {
     reason: REASONS[13],
   }),
+  // A step from inside the column reads whether the server has closed the question it shows
+  // (`shownQuestionClosed`) to choose whether the focus goes back to its row first: it draws
+  // nothing, so no box moves with it.
+  ...answers(
+    'InboxBody | - | form | if (id === undefined || byId.get(id)?.kind !== "ask") return …',
+    { reason: REASONS[13] }
+  ),
   ...answers("useReadingViewLanding | - | form | if (!columns)", { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | if (mode === "list") return …', { reason: REASONS[13] }),

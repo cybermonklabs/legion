@@ -82,7 +82,7 @@ func (g *baseGitHub) opens(branch string, pull openPull) {
 // merges, needs d. Their starts gave a the issue's own branch, b legion/<KEY>.b, c legion/<KEY>.c
 // and d legion/<KEY>.d (record.Store.AssignTaskBranch), and a, b, c and d stand at their
 // implementer's step while z waits. The step of completing is of the agent implementer, which the
-// implementer's claim of the issue runs (record.Issue.StepOfAgent); each other step is of an agent
+// implementer's claim of the issue runs (record.Issue.StepOfClaimAgent); each other step is of an agent
 // of its own. So the base of c's pull request is b's branch, d's is its join branch
 // legion/<KEY>.d.join, and a's and b's are the default branch (record.StoredPlan.BaseOf).
 func seedTasksOfBases(t *testing.T, h *harness, key, completing string) {

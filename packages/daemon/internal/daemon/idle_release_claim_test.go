@@ -128,7 +128,7 @@ func TestTheLeftPodStopRowsNameEachLiveClaim(t *testing.T) {
 	worker := mustClaimToken(t, key, claim.RoleImplementer)
 	other := mustClaimToken(t, key, claim.RoleTester)
 	at := time.Now()
-	mark, err := leftPodStopRows(view, workflow.IdleDecision{Close: true, Claims: []record.IssueClaim{
+	mark, err := leftPodStopRows(view, workflow.IdleDecision{Close: true, Claims: []store.ReleasedClaim{
 		{Token: worker, Role: claim.RoleImplementer}, {Token: other, Role: claim.RoleImplementer},
 	}}, at, at, "")
 	if err != nil || len(mark.Rows) != 3 {
@@ -165,7 +165,7 @@ func TestACancelledReleaseResumesEachClaimByItsToken(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := rig.st.ReleaseSuspendedClaim(ctx, "legion", rig.issue.Key, claim.RoleImplementer, boundary); err != nil {
+	if err := rig.st.ReleaseSuspendedClaim(ctx, "legion", rig.issue.Key, rig.token, boundary); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rig.st.CancelIssueRelease(ctx, "legion", rig.issue.Key, rig.runner.releaseResume(rig.issue.Key, rig.issue.Tree),

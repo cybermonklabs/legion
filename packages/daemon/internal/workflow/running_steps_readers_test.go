@@ -81,7 +81,7 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 //   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
 //     which phaseWorkerRecord's guard shares);
 //   - the stranded-claim report names each step's failed claim (Stranded);
-//   - a promotion brings back each step's role (PromotedOwners);
+//   - a promotion brings back each step's worker (OpenStepWorkers);
 //   - the idle release keeps each step's claim under its phase reminder (idlePhaseOpen).
 //
 // An issue of one task reaches its one role on each path, since the steps of an issue of one

@@ -540,14 +540,14 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, worke
 
 // taskPull is the pull request of a started step's task as the start's caller has it. A caller
 // that read that row in its transaction to judge its move hands its read on (readPull), and the
-// start's task names that row (standingPart) with no read of its own: a transition (whether the
+// start's task names that row (standingPart) with no read of its own: a transition and the release
+// of a parent held before its retro, through the part of a move they share (startMove: whether the
 // move needs a pull request, the review round, whether GitHub merged it), the retry of a held phase
 // and the restart of a stopped task (the guard of open children, which holds no start once the
 // pull request merged), a hold on open children and the return from it. A task's first start
 // names none, as the move out of admitted never named one, and hands readPull(nil) (startReady).
 // Every other start has read none (the zero taskPull), and its standing reads the row: the start
-// after a wait for the join of its task's needs or for its agent, the start of a held retro, and
-// every resume.
+// after a wait for the join of its task's needs or for its agent, and every resume.
 type taskPull struct {
 	row  *record.PullRequest
 	read bool
@@ -624,14 +624,14 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:
-		at.lines = lines + stepsLine(words, w.Merges)
+		at.lines = lines + stepsLine(words, w.Merges, w.RetroBesideMerge)
 		return at, nil
 	case record.PlaceRetro:
-		at.lines, at.owners = lines+stepsLine(words, w.Merges), ownersText(strings.TrimSpace(w.Text))
+		at.lines, at.owners = lines+stepsLine(words, w.Merges, w.RetroBesideMerge), ownersText(strings.TrimSpace(w.Text))
 		return at, nil
 	}
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
-	lines += stepsLine(words, w.Merges)
+	lines += stepsLine(words, w.Merges, w.RetroBesideMerge)
 	if place.Position == 1 {
 		lines += startsFrom(w.Needs) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
 	}
@@ -728,9 +728,11 @@ func pullRequestBase(base string) string {
 // as its plan writes them (plan.Words), in the order they run, each at its place from 1
 // (Walk.Steps). Where merges, the task is the one that merges (Walk.Merges), whose line ends with
 // Legion's retro and merge after its last step, and so does this line:
-// ` Steps: 1 <role>, 2 <role>, … then Legion's retro and merge.` Any other task is done when its
-// last step passes, and its line ends there.
-func stepsLine(words []string, merges bool) string {
+// ` Steps: 1 <role>, 2 <role>, … then Legion's retro and merge.` A run of the retro beside the
+// merge (besideMerge) ends it ` then Legion's merge, with Legion's retro beside it.`: the last
+// step's pass starts both, and the merge waits for no retro. Any other task is done when its last
+// step passes, and its line ends there.
+func stepsLine(words []string, merges, besideMerge bool) string {
 	named := make([]string, len(words))
 	for i, word := range words {
 		named[i] = fmt.Sprintf("%d %s", i+1, word)
@@ -738,7 +740,11 @@ func stepsLine(words []string, merges bool) string {
 	if !merges {
 		return fmt.Sprintf(" %s: %s.", stepsLabel, strings.Join(named, ", "))
 	}
-	return fmt.Sprintf(" %s: %s then Legion's retro and merge.", stepsLabel, strings.Join(named, ", "))
+	after := "Legion's retro and merge"
+	if besideMerge {
+		after = "Legion's merge, with Legion's retro beside it"
+	}
+	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, strings.Join(named, ", "), after)
 }
 
 // startsFrom is what the first step of a task is told of the tasks the task needs (Walk.Needs),

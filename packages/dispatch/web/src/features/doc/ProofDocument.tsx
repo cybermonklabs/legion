@@ -1,5 +1,9 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import type { AnchoredBlockHost } from "@legion/proof-editor";
+import { quoteAnchor } from "@legion/proof-editor/display";
+import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
+import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -21,7 +25,13 @@ import {
 } from "../../api/client";
 import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { Artifact, AskWithTrees, AuthenticatedUser, Version } from "../../api/types";
+import type {
+  Artifact,
+  AskWithTrees,
+  AuthenticatedUser,
+  RequirementCoverage,
+  Version,
+} from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
@@ -60,14 +70,13 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskBlockCard } from "./AskBlockCard";
-import type { AnchoredBlockHost } from "./ask-block";
+import type { RequirementBlockHost } from "./ask-block";
 import { ChangeView } from "./ChangeView";
-import type { ConnectionState, DocumentConnection } from "./connection";
-import { colorForLogin } from "./connection";
+import { type ConnectionState, colorForLogin } from "./connection";
+import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
-import { bindRemoteMarks } from "./editor";
 import type { Highlight } from "./highlight";
 import {
   blockOffsets,
@@ -77,11 +86,9 @@ import {
   selectionBarKindFor,
 } from "./marks";
 import { NameVersionDialog } from "./NameVersionDialog";
-import type { PendingState } from "./pending-sync";
 import { createPendingWaiter } from "./pending-waiter";
-import { quoteAnchor } from "./quote-anchor";
 import { refocusWhenSettled } from "./refocus-when-settled";
-import { FRAGMENT_NAME } from "./roots";
+import { RequirementMarks } from "./requirement-marks";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
@@ -222,6 +229,8 @@ export interface ProofDocumentProps {
   artifact: Artifact;
   highlight: Highlight | undefined;
   highlightTerm?: string;
+  /** Enables the insert and table menus, and uploads files into this document. */
+  insertMenus?: boolean;
   isClosed: boolean;
   owner: MarginOwner;
   showDiff: boolean;
@@ -245,6 +254,17 @@ export interface ProofDocumentProps {
    *  tells its host, which shows the question's card instead. */
   onUnavailable?(reason: string): void;
   onVersionChange(version: number | null): void;
+  /** The live spec's coverage read, whose marks each requirement block carries in the slots of
+   *  its own node view (`requirement-marks.tsx`): `requirements` is `undefined` while the read is
+   *  out and after it failed, and then no block draws a mark. The Spec panel alone passes it.
+   *  Passing it at all is what gives the editor's requirement blocks their slots, so it is fixed
+   *  for the life of a mount: a new read redraws the marks and builds no new editor. Nothing is
+   *  drawn while a `version` is shown. */
+  requirementCoverage?: {
+    readonly requirements: readonly RequirementCoverage[] | undefined;
+  };
+  /** Uses Yjs history for Undo and Redo in this live editor. */
+  sharedUndo?: boolean;
   /** Where this document is drawn. `page` (default) is the document's own page, which claims the
    *  page-level singletons: the margin's document registration, the `document` keymap scope, the
    *  `dispatch-search` highlight registry, the Open-decisions navigator, the version toolbar and
@@ -294,6 +314,7 @@ export function ProofDocument({
   artifact,
   highlight,
   highlightTerm = "",
+  insertMenus = false,
   isClosed,
   owner,
   onAskAnswered,
@@ -302,6 +323,8 @@ export function ProofDocument({
   onToolbarChange,
   onUnavailable,
   onVersionChange,
+  requirementCoverage,
+  sharedUndo = false,
   showDiff,
   surface = "page",
   user,
@@ -329,6 +352,11 @@ export function ProofDocument({
   // The thread the host draws below one block, and the mark it highlights: both are read through
   // refs by the editor's own effects, so a host that re-renders rebuilds nothing.
   const [anchoredHost, setAnchoredHost] = useState<AnchoredBlockHost | undefined>(undefined);
+  // The requirement blocks' slots the coverage marks are drawn in, as the editor's node views
+  // publish them. Whether its blocks have slots is the one thing the editor's effect reads of the
+  // coverage, so a new read redraws the marks and rebuilds nothing.
+  const [requirementHosts, setRequirementHosts] = useState<readonly RequirementBlockHost[]>([]);
+  const hasRequirementSlots = requirementCoverage !== undefined;
   const anchoredBlockId = anchoredThread?.blockId;
   const activeMarkId = anchoredThread?.markId ?? undefined;
   const activeMarkIdRef = useRef(activeMarkId);
@@ -388,10 +416,11 @@ export function ProofDocument({
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
   // The repair replaces this document, so it uploads under the document's own name whatever the
   // picked file is called; a closed issue takes none.
-  const repairUpload = useArtifactUpload(
-    owner.kind === "issue" ? { issue: owner.key } : { project: owner.project },
-    { name: artifact.name, refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null }
-  );
+  const uploadOwner = owner.kind === "issue" ? { issue: owner.key } : { project: owner.project };
+  const repairUpload = useArtifactUpload(uploadOwner, {
+    name: artifact.name,
+    refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null,
+  });
   const [admission, setAdmission] = useState<AdmissionBlock | undefined>(undefined);
   // Set while an admission is blocked: admits again, once the next read of the text succeeds.
   const readmitRef = useRef<(() => void) | undefined>(undefined);
@@ -939,8 +968,9 @@ export function ProofDocument({
           async (error: unknown) => {
             if (isArtifactNotFound(error)) {
               try {
+                // The transport this admission is loading beside the read (`loadTransport`).
                 const { deletePendingEdits } = await importWhenOnline(
-                  () => import("./pending-edits")
+                  () => import("@legion/proof-editor/transport")
                 );
                 await deletePendingEdits(artifact.id);
               } catch (deleteError) {
@@ -1103,6 +1133,11 @@ export function ProofDocument({
                   anchoredBlockId === undefined
                     ? undefined
                     : { blockId: anchoredBlockId, onHostChange: setAnchoredHost },
+                // The requirement blocks' slots, which the Spec panel's live spec draws the
+                // coverage marks in. Every other document passes none.
+                requirementSlots: hasRequirementSlots
+                  ? { onHostsChange: setRequirementHosts }
+                  : undefined,
                 // The open document's own reference, never a version's: a pointer names a block
                 // of the document by it, so the editor refuses one to a block of a type the
                 // pointer's attribute does not allow.
@@ -1130,6 +1165,7 @@ export function ProofDocument({
                     editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
                   );
                 },
+                undo: sharedUndo ? "shared" : "local",
                 ydoc: connection.doc,
               })
                 .then((handle) => {
@@ -1172,10 +1208,12 @@ export function ProofDocument({
     documentRef,
     focusInEditor,
     followBlockHash,
+    hasRequirementSlots,
     loadTransport,
     page,
     pendingWaiter,
     queryClient,
+    sharedUndo,
     whenSent,
   ]);
 
@@ -1378,6 +1416,13 @@ export function ProofDocument({
           This document could not load: {shownLoadError}
         </p>
       )}
+      {insertMenus && page ? (
+        <DocumentInsertions
+          editor={editorHandle}
+          enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit" && version === undefined}
+          owner={uploadOwner}
+        />
+      ) : null}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the
       editor already handles keyboard activation of its own links. */}
       <article
@@ -1392,6 +1437,12 @@ export function ProofDocument({
         {anchoredThread === undefined || anchoredHost === undefined
           ? null
           : createPortal(anchoredThread.children, anchoredHost.slot, String(anchoredHost.key))}
+        {version === undefined && requirementCoverage !== undefined ? (
+          <RequirementMarks
+            hosts={requirementHosts}
+            requirements={requirementCoverage.requirements}
+          />
+        ) : null}
         {/* The editor paints the body itself and draws its references as decorations: why the
             renderer has no mount here is the reading list's `document-body`
             (`DISPATCH_READING_SURFACES`). */}

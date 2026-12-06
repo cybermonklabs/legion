@@ -90,7 +90,7 @@ func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 			corpus:   filepath.Join(tree, "pmdoc", "testdata", "corpus"),
 			fixtures: filepath.Join(tree, "text", "testdata"),
 			manifest: currentManifest,
-			// The current page sends schema_creatable (packages/dispatch/web/src/features/doc/connection.ts).
+			// The current page sends schema_creatable (packages/proof-editor/src/transport.ts, createDocumentConnection).
 			page: currentManifest.page(true),
 		},
 	}
@@ -205,8 +205,9 @@ func (m blockManifest) creates(element elementVersions) bool {
 }
 
 // pageParameters is what a build's page presents when it opens a document socket
-// (features/doc/connection.ts): the query its provider's websocket carries, and the token its
-// provider authenticates with, which is the schema version alone.
+// (packages/proof-editor/src/transport.ts, createDocumentConnection): the query its provider's
+// websocket carries, and the token its provider authenticates with, which is the schema version
+// alone.
 type pageParameters struct {
 	query url.Values
 	token string
@@ -345,7 +346,7 @@ func (b *twoBuilds) fleet(t *testing.T) fleetNumbers {
 // A reader that predates the admission - its manifest names no nodes - knows no fleet: it
 // compares the page's token, which is the page's schema version alone, with its own version, and
 // answers read-only when they differ (the socket's token in
-// packages/dispatch/web/src/features/doc/connection.ts).
+// packages/proof-editor/src/transport.ts, createDocumentConnection).
 // So a release that raises the manifest version makes every page of the newer build read-only on
 // a process of the older one until the older build is gone, whatever the elements are creatable
 // from.

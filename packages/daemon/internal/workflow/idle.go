@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -247,9 +248,16 @@ type IdleDecision struct {
 	// out: each live claim of its pod, named in Claims, is suspended for the daemon, as the
 	// issue's departure suspended it, and the issue's Sandbox goes with its pod and its disk
 	// (record.IssueSuspend). It is never set with Release.
-	Close  bool
-	Hold   IdleHold
-	Claims []record.IssueClaim
+	Close bool
+	Hold  IdleHold
+	// Claims is the live claims a release or a close suspends, each by its token beside the role it
+	// holds (store.ReleasedClaim), in the order the view read them: the claim token a release or a
+	// close stops, so a role that holds two claims — a numbered agent `<role>-<n>` of it beside the
+	// role's own claim, or the agents two tasks of a plan of several tasks name for it
+	// (record.WorkerClaim) — has an entry for each, and each stop and release row names its own
+	// claim (record.SuperviseClaimNamed) rather than the role's own token alone. A pod no claim owns
+	// has none, as it has no role.
+	Claims []store.ReleasedClaim
 	// Read is a release by UnownedPodRelease, or a close by LeftPodClose, of a pod in which no role
 	// process runs, whose disk the release or the close deletes and no read has shown clean: the
 	// daemon has the pod's launcher read the workspace first (runtime.PodWorkspaceReader,
@@ -262,6 +270,17 @@ type IdleDecision struct {
 	// `async-job`, `claude-background-task`), which is what tells an operator reading the hold
 	// whether a pod is kept by a subagent or by a background job. Every other hold leaves it nil.
 	HoldKinds []string
+}
+
+// Roles is the role each of the decision's suspended claims holds (Claims), in the view's order,
+// which the workspace check reads to find the claim it tells (checkOf, checkClaim) and the close
+// records as its CloseRoles.
+func (d IdleDecision) Roles() []claim.Role {
+	roles := make([]claim.Role, len(d.Claims))
+	for i, c := range d.Claims {
+		roles[i] = c.Role
+	}
+	return roles
 }
 
 // TurnsOnKeptVolume is whether a decision UnownedPodRelease made with pods.IdleView.KeptVolume
@@ -429,8 +448,12 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	// and the silence sweep does not nudge a role whose completion stands, so a past-due wake such
 	// a claim reported would hold the pod until the issue left its phase.
 	open := IdleOpenSteps(view)
+	var rows []record.PhaseRow
+	if len(open) > 0 {
+		rows = idlePhaseRows(view)
+	}
 	for _, c := range view.Claims {
-		if !c.Live() || !idlePhaseOpen(view, open, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
+		if !c.Live() || !idlePhaseOpenOn(view, open, rows, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
 			c.ServingEntry, c.RowEntry, c.RowCompleted, c.MergeForwardHeld, c.MergedInMerging) {
 			continue
 		}
@@ -654,11 +677,14 @@ func leftPodStops(view pods.IdleView) IdleDecision {
 	return IdleDecision{Close: true, Claims: claims}
 }
 
-func liveReleaseClaims(view pods.IdleView) []record.IssueClaim {
-	var live []record.IssueClaim
+// liveReleaseClaims is each live claim of view's pod (pods.IdleClaim.Live), by its token beside
+// the role it holds, in the order the view read them: the claims a release (IdleRelease) or a
+// close (leftPodStops) suspends (IdleDecision.Claims).
+func liveReleaseClaims(view pods.IdleView) []store.ReleasedClaim {
+	var live []store.ReleasedClaim
 	for _, c := range view.Claims {
 		if c.Live() {
-			live = append(live, record.IssueClaim{Token: c.Token, Role: c.Role})
+			live = append(live, store.ReleasedClaim{Token: c.Token, Role: c.Role})
 		}
 	}
 	return live
@@ -844,32 +870,59 @@ func IdleOpenSteps(view pods.IdleView) []record.RunningStep {
 	return OpenStepsOf(record.IssueStanding(view.Issue, view.StepStanding))
 }
 
-// IdleStepWorker is the claim of the worker of step, one of IdleOpenSteps of view: the agent the
-// plan names for step on a plan of several tasks, byAgent then true, and otherwise the claim the
-// record gives step's role over the role's phases row the view reads (record.StepWorkerClaim,
-// pods.IdleView.Phases): the claim the row names while it runs a step, and the role's own token
-// otherwise. The idle release's reminder hold (idlePhaseOpen) and the workspace check's claim
-// (internal/daemon's checkClaim) read it alike.
+// IdleStepWorker is the claim of the worker of step, one of IdleOpenSteps of view, by the one rule
+// of the worker of a running step (record.StepWorkerOfRunning) over the issue's phases rows the
+// view reads (pods.IdleView.Phases, idlePhaseRows): the claim step's own row names where it
+// stands, and otherwise the claim step runs as (record.RunningStep.RunsAsAgent: on a plan of
+// several tasks the agent the plan names for step, whatever its name; the owner's for its step and
+// its retro). byAgent is whether the plan holds several tasks (pods.RunningRow.ByTask), where the
+// agent of a step can hold a claim of another role than the step's. The idle release's reminder
+// hold (idlePhaseOpen) and the workspace check's claim (internal/daemon's checkClaim) read it
+// alike.
 func IdleStepWorker(view pods.IdleView, step record.RunningStep) (claim.Token, bool, error) {
-	row := view.Phases[step.Role]
-	return record.StepWorkerClaim(view.Project, view.Issue, step,
-		[]record.PhaseRow{{Issue: view.Issue, Role: step.Role, Claim: row.Claim, StepTask: row.StepTask}})
+	worker, err := record.StepWorkerOfRunning(view.Project, view.Issue, step, idlePhaseRows(view))
+	return worker, idleClaimsByTask(view), err
+}
+
+// idlePhaseRows is the issue's phases rows as the view reads them (pods.IdleView.Phases), each
+// with what the worker of a step is read from (record.StepWorkerOfRunning): its role, the claim it
+// names, the step it runs and its entry.
+func idlePhaseRows(view pods.IdleView) []record.PhaseRow {
+	rows := make([]record.PhaseRow, len(view.Phases))
+	for i, p := range view.Phases {
+		rows[i] = record.PhaseRow{Issue: view.Issue, Role: p.Role, Claim: p.Claim, StepTask: p.StepTask, StepPlace: p.StepPlace, Entry: p.Entry}
+	}
+	return rows
+}
+
+// idleClaimsByTask is whether the plan of the view's run holds several tasks, as its running rows
+// say (pods.RunningRow.ByTask, which every row of one run holds alike, record.IssueStanding).
+func idleClaimsByTask(view pods.IdleView) bool {
+	return len(view.Running) > 0 && view.Running[0].ByTask
 }
 
 // idlePhaseOpen is whether the claim is the worker of one of open (IdleOpenSteps), serving the
 // current generation as the owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
 // supervise.Claim.ServingAt): the one shape of claim whose phase reminder holds a pod. The worker
-// of each open step is IdleStepWorker's; where the plan names no agent for the step, only a claim
-// of the step's role is its worker. A reminder due on another claim of that role holds no pod. A
-// retro after a close arms the reminder too (api's owedBy owes "the retro after the close of
-// <KEY>"), but its issue is done, so it has no step that takes work (OpenStepsOf) and its reminder
-// holds no pod: its agent is released once its turn ends, for a message to its role to wake it.
+// of each open step is IdleStepWorker's, over the view's rows read once; where the plan holds one
+// task or none, only a claim of the step's role is its worker. A reminder due on another claim of
+// that role holds no pod. A retro after a close arms the reminder too (api's owedBy owes "the retro
+// after the close of <KEY>"), but its issue is done, so it has no step that takes work
+// (OpenStepsOf) and its reminder holds no pod: its agent is released once its turn ends, for a
+// message to its role to wake it.
 func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, c pods.IdleClaim) bool {
-	if c.ServingGeneration != view.Generation {
+	return idlePhaseOpenOn(view, open, idlePhaseRows(view), c)
+}
+
+// idlePhaseOpenOn is idlePhaseOpen over the full phases rows already read for the decision, so
+// the release converts the view's rows once rather than once for every live claim.
+func idlePhaseOpenOn(view pods.IdleView, open []record.RunningStep, rows []record.PhaseRow, c pods.IdleClaim) bool {
+	if c.ServingGeneration != view.Generation || len(open) == 0 {
 		return false
 	}
+	byAgent := idleClaimsByTask(view)
 	for _, step := range open {
-		worker, byAgent, err := IdleStepWorker(view, step)
+		worker, err := record.StepWorkerOfRunning(view.Project, view.Issue, step, rows)
 		if err == nil && (byAgent || step.Role == c.Role) && worker == c.Token {
 			return true
 		}

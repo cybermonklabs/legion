@@ -1,11 +1,12 @@
-/** What the **Referenced by** panel draws over one fixed answer: a block of another document
+/** @stack stub
+ *  What the **Referenced by** panel draws over one fixed answer: a block of another document
  *  citing a block, two paragraphs of one document citing an issue, and a comment citing two
  *  blocks of the document on screen - each as a row linked to the block it cites.
  *
  *  Every row here reads what the page draws, so each runs against a recording rather than
- *  against a harness (packages/dispatch/README.md, "The stubbed layer"). The rows that edit a
- *  document or a comment and then read the link again - the pinned link, the upload, and the
- *  three that wait on a live event - stayed in `block-references.e2e.ts`.
+ *  against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows that
+ *  edit a document or a comment and then read the link again - the pinned link, the upload, and
+ *  the three that wait on a live event - stayed in `block-references.e2e.ts`.
  */
 import { expect } from "@playwright/test";
 

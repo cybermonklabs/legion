@@ -13,7 +13,7 @@ import (
 )
 
 // Of a plan of several tasks, the notice that a task's pull request is missing names the topic of
-// the agent that works that task's implementer step (implementerWorker), not the agent the role's
+// the agent that works that task's implementer step (rowWorker), not the agent the role's
 // phases row now names. LEGION-208's tasks a and b stand at their implementer's steps under two
 // agents (impl-a and impl-b); b's implementer completed at head-b, and a's started since, so the
 // implementer's row now is a's, which names impl-a. Where GitHub shows no open pull request on b's
@@ -22,13 +22,12 @@ import (
 // in the notice kind pull-request-missing, to tell the implementer on impl-b's topic, and the
 // notice names impl-a's nowhere.
 //
-// The faults it catches are the notice naming the claim of the implementer's row now (its
-// controls: in internal/workflow/pullrequest.go, line 1089 of pullRequestMissing, `worker, err :=
-// implementerWorker(issue, row)` read as `rows, err := e.store.Phases(ctx, tx, issue.Key)`, `if err
-// != nil { return intake.Result{}, err }` and `worker, err := implementerWorker(issue,
-// record.PhaseRowOf(rows, claim.RoleImplementer))`, under which the first subtest names impl-a;
-// and the same three lines in place of line 1112 of tellPullRequestAtAnotherHead, with `return err`
-// for the return, under which the second names impl-a).
+// The faults it catches are the notices naming the claim of the implementer's row now. In
+// pullRequestMissing, replace `rowWorker(issue, claim.RoleImplementer, row)` with a read of
+// `e.store.Phases(ctx, tx, issue.Key)` followed by
+// `rowWorker(issue, claim.RoleImplementer, record.PhaseRowOf(rows, claim.RoleImplementer))`,
+// returning any read error. The first subtest then names impl-a. The same mutation in
+// tellPullRequestAtAnotherHead makes the second subtest name impl-a.
 func TestAMissingPullRequestNamesTheTopicOfItsOwnTasksImplementer(t *testing.T) {
 	t.Parallel()
 	const repo, branch = "sjawhar/legion", "legion/LEGION-208.b"

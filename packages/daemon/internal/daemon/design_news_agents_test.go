@@ -106,8 +106,8 @@ func TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews(t *testing.T) {
 //
 // The fault it catches is a news-only start weighed against its role's row now, under which p's
 // start finishes without acting, since p was given entry 1 and that row names entry 2, and p's
-// claim is handed no task (its control: startNewsOf reading r.phaseRowAt(ctx, issue.Key,
-// payload.Role, "", 0) in place of r.startPhaseRow(ctx, issue, payload)).
+// claim is handed no task (its control: startPhaseRow returning record.PhaseRowOf(rows, start.Role)
+// instead of step.RowOf(rows), under which p is weighed against task b's entry).
 func TestANewsOnlyStartIsWeighedAgainstTheEntryOfItsOwnStep(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)

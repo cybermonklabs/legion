@@ -19,8 +19,8 @@ func TestAPhaseReminderIsArmedOnlyForTheClaimTheStepNames(t *testing.T) {
 	const keyed, own = claim.Token("legion-legion-legion-209-implementer"), claim.Token("legion-legion-legion-209-tester")
 	unnamed := pods.IdleView{Issue: "LEGION-209", Project: "legion", StepStanding: pods.StepStanding{Phase: phase.Testing}, Generation: 3}
 	named, stepless := unnamed, unnamed
-	named.Phases = map[claim.Role]pods.IdlePhase{claim.RoleTester: {Claim: keyed, StepTask: "a"}}
-	stepless.Phases = map[claim.Role]pods.IdlePhase{claim.RoleTester: {Claim: keyed}}
+	named.Phases = []pods.IdlePhase{{Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2}}
+	stepless.Phases = []pods.IdlePhase{{Role: claim.RoleTester, Claim: keyed}}
 	for _, c := range []struct {
 		name  string
 		view  pods.IdleView

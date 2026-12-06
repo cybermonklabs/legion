@@ -822,17 +822,22 @@ func endIdleHolds(ctx context.Context, st *store.Store, project, issue string, l
 //
 // It answers whether this call wrote the record. The release line follows the record's first
 // write, so a retry whose record was already written logs no second line.
-func (r *outbox) recordPodRelease(ctx context.Context, issue string, release int64, generation uint64, suspended []claim.Role) (bool, error) {
+func (r *outbox) recordPodRelease(ctx context.Context, issue string, release int64, generation uint64, suspended []store.ReleasedClaim) (bool, error) {
 	if r.supervisor == nil || r.supervisor.store == nil {
 		return true, nil
 	}
 	roles := make([]string, 0, len(suspended))
-	for _, role := range suspended {
-		roles = append(roles, string(role))
+	claims := make([]string, 0, len(suspended))
+	for _, c := range suspended {
+		if c.Role != "" && !slices.Contains(roles, string(c.Role)) {
+			roles = append(roles, string(c.Role))
+		}
+		claims = append(claims, string(c.Token))
 	}
 	slices.Sort(roles)
+	slices.Sort(claims)
 	_, wrote, err := r.supervisor.store.RecordPodRelease(ctx, store.PodRelease{
-		Project: r.project, Issue: issue, Generation: generation, Roles: roles,
+		Project: r.project, Issue: issue, Generation: generation, Roles: roles, Claims: claims,
 		At: time.Now().UTC(), Release: release, WakeTask: workflow.ReleasedWakeTask,
 	})
 	return wrote, err
@@ -949,7 +954,7 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 	for i, c := range decision.Claims {
 		named, err := record.SuperviseClaimNamed(view.Project, view.Issue, c.Role, c.Token)
 		if err != nil {
-			return store.IdleReleaseMark{}, fmt.Errorf("name the claim %s's release stops: %w", view.Issue, err)
+			return store.IdleReleaseMark{}, fmt.Errorf("name the claim %s's release suspends for its %s: %w", view.Issue, c.Role, err)
 		}
 		if err := rows.add(record.SuperviseRequest{Op: "release", Tree: view.Tree, Role: c.Role, Claim: named,
 			Generation: view.Generation, Reason: "the issue's pod has been idle for the release period"}, i == 0); err != nil {
@@ -968,14 +973,14 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 // claim that works the first of the steps that take work of view's issue, in task id order
 // (workflow.IdleOpenSteps, workflow.IdleStepWorker). If no step's worker is live, it answers the
 // first claim in live. Two live claims may hold one role, and only the claim of an open step does
-// its work. The returned role is the claim's own (record.IssueClaim.Role).
-func checkClaim(view pods.IdleView, live []record.IssueClaim) record.IssueClaim {
+// its work. The returned role is the claim's own (store.ReleasedClaim.Role).
+func checkClaim(view pods.IdleView, live []store.ReleasedClaim) store.ReleasedClaim {
 	for _, step := range workflow.IdleOpenSteps(view) {
 		worker, _, err := workflow.IdleStepWorker(view, step)
 		if err != nil {
 			continue
 		}
-		if i := slices.IndexFunc(live, func(c record.IssueClaim) bool { return c.Token == worker }); i >= 0 {
+		if i := slices.IndexFunc(live, func(c store.ReleasedClaim) bool { return c.Token == worker }); i >= 0 {
 			return live[i]
 		}
 	}
@@ -985,7 +990,7 @@ func checkClaim(view pods.IdleView, live []record.IssueClaim) record.IssueClaim 
 // checkOf is the workspace check a role's shim reads for view (record.IssueWorkspaceCheck): read
 // through checkClaim's claim, which it names where that is not its role's own token
 // (record.SuperviseClaimNamed).
-func checkOf(view pods.IdleView, live []record.IssueClaim) (record.IssueWorkspaceCheck, error) {
+func checkOf(view pods.IdleView, live []store.ReleasedClaim) (record.IssueWorkspaceCheck, error) {
 	told := checkClaim(view, live)
 	named, err := record.SuperviseClaimNamed(view.Project, view.Issue, told.Role, told.Token)
 	if err != nil {
@@ -1034,10 +1039,7 @@ func leftPodCloseRows(view pods.IdleView, decision workflow.IdleDecision, now ti
 		if check, err = checkOf(view, decision.Claims); err != nil {
 			return store.IdleReleaseMark{}, err
 		}
-		check.CloseRoles = make([]claim.Role, 0, len(decision.Claims))
-		for _, c := range decision.Claims {
-			check.CloseRoles = append(check.CloseRoles, c.Role)
-		}
+		check.CloseRoles = decision.Roles()
 	}
 	check.TurnStart = view.NewestTurnStart()
 	rows := markRows{issue: view.Issue, act: "close", now: now}
@@ -1095,7 +1097,7 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 	for _, c := range decision.Claims {
 		named, err := record.SuperviseClaimNamed(view.Project, view.Issue, c.Role, c.Token)
 		if err != nil {
-			return store.IdleReleaseMark{}, fmt.Errorf("name the claim %s's pod close stops: %w", view.Issue, err)
+			return store.IdleReleaseMark{}, fmt.Errorf("name the claim %s's close suspends for its %s: %w", view.Issue, c.Role, err)
 		}
 		if err := rows.add(record.SuperviseRequest{Op: "suspend", Tree: view.Tree, Role: c.Role, Claim: named,
 			Generation: view.Generation, Reason: reason, TurnStart: fence}, false); err != nil {

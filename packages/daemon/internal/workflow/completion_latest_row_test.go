@@ -68,7 +68,7 @@ func TestALateCompletionOfAKeyOfTwoRolesIsJudgedOnTheStepItRanLast(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue, stored := twoRoleKeyIssue(t)
-			if _, runs := issue.StepOfAgent("tester"); runs {
+			if _, runs := issue.StepOfClaimAgent("tester"); runs {
 				t.Fatalf("%s's agent tester runs a step now: %+v", roundKey, issue.Running)
 			}
 			rows := []record.PhaseRow{

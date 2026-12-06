@@ -14,30 +14,31 @@ import (
 )
 
 // The claim of a role's worker is the claim its row names while that row runs a step of the
-// issue's plan: a keyed agent on its second step works the tester's step in the claim it started
-// on its first. Every other row gives the role's own token: a row a new generation cleared, a row
-// of the release before with no claim on it, a row naming another project's claim (a row of that
-// project's issue on a shared database, whose claim this daemon does not run), and a role with no
-// row at all.
+// issue's plan: a second agent of the tester role works the tester's step in its own numbered
+// claim, `…-tester-2`, the one its row names beside the tester's own token. Every other row gives
+// the role's own token: a row a new generation cleared, a row of the release before with no claim
+// on it, a row naming another project's claim (a row of that project's issue on a shared database,
+// whose claim this daemon does not run), and a role with no row at all.
 func TestWorkerClaimIsTheClaimOfTheRolesStep(t *testing.T) {
 	t.Parallel()
-	const keyed claim.Token = "legion-legion-infra-12-implementer"
+	const second claim.Token = "legion-legion-infra-12-tester-2"
 	const own claim.Token = "legion-legion-infra-12-tester"
+	const implementer claim.Token = "legion-legion-infra-12-implementer"
 	for _, tc := range []struct {
 		name string
 		rows []PhaseRow
 		want claim.Token
 	}{
-		{name: "the row of a step names its agent's claim", want: keyed,
-			rows: []PhaseRow{{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: keyed}, {Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Claim: keyed}}},
+		{name: "the row of a step names its agent's claim", want: second,
+			rows: []PhaseRow{{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: implementer}, {Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Claim: second}}},
 		{name: "a row a new generation cleared", want: own,
-			rows: []PhaseRow{{Role: claim.RoleTester, Claim: keyed}}},
+			rows: []PhaseRow{{Role: claim.RoleTester, Claim: second}}},
 		{name: "a row of the release before, whose entry no completion wrote a claim on", want: own,
 			rows: []PhaseRow{{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 3}}},
 		{name: "a row naming another project's claim", want: own,
 			rows: []PhaseRow{{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Claim: "legion-acme-infra-12-tester"}}},
 		{name: "no row of the role", want: own,
-			rows: []PhaseRow{{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: keyed}}},
+			rows: []PhaseRow{{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: implementer}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := WorkerClaim("legion", "INFRA-12", claim.RoleTester, tc.rows)
@@ -340,5 +341,64 @@ func TestWorkerClaimOfReadsTheRuleOverABatchedRead(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Errorf("WorkerClaimOf(%s, %s) = %q, %v; want %q", tc.issue, tc.role, got, err, tc.want)
 		}
+	}
+}
+
+// The worker of a step whose own row does not stand yet is the claim the step's entry will name
+// (StepWorkerAt over PlaceClaim), whether no row of the role stands for the step (NoRowOfTheStep)
+// or the role's row of no step does (RowOfNoStep: a row a new generation cleared, which keeps the
+// claim it named). The task's steps are `implementer reviewer implementer`, the third step's agent
+// implementer-2: its third step and its retro, which the agent of its last step of the type
+// implementation runs, are implementer-2's, and its first step is the implementer's own, whatever
+// claim the cleared row kept. Each cleared row's case names the fault it catches and the control
+// under which it fails, the other case passing.
+func TestTheWorkerOfAStepBeforeItsRowStandsIsTheClaimItsEntryWillName(t *testing.T) {
+	t.Parallel()
+	const project, issue = "legion", "INFRA-12"
+	token := func(agent claim.Agent) claim.Token {
+		t.Helper()
+		got, err := claim.AgentToken(project, issue, agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	own, second := token("implementer"), token("implementer-2")
+	steps := []PlanStep{
+		{Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+		{Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
+		{Task: "a", Position: 3, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+	}
+	cleared := func(kept claim.Token) PhaseRow {
+		return PhaseRow{Issue: issue, Role: claim.RoleImplementer, Claim: kept, Entry: 4}
+	}
+	for _, tc := range []struct {
+		name  string
+		row   PhaseRow
+		found RowFound
+		at    TaskPlace
+		want  claim.Token
+	}{
+		{"no row of a numbered agent's step", PhaseRow{Role: claim.RoleImplementer, StepTask: "a", StepPlace: 3}, NoRowOfTheStep,
+			TaskPlace{Kind: PlaceStep, Position: 3}, second},
+		{"no row of the retro after a numbered agent's step", PhaseRow{Role: claim.RoleImplementer, StepTask: "a"}, NoRowOfTheStep,
+			TaskPlace{Kind: PlaceRetro}, second},
+		// The fault: a row of no step read as the step's own row, which names the role's own token
+		// here. Its control: StepWorkerAt reading WorkerClaimOfRow for RowOfNoStep.
+		{"a cleared row of the role's own claim beside a numbered agent's step", cleared(""), RowOfNoStep,
+			TaskPlace{Kind: PlaceStep, Position: 3}, second},
+		// The fault: a read of the cleared row's raw Claim, which names implementer-2 here, where
+		// WorkerClaimOfRow reads no claim of a row of no step. Its control: StepWorkerAt answering
+		// row.Claim for RowOfNoStep where the row names one.
+		{"a cleared row of a numbered agent's claim beside the role's own step", cleared(second), RowOfNoStep,
+			TaskPlace{Kind: PlaceStep, Position: 1}, own},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := StepWorkerAt(project, issue, claim.RoleImplementer, tc.row, tc.found, tc.at, steps, false)
+			if err != nil || got != tc.want {
+				t.Fatalf("StepWorkerAt(%+v, found %d, at %+v) = %q, %v; want %q, the claim the step's entry will name", tc.row, tc.found, tc.at, got, err, tc.want)
+			}
+		})
 	}
 }

@@ -182,6 +182,8 @@ type Runtime struct {
 	// leakCheck is Options.LeakCheckSetting: the deployment's shared public leak check, whose
 	// install and checker every role is told where it is configured (mainEnvironment).
 	leakCheck leakguard.Setting
+	// gitHubSessionRESTBudget is Options.GitHubSessionRESTBudget, rendered by mainEnvironment.
+	gitHubSessionRESTBudget int
 	// contracts is Options.Contracts: the contract each pod this runtime makes records, and the
 	// floor and first floor a pod's record is read against (floorDrift).
 	contracts Contracts
@@ -555,7 +557,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
+		gitHubSessionRESTBudget: opts.GitHubSessionRESTBudget,
+		launchTakes:             opts.LaunchTakes, launchTook: opts.LaunchTook,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
@@ -1321,8 +1324,8 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // connection, within Options.SlowCommandTimeout. The claim must be one whose process runs in the
 // issue's own running pod (runningClaimConn), since its shim reads the workspace it already works
 // in, so a claim with no locator, one whose pod is not the recorded one, and one with no
-// connection are each a refusal rather than an answer of no work. A role does not name the claim of
-// a keyed agent working that role's step, so the caller names the claim (the outbox reads it from
+// connection are each a refusal rather than an answer of no work. A role does not name a numbered
+// agent's claim on its step (record.WorkerClaim), so the caller names the claim (the outbox reads it from
 // record.IssueWorkspaceCheck.Claim).
 //
 // The reviewer is the one role whose shim does not work in the issue workspace: its

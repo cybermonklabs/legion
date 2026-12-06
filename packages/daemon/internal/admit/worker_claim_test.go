@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// keyedToken is the claim token of the agent named name on issue, in the test project.
-func keyedToken(t *testing.T, issue string, name claim.Agent) claim.Token {
+// agentToken is the claim token of the agent named name on issue, in the test project.
+func agentToken(t *testing.T, issue string, name claim.Agent) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
@@ -58,7 +58,7 @@ func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
 	pool := migratedPool(t)
 	const key = "LEGION-310"
 	seedSlottedInPhase(t, pool, testProject, key, "A", phase.Testing, nil)
-	keyed := keyedToken(t, key, "implementer")
+	keyed := agentToken(t, key, "implementer")
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(context.Background(), tx,
 			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 2}); err != nil {
@@ -98,7 +98,7 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 	pool := migratedPool(t)
 	const key = "LEGION-310"
 	seedSlottedInPhase(t, pool, testProject, key, "A", phase.Testing, nil)
-	keyed := keyedToken(t, key, "implementer")
+	keyed := agentToken(t, key, "implementer")
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(context.Background(), tx,
 			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 2}); err != nil {
@@ -137,33 +137,39 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a, phaseWorkersOf returns the
-// claim of each open step's own agent (record.StepWorkerClaimOf) and never deduplicates by role
-// alone or reads the role's phases row:
+// claim of each open step's own agent, task scope and row (workflow.OpenStepWorkers), and never
+// deduplicates by role alone or reads the role's phases row:
 //   - when both tasks run, both impl-a and impl-b are selected;
 //   - when only task b runs, impl-b alone is selected and a's impl-a is not.
 //
-// The fault it catches is phaseWorkersOf reading OpenRoleSteps or record.WorkerClaimOf alone (its
-// control: phaseWorkersOf reading record.WorkerClaimOf over entries in place of
-// record.StepWorkerClaimOf, under which subtest 1 returns impl-a alone and subtest 2 returns impl-a
-// instead of impl-b).
+// The fault it catches is selecting one worker per role or reading the role's row now (its
+// control: OpenStepWorkers reading record.WorkerClaim over rows in place of workflow.ScopeWorker,
+// under which subtest 1 returns impl-a alone and subtest 2 returns impl-a instead of impl-b).
 func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-311"
-	project, err := claim.ProjectToken(testProject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	implA := keyedToken(t, key, "impl-a")
-	implB := keyedToken(t, key, "impl-b")
+	implA := agentToken(t, key, "impl-a")
+	implB := agentToken(t, key, "impl-b")
 	stepA := record.RunningStep{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
-		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-a", ClaimsByTask: true}
+		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-a", RunsAsAgent: "impl-a"}
 	stepB := record.RunningStep{Task: "b", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
-		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", ClaimsByTask: true}
-	entries := map[record.PhaseRole]record.PhaseEntry{
-		{Issue: key, Role: claim.RoleImplementer}: {Entry: 2, Claim: implA, StepTask: "a"},
+		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", RunsAsAgent: "impl-b"}
+	rows := []record.PhaseRow{
+		{Issue: key, Role: claim.RoleImplementer, Entry: 2, Claim: implA, StepTask: "a", StepPlace: 1},
+		{Issue: key, Role: claim.RoleImplementer, Entry: 1, Claim: implB, StepTask: "b", StepPlace: 1},
 	}
-	facts := record.LineFacts{}
-	admission := &Admission{project: testProject}
+	stored := &record.StoredPlan{
+		Version: record.PlanVersion{Issue: key, Generation: 1, Version: 1},
+		Tasks: []record.PlanTask{
+			{Issue: key, Generation: 1, Task: "a", State: record.TaskRunning, Place: stepA.Place},
+			{Issue: key, Generation: 1, Task: "b", State: record.TaskRunning, Place: stepB.Place},
+		},
+		Steps: map[string][]record.PlanStep{
+			"a": {{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"}},
+			"b": {{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-b"}},
+		},
+	}
+	admission := &Admission{project: testProject, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 
 	for _, tc := range []struct {
 		name    string
@@ -183,12 +189,21 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			issue := record.Issue{Key: key, Tree: key, Project: testProject, Phase: phase.Implementing, Generation: 1,
-				Status: "in_progress", Running: tc.running}
-			byKey := map[string]record.Issue{key: issue}
-			workers := admission.phaseWorkersOf(project, issue, byKey, facts, entries)
+				Status: "in_progress", Running: tc.running, ClaimsByTask: true}
+			workers := admission.phaseWorkersOf(issue, issue, rows, stored)
 			var got []claim.Token
 			for _, worker := range workers {
 				got = append(got, worker.token)
+				wantTask, wantEntry := "a", int64(2)
+				if worker.token == implB {
+					wantTask, wantEntry = "b", 1
+				}
+				if worker.scope.Task() != wantTask || worker.issue.ViewTask != wantTask ||
+					worker.row.StepTask != wantTask || worker.row.StepPlace != 1 ||
+					worker.row.Claim != worker.token || worker.row.Entry != wantEntry {
+					t.Fatalf("phaseWorkersOf worker %s has scope %s, view task %s and row %+v, want task %s's own row and entry %d",
+						worker.token, worker.scope.Task(), worker.issue.ViewTask, worker.row, wantTask, wantEntry)
+				}
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("phaseWorkersOf tokens = %v, want %v", got, tc.want)
@@ -206,8 +221,8 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 // The assertion reads the held start's own row, by its id. A count of the issue's implementer
 // starts would also count any entry repair starts the same pass queues.
 //
-// The fault it catches is finishFencedStarts reading record.WorkerClaimOf over entries alone (its
-// control: finishFencedStarts reading record.WorkerClaimOf in place of owedStartClaim, under which
+// The fault it catches is finishFencedStarts reading record.WorkerClaim over rows alone (its
+// control: finishFencedStarts reading record.WorkerClaim in place of owedStartClaim, under which
 // subtest 1 keeps the dead start and subtest 2 finishes the live start).
 func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
@@ -234,9 +249,9 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 			pool := migratedPool(t)
 			const key = "LEGION-312"
 			seedSlottedInPhase(t, pool, testProject, key, "A", phase.Implementing, nil)
-			implA := keyedToken(t, key, "impl-a")
-			implB := keyedToken(t, key, "impl-b")
-			architect := keyedToken(t, key, claim.Agent(claim.RoleArchitect))
+			implA := agentToken(t, key, "impl-a")
+			implB := agentToken(t, key, "impl-b")
+			architect := agentToken(t, key, claim.Agent(claim.RoleArchitect))
 			var heldID int64
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
@@ -347,9 +362,9 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsRolesWorker
 			pool := migratedPool(t)
 			const key = "LEGION-317"
 			seedSlottedInPhase(t, pool, testProject, key, "A", phase.Implementing, nil)
-			named := keyedToken(t, key, "impl-named")
-			row := keyedToken(t, key, "impl-row")
-			architect := keyedToken(t, key, claim.Agent(claim.RoleArchitect))
+			named := agentToken(t, key, "impl-named")
+			row := agentToken(t, key, "impl-row")
+			architect := agentToken(t, key, claim.Agent(claim.RoleArchitect))
 			var heldID int64
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
@@ -425,10 +440,10 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsRolesWorker
 // written through the store. It answers the two agents' claim tokens.
 func putTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, key string) (claim.Token, claim.Token) {
 	t.Helper()
-	implA, implB := keyedToken(t, key, "impl-a"), keyedToken(t, key, "impl-b")
+	implA, implB := agentToken(t, key, "impl-a"), agentToken(t, key, "impl-b")
 	inTx(t, pool, func(tx pgx.Tx) {
 		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
-			Source: record.PlanSourceOwner, GivenBy: keyedToken(t, key, claim.Agent(claim.RoleArchitect)), GivenAt: fixedNow}
+			Source: record.PlanSourceOwner, GivenBy: agentToken(t, key, claim.Agent(claim.RoleArchitect)), GivenAt: fixedNow}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
 		for _, task := range []string{"a", "b"} {
@@ -568,7 +583,7 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "B7", LastDispatchSeq: 1})
 	// A ready role-level claim must not prevent either suspended task agent from starting.
-	seedStoredClaim(t, pool, rmRoot, member, keyedToken(t, member, claim.Agent(claim.RoleImplementer)), claim.RoleImplementer, "ready", "")
+	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, claim.Agent(claim.RoleImplementer)), claim.RoleImplementer, "ready", "")
 	implA, implB := putTwoImplementerTasks(t, pool, member)
 	for _, token := range []claim.Token{implA, implB} {
 		seedStoredClaim(t, pool, rmRoot, member, token, claim.RoleImplementer, "suspended", string(supervise.SuspendedByDaemon))
@@ -598,20 +613,19 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 }
 
 // A promotion starts the step whose plan names no agent on the role's own claim, and never on the
-// claim the role's phases row names (startMidPhaseMembers, through record.StepAgentClaim, which
-// for such a step of a plan of several tasks names the role's own token): LEGION-308, a member of
+// claim the role's phases row names (startMidPhaseMembers, through workflow.OpenStepWorkers, which
+// uses record.StepWorkerAt to name the role's own token for that step): LEGION-308, a member of
 // the running tree in implementing with tasks a and b each at its implementer step, a's under
 // impl-a and b's naming no agent, while the implementer's row names impl-a's claim, has two owners,
 // impl-a for task a and the role's own claim for task b, each claim suspended by the daemon, so a
 // start of each task goes out, a's then b's. Only the planTask of each start is held here; the
-// claim a start names is the workflow's (workflow's StartPromotedWorker, through taskWorker and
-// record.PlanAgentClaim, which name the role's own token for b's step too).
+// claim a start names is the workflow's (workflow.StartPromotedWorker, through workflow.ScopeWorker
+// and record.StepWorkerAt, which name the role's own token for b's step too).
 //
 // The fault it catches is the owner of a step with no named agent read from the role's phases row,
-// which names a's impl-a (its control: `token, err = claim.NewToken(project, member.Key,
-// step.Role)` in startMidPhaseMembers in internal/admit/admit.go read as `token, err =
-// record.ReadWorkerClaim(ctx, a.store, tx, project, member.Key, step.Role)`, under which b's owner
-// is impl-a too, which a's step already holds, so no start of task b goes out).
+// which names a's impl-a (its control: OpenStepWorkers reading record.WorkerClaim over rows in
+// place of workflow.ScopeWorker, under which b's owner is impl-a too, which a's step already
+// holds, so no start of task b goes out).
 func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -626,7 +640,7 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "B8", LastDispatchSeq: 1})
-	implA := keyedToken(t, member, "impl-a")
+	implA := agentToken(t, member, "impl-a")
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
 		t.Fatal(err)
@@ -638,7 +652,7 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		v := record.PlanVersion{Issue: member, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
-			Source: record.PlanSourceOwner, GivenBy: keyedToken(t, member, claim.Agent(claim.RoleArchitect)), GivenAt: fixedNow}
+			Source: record.PlanSourceOwner, GivenBy: agentToken(t, member, claim.Agent(claim.RoleArchitect)), GivenAt: fixedNow}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
 		for _, task := range []string{"a", "b"} {
@@ -697,7 +711,7 @@ func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
 		}
 		for _, task := range []string{"a", "b"} {
 			if err := workflow.StartOrOwe(ctx, tx, records, key, record.SuperviseRequest{
-				Op: "start", Tree: key, Role: claim.RoleTester, Claim: keyedToken(t, key, claim.Agent("test-"+task)),
+				Op: "start", Tree: key, Role: claim.RoleTester, Claim: agentToken(t, key, claim.Agent("test-"+task)),
 				Generation: 1, Phase: phase.Testing, PlanTask: task, Task: "Test " + task + ".", Entry: 3,
 			}, fixedNow); err != nil {
 				t.Fatalf("queue a held testing start for %s: %v", task, err)
@@ -721,7 +735,7 @@ func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("finish fenced starts: %v", err)
 	}
-	want := []agentStart{{claim: keyedToken(t, key, "test-b"), planTask: "b", entry: 3}}
+	want := []agentStart{{claim: agentToken(t, key, "test-b"), planTask: "b", entry: 3}}
 	if got := agentStartsOf(t, pool, key, claim.RoleTester); !slices.Equal(got, want) {
 		t.Fatalf("testing starts after the repair = %+v, want only b's %+v: a is implementing, b is testing", got, want)
 	}
@@ -740,7 +754,7 @@ func TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren(t *testing.T) 
 	parent.ChildrenWait = &record.ChildrenWait{Start: held.Start, Task: held.Task, Reason: held.Reason,
 		Since: fixedNow, Children: []string{"LEGION-316"}}
 	records := record.NewStore()
-	testB := keyedToken(t, key, "test-b")
+	testB := agentToken(t, key, "test-b")
 	inTx(t, pool, func(tx pgx.Tx) {
 		for _, task := range []string{"a", "b"} {
 			if err := records.MoveTask(ctx, tx, key, 1, task, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {

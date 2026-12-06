@@ -16,9 +16,9 @@ import (
 // b's critic, whose agent is crit-b. a's step comes first in task id order.
 func twoTasksAtStep() Issue {
 	at := TaskPlace{Kind: PlaceStep, Position: 2}
-	return Issue{Key: "LEGION-208", Phase: phase.Step, Generation: 1, Running: []RunningStep{
-		{Task: "a", Place: at, Role: "checker", Phase: phase.Step, Agent: "check-a", ClaimsByTask: true},
-		{Task: "b", Place: at, Role: "critic", Phase: phase.Step, Agent: "crit-b", ClaimsByTask: true},
+	return Issue{Key: "LEGION-208", Phase: phase.Step, Generation: 1, ClaimsByTask: true, Running: []RunningStep{
+		{Task: "a", Place: at, Role: "checker", Phase: phase.Step, Agent: "check-a", RunsAsAgent: "check-a"},
+		{Task: "b", Place: at, Role: "critic", Phase: phase.Step, Agent: "crit-b", RunsAsAgent: "crit-b"},
 	}}
 }
 

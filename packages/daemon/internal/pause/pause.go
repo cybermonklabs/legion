@@ -509,8 +509,9 @@ func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (boo
 // (store.Store.AskPauseStops, AskLivePauseStops), so every stop of a pause is one row of one
 // shape. A row keyed by the project names the claim's issue in its payload
 // (record.SuperviseRequest.Issue), which the executor reads its claim from. Two claims of one issue
-// can hold one role — the agent of a key on a step of another role, beside that role's own claim —
-// and a row naming none stops the role's own claim (record.SuperviseRequest.ClaimOf).
+// can hold one role (record.WorkerClaim), including a key's agent on another role's step or a
+// numbered agent beside the role's own claim. A row naming none stops the role's own claim
+// (record.SuperviseRequest.ClaimOf).
 func StopRow(pause store.Pause, stop store.PauseStopClaim) (store.PauseRow, error) {
 	project, err := claim.ProjectToken(pause.Project)
 	if err != nil {

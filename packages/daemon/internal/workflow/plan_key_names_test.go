@@ -13,16 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A name a key held is that key's alone: a later version in which a step with no key would take it
-// gives that step its role's first free numbered name instead, so its agent never runs in the
-// name's claim and resumes the key's session. The version is taken, the fresh step is named so,
-// and the key keeps its name, whether the version still names the key or dropped it. Another key at
-// that role takes a numbered name too (TestANewKeyAtADroppedKeysRoleTakesANumberedName). The
-// control: pass 4 of record.NameAgents leaving such a step with no name (its
-// `default: give(agent, numbered(step.Role))` split into `case agent.Key != "" ||
-// !heldByAnother(name, ""): give(agent, numbered(step.Role))` and `default: give(agent, "")`),
-// under which each version is refused AGENT_UNNAMED.
-func TestALaterVersionThatWouldGiveAKeysNameToAnotherAgentNumbersIt(t *testing.T) {
+// A name a key held is that key's alone: in a later version where a step with no key, or another
+// key, would take it, the key keeps its name and the other agent gets a name of its own, the role
+// with the first free number from 2 (record.NameAgents). The version is taken.
+// Control: ignore held names in NameAgents' name allocation; a later step takes the key's name.
+func TestALaterVersionThatWouldTakeAKeysNameNumbersTheOtherAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -35,6 +30,8 @@ func TestALaterVersionThatWouldGiveAKeysNameToAnotherAgentNumbersIt(t *testing.T
 			later: []string{"implementer", "tester:a", "reviewer"}, laterWant: []claim.Agent{"implementer-2", "implementer", "reviewer"}},
 		{name: "the key dropped and its step given to no key", first: []string{"implementer", "tester:k", "reviewer:k"}, firstWant: []claim.Agent{"implementer", "tester", "tester"},
 			later: []string{"implementer", "tester", "reviewer"}, laterWant: []claim.Agent{"implementer", "tester-2", "reviewer"}},
+		{name: "the key dropped and its step given to another key", first: []string{"implementer", "tester:k", "reviewer:k"}, firstWant: []claim.Agent{"implementer", "tester", "tester"},
+			later: []string{"implementer", "tester:m", "reviewer"}, laterWant: []claim.Agent{"implementer", "tester-2", "reviewer"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -61,10 +58,8 @@ func TestALaterVersionThatWouldGiveAKeysNameToAnotherAgentNumbersIt(t *testing.T
 // A key that a later version gives the role of a key it dropped takes that role's first free
 // numbered name, since the dropped key's name is that key's alone: version 1 names key k tester,
 // and version 2, whose tester step has key m in k's place, is taken with m named tester-2, so m's
-// agent never runs in k's claim. The control: pass 4 of record.NameAgents giving an agent of a key
-// no numbered name (its `default: give(agent, numbered(step.Role))` split into `case agent.Key ==
-// "": give(agent, numbered(step.Role))` and `default: give(agent, "")`), under which version 2 is
-// refused AGENT_UNNAMED, naming key k and the name tester.
+// agent never runs in k's claim. Control: ignore the lasting held names in record.NameAgents;
+// version 2 names m tester instead of tester-2.
 func TestANewKeyAtADroppedKeysRoleTakesANumberedName(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -104,10 +99,10 @@ func TestARegivenTaskKeepsTheNamesOfItsKeys(t *testing.T) {
 
 // A name a key held stays that key's after a later version drops the key: version 1 names key k
 // tester, version 2 drops k and its step, which writes over the rows that showed k's name, and
-// version 3, whose tester step has no key, would take the name tester and so run in k's claim.
-// Version 3 is taken with that tester named tester-2: the name is read from the lasting record of
-// the names keys held (record.KeyNames, plan_key_names), since no plan_steps row shows it any more.
-// The fault: the record read nowhere, so version 3's tester takes the name tester.
+// version 3's tester step has no key. Version 3 is taken with that tester named tester-2: the
+// name is read from the lasting record of the names keys held (record.KeyNames, plan_key_names),
+// since no plan_steps row shows it any more. Control: omit that record from NameAgents, so
+// version 3's tester takes the name tester.
 func TestANameAKeyHeldStaysItsAfterAVersionDropsTheKey(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -156,7 +151,7 @@ func TestTheDefaultStepsGiveNoAgentANameAKeyHeld(t *testing.T) {
 		{"the record holds tester for key k", held, []claim.Agent{"tester-2", "reviewer"}},
 		{"the control: no record", nil, []claim.Agent{"tester", "reviewer"}},
 	} {
-		_, _, steps := engine.defaultRows(issue, nil, tc.held)
+		_, _, steps := engine.defaultRows(issue, nil, tc.held, nil)
 		var names []claim.Agent
 		for _, step := range steps {
 			names = append(names, step.Agent)
@@ -166,7 +161,7 @@ func TestTheDefaultStepsGiveNoAgentANameAKeyHeld(t *testing.T) {
 		}
 	}
 	engine.cfg.DefaultSteps = []plan.Step{{Role: "implementer"}, {Role: "tester", Key: "r"}, {Role: "reviewer", Key: "r"}}
-	_, _, steps := engine.defaultRows(issue, nil, nil)
+	_, _, steps := engine.defaultRows(issue, nil, nil, nil)
 	var names []claim.Agent
 	for _, step := range steps {
 		names = append(names, step.Agent)
@@ -176,37 +171,48 @@ func TestTheDefaultStepsGiveNoAgentANameAKeyHeld(t *testing.T) {
 	}
 }
 
-// A task a version keeps keeps its stored steps with the names they hold, one stored with no name
-// among them, so only a task the version writes anew is named. The owner gives
-// `implementer:a tester reviewer` at generation 0, which records key a's name implementer; the
-// issue is drawn into a group that runs the project's default steps, so its first step passes that
-// plan over and stores the default implementer as implementer-2, since key a holds implementer,
-// which the test then leaves with no name, as a row the release before wrote holds none
-// (unnameDefaultImplementer). The one version that group takes, a new text for its running task
-// default, is taken all the same, keeping that row's name, none, and so is that version given
-// again, as the version in force. The fault: the stored steps named again.
+// A task a version keeps keeps its stored steps with their names, including a numbered default
+// step and a legacy row with no name. Only a task the version writes anew is named. The owner
+// first reserves implementer for key a, then joins a group whose default implementer gets
+// implementer-2. A version changing only default's text keeps that name, or the legacy empty name,
+// and is taken again as the version in force. Control: name kept steps again in planGiven.
 func TestAVersionThatKeepsATaskIsNotRefusedForANameItsStoredStepsLack(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	apply := applyFacts(t, pool, engine)
-	root := stepRoot(t, pool, phase.Admitted)
-	key, gen := root.Key, root.Generation
-	mustTake(t, "the owner's plan at generation 0", apply(planID(key, 0, 1), ownersPlan(t, key, 0, 1, givenTask(t, "Build the widget.", "implementer:a", "tester", "reviewer"))))
-	drawnInto(t, pool, key, "planning", "b", "default")
-	firstStep(t, pool, engine, key)
-	unnameDefaultImplementer(t, pool, engine, key, gen)
+	for _, unnamed := range []bool{false, true} {
+		name := "a numbered default step"
+		if unnamed {
+			name = "a legacy default step with no name"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			apply := applyFacts(t, pool, engine)
+			root := stepRoot(t, pool, phase.Admitted)
+			key, gen := root.Key, root.Generation
+			mustTake(t, "the owner's plan at generation 0", apply(planID(key, 0, 1), ownersPlan(t, key, 0, 1, givenTask(t, "Build the widget.", "implementer:a", "tester", "reviewer"))))
+			drawnInto(t, pool, key, "planning", "b", "default")
+			firstStep(t, pool, engine, key)
+			want := []claim.Agent{"planner", "implementer-2", "tester", "reviewer", ""}
+			if unnamed {
+				unnameDefaultImplementer(t, pool, engine, key, gen)
+				want = []claim.Agent{"planner", "", "tester", "reviewer", ""}
+			} else if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, plan.DefaultTask); !slices.Equal(got, want) {
+				t.Fatalf("the default steps after the first step are named %q, want %q, since key a holds implementer", got, want)
+			}
 
-	const now = "Start with the changelog entry."
-	mustTake(t, "version 1, which changes only the text of default", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, defaultBlock(t, now))))
-	after := planStandingOf(t, pool, engine, key, gen)
-	if text := after.task(t).BlockText; text != now {
-		t.Fatalf("the text of default after version 1 = %q, want %q", text, now)
+			const now = "Start with the changelog entry."
+			mustTake(t, "version 1, which changes only the text of default", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, defaultBlock(t, now))))
+			after := planStandingOf(t, pool, engine, key, gen)
+			if text := after.task(t).BlockText; text != now {
+				t.Fatalf("the text of default after version 1 = %q, want %q", text, now)
+			}
+			if got := storedAgentNames(t, after.plan, plan.DefaultTask); !slices.Equal(got, want) {
+				t.Fatalf("the default steps after version 1 are named %q, want the names they held, %q", got, want)
+			}
+			mustTake(t, "version 1 given again", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, defaultBlock(t, now))))
+		})
 	}
-	if got := storedAgentNames(t, after.plan, plan.DefaultTask); !slices.Equal(got, []claim.Agent{"planner", "", "tester", "reviewer", ""}) {
-		t.Fatalf("the default steps after version 1 are named %q, want the names they held", got)
-	}
-	mustTake(t, "version 1 given again", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, defaultBlock(t, now))))
 }
 
 // A default step stored with no name, as a row the release before wrote holds none, runs on its
@@ -252,7 +258,7 @@ func TestADefaultStepStoredWithNoNameKeepsItsWorkersNewsOnTheRecordOfItsRole(t *
 		t.Fatalf("the record %s after its entry = %+v (held %t), want its own for the session ses-implementer at %v; the holder records are %+v",
 			implementer, got, held, took3, records)
 	}
-	if len(issue.Running) != 1 || issue.Running[0].Agent != implementer {
+	if len(issue.Running) != 1 || issue.Running[0].RunsAsAgent != implementer {
 		t.Fatalf("%s's running steps in implementing are %+v, want one, its agent %s, the name of the claim it runs on", key, issue.Running, implementer)
 	}
 }

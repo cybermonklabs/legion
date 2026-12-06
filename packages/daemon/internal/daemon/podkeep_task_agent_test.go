@@ -16,7 +16,7 @@ import (
 
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a, supervision.openPhaseWorker
-// picks the live claim of an open step's own agent (record.StepWorkerClaim) and never reads the
+// picks the live claim of an open step's own agent (record.StepWorkerOfRunning) and never reads the
 // role's phases row:
 //   - when task a is held so only task b is open and both impl-a and impl-b run in the round's
 //     pod, openPhaseWorker picks impl-b;
@@ -24,7 +24,7 @@ import (
 //     openPhaseWorker picks impl-b rather than answering none.
 //
 // The fault it catches is openPhaseWorker reading workflow.OpenWorkers and record.WorkerClaim alone
-// (its control: openPhaseWorker reading record.WorkerClaim in place of record.StepWorkerClaim,
+// (its control: openPhaseWorker reading record.WorkerClaim in place of record.StepWorkerOfRunning,
 // under which subtest 1 picks impl-a and subtest 2 answers none).
 func TestOpenPhaseWorkerReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()

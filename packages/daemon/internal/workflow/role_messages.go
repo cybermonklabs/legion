@@ -16,7 +16,7 @@ import (
 // an issue below its own. agent is the agent of the running step the recipient works, where the
 // sender names one (tellGateMoved, whose opening each agent's own record of the news settles), ""
 // otherwise. claim is the claim the message reaches where its caller read it, the agent of a task's
-// step of role (taskWorker, or record.StepAgentClaim over a running step), and "" for the claim of
+// step of role (ScopeWorker, or record.StepWorkerOfRunning over a running step), and "" for the claim of
 // the worker on role's step as the phases rows name it, which addressRoles reads.
 type roleRecipient struct {
 	issue string

@@ -860,8 +860,8 @@ func issueReadAt(key string, p phase.Phase, generation uint64) *record.Issue {
 // The merger merges (dispatch://INFRA-714): merging is its working phase, with no wait for the
 // daemon's merge after it, so a merger whose issue stands in merging with its pull request open
 // owes that phase, and the answer names it. The merged pull request is what finishes merging
-// (workflow.PhaseFinished), and a merged root stands in merging until the rest of its tree
-// leaves, so once its pull request is merged the merger owes nothing though the phase stands.
+// (workflow.PhaseFinished) until the merge moves the issue on to verifying, so once its pull
+// request is merged the merger owes nothing though the issue still stands in merging.
 func TestClaimOwedIsTheMergeUntilTheMergersPullRequestIsMerged(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Merging)
@@ -1167,6 +1167,32 @@ func TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone(t *testing.T) {
 	putTesterRow("", 0)
 	worker.owes(t, "the testing phase of "+key)
 	own.owes(t, "the testing phase of "+key)
+}
+
+// The implementer's row of LEGION-208 runs a step of the plan with Claim "", as enter writes it
+// until the first handoff: its worker is the role's own claim (record.WorkerClaim), which owes the
+// implementing phase, while a numbered agent of the role, `…-implementer-2`, owes nothing there.
+// The twin: a route that read the row's raw Claim ("") would find no worker, so the numbered agent
+// would owe the phase too.
+func TestClaimOwedWhenTheStepRowNamesNoClaimIsThePhaseOfTheRolesOwn(t *testing.T) {
+	const key = "LEGION-208"
+	h, _, _ := newEntryHarness(t)
+	seedIssueAt(t, h, key, phase.Implementing)
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer,
+			StepTask: "a", StepPlace: 1, Entry: 2, EntryTask: "Implement the change."})
+	}); err != nil {
+		t.Fatalf("seed the implementer's row of %s: %v", key, err)
+	}
+	own := newLiveClaim(t, h, key, claim.RoleImplementer)
+	numbered, err := claim.AgentToken(testProject, key, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := liveClaimOnRole(t, h, key, numbered, claim.RoleImplementer)
+
+	own.owes(t, "the implementing phase of "+key)
+	second.owesNothing(t)
 }
 
 // liveClaimOnRole is newLiveClaim for the claim token on issue, which holds role though its agent

@@ -29,7 +29,7 @@ const BODY = exclusions(
   ],
   [under("actor", ACTOR_MEMBERS), "writer identity and origin"],
   [
-    "add.[] remove.[] asked_of holders.[].role holders.[].session mentions.[].target target",
+    "add.[] remove.[] asked_of holders.[].claim holders.[].role holders.[].session mentions.[].target target",
     "routing or membership",
   ],
   [
@@ -45,7 +45,7 @@ const BODY = exclusions(
     "references to code, deployments or attachments",
   ],
   [
-    "code idempotency_key options.[].id selected.[] scopes.[] text_sha256 turn",
+    "code idempotency_key options.[].id selected.[] scopes.[] text_sha256 turn turn_id",
     "keys, selectors or scope codes",
   ],
   [
@@ -84,7 +84,8 @@ const DOCUMENT_PRECONDITION = exclusions([
 ]);
 const UPLOAD_FORM = exclusions(
   ["actor", "writer identity and origin"],
-  ["precondition", "write precondition, not the replacement"]
+  ["precondition", "write precondition, not the replacement"],
+  ["upload_source", "source marker whose one accepted value is file-picker"]
 );
 
 const SCOPED_BODY = [

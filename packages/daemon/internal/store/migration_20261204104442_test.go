@@ -6,7 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -22,24 +21,15 @@ const taskPullRequestKindsRelease = "the release whose merge closes the pull req
 // daemon writes them (record.OutboxKindTaskPullRequestsClose and OutboxKindTaskCopyRemove).
 var taskPullRequestKinds = []string{"task_pull_requests_close", "task_copy_remove"}
 
-// addedByTaskPullRequestKinds says whether kind is one of the two kinds this migration inserts
-// (taskPullRequestKinds). Both are kinds of a lane (record.LaneKinds), and no database below this
-// migration admits either, so the test of a migration below it that reads a release's kinds from
-// the lanes leaves them out, as it leaves out the kinds each later migration added before them
-// (task_branch, of the task copies' 20261202072600).
-func addedByTaskPullRequestKinds(kind record.OutboxKind) bool {
-	return slices.Contains(taskPullRequestKinds, string(kind))
-}
-
 // taskPullRequestRows is each row of the outbox as text in the order they were queued: its kind,
 // its issue and its payload.
 const taskPullRequestRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
 
 // 20261204104442 admits the outbox kinds task_pull_requests_close and task_copy_remove, by one row
-// of outbox_kinds each. The database is one the release before wrote, migrated through every
-// version below this one (the newest of them 20261204062900_join_wait), with a pending row of each
-// kind its table holds, each on an issue of its own with a payload, an attempt count, a due time and
-// an error of its own: the foreign key refuses a row of either new kind before the migration
+// of outbox_kinds each. The test migrates through every version below this one (the newest is
+// 20261204085751_cap_prompt), with a pending row of each kind its table holds. Each row has its
+// own issue, payload, attempt count, due time and error. The foreign key refuses a row of either
+// new kind before the migration
 // (SQLSTATE 23503), which is what shows the fixture is the old shape. Migrated through this one, it
 // keeps every row whole, the table holds the kinds it held and the two new ones, the schema is the
 // schema it was but for the one version row the migration records (the migration changes a row of a
@@ -148,8 +138,8 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 		}
 	}
 
-	// The way back of 20261203030347 drops the table, and a rollback past it runs this way back
-	// first, newest first, but each project's session after the first runs each way back again.
+	// Run the outbox kinds' way back, then this migration's again with its table already gone.
+	// This checks that missing-table case, not the guide's full rollback order.
 	execAll(t, st, `delete from outbox where kind in ('task_pull_requests_close', 'task_copy_remove')`)
 	execAll(t, st, wayBackOf(t, migrations.OutboxKinds, outboxKindsRelease))
 	if tableExists(t, st, "outbox_kinds") {

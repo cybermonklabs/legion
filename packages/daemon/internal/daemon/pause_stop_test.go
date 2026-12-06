@@ -317,6 +317,29 @@ func TestAPauseStopMadeAgainWritesItsRecordsOnce(t *testing.T) {
 	}
 }
 
+// The pause's stop arms a backstop only for the step's worker (getsBackstop). Where a numbered
+// agent works the implementer's step, stopping the role's own claim arms none. Backstops are
+// keyed by claim, so neither stopping nor waking that non-worker can take the worker's row.
+// The control is arming every released claim of an open role without the worker check.
+func TestAPauseStopOfANonWorkerClaimOfTheRoleArmsNoBackstop(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t, claim.RoleImplementer)
+	held := r.pauseLegion()
+	// The implementer's step is worked by a numbered agent `…-implementer-2`: its phases row names it.
+	numbered := secondAgentToken(t, pauseIssue, claim.RoleImplementer)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleImplementer,
+			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
+	}); err != nil {
+		t.Fatalf("name the implementer's step for the numbered agent: %v", err)
+	}
+	// A stop of the role's own claim, which is not the step's worker, arms no backstop.
+	r.mustStop(r.claim(claim.RoleImplementer, supervise.StateSuspended), supervise.PauseStop{Pause: held.ID})
+	if got := r.count(`select count(*) from pod_wake_backstops where issue = $1 and role = 'implementer'`, pauseIssue); got != 0 {
+		t.Fatalf("the own claim's stop armed %d implementer backstops, want none: the worker is the numbered agent", got)
+	}
+}
+
 // A stop still owed reaches the store with a later write of the claim, which can be a claim
 // running again (supervise's putStops): the resume let its held launch out, say. The stop is
 // recorded with the claim, and nothing a stopped role is given: no held wake and no start row for
@@ -327,7 +350,7 @@ func TestAPauseStopMadeAgainWritesItsRecordsOnce(t *testing.T) {
 func TestAStopOwedToAClaimRunningAgainRecordsTheStopAlone(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t, claim.RoleImplementer, claim.RoleTester)
-	if taken, err := r.st.TakePodWake(r.ctx, "legion", pauseIssue, mustClaimToken(t, pauseIssue, claim.RoleTester),
+	if taken, err := r.st.TakePodWake(r.ctx, "legion", pauseIssue, mustClaimToken(t, pauseIssue, claim.RoleTester), claim.RoleTester,
 		pods.WakeChecks, time.Now(), 0); err != nil || !taken {
 		t.Fatalf("take the tester's wake = %t, %v", taken, err)
 	}
@@ -1032,7 +1055,7 @@ func TestAWakeStartOfARoleTheDaemonTookOverFinishesWithoutActing(t *testing.T) {
 }
 
 // A suspend takes over one claim in a released pod and drops that claim's backstop alone
-// (store.CancelPodBackstops). Another claim may have no other wake. An issue's close still
+// (store.CancelPodBackstopsOf). Another claim may have no other wake. An issue's close still
 // drops every backstop of the issue, since its work is over.
 func TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops(t *testing.T) {
 	t.Parallel()
@@ -1041,8 +1064,8 @@ func TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops(t *testing.T) {
 	releasedClaim(t, sup, claim.RoleImplementer)
 	releasedClaim(t, sup, claim.RoleArchitect)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
-		if _, err := pool.Exec(ctx, `insert into pod_wake_backstops (project, issue, role, due_at)
-			values ('legion', $1, $2, now() + interval '1 hour')`, pauseIssue, string(role)); err != nil {
+		if _, err := pool.Exec(ctx, `insert into pod_wake_backstops (project, issue, claim, role, due_at)
+			values ('legion', $1, $2, $3, now() + interval '1 hour')`, pauseIssue, string(mustClaimToken(t, pauseIssue, role)), string(role)); err != nil {
 			t.Fatalf("arm the %s's backstop: %v", role, err)
 		}
 	}
@@ -1304,7 +1327,7 @@ func (r *pauseRig) markReleased(c supervise.Claim) {
 	r.putClaim(c)
 	if _, err := r.pool.Exec(r.ctx, `insert into issue_releases
 		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
-		values ('legion', $1, 1, 18, 20, 22, 0, $2, $3, now())`, pauseIssue, string(c.Role), []string{string(c.Role)}); err != nil {
+		values ('legion', $1, 1, 18, 20, 22, 0, $2, $3, now())`, pauseIssue, string(c.Role), []string{string(c.Token)}); err != nil {
 		r.t.Fatalf("mark the release of %s: %v", pauseIssue, err)
 	}
 }

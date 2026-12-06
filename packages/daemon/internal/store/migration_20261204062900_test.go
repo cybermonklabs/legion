@@ -32,10 +32,10 @@ const joinWaitOutbox = `select kind || ' ' || coalesce(payload->>'kind', coalesc
 
 // 20261204062900 lets the step at a running task's place wait for the join of its task's needs,
 // counts the attempts of that join, and says whether a task's join branch merged into its branch.
-// The database is one the release before wrote, migrated through every version below this one (the
-// newest of them 20261204000300_delivery_branch), with a plan written in that release's columns by
-// plain SQL: join_attempt is unknown before the migration, which is what shows the fixture is the
-// old shape. No release before this one waited for a join, so each task the migration finds,
+// The test migrates through joinWaitVersion-1, the newest stamp being
+// 20261204000500_stacked_merge_snapshots, and seeds a plan by plain SQL in those columns.
+// join_attempt is unknown before the migration, which is what shows the fixture's schema is
+// below it. No release before this one waited for a join, so each task the migration finds,
 // running, held and stopped alike, keeps where it stands and reads no attempt and no unmerged join.
 // A task as the release before 20261204000200_step_wait writes it (releaseBeforesTask), whose
 // PutPlan names neither column, is still written after the migration, and reads the same. The
@@ -46,9 +46,9 @@ const joinWaitOutbox = `select kind || ' ' || coalesce(payload->>'kind', coalesc
 // the wait for the join and leaves the wait for an agent, drops the two columns and deletes the
 // version row, which leaves each task where it stood and takes the word `join` off the check
 // again, so the roll forward adds the columns again with no join waited for. The way back runs
-// again with no error, as each project's session of a rollback runs it: with step_wait gone, as
-// the way back of 20261204000200 leaves the table, and with plan_tasks gone, which the way back of
-// 20261117034837 drops.
+// again with no error after the test runs only 20261204000200's way back to remove step_wait,
+// then after it drops plan_tasks by plain SQL. These selected blocks and drops do not run the
+// guide's full release rollback sequence.
 //
 // The fault it catches is a way back that keeps its version row, which leaves the roll forward
 // nothing to add the columns with (its control: the way back without the delete of the version row,
@@ -165,8 +165,8 @@ func TestMigrationJoinWaitLeavesEveryTaskWithNoJoinAndItsWayBackDropsTheColumns(
 		t.Fatalf("the wait for a join after the roll forward: %v, want the check to take it again", err)
 	}
 
-	// The way back of 20261204000200 drops step_wait, and a rollback past it runs this way back
-	// first, newest first, but a project's session after the first runs each way back again.
+	// Remove step_wait with its own way back, then rerun the join-wait block against that shape.
+	// This checks the missing-column case, not the guide's full release rollback order.
 	if err := exec(wayBackOf(t, stepWaitVersion, stepWaitRelease)); err != nil {
 		t.Fatalf("run the way back of the step wait: %v", err)
 	}

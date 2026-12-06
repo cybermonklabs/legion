@@ -23,13 +23,12 @@ import (
 // keep the claim the implementer's row now names, as before.
 //
 // The fault it catches is the retro's agent read off the implementer's row now (its control:
-// retroRowOf's `if !record.ClaimsByTask(rs.plan) {` read as `if true {`, under which the close
-// keeps implementer-2 in each case of the plan of several tasks), and the retro of a task with no
+// retroAgent reading ScopeWorker on a no-plan scope instead of rs, under which the close keeps
+// implementer-2 in each case of the plan of several tasks), and the retro of a task with no
 // implementation step given to the implementer's own claim, A's implementer in the spec's example
-// plan, which never worked that task (its control: stepToken's
-// `if place.Kind == record.PlaceRetro && ownersRetro(w) {` read as `if false {`, under which the
-// close keeps the implementer's own claim where c has no implementation step and its retro has not
-// started).
+// plan, which never worked that task (its control: removing StepWorkerAt's owner-retro guard,
+// under which the close keeps the implementer's own claim where c has no implementation step
+// and its retro has not started).
 func TestTheRetroAfterACloseKeepsItsMergingTasksOwnImplementer(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Project: "legion", Phase: phase.Accepting, Generation: 2}
@@ -85,8 +84,8 @@ func TestTheRetroAfterACloseKeepsItsMergingTasksOwnImplementer(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			e := &Engine{store: phaseRowsStore{rows: tc.rows}}
-			got, err := e.retroAgent(context.Background(), nil, issue, rs, claim.RoleImplementer)
+			e := &Engine{store: taskRecords{rows: tc.rows}}
+			_, got, err := e.retroAgent(context.Background(), nil, issue, rs)
 			if err != nil {
 				t.Fatalf("retroAgent: %v", err)
 			}

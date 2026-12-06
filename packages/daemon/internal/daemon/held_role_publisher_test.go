@@ -59,8 +59,8 @@ func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *
 // prompt publishes nothing, kept or not, and its row waits for a session to hold the role as it
 // waits on the listener's own no-holder answer (publishKeptToRole). To a claim holding its own
 // session, it is published with keep as before (R9). One hook prompt to each claim stands in for
-// the kept rows, since a hook prompt and a phase-ended message are the two kinds publishKeptToRole
-// publishes, and one stands in for both.
+// every kept row, since every kind reaches the gate (publishKept) the same way, through
+// publishKeptToRole.
 //
 // The control (the pull request records the run): publishKeptToRole calling the publisher's
 // PublishKept directly, as #4088 wrote it, publishes the row to the claim whose session another
@@ -270,9 +270,8 @@ func (l *fakeRoleListener) free(role string) {
 
 // heldTopicsOptions is how heldTopicsRig builds its daemon: launched is `controller: daemon`,
 // roleHolder the supervisor's listener lookup (nil asks none), log the outbox's (nil is quiet),
-// and controllerSession the project's registered controller session, which the rig records in a
-// store of its own and names the controller role's live holder at its publisher ("" records none,
-// and the outbox has no store).
+// and controllerSession the project's registered controller session, which the rig records in the
+// outbox's store and names the controller role's live holder at its publisher ("" records none).
 type heldTopicsOptions struct {
 	launched          bool
 	roleHolder        func(ctx context.Context, role string) (string, string, error)
@@ -302,8 +301,10 @@ func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Clai
 		}
 	}
 	publisher := &outboxPublisher{}
-	// The executors read the claim of the worker on a role's step from the record (workerToken),
-	// so the runner always has a store.
+	// The runner always has a store, as the daemon's outbox does. Of the executors these tests run,
+	// only the controller notice reads it, for the registered controller (controllerHolds): a role
+	// message publishes to the claim its row names, and a hook prompt to the claim its row names,
+	// else its role's own token (record.ClaimOrOwn), and neither reads a claim from the record.
 	pool, records := isolatedOutboxPool(t), record.Store(record.NewStore())
 	if opts.controllerSession != "" {
 		registerProjectControllerAs(t, pool.Config().ConnString(), "LEGION", opts.controllerSession)

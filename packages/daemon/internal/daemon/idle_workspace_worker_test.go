@@ -32,7 +32,7 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 	keyed := mustClaimToken(t, issue, claim.RoleImplementer)
 	view := pods.IdleView{Project: "legion", Issue: issue, Tree: issue, Generation: 1,
 		StepStanding: pods.StepStanding{Phase: phase.Testing},
-		Phases:       map[claim.Role]pods.IdlePhase{claim.RoleTester: {Claim: keyed, StepTask: "keyed-task"}}}
+		Phases:       []pods.IdlePhase{{Role: claim.RoleTester, Claim: keyed, StepTask: "keyed-task"}}}
 	view.Root.Generation = 1
 	for _, writer := range []struct {
 		name  string
@@ -65,9 +65,9 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 				if test.role != "" {
 					view.Claims = append(view.Claims, pods.IdleClaim{Token: keyed, Role: test.role, State: supervise.StateIdle})
 				}
-				var live []record.IssueClaim
+				var live []store.ReleasedClaim
 				for _, c := range view.Claims {
-					live = append(live, record.IssueClaim{Token: c.Token, Role: c.Role})
+					live = append(live, store.ReleasedClaim{Token: c.Token, Role: c.Role})
 				}
 				mark, err := writer.write(view, workflow.IdleDecision{Claims: live}, time.Now().UTC())
 				if err != nil || len(mark.Rows) == 0 {
@@ -120,8 +120,8 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 	rig.runner.notices = notices
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	marked, err := rig.st.ReleaseIdleIssue(ctx, "legion", rig.issue.Key, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		view.Phases = map[claim.Role]pods.IdlePhase{claim.RoleImplementer: {Claim: worker, StepTask: "keyed-task"}}
-		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []record.IssueClaim{
+		view.Phases = []pods.IdlePhase{{Role: claim.RoleImplementer, Claim: worker, StepTask: "keyed-task"}}
+		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
 			{Token: rig.token, Role: claim.RoleImplementer},
 			{Token: worker, Role: claim.RoleImplementer},
 		}}, time.Now().UTC())
@@ -187,8 +187,8 @@ func TestCheckClaimReadsTheTasksStepsAgent(t *testing.T) {
 						{Task: "b", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), Agent: "impl-b", At: 1, ByTask: true},
 					},
 				},
-				Phases: map[claim.Role]pods.IdlePhase{
-					claim.RoleImplementer: {Claim: implA, StepTask: "a"},
+				Phases: []pods.IdlePhase{
+					{Role: claim.RoleImplementer, Claim: implA, StepTask: "a", StepPlace: 1},
 				},
 				Claims: []pods.IdleClaim{
 					{Token: arch, Role: claim.RoleArchitect, State: supervise.StateIdle},
@@ -196,10 +196,10 @@ func TestCheckClaimReadsTheTasksStepsAgent(t *testing.T) {
 					{Token: implB, Role: claim.RoleImplementer, State: supervise.StateIdle},
 				},
 			}
-			var live []record.IssueClaim
+			var live []store.ReleasedClaim
 			for _, c := range view.Claims {
 				if c.Live() {
-					live = append(live, record.IssueClaim{Token: c.Token, Role: c.Role})
+					live = append(live, store.ReleasedClaim{Token: c.Token, Role: c.Role})
 				}
 			}
 			got := checkClaim(view, live)

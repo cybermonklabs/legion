@@ -58,17 +58,13 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// A promotion brings back the worker of each running step of a member (workflow.PromotedOwners,
-// the owners startMidPhaseMembers starts on their work): a member with task a at the implementer's
+// A promotion brings back the worker of each running step of a member (workflow.OpenStepWorkers,
+// whose roles OpenWorkers lists): a member with task a at the implementer's
 // step and task b at the reviewer's, read as the store reads it, has the implementer and the
 // reviewer as owners while it stands in implementing, and task c stopped at the tester's step adds
 // none. A member with no plan rows standing in testing has its tester, as before; one held from a
 // phase has none, since a held step takes no work; and one at accepting has none, since that step
 // is the architect's own.
-//
-// The promotion is held at its selection here: its start of a step composes the task's work from
-// the walk of the issue, which reads the one task of a plan, so a promotion of a member of two
-// running tasks runs only once each task has a walk of its own.
 //
 // The fault it catches is a promotion that starts one running step of several (its control: the
 // owners read as the single role of the member's phase, which brings back the implementer alone).
@@ -126,8 +122,8 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
 	putThreeTasks(t, pool, member)
-	seedStoredClaim(t, pool, rmRoot, member, keyedToken(t, member, "implementer-a"), claim.RoleImplementer, "suspended", "daemon")
-	seedStoredClaim(t, pool, rmRoot, member, keyedToken(t, member, "reviewer-b"), claim.RoleReviewer, "suspended", "daemon")
+	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, "implementer-a"), claim.RoleImplementer, "suspended", "daemon")
+	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, "reviewer-b"), claim.RoleReviewer, "suspended", "daemon")
 	root := issue(t, pool, rmRoot)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)

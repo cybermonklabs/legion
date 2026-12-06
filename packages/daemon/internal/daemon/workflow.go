@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -924,6 +925,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
 	engineCfg.MessageMarked = w.messageMarked
+	engineCfg.PublishRoleHolders = w.enqueueRoleHolders
 	// The engine stamps its deadlines on the daemon's one clock, which the machines and this
 	// runtime's passes read too (dispatch://INFRA-3759).
 	engineCfg.Clock = clock
@@ -1355,7 +1357,7 @@ func (w *workflowRuntime) roleHoldersChanged(ctx context.Context, c supervise.Cl
 
 // enqueueRoleHolders queues the publication of issue's role sessions in tx
 // (store.EnqueueRoleHolders), and wakes the issue's board lane once tx commits, through the commit
-// scope of ctx (store.Transact), which both callers open. An issue of another project
+// scope of ctx (store.Transact), which every caller opens. An issue of another project
 // queues nothing and wakes nothing, since only that project's daemon runs a row keyed by its issue
 // (claim.KeyOfProject). That is an ordinary path, not a fault: every ready of the operator's spawn
 // of such an issue takes it, so it is passed over here, before the store, and logs nothing. The
@@ -1381,7 +1383,7 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 
 // wakeRoleHolders wakes the board lane of issue, which runs the issue's role-holder publication:
 // the wake the store calls once a claim write that queued the publication commits
-// (store.Store.PublishRoleHolders), and the one the boot pass and the ready route register.
+// (store.Store.PublishRoleHolders), and the one enqueueRoleHolders registers.
 func (w *workflowRuntime) wakeRoleHolders(issue string) {
 	w.wakeOutbox(issue, record.OutboxKindRoleHoldersPublish)
 }
@@ -1774,7 +1776,10 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // not the work of the third. The run is compared because a re-admission can restart the issue in the phase
 // it stood in: an operator suspension keeps a claim's queued task (supervise's settle), so without
 // it the operator's resume would send the run that is over's task into the new run, ahead of the
-// new run's own. A task of no run (generation 0) is held to its phase alone.
+// new run's own. A task of no run (generation 0) is held to its phase alone. A task that carries a
+// phase entry (Delivery.Entry) is held to it as well: one of an entry below the one its role's
+// phases row stands at now is work a later entry has superseded, so it is dropped, which closes the
+// window between the outbox's start fence and the delivery.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
 // by hand through the API is not dropped for the phase its issue is in: the operator asked for
@@ -1806,14 +1811,33 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var holds bool
 	var retro *record.RunRetro
+	var row record.PhaseRow
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, c.Issue)
-		if err != nil {
+		holds = record.TaskPhaseHolds(issue, d.Phase, d.Generation, d.PlanTask)
+		if err != nil || issue == nil {
 			return err
 		}
-		holds = record.TaskPhaseHolds(issue, d.Phase, d.Generation, d.PlanTask)
 		if !holds && d.Phase == phase.Retro && d.Generation > 0 {
-			retro, err = w.records.RunRetro(ctx, tx, c.Issue, d.Generation)
+			if retro, err = w.records.RunRetro(ctx, tx, c.Issue, d.Generation); err != nil {
+				return err
+			}
+		}
+		if d.Entry > 0 && d.Phase != "" {
+			rows, err := w.records.Phases(ctx, tx, c.Issue)
+			if err != nil {
+				return err
+			}
+			role := d.Role
+			if role == "" {
+				role = c.Role
+			}
+			row = record.PhaseRowOf(rows, role)
+			if d.PlanTask != "" {
+				if step, ok := issue.TaskStartStep(d.PlanTask); ok && step.Role == role {
+					row, _ = step.RowOf(rows)
+				}
+			}
 		}
 		return err
 	}); err != nil {
@@ -1822,7 +1846,15 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 	if retro != nil && retro.Open() && retro.Entry > 0 {
 		return true, nil
 	}
-	return holds, nil
+	if !holds {
+		return false, nil
+	}
+	// Keep the send-time entry fence on the task's own step and role. A sibling's later
+	// entry does not supersede this task, but a later entry of this step does.
+	if d.Entry > 0 && d.Phase != "" && !entryHolds(d.Entry, row.Entry) {
+		return false, nil
+	}
+	return true, nil
 }
 
 // lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one
@@ -1863,14 +1895,17 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 }
 
 // retroAfterCloseHolds answers supervise's Deps.RetroAfterCloseHolds from the record, in one
-// read-only transaction: whether the retro Legion runs after the close of key, on the run the
-// claim's held task names, is still open (record.RunRetro.Open). A todo that takes the issue into a
-// new run ends it as stopped (workflow's EndOpenRetro, from a child's re-entry or a root's
-// re-admission) and stops no claim of the issue, so the task still waiting on the retro's agent is
-// dropped here rather than sent into that new run; a retro its report or its bound ended has
-// nothing left to ask either. A run of which the record holds no retro is none open, as the
-// outbox's fence of the retro's start reads it (retroHolds). An issue the record does not hold
-// holds the task, as phaseHolds holds a task of an issue it does not record.
+// read-only transaction: whether the retro Legion runs as a task of no phase, after the close of
+// key or beside its merge, on the run the claim's held task names, is still open
+// (record.RunRetro.Open), and the issue takes its task (record.RetroTaskHolds). A todo that takes
+// the issue into a new run and a next change's start (workflow's EndOpenRetro, with its cause) and
+// the merger's return out of merging (workflow's endRetroAtReturn) each end the retro as stopped
+// and stop no claim of the issue, so a
+// retro task still waiting on the retro's agent is dropped here rather than sent; a retro its
+// report or its bound ended has nothing left to ask either. A run of which the record holds no
+// retro is none open, as the outbox's fence of the retro's start reads it (retroHolds). An issue
+// the record does not hold holds the task, as phaseHolds holds a task of an issue it does not
+// record.
 func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
 	open := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -1879,10 +1914,10 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 			return err
 		}
 		retro, err := w.records.RunRetro(ctx, tx, key, uint64(run))
-		open = retro != nil && retro.Open()
+		open = retro != nil && retro.Open() && record.RetroTaskHolds(*issue, uint64(run))
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read whether the retro after the close of run %d of %s is open: %w", run, key, err)
+		return false, fmt.Errorf("read whether the retro of no phase, after the close or beside the merge, of run %d of %s is open: %w", run, key, err)
 	}
 	return open, nil
 }
@@ -2211,11 +2246,12 @@ func resumeJSON(waiting *record.Awaiting) ([]byte, error) {
 	return encoded, nil
 }
 
-// workingCopy answers supervise's Deps.WorkingCopy: a worker's held task, a phase's or the retro's
-// after a close (workflow's retroAfterCloseTask opens with the same line), with its working
-// copy line written again at the moment it is about to be sent, from the repository the process
-// it goes to works (supervise.Claim.WorkingRepository), which the launch that started that process
-// recorded: the repository its pod was built from, or that of its spec where its place names none.
+// workingCopy answers supervise's Deps.WorkingCopy: a worker's held task, a phase's or a retro's of
+// no phase, after the close or beside the merge (workflow's retroTask opens with the same line),
+// with its working copy line written again at the moment it is about to be sent, from the
+// repository the process it goes to works (supervise.Claim.WorkingRepository), which the launch
+// that started that process recorded: the repository its pod was built from, or that of its spec
+// where its place names none.
 // The engine composed the line from the issue's record when the start was written, and the task
 // is kept as composed (record.PhaseRow.EntryTask, the claim's pending delivery, an outbox row
 // waiting for its lane) until a send. A correction of the issue's repository
@@ -3768,6 +3804,102 @@ func (w *workflowRuntime) sessionStoreFault(c supervise.Claim, detail string) {
 		intake.SessionStoreFault{Issue: c.Issue, Role: c.Role, Detail: detail}, "apply a session store fault", false)
 }
 
+// startAtRefused tells the owning architect that the shim refused to start a next change's working
+// copy at its branch (supervise's Deps.StartAtRefused), in one `next-change-workspace` notice with
+// the shim's words: a person or the architect resolves the branch by the refusal's ways out, and
+// the task waits for that, charged nothing. It answers nil only once the notice's row has
+// committed, in its own transaction under ctx, the machine's claim-write deadline, since the
+// machine marks the task told on that answer alone. An error is the notice's enqueue failing, and
+// the task's next refusal tells again.
+//
+// Each task is told once (startAtRefusedSource): the notice's transaction marks the claim and the
+// task (startAtRefusedKey), and a mark that stands already enqueues nothing and answers nil. The
+// machine's own mark (supervise's StartAt.Told) reaches the store only with the delivery's next
+// write, so a machine rebuilt over a row that never held it, after the store refused that write for
+// good, or a daemon that stopped between the notice's commit and that write, asks for the telling
+// again.
+func (w *workflowRuntime) startAtRefused(ctx context.Context, c supervise.Claim, d supervise.Delivery, reason string) error {
+	if c.Issue == "" || c.Role == claim.RoleController {
+		return nil
+	}
+	row, err := record.NewOutboxRow(c.Issue, startAtRefusedNotice(c, d, reason), time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := w.records.MarkProcessed(ctx, tx, startAtRefusedSource, startAtRefusedKey(c, d))
+		if err != nil || !fresh {
+			return err
+		}
+		return w.records.Enqueue(ctx, tx, row)
+	}); err != nil {
+		return fmt.Errorf("queue the notice that %s's working copy did not start at its branch: %w", c.Token, err)
+	}
+	return nil
+}
+
+// startAtRefusedSource is the processed-events source of a task whose refused start the owning
+// architect was told of (startAtRefused), keyed by startAtRefusedKey.
+const startAtRefusedSource = "start-at-refused"
+
+// startAtRefusedKey names d, a task of claim c whose start the shim refused, for startAtRefusedSource:
+// the claim's token, the task's generation and phase entry, and the branch it starts at. Its
+// delivery id is not part of it: the id can change while the task stays the same (supervise's
+// rotateTaskID), and every rewrite of the task keeps these four (rewritePending).
+func startAtRefusedKey(c supervise.Claim, d supervise.Delivery) string {
+	return fmt.Sprintf("%s:%d:%d:%s", c.Token, d.Generation, d.Entry, d.StartAt.Bookmark)
+}
+
+// startAtRefusedNotice is the owning architect's notice of a start the shim refused: which role's
+// task waits, at which branch, and the shim's words as the daemon keeps a far side's text.
+func startAtRefusedNotice(c supervise.Claim, d supervise.Delivery, reason string) record.Notice {
+	return record.Notice{Kind: "next-change-workspace", Role: c.Role, Phase: d.Phase,
+		Reason: fmt.Sprintf("The %s's task of the next change of %s, written before the change's working copy was started at %s, waits. Its shim did not start the working copy there. The shim answered: %s",
+			c.Role, c.Issue, d.StartAt.Bookmark, storetext.FarSideError(reason))}
+}
+
+// branchStarted reads whether the issue's mark that a start of its working copy at its branch
+// ran stands at d's generation (supervise's Deps.BranchStarted, record.Issue.BranchStartedGeneration):
+// the send of a task of a next change written before the generation's start at the branch ran
+// reads it before its start and starts nothing where it stands, since another task of the
+// generation started the working copy and a worker may have worked in it since. It reads in its
+// own transaction under ctx, the machine's claim-write bound.
+// A claim of the controller, which works no checkout, and one of no issue read no mark and answer
+// false, as startAtRefused tells nobody of them; so does an issue with no record.
+func (w *workflowRuntime) branchStarted(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	if c.Issue == "" || c.Role == claim.RoleController {
+		return false, nil
+	}
+	var started bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		started = err == nil && issue != nil && issue.BranchStartedGeneration >= d.Generation
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether %s's working copy started at its branch in generation %d: %w", c.Issue, d.Generation, err)
+	}
+	return started, nil
+}
+
+// markBranchStarted raises the issue's mark to d's generation once the send of a task of a next
+// change, written before the generation's start at the branch ran, started the working copy there
+// (supervise's Deps.MarkBranchStarted, record.Store.MarkBranchStarted), before that task's prompt.
+// It answers nil only once the mark has committed, in its own transaction under ctx, the machine's
+// claim-write bound, since the send's prompt goes on that answer alone. The store's statement only
+// raises the mark, so the write each later send of the task makes again, and a late one of an
+// earlier generation, changes nothing. A claim of the controller and one of no issue write no mark.
+func (w *workflowRuntime) markBranchStarted(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
+	if c.Issue == "" || c.Role == claim.RoleController {
+		return nil
+	}
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		return w.records.MarkBranchStarted(ctx, tx, c.Issue, d.Generation)
+	}); err != nil {
+		return fmt.Errorf("mark that %s's working copy started at its branch in generation %d: %w", c.Issue, d.Generation, err)
+	}
+	return nil
+}
+
 // claimWriteRefused applies the fact that the store refused a claim write for good (supervise's
 // Deps.ClaimWriteRefused): the workflow tells the architect that providerErrorRunReached's rule
 // names and the controller (workflow's claimWriteRefused). The machine tells it inside the refused
@@ -3852,7 +3984,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
 	// Only the controller's notice names the claim, and only where it is not the role's own token
 	// (record.Notice.Claim, intake.NamedClaim): the claim is the key of admission's check for a
-	// waiting notice (record.NoticePerClaim), since two claims can hold one role of an issue.
+	// waiting notice (record.NoticePerClaim), since two claims can hold one role of an issue (record.WorkerClaim).
 	told := record.ControllerNotice(notice)
 	told.Claim = intake.NamedClaim(c)
 	go func() {

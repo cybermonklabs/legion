@@ -2,8 +2,8 @@ package store
 
 import (
 	"context"
-	"maps"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -112,11 +112,11 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 	}
 }
 
-// The idle view carries each role's phases row as the record holds it (pods.IdleView.Phases), the
-// claim it names and the task of the step it runs, and the project it was read under, so the worker
-// of a role is read from it by record.WorkerClaim, the one rule: here the tester's row names key
-// a's agent on step 2, which works the tester's step, and the implementer's names another agent
-// with no step, so the implementer's worker is the role's own token.
+// The idle view carries every phases row as the record holds it (pods.IdleView.Phases), including
+// its role, claim, task, place and entry, and the project it was read under. record.WorkerClaim
+// reads a role's worker from those rows: here the tester's row names key a's agent on step 2,
+// which works the tester's step, and the implementer's names another agent with no step, so the
+// implementer's worker is the role's own token.
 func TestTheIdleViewCarriesEachRolesPhasesRow(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -136,15 +136,115 @@ func TestTheIdleViewCarriesEachRolesPhasesRow(t *testing.T) {
 		t.Fatalf("seed the issue and its rows: %v", err)
 	}
 	view := idleViewOf(t, st, "LEGION-208")
-	want := map[claim.Role]pods.IdlePhase{claim.RoleTester: {Claim: keyed, StepTask: "a"}, claim.RoleImplementer: {Claim: stepless}}
-	if !view.Found || view.Project != "legion" || !maps.Equal(view.Phases, want) {
+	want := []pods.IdlePhase{
+		{Role: claim.RoleImplementer, Claim: stepless},
+		{Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 1},
+	}
+	if !view.Found || view.Project != "legion" || !slices.Equal(view.Phases, want) {
 		t.Fatalf("the idle view of project %q carries the phases rows %v, want %v under legion", view.Project, view.Phases, want)
 	}
+	rows := idlePhaseRows(view)
 	for role, worker := range map[claim.Role]claim.Token{claim.RoleTester: keyed, claim.RoleImplementer: "legion-legion-legion-208-implementer"} {
-		row := view.Phases[role]
-		got, err := record.WorkerClaim(view.Project, view.Issue, role, []record.PhaseRow{{Issue: view.Issue, Role: role, Claim: row.Claim, StepTask: row.StepTask}})
+		got, err := record.WorkerClaim(view.Project, view.Issue, role, rows)
 		if err != nil || got != worker {
 			t.Errorf("the %s's worker read from the idle view = %q, %v; want %s", role, got, err, worker)
 		}
 	}
+}
+
+// A running step's older phases row remains authoritative even after another task, or another
+// place of the same task, raises the role's entry. The role's worker now is the newer row's claim,
+// while StepWorkerOfRunning must still read the older step's numbered claim, not the agent now
+// named by the plan. Keeping only the role's newest row would lose that claim.
+func TestTheIdleViewKeepsAnOlderStepsOwnRowBesideANewerSibling(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	const own, sibling = claim.Token("legion-legion-legion-208-implementer-2"), claim.Token("legion-legion-legion-208-implementer-3")
+	for _, tc := range []struct {
+		name string
+		task string
+	}{
+		{name: "a newer row of another task", task: "b"},
+		{name: "a newer row of another place of the same task", task: "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx := context.Background()
+			records := record.NewStore()
+			older := pods.IdlePhase{Role: claim.RoleImplementer, Claim: own, StepTask: "a", StepPlace: 2, Entry: 7}
+			newer := pods.IdlePhase{Role: claim.RoleImplementer, Claim: sibling, StepTask: tc.task, StepPlace: 1, Entry: 8}
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				if err := records.PutIssue(ctx, tx, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: "root", Phase: phase.Step,
+					Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
+					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}); err != nil {
+					return err
+				}
+				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+					Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-208-architect",
+					GivenAt: time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)}
+				tasks := []record.PlanTask{
+					{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build a.", State: record.TaskWaiting},
+					{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Build b.", State: record.TaskWaiting},
+				}
+				steps := []record.PlanStep{
+					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
+					{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "implementer", Type: "implementation", Agent: "impl-a"},
+					{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-b"},
+				}
+				if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+					return err
+				}
+				for task, position := range map[string]int{"a": 2, "b": 1} {
+					if err := records.MoveTask(ctx, tx, key, 1, task, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
+						return err
+					}
+				}
+				for _, row := range []pods.IdlePhase{older, newer} {
+					if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: row.Role, Claim: row.Claim,
+						StepTask: row.StepTask, StepPlace: row.StepPlace, Entry: row.Entry}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("seed the plan and both phases rows: %v", err)
+			}
+
+			view := idleViewOf(t, st, key)
+			want := []pods.IdlePhase{newer, older}
+			if !slices.Equal(view.Phases, want) {
+				t.Fatalf("the idle view carries %+v, want every row in entry order: %+v", view.Phases, want)
+			}
+			rows := idlePhaseRows(view)
+			now := record.PhaseRowOf(rows, claim.RoleImplementer)
+			if now.Claim != sibling || now.StepTask != tc.task || now.StepPlace != 1 || now.Entry != 8 {
+				t.Fatalf("the role's row now = %+v, want the newer sibling's row %+v", now, newer)
+			}
+			if worker, err := record.WorkerClaim(view.Project, view.Issue, claim.RoleImplementer, rows); err != nil || worker != sibling {
+				t.Fatalf("the role's worker now = %q, %v; want %q", worker, err, sibling)
+			}
+			running := record.IssueStanding(view.Issue, view.StepStanding).Running
+			if !view.Planned || len(running) != 2 || running[0].Task != "a" || running[0].Place.Position != 2 {
+				t.Fatalf("the idle view's running steps = %+v, want task a at step 2 beside task b", running)
+			}
+			step := running[0]
+			row, found := record.StepRowOf(rows, step.Role, step.Task, step.Place.Position)
+			if found != record.RowOfTheStep || row.Claim != own || row.Entry != 7 {
+				t.Fatalf("the running step's own row = %+v, %v; want the older row %+v", row, found, older)
+			}
+			if worker, err := record.StepWorkerOfRunning(view.Project, view.Issue, step, rows); err != nil || worker != own {
+				t.Fatalf("the running step's worker = %q, %v; want its own row's numbered claim %q", worker, err, own)
+			}
+		})
+	}
+}
+
+// idlePhaseRows gives record's selectors every field of the phases rows the idle view carries.
+func idlePhaseRows(view pods.IdleView) []record.PhaseRow {
+	rows := make([]record.PhaseRow, len(view.Phases))
+	for i, row := range view.Phases {
+		rows[i] = record.PhaseRow{Issue: view.Issue, Role: row.Role, Claim: row.Claim,
+			StepTask: row.StepTask, StepPlace: row.StepPlace, Entry: row.Entry}
+	}
+	return rows
 }

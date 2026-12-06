@@ -37,7 +37,7 @@ func TestAnOwedEntrySentToAReviewerNamesTheRoundOfItsOwnTask(t *testing.T) {
 	round := reviewround.Sentences("head-a", 0)
 	send := func(t *testing.T, issue record.Issue, stored *record.StoredPlan) record.SuperviseRequest {
 		t.Helper()
-		step, ok := issue.StepOfAgent("reviewer")
+		step, ok := issue.StepOfClaimAgent("reviewer")
 		if !ok {
 			t.Fatalf("%s runs no step of a's reviewer: %+v", issue.Key, issue.Running)
 		}

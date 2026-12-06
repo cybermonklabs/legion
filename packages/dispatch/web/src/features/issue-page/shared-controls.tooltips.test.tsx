@@ -82,6 +82,7 @@ import {
   GONE_SESSION,
   holdsItsLine,
   idlePriorityWrite,
+  isDashboardColour,
   LIVE_SESSION,
   listed,
   minutesFromNow,
@@ -2393,15 +2394,19 @@ interface PageLook {
 }
 
 /** The page colours of `className`, or `undefined` for `main`'s look, a string with a colour of
- *  `main`'s, which is never drawn inside `NoTooltips` (the colour case holds that). The focus
- *  rule `main` keeps inside `NoTooltips` is no ground and no text. */
+ *  `main`'s: a raw colour, or a token of the dashboard's palette (`isDashboardColour`), which is
+ *  never drawn inside `NoTooltips` (the colour case holds that). The focus rule `main` keeps
+ *  inside `NoTooltips` is no ground and no text. */
 function pageLook(className: string): PageLook | undefined {
   const bg = new Map<string, string>();
   const text = new Map<string, string>();
   for (const token of tokens(className)) {
     const { utility, variants } = splitToken(token);
     if (variants.some((variant) => FOCUS_VARIANTS.includes(variant))) continue;
-    if (isRawColorUtility(utility)) return undefined;
+    const named = colourOf(utility);
+    if (isRawColorUtility(utility) || (named !== undefined && isDashboardColour(named))) {
+      return undefined;
+    }
     const colour = /^(bg|text)-(.+)$/.exec(utility);
     if (colour?.[2] === undefined || !Object.hasOwn(PAGE_COLORS, colour[2])) continue;
     (colour[1] === "bg" ? bg : text).set(variants.join(":"), colour[2]);
@@ -3289,6 +3294,25 @@ test("inside NoTooltips every colour is one of the page's colours", async () => 
   expect(offenders).toEqual([]);
   // A mount that drew nothing would pass the walk above with nothing read.
   expect(colourless).toEqual([]);
+});
+
+// The walk above reads a token of the dashboard's palette by its own name, as it reads a
+// palette shade: a planted `text-ink-muted`, `text-shadow-ink-muted` or `bg-surface`
+// (`THEME_COLORS` roles) or `bg-details-scrim` (a `THEME_TINTS` tint) on a shared control is no
+// page colour, beside a page colour that passes and the focus indicator, which is skipped.
+test("a dashboard token on an element is no page colour", () => {
+  const planted = document.createElement("span");
+  planted.className =
+    "text-page-ink text-ink-muted text-shadow-ink-muted bg-surface bg-details-scrim focus-visible:ring-focus";
+  expect(offPageColours("the planted span", [planted])).toEqual({
+    colours: 5,
+    offenders: [
+      "the planted span: <span> text-ink-muted: no page colour",
+      "the planted span: <span> text-shadow-ink-muted: no page colour",
+      "the planted span: <span> bg-surface: no page colour",
+      "the planted span: <span> bg-details-scrim: no page colour",
+    ],
+  });
 });
 
 // Under forced colours the system draws every colour, so the judge above passes over a

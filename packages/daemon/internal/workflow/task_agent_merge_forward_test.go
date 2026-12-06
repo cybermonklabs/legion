@@ -8,7 +8,7 @@ package workflow
 // the completion's fence (mergedForwardRefusalOf), the notice of a confirmed conflict of that pull
 // request (tellConfirmedConflict) and the word of a merge forward a wait on children dropped
 // (awaitChildren); and so does the task of an agent that runs no step now, whose pull request
-// those readers read (agentTask, through taskOfClaim). Each test stands on twoAgentTasks, where
+// those readers read (agentTask, through scopeOfClaimOn). Each test stands on twoAgentTasks, where
 // each role's row now names task a's agent, and acts for task b.
 
 import (
@@ -315,7 +315,7 @@ func TestTheDroppedMergeForwardOfATasksStepReachesItsOwnAgent(t *testing.T) {
 	k := agentClaim(t, "LEGION-208", "k")
 
 	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, _ *record.PullRequest) error {
-		ended, err := engine.stepWorker(ctx, tx, s.issue, s.plan, claim.RoleTester, nil)
+		ended, err := engine.scopeWorkerOf(ctx, tx, s, claim.RoleTester, nil)
 		if err != nil {
 			return err
 		}
@@ -366,12 +366,12 @@ func TestTheLandingOfATasksMergeForwardReachesItsOwnAgent(t *testing.T) {
 // Tasks a and b each stand at their tester's step, so neither implementer agent, impl-a nor
 // impl-b, holds a running step: the task of each, the one whose pull request a merge forward owed
 // to it or a conflict notice it owns is read on (agentTask), is the task whose implementer step
-// the plan names it for (taskOfClaim), b for impl-b and a for impl-a, whatever the implementer's
+// the plan names it for (scopeOfClaimOn), b for impl-b and a for impl-a, whatever the implementer's
 // row now names, a's impl-a. This test acts for a too.
 //
-// The fault it catches is the task read from the role's row (its control: taskOfClaim reading
-// taskWorker with no plan, so it names no task's agent and agentTask reads the implementer's row
-// now, which names impl-a: impl-a still reads a, and impl-b reads c, the task that merges).
+// The fault it catches is the task read from the role's row (its control: scopeOfClaimOn reading
+// ScopeWorker on a no-plan scope, so it names no task's agent and agentTask reads the
+// implementer's row now, which names impl-a: impl-a still reads a, and impl-b reads c).
 func TestTheTaskOfAnAgentThatRunsNoStepIsTheTaskThePlanNamesItFor(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -387,7 +387,7 @@ func TestTheTaskOfAnAgentThatRunsNoStepIsTheTaskThePlanNamesItFor(t *testing.T) 
 			if err != nil {
 				return err
 			}
-			if step, runs := issue.StepOfAgent(tc.agent); runs {
+			if step, runs := issue.StepOfClaimAgent(tc.agent); runs {
 				t.Errorf("%s runs the step %+v, want no running step", tc.agent, step)
 			}
 			stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)

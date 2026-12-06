@@ -121,6 +121,8 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 			},
+			// b's reviewer step runs on reviewer-2's claim. Only that worker's failure holds it
+			// (claimWorksOn), so the failure names that claim.
 			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
 				return failedClaimOf(t, "LEGION-208", claim.RoleReviewer, "reviewer-2")
 			}, state: record.TaskHeld, place: stepPlace(2)},

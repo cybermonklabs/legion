@@ -21,8 +21,10 @@ import (
 
 // The cases of an agent's own record of the approved design that moves, comes back, is named
 // again or is started again. A case of two tasks writes each step's place and each agent's entry
-// itself, the entry as the engine's writes it (record.Store.BaselineAgentTold), and reads what a
-// start carries as the start's executor reads it (outbox.newsForStart).
+// itself, the entry as the engine writes it (record.Store.BaselineAgentTold), and reads what a
+// start carries as the start's executor reads it (outbox.newsForStart). Each record is keyed by
+// the claim name, RunningStep.RunsAsAgent, not necessarily the plan's agent name. In these
+// multi-task plans PlaceAgents gives each step its stored agent's claim.
 
 // agentStep is one step of a task of a plan these cases seed: the role that works it and its agent.
 type agentStep struct {
@@ -33,7 +35,7 @@ type agentStep struct {
 // agentPlan records the rig's root at step with a plan of tasks, each the steps tasks gives it in
 // order, written as plan rows, so the rig needs no plan document,
 // every task waiting. Each agent the steps name has an idle claim of the root in its own name
-// (agentClaimToken: the claim the daemon gives the step of a plan of several tasks, record.StepToken,
+// (agentClaimToken: the claim the daemon gives the step of a plan of several tasks, record.PlaceClaim,
 // which is its role's own token only for an agent named for its role), of the role of its first
 // step, in session "ses-<agent>", given entry 1. It answers each agent's claim token.
 func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Agent]claim.Token {
@@ -93,8 +95,9 @@ func (r *newsReconcileRig) endTask(task string) {
 }
 
 // enter writes agent's record of issue's holder audience as the entry of its step writes it
-// (record.Store.BaselineAgentTold, the fresh agent's rule): its claim runs session, and before (""
-// where the task ran none) is the agent of the step of its task that ran last before it.
+// (record.Store.BaselineAgentTold, the fresh agent's rule): agent is the claim name
+// (record.PlaceAgents' claimAgent), its claim runs session, and before ("" where the task ran
+// none) is the claim name of the agent of the step of its task that ran last before it.
 func (r *newsReconcileRig) enter(issue string, agent claim.Agent, session string, before claim.Agent) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {

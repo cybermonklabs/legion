@@ -117,10 +117,10 @@ func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
 	}
 	at := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
 	issue := record.Issue{Key: key, Generation: 1, Phase: phase.Reviewing,
-		Running: []record.RunningStep{{Task: "b", Place: at, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "tester"}}}
+		Running: []record.RunningStep{{Task: "b", Place: at, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "tester", RunsAsAgent: "tester"}}}
 	c := supervise.Claim{Token: token, Role: claim.RoleTester, ServingGeneration: 1, GivenEntry: 4, ServedEntry: 4,
 		RoleEntries: supervise.RoleEntries{claim.RoleReviewer: {Given: 2, Served: 2}}}
-	position := completionPosition{issue: &issue, agentRole: claim.RoleReviewer, task: "b", at: at,
+	position := completionPosition{issue: &issue, agentRole: claim.RoleReviewer, stepClaim: token, task: "b", at: at,
 		steps: []record.PlanStep{{Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "tester"}},
 		rows:  []record.PhaseRow{{Issue: key, Role: claim.RoleReviewer, Claim: token, StepTask: "b", StepPlace: 2, Entry: 2}}}
 	role := position.stepRole(c.Role)

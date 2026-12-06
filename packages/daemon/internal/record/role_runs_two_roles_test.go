@@ -41,8 +41,8 @@ func TestRoleRunsReadsEveryRoleATokenIsReadFor(t *testing.T) {
 
 	inTx(t, st, func(tx pgx.Tx) {
 		runs, err := records.RoleRuns(ctx, tx, []RoleRunKey{
-			{Token: token, Issue: issue.Key, Role: claim.RoleTester, Generation: issue.Generation},
-			{Token: token, Issue: issue.Key, Role: claim.RoleReviewer, Generation: issue.Generation},
+			RunKey(token, issue, claim.RoleTester),
+			RunKey(token, issue, claim.RoleReviewer),
 		})
 		must(t, err)
 		run := runs[token]

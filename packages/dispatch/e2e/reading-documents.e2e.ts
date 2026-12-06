@@ -18,6 +18,11 @@
  * offers the Pinned tab only on an issue (`MarginSheet.tsx`, the tabs a document owner gets). So
  * those two rows reach the host issue's spec and its Conversation, which is where the margin
  * draws them.
+ *
+ * @stack real each row writes a record through the API and reads it back in the page, where a key
+ * and an address read as the titles the server answers for them, a decision card shows where the
+ * server's reading of decisions.md links a spec block, and a pinned card is the reader's pin
+ * written to the server and read back from its stored state
  */
 import {
   createArtifactComment,

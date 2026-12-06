@@ -26,11 +26,9 @@ func refusedForItsKind(err error) bool {
 	return refusedBy(err, "23503", outboxKindKey)
 }
 
-// runTheOutboxKindsWayBack runs the way back of the outbox kinds' release on conn, as a rollback to
-// a release below a migration that writes outbox_kind_check runs it first: migrations.OutboxKinds
-// stands above each of them, and the ways back of a rollback run newest first, so the way back of
-// the task copies (runTheTaskCopiesWayBack) runs after this one, over the check this one writes
-// again from the table's rows.
+// runTheOutboxKindsWayBack runs only migrations.OutboxKinds' way back on conn. Callers that undo
+// the task copies run runTheTaskCopiesWayBack afterward, over the check this block restores
+// from the table's rows. This helper does not run the guide's full release rollback sequence.
 func runTheOutboxKindsWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, migrations.OutboxKinds, outboxKindsRelease), ""); err != nil {
@@ -49,10 +47,10 @@ func withoutTheKindCheck(shape []string) []string {
 }
 
 // 20261203030347 puts the outbox's kinds in the table outbox_kinds and holds outbox.kind to it by a
-// foreign key, in place of the check outbox_kind_check. The database is one the release before
-// wrote, migrated through every version below this one, with a pending row of each kind its check
-// admits, each read off the check (admittedOutboxKinds) and each on an issue of its own with a
-// payload, an attempt count, a due time and an error of its own. Migrated through this one and no
+// foreign key, in place of the check outbox_kind_check. The test migrates through every stamp
+// below migrations.OutboxKinds and queues a pending row of each kind its check admits, read from
+// admittedOutboxKinds. Each row has its own issue, payload, attempt count, due time and error.
+// Migrated through this one and no
 // later migration, it keeps every row whole, the table holds exactly the kinds the check named,
 // forty-one, and the check is gone. After every embedded migration (Migrate) the table holds each
 // of the forty-one beside any kind a later migration inserted, the foreign key refuses a row of a
@@ -122,15 +120,14 @@ func TestMigrationOutboxKindsKeepsEveryRowAndAdmitsTheKindsOfTheTable(t *testing
 // The way back of 20261203030347, the last paragraph of its header (migrations.WayBack), writes
 // outbox_kind_check again from the rows of outbox_kinds, so the check admits exactly the kinds the
 // table holds, one a later migration inserted among them, and it drops the foreign key, the table
-// and the version row. The database is built with every migration below this one, whose shape is
-// the store the release before migrated (schemaShape), and then migrated through this one, whose
-// shape is the store this migration leaves. Its table then takes a kind a later migration inserts,
-// and the outbox a pending row of that kind and one of issue_branch: the check, which validates
-// every row of the outbox as it is added, keeps both. The store after the way back is the store the
-// release before migrated, but for the check's list, which names the table's kinds in the order of
-// their names, the later kind among them. The roll forward applies the file again: the version is
-// recorded, and the store is the one this migration left. No step migrates the database above this
-// version, so no later migration reaches a shape the test compares.
+// and the version row. The test records the schema of every stamp below migrations.OutboxKinds
+// (schemaShape), then applies this migration. Its table then takes a kind as a later migration
+// would insert it, and the outbox holds a pending row of that kind and one of issue_branch: the
+// restored check validates and keeps both. After the way back the schema matches that lower-stamp
+// fixture except for the check's list, which names the table's kinds in name order, including the
+// later kind. Both retain the lower-stamped claim backstop and idle decline migrations; this is
+// not the guide's full release rollback. The roll forward applies this migration again and
+// records its version. No step applies a migration above this version.
 //
 // The negative controls are a way back that writes the task copies' list in place of the table's
 // rows, which the pending row of the later kind fails, one that keeps the table, and one that keeps
@@ -187,10 +184,9 @@ func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAg
 		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
 	}
 
-	// The roll forward inserts this file's forty-one kinds alone, and a pending row of any other kind
-	// would fail it. The delete stands in for the way back of the later migration that inserted the
-	// kind, which deletes the queued rows of that kind first and in a real rollback runs before this
-	// one.
+	// The roll forward inserts this file's forty-one kinds alone, so a pending row of the
+	// synthetic later kind would fail it. Delete that row before reapplying this migration;
+	// this simulates that part of a later migration's way back without running another block.
 	execAll(t, store, `delete from outbox where kind = '`+later+`'`)
 	migrateThrough(t, store, migrations.OutboxKinds)
 	if got := timesRecorded(t, store, migrations.OutboxKinds); got != 1 {

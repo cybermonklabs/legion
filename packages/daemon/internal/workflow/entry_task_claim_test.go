@@ -11,8 +11,8 @@ import (
 )
 
 // The entry of a step of a plan of several tasks records the claim the step runs on: the claim of
-// the agent the plan names for the step (taskWorker), the claim its start names (started's
-// workerNamed), and not its role's own. Tasks m (`implementer:k`) and n (`implementer:j`), with no
+// the agent the plan names for the step (entryClaim, stepRunsOn), the claim its start names
+// (ScopeWorker), and not its role's own. Tasks m (`implementer:k`) and n (`implementer:j`), with no
 // needs, start their implementer steps at once, on the claims of k and of j, whose sessions are
 // ses-k and ses-j. The implementer's phases row of m's step names k's claim and the row of n's step
 // names j's (record.PhaseRow.Claim), and the record of each agent's design news, which its entry
@@ -20,8 +20,8 @@ import (
 // role's own claim, as before (TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim).
 //
 // The fault it catches is an entry that records its role's own claim for a step whose start names
-// its agent's (its control: enter reading taskWorker(issue, nil, role), so that every entry takes
-// stepClaim(issue, issue.Key, role), under which both rows name the implementer's own claim and
+// its agent's (its control: entryClaim reading stepRunsOn with a no-plan walk, so that every
+// entry takes its role's own claim, under which both rows name the implementer's own claim and
 // neither record is kept for ses-k or ses-j).
 func TestTheEntryOfAStepOfSeveralTasksRecordsTheClaimOfItsAgent(t *testing.T) {
 	t.Parallel()

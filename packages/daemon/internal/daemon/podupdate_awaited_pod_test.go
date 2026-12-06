@@ -283,7 +283,7 @@ func TestASessionStoreRoundReplacesAHeldPodAfterItsWorkspaceRead(t *testing.T) {
 	pause := openLegionPause(t, rig.pool, at)
 	holdLegionPod(t, rig.st, pause, podUpdateIssue, at)
 	recordPodWake(t, rig.st, store.PodResume{Project: podUpdateProject, Issue: podUpdateIssue,
-		Role: string(role), Kind: pods.WakePause, At: at, Pause: pause})
+		Role: string(role), Claim: string(rig.tokens[role]), Kind: pods.WakePause, At: at, Pause: pause})
 	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
 
 	// A claim still trying to start in the old pod prevents a round from opening.

@@ -1,11 +1,11 @@
 -- 20261205170634_claim_role_entries.up.sql — the entries of each other role a claim works.
 --
 -- Phase entries are numbered per role: the workflow raises a step's entry one above the highest
--- entry of its own role's phases rows. A keyed agent works every step of its key in one claim
--- (record.StepToken), so where its key names steps of two roles the one entry claims.given_entry
--- held was of whichever role the claim was queued last, and a task of the other role at or below
--- that number was taken as given and queued nothing (supervise.Machine.queue). From this release
--- claims.given_entry, claims.served_entry and the handshake columns are the entries of the claim's
+-- entry of its own role's phases rows. On a plan of several tasks, a keyed agent works every step
+-- of its key in one claim (record.PlaceClaim), so where its key names steps of two roles the one
+-- entry claims.given_entry held was of whichever role the claim was queued last, and a task of the
+-- other role at or below that number was taken as given and queued nothing (supervise.Machine.queue).
+-- From this release, claims.given_entry, claims.served_entry and the handshake columns are the entries of the claim's
 -- own role (claims.role), and claims.role_entries holds, by role, the given and served entry of
 -- each other role whose step's task the claim was queued (supervise.Claim.RoleEntries): a JSON
 -- object, `{}` for a claim that works its own role alone, which every claim this migration finds

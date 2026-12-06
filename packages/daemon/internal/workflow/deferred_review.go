@@ -22,48 +22,31 @@ func (e *Engine) technicalReviewReadOwed(issue record.Issue, reviewer record.Pha
 	return !owed
 }
 
-// ConflictReviewer is the reviewer's phases row a read of GitHub's answer for pr weighs a
-// conflicting head against (the daemon's conflictingReviewNeedsRollup, which reads
-// classify.ReviewedConflictingHead on it), as store holds it in tx, and false where the round it is
-// of stands outside reviewing or the record holds no issue of pr. Where claims go by task
-// (record.ClaimsByTask: a plan of several tasks) the round is the one of pr's own task
-// (pullRequestScopeIn: the task whose branch pr is on, else the task that merges), at the phase
-// that task's copy stands in, and the row is the reviewer's where that task stands (taskReviewer),
-// as the workflow weighs the conflict it confirms (mergeability): the issue stands at the phase of
-// whichever running task comes first, and the reviewer's row now is the row of whichever task's
-// reviewer entered last. Otherwise they are the issue's phase and the reviewer's row now
-// (record.PhaseRowOf), as for a plan of one task and a run with no plan rows. The plan is read only
-// where the issue says claims go by task (record.Issue.ClaimsByTask, which the record reads with
-// the issue by record.ClaimsByTask's rule: more than one task of the plan at its generation).
+// ConflictReviewer is the reviewer's own phases row for pr's task, as store holds it in tx, and
+// false where that task stands outside reviewing or the record holds no issue of pr. The task's
+// scope (pullRequestScopeIn) selects the task whose branch pr is on, else the task that merges.
+// taskReviewer reads the role's row where that task stands, as mergeability weighs the conflict
+// it confirms. Every planned step, including one of a plan of one task, reads its own row; a run
+// with no plan rows reads the role's row now.
 func ConflictReviewer(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (record.PhaseRow, bool, error) {
 	issue, err := store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
 		return record.PhaseRow{}, false, err
 	}
-	var stored *record.StoredPlan
-	if issue.ClaimsByTask {
-		if stored, err = store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-			return record.PhaseRow{}, false, err
-		}
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return record.PhaseRow{}, false, err
 	}
-	byTask := record.ClaimsByTask(stored)
-	at := issue.Phase
-	var s TaskScope
-	if byTask {
-		if s, err = pullRequestScopeIn(*issue, stored, pr); err != nil {
-			return record.PhaseRow{}, false, err
-		}
-		at = s.issue.Phase
+	s, err := pullRequestScopeIn(*issue, stored, pr)
+	if err != nil {
+		return record.PhaseRow{}, false, err
 	}
-	if at != phase.Reviewing {
+	if s.issue.Phase != phase.Reviewing {
 		return record.PhaseRow{}, false, nil
 	}
 	rows, err := store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return record.PhaseRow{}, false, err
-	}
-	if !byTask {
-		return record.PhaseRowOf(rows, claim.RoleReviewer), true, nil
 	}
 	_, row := taskReviewer(s, rows)
 	return row, true, nil
@@ -117,12 +100,23 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue reco
 }
 
 // tellStuckReview tells the architect a stuck review round, in a notice whose summary is by and
-// whose topic is the topic of the claim of the worker on the reviewer's step (stepWorker).
-// With no reviewer claim, the notice has no topic.
+// whose topic reaches the reviewer of the copy's task (scopeWorkerOf). A copy with no task reads
+// the role's row now. With no reviewer claim, the notice has no topic.
 func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, r round, by string) error {
-	reviewer, err := e.viewWorker(ctx, tx, issue, claim.RoleReviewer)
-	if err != nil {
-		return err
+	var reviewer claim.Token
+	if recordsSteps(issue) {
+		s := noPlanScope(issue)
+		if issue.ViewTask != "" {
+			var err error
+			if s, err = e.scopeOf(ctx, tx, issue, issue.ViewTask); err != nil {
+				return err
+			}
+		}
+		var err error
+		reviewer, err = e.scopeWorkerOf(ctx, tx, s, claim.RoleReviewer, nil)
+		if err != nil {
+			return err
+		}
 	}
 	var topic string
 	if reviewer != "" {

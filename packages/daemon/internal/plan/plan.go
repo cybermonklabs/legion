@@ -76,16 +76,12 @@ func (a Agent) ID() AgentID {
 	return AgentID("step:" + strconv.Itoa(a.Place) + ":" + a.Task)
 }
 
-// AgentOf is the agent of step place (from 1) of task, whose step is s.
-func AgentOf(task string, place int, s Step) Agent {
-	if s.Key != "" {
-		return Agent{Key: s.Key}
-	}
-	return Agent{Task: task, Place: place}
+// Key is the key of the agent id names, and false for the agent of a step with no key and for "",
+// which names no agent.
+func (id AgentID) Key() (string, bool) {
+	key, ok := strings.CutPrefix(string(id), "key:")
+	return key, ok && key != ""
 }
-
-// Owner says whether a is the owner of its task.
-func (a Agent) Owner() bool { return a.Key == "owner" }
 
 // StoredAgentName is the name of the agent of a step whose agent key is key and whose stored name
 // is stored. A step of the key owner names no agent, since its agent is the issue's own architect,
@@ -97,6 +93,17 @@ func StoredAgentName(key string, stored claim.Agent) claim.Agent {
 	}
 	return stored
 }
+
+// AgentOf is the agent of step place (from 1) of task, whose step is s.
+func AgentOf(task string, place int, s Step) Agent {
+	if s.Key != "" {
+		return Agent{Key: s.Key}
+	}
+	return Agent{Task: task, Place: place}
+}
+
+// Owner says whether a is the owner of its task.
+func (a Agent) Owner() bool { return a.Key == "owner" }
 
 // DefaultTask is the id of the one task of an issue whose owner gives no plan, or whose
 // experiment's group takes none, which runs the project's default steps.

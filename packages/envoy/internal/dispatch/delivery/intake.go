@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -72,6 +73,10 @@ type Intake struct {
 	// attributor attributes each pull request an envelope reports and keys its head row, by the
 	// rename pairs the process read at boot.
 	attributor *Attributor
+	// ciResults is the reader of CI-results runs a completed run of either CI-results workflow is
+	// handed to (readCIResultsRun): newIntake builds it on the intake's pool, its App client and
+	// the attributor's rename pairs.
+	ciResults *CIResults
 	// heldDurable is this intake's delivery from bus.DispatchDeliveryDurable under the durable's
 	// hold: the subscription, StopDelivering and the take-over.
 	heldDurable
@@ -82,7 +87,7 @@ type Intake struct {
 // settings, and attributing each pull request by attributor, timed by tuning (intakeTuning):
 // production's values, which StartIntakes passes, or a test's.
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
-	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor}
+	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github, attributor.renames)}
 	// The key reads the window's repositories when each message arrives: StartIntakes sets them
 	// once the intake is built, before any message can arrive.
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
@@ -133,12 +138,15 @@ type PushImports interface {
 // is lost.
 //
 // The PR-checks workflow path is live-reachable only for a fork-originated pull request: Envoy's
-// own webhook normalizer (internal/contracts/normalize.go, untouched by this package) drops a
+// own webhook normalizer (contracts.GithubEnvelopes, untouched by this package) drops a
 // workflow_run envelope whose pull_requests array is non-empty, which GitHub populates for a
 // same-repo PR's run but reports empty for a cross-fork one. For the common same-repo case those
 // runs never arrive here at all; the five-minute reconcile is the only path that ever records
 // them. Routed rather than ignored because it is the only live-update path for the fork case,
-// which does reach it.
+// which does reach it. The normalizer relays a run of either CI-results workflow
+// (contracts.CIResultsPath, contracts.CIResultsPushPath) whatever pull requests it names, so each
+// such run arrives here, and route hands a completed one to the reader of CI-results runs
+// (readCIResultsRun).
 func (in *Intake) Run(ctx context.Context) {
 	select {
 	case <-in.settings.Read():
@@ -158,16 +166,17 @@ func (in *Intake) Run(ctx context.Context) {
 // empty payload is discarded before any GitHub call or write; the handlers read only a payload's
 // string fields, as the flat string map they take (flatPayload). settings is what the settings
 // cache holds when the envelope arrives, nil while no delivery_settings row is saved: a pull
-// request is handed to its handler either way, since its head row reads no setting, and a
-// workflow run is the delivery timeline's alone, so with no settings it is discarded before any
-// GitHub call (routeWorkflowEnvelope). handled reports whether the kind is one route hands to a
-// handler of the delivery timeline, whatever that handler then decides, so deliver records the
-// event's time for a pull request that was not merged or another repository's run as well; with
-// no settings it is false, since the event freshness is a column of the delivery_settings row
-// (RecordEventAt). A push is no delivery fact: route hands it to its handler and answers it not
-// handled, with the handler's error, so it records no issue.deployed and does not move the
-// Delivery page's event freshness. A payload that is not a JSON object, and a kind that is not a
-// string, are errMalformedPayload.
+// request is handed to its handler either way, since its head row reads no setting, and so is a
+// completed CI-results run of a repository a project defaults to, which the reader of CI-results
+// runs reads by no setting; every other workflow run is the delivery timeline's alone, so with no
+// settings it is discarded before any GitHub call (routeWorkflowEnvelope). handled reports whether
+// the kind is one route hands to a handler of the delivery timeline, whatever that handler then
+// decides, so deliver records the event's time for a pull request that was not merged or another
+// repository's run as well; with no settings it is false, since the event freshness is a column
+// of the delivery_settings row (RecordEventAt). A push is no delivery fact: route hands it to its
+// handler and answers it not handled, with the handler's error, so it records no issue.deployed and
+// does not move the Delivery page's event freshness. A payload that is not a JSON object, and a
+// kind that is not a string, are errMalformedPayload.
 //
 // Every envelope is then handed to the merge window (recordWindowFields), which records a pull
 // request's, a push's, a review's, a checks settlement's and a merge group's facts for its
@@ -275,12 +284,18 @@ func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings)
 	}
 }
 
-// routeWorkflowEnvelope hands a workflow run to handleWorkflowEnvelope as the run kind its file is
-// configured as. The runs this slice records are the deploy repository's own: another repository's
-// run of a file with the same path is not one of them, and routing it would fetch a run this slice
-// never stores. A run of a file neither setting names is not fetched either, and with no settings
-// (nil) no run is.
+// routeWorkflowEnvelope hands the reader of CI-results runs (readCIResultsRun), which reads no
+// delivery setting, a completed run of either CI-results workflow of a repository a project
+// defaults to, and hands every other workflow run to handleWorkflowEnvelope as the run kind its
+// file is configured as. The runs the delivery timeline records are the deploy repository's own:
+// another repository's run of a file with the same path is not one of them, and routing it would
+// fetch a run this slice never stores. A run of a file neither setting names is not fetched
+// either, and with no settings (nil) no run is. A CI-results run writes no fact of the delivery
+// timeline, so it ends with no deployed pass.
 func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
+	if taken, err := in.readCIResultsRun(ctx, payload); taken {
+		return false, err
+	}
 	if settings == nil || payload["repo"] != settings.DeployRepo {
 		return false, nil
 	}
@@ -295,6 +310,57 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 	default:
 		return false, nil
 	}
+}
+
+// readCIResultsRun reads the run a workflow envelope names with the reader of CI-results runs
+// (CIResults.Read) where the envelope is one of a run of contracts.CIResultsPath or
+// contracts.CIResultsPushPath (contracts.IsCIResultsPath), with the action completed, of a
+// repository a project defaults to, as the reader tests it (specresults.DefaultRepositoryProjects),
+// and answers whether it was one. Any other envelope, a requested or in_progress one among them, is
+// not one, and routeWorkflowEnvelope routes it as it routes every other workflow run.
+//
+// The envelope names the run and the attempt alone: the reader reads every fact it records from
+// GitHub, so an envelope a bearer forged can have Dispatch read a run, and never record one GitHub
+// does not hold. The run is read for the first of the projects by key, and the read refuses a run of
+// a repository two projects default to, naming them. A read that is pending, an attempt GitHub has
+// not completed or names no such attempt of yet, a read that failed, and an envelope whose run_id
+// or run_attempt is malformed are answered as an error, which deliver logs at WARN
+// (`process event`) and acknowledges, as it does a failed read of a deploy run: the CI reconcile
+// pass lists every completed run no read is recorded of and reads it. A recorded and a refused read
+// are logged at INFO. A run_attempt past the int32 range is malformed: an attempt is a small
+// number, spec_check_run_reads keeps it in an integer (int4) column, and the reader converts it to
+// int, which is 32 bits wide on a 32-bit platform.
+func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
+	if payload["action"] != "completed" || !contracts.IsCIResultsPath(payload["path"]) {
+		return false, nil
+	}
+	repository := payload["repo"]
+	projects, err := specresults.DefaultRepositoryProjects(ctx, in.pool, in.attributor.renames, repository)
+	if err != nil {
+		return true, fmt.Errorf("CI-results run %s of %s: %w", payload["run_id"], repository, err)
+	}
+	if len(projects) == 0 {
+		return false, nil
+	}
+	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
+	if err != nil {
+		return true, fmt.Errorf("CI-results workflow envelope of %s: malformed run_id %q: %w", repository, payload["run_id"], err)
+	}
+	attempt, err := strconv.ParseInt(payload["run_attempt"], 10, 32)
+	if err != nil {
+		return true, fmt.Errorf("CI-results workflow envelope of %s run %d: malformed run_attempt %q: %w", repository, runID, payload["run_attempt"], err)
+	}
+	read, err := in.ciResults.Read(ctx, projects[0], specresults.RunKey{Repository: repository, RunID: runID, Attempt: attempt})
+	switch {
+	case err != nil:
+		return true, err
+	case read.Outcome == CIRunPending:
+		return true, fmt.Errorf("CI-results run %d attempt %d of %s is not completed at GitHub, so its read is pending; the CI reconcile pass reads it once it is", runID, attempt, repository)
+	case read.Outcome == specresults.ReadRecorded, read.Outcome == specresults.ReadRefused:
+		in.tuning.log.Info("dispatch delivery: read a CI-results run", "repo", repository, "run_id", runID, "attempt", attempt,
+			"project", projects[0], "outcome", read.Outcome, "results", read.Results, "code", read.Code)
+	}
+	return true, nil
 }
 
 // errMalformedPayload is an envelope payload route cannot read: not a JSON object, or a kind that

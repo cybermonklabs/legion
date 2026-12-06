@@ -47,9 +47,8 @@ import (
 // a row of the ask was last delivered at (askAgainAtLaunch), the worker another role's open merge
 // holds is held again (holdSentWorker), and it is given its phase's task again when it holds that
 // phase with no work pending (supervise.HoldsWork, readyWorkerTask). The ask and the task are the
-// work of the claim that works a step of the role (readyWorks: for a plan of several tasks the
-// agent the plan names for its task's step, else the claim the role's phases row names), read once
-// here for both, so the worker on a step is asked and given its task by that claim.
+// work of the claim that works a step of the role (readyStepOf), read once here for both, so two
+// tasks of one role each answer the ready of their own step's claim.
 //
 // The catch-up a start writes in place of a launch (intake.ClaimReady.Paced) is a wake of the
 // architect — it reads its whole context when the catch-up arrives, which is what the per-minute
@@ -85,34 +84,41 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if err != nil {
 			return intake.Result{}, err
 		}
-		// The plan of the run is read once, for the task the ready's agent works (readyWorks), the
-		// conflict notice's, the ask's and the hold's task (agentTask) and the scope of the ready's
-		// step (scopeOfStepOn).
+		// The plan of the run is read once, for the ready's step (readyStepOf), the conflict
+		// notice's, the ask's and the hold's task (agentTask).
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		// Two claims of one issue can hold one role: only the ready of the claim of the worker on
-		// a step of the role (intake.ClaimReady.Claim, the role's own claim where it names none)
-		// asks that step's merge forward again, holds its worker and gives it its phase's task
-		// (readyWorks: for a plan of several tasks the agent of the step of its own task).
-		token, err := claimOf(*issue, fact.Role, fact.Claim)
+		// Two claims of one issue can hold one role (record.WorkerClaim): only the ready of the claim of the worker on
+		// a step of the role (intake.ClaimReady.Claim, the role's own claim where it names none) asks
+		// that step's merge forward again, holds its worker and gives it its phase's task. Of the
+		// role's open steps, the one whose task's row names the ready claim is the ready's step
+		// (readyStepOf), so two tasks whose steps one role works each answer their own claim's ready.
+		ready, err := claimOf(*issue, fact.Role, fact.Claim)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if works, err := e.readyWorks(ctx, tx, *issue, stored, fact.Role, token, &workers); err != nil || !works {
+		scope, stepped, works, err := readyStepOf(*issue, stored, fact.Role, ready, workers)
+		if err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, token, &workers); err != nil {
+		if !works {
+			return intake.Result{}, nil
+		}
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, ready, &workers); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.askAgainAtLaunch(ctx, tx, *issue, stored, fact, token, &workers); err != nil {
+		if err := e.askAgainAtLaunch(ctx, tx, *issue, stored, fact, ready, &workers); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.holdSentWorker(ctx, tx, *issue, stored, fact.Role, token, &workers); err != nil {
+		if err := e.holdSentWorker(ctx, tx, *issue, stored, fact.Role, ready, &workers); err != nil {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, stored, fact, token, workers)
+		if !stepped {
+			return intake.Result{}, nil
+		}
+		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, scope, fact, ready, workers)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
@@ -266,12 +272,12 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
-// work is this claim's (readyStepOf: for a plan of several tasks the step of the task whose agent
-// the claim is) - token, the claim the ready is of (readyWorks), and workers, the issue's phases
-// rows, which claimReady read once for the ready - its tree does not linger, and its phase's own
-// terminating fact has not arrived (PhaseFinished) —
-// a merged root stands in merging for as long as the rest of its tree runs, and its merger must
-// not be handed merging again at every launch. A claim of another project's issue finds no record
+// work is this claim's (readyStepOf) - token, the claim the ready is of, and workers, the issue's
+// phases rows, which claimReady read once for the ready - its tree does not linger, and its
+// phase's own terminating fact has not arrived (PhaseFinished) —
+// a root whose pull request merged into another issue's branch stands in merging, since that
+// merge moves nothing (record.PullRequest.MergedIntoIssueBase), and its merger must not be handed
+// merging again at every launch. A claim of another project's issue finds no record
 // here, as a claim of an issue nobody records finds none: the daemon's store reads no record of
 // another project (internal/daemon's projectRecords). A claim that holds a task is left alone: it
 // has work, and a second task would be a second prompt for work under way. So is a role a queued
@@ -330,24 +336,16 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // its work, so a level claim's resume is no new work and goes at once, while an owed entry's work
 // is work the claim does not have, and its start waits until the issue holds a slot again, as the
 // slot repair's does (admit's resumeSlottedWorkers). The rule is "Admission and the `legion`
-// label" in docs/site/src/content/docs/legion/concepts.md. stored is the plan of issue's run, which
-// claimReady read once for the ready.
-func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, fact intake.ClaimReady, token claim.Token, workers stepWorkers) error {
+// label" in docs/site/src/content/docs/legion/concepts.md. scope is the scope of the ready's step
+// (readyStepOf): the open step of the role whose task's row names the ready claim, on that step's
+// task at the phase its step runs as (scopeOfStepOn), on which the step's worker is given its task.
+func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, scope TaskScope, fact intake.ClaimReady, token claim.Token,
+	workers stepWorkers) error {
 	if record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
-	step, ok, err := e.readyStepOf(ctx, tx, issue, stored, fact.Role, token, &workers)
-	if err != nil || !ok {
-		return err
-	}
-	role := step.Role
+	role := fact.Role
 	stood := issue.Phase
-	// The step's worker is given its task on the scope of its step's task (scopeOfStepOn), at the
-	// phase its step runs as.
-	scope, err := scopeOfStepOn(issue, stored, step)
-	if err != nil {
-		return err
-	}
 	issue = scope.issue
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil || root == nil || root.Lingers() {
@@ -357,7 +355,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || finished {
 		return err
 	}
-	run, err := e.store.RoleRun(ctx, tx, token, issue.Key, role, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, token, issue, role)
 	if err != nil {
 		return err
 	}
@@ -401,20 +399,20 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	named := role == claim.RoleReviewer
 	if named {
 		at := stood
-		if record.ClaimsByTask(stored) {
+		if scope.walk.ClaimsByTask {
 			at = issue.Phase
 		}
 		resume = namingTheReviewRound(resume, claim.RoleReviewer, at, row)
 	}
-	// The level claim's resume is enqueued directly (StartOrOwe says why), built by the one builder
-	// of a phase worker's start (startRequest), so it names the plan task of its step as every
-	// other start of the step does, and the ready's claim, the worker on the step, where it is not
-	// the role's own token (claimNamed); a reviewer's carries its round named, so the queue adds
-	// none (startMarks.roundNamed).
 	worker, err := claimNamed(issue, role, token)
 	if err != nil {
 		return err
 	}
+	// The level claim's resume is enqueued directly (StartOrOwe says why), built by the one builder
+	// of a phase worker's start (startRequest), so it names the plan task of its step, the claim of
+	// its worker, the agent of its step and the generation of its role's start
+	// (record.Issue.GenerationOf) as every other start of the step does; a reviewer's carries its
+	// round named, so the queue adds none (startMarks.roundNamed).
 	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, worker, resume, 0, startMarks{resumeTask: true, roundNamed: named})); err != nil {
 		return err
 	}
@@ -423,74 +421,10 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	return nil
 }
 
-// readyWorks says whether token, the claim a ready of role on issue is of (claimOf), works a step
-// of role. Where claims go by task (record.ClaimsByTask: stored, the plan of issue's run, holds
-// several tasks) it is the worker of the step of role of one of its tasks (stepWorker on the copy of
-// issue read for that task: the agent the plan names for that step, else the claim of the role's
-// phases row), in task id order, since the role's one phases row names the claim of the last
-// completion on it, which can be another task's agent. For a plan of one task, a run with no plan
-// rows, an issue whose key names no claim and a role no task of the plan has a step of - the merger,
-// which works the merge of the task that merges, and the implementer of its retro where no task has
-// an implementer step - it is the claim of the worker on the role's step as the role's phases row
-// names it (workers, stepWorkers.of), as stepWorker reads a task with no step of role.
-func (e *Engine) readyWorks(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
-	workers *stepWorkers) (bool, error) {
-	stepOf := func(task record.PlanTask) bool {
-		return slices.ContainsFunc(stored.Steps[task.Task], func(step record.PlanStep) bool { return claim.Role(step.Role) == role })
-	}
-	if !record.ClaimsByTask(stored) || !recordsSteps(issue) || !slices.ContainsFunc(stored.Tasks, stepOf) {
-		worker, err := workers.of(role)
-		return err == nil && worker == token, err
-	}
-	for _, task := range stored.Tasks {
-		if !stepOf(task) {
-			continue
-		}
-		of := issue
-		of.ViewTask = task.Task
-		worker, err := e.stepWorker(ctx, tx, of, stored, role, workers)
-		if err != nil || worker == token {
-			return err == nil, err
-		}
-	}
-	return false, nil
-}
-
-// readyStepOf is the open step whose worker the ready of token, a claim of role, gives its task
-// (readyWorkerTask), and the one the silence repair of token reads (phaseWorkerRecord). Where
-// claims go by task (record.ClaimsByTask) it is the first open step of role, in task id order,
-// whose worker is token (stepWorker on the copy of issue read for the step's task, over workers,
-// the ready's read of the rows, nil for the silence repair's read of them in tx), so one task's
-// agent is read on that task's step; elsewhere it is the first open step of role (readyStep), whose
-// worker the caller compares with token itself (readyWorks, phaseWorkerRecord). false where none is.
-func (e *Engine) readyStepOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
-	workers *stepWorkers) (record.RunningStep, bool, error) {
-	if !record.ClaimsByTask(stored) || !recordsSteps(issue) {
-		step, ok := readyStep(issue, role)
-		return step, ok, nil
-	}
-	for _, step := range issue.Running {
-		if !issue.TakesWork(step) || step.Role != role {
-			continue
-		}
-		of := issue
-		of.ViewTask = step.Task
-		worker, err := e.stepWorker(ctx, tx, of, stored, role, workers)
-		if err != nil {
-			return record.RunningStep{}, false, err
-		}
-		if worker == token {
-			return step, true, nil
-		}
-	}
-	return record.RunningStep{}, false, nil
-}
-
 // readyStep is the first open step of issue whose role is role (OpenStepsOf, in task id order),
-// and false where none is: the step whose worker the ready of a claim of role gives its task
-// (readyWorkerTask), and the one each other reader of a role's open step takes. Each running
-// step's worker is given its own, at the phase its step runs as (IssueAtStep), whichever phase
-// the issue stands in.
+// and false where none is: the one each reader of a role's open step that holds no claim of it
+// takes (a ready's step is readyStepOf's, of its own claim). Each running step's worker is given
+// its own, at the phase its step runs as (IssueAtStep), whichever phase the issue stands in.
 func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
 	for _, step := range issue.Running {
 		if issue.TakesWork(step) && step.Role == role {
@@ -498,6 +432,47 @@ func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
 		}
 	}
 	return record.RunningStep{}, false
+}
+
+// readyStepOf is the scope of the ready's step: of issue's open steps whose role is role
+// (OpenStepsOf, in task id order), the first whose worker is ready (ScopeWorker on the step's
+// scope). Each task therefore answers the ready of its own claim, using its own row or the claim
+// its entry will record where that row is missing. stepped says it found such an open step.
+//
+// A by-task claim can still owe a merge forward while its task stands at another role's step.
+// Where the plan has steps of role, scopeOfClaimOn decides works from those tasks' own workers,
+// without giving the claim an open step's task. Otherwise, where role has open steps but none
+// names ready, ready is no worker. With no open step, the role's row now supplies the worker
+// (stepWorkers.of), including a merger whose merge has no planned step of that role.
+func readyStepOf(issue record.Issue, stored *record.StoredPlan, role claim.Role, ready claim.Token, workers stepWorkers) (scope TaskScope, stepped, works bool, err error) {
+	open := false
+	for _, step := range OpenStepsOf(issue) {
+		if step.Role != role {
+			continue
+		}
+		open = true
+		if scope, err = scopeOfStepOn(issue, stored, step); err != nil {
+			return TaskScope{}, false, false, err
+		}
+		var worker claim.Token
+		if worker, err = ScopeWorker(scope, role, workers.rows); err != nil {
+			return TaskScope{}, false, false, err
+		}
+		if worker == ready {
+			return scope, true, true, nil
+		}
+	}
+	if record.ClaimsByTask(stored) && recordsSteps(issue) && slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool {
+		return slices.ContainsFunc(stored.Steps[task.Task], func(step record.PlanStep) bool { return claim.Role(step.Role) == role })
+	}) {
+		_, works, err = scopeOfClaimOn(issue, stored, role, ready, workers.rows, nil)
+		return TaskScope{}, false, works, err
+	}
+	if open {
+		return TaskScope{}, false, false, nil
+	}
+	token, err := workers.of(role)
+	return TaskScope{}, false, err == nil && token == ready, err
 }
 
 // openStepIn is the first step of open whose role is role, and false where none is.

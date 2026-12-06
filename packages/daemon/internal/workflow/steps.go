@@ -41,44 +41,97 @@ type stepRole string
 
 // stepOfWalk is the step w's task runs at place, a place of w's line (placeAt): the role and
 // the type the plan's rows record for the step (record.StepAt), or the role that runs Legion's
-// own retro or merge, which no plan names and which has no type. A step place the task's steps do
-// not hold, and a task at no act, run no step.
-func stepOfWalk(w Walk, place record.TaskPlace) (role stepRole, typ plan.Type, ok bool) {
+// own retro or merge, which no plan names and which has no type; and the identity of the agent
+// that does the work (stepAgentOf), which a start of it names (record.SuperviseRequest.Agent).
+// The retro is the work of the agent of the task's last step of the type implementation, which
+// runs it. A step place the task's steps do not hold, and a task at no act, run no step.
+func stepOfWalk(w Walk, place record.TaskPlace) (agent plan.AgentID, role stepRole, typ plan.Type, ok bool) {
 	switch place.Kind {
 	case record.PlaceRetro:
-		return "implementer", "", true
+		return retroAgentID(w), "implementer", "", true
 	case record.PlaceMerge:
-		return "merger", "", true
+		return "", "merger", "", true
 	case record.PlaceStep:
 		if named, found := record.StepAt(w.Steps, place); found {
-			return stepRole(named.Role), named.Type, true
+			return stepAgentOf(w, named), stepRole(named.Role), named.Type, true
 		}
 	}
-	return "", "", false
+	return "", "", "", false
 }
 
-// standing is the step an issue stands in: its place, its role and its type (stepAt), and the
-// phase it is the step of (record.StandsAt).
+// stepAgentOf is the identity of the agent that does step on w (plan.Agent.ID): "" for a walk with
+// no plan rows and for a step of the key owner (plan.Agent.Owner), the agent's id otherwise. A
+// start of the step's work names it, and the claim it reaches starts that agent in a new session
+// where its session is another agent's (supervise.Claim.SessionAgent).
+func stepAgentOf(w Walk, step record.PlanStep) plan.AgentID {
+	if !w.Stored {
+		return ""
+	}
+	if agent := step.PlanAgent(); !agent.Owner() {
+		return agent.ID()
+	}
+	return ""
+}
+
+// retroAgentID is the identity of the agent that runs the retro of w's task: the agent of its last
+// step of the type implementation (stepAgentOf), "" for a walk with no plan rows or none of that
+// type.
+func retroAgentID(w Walk) plan.AgentID {
+	for i := len(w.Steps) - 1; i >= 0; i-- {
+		if w.Steps[i].Type == plan.TypeImplementation {
+			return stepAgentOf(w, w.Steps[i])
+		}
+	}
+	return ""
+}
+
+// standing is the step an issue stands in: its place, its role and its type (stepAt), the identity
+// of the agent that does its work (stepOfWalk, stepAgent) and the phase it is the step of
+// (record.PlacedAt).
 type standing struct {
 	place record.StepPlace
 	role  stepRole
 	typ   plan.Type
+	agent plan.AgentID
 	at    phase.Phase
 }
 
-// standingStep is the step issue stands in on w, the walk of its run: stepAt where it stands
-// (record.StandsAt, so a held issue's is the step of the phase its hold is from). Every writer
-// of a step's record takes the step it found, or, for a phase the issue has left, stepAt's
-// (reportEndedStep). An issue its plan holds stands in no step (planHold): a stopped task's run
-// ended with its stop, and a parent held for its children has not started its retro, so the end
-// rule ends the run each stood in (runOver) and no start is made for either. Nor does a task whose
-// step waits for its agent (Walk.Wait): nothing of that step has started, so no run of it is
-// opened, at the boot either (OpenUncountedRuns), and its start opens one when it is delivered.
+// standingStep is the step issue stands in on w, the walk of its run: stepAt where its task stands
+// (standingIn the phase of its task's place, record.PlacedAt, so a held issue's is the step of the
+// phase its hold is from). Every writer of a step's record takes the step it found, or, for a phase
+// the issue has left, stepAt's (reportEndedStep). An issue its plan holds stands in no step
+// (planHold): a stopped task's run ended with its stop, and a parent held for its children has not
+// started its retro, so the end rule ends the run each stood in (runOver) and no start is made for
+// either. Nor does a task whose step waits for its agent (Walk.Wait): nothing of that step has
+// started, so no run of it is opened, at the boot either (OpenUncountedRuns), and its start opens
+// one when it is delivered.
 func standingStep(w Walk, issue record.Issue) (standing, bool) {
 	if planHold(issue, w.Stored) || w.Wait != record.StepWaitNone {
 		return standing{}, false
 	}
-	return stepAt(w, issue, standingIn(record.StandsAt(issue)))
+	return stepAt(w, issue, standingIn(record.PlacedAt(issue)))
+}
+
+// StandingStepAgent is the role and the agent of the step issue stands in now, on the walk of the
+// task whose copy stands where issue stands, as store holds it in tx (standingScopeOn, as LineOf
+// reads it, then standingStep): the role that works the step the issue stands at
+// (record.StandsAt) and the identity of the agent that does it (stepAgent as started names it), ""
+// where the step names no agent of the issue — a walk with no plan rows, a step of the key owner,
+// the merge. ok is false where the issue stands in no step at all.
+func StandingStepAgent(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, plan.AgentID, bool, error) {
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return "", "", false, err
+	}
+	scope, err := standingScopeOn(issue, stored)
+	if err != nil {
+		return "", "", false, err
+	}
+	s, ok := standingStep(scope.walk, scope.issue)
+	if !ok {
+		return "", "", false, nil
+	}
+	return claim.Role(s.role), s.agent, true, nil
 }
 
 // stepSite is the place a caller of stepAt asks for, made by standingIn or placeNamed, with at,
@@ -97,9 +150,12 @@ func standingIn(at phase.Phase) stepSite { return stepSite{at: at} }
 // placeNamed is place, which the caller names for at. On a stored walk the place is taken as it is
 // given and at is not read: a move to done names its row's place (Row.ToPlace). On a line that
 // merges, that place is the merge, which runs as merging, so the step at that site is the merge's
-// (placeOnWalk); on a line that does not merge, it is the last step. On a walk with no plan rows,
-// whose line holds each phase once, it is the place of at on today's line, so an issue that ran
-// before plan rows keeps the ids of its records.
+// (placeOnWalk); on a line that does not merge, it is the last step. The close on the checks of a
+// lingering tree's member (closeLingeringMember) names the task's own place instead (Walk.Place),
+// which may be a step where the end of a next change with no pull request left it (endChange), and
+// no step ends there: an issue in verifying runs no step, so no reader reads that end
+// (standingStep). On a walk with no plan rows, whose line holds each phase once, it is the place
+// of at on today's line, so an issue that ran before plan rows keeps the ids of its records.
 func placeNamed(place record.TaskPlace, at phase.Phase) stepSite {
 	return stepSite{at: at, place: place, named: true}
 }
@@ -126,26 +182,43 @@ func (w Walk) resolveSite(site stepSite) (record.TaskPlace, bool) {
 // place named on a stored walk (placeNamed), a place no step of the task stands at, whatever phase
 // the site names, so a move to done that names the merge answers the merge's step.
 func stepAt(w Walk, issue record.Issue, site stepSite) (standing, bool) {
-	place, role, typ, ok := placeOnWalk(w, site)
-	return standing{place: place, role: role, typ: typ, at: site.at}, ok && recordsSteps(issue)
+	s, ok := placeOnWalk(w, site)
+	s.at = site.at
+	return s, ok && recordsSteps(issue)
 }
 
-// placeOnWalk is the step the run whose walk is w runs at site: the place its count of starts is
-// kept under, whose Place is its place in the task, its role and its type: the step of its one
-// task at the site's place on the task's line (stepOfWalk), under the task's id. An owner's plan
-// of `implementer reviewer` records its implementer at step 1 of its own task and has no step 3,
-// 4 or 5, of two steps that run as step it is the one the site names, and a run with no plan rows
-// runs today's steps of the task default (todaysSteps), so an issue that ran before plan rows
-// keeps the ids of its records.
-func placeOnWalk(w Walk, site stepSite) (place record.StepPlace, role stepRole, typ plan.Type, ok bool) {
+// placeOnWalk is the step the run whose walk is w runs at site, as a standing with no phase set
+// (stepAt fills it): the place its count of starts is kept under, whose Place is its place in the
+// task, its role, its type and the agent that does the work — the step of its one task at the
+// site's place on the task's line (stepOfWalk), under the task's id. An owner's plan of
+// `implementer reviewer` records its implementer at step 1 of its own task and has no step 3, 4 or
+// 5, of two steps that run as step it is the one the site names, and a run with no plan rows runs
+// today's steps of the task default (todaysSteps), so an issue that ran before plan rows keeps the
+// ids of its records.
+func placeOnWalk(w Walk, site stepSite) (standing, bool) {
 	stands, ok := w.resolveSite(site)
 	if !ok {
-		return record.StepPlace{}, "", "", false
+		return standing{}, false
 	}
-	if role, typ, ok = stepOfWalk(w, stands); !ok {
-		return record.StepPlace{}, "", "", false
+	agent, role, typ, ok := stepOfWalk(w, stands)
+	if !ok {
+		return standing{}, false
 	}
-	return stands.StepPlace(w.Task), role, typ, true
+	return standing{place: stands.StepPlace(w.Task), role: role, typ: typ, agent: agent}, true
+}
+
+// stepAgent is the identity of the agent of the step issue stands in on w, which a start of that
+// step's work names (record.SuperviseRequest.Agent): the agent the step the issue stands in carries
+// (stepAt where the task stands in record.StandsAt, standingIn, so a held issue's is the step of
+// the phase its hold is from, stepOfWalk). It is "" for an issue whose key records no steps
+// (recordsSteps), for a walk with no plan rows, for the merge and for a step of the key owner, so
+// such a start names no agent and takes the session its claim holds.
+func stepAgent(w Walk, issue record.Issue) plan.AgentID {
+	step, ok := stepAt(w, issue, standingIn(record.StandsAt(issue)))
+	if !ok {
+		return ""
+	}
+	return step.agent
 }
 
 // StepResult is how a run of a step ended: one of the three results Dispatch takes for a step
@@ -367,7 +440,8 @@ func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) 
 // raised, or one raised before the retro's completion that brought the issue there, the one move
 // into merging (the table's retro row), which is an earlier visit's. The worker is the role of the
 // step at s's task's place (Walk.endingRole), so at step, where every role of the deployment runs,
-// it is never another task's role, and the rows of both roles are read once.
+// it is never another task's role; its claim is the worker of that step (ScopeWorker) and its
+// moment that step's row's, and the rows of both roles are read once.
 func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, at phase.Phase) (claim.Token, time.Time, error) {
 	issue, w := s.issue, s.walk
 	worker := w.endingRole(at)
@@ -388,14 +462,15 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, at p
 			return "", time.Time{}, nil
 		}
 	}
-	agent, err := stepClaim(issue, issue.Key, worker)
+	agent, err := ScopeWorker(s, worker, rows)
 	return agent, row.EntryRaisedAt.UTC(), err
 }
 
 // startAgent is the agent a start of the step s's copy stands in at names: for accepting, the
 // owner of the acceptance, the issue's own architect (record.OwnerClaim), nobody for a merge
-// GitHub has already made, where no merger starts, and the claim of the role of the step at s's
-// task's place otherwise (Walk.endingRole), never another task's at the same phase.
+// GitHub has already made, where no merger starts, and otherwise the claim the step at s's task's
+// place runs as, of the role of that step (Walk.endingRole), never another task's at the same
+// phase (stepRunsOn, record.PlaceClaim).
 //
 // The owner is the issue's own architect whether its claim holds its role or not: the acceptance
 // is that architect's step, the owner-step that tells it goes to that architect alone and waits
@@ -417,95 +492,81 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 			return "", err
 		}
 	}
-	return stepClaim(issue, issue.Key, s.walk.endingRole(at))
+	w := s.walk
+	worker := w.endingRole(at)
+	if place, ok := w.placeIn(at); ok {
+		return stepRunsOn(issue, w, place, worker)
+	}
+	return stepClaim(issue, issue.Key, worker)
 }
 
-// agentOf is the name of the agent that works place on w (record.PlaceAgent, over the plan step
-// stepOf finds for it, where claims go by task on w the agent the plan names for it), and none for
-// the retro its owner does (ownersRetro), as for a step of the key owner: the owner runs it on the
-// issue's own architect's claim, and the record of what it took of the design is the issue's own.
+// agentOf is the claim name of place on w (PlaceAgents' claimAgent), under which its design-news
+// record is kept. The owner's retro names no agent, as an owner's planned step names none.
 func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 	if place.Kind == record.PlaceRetro && ownersRetro(w) {
 		return ""
 	}
 	step, planned := stepOf(w, place)
-	return record.PlaceAgent(step, planned, w.ClaimsByTask, record.PhaseAt(w.Line, place, record.TaskRunning))
+	_, claimAgent := record.PlaceAgents(step, planned, w.ClaimsByTask, record.PhaseAt(w.Line, place, record.TaskRunning))
+	return claimAgent
 }
 
-// agentIDOf is the identity of the agent that works place on w (plan.AgentID), the identity a start
-// names it by and a claim records the agent of its session by: the agent of the plan step stepOf
-// finds for place, and "" where the walk holds none.
-func agentIDOf(w Walk, place record.TaskPlace) plan.AgentID {
-	step, planned := stepOf(w, place)
-	if !planned {
-		return ""
+// stepRunsOn is the claim that works place on w: the owner's claim for an owner's retro,
+// otherwise PlaceClaim over the step at that place and the complete plan's task-count rule.
+// Both the entry and the start read it, so an entry never names a sibling task's worker.
+func stepRunsOn(issue record.Issue, w Walk, place record.TaskPlace, role claim.Role) (claim.Token, error) {
+	if place.Kind == record.PlaceRetro && ownersRetro(w) {
+		return record.OwnerClaim(issue)
 	}
-	return step.PlanAgent().ID()
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	step, planned := stepOf(w, place)
+	return record.PlaceClaim(project, issue.Key, role, step, planned, w.ClaimsByTask)
 }
 
-// stepOf is the plan step whose agent works place on w, and whether the walk holds one
-// (planStepAt over the walk's steps). A run with no plan rows holds none.
+// entryClaim is the claim and claim-agent name of the step role enters, read at the task's
+// place, shared with startAgent (stepRunsOn). A run with no place uses the role's own claim.
+func entryClaim(issue record.Issue, w Walk, role claim.Role) (claim.Token, claim.Agent, error) {
+	place, placed := w.placeIn(record.StandsAt(issue))
+	if !placed {
+		token, err := stepClaim(issue, issue.Key, role)
+		return token, claim.RoleAgentName(role), err
+	}
+	token, err := stepRunsOn(issue, w, place, role)
+	if err != nil {
+		return "", "", err
+	}
+	return token, agentOf(w, place), nil
+}
+
+// stepOf is the plan step whose agent works place (record.StepOfPlace), and false for a walk
+// with no plan rows.
 func stepOf(w Walk, place record.TaskPlace) (record.PlanStep, bool) {
 	if !w.Stored {
 		return record.PlanStep{}, false
 	}
-	return planStepAt(w.Steps, place)
-}
-
-// planStepAt is the plan step of steps, one task's, whose agent works place, and whether steps
-// hold one: the step at the place of a step (record.StepAt), and for the retro the task's last step
-// of the type implementation, which runs it, as the read of an issue's running steps finds it
-// (pods.RunningColumn). The merge has none, and neither has the retro of a task with no step of the
-// type implementation, which its owner does (ownersRetro).
-func planStepAt(steps []record.PlanStep, place record.TaskPlace) (record.PlanStep, bool) {
-	switch place.Kind {
-	case record.PlaceStep:
-		return record.StepAt(steps, place)
-	case record.PlaceRetro:
-		for i := len(steps) - 1; i >= 0; i-- {
-			if steps[i].Type == plan.TypeImplementation {
-				return steps[i], true
-			}
-		}
-	}
-	return record.PlanStep{}, false
+	return record.StepOfPlace(w.Steps, place)
 }
 
 // ownersRetro is whether the retro of w's task is its owner's (record.OwnersRetro): w holds the
 // task's stored steps and none of them is of the type implementation. The owner, the issue's own
 // architect (record.OwnerClaim), does that retro on its claim, as a step of the key owner runs on
-// it: the retro's entry records that claim (enter), its start reaches it (started's workerNamed,
-// over the row the entry wrote), and the retro after a close keeps it (retroAgent). A run with no
+// it: the retro's entry records that claim (enter), its start reaches it (scopeWorkerNamed),
+// and the retro after a close keeps it (retroAgent). A run with no
 // plan rows, and a task with a step of that type, keep the implementer's retro.
 func ownersRetro(w Walk) bool {
 	return w.Stored && record.OwnersRetro(w.Steps)
-}
-
-// stepToken resolves the claim of the plan step that works place (record.StepToken, where claims go
-// by task as w says, Walk.ClaimsByTask), the owner's claim (record.OwnerClaim) for the retro its
-// owner does (ownersRetro), or the role's own claim when the walk has no step for that place
-// (including a merge or an unstored walk).
-func stepToken(issue record.Issue, w Walk, place record.TaskPlace, role claim.Role) (claim.Token, error) {
-	if place.Kind == record.PlaceRetro && ownersRetro(w) {
-		return record.OwnerClaim(issue)
-	}
-	if step, ok := stepOf(w, place); ok {
-		project, err := claim.ProjectToken(issue.Project)
-		if err != nil {
-			return "", err
-		}
-		return record.StepToken(project, issue.Key, step, w.ClaimsByTask)
-	}
-	return stepClaim(issue, issue.Key, role)
 }
 
 // baselineTold writes, at the start of a step of w, the walk of issue's run, the record of what
 // agent, that step's agent, took of the approved design by the fresh agent's rule
 // (record.Store.BaselineAgentTold): a phase worker's entry (enter) and the start of an accepting
 // step, whose architect holds the issue in the holder form (startStandingStep). id is the same
-// agent in the identity a start names it by (agentIDOf), "" where the walk holds no plan step for
-// its place. token is the claim of the step's agent, "" where none is named (a record key that is
-// no issue key). The agent's record stays where it was written for the session that claim records
+// agent in the identity a start names it by (stepAgentOf), "" where no plan agent works there.
+// token is the claim of the step's agent, "" for a record key that is no issue key.
+// The agent's record stays where it was written for the session that claim records
 // now, or for none: an agent that comes back to its task keeps what it took, and is owed what its
 // own record lacks. Otherwise the agent is fresh, and its record is written from what the agent of
 // its task's step that ran last before it took.
@@ -513,9 +574,9 @@ func stepToken(issue record.Issue, w Walk, place record.TaskPlace, role claim.Ro
 // The session is the one token's claim records (record.Store.ClaimSession), except where that
 // claim records the agent of its session and it is another agent than id: both are recorded and
 // they differ (supervise.Claim.SessionOfAnotherAgent). The baseline then names no session. Two
-// agents can run in one claim in turn — a step of key b on the implementer's role runs in the
-// implementer's claim (record.StepToken), whose session may be key a's — and this entry comes
-// before the step's start, whose admission leaves that session behind and begins one of the step's
+// agents can run in one claim in turn — a step of key b on a one-task plan's implementer role
+// runs on the implementer's claim (record.PlaceClaim), whose session may be key a's. This entry
+// precedes the start, whose admission leaves that session behind and begins one of the step's
 // agent's own (supervise's Machine.revive). A record kept for the claim's session now is what the
 // other agent took, which this agent never took; named no session, this agent is fresh, and its
 // record names no session until a write names its own. A step of the key owner names no agent of
@@ -570,7 +631,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 	}
 	if step.at == phase.Accepting {
 		place := record.TaskPlace{Kind: step.place.Kind, Position: step.place.Place}
-		if err := e.baselineTold(ctx, tx, s.issue, s.walk, agentOf(s.walk, place), agentIDOf(s.walk, place), agent); err != nil {
+		if err := e.baselineTold(ctx, tx, s.issue, s.walk, agentOf(s.walk, place), step.agent, agent); err != nil {
 			return err
 		}
 	}
@@ -630,8 +691,8 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite, handoff record.PhaseRow) StepEnd {
 	result, returns := endOf(trigger)
 	end := StepEnd{Result: result}
-	if into, _, _, ok := placeOnWalk(w, to); returns && ok {
-		end.ReturnedTo = new(into.Place)
+	if into, ok := placeOnWalk(w, to); returns && ok {
+		end.ReturnedTo = new(into.place.Place)
 	}
 	if handoff.Role == phase.RoleFor(from) {
 		end.Report = handoff.HandoffRecord

@@ -41,7 +41,7 @@ type startRecords struct {
 	queued *[]record.OutboxRow
 }
 
-func (s startRecords) RoleRun(context.Context, pgx.Tx, claim.Token, string, claim.Role, uint64) (record.RoleRun, error) {
+func (s startRecords) RoleRun(context.Context, pgx.Tx, claim.Token, record.Issue, claim.Role) (record.RoleRun, error) {
 	return s.run, nil
 }
 
@@ -95,7 +95,7 @@ func oneQueuedStart(t *testing.T, rows []record.OutboxRow) record.SuperviseReque
 // A plan of one task names the round at the issue's phase, as before.
 //
 // The fault it catches is the round named at the phase the issue stands in (its control:
-// readyWorkerTask's `if record.ClaimsByTask(stored) {` read as `if false {`, under which the ready
+// readyWorkerTask's `if scope.walk.ClaimsByTask {` read as `if false {`, under which the ready
 // of a's reviewer while b tests names none for both).
 func TestAReadyReviewersResumeNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
@@ -112,8 +112,15 @@ func TestAReadyReviewersResumeNamesTheRoundOfItsOwnTask(t *testing.T) {
 		records := startRecords{taskRecords: taskRecords{issue: &issue, plan: stored, rows: rows}, run: level, queued: &queued}
 		e := New(records, Config{}, slog.New(slog.DiscardHandler))
 		inNoTx(t, func(ctx context.Context, tx pgx.Tx) error {
-			return e.readyWorkerTask(ctx, tx, issue, stored, intake.ClaimReady{Issue: roundKey, Role: claim.RoleReviewer, Launch: 2}, token,
-				stepWorkers{issue: roundKey, project: "legion", rows: rows})
+			workers := stepWorkers{issue: roundKey, project: "legion", rows: rows}
+			scope, stepped, works, err := readyStepOf(issue, stored, claim.RoleReviewer, token, workers)
+			if err != nil {
+				return err
+			}
+			if !stepped || !works {
+				t.Fatalf("a's reviewer ready selects a step %t and works it %t, want both", stepped, works)
+			}
+			return e.readyWorkerTask(ctx, tx, issue, scope, intake.ClaimReady{Issue: roundKey, Role: claim.RoleReviewer, Launch: 2}, token, workers)
 		})
 		return oneQueuedStart(t, queued)
 	}

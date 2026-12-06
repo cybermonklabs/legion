@@ -344,13 +344,10 @@ func TestACarriedPlanKeepsEachTasksHoldAndWait(t *testing.T) {
 }
 
 // A step that waits for its agent is no running step: nothing of it has started. Tasks x and y
-// stand at their first step, whose agent the plan names k, and z at its second, whose agent it
-// names r. A running step's agent is the name of the claim that runs it (PlaceAgent), which on this
-// plan of several tasks, where claims go by task (ClaimsByTask), is the agent the plan names for
-// the step: k for x's and y's steps, r for z's. y's step waits for k, which runs x's. The issue's
-// own read (Issue.Running) and the read of its running steps alone (RunningSteps) hold x's step and
-// z's and not y's, and the step of agent k (StepOfAgent) is x's. Once y's wait ends, its step is
-// among the running steps again, in task id order.
+// stand at their first step, whose plan agent is k, and z at its second, whose plan agent is r.
+// This plan holds several tasks, so their claim names are k and r too (RunsAsAgent).
+// y waits for k, which runs x. Issue.Running and RunningSteps omit y until its wait ends;
+// StepOfClaimAgent("k") finds x.
 //
 // The fault it catches is a read of the running steps that keeps a step that waits, which would
 // give the agent two steps (its control: pods.RunningColumn without its condition on the wait,
@@ -383,8 +380,10 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "y", StepWaitAgent, &t0))
 	})
 
+	// A multi-task plan runs even names that belong to no role on their own claims.
 	stepOf := func(task string, position int, role claim.Role, p phase.Phase, agent claim.Agent) RunningStep {
-		return RunningStep{Task: task, Place: TaskPlace{Kind: PlaceStep, Position: position}, Role: role, Phase: p, Agent: agent, ClaimsByTask: true}
+		return RunningStep{Task: task, Place: TaskPlace{Kind: PlaceStep, Position: position}, Role: role, Phase: p, Agent: agent,
+			RunsAsAgent: agent}
 	}
 	x := stepOf("x", 1, claim.RoleImplementer, phase.Implementing, "k")
 	y := stepOf("y", 1, claim.RoleImplementer, phase.Implementing, "k")
@@ -402,8 +401,8 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 			if !reflect.DeepEqual(alone, want) {
 				t.Fatalf("RunningSteps of %s = %+v, want %+v", issue.Key, alone, want)
 			}
-			if got, ok := read.StepOfAgent("k"); !ok || got != x {
-				t.Fatalf("StepOfAgent(k) of %s = %+v (%t), want x's step %+v", issue.Key, got, ok, x)
+			if got, ok := read.StepOfClaimAgent("k"); !ok || got != x {
+				t.Fatalf("StepOfClaimAgent(k) of %s = %+v (%t), want x's step %+v", issue.Key, got, ok, x)
 			}
 		})
 	}

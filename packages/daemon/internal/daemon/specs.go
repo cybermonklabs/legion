@@ -357,10 +357,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Env[runtime.RoleIdentitiesVariable] = runtime.RoleIdentities(identities)
 	}
 	// After the git identity, which replaces spec.Env rather than merging into it: the reviewer's
-	// git and the refusal cooldowns are merged into whatever map the launch holds by then. The
-	// stall limits are merged after the fork, onto every launch (SpawnSpec).
+	// git is merged into whatever map the launch holds by then. The stall limits are merged after
+	// the fork, onto every launch (SpawnSpec).
 	maps.Copy(spec.Env, reviewerEnv)
-	passthrough(spec.Env, refusalCooldownVariables...)
 	return spec, nil
 }
 
@@ -444,7 +443,7 @@ func (w *workflowRuntime) reviewedPullRequest(ctx context.Context, tx pgx.Tx, is
 
 // reviewedTask is the task of issue whose pull request agent, whose claim is token, reviews where
 // claims go by task (record.Issue.ClaimsByTask): the task of the reviewer's step the agent runs
-// (record.Issue.StepOfAgent), else, for an agent that runs no reviewer step, the task of the step
+// (record.Issue.StepOfClaimAgent), else, for an agent that runs no reviewer step, the task of the step
 // it ran last (record.LatestStepTask over the issue's phases rows), "" where no row names its
 // claim for a step. Where claims do not go by task it is "": the plan of one task and the run with
 // no plan rows each review the merge pull request.
@@ -452,7 +451,7 @@ func (w *workflowRuntime) reviewedTask(ctx context.Context, tx pgx.Tx, issue rec
 	if !issue.ClaimsByTask {
 		return "", nil
 	}
-	if step, ok := issue.StepOfAgent(agent); ok && step.Role == claim.RoleReviewer {
+	if step, ok := issue.StepOfClaimAgent(agent); ok && step.Role == claim.RoleReviewer {
 		return step.Task, nil
 	}
 	rows, err := w.records.Phases(ctx, tx, issue.Key)
@@ -624,25 +623,6 @@ var stallLimitVariables = []string{
 	"LEGION_STALL_WAITING_MS",
 }
 
-// refusalCooldownVariables are the two numbers a Legion role's model fallback runs on
-// (INFRA-956 R1), in name order: the longest the session stays on the weaker model after a
-// provider's content filter refused a turn, and how long the first such wait is. They ride the
-// same seam as the stall limits, which SpawnSpec merges after the fork, and reach a worker's
-// launch from workerSpawnSpec, which is why they are a list of their own: these are no stall
-// limit, and a list whose name said so would lie. A worker told neither runs on the defaults its
-// plugin holds (packages/pi-shared/src/fallback-cooldown.ts); a live proof sets both to a few
-// seconds.
-//
-// They reach the daemon's own controller as well (controllerSpawnSpec). The controller is a
-// Legion role whose session the same model fallback serves — one chain, one cooldown machine, in
-// the plugin every Oh My Pi role loads (packages/pi-legion/extensions/legion.ts) — so a
-// deployment that shortens the wait for its workers and not for its controller would leave the
-// controller on the weaker model for the default hour.
-var refusalCooldownVariables = []string{
-	"LEGION_REFUSAL_COOLDOWN_MAX_MS",
-	"LEGION_REFUSAL_COOLDOWN_MS",
-}
-
 // stalePluginInstall is spec.Plugins for c's launch (LEGION-164): the daemon's resolved pair,
 // with Contract already api.DaemonAPIVersion, iff the launch runs on Oh My Pi, the runtime is
 // Kubernetes, c has registered a session, and its recorded contract differs from this daemon's —
@@ -689,10 +669,8 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 // told no variant instructions whatever the modes are: an experiment's unit is a tree or an
 // issue of one, and the controller runs in neither.
 //
-// Of the passthrough variables it carries the two refusal cooldowns itself: the model fallback
-// those two bound serves every Legion role, the controller's session among them
-// (refusalCooldownVariables). The stall limits reach it from SpawnSpec, after the fork, as they
-// reach a worker's launch (stallLimitVariables).
+// The stall limits reach it from SpawnSpec, after the fork, as they reach a worker's launch
+// (stallLimitVariables).
 func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 	if s.prompts == nil {
 		return runtime.SpawnSpec{}, errors.New("the daemon prompt bundle was not constructed at boot")
@@ -708,10 +686,8 @@ func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 	if len(s.watchedWorkflows) > 0 {
 		addressing += " " + WatchedWorkflowsFragment(api.WatchedWorkflowsOf(s.watchedWorkflows))
 	}
-	env := map[string]string{}
-	passthrough(env, refusalCooldownVariables...)
 	return runtime.SpawnSpec{
-		Env:     env,
+		Env:     map[string]string{},
 		Secrets: maps.Clone(s.secrets),
 		Prompt: runtime.PromptParts{
 			RolePromptPaths:            paths,

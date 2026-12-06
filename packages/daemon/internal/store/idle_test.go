@@ -889,18 +889,40 @@ func TestAStartQueuedForNewsAloneHoldsNoPodAndCancelsNoRelease(t *testing.T) {
 	}
 }
 
-// keptRoleMessageRows are the two kinds of row the daemon publishes with keep to a role and no
-// source session, each to a role of rootIssue: a hook prompt to the implementer and a phase-ended
-// message to the tester.
-var keptRoleMessageRows = []struct {
-	kind    string
-	role    claim.Role
+// keptRoleMessageRow is one row the daemon publishes with keep to a role of rootIssue and no source
+// session (keptRoleMessageRows).
+type keptRoleMessageRow struct {
+	kind string
+	role claim.Role
+	// carries is the agent whose claim of rootIssue the row carries and is for, whatever its role's
+	// phases row and its role's own claim say (record.CapPrompt.Claim, the daemon's capPrompt), and
+	// "" for a row whose claim record.WorkerClaim gives its role.
+	carries claim.Agent
 	payload record.OutboxPayload
-}{
+}
+
+// claimOf is project's claim of rootIssue that the row is for while no phases row of its role
+// runs a step: the claim it carries, else its role's own claim.
+func (m keptRoleMessageRow) claimOf(project string) claim.Token {
+	agent := claim.Agent(m.role)
+	if m.carries != "" {
+		agent = m.carries
+	}
+	return claim.Token("legion-" + project + "-legion-208-" + string(agent))
+}
+
+// keptRoleMessageRows are the three kinds of row the daemon publishes with keep to a role and no
+// source session, each to a role of rootIssue: a hook prompt to the implementer, a phase-ended
+// message to the tester, and the review round cap's prompt to the implementer, which carries the
+// planner's claim, the worker on the implementer's step when the cap was reached (workflow's
+// capAgents, record.WorkerClaimOf).
+var keptRoleMessageRows = []keptRoleMessageRow{
 	{kind: "a hook prompt", role: claim.RoleImplementer, payload: record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer,
 		From: "reviewing", To: "implementing", Count: 1, Counts: map[string]int{"reviewing-implementing": 1}, Prompt: "Read the review."}},
 	{kind: "a phase-ended message", role: claim.RoleTester, payload: record.PhaseEnded{Role: claim.RoleTester, From: "testing",
 		To: "awaiting_children", Reason: "the admission pass stopped the tester's testing phase"}},
+	{kind: "the review round cap's prompt", role: claim.RoleImplementer, carries: claim.Agent(claim.RolePlanner),
+		payload: record.CapPrompt{Role: claim.RoleImplementer, Claim: "legion-legion-legion-208-planner", Body: "Agree on one list."}},
 }
 
 // queueWaitingKeptRow queues payload's row on rootIssue as a row that has waited three attempts for
@@ -918,16 +940,22 @@ func queueWaitingKeptRow(t *testing.T, st *Store, payload record.OutboxPayload) 
 	}
 }
 
-// A hook prompt's or a phase-ended message's row waits up to an hour for a session to hold its role
-// (the daemon's publishKeptToRole), and it holds the issue's pod for that wait, and cancels a
-// release at its boundary, only while its role has a claim this pod answers: one that runs or is
-// starting, or one an idle release suspended, which the row's own first attempt wakes. A role with
-// no claim, or one whose claim failed, was retired or was suspended for another cause, comes back
-// only by a start or a resume, the operator's or the controller's, and either brings a pod of its
-// own, so such a row holds no pod and cancels no release (idleWaitingRow). The rows are each
-// other's control: a term that let every such row go would fail the rows that hold, and the
-// predicate before the term, which held the pod for every such row, fails the rest.
-func TestAKeptRoleMessageHoldsThePodOnlyWhileItsRoleHasAClaimThisPodAnswers(t *testing.T) {
+// A kept role message's row waits for a session to hold its role until its hour ends (the daemon's
+// publishKeptToRole), and it holds the issue's pod for that wait, and cancels a release at its
+// boundary, only while the claim it is for is one this pod answers: one that runs or is starting,
+// or one an idle release suspended, which the row's own first attempt wakes. With no phases row of
+// its role standing, that claim is the role's own for a hook prompt and a phase-ended message, and
+// for the review round cap's prompt the claim the row carries, the planner's, which works the
+// implementer's step here (keptRoleMessageRows). A claim that is missing, or that failed, was
+// retired or was suspended for another cause, comes back only by a start or a resume, the
+// operator's or the controller's, and either brings a pod of its own, so such a row holds no pod
+// and cancels no release (idleWaitingRow). The rows are each other's control: a term that let
+// every such row go would fail the rows that hold, and the predicate before the term, which held
+// the pod for every such row, fails the rest. The cap's prompt's rows are the control of the claim
+// it carries: a predicate that read that row's claim from its role, as it reads a hook prompt's,
+// finds no claim under the implementer's own token (`legion-legion-legion-208-implementer`), holds
+// the pod in none of them, and fails the two that hold.
+func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptRoleMessageRows {
 		for _, tc := range []struct {
@@ -951,7 +979,7 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsRoleHasAClaimThisPodAnswers(t *t
 				claims := []supervise.Claim{{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
 					Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle}}
 				if !tc.unclaimed {
-					claims = append(claims, supervise.Claim{Token: claim.Token("legion-legion-legion-208-" + string(message.role)), Project: "legion",
+					claims = append(claims, supervise.Claim{Token: message.claimOf("legion"), Project: "legion",
 						Tree: rootIssue, Issue: rootIssue, Role: message.role, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
 						State: tc.state, SuspendedBy: tc.by})
 				}
@@ -992,17 +1020,32 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsRoleHasAClaimThisPodAnswers(t *t
 // this pod answers (heldMessageForNoClaimThisPodAnswers), whichever other claim holds its role or
 // works its step.
 //
-// The cases are each other's control. A predicate that matched any claim on the row's role, as the
-// predicate before an earlier one did, holds the pod where the role's own claim failed while
-// another claim of its role is idle (the first, the second and the fourth case), and holds nothing
-// where the role's own claim is idle on another role's step (the third). The last two turn on the
-// phases row of the role's step: a predicate that read the claim of the step's worker for a row
-// naming none, as the one before this did, fails both.
-func TestAKeptRowNamingNoClaimIsDecidedByItsRolesOwnClaim(t *testing.T) {
+// The cases are each other's control. The first, the second and the fourth plant the role's own
+// claim failed beside an idle claim of a keyed agent on its role: with no phases row of the role,
+// with the row a new generation cleared naming the keyed agent, and with the role's step the keyed
+// agent's. The third plants the role's own claim idle on a reviewer's step beside the keyed agent's
+// failed claim on the role, and the fifth the role's own claim idle beside the keyed agent's failed
+// claim on the role's step. A predicate that matched any claim on the row's role holds the pod in
+// the first, the second and the fourth, and holds nothing in the third. A predicate that read the
+// claim of the step's worker for a row naming none fails the last two, whose phases row names the
+// keyed agent on the role's step.
+//
+// The review round cap's prompt is for the claim it carries, whatever its role's phases row and its
+// role's own claim say (record.CapPrompt.Claim, the daemon's capPrompt). Its keyed agent is the
+// planner, the worker the prompt was written for on the implementer's step, so its row holds the
+// pod, and cancels a release, exactly while the planner's claim is idle: in the first, the second
+// and the fourth case. A predicate that read the row's claim from its role fails the first two,
+// where no phases row runs the step and the role's own failed claim decides, the second being a
+// new generation that cleared the row the prompt was written under, and the third, where the
+// role's own claim is idle.
+func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptRoleMessageRows {
 		own := claim.Token("legion-legion-legion-208-" + string(message.role))
 		keyed := claim.Token("legion-legion-legion-208-" + string(message.role) + "-2")
+		if message.carries != "" {
+			keyed = message.claimOf("legion")
+		}
 		for _, tc := range []struct {
 			name     string
 			ownRole  claim.Role
@@ -1047,8 +1090,14 @@ func TestAKeptRowNamingNoClaimIsDecidedByItsRolesOwnClaim(t *testing.T) {
 				}
 				queueWaitingKeptRow(t, st, message.payload)
 
-				if view := idleViewOf(t, st, rootIssue); view.Waiting != tc.holds {
-					t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s to a %s where %s, want %t", view.Waiting, message.kind, message.role, tc.name, tc.holds)
+				// holds is the case's answer for a row whose claim record.WorkerClaim gives its role,
+				// and for a row that carries its claim whether that claim, the keyed agent's, is idle.
+				holds := tc.holds
+				if message.carries != "" {
+					holds = tc.keyed == supervise.StateIdle
+				}
+				if view := idleViewOf(t, st, rootIssue); view.Waiting != holds {
+					t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s to a %s where %s, want %t", view.Waiting, message.kind, message.role, tc.name, holds)
 				}
 				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
 				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
@@ -1056,7 +1105,7 @@ func TestAKeptRowNamingNoClaimIsDecidedByItsRolesOwnClaim(t *testing.T) {
 					t.Fatalf("IssueReleaseStop: %v", err)
 				}
 				want := ReleaseActs
-				if tc.holds {
+				if holds {
 					want = ReleaseCancel
 				}
 				if decision.Act != want {
@@ -1070,12 +1119,13 @@ func TestAKeptRowNamingNoClaimIsDecidedByItsRolesOwnClaim(t *testing.T) {
 // A hook prompt or a phase-ended message that names its claim (record.HookPrompt.Claim,
 // record.PhaseEnded.Claim) is for that claim, which the daemon delivers it to, not the claim that
 // works the step of its role when the idle rule reads it. Here the implementer's phases row names
-// the claim of one keyed agent, `…-implementer-2`, on its step, and the row names another's,
+// the claim of one numbered agent, `…-implementer-2`, on its step, and the row names another's,
 // `…-implementer-3`, the worker of the round the move opened or of the phase the move ended; the
 // two stand in opposite states. The row holds the pod, and cancels a release at its boundary, only
 // while the claim it names is one this pod answers (heldMessageForNoClaimThisPodAnswers). The cases
-// are each other's control: a predicate that read the step's worker, as one before did, decides
-// both the other way.
+// are each other's control: the first plants the claim the row names failed beside the step's
+// worker idle, and the second the claim it names idle beside the step's worker failed, so a
+// predicate that read the step's worker decides both the other way.
 func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 	t.Parallel()
 	worker := claim.Token("legion-legion-legion-208-implementer-2")
@@ -1137,13 +1187,12 @@ func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 	}
 }
 
-// Under the key by step a role can hold a phases row for each step it runs, so phasesOf reads each
-// role's row now — the one record.PhaseRowOf picks over the rows — into view.Phases, carrying that
-// row's claim and step, including a highest-entry row a new generation cleared above an older row
-// that still runs a step. heldMessageForNoClaimThisPodAnswers reads the claim a kept message names
-// (or the role's own claim where it names none) rather than the phases rows, so a kept hook prompt
-// naming no claim holds no pod while the implementer's own claim has failed, whichever phases rows
-// stand.
+// Under the key by step a role can hold a phases row for each step it runs, so phasesOf keeps
+// every row in view.Phases. record.PhaseRowOf still picks the role's row now from those rows,
+// including a highest-entry row a new generation cleared above an older row that still runs a
+// step. heldMessageForNoClaimThisPodAnswers reads the claim a kept message names (or the role's
+// own claim where it names none) rather than the phases rows, so a kept hook prompt naming no
+// claim holds no pod while the implementer's own claim has failed, whichever phases rows stand.
 func TestTheIdleViewCarriesTheRowNowAndAHookPromptNamingNoClaimIsDecidedByTheOwnClaimAlone(t *testing.T) {
 	t.Parallel()
 	own := claim.Token("legion-legion-legion-208-implementer")
@@ -1202,9 +1251,13 @@ func TestTheIdleViewCarriesTheRowNowAndAHookPromptNamingNoClaimIsDecidedByTheOwn
 
 			now := record.PhaseRowOf(rows, claim.RoleImplementer)
 			view := idleViewOf(t, st, rootIssue)
-			// phasesOf takes the row now, so view.Phases carries that row's claim and step.
-			if got := view.Phases[claim.RoleImplementer]; got.Claim != now.Claim || got.StepTask != now.StepTask {
-				t.Fatalf("view.Phases[implementer] = %+v, want {Claim:%q StepTask:%q}, record.PhaseRowOf's row", got, now.Claim, now.StepTask)
+			if len(view.Phases) != len(rows) {
+				t.Fatalf("the idle view carries %d phases rows, want all %d", len(view.Phases), len(rows))
+			}
+			// The full projection must still give PhaseRowOf the same role-current row.
+			if got := record.PhaseRowOf(idlePhaseRows(view), claim.RoleImplementer); got.Claim != now.Claim ||
+				got.StepTask != now.StepTask || got.StepPlace != now.StepPlace || got.Entry != now.Entry {
+				t.Fatalf("the idle view's implementer row now = %+v, want %+v, record.PhaseRowOf's row", got, now)
 			}
 			// The kept hook prompt names no claim, so heldMessageForNoClaimThisPodAnswers reads
 			// the implementer's own claim, which failed, and never the phases rows.
@@ -1220,8 +1273,16 @@ func TestTheIdleViewCarriesTheRowNowAndAHookPromptNamingNoClaimIsDecidedByTheOwn
 // token, `legion-acme-legion-208-<role>`, which this pod does not answer. So with ACME's claim of
 // the row's role idle, the row holds the pod, and cancels a release at its boundary, only while
 // the role's own claim is one this pod answers (heldMessageForNoClaimThisPodAnswers). The cases
-// are each other's control: a predicate that read a claim of any project on the issue, as the one
-// before did, holds the pod in the first two, and one that let every such row go fails the third.
+// are each other's control: the first plants the role's own claim failed and the second no claim
+// of its own, each beside ACME's idle claim of the role, and the third the role's own claim idle,
+// so a predicate that read a claim of any project on the issue holds the pod in the first two, and
+// one that let every such row go fails the third.
+// For the review round cap's prompt each case's claim is the one the row carries, the planner's,
+// in the role's own claim's place. ACME's claim of the planner, `legion-acme-legion-208-planner`,
+// is another token than the one the row carries, so no predicate that reads the carried claim
+// matches it, with the project's term or without it: the cap's prompt's rows are the control of
+// the carried claim alone. A predicate that read that row's claim from its role finds no claim
+// under the implementer's own token and fails the third case.
 func TestAKeptRowIsHeldByNoClaimOfAnotherProjectOnItsIssue(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptRoleMessageRows {
@@ -1241,11 +1302,11 @@ func TestAKeptRowIsHeldByNoClaimOfAnotherProjectOnItsIssue(t *testing.T) {
 				openRunningTree(t, st)
 				claims := []supervise.Claim{
 					{Token: "legion-legion-legion-208-architect", Project: "legion", Tree: rootIssue, Role: claim.RoleArchitect, State: supervise.StateIdle},
-					{Token: claim.Token("legion-acme-legion-208-" + string(message.role)), Project: "acme", Tree: "ACME-1", Role: message.role,
+					{Token: message.claimOf("acme"), Project: "acme", Tree: "ACME-1", Role: message.role,
 						Session: "ses-acme", State: supervise.StateIdle},
 				}
 				if tc.own != "" {
-					claims = append(claims, supervise.Claim{Token: claim.Token("legion-legion-legion-208-" + string(message.role)), Project: "legion",
+					claims = append(claims, supervise.Claim{Token: message.claimOf("legion"), Project: "legion",
 						Tree: rootIssue, Role: message.role, State: tc.own})
 				}
 				for _, c := range claims {
@@ -1579,4 +1640,135 @@ func waitingOnTheSerializer(t *testing.T, st *Store) bool {
 		t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 	}
 	return waiting
+}
+
+// StandsForUnstartedClaim is whether an issue still asks a claim no start has run against to stand,
+// so the outbox's start retires it where it no longer does (internal/daemon's
+// retireUnstartedOfLeftIssue). An issue in the workflow stands, and its own root's; one that left
+// it, and a member of a tree that lingers, do not. An open production check keeps its issue
+// standing, so a look's unstarted tester claim is not retired by another start. A retro after the
+// close is not counted: a workflow claim of a closed issue a retro holds is retired, since the
+// retro's own start, not a workflow start, runs after the close.
+func TestStandsForUnstartedClaim(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	if _, err := st.Pool().Exec(ctx, `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, linger_until, last_dispatch_seq) values
+		('LEGION-301', 'LEGION-301', 'LEGION', 'an issue in the workflow', 'implementing', 1, 'in_progress', 'A', null, 1),
+		('LEGION-302', 'LEGION-302', 'LEGION', 'an issue that left the workflow', 'done', 1, 'done', 'B', null, 1),
+		('LEGION-300', 'LEGION-300', 'LEGION', 'a root lingering after its close', 'done', 1, 'done', 'C', now() + interval '1 hour', 1),
+		('LEGION-303', 'LEGION-300', 'LEGION', 'a member of the lingering tree', 'implementing', 1, 'in_progress', 'D', null, 1),
+		('LEGION-304', 'LEGION-304', 'LEGION', 'a closed issue whose production check is open', 'done', 1, 'done', 'E', null, 1),
+		('LEGION-305', 'LEGION-305', 'LEGION', 'a closed issue whose retro after its close is open', 'done', 1, 'done', 'F', null, 1)`); err != nil {
+		t.Fatalf("seed the issues: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at)
+		values ('LEGION-304', 'LEGION', 'LEGION-304', 'acme/widgets', 304, 'abc', now(), now() + interval '336 hours')`); err != nil {
+		t.Fatalf("seed the open production check: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into run_retros
+		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
+		('LEGION-305', 1, 'LEGION-305', now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
+			'legion-legion-legion-305-implementer', null, '', '')`); err != nil {
+		t.Fatalf("seed the open retro: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		issue  string
+		stands bool
+	}{
+		{name: "an issue in the workflow stands", issue: "LEGION-301", stands: true},
+		{name: "an issue that left the workflow does not stand", issue: "LEGION-302", stands: false},
+		{name: "a member of a lingering tree does not stand", issue: "LEGION-303", stands: false},
+		{name: "a closed issue whose production check is open stands", issue: "LEGION-304", stands: true},
+		{name: "a closed issue whose retro after its close is open does not stand", issue: "LEGION-305", stands: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stands bool
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var e error
+				stands, e = StandsForUnstartedClaim(ctx, tx, tc.issue, record.OutOfWorkflow)
+				return e
+			}); err != nil {
+				t.Fatalf("read whether %s stands: %v", tc.issue, err)
+			}
+			if stands != tc.stands {
+				t.Fatalf("StandsForUnstartedClaim(%s) = %t, want %t", tc.issue, stands, tc.stands)
+			}
+		})
+	}
+}
+
+// Under the key by step a role can hold a phases row for each step it runs, so the idle view's
+// phasesOf keeps every row in view.Phases. record.PhaseRowOf must still pick the same role-current
+// claim, task, place and entry from that full projection, including a highest-entry row a new
+// generation cleared above an older row that still runs a step.
+func TestTheIdleViewReadsAnImplementersRowNowIntoPhases(t *testing.T) {
+	t.Parallel()
+	own := rootToken(claim.RoleImplementer)
+	numbered := secondAgentClaimToken(t, claim.RoleImplementer)
+	// row is one phases row of the implementer, by its step, its claim and its entry.
+	type row struct {
+		stepTask  string
+		stepPlace int
+		claim     claim.Token
+		entry     int64
+	}
+	for _, tc := range []struct {
+		name string
+		rows []row
+	}{
+		{name: "the highest-entry row's claim decides over an older row of the own claim",
+			rows: []row{
+				{stepTask: "a", stepPlace: 1, claim: numbered, entry: 2},
+				{stepTask: "a", stepPlace: 0, claim: own, entry: 1},
+			}},
+		{name: "rows level on one entry: the later step decides",
+			rows: []row{
+				{stepTask: "b", stepPlace: 1, claim: numbered, entry: 2},
+				{stepTask: "a", stepPlace: 1, claim: own, entry: 2},
+			}},
+		{name: "a highest-entry row a new generation cleared stands above an older row that runs a step",
+			rows: []row{
+				{stepTask: "", stepPlace: 0, claim: numbered, entry: 2},
+				{stepTask: "a", stepPlace: 1, claim: numbered, entry: 1},
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx := context.Background()
+			openRunningTree(t, st)
+			for _, c := range []supervise.Claim{
+				{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
+				{Token: own, Role: claim.RoleImplementer, State: supervise.StateFailed},
+				{Token: numbered, Role: claim.RoleImplementer, State: supervise.StateIdle},
+			} {
+				c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = "legion", rootIssue, rootIssue, 1, 1, 1
+				if err := st.PutClaim(ctx, c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows := make([]record.PhaseRow, len(tc.rows))
+			for i, r := range tc.rows {
+				rows[i] = record.PhaseRow{Issue: rootIssue, Role: claim.RoleImplementer, Claim: r.claim,
+					StepTask: r.stepTask, StepPlace: r.stepPlace, Entry: r.entry}
+				if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return record.NewStore().PutPhase(ctx, tx, rows[i])
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			now := record.PhaseRowOf(rows, claim.RoleImplementer)
+			view := idleViewOf(t, st, rootIssue)
+			if len(view.Phases) != len(rows) {
+				t.Fatalf("the idle view carries %d phases rows, want all %d", len(view.Phases), len(rows))
+			}
+			if got := record.PhaseRowOf(idlePhaseRows(view), claim.RoleImplementer); got.Claim != now.Claim ||
+				got.StepTask != now.StepTask || got.StepPlace != now.StepPlace || got.Entry != now.Entry {
+				t.Fatalf("the idle view's implementer row now = %+v, want %+v, record.PhaseRowOf's row", got, now)
+			}
+		})
+	}
 }

@@ -63,10 +63,11 @@ const designChangesAttempts = 3
 //
 // A root the record no longer holds owes nothing, and the row finishes. So does a tree owed
 // nothing at the first step, with no lock taken: every write that leaves news owed queues a
-// reconcile of its own (record.QueueDesignNews), and this row, running, does not stand in for it
-// (record.Store.DesignNewsPending). A tree owed an opening alone (record.OwedNews) names no pair
-// of versions, so it reads nothing of Dispatch or of the recorded change sets, and goes straight
-// to the settling.
+// reconcile of its own, or finds one waiting (record.QueueDesignNews), and this row, running, does
+// not stand in for it (record.Store.DesignNewsWaiting), which holds a waiting row so no lane claims
+// it before that write commits. A tree owed an opening alone (record.OwedNews) names no pair of
+// versions, so it reads nothing of Dispatch or of the recorded change sets, and goes straight to
+// the settling.
 func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow) error {
 	if r.dispatch == nil {
 		return errors.New("design_changes executor has no Dispatch client")
@@ -440,13 +441,12 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 //     opening, has its versions raised directly (record.Store.RaiseTold), and nothing is sent;
 //   - otherwise an agent's news goes by a news-only start (record.SuperviseRequest.News), queued
 //     on the member's issue for the role of its running step. The start goes to the claim that
-//     works that step (record.PhaseHolder, record.WorkerClaim), named on the row if it is not the
-//     role's own token (record.SuperviseClaimNamed). No start is queued if one is already queued
+//     works that step (record.PhaseHolder, record.StepWorkerOfRunning), named on the row if it is not
+//     the role's own token (record.SuperviseClaimNamed). No start is queued if one is already queued
 //     for that claim, if its worker has an untaken task (record.HoldsUntakenTask), or if a
 //     news-only start may not reach the claim (record.RecordedClaimTakesNews): none, behind the
-//     entry its phases row names — owed its phase start, which carries the news — retired,
-//     failed, or suspended by the operator or the controller. The start that brings its agent
-//     back tells it;
+//     entry its phases row names — owed its phase start, which carries the news — retired, failed,
+//     or suspended by the operator or the controller. The start that brings its agent back tells it;
 //   - a member in accepting is held by the architect that owns it (record.NewsClaims.HolderOf, the
 //     owner walk over the architect claims the record holds: its own architect while that claim
 //     holds its role, else the nearest one above it whose claim does, else the tree root's), and
@@ -543,7 +543,8 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			if record.NewsStartQueued(start.Run) || record.HoldsUntakenTask(start.Run.Claim) || !record.RecordedClaimTakesNews(start.Run.Claim, start.Role, start.Entry) {
 				continue
 			}
-			request := record.SuperviseRequest{Op: "start", Tree: start.Issue.Tree, Role: start.Role, Generation: start.Issue.Generation, News: true}
+			request := record.SuperviseRequest{Op: "start", Tree: start.Issue.Tree, Role: start.Role,
+				Generation: start.Issue.GenerationOf("start", start.Role), News: true}
 			if start.Role != claim.RoleArchitect {
 				request.Phase, request.PlanTask = start.Phase, start.PlanTask
 			}

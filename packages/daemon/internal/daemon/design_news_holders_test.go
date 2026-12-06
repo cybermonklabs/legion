@@ -12,11 +12,90 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+// noPhaseRows is the narrow PhaseReader of an issue with no phase rows.
+type noPhaseRows struct{}
+
+func (noPhaseRows) Phases(context.Context, pgx.Tx, string) ([]record.PhaseRow, error) {
+	return nil, nil
+}
+
+// A phase worker holds a member's phase, and only a phase worker does (record.PhaseHolder):
+// admitted, which phase.RoleFor answers the tree's architect for since #3711, has no phase holder,
+// since a member there has not started its work and its first phase's start carries its news;
+// accepting, which the owning architect holds, is named through record.NewsClaims.HolderOf and not
+// here; a phase no role works names none. A member in reviewing names its reviewer's claim, the
+// worker of its role where the issue's phases rows name no step's agent. Each member is read as the
+// store reads an issue whose run has no plan rows, with the one running step of the task default at
+// its phase (record.IssueStanding), which is how every member reaches record.PhaseHolder
+// (record.NewsClaims.Member).
+func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		phase phase.Phase
+		role  claim.Role
+	}{
+		{phase.Admitted, ""},
+		{phase.Accepting, ""},
+		{phase.AwaitingPerson, ""},
+		{phase.Reviewing, claim.RoleReviewer},
+		{phase.Merging, claim.RoleMerger},
+	} {
+		member := record.IssueStanding("LEGION-801", pods.StepStanding{Phase: tc.phase})
+		member.Project = "LEGION"
+		claims := record.NewNewsClaims(member, nil)
+		holder, held, err := record.PhaseHolder(t.Context(), nil, claims, noPhaseRows{}, member, claim.Agent(phase.RoleFor(tc.phase)))
+		if err != nil {
+			t.Fatalf("the holder of a member in %s: %v", tc.phase, err)
+		}
+		if held != (tc.role != "") || held && holder.Role != tc.role {
+			t.Fatalf("the holder of a member in %s = %+v (held %t), want role %q", tc.phase, holder, held, tc.role)
+		}
+		if held {
+			if want, _ := claim.NewToken("legion", "LEGION-801", tc.role); holder.Token != want {
+				t.Fatalf("the holder of a member in %s is %s, want %s", tc.phase, holder.Token, want)
+			}
+		}
+	}
+}
+
+func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-801"
+	implementer := mustClaimToken(t, issue, claim.RoleImplementer)
+	reviewer := mustClaimToken(t, issue, claim.RoleReviewer)
+	member := record.Issue{Key: issue, Project: "LEGION", Running: []record.RunningStep{
+		{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, RunsAsAgent: "first", Role: claim.RoleTester},
+		{Task: "b", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, RunsAsAgent: "second", Role: claim.RoleReviewer},
+	}}
+	// Both holders read their own step's row through one shared phases cache.
+	phases := &phaseReadsByIssue{Store: phaseRowsRecords{rows: []record.PhaseRow{
+		{Issue: issue, Role: claim.RoleTester, Claim: implementer, StepTask: "a", StepPlace: 1, Entry: 2},
+		{Issue: issue, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", StepPlace: 1, Entry: 3},
+	}}, reads: map[string]int{}}
+	claims := record.NewNewsClaims(member, nil)
+	for _, want := range []struct {
+		agent claim.Agent
+		token claim.Token
+	}{{"first", implementer}, {"second", reviewer}} {
+		holder, held, err := record.PhaseHolder(t.Context(), nil, claims, phases, member, want.agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !held || holder.Token != want.token {
+			t.Fatalf("holder of %s = %+v (held %t), want claim %s", want.agent, holder, held, want.token)
+		}
+	}
+	if want := map[string]int{issue: 1}; !reflect.DeepEqual(phases.reads, want) {
+		t.Fatalf("the reads of each issue's phases rows = %v, want %v: once for both agents", phases.reads, want)
+	}
+}
 
 // The holder of a member's phase is named from the member's record (record.NewsClaims.Member). A caller
 // that read none of the tree's issues hands none over (record.NewNewsClaims), and a member is then read

@@ -208,11 +208,11 @@ func TestAWakeWhileANewerReleaseIsRecordedClosesTheOldResumeAndTakesItsOwn(t *te
 	if err != nil {
 		t.Fatalf("record the idle release: %v", err)
 	}
-	if taken, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, pods.WakeDelivery,
+	if taken, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, pods.WakeDelivery,
 		at.Add(-time.Hour), 0); err != nil || !taken {
 		t.Fatalf("take the implementer's first wake = %t, %v; want it taken", taken, err)
 	}
-	old, _, found, err := store.OpenPodResume(ctx, "legion", rootIssue, claim.RoleImplementer)
+	old, _, found, err := store.OpenPodResume(ctx, "legion", rootIssue, releasedToken)
 	if err != nil || !found {
 		t.Fatalf("the implementer's open resume = %t, %v; want the one its first wake recorded", found, err)
 	}
@@ -264,7 +264,7 @@ func TestAWakeWhileANewerReleaseIsRecordedClosesTheOldResumeAndTakesItsOwn(t *te
 		var w woken
 		w.err = Transact(wakeCtx, store.Pool(), func(wakeCtx context.Context, tx pgx.Tx) error {
 			var err error
-			if w.newest, w.closed, err = records.ClosePodGoneResume(wakeCtx, tx, rootIssue, claim.RoleImplementer); err != nil {
+			if w.newest, w.closed, err = records.ClosePodGoneResume(wakeCtx, tx, rootIssue, releasedToken); err != nil {
 				return err
 			}
 			w.taken, err = records.TakePodWake(wakeCtx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeBackstop, at, 0)
@@ -340,7 +340,7 @@ func TestADeliveryWakeTakesNothingWhileAReleaseMarkStands(t *testing.T) {
 		return n
 	}
 
-	wake, err := store.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, 1, at, 0)
+	wake, err := store.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, 1, at, 0)
 	if err != nil || wake.Taken || !wake.InRelease {
 		t.Fatalf("the delivery wake before the stop records the role = %+v, %v; want nothing taken and the release named: the teardown is about to take the pod",
 			wake, err)
@@ -352,7 +352,7 @@ func TestADeliveryWakeTakesNothingWhileAReleaseMarkStands(t *testing.T) {
 	// The stops record their roles. The mark still stands, and the wake still takes nothing.
 	stoppedByTheRelease(t, store, claim.RoleImplementer, boundary)
 	stoppedByTheRelease(t, store, claim.RoleArchitect, stop)
-	wake, err = store.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, 1, at, 0)
+	wake, err = store.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, 1, at, 0)
 	if err != nil || wake.Taken || !wake.InRelease {
 		t.Fatalf("the delivery wake after the stops record their roles = %+v, %v; want nothing taken and the release named",
 			wake, err)
@@ -371,7 +371,7 @@ func TestADeliveryWakeTakesNothingWhileAReleaseMarkStands(t *testing.T) {
 	if err := store.ClearIssueRelease(ctx, "legion", rootIssue); err != nil {
 		t.Fatalf("clear the release's mark: %v", err)
 	}
-	wake, err = store.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, 1, at.Add(2*time.Minute), 0)
+	wake, err = store.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, 1, at.Add(2*time.Minute), 0)
 	if err != nil || !wake.Taken || wake.InRelease || wake.StartQueued {
 		t.Fatalf("the delivery wake once the teardown finished = %+v, %v; want the wake taken", wake, err)
 	}
@@ -460,10 +460,10 @@ func TestARecordedReleaseRetellsTheStartOfAHeldWakeTakenUnderItsMark(t *testing.
 		t.Fatal(err)
 	}
 	// A wake of the reviewer before the mark: the mark's wake_row is its resume's id.
-	if taken, err := store.TakePodWake(ctx, "legion", rootIssue, reviewer, pods.WakeChecks, at.Add(-time.Hour), 0); err != nil || !taken {
+	if taken, err := store.TakePodWake(ctx, "legion", rootIssue, reviewer, claim.RoleReviewer, pods.WakeChecks, at.Add(-time.Hour), 0); err != nil || !taken {
 		t.Fatalf("take the reviewer's wake before the mark = %t, %v; want it taken", taken, err)
 	}
-	before, _, found, err := store.OpenPodResume(ctx, "legion", rootIssue, claim.RoleReviewer)
+	before, _, found, err := store.OpenPodResume(ctx, "legion", rootIssue, rootToken(claim.RoleReviewer))
 	if err != nil || !found {
 		t.Fatalf("the reviewer's open resume = %t, %v; want the one its wake recorded", found, err)
 	}
@@ -489,7 +489,7 @@ func TestARecordedReleaseRetellsTheStartOfAHeldWakeTakenUnderItsMark(t *testing.
 	// The held wake's start, as the workflow's wake queues it (wakeRow), in the pause's words.
 	const paused = "the pause's words for the settlement"
 	wake, err := record.NewOutboxRow(rootIssue, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleImplementer,
-		Generation: 1, Task: paused, WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build", Pause: pause.ID}, time.Now().UTC())
+		Claim: releasedToken, Generation: 1, Task: paused, WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build", Pause: pause.ID}, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("encode the held wake's start: %v", err)
 	}
@@ -586,7 +586,7 @@ func TestARecordedReleaseAndAResumeOfThePauseAtOnceBothCommit(t *testing.T) {
 	})
 	const paused = "the pause's words for the settlement"
 	start := queueSupervise(t, store, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleImplementer,
-		Generation: 1, Task: paused, WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build", Pause: pause.ID})
+		Claim: releasedToken, Generation: 1, Task: paused, WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build", Pause: pause.ID})
 
 	recordIn, resumeIn, resumeMarked := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var recordOnce, resumeOnce, markedOnce sync.Once

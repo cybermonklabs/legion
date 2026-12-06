@@ -28,8 +28,8 @@ func TestTheIdleReleaseReadsEachTasksStepsAgent(t *testing.T) {
 
 	base := idleChild()
 	base.Planned = true
-	base.Phases = map[claim.Role]pods.IdlePhase{
-		claim.RoleImplementer: {Claim: implA, StepTask: "a"},
+	base.Phases = []pods.IdlePhase{
+		{Role: claim.RoleImplementer, Claim: implA, StepTask: "a", StepPlace: 1},
 	}
 	template := base.Claims[0]
 	liveOf := func(token claim.Token, due bool) pods.IdleClaim {

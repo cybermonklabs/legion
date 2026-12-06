@@ -17,20 +17,19 @@ import (
 )
 
 // A release arms a backstop for the released worker of each running step of its issue
-// (outbox.armBackstops over workflow.OpenWorkers, getsBackstop): LEGION-208, in implementing with
+// (outbox.armBackstops over the steps that take work, getsBackstop): LEGION-208, in implementing with
 // task a at the implementer's step and task b at the reviewer's, on a plan of two tasks whose
 // agents are implementer-a, reviewer-a, implementer-b and reviewer-b. Claims go by task, so the
 // worker of a's step is the claim of implementer-a and the worker of b's step the claim of
-// reviewer-b (record.StepWorkerClaim): each is armed once, and the implementer's and the
-// reviewer's own claims, released beside them, work no step and are armed none. A plan of two
-// tasks cannot be registered in this release, so the rows are written through the record
-// directly; the arming reads no walk.
+// reviewer-b (record.StepWorkerOfRunning): each is armed once, and the implementer's and the
+// reviewer's own claims, released beside them, work no step and are armed none. The test writes
+// the plan rows directly so the arming reads the two tasks already at their steps.
 //
 // The faults it catches are an arming that reaches the first running step alone (its control: the
 // loop over the first open worker only) and a worker read from its role's phases row where claims
-// go by task (its control: workedStep's `token, byAgent, err := record.StepWorkerClaim(c.Project,
-// c.Issue, step, rows)` written `byAgent := false; token, err := record.WorkerClaim(c.Project,
-// c.Issue, c.Role, rows)`, under which the roles' own claims are armed and the agents' are not).
+// go by task (its control: workedStep's StepWorkerOfRunning call replaced by
+// record.WorkerClaim(c.Project, c.Issue, c.Role, rows), under which the roles' own claims are
+// armed and the task agents' are not).
 func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -94,5 +93,135 @@ func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 	if got := openBackstopTokens(t, pool, issue.Key); !slices.Equal(got, want) {
 		t.Fatalf("after the release the open backstops of %s are %q, want %q: the claim of the agent of each running step, once, and no role's own claim",
 			issue.Key, got, want)
+	}
+}
+
+// A keyed claim can work a step of another role. Its backstop reads that role's served entry,
+// while keeping the claim's serving generation fence. The behind-entry and earlier-run cases
+// are controls: neither owes work that a backstop should wake.
+func TestABackstopUsesTheServingRoleEntryOfAKeyedClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		entry           int64
+		generation      uint64
+		issueGeneration uint64
+		armed           bool
+	}{
+		{name: "the step's role is level", entry: 2, generation: 1, issueGeneration: 1, armed: true},
+		{name: "the step's role is behind", entry: 1, generation: 1, issueGeneration: 1},
+		{name: "the claim serves an earlier run", entry: 2, generation: 1, issueGeneration: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPauseRig(t)
+			issue := podIssueRecord()
+			issue.Phase, issue.Generation = phase.Step, tc.issueGeneration
+			putOutboxIssue(t, r.pool, r.pauses.records, issue)
+			token := mustClaimToken(t, pauseIssue, claim.RoleImplementer)
+			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				version := record.PlanVersion{Issue: pauseIssue, Generation: issue.Generation, Version: 1,
+					ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+					GivenBy: mustClaimToken(t, pauseIssue, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+				tasks := []record.PlanTask{
+					{Issue: pauseIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Review task a.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+					{Issue: pauseIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Implement task b.", State: record.TaskWaiting},
+				}
+				steps := []record.PlanStep{
+					{Issue: pauseIssue, Generation: issue.Generation, Task: "a", Position: 1, Role: "reviewer", Type: "review", Agent: "implementer"},
+					{Issue: pauseIssue, Generation: issue.Generation, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+				}
+				if err := r.pauses.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+					return err
+				}
+				return r.pauses.records.PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleReviewer,
+					Claim: token, StepTask: "a", StepPlace: 1, Entry: 2})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			c := r.claim(claim.RoleImplementer, supervise.StateSuspended)
+			c.ServingGeneration, c.GivenEntry, c.ServedEntry = tc.generation, 99, 99
+			c.RoleEntries = supervise.RoleEntries{claim.RoleReviewer: {Given: tc.entry, Served: tc.entry}}
+			r.putClaim(c)
+			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
+				backstop: time.Hour, now: time.Now, log: quietLogger()}
+			current, err := runner.issue(r.ctx, pauseIssue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				facts, verdict, err := getsBackstop(ctx, r.pauses.records, tx, current, c)
+				if err != nil {
+					return err
+				}
+				if facts.Role != claim.RoleReviewer || facts.ServingEntry != tc.entry || facts.RowEntry != 2 ||
+					facts.ServingGeneration != tc.generation || (verdict == backstopArmed) != tc.armed {
+					t.Fatalf("backstop facts = %+v, verdict %v; want reviewer entry %d of run %d, row entry 2, armed %t",
+						facts, verdict, tc.entry, tc.generation, tc.armed)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := runner.armBackstops(r.ctx, current); err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			if tc.armed {
+				want = []string{string(token)}
+			}
+			if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
+				t.Fatalf("armed claims = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Two steps of the same role retain separate rows even when their plan has only one task.
+// Reading the role's latest row (entry 8) instead of its running step's row (entry 3) arms none.
+func TestABackstopOfAOneTaskPlanReadsItsOwnStepsRow(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t)
+	issue := podIssueRecord()
+	issue.Phase = phase.Step
+	putOutboxIssue(t, r.pool, r.pauses.records, issue)
+	token := secondAgentToken(t, pauseIssue, claim.RoleReviewer)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: pauseIssue, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, pauseIssue, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+		tasks := []record.PlanTask{{Issue: pauseIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Review task a.", State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}}
+		steps := []record.PlanStep{
+			{Issue: pauseIssue, Generation: 1, Task: "a", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
+			{Issue: pauseIssue, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
+		}
+		if err := r.pauses.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		for i, entry := range []int64{3, 8} {
+			if err := r.pauses.records.PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleReviewer,
+				Claim: token, StepTask: "a", StepPlace: i + 1, Entry: entry}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c := r.claim(claim.RoleReviewer, supervise.StateSuspended)
+	c.Token, c.GivenEntry, c.ServedEntry = token, 3, 3
+	r.putClaim(c)
+	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
+		backstop: time.Hour, now: time.Now, log: quietLogger()}
+	current, err := runner.issue(r.ctx, pauseIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.armBackstops(r.ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := openBackstopTokens(t, r.pool, pauseIssue), []string{string(token)}; !slices.Equal(got, want) {
+		t.Fatalf("armed claims = %v, want the one-task step's worker %v", got, want)
 	}
 }

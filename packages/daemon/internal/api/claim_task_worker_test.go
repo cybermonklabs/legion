@@ -70,7 +70,7 @@ func implementersOfTwoTasks(t *testing.T, h *harness, aRuns bool) {
 // impl-b, the agent of that one step.
 //
 // The fault it catches is a request by role read from the role's phases row (its control:
-// workerToken reading the plan of several tasks as none, record.ClaimsByTask(stored) && false,
+// workerToken reading record.WorkerClaim instead of StepWorkerOfRunning or StepWorkerAt,
 // under which each request reaches the implementer's own claim, which works no step of the plan).
 func TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask(t *testing.T) {
 	implB, err := claim.AgentToken(testProject, "LEGION-209", "impl-b")
@@ -120,5 +120,84 @@ func TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask(t *testin
 				t.Fatalf("%s spawned %s, want b's agent %s", tc.name, got.Token, implB)
 			}
 		})
+	}
+}
+
+// A planned step reads its own row even when a sibling or an earlier step of its role has a
+// higher entry. With no own row yet, its worker is the claim its entry will record, not that
+// other row's claim. This covers both running-step and before-entry lookups, with one task and
+// several. The control is workerToken using record.WorkerClaim for the planned task.
+func TestAWorkerLookupReadsTheSelectedStepsOwnRow(t *testing.T) {
+	for _, several := range []bool{false, true} {
+		for _, running := range []bool{false, true} {
+			for _, ownRow := range []bool{false, true} {
+				name := "one task"
+				if several {
+					name = "several tasks"
+				}
+				if running {
+					name += "/running"
+				} else {
+					name += "/before entry"
+				}
+				if ownRow {
+					name += "/own row"
+				} else {
+					name += "/no own row"
+				}
+				t.Run(name, func(t *testing.T) {
+					h, _ := retryHarness(t)
+					const key = "LEGION-209"
+					seedIssueAt(t, h, key, phase.Implementing)
+					v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+						GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
+					tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting}}
+					steps := []record.PlanStep{{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}}
+					if several {
+						tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting})
+						steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"})
+					}
+					want, err := claim.AgentToken(testProject, key, "implementer")
+					if err != nil {
+						t.Fatal(err)
+					}
+					stale, err := claim.AgentToken(testProject, key, "stale-worker")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if ownRow {
+						want, err = claim.AgentToken(testProject, key, "recorded-worker")
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					records := record.NewStore()
+					if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+						if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+							return err
+						}
+						if running {
+							if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+								return err
+							}
+						}
+						if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: stale, StepTask: "b", StepPlace: 1, Entry: 50}); err != nil {
+							return err
+						}
+						if ownRow {
+							return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: want, StepTask: "a", StepPlace: 1, Entry: 2})
+						}
+						return nil
+					}); err != nil {
+						t.Fatalf("seed the step rows: %v", err)
+					}
+					s := &server{pool: h.store.Pool(), records: records, project: testProject}
+					got, err := s.workerToken(h.ctx, key, claim.RoleImplementer, "a")
+					if err != nil || got != want {
+						t.Fatalf("worker of task a = %s, %v; want %s, not the other row's %s", got, err, want, stale)
+					}
+				})
+			}
+		}
 	}
 }
