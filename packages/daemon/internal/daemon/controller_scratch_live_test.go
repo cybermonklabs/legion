@@ -160,9 +160,11 @@ func (rule *csRule) takes(got *csRequest) bool {
 	return rule.match(got)
 }
 
-// csStandin is both panes' provider endpoint: the controller's at /controller, the architect's at
-// /architect. It writes each request to the evidence as it arrives and answers it by the first
-// rule that takes it, else with a text that ends the turn.
+// csStandin is the panes' provider endpoint, one path for each pane: the controller's at
+// /controller and the architect's at /architect here, and a role's own path where another proof
+// shares it (role_scratch_live_test.go). Each pane's answers name its provider, cs-<pane>
+// (csControllerAPI, csArchitectAPI). It writes each request to the evidence as it arrives and
+// answers it by the first rule that takes it, else with a text that ends the turn.
 type csStandin struct {
 	t    *testing.T
 	url  string
@@ -202,10 +204,7 @@ func (s *csStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.WriteString(w, `{"input_tokens":1000}`)
 		return
 	}
-	provider := csControllerAPI
-	if pane == "architect" {
-		provider = csArchitectAPI
-	}
+	provider := "cs-" + pane
 	got := &csRequest{pane: pane, at: time.Now(), body: body, kind: "turn"}
 	switch {
 	case bytes.Contains(body, []byte(compactHandoffMarker)) || bytes.Contains(body, []byte(compactSummaryMarker)):

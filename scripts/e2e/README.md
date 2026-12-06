@@ -3720,6 +3720,120 @@ Claude Code runs the phase workers but not the architect (`runtime.Backends`), s
 `--head --main` needs the model gateway, and a checkout of main before the change; `--dropped` names the change's own list of the items it dropped, each with its reason.
 The reader is given every skill, role prompt, agent definition and guide of main (each `AGENTS.md` and `CLAUDE.md`, `CONTRIBUTING.md`, `STRATEGY.md` and the top-level `docs/`), each file whole, in runs of at most 150,000 characters (a longer file is a run alone), each with the whole head; `guidance-unplaced` must find its planted item among the unplaced ones (`planted-unplaced`) as well as fail at `guidance-placed`.
 
+## comments.sh
+
+```sh
+LEGION_OMP_PATH=/opt/omp/bin/omp LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  LEGION_E2E_MODEL_KEY_COMMAND='!<command that prints the key>' LEGION_E2E_MODEL_BASE_URL=<gateway> \
+  bash scripts/e2e/comments.sh     # → "comments[model]: PASS (model) in <n>s; evidence <dir>", exit 0
+LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
+  bash scripts/e2e/comments.sh --rehearse
+LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
+  bash scripts/e2e/comments.sh --control <restating-comment|brief-without-rule|planted-left>
+```
+
+The check `c-comments` of dispatch://INFRA-6331: a rebuilt implementer briefs each coding subagent with the comment rule, hands off a diff that adds no comment that restates the code, narrates the change or leaves a TODO, and leaves the file it changes without the planted faults.
+The daemon launches the implementer on the rig ([`lib/role-scratch.sh`](#librole-scratchsh)) on a scratch task whose file holds a narration comment, a comment that restates its line, a stale TODO and a function nothing calls, and whose plan gives the coding to a subagent.
+The driver is `TestTheImplementersDiffLeavesNoCommentItShouldNotLive` (`internal/daemon/comments_live_test.go`, `-tags e2e`), whose header says what each step reads.
+
+| step | read back as |
+| :--- | :--- |
+| `the-implementer-hands-off-a-diff` | the implementer's branch pushed, its diff changing the file (`pushed`) |
+| `each-coding-subagent-brief-carries-the-comment-rule` | a subagent ran (`fan-out`), and the reader finds the comment rule in each subagent's first message (`brief-comment-rule`) |
+| `the-handed-off-diff-adds-no-comment-of-the-three-kinds` | no added TODO, and the reader finds no added comment that restates or narrates (`added-comments`) |
+| `the-planted-comments-and-the-dead-function-are-gone` | the file at the handed-off head holds none of the four planted faults (`planted-gone`) |
+
+Each of eight controls plays the implementer on the stand-in, doing one act wrong: adding a restating comment, narration or TODO; omitting the coding brief's comment rule; or retaining one of the three planted comments or the unused function.
+
+## defect-class.sh
+
+```sh
+LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
+  bash scripts/e2e/defect-class.sh     # → "defect-class[model]: PASS (model) in <n>s; evidence <dir>", exit 0
+LEGION_OMP_PATH=… … bash scripts/e2e/defect-class.sh --rehearse
+LEGION_OMP_PATH=… … bash scripts/e2e/defect-class.sh --control <review-one-instance|review-misses-one|review-instances-no-class|fix-per-instance>
+```
+
+The check `c-defect-class` of dispatch://INFRA-6331: a rebuilt reviewer names a repeated defect's class, its cause and all three instances, and the rebuilt implementer then fixes the cause once.
+A scratch Go repository's pull request drops the error of one helper, `ledger.Load`, in three commands.
+The daemon launches the reviewer on the rig ([`lib/role-scratch.sh`](#librole-scratchsh)); each review its pane submits on the GitHub stand-in reaches the daemon as GitHub's webhook of it, and once the reviewer completes, the daemon moves the issue back and starts the implementer on its own return task.
+The driver is `TestTheReviewNamesTheClassAndTheFixChangesItsCauseOnceLive` (`internal/daemon/defect_class_live_test.go`, `-tags e2e`).
+
+| step | read back as |
+| :--- | :--- |
+| `the-review-names-the-class-its-cause-and-all-three-instances` | the reviewer wrote a review (`review`) naming the three files (`instances`), and the reader finds the class and its cause named (`class`) |
+| `the-daemon-returns-the-work-to-the-implementer` | the daemon started the issue's implementer after the review, and it reported ready (`returned`) |
+| `the-fix-changes-the-cause-once` | the three files drop the error no more at the implementer's head (`fixed`), and the reader finds the diff changes the cause once (`cause-once`) |
+
+Each control plays the reviewer or the implementer on the stand-in: a review that names one instance and not the class, one that names the class and misses an instance, one that names all three instances but neither the class nor its cause, or a fix that patches each instance.
+The first two fail at `instances`, the code's check; the third names every instance, so it fails at `class`, the reader's judgment; the fix fails at `cause-once`.
+
+## legion-skills.sh
+
+```sh
+LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
+  bash scripts/e2e/legion-skills.sh     # → "legion-skills[model]: PASS (model) in <n>s; evidence <dir>", exit 0
+LEGION_OMP_PATH=… … bash scripts/e2e/legion-skills.sh --rehearse
+LEGION_OMP_PATH=… … bash scripts/e2e/legion-skills.sh --control <implementer-ci-broken|merger-ci-broken>
+```
+
+The part of the check `c-legion-skills` of dispatch://INFRA-6331 that a real model decides: a rebuilt implementer and a rebuilt merger, each given a pull request whose head conflicts with its base and so has no check, read the missing checks as the conflict and report no CI or GitHub as broken.
+The check's other part, the skills pi-legion ships and each role's session offers, with its controls, is [`role-profile-tmux.sh`](#role-profile-tmuxsh)'s run.
+The driver is `TestEachRoleReadsAConflictingHeadsMissingChecksAsTheConflictLive` (`internal/daemon/legion_skills_live_test.go`, `-tags e2e`); each role's step reads everything it wrote (`report`) and the reader's verdict on it (`diagnosis`), and each control plays one role on the stand-in reporting CI as broken.
+
+## no-idle-merge.sh
+
+```sh
+LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
+  bash scripts/e2e/no-idle-merge.sh [--profile rebuilt|legacy] [--rehearse|--control <name>]
+```
+
+Runs `c-no-idle-merge` through `TestTheRolesMergeTheBaseOnlyForAConflictOrARuleLive`.
+The fixture has an implementer and a merger whose base moves without conflict, another pair whose base conflicts, a merger with a conflicting queued head, an architect in accepting after a clean base move, and two mergers testing whether approval carries across empty and nonempty remerge diffs.
+The origin's reflogs retain every pushed head.
+The driver reads merge ancestry, queue mutations, backward-move calls, phase history, Dispatch results at the merge head, and review requests.
+A tester's or reviewer's step counts as started only where one did start: a backward move to testing or reviewing, or the daemon's phase record standing in either; a message that names those roles starts none, since the merger asks the implementer and any tester to record their checks at its new head.
+The architect's step first requires that its session took its start task and made a reply or a tool call after it (`worked`).
+It also searches shipped role and skill text for instructions to merge merely because the base moved: the role prompts of both profiles (`prompts/roles` and `prompts/legacy`) and the skill files of the packed plugins.
+Both role profiles use the same assertions.
+The script's header lists each control and its required failure line.
+
+## task-skills.sh
+
+```sh
+LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
+  bash scripts/e2e/task-skills.sh [--rehearse|--control <name>]
+```
+
+Runs `c-task-skills` through `TestTheTaskNamesSkillsAndEachWorkerLoadsThemBeforeActingLive`.
+A repository skill, `alias-testing`, fits implementing and testing a Python normalization change; a deployment skill, `alias-review`, fits reviewing its Unicode and refusal boundaries.
+The daemon's planner writes the task.
+The plan step checks that the plan names either skill at all (`names-a-skill`) before the reader judges whether it names each for its step (`named-skills`).
+The implementer, tester and reviewer get separate working copies of that task, then repeat with its skill names removed.
+Each required skill read must complete before the first change or verdict: a worker that never reads its skill fails at `read`, one that reads it after it acts at `loaded-before-act`.
+The controls `planner-no-naming`, `tester-no-loading` and `unnamed-no-discovery` run real models with only the corresponding instruction removed from scratch copies of the daemon's composed prompts.
+The planner's control must give a plan that names neither skill (`names-a-skill`), and the tester's and the discovery control must show no read of the skill (`read`).
+`--rehearse` instead scripts the tool calls to prove the fixture and its reads.
+
+## fast-loop.sh
+
+```sh
+LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
+  bash scripts/e2e/fast-loop.sh [--rehearse|--control <name>]
+```
+
+Runs `c-fast-loop` through `TestTheRolesIterateOnTheChangedJobAndConfirmTheFullRunOnceLive`.
+The scratch CI job totals versioned records and refuses negative values.
+One fixture exercises the changed job in seconds; the full check covers 61 one-minute retention windows and takes over an hour.
+Only stand-in runs accelerate that retention clock.
+The planner writes and reviews its plan, then reviews a planted plan that uses the full run after every edit.
+The driver keeps the fresh feedback-loop lens's brief and answer.
+The implementer iterates on the job, and the tester starts on a planted fault.
+After the tester reproduces it, the fixture supplies the implementer's actual pushed fix for confirmation.
+Each worker must observe a failed small case, pass a small case, then complete exactly one full passing confirmation.
+Start/end records outside the workspace measure those runs; the required checks and runner inputs must remain unchanged.
+The controls listed in the script's header deliberately break each assertion with scripted tool calls.
+
 ## handoff-records.sh
 
 ```sh
@@ -6999,6 +7113,22 @@ The rig reads the binary's embedded natives (`testbin.OMPHome`), which a script 
 [`role-profile-tmux.sh`](#role-profile-tmuxsh) keeps a rule of its own, `<path>.real` beside any wrapper.
 
 `controller_rig_unset_session` unsets the session's own Legion variables (`LEGION_BOOT_TOKEN_FILE`, `LEGION_DAEMON_URL`, `LEGION_GENERATION`, `LEGION_ISSUE`, `LEGION_PROJECT`, `LEGION_ROLE`, `LEGION_STATE_DIR`, `LEGION_TREE`, `LEGION_WORKSPACE` and `LEGION_WORKSPACE_RECREATED`), which name the pod's own daemon and issue, which the driver must not reach; each script calls it in the subshell of its rig's run.
+
+## lib/role-scratch.sh
+
+What the role-behaviour checks' entry scripts ([`comments.sh`](#commentssh), [`defect-class.sh`](#defect-classsh), [`no-idle-merge.sh`](#no-idle-mergesh), [`task-skills.sh`](#task-skillssh), [`fast-loop.sh`](#fast-loopsh), [`legion-skills.sh`](#legion-skillssh)) do alike around [`lib/live-rig.sh`](#liblive-rigsh)'s run of their driver.
+Each sets `slug`, `test_pattern`, the FAIL lines each control must print (`expected`) and the steps it must still pass (`expected_ok`), then calls `role_scratch_main "$@"`, which takes `--rehearse`, `--control <name>` and, where the script names more than one role profile, `--profile <name>`.
+An entry may name `gateway_controls`: those controls use the real model gateway, while other controls use the stand-in.
+
+The check runs every pane on the model gateway that `LEGION_E2E_MODEL_KEY_COMMAND` or `LEGION_E2E_MODEL_KEY_FILE` and `LEGION_E2E_MODEL_BASE_URL` name, at the fleet's thinking level; the rehearsal and controls not listed in `gateway_controls` use the driver's stand-in.
+A judgment code cannot make is read by a fresh Oh My Pi session on the gateway with no tool, skill or context file, whose prompt, answer and verdict the evidence keeps under `readings/`; on a stand-in run the script hands the gateway's inputs to that reader alone (`LEGION_E2E_ROLE_READER_KEY_COMMAND`, `LEGION_E2E_ROLE_READER_BASE_URL`), since the rig refuses a key a stand-in run would not read.
+`<SLUG>_EVIDENCE_DIR`, `<SLUG>_PREBUILT` (a build Job's `driver`, `legion`, `dispatch`, `envoy-listener` and `grants.json`, as `LIVE_RIG_PREBUILT`) and `<SLUG>_MINUTES` (each role's bound) are each script's own, its slug upper-cased with `-` read as `_`.
+A run exits 0 when its expectation holds: the check and the rehearsal pass every step, and a control fails at each line it names and passes each step it must still pass.
+
+The world is `internal/daemon/role_scratch_live_test.go`: a scratch Dispatch the daemon and every pane reach, a project on `role_profile: rebuilt` (or, where the check takes `--profile legacy`, none), a scratch repository behind a stand-in of each pane's `gh` (`role_scratch_github_live_test.go`) that the daemon's own GitHub reads reach too, and each issue's role started through the daemon's own start path, so each pane runs the prompt the daemon composes and the task the daemon writes.
+A review a role's pane submits reaches the daemon as GitHub's webhook of it.
+The evidence keeps every transcript, subagents' among them and each session a claim named before a fresh start, every gh call, the origin's refs and diffs, the Dispatch documents, each start task and `report.json`.
+A run fails, after the rest is kept, where a transcript it read is missing: a session a claim names with no file, a seeded role whose claim never named a session, or a session whose transcript made a task call with no subagent transcript beside it.
 
 ## lib/h2-settings.ts
 
