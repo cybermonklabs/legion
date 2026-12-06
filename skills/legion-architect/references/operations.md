@@ -74,10 +74,17 @@ The controller holds no enqueue: it writes its own request, or a person's in the
    the head is approved when an `APPROVED` review's Legion footer names `<head sha>`, or, with no footer, its `commit_id` does (`skill://legion-worker/references/merge-gate.md`).
    Else enqueue nothing.
 
-3. Read the base's rules (`gh api --paginate repos/<owner>/<repo>/rules/branches/<base>`) and `squash_merge_commit_message` (`gh api repos/<owner>/<repo>`).
-   On a `merge_queue` base whose setting is `COMMIT_MESSAGES`, enqueue nothing and open a `dispatch ask` on your root: only a person changes the setting.
+3. Read the base's merge queue and `squash_merge_commit_message`:
 
-4. On a merge-queue base, post `enqueuePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>})` with `gh api graphql`.
+   ```bash
+   gh api graphql -f query='query($o:String!,$r:String!,$b:String!){repository(owner:$o,name:$r){mergeQueue(branch:$b){id}}}' -f o='<owner>' -f r='<repo>' -f b='<base>' --jq '.data.repository.mergeQueue.id // "none"'
+   gh api repos/<owner>/<repo> --jq .squash_merge_commit_message
+   ```
+
+   The first read prints the base's merge queue, or `none`: it answers a queue that a ruleset or classic protection requires, while the base's rules hold a `merge_queue` rule for a ruleset's queue alone.
+   On a base with a merge queue whose setting is `COMMIT_MESSAGES`, enqueue nothing and open a `dispatch ask` on your root: only a person changes the setting.
+
+4. On a base with a merge queue (step 3), post `enqueuePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>})` with `gh api graphql`.
    On any other base, post `enablePullRequestAutoMerge` at that head with `mergeMethod: SQUASH`, `commitHeadline: "<title> (#<n>)"` and an empty `commitBody`.
    An `errors` array in the answer is GitHub's refusal.
    A refusal for a repository setting is a `dispatch ask` on your root; one for a permission is a missing grant of the auth shim, as above.

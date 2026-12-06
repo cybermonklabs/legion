@@ -10,7 +10,10 @@ body: |-
   default branch are no reason to merge it, and a `BEHIND` state is one only on a base whose
   required checks are strict and that has no merge queue. `results.md`, `ci-checks.md` and
   `merge-gate.md` of `legion-worker`, and `acceptance.md` of `legion-architect`, merge for a
-  missing check's or a parent's conflict only once the conflict is confirmed.
+  missing check's or a parent's conflict only once the conflict is confirmed. The commands file and
+  the architect's own enqueue in `legion-architect`'s `operations.md` read a base's merge queue from
+  GitHub's GraphQL `mergeQueue(branch:)`, which also answers a queue that classic branch protection
+  requires, in place of the base's ruleset rules.
 time: 2026-12-04T13:00:00Z
 custom:
     Issue: merge-main-only-for-a-reason
