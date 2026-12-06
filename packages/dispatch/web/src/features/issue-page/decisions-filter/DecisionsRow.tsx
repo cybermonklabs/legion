@@ -25,6 +25,7 @@ import {
   NodeOptions,
   RowActs,
   RowMargin,
+  RowReport,
   type Tone,
   useClamp,
   useRowOnScreen,
@@ -389,16 +390,7 @@ export function DecisionsRow({
           {focused && writer !== undefined && !cardOpen ? (
             <RowActs node={node} ownAnswer={ownAnswer} writer={writer} />
           ) : null}
-          {report === undefined ? null : (
-            <p
-              className={`text-xs leading-5 ${pageMutedText}`}
-              data-row-report=""
-              role="status"
-              {...pageChrome}
-            >
-              {report}
-            </p>
-          )}
+          <RowReport line={report} />
         </div>
         {/* The outline's own margin (`NodeRow.tsx`), given how the entry stands as its node's
             state: the token of the one reading `entryStanding` gives the row and the panel alike.

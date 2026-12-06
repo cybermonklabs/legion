@@ -13,7 +13,7 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
 import { issueCoverageQuery } from "../../api/queries";
-import type { Artifact, IssuePriority } from "../../api/types";
+import type { Artifact } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
@@ -35,6 +35,7 @@ import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place
 import { outsideAskCard } from "../inbox/ask-card";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { useMarginSidebarBox, useMarginSidebarComing } from "../issue-page/margin-slot";
+import { priorityDigits } from "../issue-page/useHeaderKeys";
 import { PlanTab } from "../plan/PlanTab";
 import {
   type IssueRoute,
@@ -392,14 +393,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       run: () => usableControl(PRIORITY_TRIGGER_SELECTOR)?.focus(),
       when: () => usableControl(PRIORITY_TRIGGER_SELECTOR) !== null,
     },
-    {
-      effect: "moves nothing",
-      id: "set-priority",
-      keys: ["0", "1", "2", "3"],
-      label: "Set priority P0–P3",
-      run: (event) => priorityWrite.submit(Number(event.key) as IssuePriority),
-      when: () => usableControl(PRIORITY_TRIGGER_SELECTOR) !== null && outsideInputsAndAskCards(),
-    },
+    priorityDigits(
+      priorityWrite,
+      () => usableControl(PRIORITY_TRIGGER_SELECTOR) !== null && outsideInputsAndAskCards()
+    ),
     {
       effect: "moves the reader",
       id: "labels",
