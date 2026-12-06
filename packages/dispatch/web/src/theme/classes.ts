@@ -1268,8 +1268,9 @@ export const chartBar = {
 /** The command bar's chart block (`features/search/blocks/ChartBlock.tsx`), drawn as SVG: its one
  *  series in the focus colour, with its bars and points filled and its line stroked; the value
  *  axis's grid lines in the default border's shades and the category axis in the strong border's;
- *  the tick labels and each point's value in muted ink; the place whose tip shows shaded in the
- *  muted surface; and a ring round the focused point in the primary ink.
+ *  the tick labels and each point's value in the muted ink the muted surface takes
+ *  (`TEXT_MUTED_ON_SURFACE_MUTED`); the place whose tip shows shaded in the muted surface; and a
+ *  ring round the focused point in the primary ink.
  *
  *  The series is read as shapes, so it reaches WCAG 1.4.11's 3:1 against the card the answer
  *  stands on (`SURFACE`) in each scheme. By WCAG relative luminance from the hex values, the focus
@@ -1278,6 +1279,14 @@ export const chartBar = {
  *  check above holds at 3:1.
  *  Each point's value is written above it and in the table under the chart, so the fills register
  *  no check of their own.
+ *
+ *  The labels are text, so they reach WCAG 1.4.3's 4.5:1 on each ground they are drawn on: the
+ *  card, and the band behind the place whose tip shows. By the same measure, slate-600 (#45556c)
+ *  reads 6.92:1 on the light band, slate-100 (#f1f5f9), and 7.58:1 on the light card's white;
+ *  slate-400 (#90a1b9) reads 5.56:1 on the dark band, slate-800 (#1d293d), and 6.78:1 on the dark
+ *  card's slate-900. The "command bar chart labels on their band" check below holds the band at
+ *  4.5:1, and "muted text (surface-muted shade) on surface" above holds the card. The plain muted
+ *  ink's slate-500 reads 4.35:1 on the light band, under 4.5:1.
  *
  *  The ring is the primary ink rather than the focus colour the series wears, so the focused point
  *  stands apart from its own fill as well as from the points that wear no ring: slate-900
@@ -1290,10 +1299,11 @@ export const answerChart = {
   line: "stroke-focus",
   grid: "stroke-line",
   axis: "stroke-line-strong",
-  label: "fill-ink-muted",
+  label: "fill-ink-muted-strong",
   band: "fill-surface-muted",
   ring: "stroke-ink-primary",
 } as const;
+registerText("command bar chart labels on their band", TEXT_MUTED_ON_SURFACE_MUTED, SURFACE_MUTED);
 
 // ---------------------------------------------------------------------------------------------
 // Sizing-agnostic composites the components import directly
