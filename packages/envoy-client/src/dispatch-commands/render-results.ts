@@ -9,12 +9,28 @@ import type {
   PassStandsSubject,
 } from "@legion/contracts";
 import { actorText } from "../actor-text";
+import { ESCAPED, hex } from "../runner-log";
 import { leftOutAt, orLeftOut } from "./as-of";
+import { lengthOfFirst } from "./observed-text";
 
 /** How many characters of a reading `--brief` keeps. R2 of the spec sets the number: a reader
  *  who wants the gate alone on an issue holding hundreds of results reads this much of a reading
  *  that stands at none of the compared commits, and the whole of every other one. */
 const BRIEF_READING_CHARACTERS = 200;
+
+/** Escapes, in one printed line, each character `printable` escapes (`ESCAPED`: the control,
+ *  format and separator characters and each lone surrogate): `\n` as `\n`, a point of the basic
+ *  plane as `\uXXXX` and one past it as `\u{X…}`. `formatCheckResults` runs it over each line it
+ *  assembles and the issue key it names, and `formatNoVerificationDocument` over the issue key it
+ *  names, so no stored field starts a line, emits terminal escapes, reorders how its line shows,
+ *  or holds a control, format or separator character a reader cannot see. */
+function escapeLineText(text: string): string {
+  return text.replace(ESCAPED, (character) => {
+    if (character === "\n") return "\\n";
+    const point = character.codePointAt(0) ?? 0;
+    return point > 0xffff ? `\\u{${point.toString(16)}}` : `\\u${hex(point, 4)}`;
+  });
+}
 
 /** The reasons a check compared its results with nothing or a result's commit cannot be placed,
  *  in words a reader acts on. The check's set types this map and answers both. Each takes the
@@ -84,7 +100,7 @@ function basisText(basis: CheckBasis): string {
   if (basis.kind === "branch") {
     if (basis.merge_commit === undefined) return `branch ${branchName(basis)}${learned}`;
     const repository = basis.repo === undefined ? "" : `in ${basis.repo} `;
-    const merged = basis.merge_commit === undefined ? "" : `, merged at ${basis.merge_commit}`;
+    const merged = `, merged at ${basis.merge_commit}`;
     return `${repository}branch ${basis.branch ?? "unnamed"}${merged}${learned}`;
   }
   return `the commit you named, ${basis.commit ?? ""}${learned}`;
@@ -238,10 +254,9 @@ function readingLines(result: CheckResult, brief: boolean, indent = "    "): str
   const observed = result.observed;
   if (observed === "") return [`${indent}The role recorded no reading.`];
   const cut = brief && result.commit_stands?.answer !== "at_basis";
-  if (cut && observed.length > BRIEF_READING_CHARACTERS) {
-    return [
-      `${indent}Reading: ${observed.slice(0, BRIEF_READING_CHARACTERS)}… (result ${result.id})`,
-    ];
+  const end = cut ? lengthOfFirst(observed, BRIEF_READING_CHARACTERS) : undefined;
+  if (end !== undefined) {
+    return [`${indent}Reading: ${observed.slice(0, end)}… (result ${result.id})`];
   }
   return [`${indent}Reading: ${observed}`];
 }
@@ -449,14 +464,23 @@ export function formatCheckResults(
   } = {}
 ): string {
   if (results.verification_artifact_id === "") {
-    return `${results.issue} has no Verification document, so it has no checks. Write one (verification.md) with a check block per thing that must be proved.`;
+    return formatNoVerificationDocument(results.issue);
   }
   const checks = results.checks ?? [];
+  const issue = escapeLineText(results.issue);
   if (checks.length === 0) {
-    return `${results.issue}'s Verification document holds no check blocks.`;
+    return `${issue}'s Verification document holds no check blocks.`;
   }
   const blocks = checks.map((check) =>
-    checkLines(check, brief, asOf, at, repositories?.[check.issue_key]).join("\n")
+    checkLines(check, brief, asOf, at, repositories?.[check.issue_key])
+      .map(escapeLineText)
+      .join("\n")
   );
-  return [`Checks of ${results.issue}:`, ...blocks].join("\n\n");
+  return [`Checks of ${issue}:`, ...blocks].join("\n\n");
+}
+
+/** What `dispatch results` prints for an issue with no Verification document: that it has no
+ *  checks, and the document that would hold them. */
+function formatNoVerificationDocument(issue: string): string {
+  return `${escapeLineText(issue)} has no Verification document, so it has no checks. Write one (verification.md) with a check block per thing that must be proved.`;
 }

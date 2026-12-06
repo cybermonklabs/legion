@@ -1,3 +1,5 @@
+/** @stack real writes a reply and re-reads the thread; live event feed; lands in the document's
+ *  live room */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { agentRow, setInterests, setLiveSessions } from "./agents";

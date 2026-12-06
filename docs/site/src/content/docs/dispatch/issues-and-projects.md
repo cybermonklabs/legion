@@ -377,10 +377,12 @@ agents using it stop working at once.
 
 ### The tabs
 
-- **Spec** is the issue's main document. [Documents](/legion/dispatch/documents/) covers it. Under
-  the document the spec's requirements are listed, each flagged with what it lacks: a requirement
-  no check serves reads `has no check`, and one no plan task serves reads `has no plan task` once
-  the issue has a plan document.
+- **Spec** is the issue's main document. [Documents](/legion/dispatch/documents/) covers it. Each
+  requirement block of the spec shows what it lacks: a requirement no check serves reads
+  `has no check`, and one no plan task serves reads `has no plan task` once the issue has a plan
+  document. Under its words, each requirement block has a **Referenced by** toggle. It lists what
+  points at the requirement, such as the checks and plan tasks that serve it. A spec that marks no
+  requirements says so under the document. A past version of the spec shows none of these marks.
 - **Verification** is the issue's Verification document and, under it, each check the document
   marks, with every result recorded against that check, newest first. Each check says whether a
   pass stands and from which roles, and names what Dispatch compared the results with: each head
