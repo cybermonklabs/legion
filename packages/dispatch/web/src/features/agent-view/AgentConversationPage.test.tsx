@@ -497,6 +497,48 @@ function withdrawnRead(id: string, body: string, sessionId = SESSION): AgentConv
   };
 }
 
+/** A message to a role with two attempts, in Dispatch's ascending order: one sent to and taken by
+ *  this session, then a later one queued for the role that names no session. `marked` is the
+ *  attempt a stop withdrew. */
+function roleRead(id: string, body: string, marked: "sent" | "queued"): AgentConversationRead {
+  return {
+    message: message(id, body, {
+      deliveries: [
+        {
+          ...messageDeliveryFields(),
+          accepted_as: "user_turn",
+          accepted_at: "2026-09-27T21:16:16Z",
+          attempt: 1,
+          created_at: "2026-09-27T21:16:15Z",
+          delivery: "steer",
+          envelope_id: `envelope-${id}`,
+          error: null,
+          message_id: id,
+          reply_id: null,
+          session_id: SESSION,
+          state: "sent",
+          ...(marked === "sent" ? { withdrawn_at: "2026-09-27T21:16:17Z" } : {}),
+        },
+        {
+          ...messageDeliveryFields(),
+          attempt: 2,
+          created_at: "2026-09-27T21:16:18Z",
+          delivery: "steer",
+          envelope_id: null,
+          error: null,
+          message_id: id,
+          reply_id: null,
+          session_id: "",
+          state: "queued",
+          ...(marked === "queued" ? { withdrawn_at: "2026-09-27T21:16:19Z" } : {}),
+        },
+      ],
+      target: "role:legion-test-tst-1-reviewer",
+    }),
+    replies: [],
+  };
+}
+
 describe("Stop", () => {
   test("1: a replay with no turn frame explains why there is no Stop", async () => {
     openStopView({ replay: [taggedTurn("history", "Earlier conversation")] });
@@ -671,6 +713,22 @@ describe("Stop", () => {
     await screen.findByText("Sent to another session");
     expect(screen.queryByText("Not run")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+
+  // Another session's stop marked the attempt queued for the role: this view shows no withdrawal.
+  test("a role message's attempt that names no session, marked by another session's stop, does not mark this one", async () => {
+    openStopView({ messages: [roleRead("m1", "Sent to the reviewer's role", "queued")] });
+    await screen.findByText("Sent to the reviewer's role");
+    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+
+  // This session's own mark decides over a newer unmarked attempt queued for the role.
+  test("this session's withdrawal of a role message still marks it beside a newer unmarked attempt queued for the role", async () => {
+    openStopView({ messages: [roleRead("m1", "Sent to the reviewer's role", "sent")] });
+    const turn = within(await screen.findByTestId("agent-message-user"));
+    expect(turn.getByText("Not run")).toBeInTheDocument();
+    expect(turn.getByRole("button", { name: "Send again" })).toBeInTheDocument();
   });
 
   test("a later attempt to the same session clears Not run from its streamed turn", async () => {

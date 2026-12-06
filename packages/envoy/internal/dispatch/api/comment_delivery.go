@@ -79,18 +79,6 @@ const mentionLookupTimeout = 250 * time.Millisecond
 // (mentionedSession) when it decides what the mention makes redundant. Its attempt row records
 // neither a session nor an error, which is the shape of an attempt stranded before anything was
 // resolved, so the sender resolves it when it sends (mentionResolutionFor).
-//
-// A target the listener holds no live session for whose read said a Legion daemon takes a send to
-// it resolves to that stopped agent's session, an agent whose idle issue pod the daemon released
-// among them. A role no live session holds whose read said its project answers resolves to the
-// role itself, published for its holder, and so does every other Legion role no live session
-// holds - a workflow role whose read does not say that its project answers, or a project
-// controller's role - kept for its next holder, unless it is no role of Legion's that Dispatch
-// holds or the daemon suspended its agent at a person's or at the controller's request
-// (keptForRole). No role of a project writer may not reach is either (unheldRoleTarget). Each
-// carries the listener's own answer beside it (redirect), which the attempt records when the
-// listener refuses the send
-// (sendResolvedDelivery).
 func (s *server) resolveMentionTarget(
 	ctx context.Context, writer postWriter, target, delivery string, timeout time.Duration,
 ) ResolvedMention {
