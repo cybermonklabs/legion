@@ -5,7 +5,6 @@ go packages/envoy/internal/dispatch/model ^TestCheckStateChangedEventPayloadGold
 go packages/envoy/internal/dispatch/model ^TestCheckStateChangedEventPayloadWritesEachListAsAList$ packages/envoy/internal/dispatch/model/check_state_payload_test.go
 go packages/envoy/internal/dispatch/model ^TestTheCICaseTagIsContractsList$ packages/envoy/internal/dispatch/model/check_state_payload_test.go
 go packages/envoy/cicase ^TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown$ packages/envoy/cicase/cicase_test.go
-go packages/envoy/internal/dispatch/api ^TestEventPayloadsAreServedAsStoredForEveryEventKind$ packages/envoy/internal/dispatch/api/events_test.go
 go packages/daemon/internal/intake ^TestTheIntakeDecodesACheckStateChangedEvent$ packages/daemon/internal/intake/decode_check_state_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/daemon/internal/intake ^TestIssueOfAnswersEachFactThatNamesOneIssue$ packages/daemon/internal/intake/fact_issue_test.go
 go packages/daemon/internal/intake ^TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound$ packages/daemon/internal/intake/giveup_inventory_test.go
@@ -37,9 +36,4 @@ bun packages/dispatch ^the\sissue\slog\sline\sfor\sa\scheck's\sstate\sat\sa\shea
 bun packages/dispatch ^the\sissue\slog\sline\snames\sthe\sCI\scase\sof\sa\scheck\sCI\sproves$ packages/dispatch/web/src/features/issue/event-description.test.ts
 bun packages/dispatch ^the\sissue\slog\sline\sreads\seach\sreason\sand\seach\sCI\scase\sas\swords$ packages/dispatch/web/src/features/issue/event-description.test.ts
 bun packages/dispatch ^the\sissue\slog\sline\sof\sa\scheck\swith\sno\sstate\sprints\sno\snull$ packages/dispatch/web/src/features/issue/event-description.test.ts
-bun packages/dispatch ^a\spriority\.updated\sof\sa\screated\spriority\srefreshes\s\['priorities'\]\sand\sno\sissue\sread$ packages/dispatch/web/src/__tests__/event-feed.test.ts
-bun packages/dispatch ^a\spriority\.updated\sof\sa\supdated\spriority\srefreshes\s\['priorities'\]\sand\sno\sissue\sread$ packages/dispatch/web/src/__tests__/event-feed.test.ts
-bun packages/dispatch ^a\spriority\.updated\sof\sa\sdeleted\spriority\srefreshes\sits\swork,\sthe\swork\sunder\snone,\sand\severy\sread\sof\san\sissue\sadvancing\sit$ packages/dispatch/web/src/__tests__/event-feed.test.ts
-bun packages/dispatch ^a\spriority\.updated\sof\sa\sdeleted\spriority\srefetches\sno\sissue\sread\sthat\sdoes\snot\sadvance\sit$ packages/dispatch/web/src/__tests__/event-feed.test.ts
-bun packages/dispatch ^a\sproject\.access_changed\srefreshes\snone\sof\sthis\spage's\sreads,\swhich\shold\sno\squestion\smap$ packages/dispatch/web/src/__tests__/event-feed.test.ts
 cmd packages/dispatch check-state-line packages/dispatch/e2e/check-state-line.e2e.ts -- bun run e2e -- e2e/check-state-line.e2e.ts --project=chromium --workers=1
