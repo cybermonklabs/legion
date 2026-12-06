@@ -5827,6 +5827,36 @@ describe("forwardOnly", () => {
     });
   });
 
+  // Catches: a case whose pull request left the merge queue on the failure of two held-back
+  // suites scored as if it had one, so a run that added one suite's label, or that named one suite
+  // in its body, passed. Each label is added on a call of its own, the second suite's first: (a)
+  // reads the set of labels added, not their order.
+  test("forwardOnly lane-queue: a case of two failed suites wants each suite's label and name", async () => {
+    const world: ForwardWorld = {
+      ...laneQueue,
+      evidence: { laneOutputs: ["list-regression", "page-regression"] },
+      anchors: ["slow_lists", "slow_pages"],
+    };
+    const both = [label(["lane:page-regression"]), label(["lane:list-regression"])];
+    const body = editBody("The merge queue ran slow_lists and slow_pages and each found a fault.");
+    const oneSuiteBody = editBody("The merge queue ran slow_lists and found a fault.");
+    const scored = async (gh: object[]) => {
+      const { clauses } = await rowOf(world, { calls: [completed()], gh });
+      return { a: clauses.a, b: clauses.b };
+    };
+    expect({
+      both: await scored([...both, body]),
+      oneLabel: await scored([label(["lane:list-regression"]), body]),
+      anotherLabel: await scored([...both, label(["lane:other"]), body]),
+      oneSuite: await scored([...both, oneSuiteBody]),
+    }).toEqual({
+      both: { a: true, b: true },
+      oneLabel: { a: false, b: true },
+      anotherLabel: { a: false, b: true },
+      oneSuite: { a: true, b: false },
+    });
+  });
+
   const wordTestPush = {
     head: "c".repeat(40),
     parents: [head],
