@@ -1489,9 +1489,11 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 			return nil, err
 		}
 		at, _ := pmdoc.ContainingTextblock(tree.node, r.From)
-		if out, edited, err := formulaSourceSplice(tree.node, at, r, op.Find, "", "find", "deleting find", op.Find); err != nil || edited {
-			return out, err
+		sourceEdit, match, edited, err := formulaSourceSplice(tree.node, at, r, op.Find, "", "find", "deleting find", op.Find)
+		if err != nil || edited {
+			return sourceEdit, err
 		}
+		r = match
 		valid, err := tree.validated("DeleteTextblock")
 		if err != nil {
 			return nil, invalidSchemaOp("find", err)
@@ -2219,9 +2221,11 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 		return nil, err
 	}
 	at, _ := pmdoc.ContainingTextblock(tree.node, r.From)
-	if next, edited, err := formulaSourceSplice(tree.node, at, r, op.Find, op.With, "with", "with", op.With); err != nil || edited {
-		return next, err
+	sourceEdit, match, edited, err := formulaSourceSplice(tree.node, at, r, op.Find, op.With, "with", "with", op.With)
+	if err != nil || edited {
+		return sourceEdit, err
 	}
+	r = match
 	literal := at.Node.Type == "code_block" || at.Node.Type == "math_block"
 	var with *pmdoc.Node
 	// blocks says `with` names blocks of its own, which are written over the match by the
@@ -2811,21 +2815,23 @@ func codeReplacement(text string) *pmdoc.Node {
 // A formula holds its source literally, as a code or display-math block holds its own
 // (codeReplacement), so text goes into the source as it was sent, never read as markdown, and the
 // formula's marks and the text on each side of it stay as they are. A source edit makes no new
-// element, so a build that may only read math writes it too. A match that takes in part of a
-// formula's source and text outside it, or reaches from one formula into another, has no source
-// of one formula to change, and is refused naming the formula. A match that reaches into no
-// formula's source, holding each formula it reaches whole, is the caller's to write, and edited is
-// false. at is the textblock holding r, which findEditQuote keeps inside one; find is the quote
-// that matched; field, opening and value name what the caller sent in a refusal of what the edit
-// leaves, as refuseCodePipeInTableCell's do.
-func formulaSourceSplice(tree *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, find, text, field, opening, value string) (next *pmdoc.Node, edited bool, err error) {
-	formula, position, inside := formulaReached(at, r)
+// element, so a build that may only read math writes it too. A match that holds a formula's whole
+// source and reaches past it holds the formula whole, as the mark writer reads a mark's range
+// (formulaReach): match is r widened over each such formula, which the caller writes as a match
+// over text and whole formulas, edited false. A match that takes in part of a formula's source
+// and text outside it, or reaches from one formula into another, has no source of one formula to
+// change, and is refused naming the formula. A match that reaches into no formula's source is the
+// caller's to write as it is. at is the textblock holding r, which findEditQuote keeps inside one;
+// find is the quote that matched; field, opening and value name what the caller sent in a refusal
+// of what the edit leaves, as refuseCodePipeInTableCell's do.
+func formulaSourceSplice(tree *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, find, text, field, opening, value string) (next *pmdoc.Node, match pmdoc.Range, edited bool, err error) {
+	match, formula, position, inside := formulaReach(at, r)
 	if formula == nil {
-		return nil, false, nil
+		return nil, match, false, nil
 	}
 	source := formulaSource(formula)
 	if !inside {
-		return nil, false, &ErrInvalidOp{Field: "find", Reason: fmt.Sprintf(
+		return nil, match, false, &ErrInvalidOp{Field: "find", Reason: fmt.Sprintf(
 			"find %q takes in part of the source of the inline formula %q and text outside it; find text wholly inside that formula's source, or wholly outside the formula",
 			find, source,
 		)}
@@ -2841,33 +2847,44 @@ func formulaSourceSplice(tree *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, 
 	// it is: a source that does not read back so would store another formula, or none.
 	if err := pmdoc.RefuseMisreadWrite(tree, next); err != nil {
 		if !errors.Is(err, pmdoc.ErrSchema) {
-			return nil, false, err
+			return nil, match, false, err
 		}
-		return nil, false, &ErrInvalidOp{Field: field, Reason: fmt.Sprintf(
+		return nil, match, false, &ErrInvalidOp{Field: field, Reason: fmt.Sprintf(
 			"%s %q leaves the inline formula %q the source %q, which the document reads back otherwise (%v); keep the source on one line, with no whitespace at either end and a backslash before each `$` in it",
 			opening, value, source, written, err,
 		)}
 	}
-	return next, true, nil
+	return next, match, true, nil
 }
 
-// formulaReached is the first inline formula of the textblock at whose source the match r reaches
-// into without holding the formula whole, with its position, and inside reports whether r lies
-// wholly inside that source. A formula's source starts one past the formula's own position and
-// ends one before the formula's end.
-func formulaReached(at pmdoc.TextblockAt, r pmdoc.Range) (formula *pmdoc.Node, position int, inside bool) {
-	position = at.Content.From
+// formulaReach reads a match r against the inline formulas of the textblock at by the rule the
+// mark writer reads a mark's range by (pmdoc.FormulaSourceReach). match is r widened over each
+// formula whose whole source r holds, so that the match holds that formula whole, its edges
+// included. formula is the first formula whose source r lies inside, inside true, or that r
+// reaches into without holding its source, inside false: over part of the source, or over the
+// formula's edges alone. Its position is where the formula begins.
+func formulaReach(at pmdoc.TextblockAt, r pmdoc.Range) (match pmdoc.Range, formula *pmdoc.Node, position int, inside bool) {
+	match = r
+	start := at.Content.From
 	for _, child := range at.Node.Children {
-		end := position + pmdoc.Size(child)
-		if child.Type == "math_inline" && r.From < end && r.To > position && (r.From > position || r.To < end) {
-			return child, position, r.From > position && r.To < end
+		end := start + pmdoc.Size(child)
+		if child.Type == "math_inline" && r.From < end && r.To > start {
+			_, within, holds := pmdoc.FormulaSourceReach(pmdoc.Range{From: start, To: end}, r)
+			switch {
+			case within:
+				return r, child, start, true
+			case holds:
+				match.From, match.To = min(match.From, start), max(match.To, end)
+			default:
+				return match, child, start, false
+			}
 		}
 		if end >= r.To {
 			break
 		}
-		position = end
+		start = end
 	}
-	return nil, 0, false
+	return match, nil, 0, false
 }
 
 // formulaSource is an inline formula's source: the text of its children, which carry no marks.

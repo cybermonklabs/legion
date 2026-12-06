@@ -189,8 +189,8 @@ func BlockText(tree *Node) map[string]string {
 	return text
 }
 
-// forEachBlockText visits every block of tree with the text of its own inline content: the
-// concatenation of its direct text children, which is the string pmdoc.Update diffs.
+// forEachBlockText visits every block of tree with the text of its own inline content
+// (ownInlineText), which is what pmdoc.Update diffs and inserts into.
 //
 // It walks the tree itself rather than through Walk, which computes each node's ProseMirror
 // position and so recomputes nodeSize over every subtree: on a thousand-block document that costs
@@ -212,18 +212,26 @@ func forEachBlockText(tree *Node, visit func(id, text string)) {
 }
 
 // ownInlineText is a block's own inline content as one string, without allocating for the usual
-// single-run block.
+// single-run block: the text of its direct text children and the source of each inline formula
+// among them, in order. pmdoc.Update diffs a formula's source as it diffs the text beside it, and
+// the formula carries no block id of its own, so text written into a formula is its block's.
 func ownInlineText(node *Node) string {
 	own := ""
 	for _, child := range node.Children {
-		if child.Type != "text" {
+		var text string
+		switch child.Type {
+		case "text":
+			text = child.Text
+		case "math_inline":
+			text = mathSource(child)
+		default:
 			continue
 		}
 		if own == "" {
-			own = child.Text
+			own = text
 			continue
 		}
-		own += child.Text
+		own += text
 	}
 	return own
 }

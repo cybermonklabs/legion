@@ -1,8 +1,10 @@
 package docs
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -154,7 +156,9 @@ func TestApplyOperationReplacesInlineMathAsLiteralSource(t *testing.T) {
 	}{
 		{"the end of a source and text after it", "x_1 after", "q", "find", whole},
 		{"text before a source and its start", "Before a", "q", "find", whole},
-		{"one formula's source into another's", "u_1 sum and bold v", "q", "find", "u_1"},
+		{"part of one formula's source into another's", "_1 sum and bold v", "q", "find", "u_1"},
+		// A quote holding u_1's whole source holds that formula; it still takes part of v^2's.
+		{"one formula whole into part of another's source", "u_1 sum and bold v", "q", "find", "v^2"},
 		{"a source that reads back otherwise", whole, " q", "with", whole},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
@@ -484,5 +488,71 @@ func TestAcceptSuggestionOverAnInlineFormula(t *testing.T) {
 			}
 			requireAnchor(t, liveTree(t, service, artifactID), string(MarkComment), "c1", "y it")
 		})
+	}
+}
+
+// In a batch of several operations, an edit of an inline formula's source alone writes the
+// formula's paragraph, as an edit of the paragraph's text does: when a concurrent change removes
+// that paragraph before the version is rendered, the refusal names that operation, and not the
+// other operation, whose paragraph stands.
+func TestABatchNamesTheOperationWhoseFormulaSourceWentMissing(t *testing.T) {
+	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			service, artifactID := seedHoldingMath(t, "Alpha $a_1$ paragraph.\n\nBravo paragraph.\n")
+			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+				t.Fatalf("load the document's room: %v", err)
+			}
+			onMathBuild(t, build.creating)
+			edit := startEditInFlight(t, service, artifactID,
+				model.EditOp{Op: "replace", Find: "a_1", With: "a_2"},
+				model.EditOp{Op: "replace", Find: "Bravo paragraph.", With: "Bravo paragraph edited."},
+			)
+			// The paragraph's own text runs, the formula between them.
+			edit.browserWrites(t, withoutTopLevelBlock("Alpha  paragraph."))
+			_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
+			var lost *ErrEditLost
+			if !errors.As(err, &lost) {
+				t.Fatalf("snapshot = %v, want the batch refused", err)
+			}
+			if want := []int{0}; !reflect.DeepEqual(lost.Ops, want) {
+				t.Fatalf("lost operations = %v, want %v: only the formula's paragraph went", lost.Ops, want)
+			}
+		})
+	}
+}
+
+// A quote that holds an inline formula's whole source and reaches past it on one side holds the
+// formula whole, as the mark writer reads it (pmdoc.FormulaSourceReach): a replace or a delete
+// over it writes over the text and the whole formula, where it was refused as crossing the
+// formula's edge. A quote that is exactly the source stays a literal source edit, and one over
+// part of a source and text beside it stays refused (TestApplyOperationReplacesInlineMathAsLiteralSource).
+func TestApplyOperationReadsAQuoteHoldingAWholeSourceAsTheFormula(t *testing.T) {
+	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
+	for _, build := range mathBuilds {
+		for _, row := range []struct {
+			name string
+			op   model.EditOp
+			want string
+		}{
+			{"a replace from text before through the source", model.EditOp{Op: "replace", Find: "Before a \\, b + x_1", With: "Plain"}, "Plain after."},
+			{"a replace from the source through text after", model.EditOp{Op: "replace", Find: "a \\, b + x_1 after", With: "plain"}, "Before plain."},
+			{"a delete from text before through the source", model.EditOp{Op: "delete", Find: "Before a \\, b + x_1"}, " after."},
+			{"a delete from the source through text after", model.EditOp{Op: "delete", Find: "a \\, b + x_1 after"}, "Before ."},
+		} {
+			t.Run(build.name+"/"+row.name, func(t *testing.T) {
+				tree := parseHoldingMath(t, "Before $a \\, b + x_1$ after.\n")
+				onMathBuild(t, build.creating)
+				next, err := applyAlone(tree, row.op)
+				if err != nil {
+					t.Fatalf("%s %q: %v", row.op.Op, row.op.Find, err)
+				}
+				paragraph := next.Children[0]
+				if len(next.Children) != 1 || len(paragraph.Children) != 1 || paragraph.Children[0].Type != "text" || paragraph.Children[0].Text != row.want {
+					got, _ := next.JSON()
+					t.Fatalf("%s %q wrote %s, want one paragraph holding the text %q and no formula", row.op.Op, row.op.Find, got, row.want)
+				}
+			})
+		}
 	}
 }

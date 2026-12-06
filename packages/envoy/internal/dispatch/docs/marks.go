@@ -134,13 +134,18 @@ func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) 
 	return Anchored{Quote: quote, BlockID: blockID}, nil
 }
 
-// markQuoteInTxn finds quote in doc and writes the supplied mark within txn.
+// markQuoteInTxn finds quote in doc and writes the supplied mark within txn. A quote that lands
+// where no mark of its kind may stand (pmdoc.ErrMarkNotAllowed) is refused with that refusal as it
+// is: the caller's anchor to move, which a route answers as such, and no fault of the document.
 func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {
 	range_, err := pmdoc.FindQuote(doc, quote, occurrence, near)
 	if err != nil {
 		return pmdoc.Range{}, err
 	}
 	if err := pmdoc.MarkRange(txn, fragment, range_, spec.pmMark()); err != nil {
+		if errors.Is(err, pmdoc.ErrMarkNotAllowed) {
+			return pmdoc.Range{}, err
+		}
 		return pmdoc.Range{}, documentSchemaError(err)
 	}
 	return range_, nil

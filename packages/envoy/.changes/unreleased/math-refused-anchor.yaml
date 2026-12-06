@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  A comment, ask or suggestion whose quote stands where no mark of its kind may stand (an ask's in a code block, any anchor's in the front matter or inside a formula's source) is answered `400 INVALID_ANCHOR`, naming the quote and the place; it was answered `500 DOC_SCHEMA` (`500 INTERNAL` on `/api/v2`), as a document the write had left outside the Proof schema.
+  An edit or a delete whose quote holds an inline formula's whole source and reaches past it writes over the whole formula, as a comment over the same quote covers it, where it was refused as crossing the formula's edge.
+  In a batch of several operations, one that edits only an inline formula's source is named alone when a concurrent change removes the formula's paragraph before the version.

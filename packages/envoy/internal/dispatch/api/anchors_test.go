@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -767,6 +768,60 @@ func TestAnchorQuoteNotFoundIs404(t *testing.T) {
 	}, "alice")
 	if created.Code != http.StatusNotFound || !strings.Contains(created.Body.String(), `"code":"TARGET_NOT_FOUND"`) {
 		t.Fatalf("create missing quote anchor: status=%d body=%s", created.Code, created.Body.String())
+	}
+}
+
+// A quote whose text stands where no mark of the anchor's kind may stand is the caller's anchor to
+// move: 400 INVALID_ANCHOR in the refusal's own words, which name the quote and the place. Before,
+// the route answered it as a tree the write had left outside the Proof schema, a 500 that blamed
+// the server. An ask quoted in a code block, a comment quoted inside an inline formula's source
+// and a suggestion quoted in a display formula's source are each refused so, and the document is
+// left as it was.
+func TestAnchorQuoteWhereItsMarkMayNotStandIs400(t *testing.T) {
+	// Not parallel: the spec holds formulas, which only the process-wide staged setting writes.
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Marks where none may stand",
+		"Intro.\n\n```\nrun the tests\n```\n\nBefore $a \\, b + x_1$ after.\n\n$$\nq_2 + y\n$$\n")
+	textPath := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"
+	before := dispatchRequest(t, handler, http.MethodGet, textPath, nil, "alice").Body.String()
+	for _, row := range []struct {
+		name, path string
+		body       map[string]any
+		words      string
+	}{
+		{"an ask in a code block", "/asks",
+			map[string]any{"question": "Which tests?", "anchor": map[string]any{"artifact": "spec", "quote": "run the tests"}},
+			`anchor quote "run the tests": mark "dispatchAsk" is not allowed in a code block`},
+		{"a comment inside an inline formula's source", "/comments",
+			map[string]any{"body": "Why?", "anchor": map[string]any{"artifact": "spec", "quote": `a \, b`}},
+			`mark "proofComment" is not allowed inside the source of the inline formula "a \\, b + x_1"`},
+		{"a suggestion in a display formula's source", "/comments",
+			map[string]any{"body": "Better.", "anchor": map[string]any{"artifact": "spec", "quote": "q_2 + y"},
+				"suggestion": map[string]string{"replace_with": "q_3 + y"}, "actor": sessionActor()},
+			`mark "proofSuggestion" is not allowed in the source of the display formula "q_2 + y"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var created *httptest.ResponseRecorder
+			if _, suggests := row.body["suggestion"]; suggests {
+				created = sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+row.path, row.body)
+			} else {
+				created = dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+row.path, row.body, "alice")
+			}
+			answer := decodeBody[struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}](t, created)
+			if created.Code != http.StatusBadRequest || answer.Code != "INVALID_ANCHOR" || !strings.Contains(answer.Error, row.words) || strings.Contains(answer.Error, "schema") {
+				t.Fatalf("status=%d code=%s error=%q, want 400 INVALID_ANCHOR saying %q and nothing of the schema", created.Code, answer.Code, answer.Error, row.words)
+			}
+		})
+	}
+	if asks := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice"); asks.Code != http.StatusOK || strings.TrimSpace(asks.Body.String()) != "[]" {
+		t.Fatalf("asks after the refused anchors: status=%d body=%s, want none", asks.Code, asks.Body.String())
+	}
+	if after := dispatchRequest(t, handler, http.MethodGet, textPath, nil, "alice").Body.String(); after != before {
+		t.Fatalf("the spec after the refused anchors = %s, want %s", after, before)
 	}
 }
 

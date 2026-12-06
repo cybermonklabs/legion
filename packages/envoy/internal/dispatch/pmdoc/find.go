@@ -46,14 +46,17 @@ type MarkNotAllowedError struct {
 	Formula string
 }
 
+// Error names the mark and where it may not stand, and says nothing of the schema: the document is
+// inside it, and the refused range is the caller's, so the words a route answers it with tell the
+// caller what to move rather than that the document is broken.
 func (e *MarkNotAllowedError) Error() string {
 	switch e.Textblock {
 	case "math_inline":
-		return fmt.Sprintf("%s: mark %q is not allowed inside the source of the inline formula %q; mark text outside the formula, or text that holds its whole source", ErrSchema, e.Mark, e.Formula)
+		return fmt.Sprintf("mark %q is not allowed inside the source of the inline formula %q; mark text outside the formula, or text that holds its whole source", e.Mark, e.Formula)
 	case "math_block":
-		return fmt.Sprintf("%s: mark %q is not allowed in the source of the display formula %q; mark text outside the formula", ErrSchema, e.Mark, e.Formula)
+		return fmt.Sprintf("mark %q is not allowed in the source of the display formula %q; mark text outside the formula", e.Mark, e.Formula)
 	}
-	return fmt.Sprintf("%s: mark %q is not allowed in %s", ErrSchema, e.Mark, e.Place())
+	return fmt.Sprintf("mark %q is not allowed in %s", e.Mark, e.Place())
 }
 
 func (e *MarkNotAllowedError) Is(target error) bool {
@@ -1421,11 +1424,24 @@ type yFormula struct {
 }
 
 // markedWhole reports whether a mark over r goes on the formula: r holds an inline formula's whole
-// source, and the formula carries the mark itself, as the editor marks a formula a mark covers
-// whole (markRuns). A display formula carries none (validateNode), and a mark over part of a
-// source has no node to stand on, since the source carries none either.
+// source (FormulaSourceReach), and the formula carries the mark itself, as the editor marks a
+// formula a mark covers whole (markRuns). A display formula carries none (validateNode), and a
+// mark over part of a source has no node to stand on, since the source carries none either.
 func (f *yFormula) markedWhole(r Range) bool {
-	return f.element.NodeName == "math_inline" && r.From <= f.From+1 && r.To >= f.To-1
+	_, _, holds := FormulaSourceReach(f.Range, r)
+	return f.element.NodeName == "math_inline" && holds
+}
+
+// FormulaSourceReach is how a range r reaches into the source of the formula whose ProseMirror
+// range is formula, the source standing one past the formula's start to one before its end:
+// overlaps, whether r takes in any of it; inside, whether r lies within it; and holds, whether r
+// holds all of it. A range that is exactly the source is inside and holds it. A range that holds
+// the source holds the formula, whatever of its edges the range reaches: a quote ends at the
+// formula's last source character as readily as past it. The mark writer (MarkWriter.Mark) and a
+// document edit (docs' formulaReach) read a range against a formula by this one rule.
+func FormulaSourceReach(formula, r Range) (overlaps, inside, holds bool) {
+	from, to := formula.From+1, formula.To-1
+	return r.From < to && r.To > from, r.From >= from && r.To <= to, r.From <= from && r.To >= to
 }
 
 // markFormula writes mark on an inline formula element, among the marks its mathMarksAttr

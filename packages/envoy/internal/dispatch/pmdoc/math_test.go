@@ -633,6 +633,9 @@ func TestMarkRangeOnAnInlineFormula(t *testing.T) {
 			}{
 				{"Before a \\, b + x_1 after", "c1", Range{From: 1, To: 28}},
 				{"a \\, b + x_1", "c2", Range{From: 8, To: 22}},
+				// Text before and the whole source, ending where the source ends: the formula whole,
+				// as an edit over the same quote reads it (FormulaSourceReach).
+				{"Before a \\, b + x_1", "c3", Range{From: 1, To: 22}},
 			} {
 				if err := mark(row.quote, row.id); err != nil {
 					t.Fatalf("mark %q: %v", row.quote, err)
@@ -656,7 +659,7 @@ func TestMarkRangeOnAnInlineFormula(t *testing.T) {
 					t.Errorf("the refused comment over %q was written", row.quote)
 				}
 			}
-			for _, id := range []string{"c1", "c2"} {
+			for _, id := range []string{"c1", "c2", "c3"} {
 				state.Transact(func(txn *crdt.Transaction) { err = Unmark(txn, frag, "proofComment", id) })
 				if err != nil {
 					t.Fatalf("unmark %s: %v", id, err)
