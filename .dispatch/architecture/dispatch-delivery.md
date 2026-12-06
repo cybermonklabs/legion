@@ -43,7 +43,16 @@ It stores them in `pull_request_reviews`, `pull_request_window_facts`, `pull_req
 Each table notifies `dispatch_merge_window` only when a statement changes a row.
 `Intake` does not decode these events for other repositories.
 The listener's CI record (`cistore.Reader`) and check settlements use the same rule for each head (`window_checks.go`), without GitHub's check rollup.
-An approval counts only once a writers-only GitHub read returns it. A review event is not proof of write access.
+A standing approval counts only once a writers-only GitHub read returns it.
+A review event is not proof of write access.
+The reconcile separately imports historical `APPROVED` and `DISMISSED` reviews, with each review's `authorCanPushToRepository` authority.
+It stores complete history and the first-approved boundary in `pull_request_window_facts.approval_history`.
+The history is current only while `approval_history_at` equals the facts row's `updated_at`.
+
+A dismissal revokes its named independent read, but a later `CHANGES_REQUESTED` changes standing readiness without erasing earlier reads.
+The first-approved boundary remains historical after dismissal.
+`ReviewDismissedEvent.previousReviewState` reconstructs that boundary on a cold read.
+History and dismissal reads use the existing review-page bound and leave incomplete evidence unread rather than truncating it.
 
 A queue move does not establish queue membership.
 A queue move, a submitted approval or a review read interrupted by a newer event wakes `WindowReconcile` on `dispatch_merge_window_refresh`.
@@ -60,10 +69,36 @@ Retries, attribution reads, installation lookups and token mints count too.
 `ReadWindow` returns facts for each selected current head and the layer on each head branch.
 `ReadWindow` also returns a pull request whose queue place no read has answered, approved or not, where it lands on the default branch, directly or as its stack's trunk, where its stack is not known at its head and base, or before the first complete read gives the default branch, so the evaluator asks about it at any rank.
 It reads `pull_request_heads` without writing to it.
-`LoadWindowSnapshot` maps those facts and each issue's project, board rank and resolved priority into a snapshot.
+`Attributor.LoadWindowSnapshot` maps those facts and each issue's project, board rank and resolved priority into a snapshot.
+The same head-row statement reads the issue whose external link names the pull request's own URL.
+That issue supplies the rank only when a completed attribution read named no issue and no link read is owed.
+An attributed issue always wins, and unread attribution stays unread.
+The URL lookup ignores case and accepts either name of a renamed repository.
+If several issues link the pull request, the first issue key in byte order supplies the rank (`windowLinkedFrom`, `windowIssueKey`).
 
 `mergewindow` imports no Dispatch delivery code.
 It defines readiness (`Ready`), delivery rank (`CompareRank`), snapshot rules (`BuildSnapshot`), the conflict questions (`Needed`) and the verdict of each head (`Evaluate`).
+A confirmed queue entry remains ready regardless of approval evidence.
+Outside the queue, a head GitHub answered `CONFLICTING` at its current head and base is not ready and holds nothing.
+Otherwise approval readiness needs a standing approval at the head or carried there through clean base merges alone.
+The worker proves a clean carry by re-merging each two-parent base merge and comparing its tree.
+
+Historical coverage is separate from standing eligibility.
+Each conflict-resolving base merge strictly after the first approved commit needs an approval at that merge or a later commit.
+Its reviewer must differ from both linked accounts of that merge's author and committer.
+A missing account link on a required merge makes the pull request not ready, with the merge named.
+Merges at or before the first approved commit need no such proof.
+With complete history, a first approval at the current head needs no worker or account read.
+Stale approvals can record independent reads, and different reviewers can cover different merges, including each other's merges.
+
+`Evaluator.carry` obtains immutable Git proofs from the worker memo and current commit-account links for each changed input, including a new review ID.
+GitHub's account links are mutable and have no indefinite cross-input cache.
+An unchanged completed input repeats no proof work.
+Failed reads and unsupported worker evidence remain unread.
+A confirmed missing account link or absence of an independent read instead makes the pull request not ready and names the required merge.
+A clean base merge needs no new review.
+After a conflict merge, the independent read is the review when behavior and check inputs are unchanged, without another testing or review round.
+
 `Evaluate` holds a pull request whose merge would add a conflict to a ready pull request of higher delivery rank, and a pull request not in the merge queue whose merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until the entry leaves the queue.
 `Needed` lists the conflict questions the evaluator (`Evaluator.ask`) asks of the conflict worker for each queue entry and each pull request whose queue place was not read, at any rank, where that pull request may land on the default branch, including both the pull request's head and the last-read queue head where they differ and the queued head is not the head of the asking pull request or of the layer asked about.
 A conflict with either, or a question with no answer, about such a pull request whose queue place was not read gives no new success.

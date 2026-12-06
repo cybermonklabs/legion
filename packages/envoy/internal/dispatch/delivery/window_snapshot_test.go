@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -23,7 +24,7 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 	h.Settle(1, base)
 	h.Approve(2, localHead)
 	h.Settle(2, localHead)
-	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,6 +37,17 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 	}
 	if !local.Rank.Known || local.Rank.IssueKey != "ACME-2" || local.Rank.Priority == nil || *local.Rank.Priority != 1 {
 		t.Fatalf("selected layer's issue basis = %+v", local.Rank)
+	}
+	if len(local.Approvals) != 1 || local.Approvals[0].ReviewID != 2 || local.Approvals[0].Proof != (mergewindow.Readiness{}) {
+		t.Fatalf("selected layer's raw approval = %+v, want stored review ID 2 and no derived proof", local.Approvals)
+	}
+	h.Approve(2, localHead)
+	fresh, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fresh.PullRequests[1].Approvals; len(got) != 1 || got[0].ReviewID != 3 || got[0].Commit != localHead {
+		t.Fatalf("fresh approval at the same head = %+v, want stored review ID 3", got)
 	}
 }
 
@@ -56,7 +68,7 @@ func TestWindowSnapshotCarriesTheQueueHead(t *testing.T) {
 		"draft": "false", "issue_key": "ACME-1", "title": "feat: pull request 1",
 		"head_repo": mergewindowtest.Repo,
 	})
-	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +113,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 		"draft": "false", "issue_key": "ACME-2", "title": "feat: pull request 2",
 		"head_repo": mergewindowtest.Repo,
 	})
-	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,6 +123,13 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 	}
 	if pr := snapshot.PullRequests[at]; pr.Queued || len(pr.Approvals) != 0 || !slices.Contains(pr.Unread, mergewindow.UnreadQueue) {
 		t.Fatalf("#2 = %+v; want Queued false, no approvals and Unread containing %q", pr, mergewindow.UnreadQueue)
+	}
+	// The loader keeps raw facts only. These clean-commit fixtures need no conflict-merge
+	// independence check; supply their proofs before exercising the pure verdict engine.
+	for i := range snapshot.PullRequests {
+		for j := range snapshot.PullRequests[i].Approvals {
+			snapshot.PullRequests[i].Approvals[j].Proof = mergewindow.Readiness{Ready: true}
+		}
 	}
 	needed := mergewindow.Needed(snapshot)
 	conflicting := conflicts.Question{Head: head1, Protected: head2}

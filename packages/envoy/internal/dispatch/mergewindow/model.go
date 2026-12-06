@@ -14,15 +14,13 @@ const CheckRunName = "merge-window"
 const MergeWindowChannel = "dispatch_merge_window"
 
 // The facts a pull request's Unread can name: each one whose last read failed, until a read or
-// an event carries it again. Dispatch stores these names in its facts row except for UnreadCarry,
-// which the evaluator sets only in memory.
+// an event carries it again. Approval.Proof holds the evaluator's derived proof separately.
 const (
-	UnreadState   = "state"          // the head the facts were read at and its draft flag
-	UnreadReviews = "reviews"        // the reviewers' opinions
-	UnreadChecks  = "checks"         // the failed checks at the head
-	UnreadStack   = "stack"          // the GitHub stack the pull request is in
-	UnreadQueue   = "queue"          // whether it is in the merge queue
-	UnreadCarry   = "approval_carry" // the worker's forward-merge proof
+	UnreadState   = "state"   // the head the facts were read at and its draft flag
+	UnreadReviews = "reviews" // the reviewers' opinions
+	UnreadChecks  = "checks"  // the failed checks at the head
+	UnreadStack   = "stack"   // the GitHub stack the pull request is in
+	UnreadQueue   = "queue"   // whether it is in the merge queue
 )
 
 // DeliveryRank is a pull request's place in the delivery order: its issue's resolved priority,
@@ -38,8 +36,27 @@ type DeliveryRank struct {
 	BoardRank         string
 }
 
-// Approval is one reviewer's standing approval, at the commit it was given on.
-type Approval struct{ Reviewer, Commit string }
+// Approval is one reviewer's standing approval, at the commit it was given on. ReviewID changes
+// when the reviewer approves the same commit again, making that a new input to the evaluator.
+// Proof is derived, never a loader fact or part of a completed-input fingerprint. Its Ready
+// means this approval stands at Head or carries through clean base merges, and every required
+// conflict resolution has an independent read. Unread and Reason distinguish missing evidence
+// from a settled refusal. Basis is unused.
+type Approval struct {
+	Reviewer, Commit string
+	ReviewID         int64
+	Proof            Readiness `json:"-"`
+}
+
+// ConflictMerge is a merge the base lacks whose parents other than its first the base holds.
+// It has more than two parents, or its clean re-merge conflicts or writes another tree.
+// Commit names the merge. Author and Committer are its linked GitHub logins, lowercased
+// with a trailing [bot] removed. Unlinked says either actor has no linked account,
+// which refuses an approval rather than leaving readiness unread.
+type ConflictMerge struct {
+	Commit, Author, Committer string
+	Unlinked                  bool
+}
 
 // StackPlace is a pull request's GitHub stack and that stack's trunk branch.
 type StackPlace struct {
@@ -48,8 +65,11 @@ type StackPlace struct {
 }
 
 // PullRequest is one pull request as the window judges it. Head is its head row's head and
-// FactsHead the head its recorded facts were read at. CarriedFrom marks each approved commit
-// from which Head adds only forward merges of the base (the conflict worker's answer).
+// FactsHead the head its recorded facts were read at. FirstApproved is the pull request's first
+// approved commit, preserved independently of its latest opinions. ApprovalReads holds
+// the historical writer approvals that still record independent reads, including reviews made
+// stale by later commits. Nil means that history was not read. Those reads do not establish
+// readiness: an approval in Approvals must stand at Head or carry through clean base merges.
 // FailedChecks are every failed check name at ChecksHead. StackKnown says the stack was read at
 // Head and BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries.
 // QueueHead is the head the last queue read found it queued at, "" where no read found it queued:
@@ -60,13 +80,19 @@ type StackPlace struct {
 // head and base, including a layer in a stack that targets the default branch. A pending
 // queue move clears the stay. The verdict does not treat an unread place as queued or ready.
 // The evaluator keeps the published run at Head and posts no new one.
+//
+// Conflicting says GitHub's last read answered the pull request CONFLICTING (its mergeable field)
+// at Head and BaseRef: its merge conflicts with its base, so it is not ready by its approval and
+// holds nothing. A read at another head or base says nothing of this pair, a MERGEABLE answer
+// ends it, and an UNKNOWN one leaves it as it was.
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
 	Draft, Queued                     bool
 	QueueHead                         string
 	Approvals                         []Approval
-	CarriedFrom                       map[string]bool
+	FirstApproved                     string
+	ApprovalReads                     []Approval
 	FailedChecks                      []string
 	ChecksHead                        string
 	Stack                             *StackPlace
@@ -74,11 +100,14 @@ type PullRequest struct {
 	Rank                              DeliveryRank
 	Unread                            []string
 	QueueStay                         bool
+	Conflicting                       bool
 }
 
-// Readiness is Ready's answer: whether the pull request is ready, on what basis ("queued" or
-// "approved at <sha7>"), or, when a fact Ready needs was not read, which one.
+// Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued" or
+// "approved at <sha7>"), or, when a fact Ready needs was not read, which one. Reason explains a
+// settled refusal: a conflict with the base or a resolution with no independent read, when no
+// approval makes the pull request ready. Basis is for ready only.
 type Readiness struct {
-	Ready         bool
-	Basis, Unread string
+	Ready                 bool
+	Basis, Unread, Reason string
 }

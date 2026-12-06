@@ -611,13 +611,15 @@ func resolvedCandidatesQuery(renames refs.Renames) string {
 
 // Attributor attributes pull requests to issues by the rename pairs this process read at boot
 // (refs.Renames), keys every pull_request_heads row it writes by the canonical name of the row's
-// repository (canonical), and reads the heads an issue's results are compared with, its linked
-// pull requests' included (linked_pull_requests.go), by the same pairs. NewAttributor builds its
-// statements once from those pairs. cmd/dispatch's main builds one Attributor and gives it to
-// the delivery reconcile (NewReconcile) and the intakes (StartIntakes). The API builds its own
-// from the same pairs (api.NewDeps). No package variable holds the pairs, so a test builds an
-// Attributor from pairs of its own. mergeWindow is the repositories the merge window runs for
-// (WithMergeWindow), none by default.
+// repository (canonical), reads the heads an issue's results are compared with, its linked
+// pull requests' included (linked_pull_requests.go), by the same pairs, and loads the merge
+// window's snapshot, whose linking issues it reads by them too (LoadWindowSnapshot).
+// NewAttributor builds its statements once from those pairs. cmd/dispatch's main builds one
+// Attributor and gives it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and
+// the merge window (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API
+// builds its own from the same pairs (api.NewDeps). No package variable holds the pairs, so a test
+// builds an Attributor from pairs of its own. mergeWindow is the repositories the merge window
+// runs for (WithMergeWindow), none by default.
 type Attributor struct {
 	renames         refs.Renames
 	mergeWindow     []string
@@ -626,6 +628,7 @@ type Attributor struct {
 	resolvedQuery   string
 	linkedQuery     string
 	headQuery       string
+	windowQuery     string
 	headsRead       headsStatement
 	mergeInRead     headsStatement
 }
@@ -639,6 +642,7 @@ func NewAttributor(renames refs.Renames) *Attributor {
 		resolvedQuery:   resolvedCandidatesQuery(renames),
 		linkedQuery:     linkedPullRequestsQuery(renames),
 		headQuery:       headAttributedQuery(renames),
+		windowQuery:     windowPullRequestsQuery(windowLinkedFrom(renames)),
 		headsRead:       headsAttributedRead(renames),
 		mergeInRead:     mergeInRead(renames),
 	}

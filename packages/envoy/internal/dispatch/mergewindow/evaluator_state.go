@@ -139,7 +139,7 @@ func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cac
 // wakes; errors other than the deterministic stale-stack result are retried with pass backoff.
 type workerMemo struct {
 	base    string
-	carries map[conflicts.ForwardMergePair]bool
+	carries map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer
 	answers Answers
 }
 
@@ -151,7 +151,7 @@ func (e *Evaluator) memo(repo, base string) *workerMemo {
 	}
 	m := e.work[repo]
 	if m == nil || m.base != base {
-		m = &workerMemo{base: base, carries: map[conflicts.ForwardMergePair]bool{}, answers: Answers{}}
+		m = &workerMemo{base: base, carries: map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer{}, answers: Answers{}}
 		e.work[repo] = m
 	}
 	return m

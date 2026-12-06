@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // windowRows is every row of the window's facts, reviews and merge groups, one line each and
@@ -258,7 +258,7 @@ func TestARefusedPullRequestEventLeavesTheRowUntouched(t *testing.T) {
 
 // A pull_request event that waits for its row's lock is judged by the row as it is once the lock
 // is granted: a reconcile write that commits a newer read while the event waits makes the event
-// too old to apply. Another transaction locks #7's row first, the event's update then waits on it,
+// too old to apply. Another transaction locks #7's row first, the event then waits on it,
 // and the other transaction writes a read at h2 of a newer time and commits; the event, of h1 at an
 // older time, must leave the row at h2.
 func TestAPullRequestEventIsFencedByTheRowItLocks(t *testing.T) {
@@ -273,19 +273,18 @@ func TestAPullRequestEventIsFencedByTheRowItLocks(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select 1 from pull_request_window_facts where repo = 'acme/widgets' and number = 7 for update`); err != nil {
 		t.Fatal(err)
 	}
+	backend := windowFirstBackend{table: "pull_request_window_facts", pids: make(chan uint32, 1)}
+	events := storetest.Traced(t, pool, backend, nil)
 	done := make(chan error, 1)
 	go func() {
-		_, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"},
+		_, err := RecordWindowEnvelope(ctx, events, []string{"acme/widgets"},
 			`{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"h1","base_ref":"main","updated_at":"2026-01-01T00:02:00Z"}`)
 		done <- err
 	}()
-	testwait.Eventually(t, "the event's update waits for the row's lock", func() bool {
-		var waiting int
-		err := pool.QueryRow(ctx, `
-			select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and query like '%update pull_request_window_facts f%'`).Scan(&waiting)
-		return err == nil && waiting == 1
-	})
+	pid := testwait.Receive(t, "the event's backend", backend.pids)
+	if err, early := storetest.WaitForQueuedBehind(t, holder, pid, done); early {
+		t.Fatalf("the event answered %v before it queued behind the facts row", err)
+	}
 	if _, err := holder.Exec(ctx, `
 		update pull_request_window_facts set head_sha = 'h2', event_at = '2026-01-01T00:05:00Z', updated_at = now()
 		where repo = 'acme/widgets' and number = 7`); err != nil {
@@ -402,6 +401,26 @@ func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, num
 	defer rollbackOnItsOwnContext(ctx, tx)
 	if err := writeWindowReview(ctx, tx, PullRequestReview{Repo: "acme/widgets", Number: number, Reviewer: reviewer, ReviewID: int64(number),
 		State: "APPROVED", CommitSHA: commit, SubmittedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, true); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	historyReview := windowReview{
+		DatabaseID: int64(number), State: "APPROVED", SubmittedAt: at, CanPush: new(true),
+		Author: &struct {
+			Login string `json:"login"`
+		}{Login: windowReviewer(reviewer)},
+		Commit: &struct {
+			OID string `json:"oid"`
+		}{OID: commit},
+	}
+	encoded, err := json.Marshal(windowApprovalHistory{First: &historyReview, Reviews: []windowReview{historyReview}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		update pull_request_window_facts
+		set approval_history = $3::jsonb, approval_history_at = updated_at
+		where repo = $1 and number = $2`, "acme/widgets", number, encoded); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {

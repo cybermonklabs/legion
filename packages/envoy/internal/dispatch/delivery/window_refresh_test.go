@@ -541,9 +541,12 @@ func TestAnEventWrittenAfterAReadStartsSurvivesThatRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, payload, wantHead, wantReview string
+		waitForRow, holderWrites, wantDraft bool
 	}{
-		{"synchronize", `{"kind":"pr","action":"synchronize","repo":"acme/widgets","number":"7","head_sha":"head-7b","base_ref":"main"}`, "head-7b", ""},
-		{"submitted review", `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"head-7","author":"alice","state":"CHANGES_REQUESTED","review_id":"8","commit_id":"head-7","submitted_at":"2025-01-01T00:00:00Z"}`, "head-7", "CHANGES_REQUESTED"},
+		{"synchronize", `{"kind":"pr","action":"synchronize","repo":"acme/widgets","number":"7","head_sha":"head-7b","base_ref":"main"}`, "head-7b", "", false, false, false},
+		{"draft event waiting for a write", `{"kind":"pr","action":"converted_to_draft","repo":"acme/widgets","number":"7","head_sha":"head-7b"}`, "head-7b", "", true, true, true},
+		{"draft event waiting for a lock only", `{"kind":"pr","action":"converted_to_draft","repo":"acme/widgets","number":"7","head_sha":"head-7b"}`, "head-7b", "", true, false, true},
+		{"submitted review", `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"head-7","author":"alice","state":"CHANGES_REQUESTED","review_id":"8","commit_id":"head-7","submitted_at":"2025-01-01T00:00:00Z"}`, "head-7", "CHANGES_REQUESTED", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _ := newWindowTestReconcile(t, &windowTestCI{})
@@ -552,24 +555,60 @@ func TestAnEventWrittenAfterAReadStartsSurvivesThatRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			recordWindowPayload(t, t.Context(), r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "7", "head_sha": "head-7", "base_ref": "main"})
-			entered, release := make(chan struct{}), make(chan struct{})
-			resume := sync.OnceFunc(func() { close(release) })
-			t.Cleanup(resume)
-			p := storetest.Traced(t, r.pool, windowPauseEventWrite{beforeWrite: sync.OnceFunc(func() {
-				close(entered)
-				<-release
-			})}, nil)
 			written := make(chan error, 1)
-			go func() {
-				_, err := RecordWindowEnvelope(t.Context(), p, []string{repo.full}, tc.payload)
-				written <- err
-			}()
-			testwait.Receive(t, "event transaction before its first facts write", entered)
-			started, err := r.windowClock(t.Context())
-			if err != nil {
-				t.Fatal(err)
+			var started time.Time
+			if tc.waitForRow {
+				holder, err := r.pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rollbackOnItsOwnContext(t.Context(), holder)
+				if _, err := holder.Exec(t.Context(), `select 1 from pull_request_window_facts where repo = $1 and number = 7 for update`, repo.full); err != nil {
+					t.Fatal(err)
+				}
+				backend := windowFirstBackend{table: "pull_request_window_facts", pids: make(chan uint32, 1)}
+				p := storetest.Traced(t, r.pool, backend, nil)
+				go func() {
+					_, err := RecordWindowEnvelope(t.Context(), p, []string{repo.full}, tc.payload)
+					written <- err
+				}()
+				pid := testwait.Receive(t, "the event's backend", backend.pids)
+				if err, early := storetest.WaitForQueuedBehind(t, holder, pid, written); early {
+					t.Fatalf("the event answered %v before it queued behind the facts row", err)
+				}
+				started, err = r.windowClock(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.holderWrites {
+					if _, err := holder.Exec(t.Context(), `
+						update pull_request_window_facts set head_sha = 'holder-head', draft = false, updated_at = clock_timestamp()
+						where repo = $1 and number = 7`, repo.full); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := holder.Commit(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				entered, release := make(chan struct{}), make(chan struct{})
+				resume := sync.OnceFunc(func() { close(release) })
+				t.Cleanup(resume)
+				p := storetest.Traced(t, r.pool, windowPauseEventWrite{beforeWrite: sync.OnceFunc(func() {
+					close(entered)
+					<-release
+				})}, nil)
+				go func() {
+					_, err := RecordWindowEnvelope(t.Context(), p, []string{repo.full}, tc.payload)
+					written <- err
+				}()
+				testwait.Receive(t, "event transaction before its first facts write", entered)
+				started, err = r.windowClock(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				resume()
 			}
-			resume()
 			if err := testwait.Receive(t, "committed event", written); err != nil {
 				t.Fatal(err)
 			}
@@ -578,13 +617,15 @@ func TestAnEventWrittenAfterAReadStartsSurvivesThatRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			var head, review string
-			if err := r.pool.QueryRow(t.Context(), `select head_sha, coalesce((
+			var draft bool
+			if err := r.pool.QueryRow(t.Context(), `select head_sha, coalesce(draft, false), coalesce((
 				select state from pull_request_reviews where repo = $1 and number = 7 and review_id = 8), '')
-				from pull_request_window_facts where repo = $1 and number = 7`, repo.full).Scan(&head, &review); err != nil {
+				from pull_request_window_facts where repo = $1 and number = 7`, repo.full).Scan(&head, &draft, &review); err != nil {
 				t.Fatal(err)
 			}
-			if head != tc.wantHead || review != tc.wantReview {
-				t.Fatalf("event state after the overlapping read = (%s, %q), want (%s, %q)", head, review, tc.wantHead, tc.wantReview)
+			if head != tc.wantHead || draft != tc.wantDraft || review != tc.wantReview {
+				t.Fatalf("event state after the overlapping read = (%s, draft=%t, %q), want (%s, draft=%t, %q)",
+					head, draft, review, tc.wantHead, tc.wantDraft, tc.wantReview)
 			}
 		})
 	}

@@ -46,7 +46,7 @@ func TestABotReviewerIsOneRowWhicheverPathWroteIt(t *testing.T) {
 		}
 		got = append(got, line)
 		if fields := strings.Fields(line); fields[1] == "APPROVED" {
-			approvals = append(approvals, mergewindow.Approval{Reviewer: fields[0], Commit: fields[2]})
+			approvals = append(approvals, mergewindow.Approval{Reviewer: fields[0], Commit: fields[2], Proof: mergewindow.Readiness{Ready: true}})
 		}
 	}
 	if err := rows.Err(); err != nil {

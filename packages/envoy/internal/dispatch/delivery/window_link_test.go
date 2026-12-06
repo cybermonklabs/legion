@@ -813,13 +813,27 @@ func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number i
 }
 
 // windowVerdicts is each head of acme/widgets as the merge window judges it now, from the snapshot
-// the evaluator loads (LoadWindowSnapshot), with every conflict question answered a conflict: its
-// conclusion and its title.
+// the evaluator loads (Attributor.LoadWindowSnapshot) through the Attributor of a process with no
+// rename pairs, with every conflict question answered a conflict: its conclusion and its title.
 func windowVerdicts(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
-	s, err := LoadWindowSnapshot(ctx, pool, "acme/widgets", time.Now())
+	return windowVerdictsBy(t, ctx, pool, windowAttributor())
+}
+
+// windowVerdictsBy is windowVerdicts from the snapshot a loads.
+func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor) map[string]string {
+	t.Helper()
+	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", time.Now())
 	if err != nil {
 		t.Fatalf("load the window's snapshot: %v", err)
+	}
+	// These attribution fixtures have no Git graph. Supply their independent head proofs
+	// explicitly; the evaluator/real-worker approval tests establish those proofs in production.
+	for i := range s.PullRequests {
+		for j := range s.PullRequests[i].Approvals {
+			approval := &s.PullRequests[i].Approvals[j]
+			approval.Proof = mergewindow.Readiness{Ready: approval.Commit == s.PullRequests[i].Head}
+		}
 	}
 	answers := mergewindow.Answers{}
 	for _, q := range mergewindow.Needed(s) {

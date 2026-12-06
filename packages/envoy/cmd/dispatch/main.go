@@ -634,8 +634,9 @@ func main() {
 
 	// The rename pairs are read once, here, before any part that reads them is built: the API,
 	// the delivery reconcile and intakes and the CI reconcile are each given this one value
-	// (refs.Renames). The delivery reconcile and the intakes share the one Attributor built of it
-	// here (delivery.NewAttributor), and the API builds its own of the same pairs (api.NewDeps).
+	// (refs.Renames). The delivery reconcile, the intakes and the merge window share the one
+	// Attributor built of it here (delivery.NewAttributor), and the API builds its own of the same
+	// pairs (api.NewDeps).
 	// A read that fails does not stop the boot: it is logged, it is one failure in the rename
 	// pass's summary below (renameRepositories), and the process serves with no pairs, so an old
 	// name reads as a repository of its own until a later boot reads the pairs.
@@ -1593,7 +1594,7 @@ func main() {
 			Repos:  mergeWindow,
 			Log:    slog.Default(),
 			Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-				return delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
+				return attributor.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 			},
 		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "worker", redact.URL(boot.MergeWindowWorkerURL))

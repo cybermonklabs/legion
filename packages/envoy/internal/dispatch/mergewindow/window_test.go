@@ -21,11 +21,18 @@ func headOf(n int) string { return fmt.Sprintf("h%d", n) }
 func pull(n int, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullRequest)) mergewindow.PullRequest {
 	p := mergewindow.PullRequest{
 		Number: n, Head: headOf(n), FactsHead: headOf(n), HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: headOf(n)}}, ChecksHead: headOf(n),
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: headOf(n), Proof: mergewindow.Readiness{Ready: true}}}, ChecksHead: headOf(n),
 		StackKnown: true, Rank: r,
 	}
 	for _, c := range change {
 		c(&p)
+	}
+	p.ApprovalReads = slices.Clone(p.Approvals)
+	for i := range p.ApprovalReads {
+		p.ApprovalReads[i].Proof = mergewindow.Readiness{}
+	}
+	if len(p.Approvals) > 0 {
+		p.FirstApproved = p.Approvals[0].Commit
 	}
 	return p
 }
