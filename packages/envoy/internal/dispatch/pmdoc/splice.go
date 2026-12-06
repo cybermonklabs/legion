@@ -878,12 +878,15 @@ func inlineRange(block *Node, blockStart, from, to int) ([]*Node, error) {
 	return children, nil
 }
 
+// inlineDocument reports whether doc is one paragraph of inline content, which a splice writes
+// into the textblock it lands in: text, an inline leaf, or an inline formula, an inline node whose
+// own text is its source (isInlineNodeType).
 func inlineDocument(doc *Node) bool {
 	if len(doc.Children) != 1 || doc.Children[0].Type != "paragraph" {
 		return false
 	}
 	for _, child := range doc.Children[0].Children {
-		if child.Type != "text" && !isLeafNodeType(child.Type) {
+		if !isInlineNodeType(child.Type) {
 			return false
 		}
 	}

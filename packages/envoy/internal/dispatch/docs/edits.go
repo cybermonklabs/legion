@@ -2963,12 +2963,15 @@ func isInlineLeaf(node *pmdoc.Node) bool {
 	}
 }
 
+// isInlineDocument reports whether tree is one paragraph of inline content, which continues the
+// textblock it is written into: text, an inline leaf, or an inline formula, whose own text is its
+// source.
 func isInlineDocument(tree *pmdoc.Node) bool {
 	if len(tree.Children) != 1 || tree.Children[0].Type != "paragraph" {
 		return false
 	}
 	for _, child := range tree.Children[0].Children {
-		if child.Type != "text" && !isInlineLeaf(child) {
+		if child.Type != "text" && child.Type != "math_inline" && !isInlineLeaf(child) {
 			return false
 		}
 	}

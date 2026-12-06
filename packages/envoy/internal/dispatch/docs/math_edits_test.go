@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -193,4 +194,110 @@ func TestApplyOperationDeletesInlineMathAsLiteralSource(t *testing.T) {
 		_, err := applyAlone(parseInlineMathDocument(t), model.EditOp{Op: "delete", Find: "x_1 after"})
 		requireFormulaRefusal(t, err, "find", whole)
 	})
+}
+
+// A `with` of one paragraph that holds an inline formula continues the textblock the match sits
+// in, as one of text and marks does: a formula inside a link or a strong mark included, its edge
+// whitespace kept, and in a heading or a table cell, which hold no block of their own, too. A build
+// that may only read math reads `$y$` as a formula in a document that already holds math, since
+// the write then makes no element the document does not hold, and as text in one that holds none,
+// where a formula would be one; a build that creates math reads a formula in both.
+func TestApplyOperationReplaceWithAnInlineFormulaContinuesTheTextblock(t *testing.T) {
+	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
+	// parse is markdown's tree as a build reads it that reads math or does not.
+	parse := func(t *testing.T, markdown string, readsMath bool) *pmdoc.Node {
+		t.Helper()
+		if readsMath {
+			restore := pmdoc.CreateStagedForTest()
+			defer restore()
+		}
+		tree, err := parseInput(markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tree
+	}
+	for _, build := range []struct {
+		name     string
+		creating bool
+	}{{"reading build", false}, {"creating build", true}} {
+		// Each document holds `after` between before and rest.
+		for _, document := range []struct {
+			name, before, rest string
+			holdsMath          bool
+		}{
+			{"a paragraph holding math", "Before $a \\, b + x_1$ ", ".\n", true},
+			{"a paragraph holding no math", "Before plain ", ".\n", false},
+			{"a heading holding math", "# Before $a \\, b + x_1$ ", "\n", true},
+			{"a table cell holding math", "| h |\n| --- |\n| Before $a \\, b + x_1$ ", " |\n", true},
+		} {
+			for _, with := range []struct{ name, with string }{
+				{"a formula", "$y$"},
+				{"text around a formula", "see $y$ now"},
+				{"a formula in a link", "[$y$](https://example.com/b)"},
+				{"a formula in a strong mark", "**b $y$**"},
+				{"a space before a formula", " $y$"},
+			} {
+				t.Run(build.name+"/"+document.name+"/"+with.name, func(t *testing.T) {
+					tree := parse(t, document.before+"after"+document.rest, true)
+					readsMath := build.creating || document.holdsMath
+					want := parse(t, document.before+with.with+document.rest, readsMath)
+					if build.creating {
+						restore := pmdoc.CreateStagedForTest()
+						defer restore()
+					}
+					next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "after", With: with.with})
+					if err != nil {
+						t.Fatalf("replace with %q: %v", with.with, err)
+					}
+					if !next.Equal(want) {
+						got, _ := next.JSON()
+						wanted, _ := want.JSON()
+						t.Fatalf("replace with %q wrote\n%s\nwant one paragraph, the formula read as math %t:\n%s", with.with, got, readsMath, wanted)
+					}
+					if back, err := pmdoc.ReadBack(next); err != nil || !back.Equal(next) {
+						rendered, _ := pmdoc.Render(next)
+						t.Fatalf("the replace does not read back from %q: %v", rendered, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// An accepted suggestion whose replacement holds an inline formula continues the textblock the
+// suggestion stands in, as an edit's `with` does: its edge whitespace kept, and no paragraph of its
+// own. The build reads the formula because the document already holds math.
+func TestAcceptSuggestionWithAnInlineFormulaContinuesTheTextblock(t *testing.T) {
+	// Not parallel: the seed temporarily enables staged creation in pmdoc's process-wide policy.
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Placeholder.\n")
+	parseMath := func(markdown string) *pmdoc.Node {
+		t.Helper()
+		restore := pmdoc.CreateStagedForTest()
+		defer restore()
+		tree, err := parseInput(markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tree
+	}
+	seeded := parseMath("Before $a \\, b + x_1$ after.\n")
+	restore := pmdoc.CreateStagedForTest()
+	editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return seeded })
+	restore()
+	spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+	if _, err := joinedMarkQuote(service, artifactID, spec, "after", nil); err != nil {
+		t.Fatal(err)
+	}
+	// The replacement's leading space is kept, as continueText keeps it for inline content.
+	if err := joinedAcceptSuggestion(service, artifactID, "s1", " see $y$ now", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	const want = "Before $a \\, b + x_1$  see $y$ now.\n"
+	if got := liveTree(t, service, artifactID); !got.Equal(parseMath(want)) {
+		rendered, _ := pmdoc.Render(got)
+		t.Fatalf("the accept left %q, want %q", rendered, want)
+	}
 }

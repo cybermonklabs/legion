@@ -460,6 +460,51 @@ func TestMathDigitRightAfterAFormulaIsWrittenAsAReference(t *testing.T) {
 	})
 }
 
+// A replacement of one paragraph that holds an inline formula is inline content, as one of text
+// and marks is: over a range inside a textblock, at a point inside one and over a range across two,
+// it continues the text where it lands, and writes no paragraph of its own.
+func TestSpliceWritesAnInlineFormulaIntoTheTextblockItLandsIn(t *testing.T) {
+	restore := CreateStagedForTest()
+	defer restore()
+	parse := func(markdown string) *Node {
+		t.Helper()
+		doc, err := Parse(markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	quoted := func(doc *Node, quote string) Range {
+		t.Helper()
+		r, err := FindQuote(doc, quote, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	inside := parse("Before $a$ after.\n")
+	across := parse("a b c\n\nd e f\n")
+	for _, row := range []struct {
+		name, with, want string
+		doc              *Node
+		at               Range
+	}{
+		{"over a range inside a textblock", "see $y$ now", "Before $a$ see $y$ now.\n", inside, quoted(inside, "after")},
+		{"at a point inside a textblock", "$y$", "Before $a$ $y$after.\n", inside, Range{From: quoted(inside, "after").From, To: quoted(inside, "after").From}},
+		{"over a range across two textblocks", "$y$", "a $y$ f\n", across, Range{From: quoted(across, "b c").From, To: quoted(across, "d e").To}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			out, err := splice(row.doc, row.at, parse(row.with))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if markdown, err := Render(out); err != nil || markdown != row.want {
+				t.Fatalf("Splice wrote %q, %v; want %q", markdown, err, row.want)
+			}
+		})
+	}
+}
+
 func TestMathEmptyInlineCanonicalizesStorage(t *testing.T) {
 	allow := CreateStagedForTest()
 	tree, err := Parse("Before $x_1$ after.\n")
