@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -991,15 +992,20 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		// Nothing of the old run's phase work is wanted back: the re-entry queued two starts, the
 		// plain start of the child's own architect, which every child's first phase start queues
 		// ahead of its planner's (workflow's Engine.StartFirstPhase) and which resumes an architect
-		// claim the park suspended (none is seeded here), and the planner's, of the new generation
-		// and the new run's first phase, carrying that phase's own task at the entry the transition
-		// raised on the planner's phases row, which is no resume of anything (workflow.StartOrOwe).
+		// claim the park suspended (none is seeded here), naming the person's move back to todo as
+		// the re-admission that opened the generation (record.SuperviseRequest.Readmission,
+		// dispatch://INFRA-8048 R3), and the planner's, of the new generation and the new run's first
+		// phase, carrying that phase's own task at the entry the transition raised on the planner's
+		// phases row, which is no resume of anything (workflow.StartOrOwe).
 		queued := startRequestsOf(t, rig.pool, child.Key)
 		if len(queued) != 2 {
 			t.Fatalf("the re-entry queued %d starts, want the child's architect's and the one of the planner's first phase: %+v", len(queued), queued)
 		}
-		if row := queued[0]; row != (record.SuperviseRequest{Op: "start", Tree: rig.root.Key, Role: claim.RoleArchitect, Generation: back.Generation}) {
-			t.Fatalf("the re-entry's first start = %+v, want the plain start of the child's own architect at generation %d", row, back.Generation)
+		readmission := record.Readmission{Issue: child.Key, Seq: 3}
+		if row := queued[0]; !reflect.DeepEqual(row, record.SuperviseRequest{Op: "start", Tree: rig.root.Key, Role: claim.RoleArchitect, Generation: back.Generation,
+			Readmission: &readmission}) {
+			t.Fatalf("the re-entry's first start = %+v (re-admission %v), want the plain start of the child's own architect at generation %d naming the re-admission %+v",
+				row, row.Readmission, back.Generation, readmission)
 		}
 		if row := queued[1]; row.Role != claim.RolePlanner || row.Generation != back.Generation || row.Phase != phase.Planning || row.ResumeTask {
 			t.Fatalf("the re-entry queued %+v, want a start of the planner at %s generation %d carrying no resume of the old run", row, phase.Planning, back.Generation)

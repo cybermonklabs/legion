@@ -267,7 +267,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): the claim launch
 	// failure times' first of all, which takes the key readmission off each queued supervise row and
 	// drops its two claims columns, its three issues columns, its two plan_tasks columns and its
-	// version row,
+	// version row, then the release of the cyber_policy holds', which deletes only its version row,
 	// then the stacked merge snapshots', which deletes only its version row, then the tree run's,
 	// which writes step_run_witness back as the step records' release wrote it, so the witness the
 	// step records' way back keeps below is that release's; then the delivery branch's, which takes
@@ -284,6 +284,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// records': this issue has one row of each role, but the database is the whole run's, whose other
 	// issues can hold a role at two steps.
 	r.rollBackClaimLaunchFailureTimes()
+	r.rollBackReleaseCyberPolicyHolds()
 	r.rollBackStackedSnapshotsAndTreeRun()
 	r.rollBackDeliveryBranch()
 	r.rollBackStepWaits()
@@ -448,10 +449,22 @@ func (r *stepRecordsRig) rollBackClaimLaunchFailureTimes() {
 	r.exec(r.wayBackEnding("_claim_launch_failure_times.up.sql"))
 }
 
+// rollBackReleaseCyberPolicyHolds runs the way back of the release of the cyber_policy holds, in the
+// header of the migration whose name ends _release_cyber_policy_holds.up.sql, as an operator runs it
+// with the daemon stopped, after the claim launch failure times' (rollBackClaimLaunchFailureTimes)
+// and before every other way back of the rollback, since that migration stands above every other
+// but that one (docs/kubernetes.md, docs/rollbacks/20261205174728_release_cyber_policy_holds.md):
+// it deletes only its version row, so the roll forward runs it again.
+func (r *stepRecordsRig) rollBackReleaseCyberPolicyHolds() {
+	r.t.Helper()
+	r.exec(r.wayBackEnding("_release_cyber_policy_holds.up.sql"))
+}
+
 // rollBackStackedSnapshotsAndTreeRun runs the ways back of the stacked merge snapshots' release's
 // two migrations as an operator runs them with the daemon stopped, newest first, after the claim
-// launch failure times' (rollBackClaimLaunchFailureTimes) and before every other way back of the
-// rollback, since they stand above every other but that one (docs/kubernetes.md,
+// launch failure times' and the release of the cyber_policy holds' (rollBackClaimLaunchFailureTimes,
+// rollBackReleaseCyberPolicyHolds) and before every other way back of the rollback, since they stand
+// above every other but those two (docs/kubernetes.md,
 // docs/rollbacks/20261204000500_stacked_merge_snapshots.md, docs/rollbacks/20261204000400_tree_run.md):
 // the stacked merge snapshots', in the header of the migration whose name ends
 // _stacked_merge_snapshots.up.sql, which deletes only its version row, then the tree run's, in the
@@ -468,9 +481,10 @@ func (r *stepRecordsRig) rollBackStackedSnapshotsAndTreeRun() {
 
 // rollBackDeliveryBranch runs the way back of the delivery branch, in the header of the migration
 // whose name ends _delivery_branch.up.sql, as an operator runs it with the daemon stopped, after
-// the claim launch failure times' and the stacked merge snapshots' release's two
-// (rollBackClaimLaunchFailureTimes, rollBackStackedSnapshotsAndTreeRun) and before every other way
-// back of the rollback, since that migration stands above every other but those three
+// the claim launch failure times', the release of the cyber_policy holds' and the stacked merge
+// snapshots' release's two (rollBackClaimLaunchFailureTimes, rollBackReleaseCyberPolicyHolds,
+// rollBackStackedSnapshotsAndTreeRun) and before every other way back of the rollback, since that
+// migration stands above every other but those four
 // (docs/kubernetes.md,
 // docs/rollbacks/20261204000300_delivery_branch.md): it takes branch off each queued supervise
 // start, drops pending_task_deliveries.branch and deletes its version row, so the roll forward adds
