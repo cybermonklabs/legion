@@ -572,9 +572,9 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown))
 }
 
-// OweCreatedSpecIndex records the spec's remaining index debt before the version insert,
-// so that insert's version trigger still marks it owed but its reference triggers do not
-// enqueue the same work. Typed nodes and their projections are the create's one exception.
+// OweCreatedSpecIndex records the spec's remaining index debt before the asks' opening and the
+// version insert, so neither trigger enqueues the same work in the separate reference queues.
+// Typed nodes and their projections are the create's one exception.
 // Postgres sends the wake only if the create commits.
 func (l *Ledger) OweCreatedSpecIndex(artifactID string) error {
 	return l.Queue(func(b *store.WriteBatch) error {

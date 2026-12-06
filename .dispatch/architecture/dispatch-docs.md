@@ -44,7 +44,7 @@ It tries the owner advisory locks without waiting or locking issue rows in the r
 Every version write records its own count, so no timer follows. The reference excerpt reconciliation is a woken loop (`duty.RunWoken`, lease `reference-excerpts`) on the `refs` trigger's `dispatch_excerpts_owed`: batches of 20 documents at least 2 s apart, and a document it cannot read or record deferred in `reference_excerpt_backoff`, one minute after its first failure and doubling to six hours, so failing documents neither hold the loop's pace nor keep the documents after them waiting. The edit notice sweep is a woken loop too (lease `edit-notices`) on the `document_edit_notices` trigger's `dispatch_edit_notices`, which a notice given a due time announces: each sweep sends the due notices as `artifact.human_edited` events and waits for the earliest due time left, sweeps at least 5 s apart.
 
 An issue create leaves `document_block_versions.version` null and sets its rule-2 and create-debt marks in the same transaction.
-The create records its remaining index debt before the version insert, so that version's reference triggers leave their separate queues alone.
+The create records its remaining index debt before opening the spec's asks or inserting version 1, so neither trigger enqueues the same work in the separate reference queues.
 The asks the create opens on that version owe no scope re-index either (migration `20261203230957`): the debt's settlement indexes the spec with them present, and the new issue holds no other text.
 The commit sends `dispatch_block_index_owed` to `RunBlockIndexReconciliation`, which takes the `block-index` lease and coalesces wakes for up to 100 ms between pass starts.
 The 30-second tick still runs if a wake is missed.

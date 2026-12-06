@@ -498,6 +498,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		PendingParent: parentKey,
 		Project:       input.Project,
 	})
+	// Record the spec's create debt before opening its asks or inserting version 1, so neither
+	// trigger enqueues the same work in the separate reference queues.
+	if err := ledger.OweCreatedSpecIndex(artifactID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// The spec's typed nodes are the one part of its index this transaction writes, under the
 	// project's owner lock, from the prepared seed; its ordinary blocks, references and block
 	// graph stay owed to the settlement after the commit. A spec with no decision, reading or
@@ -515,10 +521,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	markdown, err = s.deps.Docs.SeedText(documentCtx, artifactID, prepared, actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := ledger.OweCreatedSpecIndex(artifactID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

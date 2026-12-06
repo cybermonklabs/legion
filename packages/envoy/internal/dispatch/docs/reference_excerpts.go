@@ -282,7 +282,7 @@ func (nodes *CreatedSpecNodes) EventCount() int {
 //     after the version's insert and task count, and the writes caused after issue.created and the
 //     issue's and spec's own node facts. It leaves out those other writes.
 //   - queued_write_envelope_ms is the Postgres clock from the first segment's start to the last's
-//     end, a diagnostic that also holds the seed append, the debt mark, the version's insert, the
+//     end, a diagnostic that also holds the seed append, the version's insert, the
 //     task count, issue.created and the issue's and spec's node facts between the segments.
 //   - duration_ms is planning_ms plus typed_write_ms.
 //
