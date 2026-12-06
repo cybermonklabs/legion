@@ -173,6 +173,7 @@ PUT /api/v1/me/issues/{key}/state
 GET /api/v1/me/replies
 GET /api/v1/me/state
 PUT /api/v1/me/threads/{id}/read
+GET /api/v1/merge-window/repos/{owner}/{name}/tail # #7274, the merge window's queue cap and its one tail removal (post-freeze, awaiting /api/v2)
 DELETE /api/v1/messages/{id} # #3512, the author of a comment or an issue message can correct or delete it
 GET /api/v1/messages/{id}
 PATCH /api/v1/messages/{id} # #3512, the author of a comment or an issue message can correct or delete it
