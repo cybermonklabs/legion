@@ -22,19 +22,15 @@ The `changes` job passes each of its outputs through `on.workflow_call.outputs` 
 
 ## The inputs and the ci-ok-changes default
 
-Every input is a string.
-Only `job` is required; the optional strings have no explicit default and default to `''` when omitted.
+Only `job` is required.
+`formal-models-deep` is a boolean whose default is `false`.
+Every other input is a string, and an optional string has no explicit default and defaults to `''` when omitted.
 
 | Input | Caller and use |
 | --- | --- |
 | `job` | Both callers pass their own ids, `changes` or `ci-filters`, to select the corresponding job. |
 | `ci-ok-changes` | The `ci-filters` caller passes `${{ toJSON(needs.changes) }}` for its final ci-ok-report step. |
-| `dispatch-job` | The `changes` caller passes `${{ inputs.job }}` for the scope step's `JOB`, distinct from the shared file's selector. |
-| `pull-request` | The `changes` caller passes `${{ inputs.pull-request }}` for the scope step's `PULL_REQUEST`. |
-| `head-sha` | The `changes` caller passes `${{ inputs.head-sha }}` for the scope step's `HEAD_SHA`. |
-| `issue` | The `changes` caller passes `${{ inputs.issue }}` for the scope step's `ISSUE`. |
-| `check` | The `changes` caller passes `${{ inputs.check }}` for the scope step's `CHECK`. |
-| `two-builds-previous` | The `changes` caller passes `${{ inputs.two-builds-previous }}` for the scope step's `TWO_BUILDS_PREVIOUS`. |
+| `dispatch-job`, `pull-request`, `head-sha`, `issue`, `check`, `two-builds-previous` and `formal-models-deep` | The `changes` caller uses the mappings in [the dispatch-input table](ci-job-changes.md#how-the-dispatch-inputs-reach-the-scope-step) to forward these inputs to its scope step. |
 
 `ci-ok-changes` is optional because `changes` has no ci-ok-report step and cannot pass its own `needs.changes` while computing that result.
 Its call omits the input, leaving the empty-string default, while the `ci-filters` job that reads the input is skipped under that call.
@@ -42,7 +38,6 @@ The default does not let the `ci-filters` caller omit it: `.github/scripts/ci_fi
 The final report step uses `job: ci-filters`, `changes: ${{ inputs.ci-ok-changes }}` and `job-status: ${{ job.status }}`.
 The report script can post a failing ci-ok for a decided merge-group run before the verdict job has waited for every job.
 The report script also checks whether the group is at the front of the queue and whether a failure was a runner shutdown before making that early post; its header gives those conditions.
-The `changes` job's [dispatch-input table](ci-job-changes.md#how-the-dispatch-inputs-reach-the-scope-step) records each caller expression beside the called job's read.
 
 ## Why GOPROXY belongs to ci-filters
 

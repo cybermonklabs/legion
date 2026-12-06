@@ -40,7 +40,7 @@ run past 40 minutes, as in a sustained outage.
 `ci.yaml` passes `job: changes` to select this job of the shared file.
 That selector is not the dispatch's `job`, which names the work the dispatch requests.
 The caller therefore passes the dispatch's value as `dispatch-job`, and the scope step reads `inputs.dispatch-job` for `JOB`.
-The other five dispatch inputs keep their names:
+The table lists every dispatch input the scope step reads, by its scope variable, and only `JOB` changes its input name:
 
 | Scope variable | Input read in ci.yaml | The caller's with | Input read in the called job |
 | --- | --- | --- | --- |
@@ -50,10 +50,18 @@ The other five dispatch inputs keep their names:
 | `ISSUE` | `${{ inputs.issue }}` | `issue: ${{ inputs.issue }}` | `${{ inputs.issue }}` |
 | `CHECK` | `${{ inputs.check }}` | `check: ${{ inputs.check }}` | `${{ inputs.check }}` |
 | `TWO_BUILDS_PREVIOUS` | `${{ inputs.two-builds-previous }}` | `two-builds-previous: ${{ inputs.two-builds-previous }}` | `${{ inputs.two-builds-previous }}` |
+| `FORMAL_MODELS_DEEP` | `${{ inputs.formal-models-deep }}` | `formal-models-deep: ${{ inputs.formal-models-deep == true }}` | `${{ inputs.formal-models-deep }}` |
 
 Each `with:` expression is evaluated in `ci.yaml`'s context, and the called job reads the `workflow_call` inputs it receives.
-Only the scope step's `JOB` read changes its input name.
-No step of `changes` reads `migration-base` or `round-trips`, so neither is passed to this file.
+`formal-models-deep` is a boolean input of both files, and the called file's default is `false`.
+The caller passes `inputs.formal-models-deep == true`, so the called file receives a boolean even when no dispatch input exists.
+For this boolean input, the comparison preserves `true` and `false` and gives `false` when the input is absent.
+`.github/scripts/ci-scope.sh` exits before it reads any input on an event other than a schedule or a dispatch, and starts a deep run only on a dispatch whose value is `true`.
+No step of `changes` reads `migration-base`, `formal-models-models` or `round-trips`, so none of them is passed to this file.
+The `formal-models` caller in `ci.yaml` reads `formal-models-models`.
+
+The `copy_with` helper in `.github/scripts/ci-router-outputs.test.sh` copies the caller and its local workflows.
+The `deep-main-base-runs` and `deep-main-filter-runs` controls remove a guard from `ci-job-ci-filters.yaml`, which holds those steps, rather than from the caller.
 
 ## The permissions come from the caller
 
@@ -77,6 +85,7 @@ The reusable-workflow probe, [run 47589088690](https://github.com/cybermonklabs/
 Both delivered `set=yes` written before a later failure or timeout, and their results were `failure` and `cancelled`, respectively.
 A re-run of the failed jobs kept the successful call's outputs, as it kept the successful plain job's.
 The call included each declared but empty or unwritten output with value `""`, where the plain job omitted those keys.
+`.github/scripts/ci-ok.jq#selection` therefore reads an empty output as it reads an absent or null one: the diagnostic says the output is `unset`, as for a plain job, and all three give the same selection, gated state and verdict.
 The call's skipped second job did not skip its three dependents.
 
 ## The names in the Jobs API

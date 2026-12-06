@@ -23,8 +23,7 @@
 # of the job that calls the workflow, the merge job's `${{ inputs.job }}`:
 #   .github/scripts/dispatch-browser-latest-blobs.sh <download-dir> <out-dir> <job>
 # Every artifact name starts with that id, and the download step's pattern is `<job>-blob-*`, so
-# callers that share a run, such as dispatch-references beside dispatch-browser-pr on a pull
-# request that changes the reference rows' inputs, read only their own blobs. The `-blob-` is what
+# callers that share a run read only their own blobs. The `-blob-` is what
 # keeps apart two callers whose ids share a prefix: dispatch-browser's pattern,
 # `dispatch-browser-blob-*`, does not match `dispatch-browser-pr-blob-shard-1-1`.
 #

@@ -3,9 +3,11 @@
 # (`.github/workflows/ci.yaml#changes`), and `.github/scripts/ci-job-graph.jq`, the job graph it
 # reads: a pull request, a merge group and an approval's call get no output from it; a scheduled run
 # and a dispatch of exactly refs/heads/main get every flag; the release comparison gets the
-# two-build job's two flags; and any other dispatch is a request of one job, which it accepts, with
-# the flags of the job's closure, the step gates, `matched_filters=all` and `requested_jobs`, or
-# refuses, with `requested_jobs=[]` and a `refusal` that names the cause, exiting 0 either way.
+# two-build job's two flags; the deep run of the formal models on main gets formal-models' flag and
+# formal_models_deep alone; and any other dispatch is a request of one job, a deep run off main a
+# request of formal-models, which it accepts, with the flags of the job's closure, the step gates,
+# `matched_filters=all` and `requested_jobs`, or refuses, with `requested_jobs=[]` and a `refusal`
+# that names the cause, exiting 0 either way.
 #
 # Each case runs the script in a fixture root of its own, as the step runs it: the workflow under
 # test at .github/workflows/ci.yaml, the file its changes job calls for its steps and outputs
@@ -112,7 +114,7 @@ scope() {
   local -A env=(
     [GITHUB_EVENT_NAME]=workflow_dispatch [GITHUB_REF]=refs/heads/feature/requests [GITHUB_SHA]=$head
     [GITHUB_REPOSITORY]=cybermonklabs/legion [GITHUB_REPOSITORY_OWNER]=cybermonklabs
-    [JOB]='' [PULL_REQUEST]='' [HEAD_SHA]='' [ISSUE]='' [CHECK]='' [TWO_BUILDS_PREVIOUS]=''
+    [JOB]='' [PULL_REQUEST]='' [HEAD_SHA]='' [ISSUE]='' [CHECK]='' [TWO_BUILDS_PREVIOUS]='' [FORMAL_MODELS_DEEP]=''
     [IS_MAIN]=false [GH_TOKEN]=stand-in-token [STEP_TIMEOUT_MINUTES]=5 [GH_RETRY_SECONDS]=0
     [CI_SCOPE_GH_PULLS]=$fixtures/pulls-none.json
   )
@@ -802,6 +804,82 @@ request text-checks "${on_pr[@]}" "${at_head[@]}"
 check "on #7154's head branch, none of the four values: refused by the branch, with no commit read" \
   "$(is "$(holds "$(out refusal)" "legion/INFRA-7684 is the head of open pull request #7154")|$(holds "$calls" /commits/)" "true|false")"
 
+# The deep run of the formal models (formal-models-deep,
+# .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth): off main a request of
+# formal-models and of no other job, with every rule of a request; on main formal-models alone.
+deep=(FORMAL_MODELS_DEEP=true)
+deep_cause="formal-models-deep is a request of job formal-models off refs/heads/main, and this dispatch names"
+both_cause="formal-models-deep and two-builds-previous are both named"
+# refused_for <cause> [NAME=value]...: true when the run is a refusal (refusal_shape) whose reason
+# holds <cause>; the negative controls below read the rows of a case through it.
+refused_for() {
+  local cause=$1
+  shift
+  scope "$@"
+  if [ "$(refusal_shape)" = true ] && [ "$(holds "$(out refusal)" "$cause")" = true ]; then echo true; else echo false; fi
+}
+
+echo "case: a deep run of a branch is a request of formal-models, which selects formal_models alone"
+# deep_accepted [NAME=value]...: true when a request of formal-models with formal-models-deep on is
+# accepted with the closure formal-models alone (accepted_shape, which admits no formal_models_deep),
+# formal_models is on, and each job flag it writes is one formal-models tests.
+deep_accepted() {
+  request formal-models "${deep[@]}" "$@"
+  if [ "$(accepted_shape "$ci" "$PRODUCERS" formal-models "formal-models ")" = true ] &&
+    [ "$(out formal_models)" = true ] && [ "$(job_flags_named "$ci")" = true ]; then echo true; else echo false; fi
+}
+check "job=formal-models on a branch with no open pull request: accepted, its closure formal-models alone" "$(deep_accepted)"
+check "job=formal-models on #7154's head branch, all four values right: accepted alike" \
+  "$(deep_accepted "${on_pr[@]}" "${four[@]}")"
+
+echo "case: a deep run off main with no job, or with another job, is refused"
+refused "formal-models-deep and no job, on a branch" "$deep_cause no job" "${deep[@]}"
+refused "formal-models-deep and no job, on refs/heads/Main, which is no main" "$deep_cause no job" \
+  "${deep[@]}" GITHUB_REF=refs/heads/Main
+refused "formal-models-deep beside job=text-checks" "$deep_cause job text-checks" "${deep[@]}" JOB=text-checks
+refused "formal-models-deep beside job=Formal-Models, which differs in case" "$deep_cause job Formal-Models" \
+  "${deep[@]}" JOB=Formal-Models
+
+echo "case: a deep run on an open pull request's head branch, or at its head commit, names the four values"
+refused "job=formal-models, formal-models-deep and none of the four on #7154's head branch" \
+  "legion/INFRA-7684 is the head of open pull request #7154, so a request names pull-request, head-sha, issue and check: this one names no $none_named" \
+  "${on_pr[@]}" JOB=formal-models "${deep[@]}"
+refused "job=formal-models, formal-models-deep and the four values but check on #7154's head branch" "names no check" \
+  "${on_pr[@]}" JOB=formal-models "${deep[@]}" "${four[@]}" CHECK=
+refused "job=formal-models, formal-models-deep and none of the four on another branch at #7207's head commit" \
+  "$(at_commit "$pr_tip" "#7207" "$none_named")" JOB=formal-models "${deep[@]}" "${at_head[@]}"
+
+echo "case: a deep run beside two-builds-previous, or on a tag, is refused"
+refused "formal-models-deep beside two-builds-previous and no job on a branch, which is then no release comparison" \
+  "$both_cause" "${deep[@]}" TWO_BUILDS_PREVIOUS=legion-envoy-v1.2.2 GITHUB_REF=refs/heads/release-check
+refused "formal-models-deep beside two-builds-previous and no job on a release's tag" "$both_cause" \
+  "${deep[@]}" TWO_BUILDS_PREVIOUS=legion-envoy-v1.2.2 GITHUB_REF=refs/tags/legion-envoy-v1.2.3
+refused "job=formal-models, formal-models-deep and two-builds-previous" "$both_cause" \
+  "${deep[@]}" JOB=formal-models TWO_BUILDS_PREVIOUS=legion-envoy-v1.2.2
+for tag in refs/tags/legion-envoy-v1.2.3 refs/tags/main; do
+  refused "job=formal-models and formal-models-deep on $tag" "formal-models-deep runs on a branch, and $tag is no branch" \
+    "${deep[@]}" JOB=formal-models GITHUB_REF=$tag
+done
+scope GITHUB_REF=refs/heads/main IS_MAIN=true "${deep[@]}" TWO_BUILDS_PREVIOUS=legion-envoy-v1.2.2
+check "formal-models-deep beside two-builds-previous on main: exits 1 as two-builds-previous on main does, writing nothing" \
+  "$(is "$status|$outputs|$(holds "$err" "::error::two-builds-previous runs the two-build job alone")" "1|{}|true")"
+
+echo "case: a deep dispatch of main selects formal_models alone, and is no request"
+# deep_main [NAME=value]...: true when a dispatch of refs/heads/main with formal-models-deep on exits
+# 0 and writes formal_models and formal_models_deep, both true, and nothing else (no requested_jobs,
+# no every_job), reading no pull request.
+deep_main() {
+  scope GITHUB_REF=refs/heads/main IS_MAIN=true "${deep[@]}" "$@"
+  is "$status|$(written)|$(turned_on)|$calls" "0|formal_models formal_models_deep |formal_models formal_models_deep |"
+}
+check "formal-models-deep on refs/heads/main: formal_models and formal_models_deep alone" "$(deep_main)"
+check "beside job=text-checks and the four values: the same, the request not read" "$(deep_main JOB=text-checks "${four[@]}")"
+scope GITHUB_REF=refs/heads/main IS_MAIN=true "${deep[@]}" JOB=text-checks
+check "  and a notice says the request is not read" \
+  "$(is "$(notices)" "::notice title=ci request::a deep dispatch of refs/heads/main runs formal-models alone, so this request is not read: job=text-checks pull-request= head-sha= issue= check=")"
+scope GITHUB_REF=refs/heads/main IS_MAIN=true FORMAL_MODELS_DEEP=false
+check "formal-models-deep=false on main: every flag, as any dispatch of main" "$(is "$(written)|$(out every_job)" "$every|true")"
+
 echo "case: dispatch_reason refuses the two forms alone, read with GitHub's precedence"
 # reason_of <condition>: dispatch_reason of a job whose `if:` is <condition>, or null.
 reason_of() {
@@ -944,6 +1022,34 @@ copy=$(scripts_with "$work/scope-commit-one-page" ci-scope.sh \
 SCRIPTS=$copy request text-checks "${at_page_two[@]}"
 check "a selector that reads the commit's pull requests without --paginate fails the page-two row: the read is refused instead" \
   "$(is "$(out refusal)" "the read of the open pull requests whose head is commit $pr_tip failed")"
+# The deep run's cases, each failed by a copy of the selector without the rule it holds.
+copy=$(scripts_with "$work/scope-deep-no-request" ci-scope.sh \
+  'if [ -n "$deep" ] && [ "$IS_MAIN" = true ]; then' 'if [ -n "$deep" ]; then')
+check "a selector that runs a deep run of a branch as main's, no request, fails the branch deep request case" \
+  "$(is "$(SCRIPTS=$copy deep_accepted)" false)"
+copy=$(scripts_with "$work/scope-deep-any-job" ci-scope.sh 'if [ "$JOB" != "$deep_job" ]; then' 'if false; then')
+check "a selector that admits a deep run beside another job fails the no-job and other-job case" \
+  "$(is "$(SCRIPTS=$copy refused_for "$deep_cause job text-checks" "${deep[@]}" JOB=text-checks)|$(
+    SCRIPTS=$copy refused_for "$deep_cause no job" "${deep[@]}")" "false|false")"
+copy=$(scripts_with "$work/scope-deep-no-values" ci-scope.sh \
+  "if [ \"\$heads\" != '[]' ]; then" "if [ \"\$heads\" != '[]' ] && [ -z \"\$deep\" ]; then" \
+  "[ \"\$at_commit\" = '[]' ] ||"$'\n' "[ \"\$at_commit\" = '[]' ] || [ -n \"\$deep\" ] ||"$'\n')
+check "a selector that admits a deep run without the four values fails the open pull request case" \
+  "$(is "$(SCRIPTS=$copy refused_for "names no $none_named" "${on_pr[@]}" JOB=formal-models "${deep[@]}")|$(
+    SCRIPTS=$copy refused_for "$(at_commit "$pr_tip" "#7207" "$none_named")" JOB=formal-models "${deep[@]}" "${at_head[@]}")" "false|false")"
+copy=$(scripts_with "$work/scope-deep-two-builds-tag" ci-scope.sh \
+  'if [ -n "$deep" ]; then' 'if [ -n "$deep" ] && [ -z "$TWO_BUILDS_PREVIOUS" ]; then' \
+  '[[ $GITHUB_REF == refs/heads/* ]] || refuse "formal-models-deep' 'true || refuse "formal-models-deep')
+check "a selector that lets two-builds-previous pass a deep run by, and admits one on a tag, fails that case: the release comparison runs, and the tag's request is accepted" \
+  "$(is "$(SCRIPTS=$copy refused_for "$both_cause" "${deep[@]}" TWO_BUILDS_PREVIOUS=legion-envoy-v1.2.2 GITHUB_REF=refs/heads/release-check)|$(
+    SCRIPTS=$copy scope "${deep[@]}" TWO_BUILDS_PREVIOUS=legion-envoy-v1.2.2 GITHUB_REF=refs/heads/release-check && written)|$(
+    SCRIPTS=$copy refused_for "is no branch" "${deep[@]}" JOB=formal-models GITHUB_REF=refs/tags/legion-envoy-v1.2.3)|$(
+    SCRIPTS=$copy deep_accepted GITHUB_REF=refs/tags/legion-envoy-v1.2.3)" \
+    "false|dispatch_two_builds dispatch_two_builds_go two_builds_alone |false|true")"
+copy=$(scripts_with "$work/scope-deep-main-every" ci-scope.sh \
+  'if [ -n "$deep" ] && [ "$IS_MAIN" = true ]; then' 'if false; then')
+check "a selector without the deep arm of main selects every job there, failing the deep dispatch of main case" \
+  "$(is "$(SCRIPTS=$copy deep_main)" false)"
 QUIET=''
 
 summary "the scope step's selector"

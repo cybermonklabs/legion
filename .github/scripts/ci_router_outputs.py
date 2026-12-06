@@ -12,7 +12,7 @@ fails open, and a dispatch naming `job` runs in a concurrency group of its own r
 (.github/ci-notes/ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table);
 it holds a scheduled run to selecting every job, in a group keyed on its own run id
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip);
-and it reads, with --steps, whether each step a called workflow gates on what the changes job
+it reads, with --steps, whether each step a called workflow gates on what the changes job
 hands it runs: the harness holds each test-job step gated on the one list of matched filters to
 running exactly when its own filter matched
 (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates), and also prints a
@@ -22,6 +22,9 @@ order and prints the id of each job that starts; with --run-name it evaluates th
 `run-name`; and with --step-limits it prints the changes job's timeout, each of its steps that
 runs with that step's own, and their sum
 (.github/ci-notes/ci-job-changes.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own).
+With --job-if it reads whether one job of the workflow runs: the harness holds the worker-image job
+to running on a merge group's first attempt alone, whose paths reach its build, and ci-ok's verdict
+on each run to that job's result.
 
 It reads the expressions themselves rather than a copy of them, so a change to an output's text
 is what the harness tests. It reads the `changes` job as ci.yaml reads it (workflow_paths.router):
@@ -48,8 +51,8 @@ instead of running: the `filter` step's outputs are the verdicts given and the l
 `base` step's `sha` is the --base given, since that step fetches main's history to find it; and
 the `generate` step writes nothing, as ci-filters-generate.sh writes to its outputs only when it
 falls open (--step-outputs gives what it wrote then). One reader, runs(), decides whether each
-job and step runs, here, under --jobs, under --steps and under --step-limits. It evaluates the
-subset of GitHub's expression language those use:
+job and step runs, here, under --jobs, under --steps, under --step-limits and under --job-if. It
+evaluates the subset of GitHub's expression language those use:
 string, boolean, number and null literals; the contexts `github.event_name`, `github.ref`,
 `github.sha`, `github.run_id`, `github.run_attempt`, `github.token`, `github.repository`,
 `github.repository_owner`, `github.event.pull_request.number`, `github.event.pull_request.draft`,
@@ -60,7 +63,7 @@ directory of its base's cached filters in), `inputs.<name>` (a
 workflow_dispatch input this workflow declares, in the changes job's steps an input of the file it
 calls, and under --steps an input of the called workflow), `steps.<id>.outputs.<name>`,
 `steps.<id>.outputs` and `steps.<id>.outcome`, and under
---jobs and --steps
+--jobs, --steps and --job-if
 `needs.<job>.result`, `needs.<job>.outputs.<name>` and `needs.<job>`; `!`, `==`, `!=`, `&&`,
 `||` and parentheses; the functions `contains`, `toJSON` and `format`; and in job and step `if:`
 conditions the status functions `always()`, `cancelled()`, `success()` and `failure()`, with
@@ -84,7 +87,7 @@ Usage: ci_router_outputs.py <workflow> --filters <file> --event <name> [--ref <r
   [--verdict <filter>=<value>]... [--verdicts <true|false>] [--step-outputs <id>=<file>]...
   [--fail-step <step> [--kept-outputs <names|none>]] [--no-outputs] [--changes-result <result>]
   [--filter-step | --generate-step | --concurrency | --run-name | --step-env <step name>
-   | --steps <job> | --all-steps <job> | --jobs | --step-limits] [--job <id>]
+   | --steps <job> | --all-steps <job> | --jobs | --step-limits | --job-if <job>] [--job <id>]
        ci_router_outputs.py <workflow> --held-back
 Prints `<output>=<value>` for each output of the `changes` job ci.yaml reads, in the order of the
 job's own outputs. --filters is
@@ -146,12 +149,19 @@ the caller runs, one row per step, literal matrix combination, course (passing, 
 and assignment of each free read (`steps.<id>.outcome`, `.conclusion` and `.outputs.<name>`,
 `needs.<job>.result` and `.outputs.<name>`, `vars.<name>`, `job.<name>`), as
 `<called job>[<matrix values>]/<step>[<assignment>]=true|false`, with the called job's own `if:`
-among the rows (`<called job>/<job>[<assignment>]=true|false`). --jobs evaluates every top-level
+among the rows (`<called job>/<job>[<assignment>]=true|false`). Literal matrix entries may hold
+objects, whose fields a condition reads as `matrix.<dimension>.<field>`. An expression-driven
+matrix is still refused: this reader does not run the step that writes it. --jobs evaluates every top-level
 job of <workflow> in `needs:` order (with `failure()` read over the job's whole `needs:` closure)
-and prints the id of each job that starts, one per line. --held-back prints, one per line, the
-outputs a pull request holds back, the slow suites'. It finds each by the bare
-`github.event_name != 'pull_request'` hold term in its expression's text, rather than by evaluating
-it, so a broken term cannot drop one from that list.
+and prints the id of each job that starts, one per line. --job-if <job> prints `runs=<true|false>`: whether that job of <workflow> runs, its `if:` read as
+GitHub reads a job's, over the `github` context above, the workflow_dispatch inputs and
+needs.changes, its outputs and needs.changes.result (default success). An `if:` that calls no
+status function holds GitHub's implied success(), so the job runs only when every job it needs
+succeeded; a job that needs any job but changes, whose result it does not hold, and an `if:` that
+calls a status function, which it leaves to --jobs, are refused. --held-back prints, one per line, the
+outputs a pull request holds back, the slow suites' and the two browser previews'. It finds each
+by the bare `github.event_name != 'pull_request'` hold term in its expression's text, rather than
+by evaluating it, so a broken term cannot drop one from that list.
 Run from anywhere; ci.yaml's test job runs its harness."""
 import argparse
 from contextlib import ExitStack
@@ -175,7 +185,6 @@ def load_yaml(path):
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
-from ci_ok_classes import classes  # noqa: E402
 from workflow_paths import RouterUnreadable, router  # noqa: E402
 
 TOKEN = re.compile(r"""\s*(?:
@@ -210,7 +219,7 @@ MODELLED_ALL_STEPS = re.compile(
     + r"|steps\.[A-Za-z0-9_-]+\.conclusion"
     + r"|vars\.[A-Za-z0-9_-]+"
     + r"|job\.[A-Za-z0-9_-]+"
-    + r"|matrix\.[A-Za-z0-9_-]+",
+    + r"|matrix\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*",
     re.I,
 )
 FREE_READ = re.compile(
@@ -837,6 +846,14 @@ def steps_of(workflow, document, job_id, outputs, context, result):
             name = str(step.get("name") or step.get("id") or step.get("run", "")).strip()
             out.append((name, runs(step, evaluator, f"step {index + 1} of job {called_id} of {called_path.name}")))
     return out
+
+
+def cancel_in_progress(concurrency, evaluator):
+    """Read the boolean or expression without turning YAML false into a truthy string."""
+    value = concurrency.get("cancel-in-progress", False)
+    return truthy(interpolate(value, evaluator) if isinstance(value, str) else value)
+
+
 def called_concurrencies(workflow, document, job_id, outputs, context, result):
     """Evaluate the job-level `concurrency:` of each job in the workflow that `job_id` calls."""
     _, called, passed, _ = called_workflow_and_inputs(workflow, document, job_id, outputs, context, result)
@@ -852,7 +869,7 @@ def called_concurrencies(workflow, document, job_id, outputs, context, result):
             cip = False
         elif isinstance(conc, dict):
             group = text_of(interpolate(conc.get("group", ""), evaluator))
-            cip = truthy(interpolate(conc.get("cancel-in-progress", False), evaluator))
+            cip = cancel_in_progress(conc, evaluator)
         else:
             raise Refused(f"job {called_id} has concurrency: {conc!r}, which is neither a string nor a mapping")
         out.append((called_id, group, cip))
@@ -863,7 +880,7 @@ def print_concurrency(document, evaluator):
     """Print the workflow's own `concurrency:` group and cancel-in-progress, as the run evaluates them."""
     concurrency = document.get("concurrency") or {}
     print(f"group={text_of(interpolate(concurrency.get('group', ''), evaluator))}")
-    print(f"cancel-in-progress={text_of(truthy(interpolate(concurrency.get('cancel-in-progress', False), evaluator)))}")
+    print(f"cancel-in-progress={text_of(cancel_in_progress(concurrency, evaluator))}")
 
 
 def has_embedded_expression(value):
@@ -1146,17 +1163,43 @@ def jobs_started(document, context, changes_ran, changes_result, changes_outputs
     return started
 
 
-def held_back(outputs, read):
-    """The outputs of the changes job that a pull request holds back: the slow suites'. `outputs`
-    are the job's outputs as ci.yaml reads them (workflow_paths.router's), in the file its changes
-    job calls. Each carries the bare `github.event_name != 'pull_request'` hold term, found in its
-    text rather than by evaluating it, so a broken term elsewhere in the expression cannot drop it
-    from the list. The output of a job ci-ok reads as pull request only (`read`, the caller's
-    reading of ci-ok's classes through ci_ok_classes.py, off each job's own if: in ci.yaml) is
-    left out. --held-back prints them, and lane-verdicts.py reads them."""
-    pr_only = {read["selected_by"][job] for job in read["pull_request_only"]}
+# The status functions GitHub reads in a job's `if:`: one that calls none of them holds an implied
+# success(), and this reader models none of them.
+STATUS_FUNCTION = re.compile(r"\b(?:success|always|failure|cancelled)\s*\(", re.I)
+
+
+def job_runs(document, job_id, outputs, context, result):
+    """Whether a top-level job of the workflow runs (--job-if): its `if:` read by runs() over the
+    contexts GitHub hands a job's `if:` - the `github` context, the workflow_dispatch inputs and
+    needs.changes, its `outputs` and its `result` - and GitHub's implied success(), which a job's
+    `if:` that calls no status function holds: the job runs only when every job it needs succeeded.
+    The one result this reader holds is the changes job's, so a job that needs another is refused,
+    and so is an `if:` that calls a status function."""
+    job = (document.get("jobs") or {}).get(job_id)
+    if not isinstance(job, dict):
+        raise Refused(f"the workflow has no job {job_id}")
+    needs = job.get("needs") or []
+    needs = [str(need) for need in ([needs] if isinstance(needs, str) else needs)]
+    others = [need for need in needs if need != "changes"]
+    if others:
+        raise Refused(f"it needs {', '.join(others)}, whose results this reader does not hold")
+    status = STATUS_FUNCTION.search(str(job.get("if", "")))
+    if status:
+        raise Refused(f"its if: calls {status.group(0).rstrip('( ')}(), a status function this reader does not model")
+    needed = {"changes": {"result": result, "outputs": outputs}} if needs else {}
+    evaluator = Evaluator({"github": context["github"], "inputs": context["inputs"], "needs": needed})
+    return runs(job, evaluator, f"job {job_id}") and (not needs or result == "success")
+
+
+def held_back(outputs):
+    """The outputs of the changes job that a pull request holds back: the slow suites' and the two
+    browser previews'. `outputs` are the job's outputs as ci.yaml reads them
+    (workflow_paths.router's), in the file its changes job calls. Each carries the bare
+    `github.event_name != 'pull_request'` hold term, found in its text rather than by evaluating it,
+    so a broken term elsewhere in the expression cannot drop it from the list. --held-back prints
+    them, and lane-verdicts.py reads them."""
     return [name for name, expression in outputs.items()
-            if name not in pr_only and "github.event_name != 'pull_request'" in str(expression)]
+            if "github.event_name != 'pull_request'" in str(expression)]
 
 
 def main():
@@ -1193,6 +1236,7 @@ def main():
     parser.add_argument("--steps")
     parser.add_argument("--all-steps")
     parser.add_argument("--changes-result", default=None)
+    parser.add_argument("--job-if")
     parser.add_argument("--step-outputs", action="append", default=[])
     parser.add_argument("--step-env")
     parser.add_argument("--step-limits", action="store_true")
@@ -1212,7 +1256,7 @@ def main():
     called = changes.path != Path(args.workflow)
     outputs = changes.outputs
     if args.held_back:
-        for name in held_back(outputs, classes(document)):
+        for name in held_back(outputs):
             print(name)
         return 0
     if args.job and not args.concurrency:
@@ -1409,6 +1453,13 @@ def main():
                 print(f"{name}={'true' if ran else 'false'}")
         except Refused as refusal:
             print(f"ci_router_outputs: --all-steps {args.all_steps}: {refusal}", file=sys.stderr)
+            return 2
+        return 0
+    if args.job_if:
+        try:
+            print(f"runs={text_of(job_runs(document, args.job_if, values, context, changes_result))}")
+        except Refused as refusal:
+            print(f"ci_router_outputs: --job-if {args.job_if}: {refusal}", file=sys.stderr)
             return 2
         return 0
     for name, value in values.items():

@@ -13,22 +13,29 @@
 #   - a scheduled run, and a dispatch of exactly refs/heads/main (the ref step's IS_MAIN): every flag
 #     `true`, matched_filters=all and every_job=true. On main a request's inputs are not read, and a
 #     notice says so;
+#   - the deep run of the formal models on exactly refs/heads/main (formal-models-deep true): the
+#     flags the `if:` of job formal-models tests, and formal_models_deep=true, which only the
+#     changes job's base, filter and statement steps read, to skip: that job alone, and no request
+#     (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth). A request's
+#     inputs are not read there either, and a notice says so;
 #   - the release comparison (two-builds-previous, and no job, off main): the two-build job's flags,
 #     dispatch_two_builds and dispatch_two_builds_go, and two_builds_alone=true; two-builds-previous
 #     on main exits 1, since that comparison runs the two-build job alone;
-#   - any other dispatch is a request of the one job its `job` input names. Accepted: the flags the
-#     `if:` of each job of the request's closure tests (ci-job-graph.jq says what the closure is),
-#     every step gate (a flag a job reads by name outside its `if:`, as lint passes go_notices to
-#     its called workflow), every flag no job's `if:` tests, matched_filters=all, requested_jobs (the
-#     closure as a JSON list) and a notice naming the job, the closure and the four values. Refused:
+#   - any other dispatch is a request of the one job its `job` input names; off main a deep run is
+#     a request of formal-models. Accepted: the flags the `if:` of each job of the request's closure
+#     tests (ci-job-graph.jq says what the closure is), every step gate (a flag a job reads by name
+#     outside its `if:`, as lint passes go_notices to its called workflow), every flag no job's
+#     `if:` tests, matched_filters=all, requested_jobs (the closure as a JSON list) and a notice
+#     naming the job, the closure and the four values. Refused:
 #     requested_jobs=[], refusal=<reason> and a notice with the reason, and no flag; the step still
 #     succeeds. The flags and the jobs that test them are read off every job of ci.yaml, a job that
 #     CI_OK_EXEMPT names among them, never off ci-ok's classes, which leave each exempt job out.
 #
-# A request is refused when: it names no job, or both job and two-builds-previous; the job is no job
-# of ci.yaml, or `.github/scripts/ci-job-graph.jq#dispatch_reason` rules it or a member of its
-# closure out; pull-request is not a positive integer, head-sha not 40 lower-case hexadecimal
-# characters, or issue not a Dispatch issue key
+# A request is refused when: it is a deep run that names two-builds-previous too, runs on a tag, or
+# names no job or another job than formal-models; it names no job, or both job and
+# two-builds-previous; the job is no job of ci.yaml, or `.github/scripts/ci-job-graph.jq#dispatch_reason`
+# rules it or a member of its closure out; pull-request is not a positive integer, head-sha not 40
+# lower-case hexadecimal characters, or issue not a Dispatch issue key
 # (`packages/envoy/internal/dispatch/api/server.go#issueKeyShape`); check is any id, taken whole;
 # head-sha differs from the run's commit or the checked-out one; the read of the branch's open pull
 # requests fails; the branch is the head of an open pull request of this repository and a request
@@ -59,12 +66,12 @@
 # 0. Any other failure fails the step, and so changes, on which a dispatch starts no work job: a
 # fault of the selector is never a refusal, so the script has no ERR trap.
 #
-# Its environment: the step's JOB, PULL_REQUEST, HEAD_SHA, ISSUE, CHECK and TWO_BUILDS_PREVIOUS (the
-# workflow_dispatch inputs), IS_MAIN (the ref step's is_main), GH_TOKEN and STEP_TIMEOUT_MINUTES
-# (for gh-read.sh's wait), and the runner's GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA,
-# GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER and GITHUB_OUTPUT. It reads .github/workflows/ci.yaml,
-# the file its changes job calls, and .github/wait-in-place-producers.yaml under its working
-# directory.
+# Its environment: the step's JOB, PULL_REQUEST, HEAD_SHA, ISSUE, CHECK, TWO_BUILDS_PREVIOUS and
+# FORMAL_MODELS_DEEP (the workflow_dispatch inputs), IS_MAIN (the ref step's is_main), GH_TOKEN and
+# STEP_TIMEOUT_MINUTES (for gh-read.sh's wait), and the runner's GITHUB_EVENT_NAME, GITHUB_REF,
+# GITHUB_SHA, GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER and GITHUB_OUTPUT. It reads
+# .github/workflows/ci.yaml, the file its changes job calls, and
+# .github/wait-in-place-producers.yaml under its working directory.
 #
 # Run from the checkout's root, as the step runs it: .github/scripts/ci-scope.sh
 # Its tests are in ci-scope.test.sh.
@@ -121,12 +128,35 @@ case $uses in
   *) changes_outputs=$(jq -c '.jobs.changes.outputs // {}' <<<"$workflow") ;;
 esac
 # The flags of changes, in the file's order.
-flags=$(jq -c -L "$script_dir" --argjson outputs "$changes_outputs" \
-  'include "ci-job-graph"; {workflow: ., changes_outputs: $outputs} | flags' <<<"$workflow")
+flags=$(jq -c -L "$script_dir" 'include "ci-job-graph"; {changes_outputs: .} | flags' <<<"$changes_outputs")
+
+# The deep run of the formal models (formal-models-deep): of exactly refs/heads/main it selects
+# deep_job alone and is no request; off main it is a request of deep_job and of no other job.
+deep_job=formal-models
+deep=''
+[ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$FORMAL_MODELS_DEEP" != true ] || deep=true
 
 if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && [ "$IS_MAIN" = true ]; then
   echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main" >&2
   exit 1
+fi
+
+if [ -n "$deep" ] && [ "$IS_MAIN" = true ]; then
+  if [ -n "$JOB$PULL_REQUEST$HEAD_SHA$ISSUE$CHECK" ]; then
+    echo "::notice title=ci request::a deep dispatch of refs/heads/main runs $deep_job alone, so this request is not read: job=$(escaped "$JOB") $(values)"
+  fi
+  own=$(jq -r -L "$script_dir" --argjson flags "$flags" --arg job "$deep_job" \
+    'include "ci-job-graph"; .jobs[$job].if | read_flags($flags) | .[]' <<<"$workflow")
+  if [ -z "$own" ]; then
+    echo "::error::formal-models-deep selects job $deep_job, whose if: in ci.yaml tests no flag of changes" >&2
+    exit 1
+  fi
+  for flag in $own; do
+    put "$flag" true
+  done
+  put formal_models_deep true
+  echo "formal-models-deep on refs/heads/main, so this run selects $deep_job alone"
+  exit 0
 fi
 
 if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$IS_MAIN" = true ]; then
@@ -140,6 +170,17 @@ if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$IS_MAIN" = true ]; then
   put matched_filters all
   put every_job true
   exit 0
+fi
+
+if [ -n "$deep" ]; then
+  [ -z "$TWO_BUILDS_PREVIOUS" ] ||
+    refuse "formal-models-deep and two-builds-previous are both named: a deep run is a request of $deep_job alone, and the release comparison runs the two-build job alone"
+  [[ $GITHUB_REF == refs/heads/* ]] || refuse "formal-models-deep runs on a branch, and $GITHUB_REF is no branch"
+  if [ "$JOB" != "$deep_job" ]; then
+    named="no job"
+    [ -z "$JOB" ] || named="job $JOB"
+    refuse "formal-models-deep is a request of job $deep_job off refs/heads/main, and this dispatch names $named"
+  fi
 fi
 
 if [ -n "$TWO_BUILDS_PREVIOUS" ] && [ -z "$JOB" ]; then
