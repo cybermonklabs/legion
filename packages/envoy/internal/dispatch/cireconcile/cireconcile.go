@@ -205,8 +205,8 @@ type Reconciler struct {
 	// the pairs it reads each run under. Nil reads no run, which is a test's Reconciler that is not
 	// about those runs.
 	CIResults *delivery.CIResults
-	// now is the clock the verify loop's backoffs are timed by, and time.Now when it is nil, which
-	// is every Reconciler but a test's.
+	// now is the clock the verify loop's backoffs and the end of a rate-limit stop (stopAt) are
+	// timed by, and time.Now when it is nil, which is every Reconciler but a test's.
 	now func() time.Time
 	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
 	passClock clock.Clock
@@ -333,7 +333,8 @@ func remember[K comparable, V any](held *map[K]V, key K, value V) {
 	(*held)[key] = value
 }
 
-// clock is the time the verify loop's backoffs are timed by (Reconciler.now).
+// clock is the time the verify loop's backoffs and the end of a rate-limit stop (stopAt, which
+// a pass's reads and the verify loop call) are timed by (Reconciler.now).
 func (r *Reconciler) clock() time.Time {
 	if r.now != nil {
 		return r.now()
