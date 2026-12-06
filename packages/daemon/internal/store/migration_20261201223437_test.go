@@ -363,12 +363,12 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // of the outbox its root's generation, 3, and then 20261201223438_merged_new_work's, which changes
 // this migration's table of defects. The store holds no migration above 20261204000400, so none of
 // those from 20261204000500_stacked_merge_snapshots up, including the cap prompt's, the starting
-// time's, the release holds' and the request asker's, whose own ways back would run before theirs,
-// newest first. Block B then leaves the store exactly as the store of every migration below this
-// one, which is the store the release before boots on: each column, constraint, function, index
-// and version recorded. That includes 20261201022639's outbox check, with
-// project_controller_publish among its kinds. A difference shows what the block leaves of this
-// migration or what it takes from the earlier store.
+// time's, the release holds', the claim launch failure times' and the request asker's, whose own
+// ways back would run before theirs, newest first. Block B then leaves the store exactly as the
+// store of every migration below this one, which is the store the release before boots on: each
+// column, constraint, function, index and version recorded. That includes 20261201022639's outbox
+// check, with project_controller_publish among its kinds. A difference shows what the block leaves
+// of this migration or what it takes from the earlier store.
 //
 // Block A also deletes each branch-refused notice, which this release writes and the release before
 // does not decode. The way back of 20261202160500_branch_refusals deletes them too, but a rollback
@@ -449,7 +449,10 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
 		if _, err := conn.run(t, wayBackOf(t, requestAskerVersion, requestAskerRelease), ""); err != nil {
-			t.Fatalf("run the way back of %s, which runs before this one: %v", requestAskerRelease, err)
+			t.Fatalf("run the way back of %s, which runs first of them: %v", requestAskerRelease, err)
+		}
+		if _, err := conn.run(t, wayBackOf(t, claimLaunchFailureTimesVersion, claimLaunchFailureTimesRelease), ""); err != nil {
+			t.Fatalf("run the way back of %s, which runs before this one: %v", claimLaunchFailureTimesRelease, err)
 		}
 		runTheReleaseHoldsWayBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, claimStartingSinceVersion, claimStartingSinceRelease), ""); err != nil {
@@ -540,8 +543,10 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // 20261204000200_step_wait, the waited starts' 20261204000201_waited_starts, the delivery branch's
 // 20261204000300_delivery_branch, 20261204000400_tree_run, 20261204000500_stacked_merge_snapshots,
 // the cap prompt's 20261204085751_cap_prompt, the starting time's 20261205154717_claim_starting_since,
-// the release holds' 20261205174728_release_cyber_policy_holds and the request asker's
-// 20261205184157_request_asker, with any later one, and the upgrade applies them in version order,
+// the release holds' 20261205174728_release_cyber_policy_holds, the claim launch failure times'
+// 20261205212853_claim_launch_failure_times, the pod releases' index
+// 20261205224500_pod_releases_issue_suspending and the request asker's
+// 20261206230000_request_asker, with any later one, and the upgrade applies them in version order,
 // as a fresh database does. A database of every migration below
 // 20261202072600_task_copies is compared in migration_20261202072600_test.go,
 // migration_20261202072700_test.go builds a database through the version below
@@ -549,10 +554,11 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // alone, as their way back leaves one, is rolled forward and compared with the store migrated
 // through them in migration_20261203030347_test.go, and migration_20261204000100_test.go,
 // migration_20261204000200_test.go, migration_20261204000201_test.go,
-// migration_20261204000300_test.go and migration_20261205154717_test.go build databases through
-// the versions below 20261204000100_task_held, 20261204000200_step_wait,
-// 20261204000201_waited_starts, 20261204000300_delivery_branch and
-// 20261205154717_claim_starting_since and migrate them.
+// migration_20261204000300_test.go, migration_20261205154717_test.go and
+// migration_20261205212853_test.go build databases through the versions below
+// 20261204000100_task_held, 20261204000200_step_wait, 20261204000201_waited_starts,
+// 20261204000300_delivery_branch, 20261205154717_claim_starting_since and
+// 20261205212853_claim_launch_failure_times and migrate them.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)

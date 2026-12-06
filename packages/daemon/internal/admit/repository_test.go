@@ -29,7 +29,7 @@ func TestARetainedRootEventIsNeverAdmittedWithoutItsRepository(t *testing.T) {
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	retained := rootTodo("LEGION-208", 1, "")
 	retained.ResolvedRepoMissing = true
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "retained", retained, admission.engine, admission); err == nil ||
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "retained", retained, admission.engine, admission); err == nil ||
 		!strings.Contains(err.Error(), "predates Dispatch's resolved_repo") {
 		t.Fatalf("applying a retained root event = %v, want it refused for retry", err)
 	}

@@ -9,7 +9,7 @@ package api
 // `409 DEFECT_REQUEST_OF_A_PERSON` refusal of `POST /legion/v1/defects/withdraw` is now answered:
 // the owning architect's withdrawal of a request a person made meets it, and the architect asks the
 // person instead. A route that writes such a status in Dispatch records who asked before its write
-// (the store's table `own_write_askers`, of migration `20261205184157_request_asker`), with the
+// (the store's table `own_write_askers`, of migration `20261206230000_request_asker`), with the
 // Idempotency-Key it sends the write under, so the write's event keeps that asker whichever of the
 // event and the route's own record the daemon applies first. A later write's event or record, and
 // the boot's listing, which names no actor, apply that write's own event first, read from the

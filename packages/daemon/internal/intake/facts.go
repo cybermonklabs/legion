@@ -39,7 +39,7 @@ type Fact interface{ namedIssue() (string, bool) }
 
 // DispatchIssue records Dispatch's complete issue observation. Rank is Dispatch's fractional key,
 // compared as bytes — the order rank.Between generates. HandedOver is resolved once at decode
-// (decodeDispatchFact), from the event's own raw labels, and every decision acts on this bool;
+// (decodeDispatchEvent), from the event's own raw labels, and every decision acts on this bool;
 // the raw list rides on the fact as well (Labels), for the copy of Dispatch's issues, which is
 // its one reader (blockers.Mirror).
 type DispatchIssue struct {
@@ -86,7 +86,7 @@ type DispatchIssue struct {
 	// Requester is who asked for the status the daemon's own write made for a caller
 	// (OwnStatusWrite): the controller, an architect, or a person, the operator's legion issue
 	// status among them, as the write's row names it (record.OwnWriteAsker; the header of
-	// migration 20261205184157_request_asker lists each writer). A request for new work on a
+	// migration 20261206230000_request_asker lists each writer). A request for new work on a
 	// merged issue carries it to the request it writes. A decoded event, whose actor says who
 	// wrote it, carries none, but the event of such a write, which takes the asker its writer
 	// recorded before the write (ApplyFact's takeOwnWriteAsker).
@@ -3421,7 +3421,7 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
 //
 // Every status write the daemon makes in Dispatch fenced on a reading records its row before the
 // write goes (record.Store.RecordOwnWriteAsker), naming who asked for it, or no one for a write no
-// caller asked for: the header of migration 20261205184157_request_asker lists each writer and
+// caller asked for: the header of migration 20261206230000_request_asker lists each writer and
 // what it records. Dispatch records every such write as the daemon's, so only its writer knows who
 // asked. A real event of the issue, as the Dispatch consumer delivers it or as a route applies its
 // own write (OwnStatusWrite, carried as an Observed fact's Delivered event), takes every row below
