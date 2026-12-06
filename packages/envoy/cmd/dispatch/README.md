@@ -4699,7 +4699,7 @@ The tables and functions, which lock no existing table, come first, and the trig
 it sets its own `lock_timeout` of 500 ms, as `20261101182522` does, for the same reason and at the same cost.
 Every statement is a `set`, a `create table`, a `create index` on a table it creates, a `create function` in plpgsql or a `create trigger`, which exempts the migration from the census's table-size limit (`internal/pgmigrate/exempt.go`) whatever the size of the ten tables;
 its census is `select 0`, since it reads, alters and refuses no stored row.
-Its three `graph_nodes` triggers and three `graph_tuples` triggers are on the census's reviewed list (`reviewedTriggers`, Pre-deploy census below), so a later bounded write of either table is still admitted once this migration is applied.
+Its three `graph_nodes` triggers are on the census's reviewed list (`reviewedTriggers`, Pre-deploy census below), so a later bounded write of `graph_nodes` is still admitted.
 The release before it neither reads nor writes the new tables, and the triggers are the database's, so its writes move the revisions too;
 `20261203165018_question_map_revisions.down.sql` drops what the migration made, for an operator to run by hand once no build that reads the revisions serves.
 
@@ -5124,7 +5124,6 @@ It refuses:
     An enabled trigger of the table, and the default of a column an insert leaves out, run for each row written, and the census reads neither, as it reads no function's body.
     A column default does not refuse, but an enabled trigger can read any table, so the admission is refused while the table has one that is not on the census's reviewed list (`reviewedTriggers`), whose entry says why its body is bounded; an admitted table's report prints the number of statements, the bound and the table's enabled triggers.
     The list holds `graph_nodes`' five triggers: `graph_nodes_block_schema_written` and `graph_nodes_block_schema_removed` (migration `20261109051232`), each running `block_schema_changed`, which reads no table and sends one `dispatch_block_schema` notification, one per transaction however many rows it writes, and `graph_nodes_question_revisions_inserted`, `graph_nodes_question_revisions_changed` and `graph_nodes_question_revisions_deleted` (migration `20261203165018`), each running `graph_nodes_question_revisions` only for an `artifact`, `ask`, `comment` or `message` node inserted or deleted reserved for its author, changing its `visibility`, or changing its `made_by` while either side is reserved, which reads at most one row of the node's own thing for each side and bumps at most eight kept revisions, each bump reading and writing at most 17 rows and waiting on no lock.
-    It also holds the three `graph_tuples` triggers of migration `20261203165018`, each run only for a `copied_from` tuple to an `ask`; `internal/pgmigrate/bounded_writes.go` says why each is bounded.
     An enabled event trigger does not take the admission away either, since an `insert` and an `update` fire none.
     A migration that writes rows of such a table any other way is refused with what is not bounded (`…, and lock table is not one`, `…, and an insert of 1,001 rows, above the 1,000 a bounded write may hold, is not one`), and one that writes none of its rows and is not exempt above is refused on the size alone;
 
@@ -5532,7 +5531,7 @@ Native math node declarations come from the binary, not type nodes in the store.
 Math is readable at 16 and creatable only at 17; this migration enables no staged writer.
 It follows `20261201193844_graph_supertags_version_15`, and is numbered below `20261203165018_question_map_revisions` on purpose, as `20261125125701` is below `20261125125703_btree_gin`.
 When both are pending in one census, this migration comes first, so no earlier pending migration touches `graph_nodes` or `graph_tuples` with more than bounded writes and the census admits its bounded writes (`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema`).
-A store whose release before this one already applied `20261203165018` meets this migration pending over the question map's triggers, which the census admits only beside their reviewed entries (`TestTheMathTypeMigrationAfterTheQuestionMapIsAdmittedBesideItsReviewedTriggers`).
+A store whose release before this one already applied `20261203165018` has its three `graph_tuples` triggers, which are not on the census's reviewed list, so the census refuses this migration in that order until it can prove that the pending writes cannot fire them (`TestTheMathTypeMigrationAfterTheQuestionMapIsRefusedForItsUnreviewedTupleTriggers`).
 Apply `legion-envoy-v35.108.0` before this release: it first carries `20261202010918_pull_request_link_reads`, whose `create sequence` removes bounded-write admission from every later pending migration in the same census.
 The backfilled-store test models that released prerequisite without relaxing the census.
 If a new binary reaches the store before this migration, it installs the store's earlier version without native elements introduced later.
