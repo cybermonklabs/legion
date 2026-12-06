@@ -38,17 +38,17 @@ export interface Measured {
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 
 /**
- * Fails the row when the run has more than one worker, because what the row would report is not
- * what it claims to measure: the gap counts whatever the other lanes ran. A failure and not a
- * skip - a wall-clock row that passes out of sight reads as coverage this suite then does not
- * have.
+ * Fails a wall-clock row when the run has more than one worker, because its reading then counts
+ * what the other workers ran as well as the work the row measures. A failure and not a skip - a
+ * wall-clock row that passes out of sight reads as coverage this suite then does not have.
  *
- * This reaches only the rows that call `measureDraw`. The rows of
- * `agent-workspace-timing.e2e.ts` read a wall clock of their own and never call it, so what
- * holds them to one worker is the command that runs them, which names `--workers=1`
- * (`e2e/README.md`, "The Playwright configuration", the paragraph of `aloneProjects`). The other
- * rows of the `-alone` projects read no clock, never call it, and run at any worker count with
- * every assertion they have.
+ * This reaches the rows that call `measureDraw` and the background-budget rows that call
+ * `refuseASharedRun` directly (`background-read-budget.e2e.ts`). The rows of
+ * `agent-workspace-timing.e2e.ts` read a wall clock of their own and never call it, so what holds
+ * them to one worker is the command that runs them, which names `--workers=1` (`e2e/README.md`,
+ * "The Playwright configuration", the paragraph of `aloneProjects`). The other rows of the
+ * `-alone` projects read no clock, never call it, and run at any worker count with every
+ * assertion they have.
  *
  * The count is the one the run asked for, which is what the reader controls, and not the number
  * of workers Playwright went on to start: a run holding fewer jobs than workers starts fewer and
@@ -59,10 +59,10 @@ const packageRoot = fileURLToPath(new URL("..", import.meta.url));
  * rows to one at a time and lets every other project the command selected run beside them.
  *
  * One worker is what this can ask for, and it is less than quiet: a one-worker run started
- * beside another run, a build or a browser on the same machine reads that work in the gap just
- * the same. The `dependencies` that ordered these projects before dispatch://INFRA-1280 left
- * exactly the same hole, since they ordered this suite's own projects and nothing else on the
- * machine.
+ * beside another run, a build or a browser on the same machine reads that work in its wall-clock
+ * measurement just the same. The `dependencies` that ordered these projects before
+ * dispatch://INFRA-1280 left exactly the same hole, since they ordered this suite's own projects
+ * and nothing else on the machine.
  */
 export function refuseASharedRun(): void {
   const info = test.info();
@@ -86,12 +86,10 @@ export function refuseASharedRun(): void {
   const file = relative(packageRoot, info.file);
   throw new Error(
     `bun run e2e -- --project=${info.project.name} ${file} --workers=1` +
-      `\n\nThat is how this row is measured, and this run has ${workers} workers. The hold it ` +
-      "reads is the longest gap between two ticks of a heartbeat on the page's main thread, " +
-      "and that gap is the page's own work only on a machine the run is not sharing: with " +
-      `${workers} workers, what the other workers run goes into it as well, which is how a ` +
-      "300 ms draw read 1,632 ms in CI run 41370867411 (sjawhar/legion#2612). To measure every " +
-      "wall-clock row in all three engines, run `bun run e2e:clock`." +
+      `\n\nThat is how this row is measured, and this run has ${workers} workers. Its wall-clock ` +
+      "reading measures the row's own work only on a machine the run is not sharing: with " +
+      `${workers} workers, what the other workers run changes the reading as well. To measure ` +
+      "every wall-clock row in all three engines, run `bun run e2e:clock`." +
       (commandLine === "" ? "" : `\n\nThis run's command line: ${commandLine}`)
   );
 }

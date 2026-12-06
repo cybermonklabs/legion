@@ -491,14 +491,16 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 var pageFields = []string{"web_build", "web_browser", "web_tab", "web_read"}
 
 // requirePageFields fails t unless line names each page field want gives a value with that value,
-// and holds no other page field.
+// and holds no other page field. It reads the line's fields as slog's text handler wrote them
+// (accesslogtest.Fields), so a quoted value is one field whatever spaces or key=value words the
+// caller wrote in it, and a line it cannot read fails t.
 func requirePageFields(t *testing.T, line string, want map[string]string) {
 	t.Helper()
-	held := strings.Fields(line)
+	held := accesslogtest.Fields(t, line)
 	for _, name := range pageFields {
 		value, wanted := want[name]
-		switch named := slices.ContainsFunc(held, func(field string) bool { return strings.HasPrefix(field, name+"=") }); {
-		case wanted && !slices.Contains(held, name+"="+value):
+		switch got, named := accesslogtest.Value(held, name); {
+		case wanted && (!named || got != value):
 			t.Errorf("access-log line %q does not carry %s=%s", line, name, value)
 		case !wanted && named:
 			t.Errorf("access-log line %q carries %s, which its request did not name", line, name)
@@ -513,7 +515,7 @@ func awaitSocketLine(t *testing.T, logged *logBuffer, route string) string {
 	t.Helper()
 	return testwait.Until(t, "the line of the "+route+" socket, once it closed", func() (string, bool) {
 		for _, line := range accessLines(t, logged) {
-			if slices.Contains(strings.Fields(line), "route="+route) {
+			if got, named := accesslogtest.Value(accesslogtest.Fields(t, line), "route"); named && got == route {
 				return line, true
 			}
 		}
@@ -550,6 +552,13 @@ func TestWebRequestHeadersDoNotChangeCaller(t *testing.T) {
 			contracts.DispatchWebTabHeader: {"bob-tab-0123456789abcdef"}, contracts.DispatchWebReadHeader: {"background"},
 		}, want: map[string]string{
 			"web_browser": bobsBrowser, "web_build": bobsBuild, "web_tab": "bob-tab-0123456789abcdef", "web_read": "background",
+		}},
+		{name: "quoted values with field-like words", header: http.Header{
+			contracts.DispatchWebBrowserHeader: {"browser with web_read=background inside its name"},
+			contracts.DispatchWebTabHeader:     {`tab "quoted" with a \ backslash`},
+		}, want: map[string]string{
+			"web_browser": "browser with web_read=background inside its name",
+			"web_tab":     `tab "quoted" with a \ backslash`,
 		}},
 		{name: "values past the line's cut", header: http.Header{
 			contracts.DispatchWebBrowserHeader: {oversized}, contracts.DispatchWebBuildHeader: {oversized},
@@ -592,8 +601,10 @@ func TestWebRequestHeadersDoNotChangeCaller(t *testing.T) {
 				t.Fatalf("two requests wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 			}
 			for _, line := range lines {
-				held := strings.Fields(line)
-				if !slices.Contains(held, "caller_kind=user") || !slices.Contains(held, "caller=alice") {
+				held := accesslogtest.Fields(t, line)
+				kind, _ := accesslogtest.Value(held, "caller_kind")
+				caller, _ := accesslogtest.Value(held, "caller")
+				if kind != "user" || caller != "alice" {
 					t.Errorf("access-log line %q does not name the user alice as its caller", line)
 				}
 				requirePageFields(t, line, row.want)
@@ -609,8 +620,11 @@ func TestWebRequestHeadersDoNotChangeCaller(t *testing.T) {
 		client.refusal(t, "", "INVALID_FRAME")
 		_ = client.conn.Close()
 		line := awaitSocketLine(t, logged, liveSocketPattern)
-		held := strings.Fields(line)
-		if !slices.Contains(held, "caller_kind=user") || !slices.Contains(held, "caller=alice") || !slices.Contains(held, "status=101") {
+		held := accesslogtest.Fields(t, line)
+		kind, _ := accesslogtest.Value(held, "caller_kind")
+		caller, _ := accesslogtest.Value(held, "caller")
+		status, _ := accesslogtest.Value(held, "status")
+		if kind != "user" || caller != "alice" || status != "101" {
 			t.Errorf("the live socket's line %q does not name the upgrade alice's 101", line)
 		}
 		requirePageFields(t, line, map[string]string{"web_browser": bobsBrowser, "web_build": bobsBuild})
@@ -655,10 +669,12 @@ func TestTheDocumentSocketNamesTheBuildBrowserAndTab(t *testing.T) {
 	}
 	peer.Close()
 	line := awaitSocketLine(t, logged, accesslog.DocumentSocketRoute)
-	held := strings.Fields(line)
-	for _, want := range []string{"status=101", "caller_kind=user", "caller=" + signedInLogin} {
-		if !slices.Contains(held, want) {
-			t.Errorf("the document socket's line %q does not carry %q", line, want)
+	held := accesslogtest.Fields(t, line)
+	for _, want := range []struct{ key, value string }{
+		{"status", "101"}, {"caller_kind", "user"}, {"caller", signedInLogin},
+	} {
+		if got, named := accesslogtest.Value(held, want.key); !named || got != want.value {
+			t.Errorf("the document socket's line %q does not carry %q", line, want.key+"="+want.value)
 		}
 	}
 	requirePageFields(t, line, map[string]string{"web_build": build, "web_browser": browser, "web_tab": tab})

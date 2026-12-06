@@ -40,8 +40,8 @@ function storedValues(): string[] {
   );
 }
 
-/** An identifier as the request line takes one: letters, digits, `_` and `-`, at least the 22
- *  characters 128 random bits take in base64url, and well under the line's 256 bytes. */
+/** An identifier safe to write on the request line: 22–128 letters, digits, `_` or `-`.
+ *  These checks leave its encoding open and keep its length well under the line's 256 bytes. */
 const IDENTIFIER = /^[0-9A-Za-z_-]{22,128}$/;
 
 // The browser identifier is kept in the origin's storage, so a reload names the browser it named

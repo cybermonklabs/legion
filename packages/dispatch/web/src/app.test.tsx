@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { sleep } from "@legion/contracts/dispatch-api-constants";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -1014,7 +1014,8 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
 });
 
 /** The shell at `/`, signed in as alice, its event feed subscribed on the page's live socket;
- *  returns the teardown. */
+ *  returns the teardown. A render or a sign-in that fails puts back what this set up and throws,
+ *  so a caller restores only what it installed itself. */
 async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
@@ -1036,74 +1037,86 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
     spyOn(api, "getInbox").mockResolvedValue([]),
   ];
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter initialEntries={["/"]}>
-      <QueryClientProvider client={queryClient}>
-        <AuthGate />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  await screen.findByText(wholeText("Signed in as alice"));
-  return () => {
-    view.unmount();
+  let view: RenderResult | undefined;
+  const teardown = () => {
+    view?.unmount();
     liveSocketFor(queryClient).close();
     for (const spy of spies) spy.mockRestore();
     window.matchMedia = originalMatchMedia;
   };
+  try {
+    view = render(
+      <MemoryRouter initialEntries={["/"]}>
+        <QueryClientProvider client={queryClient}>
+          <AuthGate />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    await screen.findByText(wholeText("Signed in as alice"));
+  } catch (error) {
+    teardown();
+    throw error;
+  }
+  return teardown;
 }
 
 test("the connection pill follows the live socket: none while it connects, Reconnecting… once lost, and a Reload once two minutes pass", async () => {
   const sockets = installFakeLiveSockets();
-  const teardown = await renderSignedIn(async () => ({
-    event_head: "0",
-    kind: "user",
-    login: "alice",
-  }));
-  // The shell is drawn a render after the sign-in check answers, once the draft stores have loaded
-  // (`shellFor` in `AuthGate`), and its event feed opens the socket in an effect of its own.
-  await waitFor(() => expect(sockets.sockets).toHaveLength(1));
-  // Every timer the socket sets from here on runs on the test's clock.
-  jest.useFakeTimers();
-  const random = spyOn(Math, "random").mockReturnValue(0.5);
+  let teardown: (() => void) | undefined;
   try {
-    expect(sockets.sockets).toHaveLength(1);
-    expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
-    act(() => sockets.latest().open());
-    expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
+    teardown = await renderSignedIn(async () => ({
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+    }));
+    // The shell is drawn a render after the sign-in check answers, once the draft stores have
+    // loaded (`shellFor` in `AuthGate`), and its event feed opens the socket in an effect of its
+    // own.
+    await waitFor(() => expect(sockets.sockets).toHaveLength(1));
+    // Every timer the socket sets from here on runs on the test's clock.
+    jest.useFakeTimers();
+    const random = spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      expect(sockets.sockets).toHaveLength(1);
+      expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
+      act(() => sockets.latest().open());
+      expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
 
-    act(() => sockets.latest().drop(1006));
-    expect(screen.getByTestId("connection-pill").textContent).toBe("Reconnecting…");
+      act(() => sockets.latest().drop(1006));
+      expect(screen.getByTestId("connection-pill").textContent).toBe("Reconnecting…");
 
-    // Every reconnect fails for two minutes: the page says so, and keeps trying underneath.
-    act(() => {
-      for (let ran = 0; ran < 120_000; ran += 500) {
-        jest.advanceTimersByTime(500);
-        const socket = sockets.latest();
-        if (socket.readyState === 0) socket.drop(1006);
-      }
-    });
-    const pill = screen.getByTestId("connection-pill");
-    expect(pill).toHaveTextContent("Live updates are not reaching this page");
-    expect(within(pill).getByRole("button", { name: "Reload" })).toBeTruthy();
+      // Every reconnect fails for two minutes: the page says so, and keeps trying underneath.
+      act(() => {
+        for (let ran = 0; ran < 120_000; ran += 500) {
+          jest.advanceTimersByTime(500);
+          const socket = sockets.latest();
+          if (socket.readyState === 0) socket.drop(1006);
+        }
+      });
+      const pill = screen.getByTestId("connection-pill");
+      expect(pill).toHaveTextContent("Live updates are not reaching this page");
+      expect(within(pill).getByRole("button", { name: "Reload" })).toBeTruthy();
 
-    // With every draw at half, the retries open at 113.5 s and 136 s (each waits 22.5 s once the
-    // backoff is capped): the next attempt, at 136 s, opens, and the pill goes.
-    const attempts = sockets.sockets.length;
-    act(() => jest.advanceTimersByTime(16_000));
-    expect(sockets.sockets).toHaveLength(attempts + 1);
-    act(() => sockets.latest().open());
-    expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
+      // With every draw at half, the retries open at 113.5 s and 136 s (each waits 22.5 s once the
+      // backoff is capped): the next attempt, at 136 s, opens, and the pill goes.
+      const attempts = sockets.sockets.length;
+      act(() => jest.advanceTimersByTime(16_000));
+      expect(sockets.sockets).toHaveLength(attempts + 1);
+      act(() => sockets.latest().open());
+      expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
 
-    // A rotation (4001) reopens without one.
-    act(() => sockets.latest().drop(4001));
-    expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
+      // A rotation (4001) reopens without one.
+      act(() => sockets.latest().drop(4001));
+      expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
+    } finally {
+      // A zero-delay timer scheduled on Bun's fake clock (here the event feed's refresh after the
+      // reopen at 121 s) stalls every later `waitFor` in the process once real timers are back,
+      // even when it was cleared; `realClock` runs it before it puts the real clock back.
+      realClock();
+      random.mockRestore();
+    }
   } finally {
-    // A zero-delay timer scheduled on Bun's fake clock (here the event feed's refresh after the
-    // reopen at 121 s) stalls every later `waitFor` in the process once real timers are back,
-    // even when it was cleared; `realClock` runs it before it puts the real clock back.
-    realClock();
-    random.mockRestore();
-    teardown();
+    teardown?.();
     sockets.restore();
   }
 });
@@ -1124,12 +1137,13 @@ test("a refused background budget shows the live-updates notice with Reload even
   const sockets = installFakeLiveSockets();
   const logged = quietConsoleError();
   const controller = new AbortController();
-  const teardown = await renderSignedIn(async () => ({
-    event_head: "0",
-    kind: "user",
-    login: "alice",
-  }));
+  let teardown: (() => void) | undefined;
   try {
+    teardown = await renderSignedIn(async () => ({
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+    }));
     await waitFor(() => expect(sockets.sockets).toHaveLength(1));
     act(() => sockets.latest().open());
     expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
@@ -1143,7 +1157,7 @@ test("a refused background budget shows the live-updates notice with Reload even
     expect(logged).toHaveBeenCalledTimes(1);
   } finally {
     controller.abort();
-    teardown();
+    teardown?.();
     logged.mockRestore();
     pillHook.mockRestore();
     sockets.restore();
@@ -1153,19 +1167,20 @@ test("a refused background budget shows the live-updates notice with Reload even
 test("a live socket refused once the person is signed out takes the page to sign-in", async () => {
   const sockets = installFakeLiveSockets();
   let signedIn = true;
-  const teardown = await renderSignedIn(async () => {
-    if (!signedIn) throw new ApiError(401, { error: "unauthorized" });
-    return { event_head: "0", kind: "user", login: "alice" };
-  });
-  await waitFor(() => expect(sockets.sockets).toHaveLength(1));
+  let teardown: (() => void) | undefined;
   try {
+    teardown = await renderSignedIn(async () => {
+      if (!signedIn) throw new ApiError(401, { error: "unauthorized" });
+      return { event_head: "0", kind: "user", login: "alice" };
+    });
+    await waitFor(() => expect(sockets.sockets).toHaveLength(1));
     act(() => sockets.latest().open());
     signedIn = false;
     // Dispatch ends the socket of a caller that no longer resolves; the next handshake is refused.
     act(() => sockets.latest().drop(1008));
     await screen.findByRole("link", { name: "Sign in with Google" });
   } finally {
-    teardown();
+    teardown?.();
     sockets.restore();
   }
 });

@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -558,60 +557,16 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 	}
 }
 
-// field is one key=value pair of a line slog's text handler wrote.
+// field is one key=value pair a row expects an access-log line to carry.
 type field struct{ key, value string }
 
-// fieldsOf is every key=value pair of line, in the order the line holds them, each value as the
-// line was given it: a value the handler quoted (one that holds a space, an = or a quote) is read
-// unquoted. A line it cannot read so fails t.
-func fieldsOf(t *testing.T, line string) []field {
-	t.Helper()
-	var fields []field
-	for rest := line; rest != ""; {
-		key, after, found := strings.Cut(rest, "=")
-		if !found || key == "" || strings.ContainsAny(key, ` "`) {
-			t.Fatalf("access-log line %q holds no key=value pair at %q", line, rest)
-		}
-		var value string
-		if strings.HasPrefix(after, `"`) {
-			quoted, err := strconv.QuotedPrefix(after)
-			if err != nil {
-				t.Fatalf("access-log line %q holds a quoted value it does not end at %q: %v", line, after, err)
-			}
-			value, _ = strconv.Unquote(quoted)
-			after = after[len(quoted):]
-		} else {
-			end := strings.IndexByte(after, ' ')
-			if end < 0 {
-				end = len(after)
-			}
-			value, after = after[:end], after[end:]
-		}
-		if after != "" && after[0] != ' ' {
-			t.Fatalf("access-log line %q runs on after the value of %s at %q", line, key, after)
-		}
-		fields = append(fields, field{key, value})
-		rest = strings.TrimPrefix(after, " ")
-	}
-	return fields
-}
-
 // keysOf is the keys of fields, in their order.
-func keysOf(fields []field) []string {
+func keysOf(fields []accesslogtest.Field) []string {
 	keys := make([]string, len(fields))
 	for index, field := range fields {
-		keys[index] = field.key
+		keys[index] = field.Key
 	}
 	return keys
-}
-
-// valueOf is the value fields hold under key, and whether they hold key at all.
-func valueOf(fields []field, key string) (string, bool) {
-	at := slices.IndexFunc(fields, func(field field) bool { return field.key == key })
-	if at < 0 {
-		return "", false
-	}
-	return fields[at].value, true
 }
 
 // requireFieldsAfterTimings fails t unless line holds status, elapsed_ms and bytes next to each
@@ -620,7 +575,7 @@ func valueOf(fields []field, key string) (string, bool) {
 // gives it; a want with no value takes any value.
 func requireFieldsAfterTimings(t *testing.T, line string, want ...field) {
 	t.Helper()
-	fields := fieldsOf(t, line)
+	fields := accesslogtest.Fields(t, line)
 	keys := keysOf(fields)
 	status := slices.Index(keys, "status")
 	if status < 0 || !slices.Equal(keys[status:min(status+3, len(keys))], []string{"status", "elapsed_ms", "bytes"}) {
@@ -631,13 +586,17 @@ func requireFieldsAfterTimings(t *testing.T, line string, want ...field) {
 		t.Fatalf("access-log line %q holds no roster_wait_ms", line)
 	}
 	after := fields[timings+1:]
-	if got, wanted := keysOf(after), keysOf(want); !slices.Equal(got, wanted) {
+	wanted := make([]string, len(want))
+	for index, field := range want {
+		wanted[index] = field.key
+	}
+	if got := keysOf(after); !slices.Equal(got, wanted) {
 		t.Errorf("access-log line %q holds %v after roster_wait_ms, want %v", line, got, wanted)
 		return
 	}
 	for index, wanted := range want {
-		if wanted.value != "" && after[index].value != wanted.value {
-			t.Errorf("access-log line %q holds %s=%q, want %q", line, wanted.key, after[index].value, wanted.value)
+		if wanted.value != "" && after[index].Value != wanted.value {
+			t.Errorf("access-log line %q holds %s=%q, want %q", line, wanted.key, after[index].Value, wanted.value)
 		}
 	}
 }
@@ -744,9 +703,6 @@ func TestTheLineNamesTheAnsweringProcessesCommit(t *testing.T) {
 	const forged = "fedcba9876543210fedcba9876543210fedcba98"
 	start := time.Date(2026, time.December, 5, 9, 30, 15, 123_456_789, time.FixedZone("UTC+5", 5*60*60))
 	const startedAt = "2026-12-05T04:30:15.123Z"
-	if !startedAtShape.MatchString(startedAt) {
-		t.Fatalf("the started_at the rows want, %q, is not the shape the line writes", startedAt)
-	}
 	held := func(fake *clocktest.Fake) http.HandlerFunc {
 		return func(http.ResponseWriter, *http.Request) { fake.Advance(1500 * time.Millisecond) }
 	}
@@ -803,7 +759,7 @@ func TestTheLineNamesTheAnsweringProcessesCommit(t *testing.T) {
 				t.Errorf("access-log line %q names %s, a commit no process holds, which the request named", got, forged)
 			}
 			requireFieldsAfterTimings(t, got, row.want...)
-			if elapsed, _ := valueOf(fieldsOf(t, got), "elapsed_ms"); elapsed != "1500" {
+			if elapsed, _ := accesslogtest.Value(accesslogtest.Fields(t, got), "elapsed_ms"); elapsed != "1500" {
 				t.Errorf("access-log line %q holds elapsed_ms=%s, want the 1500 its clock moved while the request ran", got, elapsed)
 			}
 		})
@@ -820,9 +776,9 @@ func TestTheLineNamesTheAnsweringProcessesCommit(t *testing.T) {
 		})).ServeHTTP(httptest.NewRecorder(), request)
 		after := time.Now()
 		got := line(t, logged)
-		fields := fieldsOf(t, got)
+		fields := accesslogtest.Fields(t, got)
 		requireFieldsAfterTimings(t, got, field{"server_commit", commit}, field{key: "started_at"})
-		value, _ := valueOf(fields, "started_at")
+		value, _ := accesslogtest.Value(fields, "started_at")
 		at, err := time.Parse(time.RFC3339Nano, value)
 		if !startedAtShape.MatchString(value) || err != nil || at.Before(before) || at.After(after) {
 			t.Errorf("a refused request's line %q holds started_at=%q, want RFC 3339 in UTC with milliseconds, between %s and %s", got,
