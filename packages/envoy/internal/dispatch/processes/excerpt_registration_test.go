@@ -190,7 +190,6 @@ func TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing
 				processestest.DeregisterMainProcess(t, database)
 			}
 
-			// Two live head processes alone.
 			live, err := Live(ctx, database.Pool)
 			if err != nil {
 				t.Fatalf("Live with two head processes: %v", err)
@@ -205,14 +204,12 @@ func TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing
 			}
 			requireByRow("two live head processes alone", false)
 
-			// A stale earlier-build process is ignored.
 			staleEarlier := insertEarlierBuildProcess(t, database, time.Hour)
 			requireByRow("two head processes and a stale earlier process", false)
 			if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, staleEarlier); err != nil {
 				t.Fatalf("delete stale earlier process: %v", err)
 			}
 
-			// A live earlier-build process flips Live and ExcerptsOwedByRow.
 			liveEarlier := insertEarlierBuildProcess(t, database, 0)
 			if got := liveProcess(t, database, liveEarlier); got.ExcerptsOwedByDocument {
 				t.Errorf("live earlier process %s ExcerptsOwedByDocument = true, want false", liveEarlier)
@@ -227,11 +224,11 @@ func TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing
 	}
 }
 
-// TestExcerptRegistrationAtomicAdmitDeregisterAndPruneWithRollback checks that admit, deregister,
-// and prune each update server_processes and server_process_excerpts_owed_by_document atomically:
-// commit applies both rows, and rolling back any of the three preserves the pre-transaction state
-// of both tables, on both fresh and upgraded schemas.
-func TestExcerptRegistrationAtomicAdmitDeregisterAndPruneWithRollback(t *testing.T) {
+// TestExcerptRegistrationRollbackKeepsBothRowsAndCommitWritesOrDeletesBoth checks, on both fresh
+// and upgraded schemas, that a rolled-back admission, deregistration or prune leaves both of a
+// process's rows (server_processes and server_process_excerpts_owed_by_document) as they were, and
+// that a committed one writes or deletes both.
+func TestExcerptRegistrationRollbackKeepsBothRowsAndCommitWritesOrDeletesBoth(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
@@ -244,7 +241,6 @@ func TestExcerptRegistrationAtomicAdmitDeregisterAndPruneWithRollback(t *testing
 				processestest.DeregisterMainProcess(t, database)
 			}
 
-			// 1. Admission transaction rollback writes neither server_processes nor registration row.
 			rolledBackID := uuid.NewString()
 			rolledBack(t, database, func(tx pgx.Tx) {
 				if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
@@ -262,7 +258,7 @@ func TestExcerptRegistrationAtomicAdmitDeregisterAndPruneWithRollback(t *testing
 				t.Fatalf("rolled-back admit left rows for %s: process=%t registration=%t", rolledBackID, process, registration)
 			}
 
-			// 2. Register two head processes on a held fake clock so heartbeats do not race aging.
+			// Register two head processes on a held fake clock so heartbeats do not race aging.
 			heldClock := clocktest.New(time.Now())
 			procA := mustRegisterHolding(t, database, "head-a", processestest.MainProcessSigningKey, heldClock)
 			procB := mustRegisterHolding(t, database, "head-b", processestest.MainProcessSigningKey, heldClock)
@@ -272,7 +268,6 @@ func TestExcerptRegistrationAtomicAdmitDeregisterAndPruneWithRollback(t *testing
 				}
 			}
 
-			// 3. Deregister rollback preserves both rows; real Deregister deletes both rows.
 			rolledBack(t, database, func(tx pgx.Tx) {
 				if err := deregister(ctx, tx, procA.ID); err != nil {
 					t.Fatalf("deregister in rollback tx: %v", err)
@@ -295,7 +290,6 @@ func TestExcerptRegistrationAtomicAdmitDeregisterAndPruneWithRollback(t *testing
 				t.Fatalf("Deregister of procA affected procB %s: process=%t registration=%t", procB.ID, process, registration)
 			}
 
-			// 4. Prune rollback preserves both rows; real prune deletes both rows.
 			ageHeartbeat(t, database, procB.ID, PruneAge+time.Second)
 
 			rolledBack(t, database, func(tx pgx.Tx) {
