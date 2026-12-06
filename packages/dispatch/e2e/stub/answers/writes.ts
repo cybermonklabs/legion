@@ -110,6 +110,17 @@ export const WRITES_TABLE: WritesTable = {
     ],
   },
 
+  "POST /api/v1/search-records/{id}/opened-hits": {
+    changes: [
+      // Inserts one row of `search_opened_hits` for the caller's own search record and appends
+      // no event (201 the stored hit):
+      // packages/envoy/internal/dispatch/api/search_opened_hits.go:56-70,90-128
+      // The search records' read carries each record's opened hits, oldest first:
+      // packages/envoy/internal/dispatch/api/search_records_read.go:198,507-511,516
+      { route: "/api/v1/search-records", bind: {} },
+    ],
+  },
+
   "POST /api/v1/issues/{key}/comments": {
     changes: [
       // Inserts the comment row on `{key}`:

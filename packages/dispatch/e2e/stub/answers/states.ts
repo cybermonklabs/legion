@@ -17,6 +17,13 @@ import { navBadgeState, navState } from "./states/nav";
 import { planTabState } from "./states/plan-tab";
 import { polishState } from "./states/polish";
 import {
+  projectBandsState,
+  projectFilterState,
+  projectLongTitleState,
+  projectPhoneState,
+  projectReferencesState,
+} from "./states/project";
+import {
   buildPollState,
   proofAgentStateState,
   proofCommentCitingState,
@@ -25,6 +32,7 @@ import {
   proofThreadReadState,
 } from "./states/proof";
 import { readbackState } from "./states/readback";
+import { searchGroupState, searchPhoneState, searchState } from "./states/search";
 import { shellState, shellWhoamiFaultState } from "./states/shell";
 import { smokeState } from "./states/smoke";
 import { specPrimaryState } from "./states/spec-primary";
@@ -71,6 +79,14 @@ export const states: readonly RegisteredState[] = [
   hoverPreviewState,
   agentNameState,
   agentNameLongState,
+  searchState,
+  searchPhoneState,
+  searchGroupState,
+  projectPhoneState,
+  projectFilterState,
+  projectReferencesState,
+  projectBandsState,
+  projectLongTitleState,
 ];
 
 export const statesById: ReadonlyMap<string, RegisteredState> = new Map(

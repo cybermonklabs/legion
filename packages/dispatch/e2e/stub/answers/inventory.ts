@@ -12,8 +12,10 @@ import { leafMarksInventory } from "./inventory/leaf-marks";
 import { navInventory } from "./inventory/nav";
 import { planTabInventory } from "./inventory/plan-tab";
 import { polishInventory } from "./inventory/polish";
+import { projectInventory } from "./inventory/project";
 import { proofInventory } from "./inventory/proof";
 import { readbackInventory } from "./inventory/readback";
+import { searchInventory } from "./inventory/search";
 import { shellInventory } from "./inventory/shell";
 import { smokeInventory } from "./inventory/smoke";
 import { specPrimaryInventory } from "./inventory/spec-primary";
@@ -46,6 +48,8 @@ export const inventory: readonly InventoryEntry[] = [
   ...threadsOrderInventory,
   ...hoverPreviewInventory,
   ...agentNameInventory,
+  ...searchInventory,
+  ...projectInventory,
 ];
 
 function buildInventoryIndex(

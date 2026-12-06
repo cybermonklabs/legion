@@ -37,9 +37,23 @@ export function buildRequestUrl(
 /** Query parameters the table run sends on named reads whose default query omits rows changed by
  *  a write in `WRITES_TABLE` (e.g. `GET /api/v1/me/replies` defaults to `kind=reply` alone,
  *  omitting agent replies written by `PUT /api/v1/me/agents/{session_id}/state`,
- *  `packages/envoy/internal/dispatch/api/replies.go:395-397`). */
-export const NAMED_READ_QUERIES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+ *  `packages/envoy/internal/dispatch/api/replies.go:395-397`), or that the server refuses without
+ *  them. A function is given the time the run planned its reads at, so the reads before and after
+ *  one write send one query. */
+export const NAMED_READ_QUERIES: Readonly<
+  Record<
+    string,
+    Readonly<Record<string, string>> | ((now: Date) => Readonly<Record<string, string>>)
+  >
+> = {
   "/api/v1/me/replies": { kind: "reply,agent" },
+  // Refused without `from` and `to` at most 24 hours apart
+  // (packages/envoy/internal/dispatch/api/route_api_v2_search-records+get.go:16-22), so the run
+  // reads the hour either side of its plan, which holds the state's searches and the write.
+  "/api/v1/search-records": (now) => ({
+    from: new Date(now.getTime() - 3_600_000).toISOString(),
+    to: new Date(now.getTime() + 3_600_000).toISOString(),
+  }),
 };
 
 export interface PlannedTableReads {
@@ -57,7 +71,8 @@ export interface PlannedTableReads {
 export function planTableNamedReads(
   line: WriteLine,
   request: GuardRequest,
-  relations: StateRelations
+  relations: StateRelations,
+  now: Date = new Date()
 ): PlannedTableReads {
   if (line.effect.changes === "nothing") {
     return { preReads: [], answerBound: [] };
@@ -86,7 +101,8 @@ export function planTableNamedReads(
       const dedupeKey = `${item.template}\0${concretePath}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
-      const query = NAMED_READ_QUERIES[item.template];
+      const named = NAMED_READ_QUERIES[item.template];
+      const query = typeof named === "function" ? named(now) : named;
       preReads.push(
         query === undefined
           ? { template: item.template, path: concretePath }

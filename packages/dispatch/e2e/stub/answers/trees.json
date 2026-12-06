@@ -2068,6 +2068,79 @@
       ]
     }
   },
+  "project-comment-body": {
+    "reading": "DisplayBody",
+    "markdown": "See dispatch://CORE/artifact/design-notes",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "See dispatch://CORE/artifact/design-notes"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "project-notes-name": {
+    "reading": "DisplayLatest",
+    "markdown": "Design notes",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Design notes"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "project-notes-text": {
+    "reading": "DisplayLatest",
+    "markdown": "See dispatch://{{relatedKey}}/artifact/diagram\n",
+    "tokens": ["relatedKey"],
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "See dispatch://{{relatedKey}}/artifact/diagram"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "project-source-excerpt": {
+    "reading": "DisplayLatest",
+    "markdown": "See dispatch://CORE/artifact/design-notes",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "See dispatch://CORE/artifact/design-notes"
+            }
+          ]
+        }
+      ]
+    }
+  },
   "proof-citing-comment": {
     "reading": "DisplayBody",
     "markdown": "Follows dispatch://{{citedKey}}.",
@@ -2117,6 +2190,233 @@
             {
               "type": "text",
               "text": "Read-back check comment."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "search-ask-answer": {
+    "reading": "DisplayLatest",
+    "markdown": "Keep the astrolabe on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and the instrument's serial number, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Keep the astrolabe on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and the instrument's serial number, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "search-ask-snippet": {
+    "reading": "DisplaySnippetJSON",
+    "markdown": "Where does the astrolabe live between voyages? On the chart table In the captain's cabin Keep the astrolabe on the chart table during",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Where does the "
+            },
+            {
+              "type": "text",
+              "text": "astrolabe",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " live between voyages? On the chart table In the captain's cabin Keep the "
+            },
+            {
+              "type": "text",
+              "text": "astrolabe",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " on the chart table during"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "search-comment-body": {
+    "reading": "DisplayBody",
+    "markdown": "Move the astrolabe diagram.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Move the astrolabe diagram."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "search-comment-snippet": {
+    "reading": "DisplaySnippetJSON",
+    "markdown": "Move the astrolabe diagram.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Move the "
+            },
+            {
+              "type": "text",
+              "text": "astrolabe",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " diagram."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "search-document-snippet": {
+    "reading": "DisplaySnippetJSON",
+    "markdown": "# Instruments\n\nThe astrolabe measures altitude. Every astrolabe is brass.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Instruments"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The "
+            },
+            {
+              "type": "text",
+              "text": "astrolabe",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " measures altitude. Every "
+            },
+            {
+              "type": "text",
+              "text": "astrolabe",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " is brass."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "search-group-snippet": {
+    "reading": "DisplaySnippetJSON",
+    "markdown": "Conversation view",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Conversation",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " view"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "search-issue-snippet": {
+    "reading": "DisplaySnippetJSON",
+    "markdown": "Navigation instruments",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Navigation instruments"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "search-option-chart": {
+    "reading": "DisplayLatest",
+    "markdown": "On the chart table",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "On the chart table"
             }
           ]
         }

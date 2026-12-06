@@ -12,7 +12,9 @@ import { leafMarksRows } from "./rows/leaf-marks";
 import { navRows } from "./rows/nav";
 import { planTabRows } from "./rows/plan-tab";
 import { polishRows } from "./rows/polish";
+import { projectRows } from "./rows/project";
 import { readbackRows } from "./rows/readback";
+import { searchRows } from "./rows/search";
 import { shellRows } from "./rows/shell";
 import { smokeRows } from "./rows/smoke";
 import { specPrimaryRows } from "./rows/spec-primary";
@@ -44,6 +46,8 @@ export const rows: readonly RowSpec[] = [
   ...threadsOrderRows,
   ...hoverPreviewRows,
   ...agentNameRows,
+  ...searchRows,
+  ...projectRows,
 ];
 
 /** Lookup key for one row by spec file basename and exact test title. */

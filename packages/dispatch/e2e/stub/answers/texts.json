@@ -359,5 +359,67 @@
     "name": "agent-name-long-reply",
     "markdown": "Reply turn",
     "reading": "DisplayBody"
+  },
+  {
+    "name": "search-issue-snippet",
+    "markdown": "Navigation instruments",
+    "reading": "DisplaySnippetJSON"
+  },
+  {
+    "name": "search-document-snippet",
+    "markdown": "# Instruments\n\nThe \ue000astrolabe\ue001 measures altitude. Every \ue000astrolabe\ue001 is brass.\n",
+    "reading": "DisplaySnippetJSON"
+  },
+  {
+    "name": "search-comment-snippet",
+    "markdown": "Move the \ue000astrolabe\ue001 diagram.",
+    "reading": "DisplaySnippetJSON",
+    "snippet_mode": "DisplayBody"
+  },
+  {
+    "name": "search-ask-snippet",
+    "markdown": "Where does the \ue000astrolabe\ue001 live between voyages? On the chart table In the captain's cabin Keep the \ue000astrolabe\ue001 on the chart table during",
+    "reading": "DisplaySnippetJSON"
+  },
+  {
+    "name": "search-group-snippet",
+    "markdown": "\ue000Conversation\ue001 view",
+    "reading": "DisplaySnippetJSON"
+  },
+  {
+    "name": "search-comment-body",
+    "markdown": "Move the astrolabe diagram.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "search-ask-answer",
+    "markdown": "Keep the astrolabe on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and the instrument's serial number, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "search-option-chart",
+    "markdown": "On the chart table",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "project-notes-name",
+    "markdown": "Design notes",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "project-notes-text",
+    "markdown": "See dispatch://{{relatedKey}}/artifact/diagram\n",
+    "reading": "DisplayLatest",
+    "tokens": ["relatedKey"]
+  },
+  {
+    "name": "project-comment-body",
+    "markdown": "See dispatch://CORE/artifact/design-notes",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "project-source-excerpt",
+    "markdown": "See dispatch://CORE/artifact/design-notes",
+    "reading": "DisplayLatest"
   }
 ]

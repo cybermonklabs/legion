@@ -17,7 +17,6 @@ import {
   captureFilename,
   fillTemplate,
   format204Capture,
-  NAMED_READ_QUERIES,
   partitionStateEntries,
   planTableNamedReads,
   resolveAnswerBoundReads,
@@ -89,7 +88,7 @@ describe("values-helpers (plan D5, D6, D7)", () => {
     ]);
   });
 
-  test("planTableNamedReads attaches NAMED_READ_QUERIES for /api/v1/me/replies", () => {
+  test("planTableNamedReads sends /api/v1/me/replies with the agent replies too", () => {
     const writeUrl = "http://127.0.0.1:4100/api/v1/me/agents/s1/state";
     const line = findWriteLine(WRITES_TABLE, "PUT", writeUrl);
     expect(line).toBeDefined();
@@ -100,7 +99,21 @@ describe("values-helpers (plan D5, D6, D7)", () => {
       {}
     );
     const repliesRead = planned.preReads.find((r) => r.template === "/api/v1/me/replies");
-    expect(repliesRead?.query).toEqual(NAMED_READ_QUERIES["/api/v1/me/replies"]);
+    expect(repliesRead?.query).toEqual({ kind: "reply,agent" });
+  });
+
+  test("planTableNamedReads reads the search records an hour either side of the plan", () => {
+    const writeUrl = "http://127.0.0.1:4100/api/v1/search-records/sr-1/opened-hits";
+    const line = findWriteLine(WRITES_TABLE, "POST", writeUrl);
+    expect(line).toBeDefined();
+    if (line === undefined) return;
+    const now = new Date("2026-12-06T01:00:00.000Z");
+    const planned = planTableNamedReads(line, { method: "POST", url: writeUrl, body: {} }, {}, now);
+    const recordsRead = planned.preReads.find((r) => r.template === "/api/v1/search-records");
+    expect(recordsRead?.query).toEqual({
+      from: "2026-12-06T00:00:00.000Z",
+      to: "2026-12-06T02:00:00.000Z",
+    });
   });
 
   test("partitionStateEntries orders reads before refused writes before 2xx writes", () => {

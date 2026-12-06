@@ -4,26 +4,23 @@
  *  reference closure an issue's Artifacts tab lists, the status groups and the header's key,
  *  and the width a table row gives a long title.
  *
- *  Each reads what the browser does, so each runs against a recording rather than against a
- *  harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The walk that seeds nine
- *  issues, presses eight filters and creates a document in its editor stayed in
- *  `project.e2e.ts`.
+ *  Each reads what the browser does, so a builder can state every answer it reads and each runs
+ *  against typed answers from the builders in `e2e/stub/answers/` rather than against a harness
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The walk that seeds nine issues,
+ *  presses eight filters and creates a document in its editor stayed in `project.e2e.ts`.
  */
 import { expect, type Locator } from "@playwright/test";
 
-import {
-  createComment,
-  createIssue,
-  createIssueArtifact,
-  createProject,
-  createProjectDocument,
-  patchIssue,
-} from "./api";
 import { chooseDisplay, filterPicker, openFilterPanel, pickFilterOption } from "./filters";
+import type {
+  ProjectBandsScene,
+  ProjectFilterScene,
+  ProjectLongTitleScene,
+  ProjectReferencesScene,
+  ProjectScene,
+} from "./stub/answers/states/project";
 import { stubbed } from "./stub/stub-test";
 import { assertPageFits } from "./unclipped";
-
-const session = { actor: { id: "e2e-project", kind: "session" as const }, as: "agent" as const };
 
 async function expectTouchTarget(locator: Locator): Promise<void> {
   const box = await locator.boundingBox();
@@ -31,60 +28,19 @@ async function expectTouchTarget(locator: Locator): Promise<void> {
 }
 
 /** One labelled issue and one document, for the phone's own fit. */
-const phoneTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const todo = await createIssue({ project: "CORE", title: "Needs attention" });
-  await patchIssue(todo.key, { labels: ["frontend"], status: "todo" });
-  await createProjectDocument("CORE", { content: "# Design notes\n", name: "Design notes" });
-  return { project: "CORE" };
-});
+const phoneTest = stubbed<ProjectScene>();
 
 /** One issue, for the rows that read the filter strip. */
-const filterTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  await createIssue({ project: "CORE", title: "Core work" });
-  return { project: "CORE", query: "x".repeat(1_000) };
-});
+const filterTest = stubbed<ProjectFilterScene>();
 
 /** A document citing an artifact of another issue, and a comment citing the document. */
-const referencesTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Reference source" });
-  const related = await createIssue({ project: "CORE", title: "Referenced artifact" });
-  await createIssueArtifact(issue.key, {
-    content: "See dispatch://CORE/artifact/design-notes",
-    name: "Source doc",
-  });
-  await createIssueArtifact(related.key, { content: "diagram", name: "Diagram" });
-  await createProjectDocument("CORE", {
-    content: `See dispatch://${related.key}/artifact/diagram`,
-    name: "Design notes",
-  });
-  await createComment(issue.key, { body: "See dispatch://CORE/artifact/design-notes" }, session);
-  return { issue: issue.key };
-});
+const referencesTest = stubbed<ProjectReferencesScene>();
 
 /** One open issue and one closed, so the Done band has something to open. */
-const bandsTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const open = await createIssue({ project: "CORE", title: "Still open" });
-  await patchIssue(open.key, { status: "in_progress" });
-  const shipped = await createIssue({ project: "CORE", title: "Already shipped" });
-  await patchIssue(shipped.key, { status: "done" });
-  return { project: "CORE", shipped: shipped.key };
-});
+const bandsTest = stubbed<ProjectBandsScene>();
 
 /** One issue whose title runs well past a row. */
-const longTitleTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    title:
-      "Smoke rig checkpoints 5 and 7 assert the retired commit-identity and handoff-cleanup design: implementer+ses_identity, Legion-Session trailer, and the reviewer App authoring the .legion/ deletion",
-  });
-  await patchIssue(issue.key, { labels: ["smoke"], priority: 2, status: "todo" });
-  return { issue: issue.key, project: "CORE", title: issue.title };
-});
+const longTitleTest = stubbed<ProjectLongTitleScene>();
 
 // The walk in `project.e2e.ts` is the same work in both projects; this is the one claim the
 // phone viewport can break: the project page fits its screen, and the tabs, filters and document
