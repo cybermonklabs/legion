@@ -280,10 +280,10 @@ func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T
 
 // A look whose newest read of the Verification document holds no answer to read is told so: its
 // task says that read is not usable and why, that the daemon asked for a fresh read, how to read
-// the checks with dispatch results and which of them to run, and never that the document names no
-// check. The task of a decoded read that names no check a look runs keeps the sentence saying so,
-// and a task with checks lists each one, with the commit its result is recorded at, in place of
-// that sentence.
+// the checks with dispatch results, which of them to run and the commit each result is recorded
+// at, and never that the document names no check. The task of a decoded read that names no check
+// a look runs keeps the sentence saying so, and a task with checks lists each one, with the commit
+// its result is recorded at, in place of that sentence.
 func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
@@ -316,7 +316,9 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 			}
 			line := lines[at]
 			for _, want := range []string{"The newest read of the Verification document is not usable", unread, "The daemon asked for a fresh read of the checks.",
-				"`dispatch results --issue LEGION-208`", "after_merge or default_branch check", "names no ci_check"} {
+				"`dispatch results --issue LEGION-208`", "after_merge or default_branch check", "names no ci_check",
+				"Record a production or graph check's result at the commit of the build the live system runs, which holds merge commit merge-43.",
+				"Record any other check's result at a commit of the merge's branch that holds merge commit merge-43."} {
 				if !strings.Contains(line, want) {
 					t.Fatalf("the task's line of a read that is not usable (last %t) = %q, want it to say %q", last, line, want)
 				}

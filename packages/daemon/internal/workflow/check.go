@@ -321,14 +321,15 @@ const checkTaskLead = "Production check of "
 // contract). Where the issue's newest read of its checks is not usable, unread is why (lookChecks:
 // none stored, a read that failed, or an answer that does not decode), and "" otherwise. The task
 // then names that cause in place of the checks, says the daemon asked for a fresh read, and tells
-// the role to read the checks with dispatch results and run each check a look runs. It never says
-// such a read names no check, which it says only of a decoded read that lists none. Then the three
-// verdicts: a pass once each of those checks passes, a fail for a requirement observed as not met,
-// which starts the next change of the issue and goes to no controller (fact 11), and a pending for
-// a requirement still unobserved (fact 10), which on the last look closes the check as not run. It
-// says nothing of a closed issue. Each sentence the task writes itself holds at most 25 words and
-// no semicolon: the bound does not hold for what it quotes verbatim, the issue's title, a wake's
-// detail or a failed read's diagnostic.
+// the role to read the checks with dispatch results, run each check a look runs and record each
+// result at its commit (resultCommit). It never says such a read names no check, which it says
+// only of a decoded read that lists none. Then the three verdicts: a pass once each of those
+// checks passes, a fail for a requirement observed as not met, which starts the next change of
+// the issue and goes to no controller (fact 11), and a pending for a requirement still unobserved
+// (fact 10), which on the last look closes the check as not run. It says nothing of a closed
+// issue. Each sentence the task writes itself holds at most 25 words and no semicolon: the bound
+// does not hold for what it quotes verbatim, the issue's title, a wake's detail or a failed read's
+// diagnostic.
 // For an issue whose spec is a view on an ancestor's requirements, the line after the first says
 // so (viewSentence), as every phase task of the issue does. This text is the one place the look
 // id reaches the role (R3 of dispatch://INFRA-3518): the id is a secret, so no log line carries
@@ -357,6 +358,8 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		fmt.Fprintf(&text, "\nThe newest read of the Verification document is not usable, so this task lists no check. The cause: %s.", unread)
 		fmt.Fprintf(&text, " The daemon asked for a fresh read of the checks. Read the checks yourself with `dispatch results --issue %s`.", issue.Key)
 		text.WriteString(" Run each after_merge or default_branch check it lists that names no ci_check in production, and record each result with dispatch result.")
+		fmt.Fprintf(&text, " Record a production or graph check's result at %s.", resultCommit(dispatch.CheckBlock{Subject: dispatch.CheckSubjectProduction}, merge))
+		fmt.Fprintf(&text, " Record any other check's result at %s.", resultCommit(dispatch.CheckBlock{}, merge))
 	case len(checks) == 0:
 		text.WriteString("\nThe newest read of the Verification document names no check for this look to run.")
 	default:
@@ -367,7 +370,7 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	}
 	text.WriteString("\nDo what the deployment instructions say to reach production and read whether production carries the merge. " +
 		"Then report with the legion tool's handoff_complete, check_opened_at and look_id from this task and a verdict, committing nothing. " +
-		"Report pass once each check above has a result that passes at its commit. " +
+		"Report pass once each check you run has a result that passes at its commit. " +
 		"Report fail for a requirement observed as not met, and record that check's result as a fail with dispatch result. " +
 		"A fail starts the next change of this issue, so send it to no controller. " +
 		"A defect outside this issue still goes as skill://legion-worker/references/findings.md says. " +
