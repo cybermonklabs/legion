@@ -259,3 +259,83 @@ func TestTheRemovalHookRemovesAWrittenDocumentAndAPictureWhole(t *testing.T) {
 		}
 	})
 }
+
+// The test hook's removal states a written document's block nodes gone as a version that dropped
+// each block would state it (refs.RemovedDocumentBlocks), so a typed block and a copy of an ask go
+// as the index pass takes them (refs' planBlockNodes). The document removed holds a decision that
+// holds a reading, and an ask block asking exactly what an ask of another document of the issue
+// asks: its upload states the decision's node of the supertag decision and the reading's of the
+// supertag reading, both live, and its settlement makes the ask block a copy of that ask, whose node
+// states copied_from to the ask while the document opens no ask of its own. Once the hook has
+// removed the document, each typed node is gone under the removal's event, stated by alice, who
+// removed it, and keeps the supertag it held rather than taking the generic block's (refs'
+// heldSupertags); and the ask block's node states no copied_from any more, its newest copied_from
+// tuple retracting the ask under the removal's event and by alice (refs' heldCopiedFrom).
+func TestTheRemovalHookKeepsATypedBlocksSupertagAndRetractsACopysCopiedFrom(t *testing.T) {
+	t.Parallel()
+	// The settlement is held back past the run (pastTheRun), so each document settles when this
+	// test settles the issue (settleIssue), and no settlement of the server's own runs beside it.
+	handler, database, deps := newTestServer(t, testServerOptions{testHooks: true, settle: pastTheRun})
+	documents := deps.Docs.(*docs.Service)
+	issue := createInteractionIssue(t, handler, "TEST", "A copy a test wrote", "# Spec\n\nA passage.\n")
+	owner := "/api/v1/issues/" + issue.Key
+	const shipAsk = ":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
+	uploadDocument(t, handler, owner, "Asks", "# Asks\n\n"+shipAsk)
+	settleIssue(t, documents, issue.Key)
+	source := blockAskID(t, handler, issue.Key, "ship")
+	copied := uploadDocument(t, handler, owner, "A copy", "# Copy\n\n"+
+		"::::decision{#d1}\nWe ship on Monday.\n\n:::reading{#g1}\nThe agent reads Monday as the day it ships.\n:::\n::::\n\n"+
+		shipAsk).Artifact
+	settleIssue(t, documents, issue.Key)
+
+	// The fixture holds what the removal must take: the decision's and the reading's nodes live
+	// under their own supertags, and the ask block's node live and a copy of the other document's
+	// ask. The copy holds no ask row of its own, which the hook's delete would meet as a foreign key
+	// (artifactRemovalClears).
+	blocks := blockNodesOfDocument(t, database, copied.ID)
+	held := make(map[string]graphstore.Node, len(blocks))
+	for _, block := range blocks {
+		held[block.ID] = block
+	}
+	typed := []struct{ id, supertag string }{{"d1", "decision"}, {"g1", "reading"}}
+	for _, block := range typed {
+		if node := held[refs.BlockAddress(copied.RefKey, block.id)]; node.State != graphstore.StateLive || node.Supertag != block.supertag {
+			t.Fatalf("the copy's block %s has a node in state %q of the supertag %q, want a live node of the supertag %q",
+				block.id, node.State, node.Supertag, block.supertag)
+		}
+	}
+	ship := refs.BlockAddress(copied.RefKey, "ship")
+	if node := held[ship]; node.State != graphstore.StateLive {
+		t.Fatalf("the copy's ask block ship has a node in state %q, want a live one", node.State)
+	}
+	if copies := currentTies(t, database, ship, graphstore.TupleCopiedFrom); len(copies) != 1 || copies[0].ToKind != graphstore.KindAsk || copies[0].ToID != source {
+		t.Fatalf("the copy's ask block ship states the copied_from %s, want one, to the ask %s it copies", tuplesText(copies), source)
+	}
+	var rows int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where block_artifact_id = $1`, copied.ID).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("the copy holds %d asks of its own (%v), want none: its ask block is a copy of %s", rows, err, source)
+	}
+
+	if response := removeWithTheHook(t, handler, copied.ID); response.Code != http.StatusNoContent || response.Body.Len() != 0 {
+		t.Fatalf("the hook's removal of the copy: status=%d body=%s, want 204 and no body", response.Code, response.Body.String())
+	}
+	assertRemovedWhole(t, handler, database, issue.Key, copied)
+	removed := artifactEvent(t, database, "artifact.removed", copied.ID)
+	requireBlockNodesGone(t, database, blocks, removed)
+	for _, block := range typed {
+		requireSupertag(t, database, refs.BlockAddress(copied.RefKey, block.id), block.supertag)
+	}
+	if copies := currentTies(t, database, ship, graphstore.TupleCopiedFrom); len(copies) != 0 {
+		t.Errorf("the removed copy's ask block ship still states the copied_from %s, want none", tuplesText(copies))
+	}
+	history, err := graphstore.History(context.Background(), database.Pool, refs.BlockNodeKind, ship, graphstore.TupleCopiedFrom)
+	if err != nil || len(history) == 0 {
+		t.Fatalf("read the copied_from history of the copy's ask block ship: %d tuple(s), %v", len(history), err)
+	}
+	newest := history[len(history)-1]
+	if newest.Asserted || newest.ToKind != graphstore.KindAsk || newest.ToID != source {
+		t.Errorf("the newest copied_from tuple of the copy's ask block ship is %s, want the retraction of the ask %s",
+			tuplesText([]graphstore.Tuple{newest}), source)
+	}
+	requireCaused(t, "the newest copied_from tuple of the copy's ask block ship", newest, "alice", removed)
+}
