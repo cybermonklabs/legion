@@ -541,9 +541,10 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/daemon/internal/record/store.go#record.*Postgres.MoveKeptClaims: update table":      {},
 	"packages/daemon/internal/store/kept_decisions.go#store.tellKeptDecisions: delete from table": {},
 	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table":   {},
-	// The advance of a boot fill's cursor and done flag (cursorFill.batch) over its own progress
-	// row: priority_members_fill or issue_resolved_fill, neither of them projected.
-	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*cursorFill.batch: update f.table": {},
+	// The advance of a boot fill's cursor and done flag (CursorFill.batch) over its own progress
+	// row: priority_members_fill, priority_members_fields_fill or issue_resolved_fill, none of them
+	// projected.
+	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*CursorFill.batch: update f.table": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
 	// each migration it applies and fills the identity of a row an earlier runner wrote; its test

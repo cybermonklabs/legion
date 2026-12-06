@@ -267,7 +267,7 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		Options: []model.AskOption{{Label: "yes"}, {Label: "no"}}, Urgency: "med", State: "open", CreatedAt: made}
 	w.exec(`insert into asks (id, issue_key, author, question, options, created_at) values ($1, 'ASOF-1', $2, 'Ship it?', $3, $4)`,
 		askID, w.encode(ask.Author), w.encode(ask.Options), made)
-	w.event(issueOwned(key), "ask.opened", ask.Author, model.NewAskEventPayload(ask, model.ReferenceChanges{}), made)
+	w.event(issueOwned(key), "ask.opened", ask.Author, model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""), made)
 	w.exec(`insert into ask_followers (ask_id, session_id, since) values ($1, 's-1', $2)`, askID, made)
 	// The ask's node holds its answer state, a tuple, which the graph_tuples shadow gives at no
 	// cut.
