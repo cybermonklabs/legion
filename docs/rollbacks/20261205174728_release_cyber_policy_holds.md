@@ -7,3 +7,5 @@ begin;
 delete from schema_version where version = 20261205174728;
 commit;
 ```
+
+A rollback of a store that the release that clears the cyber-policy holds (dispatch://LINUX-2309) migrated, one that recorded `20261205174728_release_cyber_policy_holds`, runs the way back in the header of `20261205174728_release_cyber_policy_holds.up.sql` ([`docs/rollbacks/20261205174728_release_cyber_policy_holds.md`](20261205174728_release_cyber_policy_holds.md)), the last paragraph of that header, before the line of [`20261205154717_claim_starting_since`](20261205154717_claim_starting_since.md)'s, with every daemon of the database stopped, since it stands above `20261205154717_claim_starting_since` and every migration below: it changes no row and deletes that version's row alone.

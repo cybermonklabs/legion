@@ -447,12 +447,14 @@ emitted from is not named here: a change to it is judged by envoy-go-build's
 ## guide_layout_files: The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
 
 The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
-the README among them, that scripts/semantic-line-breaks.guides.test.ts reads, the checker it
-spawns and the test itself: the guide-layout step's filter, guide_layout, is them, and the
-tooling-checks job's filter names them too, since a job's `if:` tests one changes output and that
-step runs in no job the tooling_checks filter did not select. No other step of the job reads a
-guide, a testing page or a rollback file, so the step's own gate is what keeps it off every other
-change.
+the README among them, and every docs/rollbacks/sections/*.md page, that
+scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test itself, and
+the rollback layout tests and the Git tests of the carry command that the step runs beside it,
+with their shared fixtures, the layout module and the carry command: the guide-layout step's
+filter, guide_layout, is them, and the tooling-checks job's filter names them too, since a job's
+`if:` tests one changes output and that step runs in no job the tooling_checks filter did not
+select. No other step of the job reads a guide, a testing page or a rollback file, so the step's
+own gate is what keeps it off every other change.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 
@@ -526,11 +528,10 @@ The guide-layout step's own files: its gate is the guide_layout filter, and a gu
 change has to select this job for it, since a job's `if:` tests one changes output and a
 step gate decides nothing in a job that was not selected.
 
-## guide_layout: The guides' layout step of the tooling-checks job (ci-job-test.yaml's
+## guide_layout: Guide layout and rollback carry tests
 
-The guides' layout step of the tooling-checks job (ci-job-test.yaml's
-"Check the guides' semantic line breaks"), gated on exactly the files that step
-reads, which the guide_layout_files group holds and the job's own filter names too.
+The tooling-checks job's guide layout and rollback carry tests run in `ci-job-test.yaml`.
+The `guide_layout_files` group lists the files the step reads and the job's filter selects them.
 The job's other steps read none of the guides, so a run that changed none of them skips
 that step.
 

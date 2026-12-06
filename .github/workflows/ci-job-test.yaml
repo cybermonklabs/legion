@@ -745,16 +745,19 @@ jobs:
           # shellcheck disable=SC2046 # the file is the package list, split on purpose
           .github/scripts/release-push.sh fold-check $(<.github/changelog-packages)
 
-      # The guides' own layout, in this job because it installs Bun's dependencies, which the
-      # test's Markdown parser needs (`scripts/semantic-line-breaks.guides.test.ts#mdast-util-from-markdown`). The
-      # step has a filter of its own, guide_layout, naming the repository guides, every
-      # docs/testing/*.md rule and every docs/rollbacks/*.md file, the README among them, that the
-      # test reads, and the checker it spawns, so a run that changed none of them skips this step.
+      # The guides' own layout and the rollback layout and carry tests, in this job because it
+      # installs Bun's dependencies, which the guides test's Markdown parser needs
+      # (`scripts/semantic-line-breaks.guides.test.ts#mdast-util-from-markdown`). The step has a
+      # filter of its own, guide_layout, naming the repository guides, every docs/testing/*.md rule
+      # and every docs/rollbacks/*.md and docs/rollbacks/sections/*.md file, the README among them,
+      # that the guides test reads, the checker it spawns, and the rollback layout module, the carry
+      # command and the tests and fixtures that hold them, so a run that changed none of them skips
+      # this step.
       # No other step of this job reads one of those Markdown files; the typecheck below compiles
       # the checker and its tests.
-      - name: Check the guides' semantic line breaks
+      - name: Check guide layout and rollback carry
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"guide_layout"')
-        run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks-guides bun test scripts/semantic-line-breaks.guides.test.ts
+        run: .github/scripts/bun_test_run.py scripts-guide-layout-and-rollback-carry bun test scripts/semantic-line-breaks.guides.test.ts scripts/kubernetes-rollback-layout.test.ts scripts/kubernetes-guide-entries.test.ts
 
       # scripts/tsconfig.guide-layout.json, the project the quality report reads too, includes the
       # checker and its tests.
