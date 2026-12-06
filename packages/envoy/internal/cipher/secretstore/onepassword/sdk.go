@@ -102,7 +102,7 @@ var sdkDeniedWords = []string{"forbidden", "permission", "unauthorized", "not au
 const sdkNotActive = "item is not in an active state"
 
 // sdkStale is the words of the SDK's refusal of a Put naming an older Version than the item's
-// (ErrStale), which ItemsPut answered in full against the test vault on 2026-11-30: "invalid user
+// (ErrStale), which ItemsPut answered in full against the test vault, at SDK v0.4.1: "invalid user
 // input: encountered the following errors: The submitted item is not up to date. Refetch the item
 // and retry the request."
 const sdkStale = "the submitted item is not up to date"

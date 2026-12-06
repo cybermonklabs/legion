@@ -19,8 +19,8 @@
 #   gcp          -tags gcplive ./internal/cipher/secretstore/gcp/, 10m (go test's own default)
 #                BROKER_GCP_LIVE_PROJECT, BROKER_GCP_LIVE_KMS_KEY
 #   onepassword  -tags onepasswordlive ./internal/cipher/secretstore/onepassword/, 30m: the store
-#                contract waits out the store's six-minute read lag, and the run took 907 s on
-#                2026-12-06, past the 10m default
+#                contract waits out the store's six-minute read lag, and a run against the test
+#                vault took 907 s, past the 10m default
 #                BROKER_ONEPASSWORD_LIVE_VAULT (a test vault's id; the tests refuse the vault named
 #                Agent), OP_SERVICE_ACCOUNT_TOKEN (a token that may write that vault),
 #                OP_SERVICE_ACCOUNT_TOKEN_READONLY (one that may only read it), and op on PATH

@@ -266,7 +266,7 @@ func TestTheSDKsRefusalOfAReadOnlyWriteIsADenial(t *testing.T) {
 }
 
 // sdkStaleRefusal is the SDK's whole answer to a Put naming an older Version than the item's, as
-// ItemsPut answered it in the test vault on 2026-11-30: a plain-text error.
+// ItemsPut answered it in the test vault at SDK v0.4.1: a plain-text error.
 const sdkStaleRefusal = "invalid user input: encountered the following errors: The submitted item is not up to date. Refetch the item and retry the request."
 
 // TestTheSDKsRefusalOfAStaleWriteIsTagsChanged: 1Password's refusal of a Put naming an older

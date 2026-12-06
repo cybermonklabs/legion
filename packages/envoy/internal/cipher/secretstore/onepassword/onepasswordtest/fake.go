@@ -35,8 +35,8 @@ type Fake struct {
 	// Now is the clock of the items' CreatedAt and UpdatedAt, time.Now where nil. Set it before the
 	// first call.
 	Now func() time.Time
-	// TakesStale makes the fake take a write naming an older Version than the item's, as op does
-	// (measured against the test vault on 2026-11-30), where the SDK client answers 1Password's
+	// TakesStale makes the fake take a write naming an older Version than the item's, as op
+	// 2.41.1 does (measured against the test vault), where the SDK client answers 1Password's
 	// refusal of it (onepassword.ErrStale). Set it before the first call.
 	TakesStale bool
 
