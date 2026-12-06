@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The live tests run on a table shaped as claims is for its reads: its key columns and the indexes
@@ -718,6 +719,66 @@ func TestAnotherBackendCannotMoveAParallelMeasurement(t *testing.T) {
 			t.Fatalf("a parallel measurement beside a connected backend %d did not fail naming it: %q", pid, failures)
 		}
 	})
+}
+
+// VACUUM (ANALYZE), ANALYZE and VACUUM (FREEZE, INDEX_CLEANUP ON) of claims, each run from another
+// backend that then disconnects, each after a delete and a non-HOT update left dead rows and dead
+// index entries for it, leave the shared counters the Meter reads (countersSQL) as they were,
+// while one read of claims from another backend moves them. otherBackends leaves autovacuum
+// workers out on this ground, so a PostgreSQL whose vacuum or analyze moves them fails here.
+func TestVacuumAndAnalyzeMoveNoCounterTheMeterReads(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn := Copy(t, pointTemplate(t))
+	pool := onePool(t, dsn, nil)
+	// fromAnotherBackend runs sql on a connection of its own, closes it, and waits until its
+	// backend has left pg_stat_activity: a backend writes its counts to the shared statistics as
+	// it exits, before it leaves pg_stat_activity.
+	fromAnotherBackend := func(sql string) {
+		t.Helper()
+		other, err := pgx.Connect(ctx, plainURL(t, dsn))
+		if err != nil {
+			t.Fatalf("connect the other backend: %v", err)
+		}
+		pid := other.PgConn().PID()
+		if _, err := other.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		if err := other.Close(ctx); err != nil {
+			t.Fatalf("close the other backend: %v", err)
+		}
+		testwait.Eventually(t, fmt.Sprintf("backend %d to leave pg_stat_activity", pid), func() bool {
+			var connected bool
+			if err := pool.QueryRow(ctx, "select exists (select from pg_stat_activity where pid = $1)", pid).Scan(&connected); err != nil {
+				t.Fatal(err)
+			}
+			return !connected
+		})
+	}
+	// shared is the relation's shared rows read, heap rows fetched and index searches.
+	shared := func() [3]int64 {
+		t.Helper()
+		c, err := sample(ctx, pool, "claims")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return [3]int64{c.sharedReturned, c.sharedFetched, c.sharedSearches}
+	}
+	for _, maintenance := range []string{"vacuum (analyze) claims", "analyze claims", "vacuum (freeze, index_cleanup on) claims"} {
+		fromAnotherBackend(`delete from claims where token in (select token from claims order by token limit 1000);
+			update claims set tree = tree || '.' where token in (select token from claims order by token desc limit 1000)`)
+		before := shared()
+		fromAnotherBackend(maintenance)
+		if after := shared(); after != before {
+			t.Errorf("%s from another backend moved the shared rows read, heap rows fetched and index searches of claims from %v to %v",
+				maintenance, before, after)
+		}
+	}
+	before := shared()
+	fromAnotherBackend("select count(*) from claims where project = 'p'")
+	if after := shared(); after == before {
+		t.Fatalf("a read of claims from another backend left the shared counters at %v: this test cannot see a backend's counts", after)
+	}
 }
 
 // plainURL is dsn, a URL Copy answers, without the pool keys pgx.Connect refuses.

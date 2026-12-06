@@ -329,6 +329,15 @@ func parameters(sql string) int {
 // migration's analyze reads again, plan from the same statistics; from a sample of 30,000 rows the
 // read of every claim planned an index scan on one copy, 37,700 shared blocks a call, and a
 // sequential scan on the other, 18,000 (builds Job infra-7786-cd-measured-gv8vm).
+//
+// Before the seed's vacuum full and analyze it sets every table of the database, as that
+// database's catalog lists them, out of autovacuum's reach, with its TOAST table
+// (withoutAutovacuum), so no autovacuum worker vacuums or analyzes one during the run: a vacuum
+// would set visibility map bits, and an analyze replace statistics, on one copy and not the
+// other. The copies pgplan.Copy makes with this database as their template keep the options, and
+// so does the migration's rewrite of claims. An autovacuum worker still connects to each database
+// once each autovacuum_naptime, and pgplan's meter leaves it out of the backends that fail a
+// parallel measurement.
 func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int) {
 	t.Helper()
 	ctx := context.Background()
@@ -336,7 +345,7 @@ func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int)
 	if _, err := st.pool.Exec(ctx, seed); err != nil {
 		t.Fatalf("seed ten times production's claims: %v", err)
 	}
-	for _, statement := range []string{"alter table claims set (fillfactor = 70)", "vacuum full claims",
+	for _, statement := range []string{withoutAutovacuum, "alter table claims set (fillfactor = 70)", "vacuum full claims",
 		"alter table claims alter column failure set statistics 1000", "analyze claims"} {
 		if _, err := st.pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -351,6 +360,20 @@ func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int)
 	}
 	return dsn, st, counts
 }
+
+// withoutAutovacuum sets autovacuum_enabled = false on every table and materialized view of the
+// database it runs in, as that database's catalog lists them, and toast.autovacuum_enabled = false,
+// which PostgreSQL sets on the relation's TOAST table and takes and ignores where it has none.
+const withoutAutovacuum = `do $$
+declare
+	relation regclass;
+begin
+	for relation in select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where c.relkind in ('r', 'm') and n.nspname not in ('pg_catalog', 'information_schema')
+	loop
+		execute format('alter table %s set (autovacuum_enabled = false, toast.autovacuum_enabled = false)', relation);
+	end loop;
+end $$`
 
 // claimsPages is the heap pages of claims in st's database, read through st's own pool, which no
 // meter records.
@@ -483,7 +506,9 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // The problem statements and each statement whose texts this change writes, main's and the new
 // one, measured on a test Postgres seeded with ten times production's claims: shared hits, shared
 // reads, rows read and heap rows fetched (pgplan's counters) and time a call, each in the plan
-// PostgreSQL chooses; and the time this change's migration takes on that seed. main's statements
+// PostgreSQL chooses; and the time this change's migration takes on that seed. No autovacuum
+// worker vacuums or analyzes a table of the seed or of a copy of it, so no copy's visibility map
+// or statistics move during the run (seededBeforeClaimsReads). main's statements
 // run on main's storage and indexes, a copy of the seeded database before the migration, with the
 // values the new statement was sent with (the leading ones a shorter text takes). A main statement
 // whose text at main holds a part the walk could not read, or that has several texts, cannot be

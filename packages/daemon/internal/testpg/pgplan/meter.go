@@ -34,7 +34,11 @@
 // savepoint and reads pg_stat_activity again, so no backend that connects later reads the
 // relation before the last sample. Where another backend is connected it takes no lock and counts
 // from its own transaction's counters, which are exact for a plan that launches no worker; an
-// execution there that launched workers fails, naming the statement and those backends.
+// execution there that launched workers fails, naming the statement and those backends. An
+// autovacuum worker is not one of them: the autovacuum launcher starts one in each database that
+// has seen activity once each autovacuum_naptime, whatever its tables' options, and its vacuum and
+// analyze move none of the counters the Meter reads, and none works on the relation under the lock
+// (otherBackends).
 //
 // A statement that writes the relation is measured on a database of its own (WritesOn), a copy of
 // the seeded template, in a transaction that first replays the statements the store's transaction
@@ -91,7 +95,8 @@ type Measurement struct {
 	// LeaderRowsRead is RowsRead as this backend's own transaction counters give it, without its
 	// workers' reads, which a parallel execution's RowsRead adds.
 	LeaderRowsRead int64
-	// Workers is the workers the execution launched; Isolated whether it ran under the lock.
+	// Workers is the workers the execution launched; Isolated whether it ran under the lock with
+	// no backend connected that can move the counters (otherBackends).
 	Workers  int64
 	Isolated bool
 	// ExecutionTime is the plan's Execution Time, in milliseconds.
@@ -436,14 +441,21 @@ func updateCounts(ctx context.Context, q queryer, relation string) (updated, hot
 	return updated, hot, err
 }
 
-// otherBackends names each backend connected to this database but this one, as pg_stat_activity
-// gives it after its snapshot is cleared.
+// otherBackends names each backend connected to this database but this one and its autovacuum
+// workers, as pg_stat_activity gives it after its snapshot is cleared: each backend that can move
+// the relation's shared counters. A client's backend or a background worker is named. An
+// autovacuum worker is left out: its vacuum and analyze of the relation move none of the counters
+// the Meter reads (TestVacuumAndAnalyzeMoveNoCounterTheMeterReads), and while the Meter holds its
+// access exclusive lock on the relation no autovacuum works on it. A worker skips a relation it
+// cannot lock at once, and one that holds a lock the Meter's request waits for is cancelled after
+// deadlock_timeout, unless it is a vacuum against wraparound, which the request waits out.
 func otherBackends(ctx context.Context, q queryer) ([]string, error) {
 	if _, err := q.Exec(ctx, "select pg_stat_clear_snapshot()", pgx.QueryExecModeSimpleProtocol); err != nil {
 		return nil, err
 	}
 	rows, err := q.Query(ctx, `select pid::text || ' ' || coalesce(backend_type, '') from pg_stat_activity
 		where datid = (select oid from pg_database where datname = current_database()) and pid <> pg_backend_pid()
+			and backend_type is distinct from 'autovacuum worker'
 		order by pid`)
 	if err != nil {
 		return nil, err
@@ -544,6 +556,9 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 	if _, err := q.Exec(ctx, "set local stats_fetch_consistency = none", simple); err != nil {
 		return measured, err
 	}
+	// A parallel execution's counts take the shared counters, which count every backend's reads:
+	// where no backend that can move them is connected (otherBackends, which leaves autovacuum
+	// workers out), the lock keeps one that connects later off the relation until the last sample.
 	others, err := otherBackends(ctx, q)
 	if err != nil {
 		return measured, fmt.Errorf("read pg_stat_activity: %w", err)
