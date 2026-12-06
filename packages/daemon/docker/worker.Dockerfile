@@ -371,9 +371,9 @@ WORKDIR /repo
 # `code E404` and `code EINTEGRITY`, apk's `HTTP 404: Not Found` after `WARNING: fetching <url>`
 # or `ERROR: <package>-<version>`, uv's `HTTP status client error (404 Not Found)` and its
 # `Because <package> was not found in the package registry`, Playwright's
-# `Download failed: server returned code 404` and corepack's `Server answered with HTTP 404`.
-# The Google Cloud SDK's install.sh has no piece: it prints the same line for a 404 as for a 504
-# (the gcloud RUN of the toolchain stage gives the measurement), so its RUN holds curl's alone.
+# `Download failed: server returned code 404`, corepack's `Server answered with HTTP 404` and the
+# Google Cloud SDK's `DEBUG: <url> "GET <path>/components-2.json HTTP/1.1" 404 <size>`, which its
+# install.sh writes under CLOUDSDK_CORE_VERBOSITY=debug (the gcloud RUN of the toolchain stage).
 # hadolint ignore=DL3008
 RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
@@ -1067,19 +1067,21 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
 # `gcloud config set --installation` calls write the installation's properties and read nothing
 # from the network: through that proxy, with a fresh configuration directory, each exited 0 having
 # asked it for nothing. They stay bare, as do the checksum, the unpack and the compile.
-# The RUN's `permanent` holds curl's piece alone, for the archive: install.sh gets no answer no
-# retry changes that its standard error tells apart from a fault a retry outlasts, so the retry
-# goes on through each. Measured on 2026-12-06 with this ARG's 594.0.0 (its archive checked against
-# GCLOUD_SHA256) and the flags below, the component list read from a stand-in on 127.0.0.1 through
-# CLOUDSDK_COMPONENT_MANAGER_SNAPSHOT_URL: answered 404, install.sh asked four times (its own read
-# repeats a 404 three times), and answered 504, 401, 403 or 410, once, and each run exited 1 with
-# the one line `ERROR: (gcloud.components.list) Failed to fetch component listing from server.
-# Check your network settings and try again.` (.github/scripts/testdata/permanent-answers/
-# gcloud-install-*): the SDK's lib/googlecloudsdk/core/updater/snapshots.py reads every HTTP error
-# status of that read as that one error.
+# The RUN's `permanent` holds curl's piece, for the archive, and the SDK's, for its component
+# list. install.sh's `ERROR:` line is the same for a 404 as for a 504, so the RUN runs it under
+# CLOUDSDK_CORE_VERBOSITY=debug, which sets the SDK's verbosity for that one command and writes no
+# configuration. The SDK's urllib3 then logs each read of the list with its status, as `DEBUG:
+# https://dl.google.com:443 "GET /dl/cloudsdk/channels/rapid/components-2.json HTTP/1.1" 404
+# <size>`, and no header or body (CLOUDSDK_CORE_LOG_HTTP would log both, and stays unset).
+# Measured on 2026-12-06 with this ARG's 594.0.0 and the flags below, the list read from a
+# stand-in on 127.0.0.1 through CLOUDSDK_COMPONENT_MANAGER_SNAPSHOT_URL, whose body held a fake
+# `HTTP/1.1 404` that no line printed: answered 404, install.sh asked four times, logging `"GET
+# /components-2.json HTTP/1.1" 404 40` each time, and exited 1, so the retry stops there; answered
+# 504, it asked once, logged `… 504 40` and exited 1, and the retry goes on
+# (.github/scripts/testdata/permanent-answers/gcloud-install-*).
 ARG GCLOUD_VERSION
 ARG GCLOUD_SHA256
-RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^DEBUG: https?://(dl\.google\.com|127\.0\.0\.1):[0-9]+ "GET (/dl/cloudsdk/channels/rapid)?/components-2\.json HTTP/1\.1" (401|403|404|410) ([0-9]+|None)$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
@@ -1093,7 +1095,7 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
     printf '%s  %s\n' "$GCLOUD_SHA256" "$t/sdk.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/sdk.tar.gz" -C /opt --no-same-owner; \
-    retry 120 "google cloud sdk install.sh" /opt/google-cloud-sdk/install.sh --quiet --usage-reporting false --path-update false --command-completion false; \
+    retry 120 "google cloud sdk install.sh" env CLOUDSDK_CORE_VERBOSITY=debug /opt/google-cloud-sdk/install.sh --quiet --usage-reporting false --path-update false --command-completion false; \
     /opt/google-cloud-sdk/bin/gcloud config set --installation component_manager/disable_update_check true; \
     /opt/google-cloud-sdk/bin/gcloud config set --installation core/custom_ca_certs_file /etc/ssl/certs/ca-certificates.crt; \
     sdkpython=/opt/google-cloud-sdk/platform/bundledpythonunix/bin/python3; \

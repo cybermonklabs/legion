@@ -80,8 +80,8 @@ These counts are proxy requests, not HTTP requests inside encrypted tunnels, whi
 | `mise-504.transient.stderr` | mise 2026.8.12 | `mise install github:sjawhar/jj@0.46.0-sami.20261128-120945`: the fault proxy answers all 16 CONNECT requests to api.github.com 504; exit 1 |
 | `mise-api-url-504.transient.stderr` | mise 2026.8.12 | `mise install 'github:sjawhar/jj[api_url=http://127.0.0.1:<port>]@0.46.0-sami.20261128-120945'`: the backend's own api_url setting sends its requests to a local stand-in answering 504; 16 GET requests (eight for the tag, eight for the release list); exit 1 |
 | `mise-api-url-403.transient.stderr` | mise 2026.8.12 | the same api_url command, the stand-in answering 403: four GET requests (two for the tag, two for the release list); exit 1. This remains retried because api.github.com's rate limit can answer 403 |
-| `gcloud-install-404.transient.stderr` | Google Cloud SDK 594.0.0 | `CLOUDSDK_CONFIG=<scratch> CLOUDSDK_COMPONENT_MANAGER_SNAPSHOT_URL=http://127.0.0.1:<port>/components-2.json <sdk>/install.sh --quiet --usage-reporting false --path-update false --command-completion false`, the RUN's flags: the snapshot stand-in answers 404; four GET requests; exit 1 |
-| `gcloud-install-504.transient.stderr` | Google Cloud SDK 594.0.0 | the same command on a fresh copy of the SDK, the stand-in answering 504; one GET request; exit 1 |
+| `gcloud-install-404.permanent.stderr` | Google Cloud SDK 594.0.0 | `CLOUDSDK_CONFIG=<scratch> CLOUDSDK_COMPONENT_MANAGER_SNAPSHOT_URL=http://127.0.0.1:<port>/components-2.json CLOUDSDK_CORE_VERBOSITY=debug <sdk>/install.sh --quiet --usage-reporting false --path-update false --command-completion false`, the RUN's flags and verbosity: the snapshot stand-in answers 404; four GET requests, each logged `DEBUG: http://127.0.0.1:<port> "GET /components-2.json HTTP/1.1" 404 40`; exit 1 |
+| `gcloud-install-504.transient.stderr` | Google Cloud SDK 594.0.0 | the same command with a configuration directory of its own, the stand-in answering 504; one GET request, logged `DEBUG: http://127.0.0.1:<port> "GET /components-2.json HTTP/1.1" 504 40`; exit 1 |
 
 elan's 4.2.4 archive was downloaded from the primary URL of `.github/ci-tools.yaml`'s elan row and checked against its SHA-256, `42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63`.
 It was installed under scratch with `elan-init -y --no-modify-path --default-toolchain none`, the flags `.github/actions/install-elan/install.sh` uses.
@@ -89,13 +89,13 @@ mise is the pod's 2026.8.12, the version both the mise row and `ARG MISE_VERSION
 Every mise run set `CI=true`, used fresh scratch data, cache, state and configuration directories, and ran `mise install`, not `mise x`, as `.github/actions/install-jj/action.yml` does.
 The real 404 and 504 runs used `MISE_GITHUB_TOKEN` as that action does; the 401 run used an invalid token and the 403 stand-in needed no credential.
 
-The SDK archive was `google-cloud-cli-594.0.0-linux-x86_64.tar.gz` from dl.google.com's rapid channel, checked against `ARG GCLOUD_SHA256`, `1f7233537c26bba94a3ea3f9085a60396745eaf44b21b8454fc6fdd15bb6fcde`.
-Each of the stored runs used a fresh unpacked copy.
-install.sh prints the same error for a snapshot's 404 and 504, so both samples must take five outer attempts: its stderr gives the wrapper no way to distinguish them.
-Its own `lib/googlecloudsdk/core/updater/installers.py` retries a 404 three times; `snapshots.py` then discards the HTTP status and reports `Failed to fetch component listing from server. Check your network settings and try again.` for both.
-Additional runs answering 401, 403 and 410 each made one request, exited 1 and printed that same line.
-An additional run of the RUN's exact command without the snapshot override, through ci-fault-proxy answering CONNECT to dl.google.com 504, made one CONNECT request and exited 1 with a ProxyError traceback, also not a permanent line.
-The gcloud RUN therefore documents the measurement and retains curl's permanent piece alone.
+`<sdk>` was a copy of an installed 594.0.0 whose installation `properties` set `core/disable_usage_reporting`, `core/custom_ca_certs_file`, `core/disable_file_logging` and `component_manager/disable_update_check`, as this pod's `/opt/google-cloud-sdk` does.
+install.sh prints the same `ERROR: (gcloud.components.list) Failed to fetch component listing from server. Check your network settings and try again.` for the 404 and the 504; under `CLOUDSDK_CORE_VERBOSITY=debug` its `DEBUG:` request line names each status.
+The SDK's bundled `lib/third_party/urllib3/connectionpool.py` writes that line from the response's status and size, never its body, and `lib/googlecloudsdk/core/updater/snapshots.py` logs the HTTP error at debug before it reports the generic one.
+In both runs the stand-in's body was the 40 bytes `body-only-marker HTTP/1.1 404 Not Found` and a newline: neither stderr holds it, and no request carried an `Authorization` or `Proxy-Authorization` header.
+`CLOUDSDK_CORE_LOG_HTTP`, which would print headers and bodies, was not set.
+401, 403 and 410 use that same status field, which urllib3 writes for any response.
+A healthy run against the production snapshot exited 0 and logged `DEBUG: https://dl.google.com:443 "GET /dl/cloudsdk/channels/rapid/components-2.json HTTP/1.1" 200 26275`.
 
 The former `go-504-body.transient.stderr` capture is removed: it used a local GOPROXY without direct, so it was not the error CI's GOPROXY exposes.
 The new Go captures keep CI's GOPROXY; direct's error replaces the proxy's error body.

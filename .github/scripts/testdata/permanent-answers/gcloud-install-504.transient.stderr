@@ -1,2 +1,88 @@
-WARNING: You are using an overridden snapshot URL: [http://127.0.0.1:58530/components-2.json]
+DEBUG: Loaded Command Group: ['gcloud']
+DEBUG: Failed to read GCE cache file: [Errno 2] No such file or directory: '/legion/scratch/tmp/gcloud-status.btw3w4y7/debug-504/config/gce'
+DEBUG: On GCE from server: True
+DEBUG: Loaded Command Group: ['gcloud', 'components']
+DEBUG: Loaded Command Group: ['gcloud', 'components', 'list']
+DEBUG: Running [gcloud.components.list] with arguments: [--quiet: "True"]
+WARNING: You are using an overridden snapshot URL: [http://127.0.0.1:28227/components-2.json]
+DEBUG: On GCE from memory cache: True
+DEBUG: On GCE from memory cache: True
+DEBUG: Starting new HTTP connection (1): 127.0.0.1:28227
+DEBUG: http://127.0.0.1:28227 "GET /components-2.json HTTP/1.1" 504 40
+DEBUG: Could not fetch [http://127.0.0.1:28227/components-2.json]
+Traceback (most recent call last):
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/core/updater/snapshots.py", line 197, in _DictFromURL
+    response = installers.MakeRequest(url, command_path)
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/core/updater/installers.py", line 174, in MakeRequest
+    raise e
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/core/updater/installers.py", line 169, in MakeRequest
+    return _RawRequest(url, headers=headers, timeout=timeout)
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/core/updater/installers.py", line 225, in _RawRequest
+    return retryer.RetryOnException(
+           ~~~~~~~~~~~~~~~~~~~~~~~~^
+        _ExecuteRequestAndRaiseExceptions,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<3 lines>...
+        sleep_ms=500,
+        ^^^^^^^^^^^^^
+    )
+    ^
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/core/util/retry.py", line 212, in RetryOnException
+    exceptions.reraise(exc_info[1], tb=exc_info[2])
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/core/exceptions.py", line 154, in reraise
+    six.reraise(type(exc_value), exc_value, tb)
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/third_party/six/__init__.py", line 719, in reraise
+    raise value
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/core/util/retry.py", line 180, in TryFunc
+    return func(*args, **kwargs), None
+           ~~~~^^^^^^^^^^^^^^^^^
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/core/updater/installers.py", line 259, in _ExecuteRequestAndRaiseExceptions
+    response.raise_for_status()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/third_party/requests/models.py", line 1024, in raise_for_status
+    raise HTTPError(http_error_msg, response=self)
+requests.exceptions.HTTPError: 504 Server Error: Gateway Timeout for url: http://127.0.0.1:28227/components-2.json
+DEBUG: (gcloud.components.list) Failed to fetch component listing from server. Check your network settings and try again.
+Traceback (most recent call last):
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/calliope/cli.py", line 1065, in Execute
+    return self._RunCommand(
+           ~~~~~~~~~~~~~~~~^
+        calliope_command,
+        ^^^^^^^^^^^^^^^^^
+    ...<3 lines>...
+        serialize_namespace=self.IsNamespaceSerializable(),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/calliope/cli.py", line 1194, in _RunCommand
+    resources = calliope_command.Run(cli=self, args=args)
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/calliope/backend.py", line 1039, in Run
+    resources = command_instance.Run(args)
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/surface/components/list.py", line 99, in Run
+    result = update_manager.List(show_hidden=args.show_hidden,
+                                 only_local_state=args.only_local_state)
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/core/updater/update_manager.py", line 828, in List
+    to_print, current_version, latest_version = self._GetPrintListWithDiff()
+                                                ~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/core/updater/update_manager.py", line 872, in _GetPrintListWithDiff
+    _, diff = self._GetStateAndDiff(command_path='components.list')
+              ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/core/updater/update_manager.py", line 754, in _GetStateAndDiff
+    latest_snapshot = self._GetLatestSnapshot(version=version,
+                                              command_path=command_path)
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/core/updater/update_manager.py", line 737, in _GetLatestSnapshot
+    return snapshots.ComponentSnapshot.FromURLs(
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        *effective_url.split(','), command_path=command_path)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/core/updater/snapshots.py", line 173, in FromURLs
+    (ComponentSnapshot._DictFromURL(
+     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        url, command_path, is_extra_repo=(url != first)),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/legion/scratch/tmp/gcloud-status.btw3w4y7/sdk/lib/googlecloudsdk/core/updater/snapshots.py", line 203, in _DictFromURL
+    raise URLFetchError(extra_repo=extra_repo)
+googlecloudsdk.core.updater.snapshots.URLFetchError: Failed to fetch component listing from server. Check your network settings and try again.
 ERROR: (gcloud.components.list) Failed to fetch component listing from server. Check your network settings and try again.

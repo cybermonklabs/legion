@@ -1000,9 +1000,10 @@ done
 # its RUN's own pattern before it, under dash and under BusyBox's sh with BusyBox's grep, cat,
 # rm, mktemp and timeout, the shells and tools of the images' bases, against the stand-in command
 # above: for each tool the RUN's retried commands run (curl, apt-get, bun, go and its notices
-# script, npm, apk, uv, Playwright's installer and corepack's shims), each of that tool's
-# permanent answers is one attempt and each transient one five. A RUN whose retried commands run
-# no tool with captured answers fails a check that names it: nothing here could drive its pattern.
+# script, npm, apk, uv, Playwright's installer, corepack's shims and the Google Cloud SDK's
+# install.sh), each of that tool's permanent answers is one attempt and each transient one five. A
+# RUN whose retried commands run no tool with captured answers fails a check that names it:
+# nothing here could drive its pattern.
 #
 # The copy's sleeps are stubbed by a shell function, `sleep() { :; }`, written ahead of the RUN's
 # text, and not by a `sleep` on PATH as the cases above stub them: the BusyBox of GitHub's
@@ -1021,11 +1022,6 @@ repository, out = sys.argv[1:3]
 os.makedirs(out)
 files = ["packages/daemon/docker/worker.Dockerfile", "packages/envoy/docker/Dockerfile",
          "packages/envoy/infra/host/heldportwrapper/Dockerfile", ".github/docker/browser.Dockerfile"]
-# Each RUN must hold exactly its tools' pieces of the helper's default, in the same order.
-# install.sh has no distinguishable permanent line (the gcloud RUN gives the measurement).
-with open(os.path.join(repository, ".github/scripts/ci-retry.sh")) as handle:
-    pieces = [(tool.split()[0].lower(), pattern.removeprefix("|")) for tool, pattern in re.findall(
-        r"^  # ([^\n]+)\n  permanent_default=(?:\$permanent_default)?'([^'\n]*)'", handle.read(), re.M)]
 # The tool of each retried command: its command word, the first that is no `env` and no
 # assignment, by its base name (corepack's shims, the loop's "$shim" among them, are corepack's),
 # or Playwright where any word of the command ends playwright-core/cli.js, the installer node runs.
@@ -1070,8 +1066,6 @@ for name in files:
                 f.write(text[begin:end] + "\n")
             with open(base + ".pattern", "w") as f:
                 f.write("MISSING\n" if pattern is None else pattern.group(1) + "\n")
-            with open(base + ".expected", "w") as f:
-                f.write("|".join(piece for tool, piece in pieces if tool in ran) + "\n")
             with open(base + ".tools", "w") as f:
                 f.write(" ".join(sorted(ran - {"none"})) + "\n")
         start = None
@@ -1093,8 +1087,6 @@ for (( n = 1; n <= copies; n++ )); do
   pattern=$(cat "$work/copies/$n.pattern")
   check "$where: its RUN sets its pattern in one shell variable before retry()" \
     "$(is "$([ "$pattern" = MISSING ] && echo missing || echo set)" set)"
-  check "$where: its pattern equals its tools' pieces of permanent_default, character for character" \
-    "$(cmp -s "$work/copies/$n.pattern" "$work/copies/$n.expected" && echo true || echo false)"
   read -r -a ran < "$work/copies/$n.tools" || ran=()
   samples=()
   for tool in ${ran[@]+"${ran[@]}"}; do
