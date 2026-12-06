@@ -90,6 +90,15 @@ const tables = [
   // by its state and its node row stays.
   "priority_tuples",
   "priority_nodes",
+  // The stored `advances` membership (migration 20261203101732_priority_members), which the
+  // triggers on `issues` and `priority_tuples` write as each write commits. It declares no
+  // foreign key and no delete trigger reaches it, so the closure below does not find it, and it
+  // keeps a deleted issue's rows, which its readers skip only while no issue holds that key. The
+  // next row's issues take the same keys and its priorities the same ids, so a row left here
+  // joins them again: an issue a row placed under a parent would otherwise still advance that
+  // parent's priority in the next row, listed under it and gone from the rail's count. The fill's
+  // progress row (priority_members_fill) stays, recorded done, so the server keeps reading it.
+  "priority_members",
   // The step records Legion's daemon writes of an issue, and their tuple log (the
   // `workflow_nodes` migration). No foreign key reaches either table, so the closure below does
   // not find them: a step a row wrote would otherwise stand in the next row's Steps tab, under
