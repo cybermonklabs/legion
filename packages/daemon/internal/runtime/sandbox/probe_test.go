@@ -59,6 +59,8 @@ type probeRig struct {
 	finishedUID map[types.UID]bool
 }
 
+// newProbeRig is a probeRig over newRig's rig. newBubbleProbeRig builds the same inside a synctest
+// bubble: a change here belongs there too.
 func newProbeRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *probeRig {
 	t.Helper()
 	// The controller stand-in starts no pod from its first pass (withoutAutoStart): the probe rig

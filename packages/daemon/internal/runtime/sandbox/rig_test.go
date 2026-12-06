@@ -572,9 +572,6 @@ type rig struct {
 	kube          *kubefake.Clientset
 	conns         *fake.Conns
 	now           atomic.Pointer[time.Time]
-	// bubble says the test built the rig inside a synctest bubble (withBubble), so its waits
-	// (eventually) poll on the bubble's clock.
-	bubble bool
 	// store is the runtime's in-memory durable state, unless an option handed it another.
 	store *fakeStore
 
@@ -682,20 +679,6 @@ func withMeasuredBootTimeout(bound time.Duration) rigOption {
 		o.BootTimeout = bound
 	}
 }
-
-// withBubble is the rig of a test that builds it inside a synctest.Test bubble, where every ticker
-// and timer of the rig, of its runtime and of each runtime the test starts on it runs on the
-// bubble's clock. Its waits (eventually, awaitWatches) poll with testwait.WithinPolling for
-// bubbleWait of that clock, since the bubble's t panics at Deadline, which testwait.Eventually
-// reads. It needs withTestBootTimeout beside it, which keeps newRig from the other two readers of
-// that deadline, testwait.Remaining (withWaitsToTheDeadline) and testwait.Context.
-func withBubble() rigOption { return func(g *rig, _ *Options) { g.bubble = true } }
-
-// bubbleWait is how much of the bubble's clock a wait of a rig in a bubble allows (withBubble).
-// That clock moves only while every goroutine of the bubble is durably blocked, so no load on the
-// machine spends it, and a minute is 12,000 ticks of the rig's 5 ms stand-ins and thirty of its
-// two-second boot timeout (testRigBootTimeout).
-const bubbleWait = time.Minute
 
 // withWaitsToTheDeadline sets the runtime's boot timeout to what is left of the test binary's
 // deadline when the rig is made (testwait.Remaining), in place of testOptions' 2 s. That timeout
@@ -1016,7 +999,8 @@ func (h *heldEvents) Stop() {
 // deadline) unless withTestBootTimeout or withMeasuredBootTimeout cleared deadlineWaits, in which
 // case it is context.Background with no earlier deadline, so a finite-timeout row can assert its own
 // bound even under a short -timeout. A finite BootTimeout set through withOptions keeps
-// testwait.Context.
+// testwait.Context. newBubbleProbeRig builds the same rig inside a synctest bubble, whose t panics
+// at Deadline, which awaitWatches reads: a change here belongs there too.
 func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *rig {
 	t.Helper()
 	var dynamicObjects []*unstructured.Unstructured
@@ -1148,11 +1132,11 @@ func (g *rig) openedWatches() map[string]int {
 	return maps.Clone(g.watches)
 }
 
-// awaitWatches waits (eventually) until the rig's fakes have opened a watch of each of
-// informerResources more than before counted: the watches of a runtime started since.
+// awaitWatches waits until the rig's fakes have opened a watch of each of informerResources more
+// than before counted: the watches of a runtime started since.
 func (g *rig) awaitWatches(before map[string]int) {
 	g.t.Helper()
-	g.eventually("the runtime's informers to open their watches", func() bool {
+	testwait.Eventually(g.t, "the runtime's informers to open their watches", func() bool {
 		now := g.openedWatches()
 		return !slices.ContainsFunc(informerResources, func(resource string) bool { return now[resource] <= before[resource] })
 	})
@@ -1663,15 +1647,9 @@ func (g *rig) secret(name string) *corev1.Secret {
 
 // eventually fails the test unless ok holds before the test binary's deadline (testwait.Eventually):
 // the rig's controller, informers and launchers run on goroutines of their own, and beside the
-// package's other parallel tests a loaded machine may take them longer than any fixed span. A rig in
-// a synctest bubble (withBubble) has no deadline to read, and asks ok at testwait's pace until
-// bubbleWait of the bubble's clock has passed (testwait.WithinPolling).
+// package's other parallel tests a loaded machine may take them longer than any fixed span.
 func (g *rig) eventually(what string, ok func() bool) {
 	g.t.Helper()
-	if g.bubble {
-		testwait.WithinPolling(g.t, bubbleWait, testwait.Poll, what, ok)
-		return
-	}
 	testwait.Eventually(g.t, what, ok)
 }
 
