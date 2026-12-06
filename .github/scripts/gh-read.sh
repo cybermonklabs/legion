@@ -190,6 +190,8 @@
 #                          where less than a millisecond is left, so it never prints 0.000, which
 #                          GNU timeout reads as no limit at all.
 #   gh_read_utc <epoch>    that time in UTC, as `2026-12-06T00:00:00Z`.
+#   gh_read_secs <ms>      <ms> milliseconds as seconds with three decimals, the form timeout and
+#                          sleep take: `1.005` for 1005.
 #   gh_read_header <name> <file>  the value of the header of that name (in lowercase) in a file
 #                          of `Name: value` lines, the last answer's where the file holds several,
 #                          each from its `HTTP/` status line on (curl -D's file): the value after
@@ -698,7 +700,7 @@ _gh_read_reset() {
       echo "the run's deadline at $(gh_read_utc "$GH_READ_DEADLINE") (GH_READ_DEADLINE) had passed: it was not asked" >&2
       return "$GH_READ_DEADLINE_STATUS"
     fi
-    [ "$left" -ge 30000 ] || bound=$(_gh_read_secs "$left")
+    [ "$left" -ge 30000 ] || bound=$(gh_read_secs "$left")
   fi
   for budget in "$@"; do
     picks+="${picks:+, }.resources.$budget"
@@ -812,11 +814,11 @@ _gh_read_ms_left() {
 gh_read_left() {
   local left
   left=$(_gh_read_ms_left "${1:-}") || return 1
-  _gh_read_secs "$left"
+  gh_read_secs "$left"
 }
 
-# _gh_read_secs <ms>: milliseconds as seconds with three decimals, as timeout and sleep take them.
-_gh_read_secs() { printf '%d.%03d\n' "$(($1 / 1000))" "$(($1 % 1000))"; }
+# gh_read_secs <ms>: the header's.
+gh_read_secs() { printf '%d.%03d\n' "$(($1 / 1000))" "$(($1 % 1000))"; }
 
 _gh_read_stat_after_comm() {
   local line

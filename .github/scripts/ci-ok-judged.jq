@@ -1,26 +1,31 @@
 # The declared set of jobs the merge-group verdict judges, read from ci.yaml and every workflow
-# file a judged caller calls.
+# file a judged caller calls, and the one reading of which jobs are judged (every job of ci.yaml
+# but those `.ci.env.CI_OK_EXEMPT` names, which holds both verdict jobs, as check_ci_ok requires)
+# and of the files they call.
 #
-# Input: one JSON object `{"ci": <ci.yaml>, "files": {"<f>": <called file>, ...}}`, each workflow
-# YAML converted with `yq -o=json`, as `ci-ok-merge-group.sh judged <workflows dir>` builds it.
-# Output: one JSON array, in ci.yaml's job order, one entry per judged job of ci.yaml (every job
-# but those `.ci.env.CI_OK_EXEMPT` names, which holds both verdict jobs, as check_ci_ok requires):
-# - A job that runs steps:
-#     {"id": "<job id>", "legs": ["<name>", ...], "whole": ["<name>", ...]}
-#   `legs` holds the names GitHub lists the job under (one per static matrix combination, or one
-#   name for a non-matrix job); `whole` holds the names GitHub lists a matrix job under once when
-#   it ended before its legs were made (its id and its unevaluated `name:` text), or `[]` when it
-#   has no matrix.
-# - A job that calls a local workflow (`uses: ./.github/workflows/<f>`):
-#     {"id": "<job id>", "whole": ["<caller name>"], "calls": "<f>", "jobs": [<step-job entry>, ...]}
-#   `whole` holds the caller's own name (its `name:` or its id), which GitHub lists when the whole
-#   call was skipped; `jobs` holds one entry per job of `<f>` in file order, every name prefixed
-#   with `<caller name> / `.
+# A module of two definitions, over one JSON object `{"ci": <ci.yaml>, "files": {"<f>": <called
+# file>, ...}}`, each workflow YAML converted with `yq -o=json`:
+# - `called_files`, which reads `.ci` alone: the local workflow files the judged callers call
+#   (`uses: ./.github/workflows/<f>`), each `<f>` once, sorted, one JSON array;
+# - `declared_set`: one JSON array, in ci.yaml's job order, one entry per judged job of ci.yaml:
+#   - A job that runs steps:
+#       {"id": "<job id>", "legs": ["<name>", ...], "whole": ["<name>", ...]}
+#     `legs` holds the names GitHub lists the job under (one per static matrix combination, or one
+#     name for a non-matrix job); `whole` holds the names GitHub lists a matrix job under once when
+#     it ended before its legs were made (its id and its unevaluated `name:` text), or `[]` when it
+#     has no matrix.
+#   - A job that calls a local workflow (`uses: ./.github/workflows/<f>`):
+#       {"id": "<job id>", "whole": ["<caller name>"], "calls": "<f>", "jobs": [<step-job entry>, ...]}
+#     `whole` holds the caller's own name (its `name:` or its id), which GitHub lists when the whole
+#     call was skipped; `jobs` holds one entry per job of `<f>` in file order, every name prefixed
+#     with `<caller name> / `.
 #
-# Refuses (exits with an error naming the job) any judged matrix whose legs cannot be counted from
-# a mapping of non-empty static lists of plain values, or any judged caller whose called file is
-# missing from `.files`. It also refuses, naming the job, four shapes GitHub lists under a name the
-# set cannot read, which the rule would keep unfinished until the run's bound:
+# Both refuse a CI_OK_EXEMPT that is not a JSON array of job ids and a ci.yaml with no jobs mapping.
+# `declared_set` also refuses (exits with an error naming the job) any judged matrix whose legs
+# cannot be counted from a mapping of non-empty static lists of plain values, any judged caller
+# whose called file is missing from `.files`, and any judged `uses:` of another form. It also
+# refuses, naming the job, four shapes GitHub lists under a name the set cannot read, which the
+# rule would keep unfinished until the run's bound:
 # - a judged job whose `name:` holds an expression other than `${{ matrix.<key> }}` (any `${{` at
 #   all, for a job with no matrix), since GitHub evaluates `github`, `inputs` and `vars` in a
 #   `name:` and lists the job under the result (only a skipped job keeps the text);
@@ -33,7 +38,8 @@
 # level of call. So such a job fails I1 on the pull request that adds it, rather than every merge
 # group at the bound.
 #
-# Read by `.github/scripts/ci-ok-merge-group.sh#cmd_judged` and tested by
+# Included with `jq -L <this directory>` by `.github/scripts/ci-ok-merge-group.sh#cmd_judged`,
+# which reads the files `called_files` names before it asks for `declared_set`; tested by
 # `.github/scripts/ci-ok-merge-group.test.sh` (I1, I2, R4c).
 
 # What each refusal of a name, a matrix value or a call ends with.
@@ -102,37 +108,40 @@ def called_entry($cname; $f):
     leaf_entry($cname + " / "; .key; .value)
   end;
 
-if (.ci.jobs | type) != "object" then
-  error("ci.yaml has no jobs mapping")
-else
-  exempt_ids as $exempt
-  | .files as $files
-  | [.ci.jobs | to_entries[]
-     | select(.key as $id | any($exempt[]; . == $id) | not)
+def judged_jobs:
+  if (.ci.jobs | type) != "object" then
+    error("ci.yaml has no jobs mapping")
+  else
+    exempt_ids as $exempt
+    | .ci.jobs | to_entries[] | select(.key as $id | any($exempt[]; . == $id) | not)
+  end;
+
+def local_call: select(type == "string" and startswith("./.github/workflows/")) | ltrimstr("./.github/workflows/");
+
+def called_files: [judged_jobs | .value.uses // empty | local_call] | unique;
+
+def declared_set:
+  .files as $files
+  | [judged_jobs
      | .key as $id | .value as $job
      | if ($job.uses // null) != null then
-         if ($job.uses | type) == "string" and ($job.uses | startswith("./.github/workflows/")) then
-           ($job.uses | ltrimstr("./.github/workflows/")) as $f
-           | ($job.name // $id) as $cname
-           | if ($cname | test("\\$\\{\\{")) then
-               error("\($id): its name \($cname | tojson) holds an expression; GitHub evaluates it and lists the caller"
-                 + " and each job it calls under the result, never under this text, so the rule would keep them unfinished"
-                 + " until the run's bound; \(reads_only)")
-             else
-               ($files[$f] // error("\($id): called workflow \($f) not provided")) as $called
-               | if ($called.jobs | type) != "object" then
-                   error("\($id): called workflow \($f) has no jobs mapping")
-                 else
-                   {id: $id,
-                    whole: [$cname],
-                    calls: $f,
-                    jobs: [$called.jobs | to_entries[] | called_entry($cname; $f)]}
-                 end
-             end
-         else
-           error("\($id): unsupported reusable workflow reference: \($job.uses | tojson)")
-         end
+         (first($job.uses | local_call) // error("\($id): unsupported reusable workflow reference: \($job.uses | tojson)")) as $f
+         | ($job.name // $id) as $cname
+         | if ($cname | test("\\$\\{\\{")) then
+             error("\($id): its name \($cname | tojson) holds an expression; GitHub evaluates it and lists the caller"
+               + " and each job it calls under the result, never under this text, so the rule would keep them unfinished"
+               + " until the run's bound; \(reads_only)")
+           else
+             ($files[$f] // error("\($id): called workflow \($f) not provided")) as $called
+             | if ($called.jobs | type) != "object" then
+                 error("\($id): called workflow \($f) has no jobs mapping")
+               else
+                 {id: $id,
+                  whole: [$cname],
+                  calls: $f,
+                  jobs: [$called.jobs | to_entries[] | called_entry($cname; $f)]}
+               end
+           end
        else
          leaf_entry(""; $id; $job)
-       end]
-end
+       end];
