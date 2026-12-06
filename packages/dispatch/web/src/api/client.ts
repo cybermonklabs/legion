@@ -569,16 +569,17 @@ export function isDocumentNewerContent(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "DOC_NEWER_CONTENT";
 }
 
-// Whether `error` is a Dispatch process's answer that it has no route for the request (`404
-// NOT_FOUND`, NO_ROUTE_MESSAGE_PREFIX). While a release rolls out, two builds of Dispatch answer
-// the page, and the older one answers this way for a route only the newer one serves. No handler
-// ran, so the request is safe to send again whatever its method. A `404 NOT_FOUND` for a resource
-// the server does not know says "not found" instead.
+// Whether `error` is a Dispatch process's answer that it has no route for the request: `404
+// NOT_FOUND` on `/api/v1` and every other path, `404 NO_ROUTE` on `/api/v2`, each with the
+// message NO_ROUTE_MESSAGE_PREFIX starts (`writeNoRoute` in the server's router). While a release
+// rolls out, two builds of Dispatch answer the page, and the older one answers this way for a
+// route only the newer one serves. No handler ran, so the request is safe to send again whatever
+// its method. A `404 NOT_FOUND` for a resource the server does not know says "not found" instead.
 export function isNoRoute(error: unknown): boolean {
   return (
     error instanceof ApiError &&
     error.status === 404 &&
-    error.code === "NOT_FOUND" &&
+    (error.code === "NOT_FOUND" || error.code === "NO_ROUTE") &&
     error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)
   );
 }

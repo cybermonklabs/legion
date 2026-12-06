@@ -4,6 +4,7 @@ import type { KeptWrite } from "../web/src/features/writes/write-storage";
 
 declare global {
   interface Window {
+    __dispatchTabAtLoad?: Record<string, string>;
     __dispatchUploadAttempts?: UploadAttempt[];
   }
 }
@@ -55,6 +56,33 @@ export function watchWrites<T>(
     if (request.method() === method && new URL(request.url()).pathname === path) {
       writes.push(shape === undefined ? keyedWrite(request) : keyedWrite(request, shape));
     }
+  });
+  return writes;
+}
+
+/** One request the page made that is no read: its method, its path, and the key it went under,
+ *  read from the `Idempotency-Key` header (a `PUT` or a `DELETE` sends none). */
+export interface PageWrite {
+  readonly key: string | undefined;
+  readonly method: string;
+  readonly path: string;
+}
+
+/** Every request but a `GET` the page makes from here on to one of `roots` or to a path under
+ *  one, in order, whatever its method and route: a row that holds a surface to one route reads
+ *  here a request to any other. A route that fulfils or aborts a request itself still lists it,
+ *  as `watchWrites` does. */
+export function watchWritesUnder(page: Page, roots: readonly string[]): PageWrite[] {
+  const writes: PageWrite[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      request.method() === "GET" ||
+      !roots.some((root) => path === root || path.startsWith(`${root}/`))
+    ) {
+      return;
+    }
+    writes.push({ key: request.headers()["idempotency-key"], method: request.method(), path });
   });
   return writes;
 }
@@ -270,6 +298,31 @@ export async function keptEntry(page: Page, name: string): Promise<unknown> {
   return JSON.parse(kept ?? "null");
 }
 
+/** Keeps, as each document of `page` starts and before any script of its own runs, the tab's
+ *  sessionStorage entries whose names begin with `prefix`: what the page before it left in the
+ *  tab, what that page wrote as it went included, before this document can read or write any of
+ *  it. `tabEntriesAtLoad` reads them from the document that kept them. */
+export async function keepTabEntriesAtLoad(page: Page, prefix: string): Promise<void> {
+  await page.addInitScript((start) => {
+    if (window !== window.top) return;
+    window.__dispatchTabAtLoad = Object.fromEntries(
+      Object.entries(window.sessionStorage).filter(([name]) => name.startsWith(start))
+    );
+  }, prefix);
+}
+
+/** The entries `keepTabEntriesAtLoad` kept as the page's current document started, by name, as
+ *  the page before it left them. */
+export function tabEntriesAtLoad(page: Page): Promise<Record<string, string>> {
+  return page.evaluate(() => {
+    const kept = window.__dispatchTabAtLoad;
+    if (kept === undefined) {
+      throw new Error("this document kept no entries at its start (keepTabEntriesAtLoad)");
+    }
+    return kept;
+  });
+}
+
 /** Fails every `method` request matching `pattern` at the connection until `end`, as a network
  *  that is down fails it: none of them reaches Dispatch. The route stays through a reload. */
 export async function outage(
@@ -344,6 +397,31 @@ export async function dropFirstAnswer(
     await until;
     // A reload cancelled the request already; there is nothing left to answer.
     await route.abort("failed").catch(() => undefined);
+  });
+  return promise;
+}
+
+/** Holds the first `method` request matching `pattern` away from Dispatch, unanswered, until
+ *  `until` settles, then fails it at the connection, as a network that has gone silent loses it:
+ *  it never reaches Dispatch, and the page waits on it meanwhile, so it starts no other attempt of
+ *  its write until that attempt's silence runs out (`KEYED_SEND_ATTEMPT_MS`, 15 s, in
+ *  `web/src/features/writes/keyed-write.ts`). Every later request goes through untouched. Resolves
+ *  once the request is held. */
+export async function holdFirstRequest(
+  page: Page,
+  pattern: string,
+  method: string,
+  until: Promise<unknown>
+): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  let held = false;
+  await page.route(pattern, async (route: Route) => {
+    if (route.request().method() !== method || held) return route.fallback();
+    held = true;
+    resolve();
+    await until;
+    // A reload cancelled the request already; there is nothing left to fail.
+    await route.abort("internetdisconnected").catch(() => undefined);
   });
   return promise;
 }
