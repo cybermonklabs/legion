@@ -222,7 +222,13 @@ fi
 # The copy every go command of this script reads and may write in place of the repository's own
 # files: a copy of the workspace file with absolute use paths, or of the module's go.mod and
 # go.sum. Even reading the linked version can record checksums (a go.mod moved to a version whose
-# checksums go.work.sum lacks), so that read goes to the copy too.
+# checksums go.work.sum lacks), so that read goes to the copy too. Those go commands (go_cmd), the
+# tests' builds and runs among them, run without TEST_TARGET: under a harness target it names that
+# target, whose package is packages/envoy/scripts, and a test binary go test starts in its own
+# package's directory would take that package for its own (testcheckout.Find, where cmdtest's
+# builds start) and build there, where no Go file is. Without it the binary takes its working
+# directory for its package, as under a plain go test. TEST_SRCDIR, TEST_WORKSPACE, TEST_TMPDIR,
+# TEST_UNDECLARED_OUTPUTS_DIR and the services' URLs reach the tests unchanged.
 if [ -n "$in_workspace" ]; then
   cp "$workspace" "$work/go.work"
   [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$work/go.work.sum"
@@ -231,7 +237,7 @@ if [ -n "$in_workspace" ]; then
   for use in "${uses[@]}"; do
     go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$work/go.work"
   done
-  go_cmd=(env "GOWORK=$work/go.work" go)
+  go_cmd=(env -u TEST_TARGET "GOWORK=$work/go.work" go)
   modflags=()
   build="a copy of $workspace"
 else
@@ -239,7 +245,7 @@ else
   [ ! -f go.sum ] || cp go.sum "$work/go.sum"
   sums_from="$module/go.sum"
   sums_copy="$work/go.sum"
-  go_cmd=(env GOWORK=off "GOFLAGS=${GOFLAGS:+$GOFLAGS }-mod=mod" go)
+  go_cmd=(env -u TEST_TARGET GOWORK=off "GOFLAGS=${GOFLAGS:+$GOFLAGS }-mod=mod" go)
   modflags=(-modfile="$work/go.mod")
   build="a copy of $module/go.mod, with no workspace"
 fi

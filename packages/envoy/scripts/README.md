@@ -858,6 +858,15 @@ naming the module; its negative controls take one line or file out and fail the 
 selection through a `file://` proxy and parses the committed query answer
 `testdata/forced-order-targets.jsonproto`.
 
+Under a harness target, the go commands that list, build and run the tests run without
+`TEST_TARGET`, which names the harness target, not the test: a test binary that `go test` starts in
+its own package's directory would otherwise take `packages/envoy/scripts` for its package
+(`testcheckout.Find`, where `cmdtest`'s builds start), and a `cmd/listener` row's build of
+`envoy-listener` would find no Go files there. Without it the binary takes its working directory
+for its package, as under a plain `go test`. The target's `TEST_SRCDIR`, `TEST_WORKSPACE`,
+`TEST_TMPDIR` and `TEST_UNDECLARED_OUTPUTS_DIR` (where the servers' timing records go) and its
+services' URLs reach the tests unchanged.
+
 `GO_TEST_TIMEOUT` replaces the 10-minute `-timeout`. `forced-order.test.sh` checks fourteen cases:
 six refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty
 `-C`, a module that replaces nats-server, and a workspace that replaces a module with a
