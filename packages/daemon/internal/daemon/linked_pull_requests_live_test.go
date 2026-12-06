@@ -27,12 +27,23 @@ import (
 // publishing its events there or, where a test drops them, with its events off, and a fake GitHub
 // of two repositories, acme/widgets and acme/deploy.
 
-// pullRequestRekeyMigration is the version of the migration that rekeys pull_requests by
-// repository and number (20261204192929_pull_requests_by_repository_and_number.up.sql).
-const pullRequestRekeyMigration = 20261204192929
+// pullRequestRekeyMigration and nextChangeFollowsRepoMigration are the two migrations this
+// release adds to main's: the rekey of pull_requests by repository and number
+// (20261204192929_pull_requests_by_repository_and_number.up.sql) and the repository of the merge
+// an issue's next change follows (20261206031656_next_change_follows_repo.up.sql).
+const (
+	pullRequestRekeyMigration      = 20261204192929
+	nextChangeFollowsRepoMigration = 20261206031656
+)
 
-// migrateBeforePullRequestRekey migrates st through every embedded migration before
-// pullRequestRekeyMigration, leaving the store at main's schema so the daemon's boot upgrades it.
+// migrateBeforePullRequestRekey migrates st as main's daemon left it: through every embedded
+// migration but pullRequestRekeyMigration and nextChangeFollowsRepoMigration, so the store keeps
+// pull_requests keyed by the issue and the branch and has no issues.next_change_follows_repo, and
+// the daemon's boot upgrades it by applying the two, whose versions schema_version does not record.
+// It does not stop at the rekey's version: a version is the moment its author made the migration,
+// not the order main merged them in, and main holds migrations numbered above the rekey that a
+// store of main's records and this release's writers need (20261205154717's claims.starting_since,
+// which AdmitClaim writes, among them).
 func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -42,7 +53,8 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= pullRequestRekeyMigration {
+		switch migration.Version {
+		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
