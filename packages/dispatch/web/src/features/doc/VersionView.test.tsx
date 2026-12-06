@@ -15,12 +15,13 @@ import { CHANGED_BLOCK_CLASS, type ChangeBaseline, REMOVED_BLOCK_CLASS } from ".
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
 import { readDocumentCounts } from "./document-counters";
+import { loadEditorStyles } from "./editor-styles";
 import type { Highlight } from "./highlight";
 import * as readersPlace from "./readers-place";
 import { VersionView } from "./VersionView";
 
 beforeAll(async () => {
-  await warmMarkdownRenderer();
+  await Promise.all([warmMarkdownRenderer(), loadEditorStyles()]);
 });
 
 function renderVersionView({

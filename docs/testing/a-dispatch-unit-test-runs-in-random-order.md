@@ -66,6 +66,7 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
 
 - A row that reads a Markdown body or a lazily loaded part in the commit that mounts it first waits for it (`warmMarkdownRenderer()` from `web/src/features/refs/markdown-engine.ts`, or a `findBy*` query), because the earlier row that loaded it may run after it.
   A lazily loaded part is anything that renders from a module that `import()` or `lazy()` loads, not the Markdown engine alone.
+  `DocumentView` draws in the commit that mounts it only once the editor's style sheet has loaded as well, so a row that reads its document in that commit also awaits `loadEditorStyles()` from `web/src/features/doc/editor-styles.ts`, as `DocumentView.test.tsx` and `VersionView.test.tsx` do.
   A row whose wait can end before such a load does warms the module before it mounts:
   a `waitFor` or `findBy*` on a held clock (`jest.useFakeTimers()`) spends its budget in fake time, and a load can outlast a `timeout` a row sets below the suite's budget (`web/src/__tests__/setup.ts`).
   The web-cold lane holds each lazy load 1 s, and the engine's loads come one after another, 2 to 3 s in all:
