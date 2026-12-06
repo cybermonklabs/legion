@@ -704,11 +704,15 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 	return e.scopeOf(ctx, tx, *issue, s.walk.taskID())
 }
 
-// scopePullRequest is the pull request of s's task, read whole (record.Store.PullRequestOfTask):
-// the row on the branch s's task holds (record.PullRequest.Task, pullRequestTask), nil where it has
-// none.
+// scopePullRequest is the pull request of s's task, read whole: the row on the branch s's task
+// holds (record.Store.PullRequestOfTask), nil where it has none, and for a run with no plan rows,
+// whose pull request names no task, the row whose branch names none
+// (record.Store.PullRequestNamingNoTask), as pullRequestIn reads them among each task's rows.
 func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
-	return e.store.PullRequestOfTask(ctx, tx, s.issue.Key, s.pullRequestTask().String())
+	if s.plan == nil {
+		return e.store.PullRequestNamingNoTask(ctx, tx, s.issue.Key)
+	}
+	return e.store.PullRequestOfTask(ctx, tx, s.issue.Key, s.walk.taskID())
 }
 
 // scopePullRequestRow is scopePullRequest's pull request as its row alone, among each task's rows
@@ -725,9 +729,9 @@ func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope
 	return s.pullRequestIn(prs), nil
 }
 
-// pullRequestTask is the task a pull request of s's task names (record.PullRequest.Task), which
-// record.Store.PullRequestOfTask reads by: s's task, or the zero task for a run with no plan rows, whose row
-// is the issue's own. The one task of a plan of one holds the issue's branch
+// pullRequestTask is the task a pull request of s's task names (record.PullRequest.Task): s's
+// task, or the zero task for a run with no plan rows, whose pull request names no task and is the
+// issue's own. The one task of a plan of one holds the issue's branch
 // (record.StoredPlan.TaskOfBranch), so each of them reads the issue's pull request.
 func (s TaskScope) pullRequestTask() record.TaskID {
 	if s.plan == nil {

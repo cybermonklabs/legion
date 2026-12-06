@@ -103,8 +103,9 @@ func askOf(head, landed string) *record.MergeForward {
 func taskPullRequestOf(t *testing.T, pool *pgxpool.Pool, task string) record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest
+	id, _ := record.TaskOf(task)
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		pr, err = record.NewStore().PullRequestOfTask(t.Context(), tx, "LEGION-209", task)
+		pr, err = record.NewStore().PullRequestOfTask(t.Context(), tx, "LEGION-209", id)
 		return err
 	})
 	if pr == nil {

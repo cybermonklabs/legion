@@ -1996,11 +1996,11 @@ type PullRequest struct {
 	// The store keeps it in a table of its own, pull_request_settled_heads, one row for each head
 	// of the pull request's issue and branch (migration 20261120144241 says why, and
 	// 20261202072700 keys it by the branch), which only the whole reads load: PullRequest,
-	// PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
-	// PullRequestByNumber and PullRequestByBranch. A list read and a row read (PullRequestRow,
-	// MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch, PullRequestRowByNumber,
-	// PullRequestRowByBranch) load none of it and mark their records (readBy), which PutPullRequest
-	// refuses.
+	// PullRequestOfTask, PullRequestNamingNoTask, MergePullRequest, TaskPullRequests,
+	// PullRequestOnBranch, PullRequestByNumber and PullRequestByBranch. A list read and a row read
+	// (PullRequestRow, MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch,
+	// PullRequestRowByNumber, PullRequestRowByBranch) load none of it and mark their records
+	// (readBy), which PutPullRequest refuses.
 	SettledHeads []Settlement
 	// readBy names the read that made the record with none of what it remembers - the list reads
 	// OpenPullRequests, OpenPullRequestsOnBase and PullRequestsOf, and the row reads
@@ -3573,10 +3573,10 @@ type Store interface {
 	// that row rather than a second row beside it. A row of that step standing beside the row of no
 	// step fails the move on the primary key.
 	MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error
-	// PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
-	// PullRequestByBranch and PullRequestByNumber read pull requests whole, what each remembers of
-	// its settled heads with it, for a fact's handling that may write the record back or weighs a
-	// settlement against that memory.
+	// PullRequest, PullRequestOfTask, PullRequestNamingNoTask, MergePullRequest, TaskPullRequests,
+	// PullRequestOnBranch, PullRequestByBranch and PullRequestByNumber read pull requests whole,
+	// what each remembers of its settled heads with it, for a fact's handling that may write the
+	// record back or weighs a settlement against that memory.
 	//
 	// PullRequest is the issue's own pull request, its row on the issue's branch
 	// (claim.IssueBranch): the one pull request of an issue of one task. It is the read of each
@@ -3584,8 +3584,13 @@ type Store interface {
 	// (internal/textcheck's TestEveryReaderOfAnIssuesPullRequestNamesWhichTasksItReads).
 	PullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	// PullRequestOfTask is the pull request of task of issue, the one on the branch task holds
-	// (PullRequest.Task), nil for none ("" is the task of an issue with no plan rows).
-	PullRequestOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
+	// (PullRequest.Task), nil for none and for the zero TaskID, which names no task.
+	PullRequestOfTask(ctx context.Context, tx pgx.Tx, issue string, task TaskID) (*PullRequest, error)
+	// PullRequestNamingNoTask is the pull request of issue whose branch names no plan task
+	// (PullRequest.Task ""), nil for none: the pull request of an issue with no plan rows, or one on
+	// a branch no task of the plan holds (StoredPlan.TaskOfBranch); of several, the first in branch
+	// order, which puts the issue's own branch first.
+	PullRequestNamingNoTask(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	// MergePullRequest is the pull request of the task of issue that merges: the task of the plan
 	// at the issue's generation that merges (StoredPlan.MergingTask), or task "" where the issue
 	// has no plan rows at its generation; nil where that task has none, and where the plan holds no

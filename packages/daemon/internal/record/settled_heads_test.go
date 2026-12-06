@@ -100,7 +100,7 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 		}{
 			{"PullRequest", func() (*PullRequest, error) { return records.PullRequest(ctx, tx, issue.Key) }},
 			{"MergePullRequest", func() (*PullRequest, error) { return records.MergePullRequest(ctx, tx, issue.Key) }},
-			{"PullRequestOfTask", func() (*PullRequest, error) { return records.PullRequestOfTask(ctx, tx, issue.Key, "") }},
+			{"PullRequestNamingNoTask", func() (*PullRequest, error) { return records.PullRequestNamingNoTask(ctx, tx, issue.Key) }},
 			{"TaskPullRequests", func() (*PullRequest, error) {
 				prs, err := records.TaskPullRequests(ctx, tx, issue.Key)
 				if err != nil || len(prs) != 1 {
@@ -174,11 +174,12 @@ func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
 }
 
 // Only the whole reads load what a pull request remembers of its settled heads (PullRequest,
-// PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber,
-// PullRequestByBranch); a list read, and a read of the row alone by its issue, its issue's merge,
-// its issue and branch, its number or its branch, loads none of it. So a record such a read made
-// is refused by PutPullRequest, with an error that names the read, and the memory the store holds
-// is left as it was: written, it would have deleted every remembered head.
+// PullRequestOfTask, PullRequestNamingNoTask, MergePullRequest, TaskPullRequests,
+// PullRequestOnBranch, PullRequestByNumber, PullRequestByBranch); a list read, and a read of the
+// row alone by its issue, its issue's merge, its issue and branch, its number or its branch, loads
+// none of it. So a record such a read made is refused by PutPullRequest, with an error that names
+// the read, and the memory the store holds is left as it was: written, it would have deleted every
+// remembered head.
 func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

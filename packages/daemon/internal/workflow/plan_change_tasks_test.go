@@ -78,7 +78,8 @@ func TestAVersionThatAddsANeedOnATaskAtAStepIsTaken(t *testing.T) {
 	checkPRs := func(wantMerge int) {
 		t.Helper()
 		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			pr, err := engine.store.PullRequestOfTask(ctx, tx, issue.Key, "c")
+			c, _ := record.TaskOf("c")
+			pr, err := engine.store.PullRequestOfTask(ctx, tx, issue.Key, c)
 			if err != nil {
 				return err
 			}

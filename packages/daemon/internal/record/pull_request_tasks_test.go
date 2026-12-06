@@ -36,7 +36,10 @@ func tasksAndBranchesOf(prs []PullRequest) []string {
 // Each task's row is read by the issue and the task; the row of the task that merges, the one
 // task no task needs, is read by the issue alone, for one issue and for several at once; and every
 // row of the issue is read in task order. An issue with no plan rows keeps its one row under the
-// task "", which is the row of its merge.
+// task "", which is the row of its merge and the pull request that names no task
+// (PullRequestNamingNoTask); while it stands, the pull request of the zero TaskID, which names no
+// task, is none. The fault that row catches is a read of a task's pull request that matches each
+// row's task against the zero TaskID's "", which reads the row that names no task.
 func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -67,14 +70,25 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 		must(t, records.PutPullRequest(ctx, tx, a))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		for _, want := range []PullRequest{a, b, alone} {
-			got, err := records.PullRequestOfTask(ctx, tx, want.Issue, want.Task)
+		for _, want := range []PullRequest{a, b} {
+			task, _ := TaskOf(want.Task)
+			got, err := records.PullRequestOfTask(ctx, tx, want.Issue, task)
 			must(t, err)
 			if got == nil || got.Number != want.Number || got.Branch != want.Branch || got.HeadSHA != want.HeadSHA || got.Task != want.Task {
 				t.Fatalf("the pull request of task %q of %s = %+v, want #%d on %s at %s: each task keeps its own row", want.Task, want.Issue, got, want.Number, want.Branch, want.HeadSHA)
 			}
 		}
-		if got, err := records.PullRequestOfTask(ctx, tx, planIssue, "c"); err != nil || got != nil {
+		got, err := records.PullRequestNamingNoTask(ctx, tx, noPlan.Key)
+		must(t, err)
+		if got == nil || got.Number != alone.Number || got.Branch != alone.Branch || got.HeadSHA != alone.HeadSHA || got.Task != "" {
+			t.Fatalf("the pull request of %s that names no task = %+v, want #%d on %s at %s", noPlan.Key, got, alone.Number, alone.Branch, alone.HeadSHA)
+		}
+		if got, err := records.PullRequestOfTask(ctx, tx, noPlan.Key, TaskID{}); err != nil || got != nil {
+			t.Fatalf("the pull request of the zero task of %s = %+v, %v, want none: the zero TaskID names no task, though #%d names none either",
+				noPlan.Key, got, err, alone.Number)
+		}
+		c, _ := TaskOf("c")
+		if got, err := records.PullRequestOfTask(ctx, tx, planIssue, c); err != nil || got != nil {
 			t.Fatalf("the pull request of task c, which has none = %+v, %v, want none", got, err)
 		}
 		for _, want := range []PullRequest{b, alone} {
@@ -173,14 +187,14 @@ func TestTheBatchedPullRequestReadIsInTaskOrderWhereTheBranchesSortOtherwise(t *
 
 // A pull request's task is the task that holds the branch it is on, read whenever the row is read,
 // so the record holds no task a branch contradicts. #41 is recorded on legion/LEGION-208 while
-// LEGION-208 has no plan rows, so it reads the task "", which is its merge's. Then a plan of two
-// tasks is given, a and b, b needing a and merging, both waiting with no branch: a task that waits
-// with none holds none, so #41 is no task's and b's merge has no pull request. Task a's first
-// start gives it legion/LEGION-208 (AssignTaskBranch), and #41 is a's from then on, read by task,
-// by number and among the issue's; b's merge still has none, since b holds no branch. #42,
-// recorded on legion/LEGION-208.b while b waits with no branch, is no task's, and b's once b's
-// start gives it that branch, and it is then the merge's. A pull request opened again on
-// legion/LEGION-208 takes #41's row, one row for each branch.
+// LEGION-208 has no plan rows, so it reads the task "" (PullRequestNamingNoTask), which is its
+// merge's. Then a plan of two tasks is given, a and b, b needing a and merging, both waiting with
+// no branch: a task that waits with none holds none, so #41 is no task's and b's merge has no pull
+// request. Task a's first start gives it legion/LEGION-208 (AssignTaskBranch), and #41 is a's from
+// then on, read by task, by number and among the issue's; b's merge still has none, since b holds
+// no branch. #42, recorded on legion/LEGION-208.b while b waits with no branch, is no task's, and
+// b's once b's start gives it that branch, and it is then the merge's. A pull request opened again
+// on legion/LEGION-208 takes #41's row, one row for each branch.
 //
 // The fault it catches is a task the row stored when it was written (its control: the reads on
 // the task the write named, so #41 reads "" after a takes its branch).
@@ -194,8 +208,9 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	again := taskPullRequest(planIssue, "", "legion/LEGION-208", 44)
 	read := func(what string, task string, want *PullRequest) {
 		t.Helper()
+		id, _ := TaskOf(task)
 		inTx(t, st, func(tx pgx.Tx) {
-			got, err := records.PullRequestOfTask(ctx, tx, planIssue, task)
+			got, err := records.PullRequestOfTask(ctx, tx, planIssue, id)
 			must(t, err)
 			if (got == nil) != (want == nil) || got != nil && (got.Number != want.Number || got.Task != task) {
 				t.Fatalf("%s: the pull request of task %q = %+v, want %+v under task %q", what, task, got, want, task)
@@ -226,7 +241,13 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 		must(t, records.PutIssue(ctx, tx, issue))
 		must(t, records.PutPullRequest(ctx, tx, first))
 	})
-	read("no plan rows", "", &first)
+	inTx(t, st, func(tx pgx.Tx) {
+		got, err := records.PullRequestNamingNoTask(ctx, tx, planIssue)
+		must(t, err)
+		if got == nil || got.Number != first.Number || got.Task != "" {
+			t.Fatalf("no plan rows: the pull request that names no task = %+v, want #%d", got, first.Number)
+		}
+	})
 	merge("no plan rows", &first)
 
 	inTx(t, st, func(tx pgx.Tx) {
@@ -390,7 +411,8 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		noticeOf := func(want PullRequest) *ConflictNoticeState {
 			t.Helper()
-			got, err := records.PullRequestOfTask(ctx, tx, planIssue, want.Task)
+			task, _ := TaskOf(want.Task)
+			got, err := records.PullRequestOfTask(ctx, tx, planIssue, task)
 			must(t, err)
 			if got == nil || got.Number != want.Number {
 				t.Fatalf("the pull request of task %s = %+v, want #%d", want.Task, got, want.Number)

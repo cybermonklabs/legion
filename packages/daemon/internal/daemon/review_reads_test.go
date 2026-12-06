@@ -671,7 +671,8 @@ func TestTheReadJudgesATasksReviewByTheSessionOfThatTasksReviewer(t *testing.T) 
 	var pr *record.PullRequest
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = record.NewStore().PullRequestOfTask(ctx, tx, "CAPTURE-1", "a")
+		a, _ := record.TaskOf("a")
+		pr, err = record.NewStore().PullRequestOfTask(ctx, tx, "CAPTURE-1", a)
 		return err
 	}); err != nil || pr == nil || pr.Task != "a" {
 		t.Fatalf("read task a's pull request = %+v, %v; want #86 of task a", pr, err)

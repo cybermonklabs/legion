@@ -596,7 +596,8 @@ func TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted(t *testing
 		completeTaskAct(t, pool, engine, root.Key, "b", TriggerImplementationReady)
 		// On entry to merging, a confirmed conflict asks b's merger, not anyone on c.
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			pr, err := engine.store.PullRequestOfTask(t.Context(), tx, root.Key, "b")
+			b, _ := record.TaskOf("b")
+			pr, err := engine.store.PullRequestOfTask(t.Context(), tx, root.Key, b)
 			if err != nil {
 				return err
 			}
@@ -974,7 +975,8 @@ func TestPhaseFinishedReadsTheMergingTasksPullRequest(t *testing.T) {
 	root := stepRoot(t, pool, phase.Merging)
 	seedMergingPair(t, pool, root, atMerge, atMerge, false)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		pr, err := engine.store.PullRequestOfTask(t.Context(), tx, root.Key, "a")
+		a, _ := record.TaskOf("a")
+		pr, err := engine.store.PullRequestOfTask(t.Context(), tx, root.Key, a)
 		if err != nil {
 			return err
 		}

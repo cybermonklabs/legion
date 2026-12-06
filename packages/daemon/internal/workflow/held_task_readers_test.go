@@ -495,7 +495,8 @@ func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testin
 				}
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					store := record.NewStore()
-					pr, err := store.PullRequestOfTask(t.Context(), tx, root.Key, tc.asked)
+					asked, _ := record.TaskOf(tc.asked)
+					pr, err := store.PullRequestOfTask(t.Context(), tx, root.Key, asked)
 					if err != nil || pr == nil {
 						t.Fatalf("the pull request of task %s: %+v, %v", tc.asked, pr, err)
 					}
@@ -545,7 +546,8 @@ func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testin
 				seedMergingPair(t, pool, root, atMerge, atMerge, true)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					store := record.NewStore()
-					pr, err := store.PullRequestOfTask(t.Context(), tx, root.Key, tc.given)
+					given, _ := record.TaskOf(tc.given)
+					pr, err := store.PullRequestOfTask(t.Context(), tx, root.Key, given)
 					if err != nil || pr == nil || pr.Number != tc.number {
 						t.Fatalf("the pull request of task %s: %+v, %v, want #%d", tc.given, pr, err, tc.number)
 					}

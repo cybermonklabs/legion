@@ -1579,15 +1579,27 @@ func (s *Postgres) PullRequestOnBranch(ctx context.Context, tx pgx.Tx, issue, br
 	return pr, nil
 }
 
-// PullRequestOfTask, MergePullRequest and TaskPullRequests read the pull requests of an issue
-// whole, each with what it remembers of its settled heads (loadSettledHeads), so each record they
-// answer is one a write may keep (PutPullRequest), as PullRequestByBranch and PullRequestByNumber
-// read theirs. MergePullRequestRow and TaskPullRequestRows read the same rows by the same queries,
-// each row alone (below, with PullRequestRowByBranch).
-func (s *Postgres) PullRequestOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error) {
-	pr, err := pullRequestWhere(ctx, tx, issue, "", func(pr PullRequest) bool { return pr.Task == task })
+// PullRequestOfTask, PullRequestNamingNoTask, MergePullRequest and TaskPullRequests read the pull
+// requests of an issue whole, each with what it remembers of its settled heads (loadSettledHeads),
+// so each record they answer is one a write may keep (PutPullRequest), as PullRequestByBranch and
+// PullRequestByNumber read theirs. MergePullRequestRow and TaskPullRequestRows read the same rows
+// by the same queries, each row alone (below, with PullRequestRowByBranch). PullRequestOfTask reads
+// nothing for the zero TaskID, which names no task.
+func (s *Postgres) PullRequestOfTask(ctx context.Context, tx pgx.Tx, issue string, task TaskID) (*PullRequest, error) {
+	if task.id == "" {
+		return nil, nil
+	}
+	pr, err := pullRequestWhere(ctx, tx, issue, "", func(pr PullRequest) bool { return pr.Task == task.id })
 	if err != nil {
-		return nil, fmt.Errorf("read the pull request of task %q of %s: %w", task, issue, err)
+		return nil, fmt.Errorf("read the pull request of task %q of %s: %w", task.id, issue, err)
+	}
+	return pr, nil
+}
+
+func (s *Postgres) PullRequestNamingNoTask(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
+	pr, err := pullRequestWhere(ctx, tx, issue, "", func(pr PullRequest) bool { return pr.Task == "" })
+	if err != nil {
+		return nil, fmt.Errorf("read the pull request of %s that names no task: %w", issue, err)
 	}
 	return pr, nil
 }
@@ -1616,8 +1628,8 @@ func (s *Postgres) TaskPullRequests(ctx context.Context, tx pgx.Tx, issue string
 // pullRequestWhere is the first of taskPullRequests' rows of issue that keep keeps, nil for none,
 // marked with readBy, the read that made it (PullRequest.readBy): "" for a whole read, which loads
 // what that one pull request remembers of its settled heads. PullRequestOfTask keeps the rows of
-// its task (PullRequest.Task), and MergePullRequest and MergePullRequestRow the rows of the
-// issue's merge (PullRequest.merges).
+// its task (PullRequest.Task), PullRequestNamingNoTask the rows of no task, and MergePullRequest
+// and MergePullRequestRow the rows of the issue's merge (PullRequest.merges).
 func pullRequestWhere(ctx context.Context, tx pgx.Tx, issue, readBy string, keep func(PullRequest) bool) (*PullRequest, error) {
 	prs, err := taskPullRequests(ctx, tx, issue, readBy)
 	if err != nil {
@@ -1932,7 +1944,7 @@ func (s *Postgres) PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []strin
 func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
 	if pr.readBy != "" {
 		return fmt.Errorf("put pull request for %s: the record was read by %s, which loads none of what the pull request remembers of its settled heads; "+
-			"only PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber and PullRequestByBranch load the fence memory a write keeps",
+			"only PullRequest, PullRequestOfTask, PullRequestNamingNoTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber and PullRequestByBranch load the fence memory a write keeps",
 			pr.Issue, pr.readBy)
 	}
 	var (

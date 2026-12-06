@@ -124,14 +124,14 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 }
 
 // mergeForwardOnEntry applies the merge policy of the phase the transition of s's task just
-// entered, on the pull request of that task (record.Store.PullRequestOfTask), whatever the plan's
-// count of tasks. Implementing owns changes to the branch and clears the old ask. Testing and
-// reviewing withdraw an earlier implementer ask before it can hold the new round. Other phases
-// keep an ask their role still owes. Without an owed ask, merging asks the merger about a recorded
-// conflict. An outstanding ask carried to another phase is reconsidered with no fresh rules.
+// entered, on the pull request of that task (scopePullRequest), whatever the plan's count of
+// tasks. Implementing owns changes to the branch and clears the old ask. Testing and reviewing
+// withdraw an earlier implementer ask before it can hold the new round. Other phases keep an ask
+// their role still owes. Without an owed ask, merging asks the merger about a recorded conflict.
+// An outstanding ask carried to another phase is reconsidered with no fresh rules.
 func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 	issue, w := s.issue, s.walk
-	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, s.pullRequestTask().String())
+	pr, err := e.scopePullRequest(ctx, tx, s)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -715,16 +715,25 @@ func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, key string
 // architect, who can start the role again, is told once, in that notice. The hold it names is the
 // hold decision every start makes (holdOf): where the claim of the worker held is role's own, one
 // agent on both steps, nobody is held (holdStartedWorker), and the clause says the merge is that
-// agent's own to make. The pull request is that of the failure's own task (workerTask): the task
-// issue, the copy the failure is read on, is of, and, on the issue itself where the failure reaches
-// no task, the task the claim of the worker on role's step works (agentTask, on stored, the plan of
-// the run of issue), not that of the task that merges.
+// agent's own to make. The pull request is that of the failure's own task (workerTask,
+// record.Store.PullRequestOfTask): the task issue, the copy the failure is read on, is of, and, on
+// the issue itself where the failure reaches no task, the task the claim of the worker on role's
+// step works (agentTask, on stored, the plan of the run of issue), not that of the task that
+// merges. Where workerTask names no task, for a run with no plan rows and for a plan of several
+// merges whose claim's work names none, it is the pull request whose branch names no task
+// (record.Store.PullRequestNamingNoTask), the one the ready of role's next launch asks again
+// (askAgainAtLaunch, askAgainNamingNoTask).
 func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role) (string, error) {
 	task, err := e.workerTask(ctx, tx, issue, stored, role, nil, nil)
 	if err != nil {
 		return "", err
 	}
-	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, task.String())
+	var pr *record.PullRequest
+	if task != (record.TaskID{}) {
+		pr, err = e.store.PullRequestOfTask(ctx, tx, issue.Key, task)
+	} else {
+		pr, err = e.store.PullRequestNamingNoTask(ctx, tx, issue.Key)
+	}
 	if err != nil || pr == nil {
 		return "", err
 	}
