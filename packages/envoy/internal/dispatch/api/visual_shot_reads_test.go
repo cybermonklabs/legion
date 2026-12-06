@@ -197,8 +197,6 @@ type shotCorpus struct {
 func shotReadPaths(c shotCorpus) map[string]string {
 	// The person page of the signed-in person, as the visual seed's person row opens it.
 	return map[string]string{
-		"/api/v1/agents":                              "/api/v1/agents",
-		"/api/v1/agents/states":                       "/api/v1/agents/states?id=planner",
 		"/api/v1/agents/{session_id}/messages":        "/api/v1/agents/planner/messages",
 		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
 		"/api/v1/artifacts/{id}/asks":                 "/api/v1/artifacts/" + c.runbook + "/asks",
@@ -210,9 +208,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/broadcasts":                          "/api/v1/broadcasts",
 		"/api/v1/broadcasts/{id}":                     "/api/v1/broadcasts/" + c.broadcast,
 		"/api/v1/credential-grants":                   "/api/v1/credential-grants?approver=me",
-		"/api/v1/credential-requests":                 "/api/v1/credential-requests?approver=me",
 		"/api/v1/credentials/capabilities":            "/api/v1/credentials/capabilities",
-		"/api/v1/inbox":                               "/api/v1/inbox",
 		"/api/v1/issues":                              "/api/v1/issues",
 		"/api/v1/issues/{key}":                        "/api/v1/issues/" + c.issue,
 		"/api/v1/issues/{key}/artifacts":              "/api/v1/issues/" + c.issue + "/artifacts",
@@ -404,11 +400,14 @@ func shotLiveViews(issue string) map[string]LiveView {
 	from, to := pipelineFixtureTime(26, 0, 0), pipelineFixtureTime(33, 0, 0)
 	at := pipelineFixtureTime(32, 12, 0)
 	return map[string]LiveView{
-		deliveryLiveTimeline: {DeliveryLiveView: timelineRange(from, to, "")},
-		deliveryLiveMeasures: {DeliveryLiveView: measuresRange(from, to, "")},
-		deliveryLivePipeline: {DeliveryLiveView: livePipelineView(&at)},
-		legionIssueView:      {DeliveryLiveView: DeliveryLiveView{Kind: legionIssueView, Issue: issueMember(issue)}},
-		liveEventsView:       eventsView(),
+		agentsLiveView:             {DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}, All: true, Seen: true},
+		credentialRequestsLiveView: {DeliveryLiveView: DeliveryLiveView{Kind: credentialRequestsLiveView}},
+		inboxLiveView:              {DeliveryLiveView: DeliveryLiveView{Kind: inboxLiveView}},
+		deliveryLiveTimeline:       {DeliveryLiveView: timelineRange(from, to, "")},
+		deliveryLiveMeasures:       {DeliveryLiveView: measuresRange(from, to, "")},
+		deliveryLivePipeline:       {DeliveryLiveView: livePipelineView(&at)},
+		legionIssueView:            {DeliveryLiveView: DeliveryLiveView{Kind: legionIssueView, Issue: issueMember(issue)}},
+		liveEventsView:             eventsView(),
 	}
 }
 

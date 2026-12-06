@@ -8,18 +8,39 @@
  * list views held the HTTP read the view replaces, routes the live socket through `gateListFrames`.
  */
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import type {
+  AgentStateRow,
+  AgentsLiveBody,
   DeliveryLiveBody,
   DeliveryLiveDelta,
+  DeliveryLiveResume,
   DeliveryLiveSnapshot,
+  DeliveryLiveView,
+  LiveClientFrame,
   LiveError,
+  LiveEventFrame,
   LiveServerFrame,
+  LiveView,
 } from "@legion/contracts";
 import type { Page, WebSocketRoute } from "@playwright/test";
 
 import type { LiveListViewReport } from "../web/src/api/live-socket";
-import { applyDelta } from "../web/src/features/delivery/lib/applyDelta";
-import { baseUrl } from "./api";
+import type { Ask, Issue } from "../web/src/api/types";
+import { applyDelta, applyRevs } from "../web/src/features/delivery/lib/applyDelta";
+import { type FakeSession, setLiveSessions } from "./agents";
+import {
+  baseUrl,
+  claimIssue,
+  createAsk,
+  createBroadcast,
+  createIssue,
+  createProject,
+  dismissCredentialRequest,
+  patchIssue,
+} from "./api";
+import type { FakePendingRequest } from "./fake-broker";
+import { brokerMoment, setPendingCredentialRequests } from "./fake-broker-helpers";
 import { type DispatchProcess, harnessProcessCount, pinnedTo } from "./harness-processes";
 import {
   isLiveSocket,
@@ -28,10 +49,30 @@ import {
   watchLiveSockets,
 } from "./live-socket-watch";
 
-/** The list view kinds the first group serves. */
-export type ListKind = "credential_requests" | "inbox";
+/** The three list kinds served beside events and delivery on the live socket. */
+export type ListKind = "agents" | "credential_requests" | "inbox";
+export type ListView = Extract<LiveView, { kind: ListKind }>;
 
-const LIST_KINDS: readonly string[] = ["credential_requests", "inbox"] satisfies ListKind[];
+const LIST_KINDS: readonly string[] = [
+  "agents",
+  "credential_requests",
+  "inbox",
+] satisfies ListKind[];
+
+/** An agents view's scope; omitted, a read includes every subscription of the kind. */
+export interface ListScope {
+  readonly query?: string;
+  readonly all?: boolean;
+  readonly seen?: boolean;
+}
+
+function sameScope(view: ListView, scope: ListScope): boolean {
+  return (
+    ("query" in view ? view.query : undefined) === scope.query &&
+    ("all" in view && view.all) === !!scope.all &&
+    ("seen" in view && !!view.seen) === !!scope.seen
+  );
+}
 
 /** One frame of a list view, as the tab took it. `at` is when the row heard it (`Date.now()`, a
  *  little after the page did), and `body` is what the view holds once it is applied: a snapshot's
@@ -39,6 +80,7 @@ const LIST_KINDS: readonly string[] = ["credential_requests", "inbox"] satisfies
  *  leaves the body as it was. */
 export interface ListFrame {
   readonly kind: ListKind;
+  readonly view: ListView;
   readonly at: number;
   readonly frame: DeliveryLiveSnapshot | DeliveryLiveDelta | LiveError;
   readonly body: DeliveryLiveBody | undefined;
@@ -49,32 +91,55 @@ export interface ListFrame {
 export interface ListFrames {
   /** What the page's live sockets did (`watchLiveSockets`). */
   readonly sockets: LiveSockets;
+  /** The real event log beside the list views, used to observe an ownerless write or a passed horizon. */
+  readonly events: readonly LiveEventFrame[];
   /** The frames of `kind`, in the order the page took them. */
-  of(kind: ListKind): readonly ListFrame[];
+  of(kind: ListKind, scope?: ListScope): readonly ListFrame[];
   /** The body `kind`'s view holds now: its snapshot with every later delta applied; undefined
    *  before its snapshot. */
-  body(kind: ListKind): DeliveryLiveBody | undefined;
+  body(kind: ListKind, scope?: ListScope): DeliveryLiveBody | undefined;
   /** Each failure to apply a delta as the page applies it, by its message: a delta before its
    *  view's snapshot, or one `applyDelta` throws on. */
   readonly faults: readonly string[];
 }
 
+interface ListBodyState {
+  readonly body: DeliveryLiveBody;
+  readonly revs: DeliveryLiveResume["revs"];
+}
+
 /** Records each frame of a list kind the page's live sockets take from now on: call it before the
  *  page opens its socket. A frame is a list kind's by its `sub`, which the page's subscribe frame
- *  named with the view's kind. */
+ *  named with the view's kind. A resume starts from the historical applied body with the same
+ *  seq and full revisions, even when its scope changed or a late frame advanced the old sub. */
 export function listFrames(page: Page, onFrame?: (frame: ListFrame) => void): ListFrames {
   const sockets = watchLiveSockets(page);
   const frames: ListFrame[] = [];
+  const events: LiveEventFrame[] = [];
   const faults: string[] = [];
-  const bodies = new Map<ListKind, DeliveryLiveBody | undefined>();
-  const kindOf = (sub: string | undefined): ListKind | undefined => {
+  const states = new Map<string, ListBodyState>();
+  const history: { kind: ListKind; seq: string; state: ListBodyState }[] = [];
+  const viewOf = (sub: string | undefined): ListView | undefined => {
     if (sub === undefined) return undefined;
     for (let index = sockets.sent.length - 1; index >= 0; index -= 1) {
       const sent = sockets.sent[index];
-      if (sent?.type === "subscribe" && sent.sub === sub) {
-        const kind = sent.view.kind;
-        return LIST_KINDS.includes(kind) ? (kind as ListKind) : undefined;
+      if (sent?.type !== "subscribe" || sent.sub !== sub || !LIST_KINDS.includes(sent.view.kind))
+        continue;
+      const view = sent.view as ListView;
+      if (!states.has(sub) && sent.resume !== undefined && "seq" in sent.resume) {
+        for (let at = history.length - 1; at >= 0; at -= 1) {
+          const held = history[at];
+          if (
+            held?.kind === view.kind &&
+            held.seq === sent.resume.seq &&
+            isDeepStrictEqual(held.state.revs, sent.resume.revs)
+          ) {
+            states.set(sub, held.state);
+            break;
+          }
+        }
       }
+      return view;
     }
     return undefined;
   };
@@ -82,33 +147,52 @@ export function listFrames(page: Page, onFrame?: (frame: ListFrame) => void): Li
     if (!isLiveSocket(socket)) return;
     socket.on("framereceived", ({ payload }) => {
       const frame = JSON.parse(String(payload)) as LiveServerFrame;
+      if (frame.type === "event") events.push(frame);
       if (frame.type !== "snapshot" && frame.type !== "delta" && frame.type !== "error") return;
-      const kind = kindOf(frame.sub);
-      if (kind === undefined) return;
-      let body = bodies.get(kind);
+      const view = viewOf(frame.sub);
+      if (view === undefined || frame.sub === undefined) return;
+      const kind = view.kind;
+      const held = states.get(frame.sub);
+      let applied: ListBodyState | undefined;
       if (frame.type === "snapshot") {
-        body = frame.body;
+        applied = { body: frame.body, revs: frame.revs };
       } else if (frame.type === "delta") {
-        if (body === undefined) {
+        if (held === undefined) {
           faults.push(`a ${kind} delta at seq ${frame.seq} came before any snapshot of the view`);
         } else {
           try {
-            body = applyDelta(body, frame);
+            applied = {
+              body: applyDelta(held.body, frame),
+              revs: applyRevs(held.revs, frame.revs),
+            };
           } catch (error) {
             faults.push(`${kind} delta at seq ${frame.seq}: ${String(error)}`);
           }
         }
       }
-      bodies.set(kind, body);
-      const taken = { at: Date.now(), body, frame, kind };
+      if (applied !== undefined && frame.type !== "error") {
+        states.set(frame.sub, applied);
+        history.push({ kind, seq: frame.seq, state: applied });
+      }
+      const body = (applied ?? held)?.body;
+      const taken = { at: Date.now(), body, frame, kind, view };
       frames.push(taken);
       onFrame?.(taken);
     });
   });
   return {
-    body: (kind) => bodies.get(kind),
+    body: (kind, scope) =>
+      [...frames]
+        .reverse()
+        .find(
+          (taken) => taken.kind === kind && (scope === undefined || sameScope(taken.view, scope))
+        )?.body,
+    events,
     faults,
-    of: (kind) => frames.filter((frame) => frame.kind === kind),
+    of: (kind, scope) =>
+      frames.filter(
+        (taken) => taken.kind === kind && (scope === undefined || sameScope(taken.view, scope))
+      ),
     sockets,
   };
 }
@@ -191,6 +275,18 @@ export async function untilFrame(
   within: number,
   test: (body: DeliveryLiveBody, frame: ListFrame) => boolean
 ): Promise<ListFrame> {
+  // A sibling wait may have ended first. The frame's observed arrival, not when this helper
+  // inspects its history, decides whether it met the deadline.
+  const recorded = frames
+    .of(kind)
+    .find(
+      (frame) =>
+        frame.at >= from &&
+        frame.at - from <= within &&
+        frame.body !== undefined &&
+        test(frame.body, frame)
+    );
+  if (recorded !== undefined) return recorded;
   const { found } = await byDeadline(
     what,
     from,
@@ -218,6 +314,9 @@ export const LIST_COUNTERS = {
   frames: "envoy_dispatch_list_view_frames_total",
   frameBytes: "envoy_dispatch_list_view_frame_bytes_total",
   rowsReadAhead: "envoy_dispatch_list_rows_read_ahead_total",
+  readAheadTurns: "envoy_dispatch_list_read_ahead_turns_total",
+  readAheadStatements: "envoy_dispatch_list_read_ahead_statements_total",
+  marksOrdered: "envoy_dispatch_list_marks_ordered_total",
   rosterReads: "envoy_dispatch_list_roster_reads_total",
   /** Marks the relay took for the list views ahead of the safe horizon. */
   marksAhead: "envoy_dispatch_list_marks_ahead_total",
@@ -393,4 +492,215 @@ export async function gateListFrames(
     },
     subscribes,
   };
+}
+
+/** Narrows a recorded list body to the roster contract. */
+export function agentsBody(body: DeliveryLiveBody | undefined): AgentsLiveBody {
+  if (body === undefined || !("agents" in body)) throw new Error("no agents body");
+  return body;
+}
+
+/** The list routes, including v2 aliases, counted at the browser rather than by fresh helper reads. */
+export function listRequests(page: Page): string[] {
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (/^\/api\/v[12]\/(?:agents(?:\/states)?|credential-requests|inbox)$/.test(url.pathname)) {
+      requests.push(`${request.method()} ${url.pathname}${url.search}`);
+    }
+  });
+  return requests;
+}
+
+/** A same-reader fresh states read, with the exact query the scoped subscription named. */
+export async function statesRoute(page: Page, query: string): Promise<AgentStateRow[]> {
+  const response = await page.request.get(`/api/v1/agents/states?${query}`);
+  if (!response.ok())
+    throw new Error(`states read failed: ${response.status()} ${await response.text()}`);
+  const answer: { items: AgentStateRow[] } = await response.json();
+  return answer.items;
+}
+
+/** A real routed socket with a gate before reconnect. A delivery subscription rides beside the
+ *  page's own lists and events, so one unreadable list resume cannot silently reset delivery. */
+export async function listGapSocket(page: Page, delivery: DeliveryLiveView, corruptInbox = false) {
+  let paused = false;
+  let blocked = false;
+  let resume: DeliveryLiveResume | undefined;
+  let opens = 0;
+  const released = Promise.withResolvers<void>();
+  const codes: (number | undefined)[] = [];
+  const sent: LiveClientFrame[] = [];
+  const received: LiveServerFrame[] = [];
+  const deliveryFrames: (DeliveryLiveSnapshot | DeliveryLiveDelta)[] = [];
+  await page.routeWebSocket(isLiveSocketUrl, async (route) => {
+    opens += 1;
+    const pending: (string | Buffer)[] = [];
+    let server: WebSocketRoute | undefined;
+    route.onMessage((message) => {
+      let frame = JSON.parse(String(message)) as LiveClientFrame;
+      if (
+        corruptInbox &&
+        opens > 1 &&
+        frame.type === "subscribe" &&
+        frame.view.kind === "inbox" &&
+        frame.resume !== undefined &&
+        "seq" in frame.resume
+      ) {
+        frame = {
+          type: "subscribe",
+          sub: frame.sub,
+          view: { kind: "inbox" },
+          resume: {
+            seq: frame.resume.seq,
+            revs: {
+              items: { asks: { unreadable: "not-a-revision" } },
+              maps: {},
+              counts: {},
+              fields: {},
+            },
+          },
+        };
+      }
+      sent.push(frame);
+      const text = JSON.stringify(frame);
+      if (server === undefined) pending.push(text);
+      else server.send(text);
+    });
+    if (paused) {
+      blocked = true;
+      await released.promise;
+    }
+    server = route.connectToServer();
+    server.onClose((code, reason) => {
+      codes.push(code);
+      return route.close({
+        ...(code === undefined ? {} : { code }),
+        ...(reason === undefined ? {} : { reason }),
+      });
+    });
+    server.onMessage((message) => {
+      const frame = JSON.parse(String(message)) as LiveServerFrame;
+      received.push(frame);
+      if ((frame.type === "snapshot" || frame.type === "delta") && frame.sub === "gap-delivery") {
+        deliveryFrames.push(frame);
+        resume = {
+          seq: frame.seq,
+          revs:
+            frame.type === "snapshot"
+              ? frame.revs
+              : applyRevs(
+                  resume?.revs ?? { items: {}, maps: {}, counts: {}, fields: {} },
+                  frame.revs
+                ),
+        };
+      }
+      route.send(message);
+    });
+    const subscription: LiveClientFrame = {
+      type: "subscribe",
+      sub: "gap-delivery",
+      view: delivery,
+      ...(resume === undefined ? {} : { resume }),
+    };
+    sent.push(subscription);
+    server.send(JSON.stringify(subscription));
+    for (const message of pending) server.send(message);
+  });
+  return {
+    codes,
+    sent,
+    received,
+    deliveryFrames,
+    blocked: () => blocked,
+    hold: () => {
+      paused = true;
+    },
+    release: () => {
+      paused = false;
+      released.resolve();
+    },
+  };
+}
+
+/** A real broadcast detail page holds the all-states view without seen. Its recipient must advertise btw. */
+export async function allAgentsPage(sessionId: string): Promise<string> {
+  const broadcast = await createBroadcast({
+    body: "A broadcast whose page holds the roster.",
+    delivery: "btw",
+    session_ids: [sessionId],
+  });
+  return `/agents/broadcasts/${broadcast.id}`;
+}
+
+export interface ListGapSources {
+  sessions: FakeSession[];
+  issue: Issue;
+  ask: Ask;
+  requests: FakePendingRequest[];
+  author: { as: "agent"; actor: { kind: "session"; id: string } };
+}
+
+/** Stable sources for the three-kind reconnect and cross-process rows. All five credential rows
+ *  are expired so each dismissal is a real Dispatch write and triggers its immediate broker read. */
+export async function seedListGapSources(): Promise<ListGapSources> {
+  const sessions: FakeSession[] = [
+    {
+      session_id: "list-gap-sender",
+      title: "Gap sender",
+      roles: [],
+      capabilities: ["btw"],
+      last_seen: Date.now(),
+    },
+    {
+      session_id: "list-gap-receiver",
+      title: "Gap receiver",
+      roles: [],
+      capabilities: ["btw"],
+      last_seen: Date.now(),
+    },
+  ];
+  await setLiveSessions(sessions);
+  await createProject({ key: "LIST", name: "List views" });
+  const issue = await createIssue({ project: "LIST", title: "Before the socket gap" });
+  const author = {
+    as: "agent" as const,
+    actor: { kind: "session" as const, id: "list-gap-sender" },
+  };
+  await claimIssue(issue.key, author);
+  const ask = await createAsk(issue.key, { question: "Can the views resume?" }, author);
+  const now = Date.now();
+  const requests: FakePendingRequest[] = Array.from({ length: 5 }, (_, n) => ({
+    approve_url: `https://secrets.internal.example/approve/gap-${n}`,
+    approver: "alice",
+    dispatch_scopes: null,
+    expires_at: brokerMoment(now - 60_000),
+    identifiers: [`GAP_${n}_KEY`],
+    kind: "agent_secret",
+    reason: "",
+    record_id: `gap-${n}`,
+    requested_at: brokerMoment(now - (n + 2) * 60_000),
+    session: { enrollment: null, request: null },
+    state: "expired",
+  }));
+  await setPendingCredentialRequests(requests);
+  return { sessions, issue, ask, requests, author };
+}
+
+/** One row of each kind changes, on the writer process where named. */
+export async function moveListGapSources(
+  sources: ListGapSources,
+  round: number,
+  process?: DispatchProcess
+) {
+  const title = `Gap change ${round}`;
+  const request = sources.requests[round];
+  if (request === undefined) throw new Error(`no credential for gap change ${round}`);
+  const sender = sources.sessions[0];
+  if (sender === undefined) throw new Error("the gap fixture has no sender");
+  sources.sessions[0] = { ...sender, title };
+  await setLiveSessions(sources.sessions);
+  await patchIssue(sources.issue.key, { title }, { process });
+  await dismissCredentialRequest(request.record_id, { process });
+  return { title, removed: request.record_id };
 }

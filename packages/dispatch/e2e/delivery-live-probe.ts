@@ -57,7 +57,9 @@
  *  their last_seen too). An item passes once body and route agree on it, and fails once the
  *  route's answer for it has stood 15 s while the body differs; one whose route never stood 15 s,
  *  or an id the route holds that a body whose `complete` is false lacks, is UNKNOWN, which a
- *  line on stderr names and which fails nothing. A Ctrl-C ends the comparison too.
+ *  line on stderr names and which fails nothing. A view of every session holds at most its
+ *  bound of rows, the first by session id (`agentsInView`), so a route row past that bound is no
+ *  item. A Ctrl-C ends the comparison too.
  *
  *    bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
  *      --view '{"kind":"timeline","window":{"preset":28},"query":""}' --minutes 10 --compare
@@ -264,9 +266,30 @@ const SERVICE_RESTART = 1012;
 /** The code the page closes a silent socket with before it opens another (api/live-socket.ts). */
 const REPLACED = 4000;
 /** The error codes that refuse what the probe sent: its view or its frame. Waiting cannot change
- *  either answer, so the watch ends; any other code (DELIVERY_NOT_CONFIGURED) is answered again
- *  once Dispatch can, and the watch goes on. */
-const REFUSALS: Readonly<Record<string, true>> = { INVALID_FRAME: true, INVALID_QUERY: true };
+ *  any of these answers, so the watch ends; any other code (DELIVERY_NOT_CONFIGURED) is answered
+ *  again once Dispatch can, and the watch goes on. A scoped agents view's query is refused with
+ *  the states read's own code (INVALID_QUERY, INVALID_LIMIT, INVALID_OFFSET or
+ *  QUERY_KEY_UNKNOWN), and a `credential_requests` or `inbox` view under a credential without the
+ *  person scope with OAUTH_SCOPE_REQUIRED. */
+const REFUSALS: Readonly<Record<string, true>> = {
+  INVALID_FRAME: true,
+  INVALID_LIMIT: true,
+  INVALID_OFFSET: true,
+  INVALID_QUERY: true,
+  OAUTH_SCOPE_REQUIRED: true,
+  QUERY_KEY_UNKNOWN: true,
+};
+
+/** How many rows a list view's body holds at most, by list: Dispatch's `credentialRequestsBound`
+ *  (200), its default `listInboxBound` (500) and its `listAgentsBound` (5,000, a view of every
+ *  session). The body holds the first rows up to the bound, and `total` counts every row. A
+ *  server whose Inbox bound the browser suite's list settings hook moved is compared against the
+ *  default. */
+const LIST_BOUNDS = {
+  agents: 5_000,
+  asks: 500,
+  pending: 200,
+} as const satisfies Readonly<Record<"agents" | "asks" | "pending", number>>;
 
 /** A list view: one reader's list, the agents states, its credential requests or its Inbox. */
 type ListView = AgentsLiveView | CredentialRequestsLiveView | InboxLiveView;
@@ -970,9 +993,9 @@ function compareFields<F extends string>(
 
 /** A list view's rows against the rows its route answers for the same reader, `answer` in the
  *  view's order, each row by the list's key (`KEYS`), as `ProbeRowsComparison` says. The route
- *  answers every row and the view its first rows up to its bound; so where the body holds fewer
- *  rows than its total, only that many of the route's first rows are compared, and its total with
- *  the route's count. */
+ *  answers every row and the view its first rows up to the kind's bound (`LIST_BOUNDS`), so the
+ *  route's first rows up to that bound are compared, whatever the body holds: a body that holds
+ *  fewer misses the rest. Its total is compared with the route's count. */
 function compareRows<R extends object>(
   list: "pending" | "asks",
   held: readonly R[],
@@ -981,7 +1004,7 @@ function compareRows<R extends object>(
 ): ProbeRowsComparison {
   // The rows of `list` are the rows its key reads, as applyDelta keys them.
   const key = KEYS[list] as (row: object) => string;
-  const shown = held.length < total ? answer.slice(0, held.length) : answer;
+  const shown = answer.slice(0, LIST_BOUNDS[list]);
   const { equal, extra, missing } = compareIds(held.map(key), shown.map(key));
   const theirs = new Map(shown.map((row) => [key(row), row]));
   const mine = new Set(held.map(key));
@@ -1295,6 +1318,36 @@ export function agentsRowsOf(body: AgentsLiveBody, full: boolean): Map<string, A
   );
 }
 
+/** The rows of `GET /api/v1/agents`, or of a scoped view's states read, that the view can hold,
+ *  by session id. A scoped view can hold every row its query's read answers. A view of every
+ *  session holds, of the sessions its reader may see, the first `LIST_BOUNDS.agents` in session
+ *  id order, as Dispatch orders them (by the id's bytes, Go's `strings.Compare`), while the route
+ *  answers every session, newest heartbeat first. Where the body is complete the access rule
+ *  withheld no session, so those are the route's first `LIST_BOUNDS.agents` by session id. Where it
+ *  is not, which sessions it withheld is not known: a body holding the whole bound holds the first
+ *  rows up to its last session id, so a route row past that id is no row of the view, and a row
+ *  up to it that the body lacks stays withheld (UNKNOWN in `AgentsComparison`); a body under the
+ *  bound is cut nowhere. */
+export function agentsInView(
+  rows: readonly AgentsRow[],
+  body: AgentsLiveBody,
+  scoped: boolean
+): Map<string, AgentsRow> {
+  const route = new Map(rows.map((row) => [String(row.session_id), row]));
+  if (scoped || (!body.complete && body.agents.length < LIST_BOUNDS.agents)) return route;
+  const ordered = [...route.keys()]
+    .map((id) => ({ bytes: Buffer.from(id), id }))
+    .sort((a, b) => Buffer.compare(a.bytes, b.bytes));
+  let kept = ordered.slice(0, LIST_BOUNDS.agents);
+  if (!body.complete) {
+    const last = body.agents
+      .map((row) => Buffer.from(row.session_id))
+      .reduce((a, b) => (Buffer.compare(a, b) >= 0 ? a : b));
+    kept = ordered.filter(({ bytes }) => Buffer.compare(bytes, last) <= 0);
+  }
+  return new Map(kept.map(({ id }) => [id, route.get(id) as AgentsRow]));
+}
+
 /** Whether two moments agree: both none, or each a time, in epoch milliseconds or RFC 3339, no
  *  further apart than `AGENTS_MOMENTS_WITHIN_MS`. */
 function momentsAgree(theirs: unknown, mine: unknown): boolean {
@@ -1446,7 +1499,7 @@ async function compareAgents(
     comparison.observe(
       at,
       { complete: body.complete, rows: agentsRowsOf(body, full) },
-      new Map(answered.map((row) => [String(row.session_id), row]))
+      agentsInView(answered, body, scoped)
     );
     if (comparison.decided() || at - started >= AGENTS_COMPARE_FOR_MS || !going()) break;
     await Bun.sleep(AGENTS_COMPARE_EVERY_MS);

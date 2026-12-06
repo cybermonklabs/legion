@@ -378,8 +378,8 @@ jobs:
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-two-process-jobs-measured-steps-and-its-budgets
-    # 2 + 2 + 2 + 3 + 4 + 2 + 5 + 4 + 2 min plus 280 s and 120 s = 32 min 40 s -> 33 min.
-    timeout-minutes: 33
+    # 2 + 2 + 2 + 3 + 4 + 2 + 5 + 7 + 2 min plus 280 s and 120 s = 35 min 40 s -> 36 min.
+    timeout-minutes: 36
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -522,8 +522,8 @@ jobs:
         working-directory: packages/dispatch
       - name: Browser-test dispatch dashboard against two server processes
         # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-dashboard-step-runs-against
-        # 202 s x 1.15 = 232 s -> 4 min.
-        timeout-minutes: 4
+        # (202 s + 144 s) x 1.15 = 398 s -> 7 min; the new five-row file reported 2.4 min.
+        timeout-minutes: 7
         run: |
           export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
           export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}

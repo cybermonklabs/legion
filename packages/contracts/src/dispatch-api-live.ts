@@ -41,7 +41,8 @@ export type DeliveryLiveView =
  *  scope, and neither does this view. A scoped view names the states read's query (`id` and `role`,
  *  each repeated, 1 to 100 values in all), and a view of every session `all`; a view that names
  *  both or neither, or any other member, is refused `INVALID_FRAME`, and a query the states read
- *  refuses is refused as it refuses it (`INVALID_QUERY` naming the parameter). Either may name
+ *  refuses is refused as it refuses it, with its code and message (`INVALID_QUERY`,
+ *  `INVALID_LIMIT`, `INVALID_OFFSET` or `QUERY_KEY_UNKNOWN`, naming the parameter). Either may name
  *  `seen`, the seen maps of its rows. It is answered in a delivery view's frames, whose body is an
  *  `AgentsLiveBody`, and resumed with a `DeliveryLiveResume`; a page that moves a scoped view to a
  *  new set subscribes a new `sub` with a resume of what it holds, and gets one delta. */
@@ -203,8 +204,12 @@ interface LiveSubscribeTo<V extends LiveView, R> {
 }
 /** Starts the subscription `sub` names. Its resume is its view's kind's: a `DeliveryLiveResume`
  *  for a delivery or list view, an `EventsLiveResume` for the events view, and none for an agent
- *  view, which starts from the session's replay. Dispatch refuses any other pairing with an
- *  `INVALID_FRAME` error frame, so the type admits none. */
+ *  view, which starts from the session's replay. A delivery or events view's resume of another
+ *  shape, or one carrying a member its resume does not declare, is refused with an `INVALID_FRAME`
+ *  error frame. A list view's resume is never refused: a member it does not declare is ignored,
+ *  and one Dispatch cannot use (a `seq` that is no decimal of at least 1, or revisions that are not
+ *  each 16 lowercase hex digits) is answered with a snapshot of that view. The type admits only
+ *  each kind's own resume. */
 export type LiveSubscribe =
   | LiveSubscribeTo<DeliveryLiveView, DeliveryLiveResume>
   | LiveSubscribeTo<AgentsLiveView | CredentialRequestsLiveView | InboxLiveView, DeliveryLiveResume>

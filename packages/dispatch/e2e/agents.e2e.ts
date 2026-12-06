@@ -39,10 +39,11 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { recordClipboard } from "./clipboard";
-import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { inboxList } from "./inbox-pane";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
+import { byDeadline, listFrames } from "./list-views";
+import { connect, isLiveSocketUrl } from "./live-socket-watch";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
 import { closeControlPanel } from "./table-controls";
@@ -1990,12 +1991,11 @@ test("a mode no selected agent advertises leaves Send dead, and Send says so and
 // it when it runs again. Only the listener can tell that session from one it has never heard of,
 // so the composer leaves the judgment to the server, which names on the broadcast whatever it
 // excluded.
+// SLOW(>=2s): a listener refresh removes the selected session without changing the draft.
 test("a selected agent gone from the registry stays in the send, with no reason on its chip", async ({
   browser,
 }) => {
-  // The page learns of a departure only on its 15 s agent poll, which the page clock fires: the
-  // jump also trips the live socket's own 15 s silence check, so the tab reconnects mid-row,
-  // which nothing here reads.
+  test.setTimeout(40_000);
   const [alpha, bravo] = [builder("alpha", ["btw"]), builder("bravo", ["btw"])];
   await setLiveSessions([alpha, bravo]);
 
@@ -2003,6 +2003,7 @@ test("a selected agent gone from the registry stays in the send, with no reason 
   try {
     const page = await alice.newPage();
     await page.clock.install();
+    const frames = listFrames(page);
     await page.goto("/agents");
     const agents = page.getByRole("region", { name: "Agents" });
     const composer = page.getByRole("region", { name: "Broadcast" });
@@ -2010,12 +2011,19 @@ test("a selected agent gone from the registry stays in the send, with no reason 
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
     await expect(composer.getByRole("button", { name: "Send to 2" })).toBeEnabled();
 
-    // Bravo leaves; the page learns of it on its next agent poll, and names it by its ID since
-    // the registry no longer holds its title.
+    // Bravo leaves; the next agents frame removes its title but not the selected recipient.
+    const left = Date.now();
     await setSessionLive(bravo.session_id, false);
-    await page.clock.fastForward(15_000);
-    // TanStack's notifyManager batches its delivery on a zero-delay page timer.
-    await page.clock.runFor(1);
+    await byDeadline(
+      "the view removes Bravo",
+      left,
+      10_000,
+      () => frames.body("agents"),
+      (body) =>
+        body !== undefined &&
+        "agents" in body &&
+        !body.agents.some((agent) => agent.session_id === bravo.session_id)
+    );
     await expect(
       composer.getByRole("button", { exact: true, name: "session:bravo-se… ✕" })
     ).toBeVisible();
@@ -2028,9 +2036,11 @@ test("a selected agent gone from the registry stays in the send, with no reason 
   }
 });
 
+// SLOW(>=2s): the listener adds the third planner after select-all and before the broadcast.
 test("a session that registers under the filter after select-all is not swept into the send", async ({
   browser,
 }) => {
+  test.setTimeout(40_000);
   const planner = (id: string): FakeSession => ({
     capabilities: ["aside", "btw"],
     dir: `/workspaces/${id}`,
@@ -2044,6 +2054,7 @@ test("a session that registers under the filter after select-all is not swept in
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    const frames = listFrames(page);
     await page.clock.install();
     await page.goto("/agents");
     const agents = page.getByRole("region", { name: "Agents" });
@@ -2052,15 +2063,20 @@ test("a session that registers under the filter after select-all is not swept in
     await pickAgentFilter(page, "role", "planner");
     await header.click();
     await expect(header).toHaveAccessibleDescription("2 of 2 matching selected");
-
-    // A third planner registers; the page learns of it on its next agent poll, which the clock
-    // fires once the two already selected are selected - the select-all above must run against a
-    // registry of two, or the row proves nothing. The jump also trips the live socket's own 15 s
-    // silence check, so the tab reconnects mid-row, which nothing here reads.
+    // A third planner registers after the two already selected: only the view's next delta
+    // brings it in, and select-all must not grow its set with that delta.
+    const registered = Date.now();
     await setLiveSessions([planner("a"), planner("b"), planner("c")]);
-    await page.clock.fastForward(15_000);
-    // TanStack's notifyManager batches its delivery on a zero-delay page timer.
-    await page.clock.runFor(1);
+    await byDeadline(
+      "the agents view adds the third planner",
+      registered,
+      10_000,
+      () => frames.body("agents"),
+      (body) =>
+        body !== undefined &&
+        "agents" in body &&
+        body.agents.some((agent) => agent.session_id === "c-session")
+    );
     await expect(header).toHaveAccessibleDescription("2 of 3 matching selected");
     await expect(header).toBeChecked({ indeterminate: true });
     await expect(
@@ -2077,19 +2093,22 @@ test("a session that registers under the filter after select-all is not swept in
     await alice.close();
   }
 });
-
-// A request for the agents that never reaches the server - a dropped connection, as a busy box
-// drops one - is retried, so the page loads rather than saying it could not load agents until its
-// next poll, 15 s later.
-test("the Agents page loads through one dropped request for its agents", async ({ browser }) => {
+// A socket dropped before its snapshots is retried: the page must not need a reload to get
+// its agents view.
+// SLOW(>=2s): the first socket drops, then the reconnect answers the full agents snapshot.
+test("the Agents page loads through one dropped live socket", async ({ browser }) => {
   await setLiveSessions([planner]);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const first = await holdFirstRequest(page, /\/api\/v1\/agents$/u);
+    let dropped = false;
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
+      if (!dropped) {
+        dropped = true;
+        await route.close({ code: 1012, reason: "dropped initial socket" });
+      } else connect(route);
+    });
     await page.goto("/agents");
-    await (await first.held).abort("connectionreset");
-    // Well inside the page's 15 s poll, which would bring the list back without a retry.
     await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible({
       timeout: 10_000,
     });

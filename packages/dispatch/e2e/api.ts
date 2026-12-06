@@ -1258,12 +1258,12 @@ export function replyToMessageDelivery(
   messageID: string,
   input: Body<"/api/v1/messages/{id}/reply", "post">,
   actor: Actor,
-  { followUp = false }: { followUp?: boolean } = {}
+  { followUp = false, process }: { followUp?: boolean; process?: DispatchProcess } = {}
 ) {
   return post(
     "/api/v1/messages/{id}/reply",
     { body: input, params: { id: messageID }, query: followUp ? { follow_up: true } : {} },
-    { actor, as: "agent" }
+    { actor, as: "agent", process }
   );
 }
 
@@ -1419,6 +1419,14 @@ export function setListSettings(
   options: ApiOptions = {}
 ) {
   return put("/api/v1/live/_test/list-settings", { body: settings }, options);
+}
+
+/** Every event handed to the named reader's logical list views, in delivery order, test hooks only. */
+export function getListEventMarks(
+  query: Query<"/api/v1/live/_test/list-settings", "get">,
+  options: ApiOptions = {}
+) {
+  return get("/api/v1/live/_test/list-settings", { query }, { as: "agent", ...options });
 }
 
 /** `DELETE /api/v1/live/_test/list-settings`: sets every list view setting back to its default on

@@ -1,6 +1,5 @@
-/** @stack real the sessions are the fake Envoy's registrations and the credential request the fake
- *  broker's pending one, each changed while the issue page is open, and the ask a session writes
- *  reaches the page as the live socket's event */
+/** @stack real listener registrations, broker requests and ask events change while the issue
+ *  page is open; routed sockets hold the live answers for the freshness controls */
 import { agentIn, messageTurn, writer } from "./agent-name";
 import { setLiveSessions, setSessionLastSeen, setSessionState } from "./agents";
 import {
@@ -15,57 +14,33 @@ import {
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { drawer } from "./inbox-drawer";
 import { sidebarInbox } from "./inbox-threads";
+import { byDeadline, gateListFrames, listFrames } from "./list-views";
 import { watchFrameTexts } from "./live-socket-watch";
 import { openInboxDrawer } from "./pick-writes";
-import { settledState } from "./settled";
-import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
+import { type Browser, expect, test } from "./test";
 import { asUser } from "./users";
-import {
-  CREDENTIALS,
-  describeReads,
-  failureSince,
-  moveClockUntil,
-  moveClockUntilAnswers,
-  pageNow,
-  recordWireReads,
-  STATES,
-  type WireReads,
-} from "./wire-reads";
 
-// c-fresh (dispatch://INFRA-8052, the Verification document): nothing an open issue page shows goes
-// stale. Each change is made right after the page records an answer of the read that would show
-// it, which is the worst case for a poll, and each step's deadline runs from its change on the
-// page's own clock (`moveClockUntil`): a new agent's name and a drawn agent gone unresponsive
-// within 25 s through the states read's poll, a credential request in the open Inbox drawer within
-// 25 s through the credential list's poll, and the sidebar's number on the ask's own event, from a
-// number the count read has already answered.
-//
-// The negative control sets the agents poll to an hour through the suite's knob
-// (`pollAgentListEvery(alice, 3_600_000)` beside the sign-in in `openIssuePage`), and the first
-// two rows then fail.
-
-/** Each change's deadline, the check's 25 s, on the page's clock. */
+// c-fresh (INFRA-8052) keeps its 25 s bound. The lists now arrive through views rather than
+// polls. Its negative control holds agents frames at gate.hold(), after the initial snapshot;
+// neither a clock jump nor an obsolete poll seam can stop or release a server-side refresher.
 const DEADLINE_MS = 25_000;
-/** How far a row moves the page's clock between two looks: a third of the shell's 15 s polls, so
- *  a drawing is read at most this late. */
-const STEP_MS = 5_000;
 
-/** The issue page `path`, opened for alice on the page's own clock with its reads recorded from
- *  the first. */
-async function openIssuePage(
-  browser: Browser,
-  path: string
-): Promise<{ alice: BrowserContext; page: Page; reads: WireReads }> {
+async function openIssuePage(browser: Browser, path: string) {
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
-  await page.clock.install();
-  const reads = await recordWireReads(page);
+  const frames = listFrames(page);
+  const gate = await gateListFrames(page, "agents");
   await page.goto(path);
-  return { alice, page, reads };
+  await byDeadline(
+    "UNKNOWN: the issue's scoped agents snapshot",
+    Date.now(),
+    30_000,
+    () => frames.of("agents").filter(({ frame }) => frame.type === "snapshot").length,
+    (count) => count > 0
+  );
+  return { alice, frames, gate, page };
 }
 
-/** A project, an issue, and a session's claim of it and a message on it, written while the session
- *  is listed under `title`. */
 async function seedClaimed(sessionId: string, title: string) {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Fresh states" });
@@ -81,130 +56,106 @@ async function seedClaimed(sessionId: string, title: string) {
   return { issueKey: issue.key, messageId: message.id };
 }
 
-// SLOW(>=2s): the issue's Conversation loaded, and a poll moved on the page's clock.
+// SLOW(>=2s): the issue's Conversation loads and a listener refresh brings its registration.
 test("an agent that registers while the page names it shows its name within 25 s", async ({
   browser,
 }) => {
+  test.setTimeout(45_000);
   const newcomer = "fresh-newcomer";
   const stamped = "Newcomer (stamped)";
   const registered = "Newcomer (registered)";
   const { issueKey, messageId } = await seedClaimed(newcomer, stamped);
-  // It leaves before the page loads, so the page names it - its claim and its message - before it
-  // registers again.
   await setLiveSessions([]);
-  const { alice, page, reads } = await openIssuePage(browser, `/issues/${issueKey}/conversation`);
+  const { alice, page, frames } = await openIssuePage(browser, `/issues/${issueKey}/conversation`);
   try {
     const turn = agentIn(messageTurn(page, messageId), newcomer);
     await expect(turn).toHaveAttribute("data-agent-state", "not-running");
     await expect(turn).toContainText(stamped);
-    await reads.waitForAnswers(STATES, 1, 0, "step 1: the page's states reads");
-    await reads.settle([STATES]);
-
-    const change = reads.mark();
+    const changed = Date.now();
     await setLiveSessions([
       { capabilities: ["aside", "btw"], session_id: newcomer, title: registered },
     ]);
-    const took = await moveClockUntil(
-      page,
-      reads,
-      {
-        failure: failureSince(reads, {
-          change,
-          pathname: STATES,
-          step: "step 1: the new agent's name does not show",
-          withinMs: DEADLINE_MS,
-        }),
-        pathnames: [STATES],
-        stepMs: STEP_MS,
-        withinMs: DEADLINE_MS,
-      },
-      async () =>
-        (await settledState("the message's agent", [
-          ["registered", turn.filter({ hasText: registered })],
-          ["stamped", turn.filter({ hasText: stamped })],
-        ])) === "registered"
+    await byDeadline(
+      "step 1: the registered agent reaches the view",
+      changed,
+      DEADLINE_MS,
+      () => frames.body("agents"),
+      (body) =>
+        body !== undefined &&
+        "agents" in body &&
+        body.agents.some((row) => row.title === registered)
     );
-    console.log(
-      `c-fresh step 1: shown ${took} ms after the registration\n${describeReads(reads.answers(STATES, change))}`
+    const remaining = () => ({ timeout: Math.max(1, DEADLINE_MS - (Date.now() - changed)) });
+    await expect(turn).toHaveAttribute("data-agent-state", "running", remaining());
+    await expect(turn).toContainText(registered, remaining());
+    await expect(agentIn(page.getByTestId("issue-claim"), newcomer)).toContainText(
+      registered,
+      remaining()
     );
-    await expect(turn).toHaveAttribute("data-agent-state", "running");
-    await expect(agentIn(page.getByTestId("issue-claim"), newcomer)).toContainText(registered);
+    console.log(`c-fresh step 1: shown ${Date.now() - changed} ms after the registration`);
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): the issue's Conversation loaded, and a poll moved on the page's clock.
+// SLOW(>=2s): the listener refresh delivers the drawn session's changed state.
 test("a drawn agent that goes unresponsive shows its new state within 25 s", async ({
   browser,
 }) => {
+  test.setTimeout(45_000);
   const worker = "fresh-worker";
   const { issueKey } = await seedClaimed(worker, "Worker");
-  const { alice, page, reads } = await openIssuePage(browser, `/issues/${issueKey}/conversation`);
+  const { alice, page, frames } = await openIssuePage(browser, `/issues/${issueKey}/conversation`);
   try {
     const holder = agentIn(page.getByTestId("issue-claim"), worker);
     await expect(holder).toHaveAttribute("data-agent-state", "running");
-    await reads.waitForAnswers(STATES, 1, 0, "step 2: the page's states reads");
-    await reads.settle([STATES]);
-
-    const change = reads.mark();
+    const changed = Date.now();
     await setSessionLastSeen(worker, Date.now() - 6 * 60_000);
     await setSessionState(worker, "unresponsive");
-    const took = await moveClockUntil(
-      page,
-      reads,
-      {
-        failure: failureSince(reads, {
-          change,
-          pathname: STATES,
-          step: "step 2: the agent's shown state does not change",
-          withinMs: DEADLINE_MS,
-        }),
-        pathnames: [STATES],
-        stepMs: STEP_MS,
-        withinMs: DEADLINE_MS,
-      },
-      async () =>
-        (await settledState("the claim's holder", [
-          ["unresponsive", holder.and(page.locator('[data-agent-state="unresponsive"]'))],
-          ["running", holder.and(page.locator('[data-agent-state="running"]'))],
-        ])) === "unresponsive"
+    await byDeadline(
+      "step 2: the changed state reaches the view",
+      changed,
+      DEADLINE_MS,
+      () => frames.body("agents"),
+      (body) =>
+        body !== undefined &&
+        "agents" in body &&
+        body.agents.some((row) => row.session_id === worker && row.state === "unresponsive")
     );
-    console.log(
-      `c-fresh step 2: shown ${took} ms after the change\n${describeReads(reads.answers(STATES, change))}`
-    );
+    await expect(holder).toHaveAttribute("data-agent-state", "unresponsive", {
+      timeout: Math.max(1, DEADLINE_MS - (Date.now() - changed)),
+    });
+    console.log(`c-fresh step 2: shown ${Date.now() - changed} ms after the change`);
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): the issue's Conversation loaded, the Inbox drawer opened over it, and two polls of
-// the credential list moved on the page's clock.
+// SLOW(>=2s): the broker's real reader checks pending requests every fifteen seconds.
 test("a credential request opened while the Inbox drawer is open shows in it within 25 s", async ({
   browser,
 }) => {
+  test.setTimeout(45_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Fresh drawer" });
-  const { alice, page, reads } = await openIssuePage(browser, `/issues/${issue.key}/conversation`);
+  const alice = await asUser(browser, "alice");
   try {
+    const page = await alice.newPage();
+    const frames = listFrames(page);
+    await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByRole("form", { name: "Comment composer" })).toBeVisible();
-    const opened = reads.mark();
     await openInboxDrawer(page);
     const box = drawer(page);
-    const request = box.getByRole("region", { name: "Credential requests" }).getByRole("link");
-    const empty = box.getByText("Nothing needs you");
-    await expect(empty).toBeVisible();
-    // Right after an answer of the credential list, which polls every 15 s.
-    await moveClockUntilAnswers(page, reads, {
-      after: opened,
-      count: 1,
-      pathname: CREDENTIALS,
-      stepMs: 15_000,
-      what: "step 3: the credential list's read with the drawer open",
-      withinMs: 30_000,
-    });
-
-    const change = reads.mark();
+    await expect(box.getByText("Nothing needs you")).toBeVisible();
+    await byDeadline(
+      "UNKNOWN: the initial credential snapshot",
+      Date.now(),
+      30_000,
+      () =>
+        frames.of("credential_requests").filter(({ frame }) => frame.type === "snapshot").length,
+      (count) => count > 0
+    );
+    const changed = Date.now();
     await setPendingCredentialRequests([
       {
         approve_url: "https://secrets.internal.example/approve/record-fresh",
@@ -218,68 +169,45 @@ test("a credential request opened while the Inbox drawer is open shows in it wit
         session: { enrollment: null, request: null },
       },
     ]);
-    const took = await moveClockUntil(
-      page,
-      reads,
-      {
-        failure: failureSince(reads, {
-          change,
-          pathname: CREDENTIALS,
-          step: "step 3: the request does not show in the drawer",
-          withinMs: DEADLINE_MS,
-        }),
-        pathnames: [CREDENTIALS],
-        stepMs: STEP_MS,
-        withinMs: DEADLINE_MS,
-      },
-      async () =>
-        (await settledState("the open drawer", [
-          ["the request", request.filter({ hasText: "FRESH_API_KEY" })],
-          ["nothing", empty],
-        ])) === "the request"
+    await expect(box.getByRole("region", { name: "Credential requests" })).toContainText(
+      "FRESH_API_KEY",
+      { timeout: Math.max(1, DEADLINE_MS - (Date.now() - changed)) }
     );
-    console.log(
-      `c-fresh step 3: shown ${took} ms after the request opened\n${describeReads(reads.answers(CREDENTIALS, change))}`
-    );
+    console.log(`c-fresh step 3: shown ${Date.now() - changed} ms after the request opened`);
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): the issue's Conversation loaded, and an ask written and its event awaited.
+// SLOW(>=2s): the issue's Conversation loads, then an ask and its live event update the count.
 test("an ask for the reader raises the sidebar's number on the ask's event", async ({
   browser,
 }) => {
+  test.setTimeout(40_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Fresh number" });
   const asker = writer("fresh-asker", "Asker");
-  // One ask waits on the reader before the page loads, so the number the page draws first is the
-  // count read's own answer, and the ask below is written after that answer.
   await createAsk(issue.key, { question: "Which branch goes first?" }, asker);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.clock.install();
-    // Every frame the page's sockets bring, as text, so the row reads the ask's own event arrive.
     const frames = watchFrameTexts(page);
     await page.goto(`/issues/${issue.key}/conversation`);
     const inbox = sidebarInbox(page);
-    await expect(inbox, "step 4: the sidebar's number before the ask").toHaveText(/^Inbox\s*1$/);
-
-    // The count reads poll nothing, so only the ask's event can raise the number.
-    const from = await pageNow(page);
+    await expect(inbox).toHaveText(/^Inbox\s*1$/);
+    const changed = Date.now();
     const ask = await createAsk(issue.key, { question: "Which way do we go?" }, asker);
-    await expect
-      .poll(() => frames.some((frame) => frame.includes(ask.id)), {
-        message: "step 4: the ask's event never reached the page",
-      })
-      .toBe(true);
-    await expect(inbox, "step 4: the sidebar's number on the ask's event").toHaveText(
-      /^Inbox\s*2$/
+    await byDeadline(
+      "step 4: the ask's event reaches the page",
+      changed,
+      DEADLINE_MS,
+      () => frames.some((frame) => frame.includes(ask.id)),
+      Boolean
     );
-    const took = (await pageNow(page)) - from;
-    console.log(`c-fresh step 4: raised ${took} ms after the ask was written`);
-    expect(took, "step 4: the number rose within 25 s of the ask").toBeLessThanOrEqual(DEADLINE_MS);
+    await expect(inbox).toHaveText(/^Inbox\s*2$/, {
+      timeout: Math.max(1, DEADLINE_MS - (Date.now() - changed)),
+    });
+    console.log(`c-fresh step 4: raised ${Date.now() - changed} ms after the ask was written`);
   } finally {
     await alice.close();
   }

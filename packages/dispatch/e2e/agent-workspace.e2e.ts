@@ -21,7 +21,7 @@ import {
   seedWorkspaceAgents,
   visitAgents,
 } from "./agent-workspace";
-import { agentRow, pollAgentListEvery, seedUnreadReply, setSessionStopped } from "./agents";
+import { agentRow, seedUnreadReply, setSessionStopped } from "./agents";
 import {
   createComment,
   createIssue,
@@ -202,7 +202,6 @@ test("c2 the open order and split survive reload, not a second page in the same 
   const [first, second, third, fourth] = await seedWorkspaceAgents(4);
   await putAgentState(first.id, { pinned: true });
   await putAgentState(second.id, { pinned: true });
-  await pollAgentListEvery(context, 500);
   await page.setViewportSize({ width: 2048, height: 900 });
   const column = openColumn(page);
   const workspaceLink = (tab: Page) =>

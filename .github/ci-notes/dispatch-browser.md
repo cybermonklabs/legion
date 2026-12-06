@@ -1290,7 +1290,8 @@ and a window measured today would hold none; the durations are of the same steps
 
 The rule, and why the budgets sit on the steps rather than on the job alone, are in this
 file's head; this job states only what it measured and what that rule gives here. 202 s x
-1.15 = 232 s -> 4 min for the dashboard step, 13 s x 1.15 = 15 s -> the two-minute floor
+1.15 = 232 s -> 4 min for the dashboard step, as this table first gave it (it is 7 minutes now,
+as the end of this section says), 13 s x 1.15 = 15 s -> the two-minute floor
 for the sign-in step, and 4 min for the install step, for the reason
 .github/ci-notes/dispatch-browser.md#why-the-chromium-install-takes-no-apt-and-no-cache-and-what-its-budget-is gives.
 The job budget is the sum of its step budgets plus the measured maximum of every step
@@ -1303,7 +1304,7 @@ connections read, which takes the two-minute floor until runs of it are measured
 2 + 2 min plus 135 s and 120 s = 16 min 15 s -> 17 min. The dashboard step now also starts
 the stack's container and builds the stall library, and its four runs since took 118 s,
 114 s, 96 s and 106 s (runs 44480885813, 44501665975, 44528268121 and 44549420195), inside
-the 202 s its 4 min derives from. With budgets on the steps, the
+the 202 s its 4 min then derived from. With budgets on the steps, the
 `if: failure()` upload of `${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}` still runs, which a cancelled job skips.
 
 The move into this workflow changed none of that: the job runs the same steps on the same
@@ -1338,19 +1339,23 @@ The retention step's 3 minutes and the two-builds step's 5 minutes rest on pod f
 their own sections give.
 
 So the steps without a budget count at 135 + 1 + 1 + 3 + 140 = 280 s: every other step, the
-placement, the resolve, the restore and a missed build. The job is 2 + 2 + 2 + 3 + 4 + 2 + 5 +
-4 + 2 min - the fetch, the two downloads, the retention, the install, the connections, the
-two-builds, the dashboard and the sign-in steps - plus 280 s and 120 s, 32 min 40 s, rounded up
-to 33 minutes. The pod figures - the missed build, the retention walk and the two-builds rows -
-are measurements of another machine, two CPUs against the runner's four. Each is above every CI
-reading of its step, and the rule takes the measured maximum, so a CI run replaces one only by
-measuring its step above it.
+placement, the resolve, the restore and a missed build. With the dashboard step at 4 minutes, the
+job was 2 + 2 + 2 + 3 + 4 + 2 + 5 + 4 + 2 min - the fetch, the two downloads, the retention, the
+install, the connections, the two-builds, the dashboard and the sign-in steps - plus 280 s and
+120 s, 32 min 40 s, rounded up to 33 minutes. The pod figures - the missed build, the retention
+walk and the two-builds rows - are measurements of another machine, two CPUs against the
+runner's four. Each is above every CI reading of its step, and the rule takes the measured
+maximum, so a CI run replaces one only by measuring its step above it.
 
-The dashboard step keeps the 4 minutes its 202 s derives from. It ran the two-builds spec's walk
-and focus rows until the two-builds step took that spec, and it now runs the cross-build spec's
-two kept-write rows. Run 47309483970 (job 144978598086) measured the step at 40 s with those two
-rows in it, and the 202 s is still the step's measured maximum, so by the rule in this file's head
-the budget stays at 4 minutes.
+The dashboard step ran the two-builds spec's walk and focus rows until the two-builds step took
+that spec, and then the cross-build spec's two kept-write rows. Run 47309483970 (job
+144978598086) measured the step at 40 s with those two rows in it, and the 202 s stayed the
+step's measured maximum, so the budget stayed at 4 minutes. `list-views.multiprocess.e2e.ts`
+then joined the step, and its whole-file pod duration of 144 s is added to that maximum:
+(202 s + 144 s) x 1.15 = 398 s, rounded up to 7 minutes
+([the step's section](#what-the-two-process-dashboard-step-runs-against) gives that
+derivation). So the job is 2 + 2 + 2 + 3 + 4 + 2 + 5 + 7 + 2 min = 29 min, plus 280 s and 120 s,
+35 min 40 s, rounded up to 36 minutes.
 
 ## Why the two-process job fetches main's history and the release tags
 
@@ -1548,6 +1553,15 @@ harness builds e2e/fsync-stall.c into and preloads into that server, which
 e2e/read-marker-disk-stall.multiprocess.e2e.ts needs: on GitHub Actions
 (GITHUB_ACTIONS=true) the row fails without it, and elsewhere, an agent's shell
 included, it is skipped. The runner's own cc builds it.
+
+`list-views.multiprocess.e2e.ts` joins this step through the existing filename suffix, with no new selector or job.
+Its five rows passed together with one Chromium worker and two server processes in a two-CPU issue pod; Playwright reported `5 passed (2.4m)`.
+The run used the prebuilt Dispatch server, the stored roster answer, and the harness's Postgres.
+For the step's guard, conservatively add that whole-file duration to the existing measured maximum: (202 s + 144 s) x 1.15 = 398 s, rounded up to 7 minutes.
+The display's rounding does not change that whole-minute bound.
+This sum is a guard derivation, not a claim that four-core CI adds the file's whole pod runtime serially.
+[The job's budgets](#the-two-process-jobs-measured-steps-and-its-budgets) count the step at those 7 minutes: 35 min 40 s, rounded up to 36 minutes.
+Its runner, triggers, projects and selection stay unchanged.
 
 ## What the sign-in row across two processes reads
 

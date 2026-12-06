@@ -3,9 +3,6 @@ import { writeFile } from "node:fs/promises";
 
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 
-// Existing browser-row deadline; the registry no longer exports a polling cadence.
-const AGENT_REGISTRY_POLL_MS = 15_000;
-
 import { plannerSession, setLiveSessions } from "./agents";
 import {
   createAgentMessage,
@@ -36,88 +33,14 @@ import { asUser } from "./users";
 // alice's browser is real.
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
 
-/** The page's one poll: the agent registry's states read of the sessions and roles the page draws
- *  (`AgentRegistryPoller`, `web/src/features/refs/agent-registry.ts`, one query per chunk of them;
- *  the full list, `GET /api/v1/agents`, is polled only while a reader of every session is open,
- *  and no page here opens one). It is a TanStack query whose `refetchInterval` is a `setInterval`
- *  of 15 s (`QueryObserver`'s `#updateRefetchInterval`), which TanStack starts again only when
- *  that query's own observer subscribes, changes its options or sees its own query update. The
- *  credential requests come from their live view and no poll (INFRA-7334). An issue's status
- *  write does not refresh the registry - `eventRefreshTargets` names no `agent-states` key, and
- *  the one `agents` key it names is `["agents", "issue-picker"]`, exactly - so it neither starts
- *  nor resets the timer. A window that spans a tick holds that tick's read, which no write sent:
- *  two runs of the status writes row counted one against the move to done, the credential list
- *  once and the registry once. */
-const TIMED_POLLS: readonly string[] = ["/api/v1/agents/states"];
-
-/** The intervals of `TIMED_POLLS`. */
-const POLL_INTERVALS_MS: readonly number[] = [AGENT_REGISTRY_POLL_MS];
-
-/** The header `tagTimedPolls` puts on a read that a page starts on a poll's own timer. */
-const TIMED_POLL_HEADER = "x-dispatch-e2e-timed-poll";
-
-/** Where `tagTimedPolls` counts, on the page's `window`, the poll intervals it has wrapped: each
- *  one a query of the states read starts, one query per chunk of the sessions and roles the page
- *  draws. */
-const TIMED_POLL_COUNT = "dispatchE2eTimedPollIntervals";
-
-/**
- * Tags each read `page` starts on a poll's own timer, so a counted window can leave those reads
- * out and still count the same paths whenever anything else sends them. A poll's read starts
- * inside its timer's callback, before the callback returns: the interval calls `Query.fetch`,
- * which runs the query function at once (`createRetryer`'s `start`), and the query function
- * reaches `fetch` through `DispatchApiClient.read`, `exchange` and `answered` with no `await`
- * before it. So the script wraps the page's `setInterval`: while the callback of an interval of
- * `POLL_INTERVALS_MS` runs, every `fetch` the page starts carries `TIMED_POLL_HEADER`. A read a
- * write sets off starts elsewhere - in the event feed's batch timeout, a render or an effect - and
- * carries none. The script is added after `page.clock.install()`, whose own script runs first, so
- * it wraps the clock's `setInterval`; `TIMED_POLL_COUNT` says whether it did.
- */
-async function tagTimedPolls(page: Page): Promise<void> {
-  await page.addInitScript(
-    ({ count, delays, header }) => {
-      let running = 0;
-      const wrapped = { started: 0 };
-      Object.assign(window, { [count]: wrapped });
-      const setIntervalOf = window.setInterval;
-      window.setInterval = ((handler: TimerHandler, timeout?: number, ...rest: unknown[]) => {
-        if (typeof handler !== "function" || !delays.includes(Number(timeout))) {
-          return setIntervalOf(handler, timeout, ...rest);
-        }
-        const callback = handler;
-        wrapped.started += 1;
-        const timed = (...args: unknown[]) => {
-          running += 1;
-          try {
-            callback(...args);
-          } finally {
-            running -= 1;
-          }
-        };
-        return setIntervalOf(timed, timeout, ...rest);
-      }) as typeof window.setInterval;
-      const fetchOf = window.fetch;
-      window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-        if (running === 0) return fetchOf(input, init);
-        const headers = new Headers(
-          init?.headers ?? (input instanceof Request ? input.headers : undefined)
-        );
-        headers.set(header, "1");
-        return fetchOf(input, { ...init, headers });
-      }) as typeof window.fetch;
-    },
-    { count: TIMED_POLL_COUNT, delays: POLL_INTERVALS_MS, header: TIMED_POLL_HEADER }
-  );
-}
-
 /** What one page sends: its GETs under `/api/` since the last `reset`, every read of one issue's
  *  detail since the page opened, and whether any request is still in flight. The event feed rides
  *  the page's live socket (`/ws/live`). Playwright can report the socket's upgrade as a request
  *  that stays in flight for as long as the socket is open, so a request whose path starts with
  *  `/ws/` is left out of the requests in flight (`isLiveSocket`), and no count here holds it. */
 interface Traffic {
-  /** Path and query of each GET under `/api/` since the last `reset`, but a poll a page whose
-   *  polls are tagged (`tagTimedPolls`) sent on its own timer. */
+  /** Path and query of every GET under `/api/` since the last `reset`: list views leave no
+   *  polling read to exclude. */
   readonly gets: string[];
   /** How many times `GET /api/v1/issues/<key>` (the full issue, not its summary) was sent. */
   issueReads(key: string): number;
@@ -136,9 +59,7 @@ function watchTraffic(page: Page): Traffic {
     if (loadsDocument(page, request)) inFlight.clear();
     if (!isLiveSocket(url)) inFlight.add(request);
     if (request.method() !== "GET" || !url.pathname.startsWith("/api/")) return;
-    const timedPoll =
-      request.headers()[TIMED_POLL_HEADER] === "1" && TIMED_POLLS.includes(url.pathname);
-    if (!timedPoll) gets.push(`${url.pathname}${url.search}`);
+    gets.push(`${url.pathname}${url.search}`);
     const issue = /^\/api\/v1\/issues\/([^/]+)$/.exec(url.pathname)?.[1];
     if (issue !== undefined) {
       const key = decodeURIComponent(issue);
@@ -428,15 +349,11 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
   return gets.filter((get) => paths.has(get)).sort();
 }
 
-/** GETs under `/api/` the first load of the citing page sends, a poll's own tick left out
- *  (`tagTimedPolls`): the 50 summaries and the 18 reads the page and its shell send whatever the
- *  message cites. */
-const FIRST_LOAD_GETS = 68; // The credential_requests snapshot replaces the shell's HTTP read.
+/** The 50 summaries and the 17 ordinary reads the page and shell send whatever the message
+ *  cites. The agents and credential lists arrive through views, not HTTP. */
+const FIRST_LOAD_GETS = 67;
 
-// The status mark adds no read to a page's first load, since each cited issue's mark comes with the
-// summary its name is read from. A tick of the agent registry's 15 s poll is no read of the first
-// load: the page's clock is installed and the poll's reads tagged, as the status writes row does,
-// so a load that takes past 15 s counts the same.
+// The status mark adds no read at load: each cited issue's mark comes with its summary.
 // SLOW(>=2s): seeding 51 issues, then a page drawing 50 references that each read their target,
 // waited out to half a second of quiet traffic.
 test("first load: a page citing 50 issues sends as many reads as it did before the status mark, one summary of each issue", async ({
@@ -449,7 +366,6 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
     await page.clock.install();
-    await tagTimedPolls(page);
     await page.goto(`/issues/${source.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
     // Each reference is named by its issue's title once its summary is read, at either commit:
@@ -459,16 +375,6 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
       turns.getByRole("link", { name: /^CORE-\d+(, Triage,)? Cited issue \d\d$/ })
     ).toHaveCount(50, { timeout: 60_000 });
     await settled(traffic);
-    // The registry's poll has started its timer by now; none wrapped would mean a tick's read is
-    // counted, and the row would only fail more often, never less.
-    expect(
-      await page.evaluate(
-        (count) =>
-          (window as unknown as Record<string, { started: number } | undefined>)[count]?.started,
-        TIMED_POLL_COUNT
-      ),
-      "poll intervals the timed-poll tag wrapped"
-    ).toBeGreaterThan(0);
     const firstLoad = [...traffic.gets];
     await writeFile(testInfo.outputPath("first-load-gets.txt"), `${firstLoad.join("\n")}\n`);
     console.log(
@@ -491,12 +397,10 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
 // `web/src/api/event-refresh.ts`) - so the title change it is held to is measured beside the same
 // status write to an issue the page does not cite. Its negative controls: an issue the page comes
 // to cite after its first load has its summary read once, and the control rows below, where a move
-// sets off a read of a poll's path and the row fails.
+// sets off a list read and the row fails.
 /**
- * The status writes row, whole. Its windows count every GET but a poll's read that the page sent
- * on the poll's own timer (`tagTimedPolls`, `TIMED_POLLS`). `setOff`, for the control rows, is a
- * path of `TIMED_POLLS` the page reads once more as soon as each move shows: a read the move sets
- * off, on no timer, which the move's window counts.
+ * The status writes row counts every GET. `setOff`, for the control rows, makes the page read
+ * that path once more as soon as each move shows, which must count against the move.
  */
 async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: string): Promise<void> {
   const { source, targets } = await seedCitations();
@@ -509,7 +413,6 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
     const traffic = watchTraffic(page);
     // The scheduler's trailing window is fired on this clock rather than waited out.
     await page.clock.install();
-    await tagTimedPolls(page);
     await page.goto(`/issues/${source.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
     await expect(
@@ -517,16 +420,6 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
     ).toHaveCount(50, { timeout: 60_000 });
     await eventBarrier(page, traffic, source.key, source.title);
     await drainRefreshWindow(page, traffic);
-    // The poll has started its timer by now; none wrapped would mean every poll read is
-    // counted, and the row would only fail more often, never less.
-    expect(
-      await page.evaluate(
-        (count) =>
-          (window as unknown as Record<string, { started: number } | undefined>)[count]?.started,
-        TIMED_POLL_COUNT
-      ),
-      "poll intervals the timed-poll tag wrapped"
-    ).toBeGreaterThan(0);
     const named = (words: string, title: string) =>
       turns.getByRole("link", { exact: true, name: `${cited.key}, ${words}, ${title}` });
     /** The GETs `write` sends, from its first write until the window it leaves is drained.
@@ -610,11 +503,9 @@ test("status writes: moving and closing a cited issue each send no more reads th
   await statusWrites(browser, testInfo);
 });
 
-// The status writes row's negative control, for each poll's path: the page reads the path once
-// more as soon as the move to in_progress shows, a read the move sets off and no timer does, and
-// the row fails on the move's count. A row that left the path out of its windows whatever sent it
-// would pass here.
-for (const path of TIMED_POLLS) {
+// The negative controls inject an obsolete list read after a move. No HTTP read of those
+// paths is excluded now that the browser holds the lists through views.
+for (const path of ["/api/v1/agents/states"]) {
   // SLOW(>=2s): the status writes row up to its first move: seeding 52 issues, an event barrier
   // and three windows.
   test(`status writes' control: a read of ${path} that a move sets off counts against the move, and the row fails`, async ({

@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
+import { byDeadline, listFrames } from "./list-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, type Locator, test, type WebSocket } from "./test";
 import { asUser } from "./users";
@@ -587,9 +588,11 @@ test("live: a change committed while the first live socket fails to open is show
   }
 });
 
+// SLOW(>=2s): five stored messages and the page's first socket and projected list reads.
 test("live: a fresh page load opens the socket at the current head and stays within a bounded request budget", async ({
   browser,
 }) => {
+  test.setTimeout(40_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Budget target" });
   for (let index = 0; index < 5; index += 1) {
@@ -598,6 +601,7 @@ test("live: a fresh page load opens the socket at the current head and stays wit
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
+  const frames = listFrames(page);
   const apiRequestPaths: string[] = [];
   page.on("request", (request) => {
     // Called for every request of a cold load this row measures, so the cheap string test comes
@@ -643,9 +647,6 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     "/api/v1/me/state",
     // The issue's detail.
     `/api/v1/issues/${issue.key}`,
-    // The states of the sessions the page draws: bob, who wrote the messages. No page but a
-    // reader of every session reads the full list, `/api/v1/agents`.
-    `/api/v1/agents/states?id=${bob.actor.id}`,
     // The primary artifact's comments, which the Conversation's own list shares rather than
     // fetching again.
     `/api/v1/issues/${issue.key}/comments`,
@@ -675,7 +676,6 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     // them, and `me/replies?kind=reply,agent&limit=1`, whose total is the threads they have not
     // read.
     "/api/v1/me/asks/waiting-count",
-    "/api/v1/credential-requests?approver=me",
     "/api/v1/me/replies?kind=reply%2Cagent&limit=1",
     // The navigation rail's Priorities entry, whose badge is the two fault counts added
     // (`?summary=true` answers those two numbers and neither fault list).
@@ -685,6 +685,22 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     `/api/v1/issues/${issue.key}/handoffs`,
   ].sort();
   await expect.poll(() => [...apiRequestPaths].sort()).toEqual(firstLoad);
+  await byDeadline(
+    "the first load receives its credential and scoped agents snapshots",
+    Date.now(),
+    30_000,
+    () =>
+      frames.of("credential_requests").some(({ frame }) => frame.type === "snapshot") &&
+      frames
+        .of("agents")
+        .some(
+          ({ frame, view }) =>
+            frame.type === "snapshot" &&
+            "query" in view &&
+            new URLSearchParams(view.query).getAll("id").includes(bob.actor.id)
+        ),
+    Boolean
+  );
 
   await alice.close();
 });

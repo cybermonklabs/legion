@@ -22,13 +22,17 @@
  */
 import { type CDPSession, expect, type Page } from "@playwright/test";
 
-/** The agents list, every session's row: read only while a reader of every session is open. */
+/** The agents list, every session's row: the route the agents view of every session replaces,
+ *  which a page reads once for each run of refusals of that view. */
 export const AGENTS = "/api/v1/agents";
-/** The states read of the sessions and the roles a page draws. */
+/** The states read of the sessions and the roles a page draws: the route a scoped agents view
+ *  replaces, which a page reads once for each run of refusals of that view. */
 export const STATES = "/api/v1/agents/states";
-/** The Inbox's own list, which only the Inbox page and its drawer read. */
+/** The Inbox's own list: the route the Inbox view replaces, which the Inbox page and its drawer
+ *  read once for each run of refusals of that view. */
 export const INBOX = "/api/v1/inbox";
-/** The credential requests that wait on the reader, which the shell polls. */
+/** The credential requests that wait on the reader: the route the shell's credential view
+ *  replaces, which a page reads once for each run of refusals of that view. */
 export const CREDENTIALS = "/api/v1/credential-requests";
 /** The count of the asks that wait on the reader: the asks part of the Inbox number. */
 export const WAITING_COUNT = "/api/v1/me/asks/waiting-count";

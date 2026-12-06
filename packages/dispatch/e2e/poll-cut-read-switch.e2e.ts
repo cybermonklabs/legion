@@ -1,6 +1,5 @@
-/** @stack real the sessions are the fake Envoy's registrations, which Dispatch's states read and
- *  agents list answer from; which of the two the page polls follows what the page mounts and its
- *  route, on the page's own clock */
+/** @stack real which agents view the browser holds follows its mounted reader and route, and
+ *  its full-list reader follows a listener change while scoped views are released */
 import { writer } from "./agent-name";
 import { boxSession, setLiveSessions } from "./agents";
 import {
@@ -20,45 +19,23 @@ import {
   threadsList,
   threadsPath,
 } from "./issue-page-threads";
+import { byDeadline, listFrames } from "./list-views";
+import { activeRosterViews, rosterBody, rosterSubscribes } from "./poll-cut-views";
 import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
-import {
-  AGENTS,
-  describeReads,
-  moveClockUntil,
-  moveClockUntilAnswers,
-  recordWireReads,
-  STATES,
-  type WireRead,
-} from "./wire-reads";
-
-// c-read-switch (dispatch://INFRA-8052, the Verification document): a page reads the full agents
-// list (`GET /api/v1/agents`) only while a reader of every session is open - here New thread's
-// mention options, on the Threads view of the issue page - and never beside the states read
-// (`GET /api/v1/agents/states`), which it reads for the sessions it draws the rest of the time; and
-// a route change starts the page's set of ids again, so the next issue's reads name its own
-// sessions and none of the last one's. The polls run on the page's clock (`moveClockUntil`), and
-// each step names the requests it saw; a step that sees none fails with UNKNOWN.
-
-/** The shell's poll, which each step moves the page's clock by. */
-const POLL_MS = 15_000;
 
 const pHolder = boxSession("switch-p-holder", "P holder");
 const pWriter = boxSession("switch-p-writer", "P writer");
 const qHolder = boxSession("switch-q-holder", "Q holder");
 const qWriter = boxSession("switch-q-writer", "Q writer");
 
-/** Each read's `id` values, one line per read, for a step's message. */
-function idsOf(reads: readonly WireRead[]): string[][] {
-  return reads.map((read) => read.url.searchParams.getAll("id"));
-}
-
-// SLOW(>=2s): two issues seeded with four sessions' writes, and seven polls moved on the page's
-// clock across New thread opened and closed and a move to the second issue.
-test("a page reads the full agents list only while New thread's mention options are open, the states of the sessions it draws otherwise, and a route change starts its set of ids again", async ({
+// SLOW(>=2s): two issues' threads, a full-list reader opened and changed, its scoped cursor
+// resumed on close, and the route's replacement session set.
+test("a page holds the full agents view only while New thread's mention options are open, scoped views otherwise, and a route change starts its ids again", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await createProject({ key: "CORE", name: "Core" });
   const p = await createIssue({ project: "CORE", title: "Issue P" });
   const q = await createIssue({ project: "CORE", title: "Issue Q" });
@@ -87,145 +64,123 @@ test("a page reads the full agents list only while New thread's mention options 
     { body: "Q's writer writes." },
     writer(qWriter.session_id, qWriter.title)
   );
-  const pSessions = [pHolder.session_id, pWriter.session_id];
-  const qSessions = [qHolder.session_id, qWriter.session_id];
-
+  const pSessions = [pHolder.session_id, pWriter.session_id].sort();
+  const qSessions = [qHolder.session_id, qWriter.session_id].sort();
   const alice = await asUser(browser, "alice");
   await withIssuePage(alice, "alice");
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    await page.clock.install();
-    const reads = await recordWireReads(page);
-    const family = (after: number) =>
-      [...reads.sent(STATES, after), ...reads.sent(AGENTS, after)].sort(
-        (left, right) => left.seq - right.seq
-      );
-
-    // (1) Issue page P, which draws its sessions' names: two states reads, and no full list.
+    const frames = listFrames(page);
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (/^\/api\/v[12]\/agents(?:\/states)?$/.test(url.pathname)) requests.push(url.pathname);
+    });
+    const scopedIds = () =>
+      activeRosterViews(frames)
+        .flatMap(({ view }) =>
+          "query" in view ? new URLSearchParams(view.query).getAll("id") : []
+        )
+        .sort();
     await page.goto(threadsPath(p.key));
     await expect(threadRow(page, pMessage.id)).toBeVisible();
-    await moveClockUntilAnswers(page, reads, {
-      after: 0,
-      count: 2,
-      pathname: STATES,
-      stepMs: POLL_MS,
-      what: "step 1: two states reads on issue page P",
-      withinMs: 2 * POLL_MS,
-    });
-    console.log(`c-read-switch step 1:\n${describeReads(family(0))}`);
-    expect(reads.sent(AGENTS), `step 1: ${describeReads(family(0))}`).toEqual([]);
+    await byDeadline(
+      "UNKNOWN: issue P's scoped view names its two sessions",
+      Date.now(),
+      30_000,
+      scopedIds,
+      (ids) => ids.join() === pSessions.join()
+    );
+    await expect
+      .poll(() =>
+        rosterBody(frames)
+          .agents.map((row) => row.session_id)
+          .sort()
+      )
+      .toEqual(pSessions);
+    expect(activeRosterViews(frames).some(({ view }) => "all" in view)).toBe(false);
+    const held = frames.of("agents").at(-1);
+    if (held === undefined || held.frame.type === "error")
+      throw new Error("UNKNOWN: no scoped cursor");
 
-    // (2) New thread's mention options open: the full list is read, and every request of the
-    // agents family sent after the first full-list read is the full list again - no states read.
-    const opened = reads.mark();
+    const opened = frames.sockets.sent.length;
     await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
-    await expect(
-      newThreadPanel(page).getByRole("listbox", { exact: true, name: CHOOSER }).getByRole("option")
-    ).toHaveCount(4);
-    const [{ seq: listed }] = await reads.waitForAnswers(
-      AGENTS,
-      1,
-      opened,
-      "step 2: the full list read as the mention options open"
+    const options = newThreadPanel(page)
+      .getByRole("listbox", { exact: true, name: CHOOSER })
+      .getByRole("option");
+    await expect(options).toHaveCount(4);
+    await byDeadline(
+      "New thread holds only the full seen view",
+      Date.now(),
+      5_000,
+      () => activeRosterViews(frames).map(({ view }) => view),
+      (views) => views.length === 1 && "all" in views[0] && views[0].seen === true
     );
-    await moveClockUntil(
-      page,
-      reads,
-      {
-        failure: () => {
-          const seen = family(listed);
-          return seen.length === 0
-            ? "UNKNOWN: step 2: no request of the agents family after the first full-list read"
-            : `step 2: ${seen.length} of 2 requests of the agents family after the first full-list read:\n${describeReads(seen)}`;
-        },
-        pathnames: [STATES, AGENTS],
-        stepMs: POLL_MS,
-        withinMs: 3 * POLL_MS,
-      },
-      () => family(listed).length >= 2
-    );
-    console.log(`c-read-switch step 2:\n${describeReads(family(opened))}`);
     expect(
-      reads.sent(STATES, listed),
-      `step 2: a states read while the full list is read:\n${describeReads(family(opened))}`
-    ).toEqual([]);
+      frames.sockets.sent
+        .slice(opened)
+        .some((frame) => frame.type === "unsubscribe" && frame.sub === held.frame.sub)
+    ).toBe(true);
+    const full = activeRosterViews(frames)[0];
+    if (full === undefined) throw new Error("UNKNOWN: no full agents view");
+    const changed = Date.now();
+    await setLiveSessions([pHolder, pWriter, qHolder, { ...qWriter, title: "Q writer renamed" }]);
+    await expect(options.filter({ hasText: "Q writer renamed" })).toHaveCount(1, {
+      timeout: Math.max(1, 10_000 - (Date.now() - changed)),
+    });
+    expect(activeRosterViews(frames).some(({ view }) => "query" in view)).toBe(false);
 
-    // (3) The mention options close, as a record the reader opens takes the main column from New
-    // thread: two states reads within 40 s, and no full list from the close on.
-    const closed = reads.mark();
+    const closed = frames.sockets.sent.length;
+    const closedAt = Date.now();
     await threadRow(page, pMessage.id).getByRole("link").click();
     await expect(newThreadPanel(page)).toHaveCount(0);
-    const statesAgain = await moveClockUntil(
-      page,
-      reads,
-      {
-        failure: () => {
-          const seen = reads.sent(STATES, closed);
-          return seen.length === 0
-            ? "UNKNOWN: step 3: no states read after the mention options closed"
-            : `step 3: ${seen.length} of 2 states reads after the mention options closed:\n${describeReads(seen)}`;
-        },
-        pathnames: [STATES, AGENTS],
-        stepMs: 5_000,
-        withinMs: 40_000,
-      },
-      () => reads.sent(STATES, closed).length >= 2 || reads.sent(AGENTS, closed).length > 0
-    ).then(
-      () => undefined,
-      (error: unknown) => error
+    await byDeadline(
+      "closing New thread restores issue P's scoped view",
+      closedAt,
+      5_000,
+      scopedIds,
+      (ids) => ids.join() === pSessions.join()
     );
-    console.log(`c-read-switch step 3:\n${describeReads(family(closed))}`);
+    const resumed = rosterSubscribes(frames, closed).find(({ view }) => "query" in view);
     expect(
-      reads.sent(AGENTS, closed),
-      `step 3: a full list read after the mention options closed:\n${describeReads(family(closed))}`
-    ).toEqual([]);
-    if (statesAgain !== undefined) throw statesAgain;
+      resumed?.resume,
+      "the scoped cursor is retained while the full view is open"
+    ).toMatchObject({ seq: held.frame.seq });
+    expect(resumed?.resume).toHaveProperty("revs");
+    expect(
+      frames.sockets.sent
+        .slice(closed)
+        .some((frame) => frame.type === "unsubscribe" && frame.sub === full.sub)
+    ).toBe(true);
+    expect(activeRosterViews(frames).some(({ view }) => "all" in view)).toBe(false);
 
-    // (4) Issue page Q, reached inside the app, draws its own sessions: two states reads, whose
-    // ids name Q's sessions and none of P's, and no full list.
-    const moved = reads.mark();
+    const moved = frames.sockets.sent.length;
     await navigateInApp(page, threadsPath(q.key));
     await expect(page).toHaveURL(new RegExp(`${threadsPath(q.key)}$`));
-    // The wait stops early at a read that names P's sessions, so such a read fails the step on
-    // what it names rather than on the count.
-    const namesP = () =>
-      idsOf(reads.sent(STATES, moved))
-        .flat()
-        .some((id) => pSessions.includes(id));
-    const statesOnQ = await moveClockUntil(
-      page,
-      reads,
-      {
-        failure: () => {
-          const seen = reads.sent(STATES, moved);
-          return seen.length === 0
-            ? "UNKNOWN: step 4: no states read on issue page Q"
-            : `step 4: ${seen.length} of 2 states reads on issue page Q:\n${describeReads(seen)}`;
-        },
-        pathnames: [STATES, AGENTS],
-        stepMs: POLL_MS,
-        withinMs: 2 * POLL_MS,
-      },
-      () => reads.sent(STATES, moved).length >= 2 || namesP()
-    ).then(
-      () => undefined,
-      (error: unknown) => error
+    await byDeadline(
+      "issue Q replaces the scoped set with only its own sessions",
+      Date.now(),
+      10_000,
+      scopedIds,
+      (ids) => ids.join() === qSessions.join()
     );
-    const onQ = reads.sent(STATES, moved);
-    console.log(`c-read-switch step 4:\n${describeReads(family(moved))}`);
-    expect(
-      idsOf(onQ)
-        .flat()
-        .filter((id) => pSessions.includes(id)),
-      `step 4: issue page Q's states reads name P's sessions:\n${describeReads(onQ)}`
-    ).toEqual([]);
-    if (statesOnQ !== undefined) throw statesOnQ;
-    expect(
-      [...new Set(idsOf(onQ).flat())].sort(),
-      `step 4: issue page Q's states reads:\n${describeReads(onQ)}`
-    ).toEqual(qSessions.sort());
-    expect(reads.sent(AGENTS, moved), `step 4: ${describeReads(family(moved))}`).toEqual([]);
+    for (const { view } of rosterSubscribes(frames, moved)) {
+      expect("query" in view).toBe(true);
+      if ("query" in view)
+        expect(
+          new URLSearchParams(view.query).getAll("id").filter((id) => pSessions.includes(id))
+        ).toEqual([]);
+    }
+    await expect
+      .poll(() =>
+        rosterBody(frames)
+          .agents.map((row) => row.session_id)
+          .sort()
+      )
+      .toEqual(qSessions);
+    expect(requests).toEqual([]);
+    expect(frames.faults).toEqual([]);
   } finally {
     await alice.close();
   }

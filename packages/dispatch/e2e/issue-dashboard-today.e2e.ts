@@ -841,9 +841,7 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
     "Dashboard read more than five threads"
   ).toBeLessThanOrEqual(5);
 
-  // Reaching the reply control sends no read beyond the shell's and those R8 names but a states
-  // read, whichever sessions it names: no full agents list, which only a reader of every session,
-  // such as the reply's picker while it is open, reads.
+  // Reaching Reply may subscribe the sessions it draws, but sends no HTTP list read.
   reads.reset();
   await itemOf(waiting, { id: seed.threads.comment, kind: "thread" })
     .getByRole("textbox", { name: "Reply" })
@@ -853,13 +851,10 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
     beyondShell(reads.requests, shellRoutes, shellPolls)
       .filter((sent) => {
         const url = new URL(sent.path, "http://dashboard");
-        return (
-          !(sent.method === "GET" && url.pathname === "/api/v1/agents/states") &&
-          !namedByR8(seed, sent.method, url)
-        );
+        return !namedByR8(seed, sent.method, url);
       })
       .map((sent) => `${sent.method} ${sent.path}`),
-    "reaching the reply control sent a read other than the agents' states"
+    "reaching the reply control sent an unlisted read"
   ).toEqual([]);
   await control.close();
 });

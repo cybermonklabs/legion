@@ -1,17 +1,24 @@
-/** @stack real the server's credential_requests and inbox list views on the live socket: their
- *  snapshot and deltas, the broker reader and the Inbox's marks behind them, the event-hold,
- *  access and list settings test hooks, and the counters they keep on /metrics */
+/** @stack real the server's three list views: roster refreshes, broker reads, Inbox marks and
+ *  cross-kind socket resumes, observed through real frames, projections and /metrics */
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type {
+  AgentsLiveBody,
   CredentialRequestsLiveBody,
   DeliveryLiveBody,
   InboxLiveBody,
+  LiveServerFrame,
 } from "@legion/contracts";
 
 import type { Ask, InboxRow, Issue } from "../web/src/api/types";
-import { setLiveSessions } from "./agents";
+import {
+  type FakeSession,
+  setListsState,
+  setLiveSessions,
+  setSessionLastSeen,
+  setSessionState,
+} from "./agents";
 import {
   accessHook,
   answerAsk,
@@ -22,6 +29,8 @@ import {
   createMessage,
   createProject,
   createProjectDocument,
+  dashboardOrigin,
+  disconnectLiveSockets,
   dismissCredentialRequest,
   editArtifact,
   editAsk,
@@ -29,10 +38,13 @@ import {
   getAsk,
   getCredentialPending,
   getInbox,
+  getListEventMarks,
   holdEventWrite,
+  listAgents,
   patchIssue,
   putProjectDefaultAssignee,
   releaseEventWrite,
+  rotateLiveSockets,
   setListSettings,
   snoozeAsk,
 } from "./api";
@@ -42,8 +54,11 @@ import {
   failPendingReads,
   setPendingCredentialRequests,
 } from "./fake-broker-helpers";
+import { inboxRow } from "./inbox-pane";
 import { OTHER_SESSION, THREAD_SESSION } from "./inbox-threads";
 import {
+  agentsBody,
+  allAgentsPage,
   atLeastOne,
   byDeadline,
   LIST_COUNTERS,
@@ -51,14 +66,31 @@ import {
   type ListFrames,
   type ListKind,
   listFrames,
+  listGapSocket,
   listMetrics,
+  listRequests,
+  moveListGapSources,
   pageErrors,
   personReader,
   quietFor,
   reportedListViews,
+  seedListGapSources,
+  statesRoute,
   untilFrame,
 } from "./list-views";
-import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
+import { connect, isLiveSocketUrl } from "./live-socket-watch";
+import { sql } from "./psql";
+import { expandedComment } from "./reference-surfaces";
+import { sqlLiteral } from "./seed";
+import { navigateInApp } from "./sends";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Page,
+  test,
+  type WebSocketRoute,
+} from "./test";
 import { asUser } from "./users";
 
 /**
@@ -105,17 +137,27 @@ interface ReaderTab {
 
 /** Opens `path` in a tab of `login`'s, recording its list frames and its errors from the load. A
  *  tab opened in `context` shares that context's cookie, and so its reader. */
-async function openTab(context: BrowserContext, path = "/"): Promise<Omit<ReaderTab, "context">> {
+async function openTab(
+  context: BrowserContext,
+  path = "/",
+  prepare?: (page: Page) => Promise<void>
+): Promise<Omit<ReaderTab, "context">> {
   const page = await context.newPage();
   const frames = listFrames(page);
   const errors = pageErrors(page);
+  await prepare?.(page);
   await page.goto(path);
   return { errors, frames, page };
 }
 
-async function openReader(browser: Browser, login: string, path = "/"): Promise<ReaderTab> {
+async function openReader(
+  browser: Browser,
+  login: string,
+  path = "/",
+  prepare?: (page: Page) => Promise<void>
+): Promise<ReaderTab> {
   const context = await asUser(browser, login);
-  return { context, ...(await openTab(context, path)) };
+  return { context, ...(await openTab(context, path, prepare)) };
 }
 
 /** The first frame of `kind` the tab took, once it has come. */
@@ -186,7 +228,10 @@ async function readerReads(
 
 /** Waits, after a write begun at `wrote`, for the frame that brings the tab's inbox view to equal
  *  a fresh `route` read, and for the page to report that frame's seq as applied. A routed socket's
- *  raw frame event can precede delivery to the page, so the recorded body alone is not enough. */
+ *  raw frame event can precede delivery to the page, so the recorded body alone is not enough.
+ *  The route is read only once the latest frame is one the predicate can take - a frame, not an
+ *  error, heard since `wrote` and applied by the page - so a wait for the view's next read costs
+ *  no route read per poll. */
 async function untilViewIsRoute(
   reader: ReaderTab,
   what: string,
@@ -200,17 +245,18 @@ async function untilViewIsRoute(
     wrote,
     INBOX_DELAY_MS,
     async () => {
-      const [read, applied] = await Promise.all([route(), reportedListViews(reader.page)]);
-      const taken = reader.frames.of("inbox");
-      return { applied: applied.inbox, last: taken.at(-1), read };
+      const applied = (await reportedListViews(reader.page)).inbox;
+      const last = reader.frames.of("inbox").at(-1);
+      const current =
+        last !== undefined &&
+        last.frame.type !== "error" &&
+        applied?.seq === Number(last.frame.seq) &&
+        last.at >= wrote &&
+        last.at - wrote <= INBOX_DELAY_MS;
+      return { current, last, read: current ? await route() : undefined };
     },
-    ({ applied, last, read }) =>
-      last !== undefined &&
-      last.frame.type !== "error" &&
-      applied?.seq === Number(last.frame.seq) &&
-      last.at >= wrote &&
-      last.at - wrote <= INBOX_DELAY_MS &&
-      rows(inboxBody(last.body), read)
+    ({ current, last, read }) =>
+      current && last !== undefined && read !== undefined && rows(inboxBody(last.body), read)
   );
   if (last === undefined) throw new Error(`${what}: no frame`);
   return last;
@@ -565,6 +611,11 @@ test("contract: inbox bound", async ({ browser }) => {
     const initialRoute = await inboxRoute();
     expect(initialRoute).toHaveLength(501);
     expect(body.asks).toEqual(initialRoute.slice(0, 500));
+    // The Inbox page shows the count its view leaves out: the 501st ask, past the bound.
+    const omitted = reader.page.getByTestId("inbox-omitted");
+    const omittedText = "The Inbox lists its first 500 asks. 1 more is not listed.";
+    await expect(omitted).toHaveCount(1);
+    await expect(omitted).toHaveText(omittedText);
     let writes = 0;
     for (let round = 0; round < 3; round += 1) {
       let wrote = 0;
@@ -594,6 +645,8 @@ test("contract: inbox bound", async ({ browser }) => {
     await expect
       .poll(async () => (await reportedListViews(reader.page)).inbox)
       .toMatchObject({ rows: 500, projected: 500 });
+    // The retitles move no ask past the bound: the count left out stays one.
+    await expect(omitted).toHaveText(omittedText);
   } finally {
     await reader.context.close();
   }
@@ -1419,5 +1472,1131 @@ test("inbox: read rate", async ({ browser }) => {
     expect(rose).toBeLessThanOrEqual(16);
   } finally {
     await reader.context.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// c-list-views and c-roster-source: agents
+// ---------------------------------------------------------------------------------------------
+
+const ROSTER_DELAY_MS = 10_000;
+
+/** The fixture pins heartbeats, so a quiet seen view really stays quiet between the driven changes. */
+function rosterSessions(count = 20): FakeSession[] {
+  const seen = Date.now();
+  return Array.from({ length: count }, (_, n) => ({
+    session_id: `list-session-${String(n).padStart(2, "0")}`,
+    title: `List session ${n}`,
+    roles: n === 5 ? ["planner"] : [],
+    capabilities: ["btw"],
+    last_seen: seen,
+  }));
+}
+
+/** Expanded session references draw exactly the scoped set, without a full-list reader. */
+async function scopedIssue(sessions: readonly FakeSession[], project = "ROSTER") {
+  await createProject({ key: project, name: project });
+  const host = await issue(project, "The scoped roster's sessions");
+  const references = await createComment(host.key, {
+    body: sessions.map((session) => `dispatch://agent/${session.session_id}`).join(" "),
+  });
+  if (sessions[0] !== undefined) {
+    await claimIssue(host.key, {
+      as: "agent",
+      actor: { id: sessions[0].session_id, kind: "session" },
+    });
+  }
+  return { ...host, references: references.id };
+}
+
+/** The final scoped set after the Conversation has drawn its references. */
+async function scopedSnapshot(reader: ReaderTab, ids: readonly string[], role?: string) {
+  const want = [...ids].sort();
+  const taken = await byDeadline(
+    "the page subscribes its drawn scoped set",
+    Date.now(),
+    LOAD_MS,
+    () =>
+      reader.frames.of("agents").find((frame) => {
+        if (frame.view.kind !== "agents" || !("query" in frame.view)) return false;
+        const query = new URLSearchParams(frame.view.query);
+        return (
+          isDeepStrictEqual(query.getAll("id").sort(), want) &&
+          isDeepStrictEqual(query.getAll("role"), role === undefined ? [] : [role])
+        );
+      }),
+    (frame) => frame?.frame.type === "snapshot" || frame?.frame.type === "delta"
+  );
+  if (taken === undefined || taken.view.kind !== "agents" || !("query" in taken.view)) {
+    throw new Error("UNKNOWN: the page has no scoped agents frame");
+  }
+  return taken;
+}
+
+async function agentChange(
+  reader: ReaderTab,
+  from: number,
+  what: string,
+  accepts: (body: AgentsLiveBody) => boolean,
+  within = ROSTER_DELAY_MS
+) {
+  return untilFrame(reader.frames, "agents", what, from, within, (body) =>
+    accepts(agentsBody(body))
+  );
+}
+
+/** The route's full rows as a seen body joins them, in the route's heartbeat/id order. */
+function fullAgentRows(body: AgentsLiveBody) {
+  return body.agents
+    .map((row) => ({
+      ...row,
+      last_seen: body.last_seen[row.session_id] ?? 0,
+      last_activity: body.last_activity[row.session_id] ?? null,
+      open_asks: body.open_asks[row.session_id] ?? 0,
+      ...(body.tmux_place[row.session_id] === undefined
+        ? {}
+        : { tmux_place: body.tmux_place[row.session_id] }),
+    }))
+    .sort((a, b) => b.last_seen - a.last_seen || a.session_id.localeCompare(b.session_id));
+}
+
+for (const mode of ["scoped", "all", "seen"] as const) {
+  // c-list-views steps 1-4: the real chunk, all-states and full seen projections, respectively.
+  // SLOW(>=2s): thirty listener writes in three observed batches, on the real roster refresher.
+  test(`contract: agents ${mode}`, async ({ browser }) => {
+    test.setTimeout(100_000);
+    await seedContractSources();
+    const sessions = rosterSessions();
+    await setLiveSessions(sessions);
+    const host = await scopedIssue(sessions.slice(0, 5));
+    const roleComment = await createComment(host.key, {
+      body: "Ask dispatch://role/planner to review.",
+    });
+    const allPage = mode === "all" ? await allAgentsPage(nth(sessions, 0).session_id) : "";
+    const loaded = Date.now();
+    const socketReady = Promise.withResolvers<void>();
+    const reader = await openReader(
+      browser,
+      "alice",
+      mode === "scoped" ? `/issues/${host.key}/conversation` : mode === "all" ? allPage : "/agents",
+      mode === "scoped"
+        ? (page) =>
+            page.routeWebSocket(isLiveSocketUrl, async (route) => {
+              await socketReady.promise;
+              connect(route);
+            })
+        : undefined
+    );
+    try {
+      if (mode === "scoped") {
+        await expandedComment(reader.page, host.references);
+        await expandedComment(reader.page, roleComment.id);
+      }
+      socketReady.resolve();
+      const first =
+        mode === "scoped"
+          ? await scopedSnapshot(
+              reader,
+              sessions.slice(0, 5).map((s) => s.session_id),
+              "planner"
+            )
+          : await snapshotOf(reader.frames, "agents", loaded);
+      const body = agentsBody(first.body);
+      expect(body.agents).toHaveLength(mode === "scoped" ? 6 : 20);
+      expect(body.total).toBe(mode === "scoped" ? 6 : 20);
+      expect(first.frame.type).toBe("snapshot");
+      if (first.frame.type !== "snapshot") throw new Error("no contract snapshot");
+      expect(first.frame.seq).toBe("1");
+      expect(Object.keys(first.frame.revs.items.agents ?? {}).sort()).toEqual(
+        body.agents.map((row) => row.session_id).sort()
+      );
+      for (const rev of Object.values(first.frame.revs.items.agents ?? {}))
+        expect(rev).toMatch(/^[0-9a-f]{16}$/);
+      let writes = 0;
+      let lastWrite = 0;
+      for (let batch = 0; batch < 3; batch += 1) {
+        lastWrite = Date.now();
+        for (let n = 0; n < 10; n += 1) {
+          const at = n % 6;
+          sessions[at] = { ...nth(sessions, at), title: `Contract batch ${batch} write ${n}` };
+          await setLiveSessions(sessions);
+          writes += 1;
+        }
+        await agentChange(
+          reader,
+          lastWrite,
+          `listener batch ${batch} reaches the ${mode} view`,
+          (answer) => answer.agents.some((row) => row.title === `Contract batch ${batch} write 9`)
+        );
+      }
+      expect(writes).toBe(30);
+      const scoped =
+        first.view.kind === "agents" && "query" in first.view ? first.view.query : undefined;
+      const reportKey =
+        mode === "scoped" ? `agents ${scoped}` : `agents all${mode === "seen" ? " seen" : ""}`;
+      await byDeadline(
+        "the applied agents projection equals its fresh route",
+        lastWrite,
+        ROSTER_DELAY_MS,
+        async () => {
+          const answer = agentsBody(reader.frames.body("agents"));
+          const full = await listAgents();
+          const rows = await statesRoute(
+            reader.page,
+            scoped ??
+              new URLSearchParams(sessions.map((session) => ["id", session.session_id])).toString()
+          );
+          return { answer, full, rows, report: (await reportedListViews(reader.page))[reportKey] };
+        },
+        ({ answer, full, rows, report }) =>
+          isDeepStrictEqual(answer.agents, rows) &&
+          (mode !== "seen" || isDeepStrictEqual(fullAgentRows(answer), full)) &&
+          (mode === "scoped" ||
+            isDeepStrictEqual(
+              answer.agents.map((r) => r.session_id).sort(),
+              full.map((r) => r.session_id).sort()
+            )) &&
+          report?.rows === rows.length &&
+          report.projected === rows.length
+      );
+      atLeastOne(
+        deltasAfter(
+          reader.frames.of("agents").filter((f) => f.frame.sub === first.frame.sub),
+          first
+        ).length,
+        "agents deltas"
+      );
+      expect(reader.frames.faults).toEqual([]);
+      expect(reader.errors).toEqual([]);
+    } finally {
+      await reader.context.close();
+    }
+  });
+}
+
+// SLOW(>=2s): a real token mint and authenticated socket refusals alongside the served agents view.
+test("contract: scope", async ({ browser }) => {
+  test.setTimeout(60_000);
+  await setLiveSessions(rosterSessions());
+  const context = await asUser(browser, "alice");
+  try {
+    const minted = await context.request.post("/api/v1/me/agent-tokens", {
+      data: { name: "List reader without person", scopes: [] },
+      headers: { Origin: dashboardOrigin },
+    });
+    expect(minted.status(), await minted.text()).toBe(201);
+    const token: { token: string } = await minted.json();
+    await context.clearCookies();
+    await context.setExtraHTTPHeaders({ Authorization: `Bearer ${token.token}` });
+    const page = await context.newPage();
+    const frames = listFrames(page);
+    // A real response keeps Chromium's local-network address space; a fulfilled HTML document
+    // is treated as public and cannot open a loopback socket.
+    await page.goto("/api/v1/whoami");
+    const query = new URLSearchParams(
+      Array.from({ length: 101 }, (_, n) => ["id", `scope-${n}`])
+    ).toString();
+    await page.evaluate(async (tooMany) => {
+      const socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}/ws/live`);
+      const opened = Promise.withResolvers<void>();
+      socket.addEventListener("open", () => opened.resolve(), { once: true });
+      socket.addEventListener(
+        "error",
+        () => opened.reject(new Error("the token's live socket did not open")),
+        { once: true }
+      );
+      await opened.promise;
+      for (const [sub, view] of [
+        ["scope-inbox", { kind: "inbox" }],
+        ["scope-credentials", { kind: "credential_requests" }],
+        ["scope-agents", { kind: "agents", all: true }],
+        ["scope-too-many", { kind: "agents", query: tooMany }],
+      ] as const)
+        socket.send(JSON.stringify({ type: "subscribe", sub, view }));
+    }, query);
+    await byDeadline(
+      "scope refusals and the agents snapshot",
+      Date.now(),
+      LOAD_MS,
+      () => ({
+        inbox: frames.of("inbox")[0]?.frame,
+        credentials: frames.of("credential_requests")[0]?.frame,
+        agents: frames.of("agents", { all: true })[0]?.frame,
+        tooMany: frames.of("agents", { query })[0]?.frame,
+      }),
+      (answer) =>
+        answer.inbox?.type === "error" &&
+        answer.credentials?.type === "error" &&
+        answer.agents?.type === "snapshot" &&
+        answer.tooMany?.type === "error"
+    );
+    expect(frames.of("inbox")[0]?.frame).toMatchObject({ code: "OAUTH_SCOPE_REQUIRED" });
+    expect(frames.of("credential_requests")[0]?.frame).toMatchObject({
+      code: "OAUTH_SCOPE_REQUIRED",
+    });
+    expect(agentsBody(frames.body("agents", { all: true })).agents).toHaveLength(20);
+    const refusal = frames.of("agents", { query })[0]?.frame;
+    expect(refusal).toMatchObject({ type: "error", code: "INVALID_QUERY" });
+    const read = await page.request.get(`/api/v1/agents/states?${query}`);
+    expect(read.status()).toBe(400);
+    expect(await read.json()).toMatchObject({ code: "INVALID_QUERY" });
+  } finally {
+    await context.close();
+  }
+});
+
+/** Separate tabs keep scoped, all-states and all-seen readers alive simultaneously. */
+async function rosterReaders(browser: Browser, sessions: FakeSession[], drawn = sessions) {
+  const host = await scopedIssue(drawn);
+  const scoped = await openReader(browser, "alice", `/issues/${host.key}/conversation`);
+  await expandedComment(scoped.page, host.references);
+  await scopedSnapshot(
+    scoped,
+    drawn.map((row) => row.session_id)
+  );
+  const all = await openReader(browser, "alice", await allAgentsPage(nth(sessions, 0).session_id));
+  await snapshotOf(all.frames, "agents", Date.now());
+  const seen = await openReader(browser, "alice", "/agents");
+  await snapshotOf(seen.frames, "agents", Date.now());
+  // Wait for the seeded roster, not merely a cached first snapshot; otherwise its catch-up
+  // join can be mistaken for the heartbeat the next step drives.
+  const ids = sessions.map((session) => session.session_id).sort();
+  const scopedIds = sessions
+    .filter((session) => drawn.some((name) => name.session_id === session.session_id))
+    .map((session) => session.session_id)
+    .sort();
+  await byDeadline(
+    "the seeded roster reaches all three views",
+    Date.now(),
+    LOAD_MS,
+    () => ({
+      scoped: agentsBody(scoped.frames.body("agents")),
+      all: agentsBody(all.frames.body("agents")),
+      seen: agentsBody(seen.frames.body("agents")),
+    }),
+    (body) =>
+      isDeepStrictEqual(body.scoped.agents.map((row) => row.session_id).sort(), scopedIds) &&
+      isDeepStrictEqual(body.all.agents.map((row) => row.session_id).sort(), ids) &&
+      isDeepStrictEqual(body.seen.agents.map((row) => row.session_id).sort(), ids) &&
+      sessions.every((session) => body.seen.last_seen[session.session_id] === session.last_seen)
+  );
+  return {
+    host,
+    scoped,
+    all,
+    seen,
+    close: async () => {
+      await scoped.context.close();
+      await all.context.close();
+      await seen.context.close();
+    },
+  };
+}
+
+// SLOW(>=2s): join, state change and departure each wait for the stored roster's five-second refresh.
+test("roster: listener change", async ({ browser }) => {
+  test.setTimeout(90_000);
+  await setListSettings({ roster_stored: true });
+  const sessions = rosterSessions(3);
+  await setLiveSessions(sessions.slice(0, 2));
+  const readers = await rosterReaders(browser, sessions.slice(0, 2), sessions);
+  try {
+    for (const step of ["join", "state", "leave"] as const) {
+      const from = Date.now();
+      if (step === "join") await setLiveSessions(sessions);
+      else if (step === "state") await setSessionState(nth(sessions, 2).session_id, "unresponsive");
+      else await setLiveSessions(sessions.slice(0, 2));
+      for (const reader of [readers.scoped, readers.all]) {
+        await agentChange(reader, from, `${step} reaches scoped and all`, (body) => {
+          const row = body.agents.find((r) => r.session_id === nth(sessions, 2).session_id);
+          return step === "leave"
+            ? row === undefined
+            : row?.state === (step === "state" ? "unresponsive" : "live");
+        });
+      }
+    }
+  } finally {
+    await readers.close();
+  }
+});
+
+// SLOW(>=2s): each ordinary view is watched for the check's full 20-second no-frame window.
+test("roster: heartbeat", async ({ browser }) => {
+  test.setTimeout(110_000);
+  await setListSettings({ roster_stored: true });
+  const sessions = rosterSessions(3);
+  await setLiveSessions(sessions);
+  const readers = await rosterReaders(browser, sessions);
+  try {
+    for (const move of ["heartbeat", "tmux"] as const) {
+      const before = readers.all.frames.of("agents").length;
+      const from = Date.now();
+      const seen = Date.now() + 1000;
+      const place = {
+        layout: "b262,80x24,0,0,1",
+        pane_id: "%1",
+        pane_index: 1,
+        server_pid: "4242",
+        session_name: "main",
+        socket: "/tmp/tmux-fixture/default",
+        window_id: "@1",
+        window_index: 1,
+        window_name: "agents",
+        zoomed: false,
+      };
+      if (move === "heartbeat") {
+        sessions[0] = { ...nth(sessions, 0), last_seen: seen };
+        await setSessionLastSeen(nth(sessions, 0).session_id, seen);
+      } else {
+        sessions[0] = { ...nth(sessions, 0), tmux_place: place };
+        await setLiveSessions(sessions);
+      }
+      const changed = await agentChange(
+        readers.seen,
+        from,
+        `${move} sends only its seen entry`,
+        (body) =>
+          move === "heartbeat"
+            ? body.last_seen[nth(sessions, 0).session_id] === seen
+            : isDeepStrictEqual(body.tmux_place[nth(sessions, 0).session_id], place)
+      );
+      expect(changed.frame.type).toBe("delta");
+      if (changed.frame.type !== "delta") throw new Error("no heartbeat delta");
+      expect(changed.frame.items.agents?.upsert ?? []).toEqual([]);
+      expect(changed.frame.items.agents?.remove ?? []).toEqual([]);
+      expect(
+        Object.keys(
+          move === "heartbeat"
+            ? (changed.frame.maps.last_seen ?? {})
+            : (changed.frame.maps.tmux_place ?? {})
+        )
+      ).toEqual([nth(sessions, 0).session_id]);
+      await quietFor(
+        `${move} sends no ordinary roster frame`,
+        Math.max(0, 20_000 - (Date.now() - from)),
+        () => readers.all.frames.of("agents").length,
+        (count) => count === before
+      );
+    }
+  } finally {
+    await readers.close();
+  }
+});
+
+// SLOW(>=2s): event marks must update seen maps within five seconds on the real server.
+test("roster: Dispatch events", async ({ browser }) => {
+  test.setTimeout(60_000);
+  await setListSettings({ roster_stored: true });
+  const sessions = rosterSessions(3);
+  await setLiveSessions(sessions);
+  const readers = await rosterReaders(browser, sessions);
+  try {
+    const id = nth(sessions, 0).session_id;
+    const author = { as: "agent" as const, actor: { id, kind: "session" as const } };
+    const opened = Date.now();
+    await createAsk(readers.host.key, { question: "Will the session's count move?" }, author);
+    await agentChange(
+      readers.seen,
+      opened,
+      "the author's open_asks rises",
+      (body) => body.open_asks[id] === 1,
+      INBOX_DELAY_MS
+    );
+    const closed = Date.now();
+    await patchIssue(readers.host.key, { status: "done" });
+    await agentChange(
+      readers.seen,
+      closed,
+      "closing the issue clears open_asks",
+      (body) => (body.open_asks[id] ?? 0) === 0,
+      INBOX_DELAY_MS
+    );
+    const activity = agentsBody(readers.seen.frames.body("agents")).last_activity[id];
+    const wrote = Date.now();
+    await createComment(readers.host.key, { body: "A new session event." }, author);
+    await agentChange(
+      readers.seen,
+      wrote,
+      "the session event advances last_activity",
+      (body) => body.last_activity[id] !== undefined && body.last_activity[id] !== activity,
+      INBOX_DELAY_MS
+    );
+  } finally {
+    await readers.close();
+  }
+});
+
+// SLOW(>=2s): the listener's down and refilling answers each wait for a real stored-answer refresh.
+test("roster: listener silence", async ({ browser }) => {
+  test.setTimeout(60_000);
+  await setListSettings({ roster_stored: true });
+  const sessions = rosterSessions(3);
+  await setLiveSessions(sessions);
+  const readers = await rosterReaders(browser, sessions);
+  try {
+    const before = agentsBody(readers.scoped.frames.body("agents")).agents;
+    for (const state of ["down", "refilling"] as const) {
+      const from = Date.now();
+      await setListsState(state, { retryAfterSeconds: 1 });
+      const frame = await agentChange(
+        readers.scoped,
+        from,
+        `listener says ${state}`,
+        (body) => body.listener === (state === "down" ? "unreachable" : "refilling")
+      );
+      expect(agentsBody(frame.body).agents).toEqual(before);
+    }
+  } finally {
+    await readers.close();
+  }
+});
+
+// SLOW(>=2s): the check counts one process's listener reads for a full 60 seconds with three tabs.
+test("roster: one listener read", async ({ browser }) => {
+  test.setTimeout(110_000);
+  await setListSettings({ roster_stored: true });
+  const sessions = rosterSessions(3);
+  await setLiveSessions(sessions);
+  const readers = await rosterReaders(browser, sessions);
+  try {
+    const count = async () =>
+      (await listMetrics()).counted(LIST_COUNTERS.reads, { kind: "agents", source: "listener" });
+    const before = await count();
+    await quietFor(
+      "at most thirteen listener reads in sixty seconds",
+      60_000,
+      count,
+      (now) => now - before <= 13
+    );
+    atLeastOne((await count()) - before, "periodic listener reads");
+  } finally {
+    await readers.close();
+  }
+});
+
+// SLOW(>=2s): three sets, a deliberately stale held delta, ten seconds back at A and a two-second watch.
+test("roster: set change", async ({ browser }) => {
+  test.setTimeout(100_000);
+  await setListSettings({ roster_stored: true });
+  const sessions = rosterSessions(6);
+  await setLiveSessions(sessions);
+  const host = await scopedIssue(sessions.slice(0, 3));
+  const next = await issue("ROSTER", "The smaller scoped set");
+  const nextReferences = await createComment(next.key, {
+    body: sessions
+      .slice(0, 2)
+      .map((session) => `dispatch://agent/${session.session_id}`)
+      .join(" "),
+  });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const frames = listFrames(page);
+    const reader = { context, page, frames, errors: pageErrors(page) };
+    const requests = listRequests(page);
+    let old: string | undefined;
+    const held: { route: WebSocketRoute; message: string | Buffer }[] = [];
+    await page.routeWebSocket(isLiveSocketUrl, (route) => {
+      const server = route.connectToServer();
+      server.onClose((code, reason) => route.close({ code, reason }));
+      server.onMessage((message) => {
+        const frame = JSON.parse(String(message)) as LiveServerFrame;
+        if ("sub" in frame && frame.sub === old) held.push({ route, message });
+        else route.send(message);
+      });
+    });
+    await page.goto(`/issues/${host.key}/conversation`);
+    await expandedComment(page, host.references);
+    const initial = await scopedSnapshot(
+      reader,
+      sessions.slice(0, 3).map((s) => s.session_id)
+    );
+    expect(agentsBody(initial.body).agents).toHaveLength(3);
+    old = initial.frame.sub;
+    const moved = Date.now();
+    await setSessionState(nth(sessions, 0).session_id, "unresponsive");
+    await byDeadline(
+      "the old sub's B delta is held",
+      moved,
+      ROSTER_DELAY_MS,
+      () => held,
+      (pending) =>
+        pending.some(({ message }) => {
+          const frame = JSON.parse(String(message)) as LiveServerFrame;
+          return (
+            frame.type === "delta" &&
+            frame.items.agents?.upsert.some((r) => r.state === "unresponsive") === true
+          );
+        })
+    );
+    await setSessionState(nth(sessions, 0).session_id, "live");
+    await quietFor(
+      "the tab still shows A while old frames stay held",
+      10_000,
+      () =>
+        page
+          .locator(`[data-agent-name="${nth(sessions, 0).session_id}"]`)
+          .first()
+          .getAttribute("data-agent-state"),
+      (state) => state === "running"
+    );
+    const firstCount = frames.of("agents").length;
+    const addition = await createComment(host.key, {
+      body: sessions
+        .slice(3)
+        .map((session) => `dispatch://agent/${session.session_id}`)
+        .join(" "),
+    });
+    await expandedComment(page, addition.id);
+    const expanded = await scopedSnapshot(
+      reader,
+      sessions.map((s) => s.session_id)
+    );
+    expect(expanded.frame.type).toBe("delta");
+    if (expanded.frame.type !== "delta") throw new Error("set change answered no delta");
+    expect(expanded.frame.items.agents?.upsert.map((r) => r.session_id).sort()).toEqual(
+      sessions
+        .slice(3)
+        .map((s) => s.session_id)
+        .sort()
+    );
+    expect(expanded.frame.items.agents?.remove ?? []).toEqual([]);
+    expect(
+      frames
+        .of("agents")
+        .slice(firstCount)
+        .filter((f) => f.frame.sub === expanded.frame.sub)
+    ).toHaveLength(1);
+    await navigateInApp(page, `/issues/${next.key}/conversation`);
+    await expandedComment(page, nextReferences.id);
+    const smaller = await scopedSnapshot(
+      reader,
+      sessions.slice(0, 2).map((s) => s.session_id)
+    );
+    expect(smaller.frame.type).toBe("delta");
+    if (smaller.frame.type !== "delta") throw new Error("smaller set answered no delta");
+    expect(smaller.frame.items.agents?.upsert ?? []).toEqual([]);
+    expect(smaller.frame.items.agents?.remove.slice().sort()).toEqual(
+      sessions
+        .slice(2)
+        .map((s) => s.session_id)
+        .sort()
+    );
+    const stale = held.find(({ message }) => {
+      const frame = JSON.parse(String(message)) as LiveServerFrame;
+      return (
+        frame.type === "delta" &&
+        frame.items.agents?.upsert.some((row) => row.state === "unresponsive") === true
+      );
+    });
+    if (stale === undefined) throw new Error("UNKNOWN: the old sub's B delta was not held");
+    // Release B alone. Releasing its later A correction too would hide a client that accepts
+    // frames from a subscription it already replaced.
+    stale.route.send(stale.message);
+    old = undefined;
+    await quietFor(
+      "the old sub cannot put X back at B",
+      2_000,
+      () =>
+        page
+          .locator(`[data-agent-name="${nth(sessions, 0).session_id}"]`)
+          .first()
+          .getAttribute("data-agent-state"),
+      (state) => state === "running"
+    );
+    expect(agentsBody(smaller.body).agents).toEqual(
+      await statesRoute(page, "query" in smaller.view ? smaller.view.query : "")
+    );
+    expect(requests).toEqual([]);
+    expect(reader.errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the scoped role-only view follows the listener's new holder within ten seconds.
+test("roster: role holder", async ({ browser }) => {
+  test.setTimeout(60_000);
+  await setListSettings({ roster_stored: true });
+  const sessions = rosterSessions(6);
+  await setLiveSessions(sessions);
+  await createProject({ key: "ROLE", name: "Role view" });
+  const host = await issue("ROLE", "Who holds planner?");
+  const comment = await createComment(host.key, { body: "Ask dispatch://role/planner to look." });
+  const reader = await openReader(browser, "alice", `/issues/${host.key}/conversation`);
+  try {
+    await expandedComment(reader.page, comment.id);
+    const before = await scopedSnapshot(reader, [], "planner");
+    await byDeadline(
+      "the seeded planner holder reaches the role scope",
+      Date.now(),
+      LOAD_MS,
+      () => agentsBody(reader.frames.body("agents")).agents.map((row) => row.session_id),
+      (ids) => isDeepStrictEqual(ids, [nth(sessions, 5).session_id])
+    );
+    sessions[5] = { ...nth(sessions, 5), roles: [] };
+    sessions[4] = { ...nth(sessions, 4), roles: ["planner"] };
+    const from = Date.now();
+    await setLiveSessions(sessions);
+    await agentChange(reader, from, "the role-only scope follows Q instead of P", (body) =>
+      isDeepStrictEqual(
+        body.agents.map((row) => row.session_id),
+        [nth(sessions, 4).session_id]
+      )
+    );
+    expect(
+      new URLSearchParams("query" in before.view ? before.view.query : "").getAll("id")
+    ).toEqual([]);
+  } finally {
+    await reader.context.close();
+  }
+});
+
+// SLOW(>=2s): ten outside sessions join, change and leave, then the scoped no-frame window lasts 20 s.
+test("roster: other sessions", async ({ browser }) => {
+  test.setTimeout(100_000);
+  await setListSettings({ roster_stored: true });
+  const sessions = rosterSessions(13);
+  await setLiveSessions(sessions.slice(0, 3));
+  const readers = await rosterReaders(browser, sessions.slice(0, 3));
+  try {
+    const before = readers.scoped.frames.of("agents").length;
+    for (const step of ["join", "state", "leave"] as const) {
+      const from = Date.now();
+      if (step === "join") await setLiveSessions(sessions);
+      else if (step === "state") {
+        for (const session of sessions.slice(3))
+          await setSessionState(session.session_id, "unresponsive");
+      } else await setLiveSessions(sessions.slice(0, 3));
+      await agentChange(readers.all, from, `the all view gets outside ${step}`, (body) =>
+        step === "leave"
+          ? body.agents.length === 3
+          : step === "join"
+            ? body.agents.length === 13
+            : body.agents.filter((row) => row.state === "unresponsive").length === 10
+      );
+      expect(readers.scoped.frames.of("agents")).toHaveLength(before);
+    }
+    await quietFor(
+      "outside sessions send the scoped view no frame",
+      20_000,
+      () => readers.scoped.frames.of("agents").length,
+      (count) => count === before
+    );
+  } finally {
+    await readers.close();
+  }
+});
+
+for (const gap of ["rotate", "restart", "unreadable revisions"] as const) {
+  // c-gap: the Inbox's three lists and events, beside a routed delivery subscription on its socket.
+  // SLOW(>=2s): closes a real socket and observes each resume after writes made while it is closed.
+  test(`gap: ${gap}`, async ({ browser }) => {
+    test.setTimeout(75_000);
+    const sources = await seedListGapSources();
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      const frames = listFrames(page);
+      const errors = pageErrors(page);
+      const requests = listRequests(page);
+      const wire = await listGapSocket(
+        page,
+        { kind: "legion_issue", issue: sources.issue.key },
+        gap === "unreadable revisions"
+      );
+      await page.goto("/");
+      for (const kind of ["agents", "credential_requests", "inbox"] as const)
+        await snapshotOf(frames, kind, Date.now());
+      await byDeadline(
+        "delivery and events have started",
+        Date.now(),
+        LOAD_MS,
+        () => wire.received,
+        (taken) => taken.some((f) => f.type === "events_start") && wire.deliveryFrames.length === 1
+      );
+      await expect(inboxRow(page, sources.ask.id).locator("[data-inbox-owner]")).toContainText(
+        sources.issue.title
+      );
+      const mark = wire.sent.length;
+      wire.hold();
+      if (gap === "restart") await disconnectLiveSockets();
+      else await rotateLiveSockets();
+      await byDeadline(
+        "the reconnect is held before its server connection",
+        Date.now(),
+        LOAD_MS,
+        wire.blocked,
+        Boolean
+      );
+      expect(wire.codes).toContain(gap === "restart" ? 1012 : 4001);
+      const changed = await moveListGapSources(sources, 0);
+      const resumed = Date.now();
+      const before = new Map(
+        (["agents", "credential_requests", "inbox"] as const).map((kind) => [
+          kind,
+          frames.of(kind).length,
+        ])
+      );
+      wire.release();
+      await Promise.all(
+        (["agents", "credential_requests", "inbox"] as const).map(async (kind) => {
+          const delay =
+            kind === "agents"
+              ? ROSTER_DELAY_MS
+              : kind === "inbox"
+                ? INBOX_DELAY_MS
+                : DECISION_DELAY_MS;
+          const frame = await untilFrame(
+            frames,
+            kind,
+            `${kind} resumes its moved row`,
+            resumed,
+            delay,
+            (body) =>
+              kind === "agents"
+                ? agentsBody(body).agents.some((r) => r.title === changed.title)
+                : kind === "inbox"
+                  ? inboxBody(body).asks.some((r) => r.issue?.title === changed.title)
+                  : !recordIds(body).includes(changed.removed)
+          );
+          expect(frame.frame.type).toBe(
+            gap === "unreadable revisions" && kind === "inbox" ? "snapshot" : "delta"
+          );
+          if (frame.frame.type === "delta") {
+            if (kind === "agents") {
+              expect(frame.frame.items.agents?.upsert.map((r) => r.session_id)).toEqual([
+                sources.sessions[0]?.session_id,
+              ]);
+              expect(frame.frame.items.agents?.remove ?? []).toEqual([]);
+            } else if (kind === "inbox") {
+              expect(frame.frame.items.asks?.upsert.map((r) => r.id)).toEqual([sources.ask.id]);
+              expect(frame.frame.items.asks?.remove ?? []).toEqual([]);
+            } else {
+              expect(frame.frame.items.pending?.upsert ?? []).toEqual([]);
+              expect(frame.frame.items.pending?.remove).toEqual([changed.removed]);
+            }
+          }
+          if (frame.frame.type === "error") throw new Error(frame.frame.message);
+          const seq = Number(frame.frame.seq);
+          const key =
+            frame.view.kind === "agents"
+              ? `agents ${"query" in frame.view ? frame.view.query : "all"}${frame.view.seen ? " seen" : ""}`
+              : kind;
+          const rows =
+            kind === "agents"
+              ? agentsBody(frame.body).agents.length
+              : kind === "inbox"
+                ? askIds(frame.body).length
+                : recordIds(frame.body).length;
+          await byDeadline(
+            `the page applies the resumed ${kind} projection`,
+            resumed,
+            delay,
+            async () => {
+              const report = (await reportedListViews(page))[key];
+              if (report === undefined) throw new Error(`UNKNOWN: the page reports no ${key} view`);
+              atLeastOne(report.rows, `${key}'s held rows`);
+              atLeastOne(report.projected, `${key}'s projected rows`);
+              return report;
+            },
+            (report) => report.seq === seq && report.rows === rows && report.projected === rows
+          );
+          if (kind === "inbox") {
+            await expect(
+              inboxRow(page, sources.ask.id).locator("[data-inbox-owner]")
+            ).toContainText(changed.title, { timeout: Math.max(1, resumed + delay - Date.now()) });
+          } else if (kind === "agents") {
+            await expect(
+              page.locator(`[data-agent-name="${sources.sessions[0]?.session_id}"]`).first()
+            ).toContainText(changed.title, { timeout: Math.max(1, resumed + delay - Date.now()) });
+          }
+          expect(
+            Date.now() - resumed,
+            `${kind}'s projection and drawing meet its delay`
+          ).toBeLessThanOrEqual(delay);
+        })
+      );
+      for (const kind of ["agents", "credential_requests", "inbox"] as const) {
+        expect(frames.of(kind).slice(before.get(kind))).toHaveLength(1);
+      }
+      await byDeadline(
+        "events and delivery resume independently",
+        resumed,
+        LOAD_MS,
+        () => wire.received,
+        (taken) =>
+          taken.filter((f) => f.type === "events_start").length === 2 &&
+          taken.some(
+            (f) =>
+              f.type === "event" &&
+              f.event.type === "issue.updated" &&
+              f.event.payload.key === sources.issue.key &&
+              f.event.payload.title === changed.title
+          )
+      );
+      // This delivery body did not move. At the base, that resume owes no delta; a list's
+      // unusable revisions must not cause it to answer a second snapshot either.
+      expect(wire.deliveryFrames).toHaveLength(1);
+      expect(wire.sent.slice(mark)).toContainEqual(
+        expect.objectContaining({
+          type: "subscribe",
+          sub: "gap-delivery",
+          resume: expect.objectContaining({ seq: "0" }),
+        })
+      );
+      const events = wire.sent
+        .slice(mark)
+        .find((f) => f.type === "subscribe" && f.view.kind === "events");
+      expect(events).toHaveProperty("resume.since");
+      const start = wire.received.filter((f) => f.type === "events_start").at(-1);
+      expect(start).toMatchObject({ replay_complete: true });
+      expect(requests).toEqual([]);
+      expect(frames.faults).toEqual([]);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+/** The event-log columns that prove the API's inherited-priority write was one transaction. */
+interface BurstEvent {
+  readonly id: string;
+  readonly issue: string;
+  readonly transaction: string;
+}
+
+/** Only API writes seed the tree. Batches drain their eight requests even when one fails, so a
+ *  failed setup leaves no worker making writes during the next row's reset. */
+async function seedBurstTree() {
+  const began = Date.now();
+  await createProject({ key: "BURST", name: "Burst source" });
+  await createProject({ key: "HELD", name: "Held source" });
+  const parent = await issue("BURST", "Parent of the priority burst", { priority: 3 });
+  const children: string[] = [];
+  for (let start = 0; start < 2_499; start += 8) {
+    const batch = await Promise.allSettled(
+      Array.from({ length: Math.min(8, 2_499 - start) }, (_, offset) =>
+        issue("BURST", `Inherited child ${start + offset}`, { parent: parent.key })
+      )
+    );
+    for (const answer of batch) {
+      if (answer.status === "rejected") throw answer.reason;
+      children.push(answer.value.key);
+    }
+  }
+  const grandchild = await issue("BURST", "Grandchild at the end of the priority burst", {
+    parent: nth(children, 0),
+  });
+  const ask = await createAsk(grandchild.key, {
+    question: "Does the inherited priority reach both readers?",
+  });
+  const other = await issue("HELD", "The older event write");
+  const elapsed = Date.now() - began;
+  console.log(
+    `c-burst API seed: ${elapsed} ms; 2502 issues and one ask; at most 8 requests at once`
+  );
+  expect(children).toHaveLength(2_499);
+  expect(grandchild.priority).toBeNull();
+  expect(grandchild.resolved_priority).toBe(3);
+  return { parent, children, grandchild, ask, other };
+}
+
+// c-burst: the last of 2501 inherited events must mark both logical Inbox views before the horizon.
+// SLOW(>=2s): API-seeds 2500 descendants, then observes three bounded read-ahead pages under a hold.
+test("inbox: burst", async ({ browser }) => {
+  // The first run measures the API seed; its observed complete duration sets the final setup guard.
+  test.setTimeout(900_000);
+  const sources = await seedBurstTree();
+  const r = await openReader(browser, "alice");
+  const m = await openReader(browser, "bob");
+  const readers = [
+    { tab: r, login: "alice" },
+    { tab: m, login: "bob" },
+  ];
+  let held: ParkedWrite<unknown> | undefined;
+  try {
+    for (const { tab } of readers) {
+      const initial = await snapshotOf(tab.frames, "inbox", Date.now());
+      atLeastOne(askIds(initial.body).length, "the burst reader's initial ask rows");
+      expect(askIds(initial.body)).toEqual([sources.ask.id]);
+      expect(askRow(initial.body, sources.ask.id)?.resolved_priority).toBe(3);
+    }
+    await inboxBaseline([r.frames, m.frames], sources.grandchild.key);
+    const beforeSeq = new Map(
+      readers.map(({ tab }) => {
+        const last = tab.frames.of("inbox").at(-1);
+        if (last === undefined || last.frame.type === "error")
+          throw new Error("UNKNOWN: no Inbox baseline");
+        return [tab, Number(last.frame.seq)];
+      })
+    );
+    held = await parked("burst-horizon", { issue: sources.other.key, type: "issue.updated" }, () =>
+      patchIssue(sources.other.key, { title: "The older event is still held" })
+    );
+    const visibleHead = await sql("select coalesce(max(id), 0)::text from events");
+    expect(visibleHead).toMatch(/^\d+$/);
+    const before = await listMetrics();
+    await patchIssue(sources.parent.key, { priority: 1 });
+    // The five-second checks all start after PATCH answers, never during the API seed or PATCH.
+    const answered = Date.now();
+    const rows: BurstEvent[] = JSON.parse(
+      await sql(`
+      select coalesce(jsonb_agg(jsonb_build_object(
+        'id', e.id::text, 'issue', e.issue_key, 'transaction', e.xmin::text
+      ) order by e.id), '[]'::jsonb)::text
+      from events e join issues i on i.key = e.issue_key
+      where e.id > ${visibleHead} and i.project_key = 'BURST' and e.type = 'issue.updated'
+    `)
+    );
+    atLeastOne(rows.length, "the priority burst's committed event rows");
+    expect(rows).toHaveLength(2_501);
+    expect(
+      new Set(rows.map((row) => row.transaction)).size,
+      "one transaction for every burst event"
+    ).toBe(1);
+    expect(rows.map((row) => row.issue).sort()).toEqual(
+      [sources.parent.key, ...sources.children, sources.grandchild.key].sort()
+    );
+    expect(rows.at(-1)?.issue, "the sole grandchild is the last inherited event").toBe(
+      sources.grandchild.key
+    );
+    const ids = rows.map((row) => row.id);
+    const burst = new Set(ids);
+    const snapshots = await Promise.all(
+      readers.map(({ tab, login }) =>
+        byDeadline(
+          `the burst reaches ${login}'s view and hands it every event exactly once`,
+          answered,
+          INBOX_DELAY_MS,
+          async () => {
+            const [route, applied, marks] = await Promise.all([
+              inboxRoute(login),
+              reportedListViews(tab.page),
+              getListEventMarks({ reader: personReader(login), kind: "inbox" }),
+            ]);
+            if (marks.events === null) {
+              throw new Error(`UNKNOWN: ${login}'s list event log is null before release`);
+            }
+            const last = tab.frames.of("inbox").at(-1);
+            const matching = marks.events.filter((id) => burst.has(id));
+            atLeastOne(matching.length, `burst event ids handed to ${login}`);
+            return {
+              handed: matching.length,
+              unique: new Set(matching).size,
+              priority: askRow(last?.body, sources.ask.id)?.resolved_priority,
+              route,
+              applied: applied.inbox,
+              marks: marks.events,
+              matching,
+              last,
+            };
+          },
+          ({ route, applied, matching, unique, last }) =>
+            last !== undefined &&
+            last.frame.type !== "error" &&
+            Number(last.frame.seq) > (beforeSeq.get(tab) ?? 0) &&
+            applied?.seq === Number(last.frame.seq) &&
+            askRow(last.body, sources.ask.id)?.resolved_priority === 1 &&
+            isDeepStrictEqual(inboxBody(last.body).asks, route) &&
+            matching.length === ids.length &&
+            unique === ids.length
+        )
+      )
+    );
+    for (const snapshot of snapshots) {
+      atLeastOne(snapshot.matching.length, "burst event ids handed to one reader");
+      expect(snapshot.matching.slice().sort()).toEqual(ids.slice().sort());
+    }
+    expect((await eventHold("burst-horizon")).parked, "the other project's write stays held").toBe(
+      true
+    );
+    const counted = await byDeadline(
+      "three bounded statements in three relay turns",
+      answered,
+      INBOX_DELAY_MS,
+      async () => {
+        const metrics = await listMetrics();
+        return {
+          statements: atLeastOne(
+            metrics.count(LIST_COUNTERS.readAheadStatements) -
+              before.count(LIST_COUNTERS.readAheadStatements),
+            "read-ahead statements for the burst"
+          ),
+          turns: atLeastOne(
+            metrics.count(LIST_COUNTERS.readAheadTurns) -
+              before.count(LIST_COUNTERS.readAheadTurns),
+            "relay turns reading ahead for the burst"
+          ),
+          metrics,
+        };
+      },
+      (counts) => counts.statements === 3 && counts.turns === 3
+    );
+    expect(counted.statements).toBe(3);
+    expect(counted.turns).toBe(3);
+    const orderedBefore = counted.metrics.count(LIST_COUNTERS.marksOrdered);
+    await held.release();
+    const released = Date.now();
+    held = undefined;
+    const heldId = await sql(`
+      select id::text from events where id > ${visibleHead}
+        and issue_key = ${sqlLiteral(sources.other.key)} and type = 'issue.updated'
+    `);
+    if (!/^\d+$/.test(heldId))
+      throw new Error(`UNKNOWN: the released write has no single event id: ${heldId}`);
+    const lastId = nth(ids, ids.length - 1);
+    await byDeadline(
+      "the safe horizon and both ordered feeds pass the burst",
+      released,
+      LOAD_MS,
+      async () => {
+        const response = await r.page.request.get("/auth/whoami");
+        if (!response.ok()) throw new Error(`whoami failed: ${response.status()}`);
+        const body: { event_head: string } = await response.json();
+        return {
+          head: body.event_head,
+          delivered: readers.every(({ tab }) =>
+            tab.frames.events.some((frame) => frame.id === lastId)
+          ),
+        };
+      },
+      ({ head, delivered }) => /^\d+$/.test(head) && BigInt(head) >= BigInt(lastId) && delivered
+    );
+    const final = await Promise.all(
+      readers.map(({ login }) => getListEventMarks({ reader: personReader(login), kind: "inbox" }))
+    );
+    for (const [index, { events }] of final.entries()) {
+      if (events === null) {
+        throw new Error(
+          `UNKNOWN: ${nth(readers, index).login}'s list event log is null after release`
+        );
+      }
+      const previous = nth(snapshots, index).marks;
+      expect(events.slice(0, previous.length), "the log keeps its pre-release prefix").toEqual(
+        previous
+      );
+      atLeastOne(events.length - previous.length, "event ids handed after the horizon moves");
+      expect(
+        events.slice(previous.length),
+        "only the held write joins the log after the horizon moves"
+      ).toEqual([heldId]);
+      const matching = events.filter((id) => burst.has(id));
+      atLeastOne(matching.length, "burst event ids retained after the horizon moves");
+      expect(matching).toHaveLength(2_501);
+      expect(new Set(matching).size).toBe(2_501);
+    }
+    const ordered = (await listMetrics()).count(LIST_COUNTERS.marksOrdered) - orderedBefore;
+    atLeastOne(ordered, "marks from the ordered feed after release");
+    expect(ordered).toBe(1);
+    for (const { tab } of readers) {
+      expect(tab.frames.faults).toEqual([]);
+      expect(tab.errors).toEqual([]);
+    }
+  } finally {
+    await held?.release();
+    await r.context.close();
+    await m.context.close();
   }
 });

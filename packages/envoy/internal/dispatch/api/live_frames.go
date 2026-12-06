@@ -107,9 +107,12 @@ type LiveView struct {
 
 // LiveSubscribe starts the subscription Sub names, following View, in place of any the socket
 // already holds under Sub, of whatever kind. Resume, from a reconnecting page, is its view's kind's:
-// a DeliveryLiveResume for a delivery view, an EventsLiveResume for the events view, and none for
-// an agent view. It stays raw until the socket has read the view's kind, and is then decoded as
-// that kind's alone, so a resume of another kind's shape is refused.
+// a DeliveryLiveResume for a delivery or list view, an EventsLiveResume for the events view, and
+// none for an agent view. It stays raw until the socket has read the view's kind, and is then
+// decoded as that kind's alone: a delivery or events view refuses a resume of another kind's shape,
+// or one carrying a member its resume does not declare (decodeLiveResume), and a list view ignores
+// a member it does not declare and answers a resume it cannot use with a snapshot of that view
+// (readListResume).
 type LiveSubscribe struct {
 	Type   string          `json:"type"`
 	Sub    string          `json:"sub"`
@@ -117,8 +120,8 @@ type LiveSubscribe struct {
 	Resume json.RawMessage `json:"resume,omitempty"`
 }
 
-// DeliveryLiveResume is a reconnecting page's last applied change and its revisions: a delivery
-// view's resume, from which Dispatch answers the delta.
+// DeliveryLiveResume is a reconnecting page's last applied change and its revisions: a delivery or
+// list view's resume, from which Dispatch answers the delta.
 type DeliveryLiveResume struct {
 	Seq  string           `json:"seq"`
 	Revs DeliveryLiveRevs `json:"revs"`

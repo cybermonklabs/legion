@@ -1,6 +1,5 @@
-/** @stack real the sessions are the fake Envoy's registrations, which stamp a new heartbeat on each
- *  read and change while the tab waits, the credential request is the fake broker's pending one,
- *  and every unchanged read must reach the open tab as a 304 through the browser's cache */
+/** @stack real a production-sized listener roster changes outside the two sessions drawn by
+ *  the page, while live views must send no unchanged list body and no list HTTP read */
 import { randomUUID } from "node:crypto";
 
 import { agentIn, messageTurn, writer } from "./agent-name";
@@ -15,7 +14,9 @@ import {
 } from "./api";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { sidebarInbox } from "./inbox-threads";
+import { atLeastOne, byDeadline, listFrames, quietFor } from "./list-views";
 import { tmuxPlace } from "./machines";
+import { activeRosterViews, nextRosterRead, rosterBody, rosterReads } from "./poll-cut-views";
 import { setHidden } from "./shell";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -24,60 +25,24 @@ import {
   CREDENTIALS,
   describeReads,
   INBOX,
-  pageNow,
   recordWireReads,
   STATES,
-  someAnswers,
   WAITING_COUNT,
-  type WireReads,
 } from "./wire-reads";
 
-// c-quiet-tab (dispatch://INFRA-8052, the Verification document): a quiet tab costs almost no
-// bytes. An issue page draws two sessions, which the fake listener stamps with a new heartbeat on
-// every read, beside a registry as large as production's that the page draws none of. After the
-// first load, while one session the page does not draw joins and another leaves before each poll,
-// the row waits for three answers of the agents reads and three of the credential list on the
-// page's clock, then hides the tab past TanStack's 30 s `staleTime` and shows it again, which
-// refetches every stale read. It prints one JSON line of the answers and wire bytes of each read
-// it records - the agents reads, the Inbox, the credential list and the count read - before it
-// judges them: at least two answers each on the agents reads and the credential list, at least
-// one each on the agents reads and the count read once the tab is shown, and every answer a 304
-// of under 1 KB.
-
-/** Every read the check records after the first load. */
-const RECORDED = [AGENTS, STATES, INBOX, CREDENTIALS, WAITING_COUNT];
-/** The shell's poll of the agents reads and the credential list. */
-const POLL_MS = 15_000;
-/** How far the page's clock may move while the row waits for its answers: the check's 60 s. */
-const WAIT_MS = 60_000;
-/** How long the tab stays hidden on the page's clock: past the default `staleTime` of 30 s
- *  (`api/query-client.ts`), since TanStack refetches only a stale read on focus. */
+const LIST_READS = [AGENTS, STATES, INBOX, CREDENTIALS];
 const HIDDEN_MS = 31_000;
-/** The undrawn sessions: as many as production's registry listed (1,565 and 1,568 sessions in two
- *  reads of 2026-12-05, the spec's Problem). */
 const ROSTER_SIZE = 1_565;
-
-/** A session with no `last_seen`, so the fake listener stamps each read's own time on it
- *  (`asSeen`, `fake-envoy.ts`): a heartbeat on every read. Its id sorts before every id of the
- *  roster (random UUIDs), so with the states read changed to answer every session, the check's
- *  negative control, its first page of 100, in id order, still holds the four sessions below: the
- *  page still draws the drawn ones, and a join or a leave changes that page. */
 const session = (number: number, title: string): FakeSession =>
   boxSession(`00000000-0000-4000-8000-00000000000${number}`, title, {
     dir: `/srv/quiet-${number}`,
   });
-/** Drawn: the claim's holder and a message's writer. */
 const builder = session(1, "Builder");
-/** Drawn: a message's writer. */
 const reviewer = session(2, "Reviewer");
-/** Not drawn: listed when the page loads, and gone and back on alternate polls. */
 const leaving = session(3, "Leaves unseen");
-/** Not drawn: joins and leaves on alternate polls. */
 const joining = session(4, "Joins unseen");
 
-/** `ROSTER_SIZE` sessions the page does not draw, each with the fields a production row carries -
- *  a title, a directory, a machine and a tmux pane - so a read of the whole list is about as long
- *  on the wire as production's. */
+/** Every undrawn row still carries the fields a production listener would have returned. */
 function undrawnRoster(): FakeSession[] {
   return Array.from({ length: ROSTER_SIZE }, (_, index) => {
     const issue = `INFRA-${4000 + index}`;
@@ -100,16 +65,12 @@ function undrawnRoster(): FakeSession[] {
   });
 }
 
-/** The answers of the agents reads after `after`: the states read's, or the whole list's. */
-function agentsAnswers(reads: WireReads, after: number) {
-  return [...reads.answers(STATES, after), ...reads.answers(AGENTS, after)];
-}
-
-// SLOW(>=2s): a registry of production's size seeded, the issue's Conversation loaded, three polls
-// moved on the page's clock, and the tab hidden and shown.
-test("a quiet issue page receives no body: every agents, credential and count read after its first load answers 304 under 1 KB, across heartbeats, joins, leaves and a hide", async ({
+// SLOW(>=2s): three real listener refreshes over a production-sized roster, each with an observed
+// quiet frame window, followed by the page-clock hide and the views' resume deltas.
+test("a quiet issue page sends zero list HTTP reads and receives no unchanged list frame across heartbeats, unseen joins and leaves, and resumes on show", async ({
   browser,
 }) => {
+  test.setTimeout(90_000);
   const roster = undrawnRoster();
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Quiet tab" });
@@ -141,108 +102,115 @@ test("a quiet issue page receives no body: every agents, credential and count re
     },
   ]);
   const drawn = [builder.session_id, reviewer.session_id].sort();
-
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.clock.install();
+    const frames = listFrames(page);
     const reads = await recordWireReads(page);
     await page.goto(`/issues/${issue.key}/conversation`);
-
-    // The first load: both sessions drawn running, the newest states read naming both of them,
-    // and the sidebar's number, which waits on the credential list and the count read, drawn.
     for (const agent of [
       agentIn(page.getByTestId("issue-claim"), builder.session_id),
       agentIn(messageTurn(page, reviewed.id), reviewer.session_id),
-    ]) {
+    ])
       await expect(agent).toHaveAttribute("data-agent-state", "running");
-    }
-    await expect
-      .poll(() => reads.sent(STATES).at(-1)?.url.searchParams.getAll("id").sort(), {
-        message: "the first load: the newest states read names the two drawn sessions",
-      })
-      .toEqual(drawn);
-    await expect(sidebarInbox(page), "the first load: the sidebar's number").toHaveText(
-      /^Inbox\s*1$/
+    await byDeadline(
+      "UNKNOWN: the scoped view names the two drawn sessions",
+      Date.now(),
+      30_000,
+      () => activeRosterViews(frames),
+      (views) =>
+        views.length === 1 &&
+        "query" in views[0].view &&
+        new URLSearchParams(views[0].view.query).getAll("id").sort().join() === drawn.join()
     );
-    await reads.settle(RECORDED);
+    expect(
+      rosterBody(frames)
+        .agents.map((row) => row.session_id)
+        .sort()
+    ).toEqual(drawn);
+    await expect(sidebarInbox(page)).toHaveText(/^Inbox\s*1$/);
+    atLeastOne(frames.of("credential_requests").length, "the initial credential view's frames");
     const loaded = reads.mark();
+    const baseline = {
+      agents: frames.of("agents").length,
+      credentials: frames.of("credential_requests").length,
+    };
 
-    // Polls on the page's clock until three answers of each are in, or 60 s. Before each, one
-    // session the page does not draw joins and another leaves, and the drawn ones' heartbeats move
-    // on every read of the listener.
-    const from = await pageNow(page);
-    for (
-      let round = 1;
-      agentsAnswers(reads, loaded).length < 3 || reads.answers(CREDENTIALS, loaded).length < 3;
-      round += 1
-    ) {
-      // The page's clock is the deadline's own measure and no drawn state, so one reading is right.
-      if ((await pageNow(page)) - from >= WAIT_MS) break;
+    for (let round = 1; round <= 3; round += 1) {
+      const source = await rosterReads();
+      const changed = Date.now();
       await setLiveSessions([builder, reviewer, round % 2 === 1 ? joining : leaving, ...roster]);
-      await page.clock.fastForward(POLL_MS);
-      // TanStack's notifyManager batches its delivery on a zero-delay page timer.
-      await page.clock.runFor(1);
-      await reads.settle(RECORDED);
+      await nextRosterRead(source, changed);
+      await quietFor(
+        `round ${round}: heartbeats and undrawn sessions send no list delta`,
+        1_000,
+        () => ({
+          agents: frames.of("agents").length,
+          credentials: frames.of("credential_requests").length,
+        }),
+        (counts) => counts.agents === baseline.agents && counts.credentials === baseline.credentials
+      );
     }
-
-    // Hidden past the stale time, then shown, which refetches each stale read: the agents reads
-    // and the count read among them.
+    const hiddenAt = frames.sockets.sent.length;
+    const oldSubs = activeRosterViews(frames).map((frame) => frame.sub);
+    atLeastOne(oldSubs.length, "the roster views the page holds before it hides");
     await setHidden(page, true);
     await page.clock.fastForward(HIDDEN_MS);
     await page.clock.runFor(1);
-    await reads.settle(RECORDED);
-    const shown = reads.mark();
-    await setHidden(page, false);
-    await expect
-      .poll(() =>
-        Math.min(agentsAnswers(reads, shown).length, reads.answers(WAITING_COUNT, shown).length)
-      )
-      .toBeGreaterThan(0)
-      .catch(() => undefined);
-    await reads.settle(RECORDED);
-
-    // The figures, printed before any judgement, so a failing run still reports them.
-    const recorded = RECORDED.flatMap((pathname) => reads.answers(pathname, loaded)).sort(
-      (left, right) => left.seq - right.seq
+    await byDeadline(
+      "the hidden page releases its roster view",
+      Date.now(),
+      5_000,
+      () =>
+        oldSubs.every((sub) =>
+          frames.sockets.sent
+            .slice(hiddenAt)
+            .some((frame) => frame.type === "unsubscribe" && frame.sub === sub)
+        ),
+      Boolean
     );
-    const figures = Object.fromEntries(
-      RECORDED.map((pathname) => {
-        const answers = reads.answers(pathname, loaded);
-        const statuses: Record<string, number> = {};
-        for (const read of answers) {
-          const status = String(read.status);
-          statuses[status] = (statuses[status] ?? 0) + 1;
-        }
-        const bytes = answers.reduce((sum, read) => sum + (read.bytes ?? 0), 0);
-        return [pathname, { answers: answers.length, bytes, statuses }];
+    const shown = reads.mark();
+    const shownAt = Date.now();
+    await setHidden(page, false);
+    await page.clock.runFor(1);
+    for (const kind of ["agents", "credential_requests"] as const) {
+      await byDeadline(
+        `UNKNOWN: the shown ${kind} view answers its resume`,
+        shownAt,
+        5_000,
+        () => frames.of(kind).filter((frame) => frame.at >= shownAt),
+        (taken) => taken.length === 1 && taken[0]?.frame.type === "delta"
+      );
+    }
+    await reads.waitForAnswers(
+      WAITING_COUNT,
+      1,
+      shown,
+      "the shown count read's conditional answer"
+    );
+    await reads.settle([WAITING_COUNT]);
+    const counted = reads.answers(WAITING_COUNT, loaded);
+    atLeastOne(counted.length, "conditional count answers after load");
+    for (const answer of counted) {
+      expect(answer.status, describeReads([answer])).toBe(304);
+      expect(answer.bytes, describeReads([answer])).toBeLessThan(1024);
+    }
+    for (const pathname of LIST_READS) expect(reads.sent(pathname), pathname).toEqual([]);
+    await expect(sidebarInbox(page)).toHaveText(/^Inbox\s*1$/);
+    expect(frames.faults).toEqual([]);
+    console.log(
+      JSON.stringify({
+        check: "c-quiet-tab",
+        listHttp: 0,
+        quietListDeltas: 0,
+        resumeFrames: {
+          agents: frames.of("agents").length - baseline.agents,
+          credentials: frames.of("credential_requests").length - baseline.credentials,
+        },
+        countReads: counted.map(({ status, bytes }) => ({ status, bytes })),
       })
     );
-    console.log(JSON.stringify({ check: "c-quiet-tab", routes: figures }));
-    console.log(`c-quiet-tab: every answer after the first load\n${describeReads(recorded)}`);
-
-    const polled = someAnswers(
-      agentsAnswers(reads, loaded),
-      "the agents reads after the first load"
-    );
-    expect(
-      polled.length,
-      "the answers of the agents reads after the first load"
-    ).toBeGreaterThanOrEqual(2);
-    const credentials = someAnswers(
-      reads.answers(CREDENTIALS, loaded),
-      "the credential list after the first load"
-    );
-    expect(
-      credentials.length,
-      "the answers of the credential list after the first load"
-    ).toBeGreaterThanOrEqual(2);
-    expect(
-      describeReads(recorded.filter((read) => read.status !== 304 || (read.bytes ?? 0) >= 1024)),
-      "the answers after the first load that are not a 304 of under 1 KB"
-    ).toBe("none");
-    someAnswers(agentsAnswers(reads, shown), "the agents reads the show started");
-    someAnswers(reads.answers(WAITING_COUNT, shown), "the count read the show started");
   } finally {
     await alice.close();
   }

@@ -183,13 +183,26 @@ test("inbox: an issue closed while the Inbox read is in flight drops its ask fro
     // A close refreshes the sidebar's project list: the page has handled the close's event.
     await projectsRead;
     gate.release();
+    // The held answer brings the ask, and only a frame after it takes the ask out: a frame that
+    // never held the ask proves no removal.
+    const added = await untilFrame(
+      frames,
+      "inbox",
+      "the held answer lands with the new ask",
+      closed,
+      5_000,
+      (body) => "asks" in body && body.asks.some((row) => row.id === ask.id)
+    );
     await untilFrame(
       frames,
       "inbox",
       "the close removes the ask after the held answer lands",
       closed,
       5_000,
-      (body) => "asks" in body && !body.asks.some((row) => row.id === ask.id)
+      (body, frame) =>
+        frames.of("inbox").indexOf(frame) > frames.of("inbox").indexOf(added) &&
+        "asks" in body &&
+        !body.asks.some((row) => row.id === ask.id)
     );
     const remaining = { timeout: Math.max(1, 5_000 - (Date.now() - closed)) };
     await expect(page.locator(`[data-inbox-row="${ask.id}"]`)).toHaveCount(0, remaining);

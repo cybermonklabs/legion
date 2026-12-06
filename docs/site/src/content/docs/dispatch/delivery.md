@@ -141,7 +141,7 @@ the deprecated `/api/v1` until a deployment ends it
 ([The HTTP API](/legion/dispatch/running-dispatch/#the-http-api)).
 
 `GET /ws/live` is the one websocket each browser tab keeps open for all of its live views.
-A signed-in person or agent token may open it; only a person may subscribe to an agent conversation or to a list view.
+A signed-in person or agent token may open it; only a person may subscribe to an agent conversation, a `credential_requests` view or an `inbox` view, and any caller that may open it may subscribe to an `agents` view.
 Every client message is one JSON object:
 
 ```json
@@ -154,7 +154,8 @@ A delivery view is `timeline` or `measures` with its window and GET-route query,
 A list view is `{"kind":"agents","query":"id=…&role=…"}` or `{"kind":"agents","all":true}`, either with `"seen":true` or without, `{"kind":"credential_requests"}` or `{"kind":"inbox"}`, and resumes as a delivery view does.
 An event-feed view is `{"kind":"events"}` and resumes with `{"since":"<event id>"}`.
 An agent view is `{"kind":"agent","session_id":"<uuid>"}` and never has a resume.
-A resume of the wrong shape, or a resume that carries a member its view does not take, is an `INVALID_FRAME` error, except a list view's, which is answered with a new snapshot.
+A delivery or event-feed view's resume of the wrong shape, or one that carries a member its view does not take, is an `INVALID_FRAME` error.
+A list view's resume is never refused: a member it does not declare is ignored, and one Dispatch cannot use (a `seq` that is no decimal of at least 1, or revisions that are not each 16 lowercase hex digits) is answered with a new snapshot of that view alone.
 Any other member a frame does not declare is ignored, so a page of a newer build can reach this build.
 A list view is the exception: one that names a member its kind does not read, whatever the member's value, is an `INVALID_FRAME` error naming it.
 
@@ -196,8 +197,8 @@ last change it applied and the revisions it holds, and is sent a delta of what c
 resume from before the day of changes Dispatch keeps is answered with a snapshot.
 
 A list view is one reader's own list, kept current for that reader alone: `agents`, the states of the sessions and roles a page draws as `GET /api/v1/agents/states` answers them, or of every session; `credential_requests`, the reader's credential requests as `GET /api/v1/credential-requests?approver=me` answers them; and `inbox`, the Inbox as `GET /api/v1/inbox` answers it to the browser, display trees included.
-A `credential_requests` or `inbox` view names its kind and nothing else, and a credential that does not act as a person is refused with `OAUTH_SCOPE_REQUIRED`.
-An `agents` view needs no person scope and names its scope: `query`, the states read's own query string (`id` and `role`, each repeated, 1 to 100 values in all), which is refused as that read refuses it, or `all`, every session; it may add `seen`.
+A `credential_requests` or `inbox` view names its kind and nothing else, and a credential without the `person` scope is refused with `OAUTH_SCOPE_REQUIRED`.
+An `agents` view needs no person scope and names its scope: `query`, the states read's own query string (`id` and `role`, each repeated, 1 to 100 values in all), which is refused as that read refuses it, with its code and message (`INVALID_QUERY`, `INVALID_LIMIT`, `INVALID_OFFSET` or `QUERY_KEY_UNKNOWN`, naming the parameter), or `all`, every session; it may add `seen`.
 One that names both or neither, or any other member, is refused with `INVALID_FRAME`.
 Dispatch answers it with the same `snapshot` and `delta` frames, whose `changed_at` is null.
 An `agents` body is `agents`, the state rows keyed by `session_id` in session id order (at most 5,000 for a view of every session), `total`, `complete`, false when the access rule withheld a session of the view's scope, and `listener`: `answered`, or `refilling` or `unreachable`, when the rows are those of the listener's last answer that held a list.
@@ -277,12 +278,16 @@ bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
   --view '{"kind":"inbox"}' --minutes 10 --compare
 ```
 
-Each frame's line carries its `seq`, and a list view's line carries its list, `pending` or `asks`: a snapshot's count of rows, or a delta's `upsert` and `remove`, each row by its key (`record_id` for a credential request, `id` for an ask).
-The probe fails with exit 1 at a list view's delta whose `seq` is not one more than the frame before it.
-For a list view, `--compare` reads `GET /api/v1/credential-requests?approver=me`, or `GET /api/v1/inbox` with `Dispatch-Trees: 1` as the browser sends it, and writes `rows`: the keys only the route holds (`missing`) and only the body holds (`extra`), and in `differ`, `total` where the counts differ, the list's name where the rows both hold stand in another order, and the path of each value that differs in a row both hold, such as `asks[<id>].question`.
-Where the body holds fewer rows than its total, only that many of the route's first rows are compared.
+Each frame's line carries its `seq`, and a list view's line carries its list, `agents`, `pending` or `asks`: a snapshot's count of rows, or a delta's `upsert` and `remove`, each row by its key (`session_id` for a session, `record_id` for a credential request, `id` for an ask).
+The probe fails with exit 1 at a list view's delta whose `seq` is not one more than the frame before it, and at a refusal of the view that waiting cannot change: `INVALID_FRAME`, `INVALID_QUERY`, `INVALID_LIMIT`, `INVALID_OFFSET`, `QUERY_KEY_UNKNOWN` or `OAUTH_SCOPE_REQUIRED`.
+For a `credential_requests` or `inbox` view, `--compare` reads `GET /api/v1/credential-requests?approver=me`, or `GET /api/v1/inbox` with `Dispatch-Trees: 1` as the browser sends it, and writes `rows`: the keys only the route holds (`missing`) and only the body holds (`extra`), and in `differ`, `total` where the counts differ, the list's name where the rows both hold stand in another order, and the path of each value that differs in a row both hold, such as `asks[<id>].question`.
+It compares the route's first rows up to the kind's bound, 200 credential requests or 500 asks, whatever the body holds, so a body that holds fewer misses the rest.
 The credential requests are compared in the view's order, pending before expired and each newest first, since the route answers them in the broker's.
-Of these, the `missing` and `extra` keys and the `total` and order entries of `differ` when they report a difference, and the cut to the body's own rows, rest on a reading of the probe's code alone, because no row of its test drives them.
+An `agents` view is compared while its socket stays open: once `--minutes` is up, the probe reads `GET /api/v1/agents` for a view of every session, or the states read of a scoped view's query, every 2 s for up to 60 s, and writes `agents`: how many reads it made, how many items passed, and each item that failed or is UNKNOWN.
+An item is a session id's presence or a field of a session both hold; it passes once body and route agree on it, and fails once the route's answer for it has stood 15 s while the body differs.
+An item still without a verdict at the end, and an id the route holds that a body whose `complete` is false lacks, is UNKNOWN: stderr names it, and it fails nothing.
+A view of every session is compared with the route's first 5,000 sessions by session id, the rows it can hold; where its body is not complete and holds all 5,000, with the route's sessions up to the body's last session id.
+Of these, the `extra` keys and the `total` and order entries of `differ` when they report a difference rest on a reading of the probe's code alone, because no row of its test drives them.
 
 A session group's Parent agent value is `group:<id>`, so a rename keeps every filter and link that
 names it; the timeline's `session_groups` lists every group with its name and sessions, beside

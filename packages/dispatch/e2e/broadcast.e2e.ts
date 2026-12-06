@@ -1,9 +1,6 @@
 /** @stack real broadcast sends, server-side exclusion, retry and idempotency */
 import { shortSessionId } from "@legion/contracts";
 
-// Existing browser-row deadline; the registry no longer exports a polling cadence.
-const AGENT_REGISTRY_POLL_MS = 15_000;
-
 import {
   agentGroupToggle,
   BROADCAST_REFUSED,
@@ -25,6 +22,7 @@ import {
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { distinctKeys } from "./keyed-writes";
+import { byDeadline, listFrames } from "./list-views";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -496,10 +494,11 @@ test("a second identical send of one composition is answered the original broadc
 // The security review's case: a selected session goes away between the refused send and its
 // restore. Restore draft re-sends the refused request word for word, so the composer counts the
 // departed session as the request does, and the server excludes it against its own registry.
+// SLOW(>=2s): a listener refresh removes a selected session before the refused draft is restored.
 test("a session that leaves between a refused send and its restore is still in the restored request, and the server names it excluded", async ({
   browser,
 }) => {
-  // The page learns of a departure on its 15 s agent poll, which the page's own clock spends.
+  test.setTimeout(40_000);
   await setLiveSessions([planner, observer]);
 
   const alice = await asUser(browser, "alice");
@@ -507,6 +506,7 @@ test("a session that leaves between a refused send and its restore is still in t
     const page = await alice.newPage();
     await page.clock.install();
     const posted = broadcastSends(page);
+    const frames = listFrames(page);
     const refusal = await refuseBroadcasts(page);
     await page.goto("/agents");
     for (const title of ["Planner", "Observer"]) {
@@ -523,8 +523,18 @@ test("a session that leaves between a refused send and its restore is still in t
 
     // Genuinely ended, not merely dropped from the listener's list: the server resolves each
     // selected session by id now, so only a session the store holds no record of is excluded.
+    const left = Date.now();
     await setSessionRecord(observer.session_id, "absent");
-    await page.clock.fastForward(AGENT_REGISTRY_POLL_MS);
+    await byDeadline(
+      "the full agents view removes Observer",
+      left,
+      10_000,
+      () => frames.body("agents"),
+      (body) =>
+        body !== undefined &&
+        "agents" in body &&
+        !body.agents.some((agent) => agent.session_id === observer.session_id)
+    );
     await expect(page.getByRole("checkbox", { name: "Select Observer for broadcast" })).toHaveCount(
       0
     );
