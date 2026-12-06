@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Versions written by the decisions step's restore now store their markdown display trees,
-  display-source ranges and live source records after the restore commits. These records were
-  missing because the restore writes immediately instead of queueing its transaction's writes.
-time: 2026-12-06T18:35:25Z
-custom:
-  Issue: INFRA-7714
