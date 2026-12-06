@@ -534,6 +534,15 @@ runner_marker "Playwright's summary with a test that failed" '  1 failed'
 runner_marker "pytest's summary with a test that failed" '============ 1 failed, 2 passed in 0.12s ============'
 runner_marker "vitest's summary of its tests with one that failed" '      Tests  1 failed | 2 passed (3)'
 runner_marker "vitest's summary of its files with one that failed" ' Test Files  1 failed | 2 passed (3)'
+runner_marker "gotestsum's ANSI-colored summary of a test that failed" \
+  $'=== \e[31mFAIL\e[0m: internal/dispatch/docs TestADocumentReadWeighsAboutTheHeapItHolds (8.02s)'
+runner_marker "Bun's ANSI-colored failing summary" $'\e[0m\e[31m 1 fail\e[0m'
+runner_marker "Playwright's ANSI-colored failing test line" \
+  $'  \e[31m✘\e[39m  \e[2m1 \e[22m\e[31m[chromium] › e2e/census.e2e.ts:12:3 › counts every row\e[39m (1.2s)'
+runner_marker "pytest's ANSI-colored failing summary" \
+  $'\e[31m=== \e[0m\e[31m\e[1m1 failed\e[0m, 3 passed in 2.10s\e[31m ===\e[0m'
+runner_marker "vitest's ANSI-colored failing summary" \
+  $'\e[2m      Tests \e[22m \e[1m\e[31m1 failed\e[39m\e[22m | 3 passed (4)'
 
 # runner_near_miss <runner> <line>...: a case of lines of that runner that are no failure marker:
 # a count of 0, a pass, or a test name that holds the runner's word of a failure. F-a with those
@@ -811,6 +820,16 @@ expect 'tool-fallback / tool-fallback' CL8 outside
 
 echo "case: class: a form-1 lost runner after a pool count of a failed harness in the killed step is a failure"
 form1_killed 'harness-pool: 3 harnesses, 1 failed'
+expect 'tool-fallback / tool-fallback' CL10 failure
+
+echo "case: class: a form-2 lost runner after an ANSI-colored gotestsum failure is a failure"
+# Live GitHub Actions gotestsum output (job 146248583355, envoy-go) wraps FAIL in ANSI SGR color.
+fq_served
+put_before 145804728034 194 $'2026-12-05T20:04:51.7400000Z === \e[31mFAIL\e[0m: internal/dispatch/docs TestADocumentReadWeighsAboutTheHeapItHolds (8.02s)'
+expect probe CL10 failure
+
+echo "case: class: a form-1 lost runner after an ANSI-colored gotestsum failure in the killed step is a failure"
+form1_killed $'=== \e[31mFAIL\e[0m: internal/dispatch/docs TestADocumentReadWeighsAboutTheHeapItHolds (8.02s)'
 expect 'tool-fallback / tool-fallback' CL10 failure
 
 echo "case: class: CL8 form 3"
