@@ -191,9 +191,9 @@ func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, classR
 	}
 	pods := pulumi.ToStringMap(clusteredHubListenerSelector(s.name))
 	// One pod, and the component writes the count with no input behind it. A further copy of a
-	// listener with the delivery lease (cybermonklabs/legion#2404) stands by and takes delivery
-	// over within seconds of the first pod's stop, where one from before it waited the durable
-	// out, gave up and restarted; raising the count is the deployment's change. With
+	// listener with the delivery lease stands by and takes delivery over within seconds of the
+	// first pod's stop, where a copy of a pre-lease build waits the durable out, gives up and
+	// restarts; raising the count is the deployment's change. With
 	// replaceUnderHold unset or false, the new pod is surged in before the old one goes, so the
 	// rollout is a handover rather than a gap. Under the writer hold the hold refuses the new pod's
 	// NATS connection, so its readiness probe (readyProbe) never passes and it never becomes Ready,

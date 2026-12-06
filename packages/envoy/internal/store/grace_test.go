@@ -60,10 +60,10 @@ const graceTestTTL = 5 * time.Minute
 
 // A role claim whose holder is gone keeps its grace by the machine's service start, which every pod
 // reads from one lease record, so a pod that has run for a long time and one that started a moment
-// ago answer one claim alike. Before, each pod counted the grace from its own start: the long-running
-// pod released a claim the bucket held from before a gap, and the new pod kept a claim made long
-// after the machine's service began. With no record to read (a gap, or a listener without the
-// bucket) a pod counts from its own start, as it did.
+// ago answer one claim alike. It catches a pod that counts the grace from its own start: the
+// long-running pod would release a claim the bucket held from before a gap, and the new pod would
+// keep a claim made long after the machine's service began. With no record to read (a gap, or a
+// listener without the bucket) a pod counts from its own start.
 func TestEveryPodGivesARoleClaimTheGraceOfTheMachinesServiceStart(t *testing.T) {
 	t.Run("a claim made after the service start has no grace on any pod", func(t *testing.T) {
 		serviceSince := time.Now().Add(-10 * time.Minute)

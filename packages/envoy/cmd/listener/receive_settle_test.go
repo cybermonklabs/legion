@@ -97,8 +97,8 @@ func publishToTheDeadHolder(t *testing.T, client *bus.Client, machineID, data st
 // awaitDurable waits until consumer's durable, read through client, holds what held asks of it.
 // The wait ends on that state, through the shared wait with no bound of its own (testwait.Until),
 // as awaitDurableState's does: the state follows a push, a NAK or an unsubscribe the server takes
-// in its own time, which a loaded machine delays without anything being wrong, so a fixed span
-// (5 s, before) failed rows whose server answered late. A read that fails is read again. Its
+// in its own time, which a loaded machine delays without anything being wrong, so a fixed span,
+// such as 5 s, fails rows whose server answers late. A read that fails is read again. Its
 // failure names what it waited for and what the last read held.
 func awaitDurable(t *testing.T, client *bus.Client, consumer, what string, held func(*natsgo.ConsumerInfo) bool) {
 	t.Helper()
@@ -530,7 +530,7 @@ func TestAGracefulStopDuringAnAckWaitHoldHandsTheHoldOn(t *testing.T) {
 // is the repeat the row's name means. With no linger the stopping pod never hands it back a second
 // time: the hand-back's delay outlasts the drain that follows it (handBackDrainWait). The repeat
 // rule of handBackLocked, a NAK again for a message already handed back (naks > 0, up to
-// handBackNaksMax), is the linger case of dispatch://INFRA-6344, and this row does not reach it.
+// handBackNaksMax), is a lingering pod's case, and this row does not reach it.
 func TestAStoppingPodHandsARepeatBackAgain(t *testing.T) {
 	// Not parallel: the message, due 2.3 s after the stop, must come within 6 s of it.
 	uri := testnats.URL(t)

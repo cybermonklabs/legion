@@ -475,10 +475,9 @@ func (m *sessionDelivery) clk() clock.Clock {
 // deleteConsumer both run, does not retry that create. The registration is answered 200 whatever
 // the repair did. The session's relay pauses until the session's next heartbeat creates the
 // consumer again, which comes within one heartbeat interval (contracts.SessionHeartbeat, 90 s,
-// unless the client's ENVOY_HEARTBEAT_MS sets another). dispatch://INFRA-4015 owns the server
-// race and its other outcome, a create that succeeds with the old consumer's state, and its child
-// dispatch://INFRA-4230 gives each creation a fresh consumer name, which removes the same-name
-// create.
+// unless the client's ENVOY_HEARTBEAT_MS sets another). This build does not handle the server
+// race or its other outcome, a create that succeeds with the old consumer's state; a fresh
+// consumer name for each creation would remove the same-name create.
 func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64) {
 	if m == nil || m.consumers == nil {
 		return

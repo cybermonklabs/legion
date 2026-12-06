@@ -30,9 +30,9 @@ const receiverLockHeldFor = 2 * time.Second
 // may wait on the receive connection: nats.go holds its connection's lock across every reconnect
 // dial and the connect init after it, which a route that drops the pod's packets leaves hanging
 // for the connect timeout, and durableReceiver.begin holds the receiver's lock across the
-// subscribe that waits for that same lock. Before this row the signal read bus.Client.Connected,
-// which read nats.Conn.Status, and took the receiver's lock, so the lease loop stalled for as
-// long as each dial hung: its renewals lapsed instead of its release landing, and a standby took
+// subscribe that waits for that same lock. It catches a signal that reads bus.Client.Connected,
+// which reads nats.Conn.Status, and takes the receiver's lock: the lease loop then stalls for as
+// long as each dial hangs, its renewals lapse instead of its release landing, and a standby takes
 // the expired record seconds later.
 func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testing.T) {
 	// Not parallel: each signal read and lease round must answer within 100 ms.

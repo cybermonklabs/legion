@@ -63,7 +63,7 @@ const (
 
 	// clusteredHubListenerBindDeadline is this test's own bound on the hand-over below. A
 	// standby waits for the delivery lease for as long as it runs and takes it within seconds of
-	// its holder's stop (cmd/listener/lease.go), so no listener gives up its start any more; the
+	// its holder's stop (cmd/listener/lease.go), so no listener gives up its start; the
 	// bound is the 135 s of cmd/listener's durableTakeoverAlarmAfter, past which a pod that took
 	// the lease and still cannot receive the durable answers /healthz 503 (receive.go).
 	clusteredHubListenerBindDeadline = 135 * time.Second

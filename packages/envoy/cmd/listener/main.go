@@ -2812,7 +2812,7 @@ func main() {
 
 	// From here a SIGTERM or SIGINT is an ordered shutdown: /v1 serves from the next step, and the
 	// lease is released on the way out. Before here, during the NATS connect and the cache
-	// warm-ups, a signal ends the process at once, as it always has.
+	// warm-ups, a signal ends the process at once.
 	stopping, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
@@ -3351,9 +3351,9 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 		c.cache.StopWatch()
 	}
 	parts.known.StopWatch()
-	// 10 s for the deliveries in their handlers, as before the drain hooks, and the hooks' 3 s on
-	// top (bus's drainHookReserve): with the 10 s the receive stop, the relays and the HTTP stop
-	// share and the role lane's 5 s side by side, 28 s, inside every runtime's 30 s.
+	// 10 s for the deliveries in their handlers and the hooks' 3 s on top (bus's drainHookReserve):
+	// with the 10 s the receive stop, the relays and the HTTP stop share and the role lane's 5 s
+	// side by side, 28 s, inside every runtime's 30 s.
 	if err := parts.client.Drain(stopClientDrain); err != nil {
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
 	}

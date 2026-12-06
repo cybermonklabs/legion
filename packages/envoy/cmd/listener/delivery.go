@@ -542,12 +542,11 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 
 // publishDeliveryException publishes item's delivery exception for reason, on the transport its
 // own lane takes (bus.Client.Publish): the stream stores the lane of a team topic, and a role
-// lane's exception keeps core NATS, since no stream subject captures it. Every fanout refusal took
-// core NATS until team topics were stored, which keeps nothing: the report of a team message
-// reached only a reader subscribed at that moment, where the stream's copy reaches a session's
-// consumer whenever that session comes back. No message on an agent subject raises one: the
-// session's own consumer delivers it, and a session with no record is reported by its wake
-// (agentSubjectDelivery).
+// lane's exception keeps core NATS, since no stream subject captures it. Core NATS keeps nothing:
+// on it the report of a team message would reach only a reader subscribed at that moment, where
+// the stream's copy reaches a session's consumer whenever that session comes back. No message on
+// an agent subject raises one: the session's own consumer delivers it, and a session with no
+// record is reported by its wake (agentSubjectDelivery).
 //
 // Publish judges the lane's transport once, on the deployed stream's subjects, read again where
 // the subjects the client holds leave the lane uncaptured (bus.Client.PublishTakesJetStream), and

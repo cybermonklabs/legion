@@ -1968,10 +1968,10 @@ IDENTITY_PROBE_SCRIPT='printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUN
 # from before role marks reads no mark: it refuses the missing target 400, naming target_session,
 # which says it admitted the token and neither takes nor refuses the mark. The send goes through
 # the listener's Service, which sends nothing to a pod whose readiness probe fails, and a listener
-# from #2404 on fails it while it starts (its /healthz answers 503 "starting" until NATS is
-# connected, its webhook and /v1 routes are open, its receive loop has started and its interest
-# copy has read its bucket, which may come after /v1 opens). So a 503 is a listener that cannot
-# read its issuer, or a listener from before #2404 still starting, whose /healthz answers 200
+# with the delivery lease fails it while it starts (its /healthz answers 503 "starting" until
+# NATS is connected, its webhook and /v1 routes are open, its receive loop has started and its
+# interest copy has read its bucket, which may come after /v1 opens). So a 503 is a listener that
+# cannot read its issuer, or a pre-lease listener still starting, whose /healthz answers 200
 # "starting" before its /v1 opens, so it is Ready while /v1 answers 503 "service starting"; the
 # send is made again every 3 s for IDENTITY_CHECK_SECONDS before it counts. A
 # listener whose Deployment names no ENVOY_DISPATCH_PRINCIPAL takes no mark from anyone, so there is

@@ -89,7 +89,7 @@ func TestConnectedRefusalDecidesOnlyOnAVersionItRead(t *testing.T) {
 // nats.ErrConnectionClosed, and ConnectedRefusal's error wraps it too. The Envoy listener's start
 // makes this read in its ensure of the stream (internal/bus connectedDefaultsAnUnsetCap) and tries
 // a closed connection again (cmd/listener natsConnectionError), which it can only do when the
-// error carries nats.go's own; the bare text it carried before ended the start.
+// error carries nats.go's own; an error of bare text would end the start.
 func TestAClosedConnectionIsAnsweredWithNATSClosedConnectionError(t *testing.T) {
 	t.Parallel()
 	_, err := connectedVersion(context.Background(), closedConn{})

@@ -166,10 +166,9 @@ const (
 // scannedRoleClaim is one role claim record as a scan of the role bucket delivered it: the key it
 // is stored under, the claim decoded from its value with the entry's revision and stored time
 // stamped on it, and the error DecodeRoleClaim answered, nil when the record decoded. A sweep
-// reading from the scan has of each record exactly what a Get of its key gave it before - the
-// value, the revision and the stored time - so the decode failure travels with the record rather
-// than failing the scan: a stored record this build cannot read costs its own role and no more,
-// as it did when each key was read on its own.
+// reading from the scan has of each record exactly what a Get of its key gives - the value, the
+// revision and the stored time - so the decode failure travels with the record rather than
+// failing the scan: a stored record this build cannot read costs its own role and no more.
 type scannedRoleClaim struct {
 	Role  string
 	Claim RoleClaim

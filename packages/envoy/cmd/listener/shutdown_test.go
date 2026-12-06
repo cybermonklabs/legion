@@ -656,9 +656,9 @@ func (p *listenerProcess) waitHealth(t *testing.T, what string, want map[string]
 	})
 }
 
-// healthPoll is how often waitHealth asks a listener's /healthz: the 200 ms its fixed-span loop
-// asked at before. Each healthy answer reads the bus - a flush, each cache's stream state and the
-// durable's info - and many parallel rows wait through it on the package's one shared NATS server.
+// healthPoll is how often waitHealth asks a listener's /healthz. Each healthy answer reads the
+// bus - a flush, each cache's stream state and the durable's info - and many parallel rows wait
+// through it on the package's one shared NATS server.
 const healthPoll = 200 * time.Millisecond
 
 // lastOutputLine is the final non-empty line of a process's output, the one a start-up that ended

@@ -36,7 +36,7 @@ const (
 	// backlogCutAttempts is how many times the row aims the cut before it fails for having landed
 	// it inside the push on none of them. The push is over in well under a second, and a loaded
 	// machine now and then lets the server push the whole ack-pending ceiling before the cut's
-	// round trip lands: one run in twelve did at eb66162d.
+	// round trip lands: one run in twelve did.
 	backlogCutAttempts = 3
 )
 

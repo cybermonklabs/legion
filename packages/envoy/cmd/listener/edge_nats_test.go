@@ -76,8 +76,8 @@ func stateBucketRequests(log string) []string {
 // stays up and not ready, /livez 204 and /healthz 503 "starting", and reads the stream again at
 // each try, logging edgeStreamMissingLine at ERROR naming the stream, 1 s and then 2 s apart
 // (connectListener); once a shared listener, which owns the stream, has created it, the waiting
-// edge serves, and an edge listener started on the same server after that serves too. Under the
-// former rule the edge's start ended at its first try, exit 1, naming the missing stream.
+// edge serves, and an edge listener started on the same server after that serves too. It catches
+// a start that ends at its first try, exit 1, naming the missing stream.
 func TestAnEdgeListenerWaitsForTheStreamUntilASharedListenerCreatesIt(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")

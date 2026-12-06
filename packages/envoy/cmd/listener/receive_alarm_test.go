@@ -234,9 +234,9 @@ func refusedDurableHolder(t *testing.T, machineID, step string, deny ...string) 
 }
 
 // A lease holder whose create of its durable the NATS grant refuses stays up and tries again,
-// naming the refusal at ERROR at each try as the server's answer arrives. #4343 ended the start
-// at this refusal, exit 1 within 0.03 s; before #4343 the refusal was read only after the
-// create's own 10 s wait.
+// naming the refusal at ERROR at each try as the server's answer arrives. It catches a holder that
+// stops trying at this refusal, and one that reads the refusal only after the create's own 10 s
+// wait.
 func TestAHolderWhoseDurableCreateTheGrantRefusesNamesItAtOnceAndTriesAgain(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	const machineID = "box-create-refused"
@@ -246,8 +246,8 @@ func TestAHolderWhoseDurableCreateTheGrantRefusesNamesItAtOnceAndTriesAgain(t *t
 }
 
 // A lease holder whose read of its durable the NATS grant refuses stays up and tries again,
-// naming the refusal at ERROR at each try as the server's answer arrives. #4343 ended a rebuild's
-// wait for the durable at this refusal; before #4343 the read waited out its own 10 s.
+// naming the refusal at ERROR at each try as the server's answer arrives. It catches a holder that
+// stops trying at this refusal, and one whose read waits out its own 10 s before it names it.
 func TestAHolderWhoseDurableReadTheGrantRefusesNamesItAtOnceAndTriesAgain(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	const machineID = "box-read-refused"
@@ -259,8 +259,8 @@ func TestAHolderWhoseDurableReadTheGrantRefusesNamesItAtOnceAndTriesAgain(t *tes
 // from the start of the first, logs the alarm line at ERROR with that reason and gives the lease
 // up: the other pod takes it at its next poll and delivers from the machine's deployed durable
 // what was published meanwhile, and the stuck pod, a standby again, does not take it back from a
-// pod that receives. Before, the holder retried forever and renewed its lease, so no standby ever
-// tried, /healthz answered 200 healthy and no alarm fired.
+// pod that receives. It catches a holder that retries forever and renews its lease, so that no
+// standby ever tries, /healthz answers 200 healthy and no alarm fires.
 func TestAHolderThatCannotPrepareItsDurableAlarmsAndGivesTheLeaseUp(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	const machineID = "box-stuck"

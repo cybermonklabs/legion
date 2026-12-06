@@ -756,7 +756,7 @@ func requireLiveAndStarting(t *testing.T, listener *listenerProcess, while strin
 // its leader changes) stays up past the start's hang guard, logs that the open failed and tries
 // it again (openSpentProofBucket), and answers /healthz 503 "starting" and /livez 204 throughout.
 // Once the relay passes the lookup, a later try opens the bucket and the listener is ready.
-// Before, the start exited 1 at the guard, which since #4343 ends the open after 36 s.
+// It catches a start that exits 1 at the guard, which ends the open after 36 s.
 func TestAListenerWhoseSpentProofBucketDoesNotAnswerWaitsForItThenServes(t *testing.T) {
 	t.Parallel()
 	const (
@@ -854,7 +854,7 @@ func (r *spentProofRefusedListener) refusals() []map[string]any {
 // take broker access tokens whose NATS grant does not carry the bucket stays up and not ready,
 // /livez 204 and /healthz 503 "starting", and tries the open again (openSpentProofBucket), naming
 // the refusal at ERROR at each try with the refused subject and the server's text, after a wait of
-// 1 s and then 2 s (nextRefusedWait). Before, #4343's start exited 1 at the refusal.
+// 1 s and then 2 s (nextRefusedWait). It catches a start that exits 1 at the refusal.
 func TestAListenerWhoseGrantRefusesItsSpentProofBucketStaysUnready(t *testing.T) {
 	t.Parallel()
 	rig := startSpentProofRefusedListener(t, "box-dpop-refused", "ses_dpop_refused", "access-token-the-refused-listener-never-sees")

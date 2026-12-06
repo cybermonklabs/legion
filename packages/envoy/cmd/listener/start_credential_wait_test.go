@@ -281,7 +281,7 @@ func (r *listenerStartRun) finish(t *testing.T, clock *heldWaits, by time.Durati
 
 // requireStarting fails the test unless /healthz at base answers the listener's 503 "starting",
 // which it answers until the pod can serve, naming no refusal (cmd/listener/README.md,
-// "Readiness"): main's listener answered 200 "starting" there.
+// "Readiness"), so a listener that answers 200 "starting" there fails it.
 func requireStarting(t *testing.T, base, what string) {
 	t.Helper()
 	if status, fields := probe(t, base, "/healthz"); status != http.StatusServiceUnavailable || fields["status"] != "starting" {
@@ -728,8 +728,7 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 			if row.grant {
 				// It follows the README's start rule (cmd/listener/README.md, "Start"): a grant
 				// that refuses the stream's reconcile keeps the pod up and is tried again, named at
-				// ERROR at each try; main waited it out as a refusal of the credential and then
-				// exited.
+				// ERROR at each try, and is not waited out as a refusal of the credential.
 				var logs safeLog
 				grantWaits := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
 				began := time.Now()
@@ -945,13 +944,13 @@ func TestAnEdgeListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 // (beginStartRule), on a held start whose credential wait is shortCredentialWait, waits 1, 2 and 2 s
 // between the tries of its first try's credential wait, the last cut to end at the bound, and past
 // it stays up and not ready, /livez 204 and /healthz 503 starting, and logs streamRefusedLine at
-// ERROR with the read's refusal at each try; under the former rule it exited 1 at the bound. Only
+// ERROR with the read's refusal at each try, rather than exiting 1 at the bound. Only
 // then does the server reload a grant that holds the read, which lets the start return. The third
 // has the server hold no stream: each try's read ends it at once, before the start asks its clock
 // for any wait, and the start rule logs edgeStreamMissingLine at ERROR at each try, 1 s and then 2 s
 // apart on the wall clock, with /healthz 503 starting and /livez 204, and completes once a program
-// whose grant may create the stream has created it; under the former rule the start ended at its
-// first try. The fourth drives the read's own deadline (edgeStreamRead), which the start arms on
+// whose grant may create the stream has created it, rather than ending at its first try. The
+// fourth drives the read's own deadline (edgeStreamRead), which the start arms on
 // its clock: a read the server never answers ends there, 10 s after the first try on the start's
 // clock and not before, and the try ends at once on that read's error, which is no refusal, and
 // which the start rule tries again as it tries a NATS that did not answer (connectListener,

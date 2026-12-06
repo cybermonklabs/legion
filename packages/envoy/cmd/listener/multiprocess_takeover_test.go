@@ -24,8 +24,8 @@ import (
 // A short drop: the active pod's link is cut for 2 s, under the lease's 5 s. It reconnects and
 // renews in time, so it stays the machine's active pod and the standby never delivers: every
 // message reaches its session exactly once and within 10 s of its publish, and the standby never
-// reports itself anything but a standby. Before INFRA-557 the standby may bind in the gap,
-// and the reconnected pod's nats.go then subscribes beside it.
+// reports itself anything but a standby. It catches a standby that binds the durable in the gap,
+// beside which the reconnected pod's nats.go then subscribes.
 func TestTwoPodsShortDropKeepsTheActivePod(t *testing.T) {
 	// Not parallel: pod-a must reconnect and renew inside leaseTTL (5 s) across its 2 s cut, and
 	// every message must reach its session within mpGracefulBound (10 s) of its publish.
@@ -92,10 +92,9 @@ func TestTwoPodsShortDropKeepsTheActivePod(t *testing.T) {
 
 // Two pods of the machine started at the same moment, 20 times, each time on a NATS account of its
 // own: once both are ready exactly one reports itself active and the other a standby, and each
-// message reaches its session exactly once. Before INFRA-557 nats.go's push-bound check is
-// check-then-act, and two pods started together both bind the durable, so both report themselves
-// healthy, the active pod's answer then (and both deliver). The row stops at the first start that
-// fails.
+// message reaches its session exactly once. It catches pods that elect by nats.go's push-bound
+// check, which is check-then-act: two pods started together both bind the durable, so both report
+// themselves active and both deliver. The row stops at the first start that fails.
 func TestTwoPodsStartedTogetherElectOneActivePod(t *testing.T) {
 	// Not parallel: each of its 20 starts must have both pods ready within 30 s and the start's
 	// messages at their session within 10 s.
@@ -142,12 +141,12 @@ func TestTwoPodsStartedTogetherElectOneActivePod(t *testing.T) {
 // answers, and a second message to T queued behind it on T's own consumer. The standby takes over:
 // both of T's messages and every message published after the kill reach their sessions within
 // 15 s, each session's in the order they were published, and the standby lists the registered
-// sessions throughout. Before INFRA-557 the durable's 60 s ack wait holds the queued message with
-// the killed pod (and any message the server pushed to it as it died), so those come after the
-// newer ones, and late. What waits behind the frame in hand is T's own consumer's since main's
-// per-session consumers: another session's messages no longer queue behind it, and the standby's
-// relay restarts that consumer at its ack floor, which is what brings both messages back at once
-// rather than at the consumer's own 60 s ack wait.
+// sessions throughout. It catches a take-over that leaves the queued message, and any message the
+// server pushed to the killed pod as it died, to the 60 s ack wait, so those come after the newer
+// ones, and late. What waits behind the frame in hand is T's own consumer's: another session's
+// messages do not queue behind it, and the standby's relay restarts that consumer at its ack
+// floor, which is what brings both messages back at once rather than at the consumer's own 60 s
+// ack wait.
 func TestTwoPodsSIGKILLHandsOverInOrderWithin15s(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound (15 s) of the kill.
 	uri := mpNATS(t)
@@ -198,10 +197,10 @@ func TestTwoPodsSIGKILLHandsOverInOrderWithin15s(t *testing.T) {
 // successor's has not started, so the stream stores the message with nobody pulling for it. The
 // session's consumer outlives both pods on the server, and the successor restarts it at its ack
 // floor (bus.SessionConsumers.RestartAtFloor), which is below this message, so the successor
-// relays it. This is the root's delete-listener requirement: a message sent while the pod
-// serving a session is replaced is delivered, not lost. A successor that created the consumer
-// afresh at the stream's end (DeliverNew), or restarted it at a start read before the publish,
-// would never send it and the row would wait out its bound.
+// relays it. So a message sent while the pod serving a session is replaced is delivered, not
+// lost. A successor that created the consumer afresh at the stream's end (DeliverNew), or
+// restarted it at a start read before the publish, would never send it and the row would wait
+// out its bound.
 func TestTwoPodsAMessageStoredWhileNoRelayRunsReachesItsSessionWithin10s(t *testing.T) {
 	// Not parallel: the publish must land inside the standby's leaseTTL (5 s) wait after the kill,
 	// and the message must reach its session within mpGracefulBound (10 s) of its publish.
@@ -239,10 +238,9 @@ func TestTwoPodsAMessageStoredWhileNoRelayRunsReachesItsSessionWithin10s(t *test
 // again, and the pod that takes delivery over sends it again in its turn, because the message is
 // its session's consumer's and no pod's memory. Across a graceful stop and then a SIGKILL of the
 // pod holding it, each refused message reaches its session exactly once, within the take-over
-// bound of the event that moved delivery: 10 s of the stop, 15 s of the kill. Before main's
-// per-session consumers a refused message was the durable's to NAK and came back to the
-// machine's durable, which is why the hand-back rows park their outstanding messages elsewhere
-// (mpRetryOutstanding).
+// bound of the event that moved delivery: 10 s of the stop, 15 s of the kill. A refused frame
+// comes back on its session's consumer and never to the machine's durable, so the hand-back rows
+// leave messages outstanding on the durable by another route (mpRetryOutstanding).
 func TestTwoPodsARefusedFrameReachesItsSessionAcrossAStopAndAKill(t *testing.T) {
 	// Not parallel: each refused message must reach its session within mpGracefulBound (10 s) of
 	// the stop and within mpHardBound (15 s) of the kill.
@@ -353,8 +351,8 @@ func TestTwoPodsReceiveConnectionBackInsideTheBoundKeepsTheLease(t *testing.T) {
 // A graceful stop: the active pod is in hand on a frame that never answers when it is sent
 // SIGTERM, with a message published every 100 ms before and after. Every message reaches its
 // session within 10 s of its publish; a message delivered twice is the same message, with its own
-// event id. Before INFRA-557 the stopping pod keeps the durable bound for ~23 s, through its HTTP
-// shutdown and its NATS drain, so the messages wait.
+// event id. It catches a stopping pod that keeps the durable bound for ~23 s, through its HTTP
+// shutdown and its NATS drain, while the messages wait.
 func TestTwoPodsGracefulStopDeliversWithin10s(t *testing.T) {
 	// Not parallel: every message must reach its session within mpGracefulBound (10 s) of its
 	// publish.
@@ -394,10 +392,9 @@ func TestTwoPodsGracefulStopDeliversWithin10s(t *testing.T) {
 	watch.requireServed(t, signalled)
 }
 
-// A standby waits as long as the active pod runs: 140 s on, past the 135 s after which a standby
-// once gave up and exited, it is still up, /healthz 200 role standby, and it lists the registered
-// sessions in every poll; then a SIGTERM of the active pod hands delivery to it. Before INFRA-557
-// the standby exits at 135 s.
+// A standby waits as long as the active pod runs: 140 s on, it is still up, /healthz 200 role
+// standby, and it lists the registered sessions in every poll; then a SIGTERM of the active pod
+// hands delivery to it. It catches a standby that gives up and exits at 135 s.
 func TestTwoPodsStandbyWaitsPast140s(t *testing.T) {
 	// Not parallel: pod-b must read as a standby in every poll for 140 s, which a renewal of
 	// pod-a's lease later than leaseTTL (5 s) ends.
@@ -437,9 +434,9 @@ func TestTwoPodsStandbyWaitsPast140s(t *testing.T) {
 }
 
 // Readiness: a listener started while its NATS is down answers /healthz 503 "starting" and stays
-// up, past the ten one-second connect tries after which it once exited; once NATS is up it is
-// 200 active within 10 s, and a second pod started then is 200 standby. Before INFRA-557 the
-// listener answers 200 "starting" with nothing ready, then exits.
+// up past ten one-second connect tries; once NATS is up it is 200 active within 10 s, and a
+// second pod started then is 200 standby. It catches a listener that answers 200 "starting" with
+// nothing ready, or exits after those ten tries.
 func TestTwoPodsReadinessWaitsForNATS(t *testing.T) {
 	// Not parallel: the pod must be 200 active within 10 s of NATS coming up.
 	server, uri := mpStartNATS(t, testnats.ListenerGrant)
@@ -472,14 +469,13 @@ func TestTwoPodsReadinessWaitsForNATS(t *testing.T) {
 	})
 }
 
-// The architect's contract for a message sent while the active pod is deleted, at the listener's
-// API: the standby sits behind a 500 ms slow link, so its caches trail the bucket. While the active
-// pod is stopped, by SIGTERM and by SIGKILL, sessions keep registering through it every 250 ms for
-// as long as it answers, and each registered session is sent to through the standby every 250 ms,
-// the first send at once, until the standby has taken over. Every send answers within 10 s, 2xx
-// or a retryable 503 with Retry-After, and never 404 "no live session". The end-to-end resend is
-// INFRA-562's. Before INFRA-557 the standby's cache has not seen the registration yet and answers
-// 404 "no live session".
+// A message sent while the active pod is deleted, at the listener's API: the standby sits behind a
+// 500 ms slow link, so its caches trail the bucket. While the active pod is stopped, by SIGTERM
+// and by SIGKILL, sessions keep registering through it every 250 ms for as long as it answers,
+// and each registered session is sent to through the standby every 250 ms, the first send at
+// once, until the standby has taken over. Every send answers within 10 s, 2xx or a retryable 503
+// with Retry-After, and never 404 "no live session". The end-to-end resend is Dispatch's, not this
+// row's. It catches a standby whose cache has not seen the registration yet and answers 404.
 func TestTwoPodsSendThroughTheStandbyDuringATakeover(t *testing.T) {
 	// Not parallel: every send through the standby must answer within mpHTTP's 10 s, and the
 	// standby must take over within mpHardBound (15 s) of the stop.
@@ -584,7 +580,7 @@ func TestTwoPodsSendThroughTheStandbyDuringATakeover(t *testing.T) {
 
 // A standby across a NATS restart registers no JetStream subscription of the durable, so its
 // client's recovery has nothing to resubscribe and logs no "envoy nats recovery resubscribe
-// failed"; both pods come back, one active and one a standby. Before INFRA-557 the standby's
+// failed"; both pods come back, one active and one a standby. It catches a standby whose
 // pending bind is a subscription the recovery retries and logs that failure for.
 func TestTwoPodsStandbyAcrossANATSRestartLogsNoResubscribeFailure(t *testing.T) {
 	// Not parallel: the standby must see NATS go within 10 s of the server's stop, and the pods must
@@ -613,7 +609,7 @@ func TestTwoPodsStandbyAcrossANATSRestartLogsNoResubscribeFailure(t *testing.T) 
 
 // Two pods of one machine can be told apart in their logs: every JSON record of each carries its
 // own instance, and internal/bus's text lines, which keep Go's positional format, name each pod's
-// NATS client. Before INFRA-557 the records carry only machine_id.
+// NATS client. It catches records that carry only machine_id.
 func TestTwoPodsLogTheirOwnInstance(t *testing.T) {
 	// Not parallel: each pod must log its reconnect within 10 s of its dropped link, and pod-b must
 	// first read as a standby (mpStartPair), which a renewal of pod-a's lease later than leaseTTL

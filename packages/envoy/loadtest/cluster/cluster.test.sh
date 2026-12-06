@@ -82,7 +82,7 @@
 # stops after one send, naming the answer, when the listener answers that check 403 or 401, sends
 # again every 3 s while it answers 503 and stops once a 503 outlasts the check's 120 s bound (41
 # sends and 40 waits of 3 s on a fake clock, none after the deadline), naming it as a listener that
-# cannot read its issuer or a listener from before #2404 still starting, makes a send that did not
+# cannot read its issuer or a pre-lease listener still starting, makes a send that did not
 # run again 3 s later and goes on, stops once such sends outlast the bound, checks nothing at a
 # listener that names no Dispatch principal, stops before any manifest when the mint fails or
 # answers a token of another shape, refuses before the lock a loadgen that answers no oidc-mint
@@ -3509,10 +3509,10 @@ run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the up without a principal exited $RC"
 pass "up checks no identity at a listener that names no Dispatch principal, and says so"
 
-# A listener from before #2404 still starting answers 503 "service starting": its /healthz answers
+# A pre-lease listener still starting answers 503 "service starting": its /healthz answers
 # 200 "starting" before its /v1 opens, so it is Ready and the listener's Service sends to it (a
-# listener from #2404 on fails its readiness probe while it starts, and the Service sends it
-# nothing). up sends again 3 s later and goes on once it is taken.
+# listener with the delivery lease fails its readiness probe while it starts, and the Service
+# sends it nothing). up sends again 3 s later and goes on once it is taken.
 reset_fake
 printf '%s\n' '503 {"error":"service starting"}' >"$fake/identity-answers"
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
@@ -3541,7 +3541,7 @@ identity_sends_span_the_bound() {
 
 # A listener that cannot read its issuer answers Dispatch's token 503 for as long as it cannot:
 # up sends again every 3 s until IDENTITY_CHECK_SECONDS (120 s) have passed, then stops, naming
-# the 503 as a listener that cannot read its issuer or a listener from before #2404 still starting.
+# the 503 as a listener that cannot read its issuer or a pre-lease listener still starting.
 reset_fake
 FAKE_IDENTITY_ANSWER=$'{"error":"this identity token could not be checked; try again in a minute"}\n503' \
   run_cluster_fake_clock up "${up_args[@]}" --dispatch-commit "$commit_ok"

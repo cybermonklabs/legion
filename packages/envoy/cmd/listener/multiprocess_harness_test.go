@@ -1209,10 +1209,10 @@ func mpTail(text string, n int) string {
 // The row's delivery journal.
 //
 // Every row of this suite publishes tens to hundreds of messages and asserts that each one
-// reached its session. When one did not, the row's output said which message was missing and
-// nothing else: the two lines a listener logs for every delivery are stripped out of the pods'
-// own output (mpLinesWithout), since a hundred messages' worth of them would bury everything
-// else, so a run that lost a message could not be told from one that was merely late with it.
+// reached its session. The two lines a listener logs for every delivery are stripped out of the
+// pods' own output (mpLinesWithout), since a hundred messages' worth of them would bury
+// everything else, so without the journal a failed row names the missing message and nothing
+// else, and a run that lost a message cannot be told from one that was merely late with it.
 //
 // The journal is what the harness saw of each message: the publish, every frame the serving
 // port answered for it, and - for a message the port did not take exactly once - the sequence
@@ -1232,7 +1232,7 @@ func mpTail(text string, n int) string {
 // back one ack wait later and this reading should find none (durable_backlog_cut_test.go).
 // The durable's own count of redeliveries rises by one for each message it loses that way.
 //
-// It is printed when the row fails, and only then: a row that passes is as quiet as before.
+// It is printed when the row fails, and only then: a row that passes prints none of it.
 
 // mpFrameTaken and the three beside it are what a session answered one frame, as the
 // journal records it (mpNATSSession.receive).

@@ -42,9 +42,8 @@ const mainsTenTries = 10 * time.Second
 // (heldStart), and each wait is the one the connect asked for.
 //
 // It follows the README's start rule (cmd/listener/README.md, "Start"): the role lane's step tries
-// such a connect again forever (openStartConnection, startRoleLane), where main ended the start
-// there, so the test times the lane's connect itself (bus.ConnectRoleLane), with the start's
-// options, the one try the step makes each time;
+// such a connect again forever (openStartConnection, startRoleLane), so the test times the lane's
+// connect itself (bus.ConnectRoleLane) with the start's options, the step's one try each time;
 // TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes holds the retry.
 func TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries(t *testing.T) {
 	t.Parallel()
@@ -86,10 +85,10 @@ func TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries(t *testing.T
 // clock (heldStart), and the server reloads while the lane's connect waits.
 //
 // It follows the README's start rule (cmd/listener/README.md, "Start"): the grant's refusal of the
-// role lane keeps the start up and is tried again, named at each try (roleLaneRefusedLine), where
-// main ended the start with stepFailed's line; once the server grants the subscription, the step
-// returns its lane. Each of those tries' connects gets in, so the step asks the held clock for no
-// wait between them: the start rule's waits are on the wall clock.
+// role lane keeps the start up and is tried again, named at each try (roleLaneRefusedLine); once
+// the server grants the subscription, the step returns its lane. Each of those tries' connects
+// gets in, so the step asks the held clock for no wait between them: the start rule's waits are
+// on the wall clock.
 func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)

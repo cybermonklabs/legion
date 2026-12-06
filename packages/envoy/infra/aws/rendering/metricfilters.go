@@ -154,9 +154,8 @@ var ListenerLogSignals = []LogSignal{
 		// another subscriber holds push-bound, logged again every durableTakeoverAlarmEvery (5 min)
 		// while that lasts, or whose reads, writes or subscribes of the durable have failed for as
 		// long, which then gives the lease up unless the NATS grant refused them
-		// (cmd/listener/receive.go). The alarm and metric keep
-		// the names of the start-time bind exhaustion this line replaced, so no resource is
-		// replaced.
+		// (cmd/listener/receive.go). The alarm and metric keep their deployed names, so no
+		// resource is replaced.
 		alarm:  "subscribe-exhausted",
 		metric: "SubscribesExhausted",
 		filters: []struct{ name, pattern string }{

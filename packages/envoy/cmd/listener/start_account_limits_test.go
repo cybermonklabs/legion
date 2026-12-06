@@ -98,8 +98,7 @@ func awaitAccountRefusals(t *testing.T, listener *listenerProcess, line string, 
 // of the machine shares the account, so the start rule keeps the pod up and not ready, /livez 204
 // and /healthz 503, logs streamAccountStateLine at ERROR naming the stream, the code and the
 // server's text at each try, 1 s and then 2 s apart (bus.AccountStateAnswer, connectListener), and
-// the pod serves once slots are freed. Under the former rule the start exited 1 at the first
-// refusal.
+// the pod serves once slots are freed. It catches a start that exits 1 at the first refusal.
 func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForASlotForTheStreamThenServes(t *testing.T) {
 	t.Parallel()
 	uri, js, fillers := accountAtItsStreamLimit(t, accountStreamLimit)
@@ -118,8 +117,8 @@ func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForASlotForTheStreamThenSer
 // state, which no setting of the listener changes, so the start rule keeps the pod up and not
 // ready, /livez 204 and /healthz 503, logging its line at ERROR with the code and the server's text
 // at each try, 1 s and then 2 s apart (bus.AccountStateAnswer, openSpentProofBucket,
-// openStartStore), and the pod serves once every slot it needs is freed. Under the former rule the
-// start exited 1 at the spent-proof bucket's first refusal.
+// openStartStore), and the pod serves once every slot it needs is freed. It catches a start that
+// exits 1 at the spent-proof bucket's first refusal.
 func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForSlotsForItsBucketsThenServes(t *testing.T) {
 	t.Parallel()
 	uri, js, fillers := accountAtItsStreamLimit(t, accountStreamLimit-1)

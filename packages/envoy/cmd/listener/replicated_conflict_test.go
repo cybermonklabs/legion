@@ -96,8 +96,8 @@ func leaderReadListenerState(t *testing.T, cluster *testnats.Cluster) bus.KeyVal
 // stored is. A read answers no record for a key whose last message is a delete marker, so the take
 // is a Create, and nats.go's Create sends its write again at the marker's revision and returns that
 // write's 10164 as it is, which nats.ErrKeyExists does not match. The standby reads the record again
-// at once and notes no failure, and its next take holds the lease. Before, the lost take was noted
-// as a failed bucket call and the standby waited a whole poll.
+// at once and notes no failure, and its next take holds the lease. It catches a standby that notes
+// the lost take as a failed bucket call and waits a whole poll.
 func TestALeaseTakeOverADeletedRecordThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 	// Not parallel: routes frozen past the 4 s election timeout let a follower campaign.
 	cluster := testnats.StartCluster(t, 3)

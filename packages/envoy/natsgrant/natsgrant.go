@@ -87,8 +87,8 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 //   - for the last-seen bucket (bus.LastSeenBucket), the calls a listener that opens it makes and
 //     no wider one (LastSeen): the bucket's stream info, create and update, and a direct get and a
 //     write of every session's last-seen record (bus.LastSeenPrefix), fleet-wide because a record
-//     will be read across machines. No listener of this build opens that bucket yet; the
-//     listener of dispatch://INFRA-6344 will open it and make these calls;
+//     will be read across machines. No listener of this build opens that bucket yet; a later
+//     listener build will open it and make these calls;
 //   - the purge of the interest bucket, which its delete-marker collection sends, and of the
 //     known-session bucket, which the purge of its replaced chunks' markers sends. NATS grants a
 //     purge by stream alone (the subject a purge filters to is in its request), so each reaches
@@ -485,8 +485,8 @@ func KVWrite(bucket string) []string {
 // wider than its call. The listener of this build opens the bucket once a process, on its lease's
 // connection (cmd/listener/lease_bucket.go, openListenerState): at main's start. The lease
 // (main.go, openDeliveryLease) and the bus client's keeper (main.go's main, bus.Client.KeepBucket)
-// share that handle, and it makes the calls on the lease's key alone; the listener of
-// dispatch://INFRA-6344 will make those on the other two key families.
+// share that handle, and it makes the calls on the lease's key alone; a later listener build will
+// make those on the other two key families.
 // Below, <u> is the machine's durable (bus.ListenerDurable) as the bucket's keys spell it
 // (bus.ListenerLeaseKey): each byte other than '-', '/', '_', '=', a letter or a digit, each '.'
 // and the '%' of each of the durable's escapes among them, is written as '/' and two upper-case
@@ -587,8 +587,8 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 
 // LastSeen is the last-seen bucket's part of listenerGrant, the same for every machine: the five
 // subjects that the calls of a listener that opens bus.LastSeenBucket send, each no wider than its
-// call. No listener of this build opens the bucket yet; the listener of dispatch://INFRA-6344
-// will make these calls. Each call is named by its function, as
+// call. No listener of this build opens the bucket yet; a later listener build will make these
+// calls. Each call is named by its function, as
 // ListenerState's are. Such a listener opens the bucket with bus.EnsureKeyValue on its bus
 // client's connection, and reads and writes its records with nats.go's KeyValue calls through the
 // handle that open returns.

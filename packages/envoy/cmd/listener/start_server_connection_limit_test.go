@@ -20,8 +20,9 @@ import (
 // whose text says "server maximum connections exceeded" (errServerConnectionLimit). The limit is
 // the server's state, which other connections change, so the start rule keeps the pod up and not
 // ready, /livez 204 and /healthz 503, logs connectionLimitLine at ERROR with the server's words at
-// each try, and the pod serves once connections are freed. Under a connectionLimitRefusal that
-// matched nats.ErrMaxConnectionsExceeded alone, the start exited 1 at its first refusal.
+// each try, and the pod serves once connections are freed. It catches a connectionLimitRefusal
+// that matches nats.ErrMaxConnectionsExceeded alone, under which the start exits 1 at its first
+// refusal.
 func TestAListenerWhoseServerRefusesItsMainConnectionAtItsConnectionLimitWaitsForASlotThenServes(t *testing.T) {
 	t.Parallel()
 	const limit = 8

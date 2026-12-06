@@ -123,9 +123,10 @@ const (
 	// hand-back and two repeats. In this build a repeat reaches the stopping pod only until its
 	// subscription has drained, within handBackDrainWait, and comes back no sooner than
 	// handBackDelay after the hand-back, by when the drain of a stop whose flush and release answer
-	// promptly has ended; so the stopping pod NAKs each message once, and the repeats are the
-	// linger case of dispatch://INFRA-6344. A repeat past it is dropped and comes back at its ack
-	// wait. Each NAK is one more delivery against the durable's MaxDeliver of 20.
+	// promptly has ended; so the stopping pod NAKs each message once, and repeats come only from
+	// a pod that lingers past the delay, which a later listener build takes up. A repeat past the
+	// cap is dropped and comes back at its ack wait. Each NAK is one more delivery against the
+	// durable's MaxDeliver of 20.
 	handBackNaksMax = 3
 	// handBackDrainWait bounds the drain of a stopping pod's subscription: past a slow link's
 	// latency, since what the server pushed before the drain must still reach the pod.

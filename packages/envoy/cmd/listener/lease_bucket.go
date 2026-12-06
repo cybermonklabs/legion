@@ -13,10 +13,10 @@ import (
 
 // The listener state bucket (bus.ListenerStateBucket) keeps one value per key and drops a key
 // nobody has written for listenerStateMaxAge, so a lease record nobody renews leaves the bucket
-// after 20 minutes. A pod that starts between an earlier build's 10 minutes and 20 minutes after a
-// killed holder's last renewal now finds that holder's record rather than none: it waits the
-// lease's ttl and takes the lease as expired, with a settle hold, where it took an absent record at
-// once and settled nothing.
+// after 20 minutes. A pod that starts between 10 minutes, an earlier build's age, and 20 minutes
+// after a killed holder's last renewal finds that holder's record rather than none: it waits the
+// lease's ttl and takes the lease as expired, with a settle hold, rather than taking an absent
+// record at once and settling nothing.
 //
 // listenerStateRequestWait is the JetStream wait of every request on the bucket's handle: a
 // renewal that hangs must give up well inside the holder's validity (leaseTTL - leaseMargin) so

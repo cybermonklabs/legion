@@ -29,8 +29,7 @@ import (
 // A pod that cannot prepare its durable and has no other pod to give the lease to tries again: a
 // sole lease holder gives the lease up at the alarm bound and takes it back once no other pod has,
 // and a listener without a lease, the machine's one deliverer, keeps retrying and answers /healthz
-// 503 unhealthy past the bound, so its runtime counts it unready, as the bounded subscribe that
-// exited did.
+// 503 unhealthy past the bound, so its runtime counts it unready.
 func TestAPodThatCannotPrepareItsDurableAloneTriesAgain(t *testing.T) {
 	// Not parallel: the alarm must follow /healthz's 503 within 1 s, and its test lease lapses if
 	// one renewal is 300 ms late.

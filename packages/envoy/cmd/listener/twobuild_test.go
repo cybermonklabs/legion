@@ -6,8 +6,8 @@
 // TestTwoBuildsSkipOrDoubleNoMessage checks that no message on any subject is skipped, doubled, or
 // dropped by both while the machine's delivery passes from one build to the other.
 // TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage checks the same of the
-// first roll onto the delivery lease, from the build production runs, which predates the lease,
-// to this one, when ENVOY_LISTENER_OLD_BINARY names that build.
+// first roll onto the delivery lease, from a pre-lease build to this one, when
+// ENVOY_LISTENER_OLD_BINARY names that build.
 // TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures checks that while the older
 // build holds the machine's delivery, a session it registered receives a message the newer build
 // publishes on a topic only the newer build's subject captures.
@@ -203,7 +203,7 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 	})
 }
 
-// The first roll from the listener build production runs to this one skips or doubles no message
+// The first roll from a pre-lease listener build to this one skips or doubles no message
 // on any subject. The old build, from before the delivery lease, is the machine's active pod,
 // delivering from the durable; this build's pod starts as its standby and waits on the old
 // build's push binding of the durable, its /healthz 200 with role "standby" and receive
@@ -212,9 +212,8 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 // a session of its own, which the old pod registered: each session takes each of its messages
 // exactly once (tbRequireEachOnce).
 //
-// ENVOY_LISTENER_OLD_BINARY names the old build: a listener built from the commit production's
-// dispatch-listener image was built from, which check c-oldbinary of INFRA-557's verification
-// records. Without it the row skips, naming the variable, so CI's listener-multiprocess
+// ENVOY_LISTENER_OLD_BINARY names the old build: a listener binary of a pre-lease build, such as
+// 819dc283. Without it the row skips, naming the variable, so CI's listener-multiprocess
 // job, which sets none, skips it, and a run that skips proves nothing.
 //
 // The row waits for this build's pod to wait on the binding or to be active. The !waiting check
