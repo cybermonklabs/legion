@@ -32,17 +32,19 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	t.Parallel()
 	url := testnats.URL(t)
 	relay := startSubjectStallRelay(t, url)
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, answeredClient(t, bus.WithReplicas(1))...)
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, answeredClient(t, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))...)
 	if err != nil {
 		t.Fatalf("connect the listener through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
 	rig := newSessionConsumerRigOn(t, client, url)
-	// The routes' bounds hold on a clock nothing moves (holdRouteBounds): what answers the claim
-	// is the record's write window, on the listener's clock below. Until the row sets that clock,
-	// the bounds of the listener's configuration hold on a clock nothing moves too
-	// (holdRigDeliveryBounds), so the control's takeover, its pass and its handover are answered
-	// by the bus.
+	// The routes' bounds hold on a clock nothing moves (holdRouteBounds). Until the row sets the
+	// listener's clock, the bounds of the listener's configuration hold on a clock nothing moves
+	// too (holdRigDeliveryBounds). The client's own wait for a stored publish's acknowledgement
+	// holds on a clock nothing moves as well (bus.WithPublishAcknowledgementClock, at the connect
+	// above), so the control's takeover record is answered by the server however late it stores
+	// it, and what answers the row's own claim is the record's write window, on the listener's
+	// clock below.
 	holdRouteBounds(rig.deps)
 	holdRigDeliveryBounds(t, rig)
 	const role, previous, claimant = "unanswered-record", "ses_unanswered_previous", "ses_unanswered_claimant"
