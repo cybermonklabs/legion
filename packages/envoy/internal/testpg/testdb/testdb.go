@@ -106,10 +106,11 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 // such a client fails the drop before go test's alarm rather than holding the binary until it.
 //
 // The drop is not forced. A forced drop tries to terminate every backend, including autovacuum
-// workers. Postgres refuses to let a login that is neither a superuser nor a member of
-// pg_signal_autovacuum_worker terminate an autovacuum worker ("permission denied to terminate
-// process", SQLSTATE 42501). A plain drop sends each autovacuum worker in the database SIGTERM
-// itself and waits up to 5 s for other backends to exit (CountOtherDBBackends).
+// workers. Postgres refuses a forced drop that would terminate an autovacuum worker ("permission
+// denied to terminate process", SQLSTATE 42501) to a caller that has neither the SUPERUSER
+// attribute nor the privileges of pg_signal_backend, and the login a test makes (the broker's
+// storetest newLogin) holds neither. A plain drop sends each autovacuum worker in the database
+// SIGTERM itself and waits up to 5 s for other backends to exit (CountOtherDBBackends).
 //
 // IF EXISTS covers a cleanup that already dropped the database before dropping a role with
 // objects in it, such as internal/dispatch/store's dropRoleAfterTestDatabase.
