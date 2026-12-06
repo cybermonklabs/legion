@@ -241,6 +241,57 @@ test("lost echo: an answer drawn above the waiting Send moves below it when the 
   expect(settled.messages.map(messageKey)).toEqual([history.id, context.id, message.id, answer.id]);
 });
 
+test("lost echo: an answer drawn above the waiting Send moves below it and stops above the next Send", () => {
+  const history = streamed("history", 10, 1);
+  const s1: KeyedMessage = { content: "S1", id: sendRowId("s1"), role: "user" };
+  const s2: KeyedMessage = { content: "S2", id: sendRowId("s2"), role: "user" };
+  const s1Waits: TranscriptSend = { awaitsTurn: true, message: s1 };
+  const waiting = new Map<string, TranscriptSend>([
+    [s1.id, s1Waits],
+    [s2.id, { awaitsTurn: true, message: s2 }],
+  ]);
+  const s1Turn = { at: start + 20, id: "S1's turn", sequence: 2 };
+  const s2Turn = { at: start + 30, id: "S2's turn", sequence: 4 };
+  const s2Taken: TranscriptSend = { message: s2, stream: s2Turn };
+  const s2First = new Map([
+    [s1.id, s1Waits],
+    [s2.id, s2Taken],
+  ]);
+  const bothTaken = new Map<string, TranscriptSend>([
+    [s1.id, { message: s1, stream: s1Turn }],
+    [s2.id, s2Taken],
+  ]);
+  const s1Reply = streamed("reply-s1", 25, 3, "assistant");
+  const s2Reply = streamed("reply-s2", 35, 5, "assistant");
+  const rows = [history, s1Reply, s2Reply];
+  const ready = placeSendRows(null, [history], new Map(), new Set(), true);
+  const pressedS1 = placeSendRows(ready, [history], new Map([[s1.id, s1Waits]]), new Set(), true);
+  const pressed = placeSendRows(pressedS1, [history], waiting, new Set(), true);
+  expect(pressed.messages.map(messageKey)).toEqual([history.id, s1.id, s2.id]);
+
+  // S1's turn frame was lost live, so S1 still waits while the session takes S2.
+  const taken = placeSendRows(pressed, [history], s2First, new Set(), true);
+  expect(taken.messages.map(messageKey)).toEqual([history.id, s1.id, s2.id]);
+  const arrived = placeSendRows(taken, rows, s2First, new Set(), true);
+  expect(arrived.messages.map(messageKey)).toEqual([
+    history.id,
+    s1Reply.id,
+    s1.id,
+    s2.id,
+    s2Reply.id,
+  ]);
+  // The reconnect repairs S1's lost turn without putting its reply under S2's later turn.
+  const replayedIds = new Set(rows.map(({ id }) => id));
+  const settled = placeSendRows(arrived, rows, bothTaken, replayedIds, true);
+  expect(settled.messages.map(messageKey)).toEqual([
+    history.id,
+    s1.id,
+    s1Reply.id,
+    s2.id,
+    s2Reply.id,
+  ]);
+});
+
 test("a Send the session takes as no turn of its own keeps its press placement", () => {
   const { history, message } = waitingSend();
   // A BTW never becomes the session's turn, so its row does not wait for one.
@@ -289,7 +340,7 @@ test("a row streamed while a Send waits for its turn goes above that Send, not b
   ]);
 });
 
-test("a row streamed while a Send waits for its turn goes below a later Aside whose turn it follows", () => {
+test("a row streamed while a Send waits for its turn goes below a later Aside only when it follows the Aside's turn", () => {
   const history = streamed("history", 10, 1);
   const one: KeyedMessage = { content: "Send", id: sendRowId("one"), role: "user" };
   const aside: KeyedMessage = { content: "Aside", id: sendRowId("aside"), role: "user" };
@@ -300,30 +351,34 @@ test("a row streamed while a Send waits for its turn goes below a later Aside wh
   ]);
   // Oh My Pi takes an Aside at the next step boundary and releases steers one per step, so it can
   // take the later Aside first.
-  const asideTurn = { at: start + 20, id: "the Aside's turn", sequence: 2 };
+  const asideTurn = { at: start + 20, id: "the Aside's turn", sequence: 3 };
   const takenAside: TranscriptSend = { message: aside, stream: asideTurn };
   const asideFirst = new Map([
     [one.id, steer],
     [aside.id, takenAside],
   ]);
-  const steerTurn = { at: start + 30, id: "the steer's turn", sequence: 4 };
+  const steerTurn = { at: start + 30, id: "the steer's turn", sequence: 5 };
   const bothTaken = new Map<string, TranscriptSend>([
     [one.id, { message: one, stream: steerTurn }],
     [aside.id, takenAside],
   ]);
-  const asideReply = streamed("reply to the Aside", 25, 3, "assistant");
-  const steerReply = streamed("reply to the Send", 35, 5, "assistant");
+  // Oh My Pi writes its context row (`envoy-answers-sent`) before the Aside's turn, and the row
+  // can reach the view with the take.
+  const context = streamed("envoy-answers-sent", 15, 2);
+  const asideReply = streamed("reply to the Aside", 25, 4, "assistant");
+  const steerReply = streamed("reply to the Send", 35, 6, "assistant");
   const ready = placeSendRows(null, [history], new Map(), new Set(), true);
   const steered = placeSendRows(ready, [history], new Map([[one.id, steer]]), new Set(), true);
   const pressed = placeSendRows(steered, [history], waiting, new Set(), true);
   expect(pressed.messages.map(messageKey)).toEqual([history.id, one.id, aside.id]);
 
-  const asideTaken = placeSendRows(pressed, [history], asideFirst, new Set(), true);
-  expect(asideTaken.messages.map(messageKey)).toEqual([history.id, one.id, aside.id]);
-  const rows = [history, asideReply];
+  const asideTaken = placeSendRows(pressed, [history, context], asideFirst, new Set(), true);
+  expect(asideTaken.messages.map(messageKey)).toEqual([history.id, context.id, one.id, aside.id]);
+  const rows = [history, context, asideReply];
   const asideAnswered = placeSendRows(asideTaken, rows, asideFirst, new Set(), true);
   expect(asideAnswered.messages.map(messageKey)).toEqual([
     history.id,
+    context.id,
     one.id,
     aside.id,
     asideReply.id,
@@ -331,6 +386,7 @@ test("a row streamed while a Send waits for its turn goes below a later Aside wh
   const steerTaken = placeSendRows(asideAnswered, rows, bothTaken, new Set(), true);
   expect(steerTaken.messages.map(messageKey)).toEqual([
     history.id,
+    context.id,
     one.id,
     aside.id,
     asideReply.id,
@@ -344,6 +400,7 @@ test("a row streamed while a Send waits for its turn goes below a later Aside wh
   );
   expect(steerAnswered.messages.map(messageKey)).toEqual([
     history.id,
+    context.id,
     one.id,
     aside.id,
     asideReply.id,
