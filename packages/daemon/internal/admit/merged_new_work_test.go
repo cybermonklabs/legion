@@ -592,14 +592,18 @@ func mnwPlacements() []mnwPlacement {
 // request, and keeps the placement, the gate's identity, the approved version, the branch and its
 // origin. Other members' work and the tree's run stand as they stood, and the owning architect is
 // told (next-change). The earlier open check closes not_run, and a closed one stands as it closed.
-// Ten more rows: a root and a child in verifying of a live tree take one change each in place, and
-// a labelled child in verifying of a tree that is not live takes its change as a root of its own. A
-// request read twice starts one change, and so does an architect's rerun_child with its echo. The
-// boot listing that reads a closed root's todo first starts its change through the listing's own
-// door. A person moves a never-merged root and a never-merged child through backlog, then todo, and
-// each runs as today. A lingering root's hand-over of its member at done, by the hand-over's event
-// alone or by its consumption alone, starts the member's change as a root of its own, with the old
-// root's gate carried and the old tree's run as it stood.
+// Twelve more rows: a root and a child in verifying of a live tree take one change each in place,
+// and a labelled child in verifying of a tree that is not live takes its change as a root of its
+// own. An architect's release_children of a merged child parked in backlog starts the child's
+// change in place, carrying the architect's request, and a person's approval of the spec of a merged
+// root parked in backlog queues the person's handover, whose echo starts the root's change carrying
+// a person's request that names no person. A request read twice starts one change, and so does an
+// architect's rerun_child with its echo. The boot listing that reads a closed root's todo first
+// starts its change through the listing's own door. A person moves a never-merged root and a
+// never-merged child through backlog, then todo, and each runs as today. A lingering root's
+// hand-over of its member at done, by the hand-over's event alone or by its consumption alone,
+// starts the member's change as a root of its own, with the old root's gate carried and the old
+// tree's run as it stood.
 func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 	for _, place := range mnwPlacements() {
 		for _, members := range []bool{false, true} {
@@ -667,6 +671,93 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		mnwGate(t, pool, mnwChild)
 		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "controller"))
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
+	})
+
+	// release_children's door on a merged child that was parked: a park leaves a merged child of a
+	// live tree at done with its merge (workflow's leave), and release_children releases a backlog
+	// child (api's releasableChild). The fact the route applies for its own todo write (api's
+	// recordOwnStatusWrite) reaches the engine's door, which starts the child's change in place with
+	// the architect as who asked.
+	t.Run("release_children on a parked merged child", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
+		putIssue(t, pool, mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "backlog", 1))
+		mnwSnapshot(t, pool, mnwChild)
+		mnwGate(t, pool, mnwChild)
+		midPhaseChild(t, pool, mnwRoot, mnwMember, phase.Implementing, "in_progress")
+		gates := mnwGateIdentity(mnwGates(t, pool, mnwChild))
+		treeRun := issue(t, pool, mnwRoot).TreeRun()
+		others := map[string]string{mnwRoot: mnwState(t, pool, mnwRoot), mnwMember: mnwState(t, pool, mnwMember)}
+
+		written := dispatch.Issue{Key: mnwChild, Title: mnwChild, Status: "todo", Parent: new(mnwRoot), Rank: "B", HandedOver: true, LastSeq: mnwSeq + 1,
+			ResolvedRepo: "acme/widgets"}
+		event := intake.OwnStatusWrite(written, claim.RoleArchitect, "")
+		fact := intake.ObservedIssue(written)
+		fact.Delivered = &event
+		applyFact(t, pool, admission, "mnw-release-children", fact)
+
+		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleArchitect)
+		if after := mnwGateIdentity(mnwGates(t, pool, mnwChild)); !reflect.DeepEqual(after, gates) {
+			t.Fatalf("%s's gate after the release = %v, want the approved design %v", mnwChild, after, gates)
+		}
+		if root := issue(t, pool, mnwRoot); root.TreeRun() != treeRun {
+			t.Fatalf("the tree run of %s after the release = %d, want %d", mnwRoot, root.TreeRun(), treeRun)
+		}
+		for key, before := range others {
+			if after := mnwState(t, pool, key); after != before {
+				t.Fatalf("%s after the release = %s, want it as it stood: %s", key, after, before)
+			}
+		}
+		if told := mnwCount(t, pool, mnwChild, "notice", "next-change"); told != 1 {
+			t.Fatalf("next-change notices of %s = %d, want one", mnwChild, told)
+		}
+	})
+
+	// A person's approval of a parked root's spec: a closed root whose work merged, parked in
+	// backlog while it lingers, so its tree is not live, with its spec revised past the version a
+	// person approved. The person's approval of the newer version is their handover of the root
+	// (workflow's personHandover), which queues the root's todo. That write's echo, the daemon's own
+	// todo naming no actor, reaches admission's door, which starts the root's next change carrying a
+	// person's request that names no person, with the design the approval left.
+	t.Run("a person's approval of a parked root's spec", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
+		root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
+		putIssue(t, pool, root)
+		mnwSnapshot(t, pool, mnwRoot)
+		seedGate(t, pool, record.DesignGate{Issue: mnwRoot, ArtifactID: "spec-" + mnwRoot, LatestVersion: 4, ApprovedVersion: new(3), EverOpened: true})
+		seedLifecycle(t, pool, mnwRoot)
+		treeRun := issue(t, pool, mnwRoot).TreeRun()
+
+		view := &dispatch.Issue{Key: mnwRoot, Project: testProject, Title: mnwRoot, Status: "backlog", Labels: []string{dispatch.LegionLabel},
+			HandedOver: true, PrimaryArtifactID: "spec-" + mnwRoot}
+		applyFact(t, pool, admission, "mnw-approval", intake.DispatchArtifact{Key: mnwRoot, ArtifactID: "spec-" + mnwRoot,
+			Kind: intake.DispatchArtifactApproved, Version: 4, Mark: record.EventMark{Seq: mnwSeq + 1, At: fixedNow}, Actor: alice, Issue: view})
+		want := []record.StatusWrite{record.PersonHandoverStatusWrite("todo", "backlog")}
+		if writes := statusWritesOf(t, pool, mnwRoot); !reflect.DeepEqual(writes, want) {
+			t.Fatalf("the status writes of %s after the approval = %#v, want the person's handover %#v", mnwRoot, writes, want)
+		}
+		gates := mnwGateIdentity(mnwGates(t, pool, mnwRoot))
+
+		echo := mnwMove(mnwRoot, "", "todo", mnwSeq+2, "")
+		echo.DaemonActor = true
+		mnwMoves(t, pool, admission, echo)
+
+		got := mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+		if asked := mnwOneRequest(t, pool, mnwRoot); asked.person != "" {
+			t.Fatalf("the request of %s names the person %q, want none: the handover's echo names no actor", mnwRoot, asked.person)
+		}
+		if after := mnwGateIdentity(mnwGates(t, pool, mnwRoot)); !reflect.DeepEqual(after, gates) {
+			t.Fatalf("%s's gate after the echo = %v, want the design the approval left %v", mnwRoot, after, gates)
+		}
+		if got.TreeRun() != treeRun {
+			t.Fatalf("the tree run of %s after the echo = %d, want its own run %d as it stood", mnwRoot, got.TreeRun(), treeRun)
+		}
+		if told := mnwCount(t, pool, mnwRoot, "notice", "next-change"); told != 1 {
+			t.Fatalf("next-change notices of %s = %d, want one", mnwRoot, told)
+		}
 	})
 
 	// A labelled child in verifying of a tree that is not live is admission's to place, as one at

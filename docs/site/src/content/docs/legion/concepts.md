@@ -896,7 +896,8 @@ notice, `closed-check-failed`.
 **New work on a merged issue.**
 A request for new work on a closed issue whose work merged starts one next change of it, never a
 new run of its tree.
-A request is a person's, an operator's or the controller's `todo`, or an architect's `rerun_child`.
+A request is a person's, an operator's or the controller's `todo`; an architect's `rerun_child`, or
+its `release_children` of a parked child; or a person's approval of a parked root's spec.
 A `todo` on an issue in `verifying` is a request too.
 The approved design gate, the branch and the other issues' work stay.
 Before the change ends, its owner writes the requested work as checks of the Verification document
