@@ -7,13 +7,16 @@ scalar) that rules 5 and 6 of check-workflow-files.sh use. Rule 7 (postgres_serv
 rule 10 (bun_test_steps.py) import those readers themselves. And what a Docker build's context
 holds: a `.dockerignore` read
 as Docker reads it, the instructions of a Dockerfile, the sources and the destination of a COPY
-or ADD, and the bind mounts of a RUN, each read one way for each check that reads them.
+or ADD, and the bind mounts of a RUN, each read one way for each check that reads them. And the
+one reading of the router, the changes job of ci.yaml, as ci.yaml reads it (router): the job of the
+workflow file it calls, through that file's `workflow_call` outputs.
 
 check-image-trigger-paths.sh, check-image-build-inputs.sh and check-ci-filters.sh (through
 ci_filter_coverage.py) import it from the repository they check, running
 `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3` from that repository's root.
 check-workflow-files.sh imports it from beside its own file, which a test fixture's link to that
-script leads back to.
+script leads back to. ci_router_outputs.py, lane-verdicts.py and ci_workflow_rules.py read the
+router through it as well.
 """
 
 import json
@@ -21,6 +24,7 @@ import posixpath
 import re
 import shlex
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -389,3 +393,103 @@ class UniqueKeyLoader(yaml.SafeLoader):
                         f"GitHub's workflow parser refuse a repeated key, where yaml.safe_load keeps the last "
                         f"copy and reports nothing")
         return node
+
+
+# The router: ci.yaml's job of this id, whose outputs every other job of ci.yaml reads as
+# `needs.changes.outputs`. Its steps are in a workflow file of this repository that it calls
+# (.github/workflows/ci-job-ci-filters.yaml, in the `job`-input shape of
+# .github/ci-notes/ci.md#two-jobs-that-call-one-file), whose own job of this id holds them and
+# whose `workflow_call` outputs hand each output of that job on under its own name.
+ROUTER_JOB = "changes"
+# How a job names a workflow file of this repository it calls.
+LOCAL_WORKFLOWS = "./.github/workflows/"
+
+
+@dataclass(frozen=True)
+class Router:
+    """The changes job as ci.yaml reads it: `path`, the file that holds its steps; `job`, that
+    job's mapping; `outputs`, its outputs, keyed by the names ci.yaml reads them under."""
+
+    path: Path
+    job: dict
+    outputs: dict
+    # API leaf identity, read from the caller/leaf names. Keep the flat name for historical runs;
+    # the other leaf in this reusable file, changes / ci-filters, is never the router.
+    names: tuple[str, ...] = (ROUTER_JOB,)
+
+
+class RouterUnreadable(ValueError):
+    """Why ci.yaml's changes job cannot be read as ci.yaml reads it. `reading` is the job as far as
+    router read it (Router, its outputs the job's own), or None where it found no job."""
+
+    def __init__(self, message: str, reading: Router | None = None):
+        super().__init__(message)
+        self.reading = reading
+
+
+def load_workflow(path: Path) -> object:
+    """A workflow file as GitHub's parser reads it: a repeated key is refused (UniqueKeyLoader)."""
+    return yaml.load(Path(path).read_text(), Loader=UniqueKeyLoader)
+
+
+def mapping(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def router(workflow: str | Path = ".github/workflows/ci.yaml", called: bool = False,
+           load: Callable[[Path], object] = load_workflow) -> Router:
+    """ci.yaml's changes job as ci.yaml reads it: the job of the workflow file its `uses:` calls,
+    resolved from the root of the tree that holds `workflow` (the directory above its
+    .github/workflows), whose `workflow_call` outputs ci.yaml reads as `needs.changes.outputs`; or
+    the job itself where ci.yaml holds its steps, which a caller asking for the called shape
+    (`called`) is refused instead. `load` reads a workflow file. Each refusal is a RouterUnreadable
+    naming the files by their paths from that root: a `changes` that calls no workflow file of this
+    repository (with `called` alone); a called file that holds no `changes` job (a file that is not
+    there holds none); a `workflow_call` output whose `value` is anything but
+    `${{ jobs.changes.outputs.<its own name> }}`, which would hand ci.yaml another output under
+    that name; and an output of the job no `workflow_call` output hands on, which ci.yaml reads as
+    empty on every run."""
+    # `..` is folded by name (posixpath.normpath), as a shell's logical path reads it, so a caller's
+    # `<scripts>/../workflows/ci.yaml` names that tree's root and a symlinked fixture root stays the
+    # fixture's; Path.resolve would follow the link out of it.
+    workflow = Path(posixpath.normpath(Path(workflow).absolute()))
+    root = workflow.parent.parent.parent
+    caller = mapping(mapping(mapping(load(workflow)).get("jobs")).get(ROUTER_JOB))
+    uses = caller.get("uses")
+    if not (isinstance(uses, str) and uses.startswith(LOCAL_WORKFLOWS)):
+        reading = Router(workflow, caller, dict(mapping(caller.get("outputs"))))
+        if called:
+            raise RouterUnreadable(f"the {ROUTER_JOB} job of {workflow.relative_to(root)} calls no workflow file "
+                                   f"of this repository", reading)
+        return reading
+    shown = uses.removeprefix("./")
+    path = root / shown
+    hosted = mapping(load(path)) if path.is_file() else {}
+    job = mapping(hosted.get("jobs")).get(ROUTER_JOB)
+    if not isinstance(job, dict):
+        raise RouterUnreadable(f"{shown} holds no {ROUTER_JOB} job")
+    outputs = {str(name): value for name, value in mapping(job.get("outputs")).items()}
+    names = (ROUTER_JOB, f"{caller.get('name') or ROUTER_JOB} / {job.get('name') or ROUTER_JOB}")
+    reading = Router(path, job, outputs, names)
+    handed = {str(name): spec for name, spec in
+              mapping(mapping(events(hosted).get("workflow_call")).get("outputs")).items()}
+    for name, spec in handed.items():
+        value = f"${{{{ jobs.{ROUTER_JOB}.outputs.{name} }}}}"
+        if str(mapping(spec).get("value", "")).strip() != value:
+            raise RouterUnreadable(f"workflow_call output {name} of {shown} is not {value}", reading)
+    for name in outputs:
+        if name not in handed:
+            raise RouterUnreadable(f"output {name} of the {ROUTER_JOB} job of {shown} has no workflow_call output, "
+                                   f"so ci.yaml reads it empty", reading)
+    return reading
+
+
+if __name__ == "__main__":
+    import sys
+
+    try:
+        reading = router(sys.argv[1])
+        print(json.dumps({"path": str(reading.path), "outputs": reading.outputs, "names": reading.names}))
+    except (OSError, ValueError, yaml.YAMLError) as refusal:
+        print(f"workflow_paths: cannot read router: {refusal}", file=sys.stderr)
+        sys.exit(1)

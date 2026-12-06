@@ -60,6 +60,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 fixtures=$script_dir/testdata/ci-replacement
+jobs_fixtures=$repo/tests/ci/ci-ok-replace
 scope_fixtures=$script_dir/testdata/ci-scope
 ci=$repo/.github/workflows/ci.yaml
 producers=$repo/.github/wait-in-place-producers.yaml
@@ -68,6 +69,8 @@ replaced=47251097814
 queue_branch=$(jq -r .head_branch "$fixtures/run-$replaced.json")
 head=$(jq -r .head_sha "$fixtures/run-$replaced.json")
 record_base=$(jq -r .base_sha "$fixtures/zip-15805860071/merge-group-work.json")
+# A commit whose name holds letters, the record's event base: its upper-case form is no commit name.
+lettered_sha=$(jq -r .event_base_sha "$fixtures/zip-15805860071/merge-group-work.json")
 # An event base other than the record's base_sha, so that a case reads which output carries which:
 # INFRA-7843's head, a commit of main's history.
 event_base=4c4b5987a486877e83a03d4c0b89911be30f8096
@@ -108,13 +111,14 @@ scripts_with() {
 
 # record_dir <name> <jq update>: an artifacts list holding the one merge-group-work artifact of
 # artifacts-one.json, beside a zip-15805860071 directory whose merge-group-work.json is the
-# hand-made record with <jq update> made (`.`, the record as it is); echoes the list's path.
+# record_template with <jq update> made (`.`, the record as it is); echoes the list's path.
 # raw_record_dir <name> <file> <text>: the same with the zip holding <file>, whose text is <text>.
+record_template=$fixtures/zip-15805860071/merge-group-work.json
 record_dir() {
   local dir=$work/records/$1
   mkdir -p "$dir/zip-15805860071"
   cp "$fixtures/artifacts-one.json" "$dir/artifacts.json"
-  jq --arg event_base "$event_base" "$2" "$fixtures/zip-15805860071/merge-group-work.json" \
+  jq --arg event_base "$event_base" "$2" "$record_template" \
     > "$dir/zip-15805860071/merge-group-work.json"
   echo "$dir/artifacts.json"
 }
@@ -125,7 +129,8 @@ raw_record_dir() {
   printf '%s\n' "$3" > "$dir/zip-15805860071/$2"
   echo "$dir/artifacts.json"
 }
-# The record every accepted case reads: the hand-made one with an event base of its own.
+# Existing producer-to-selector positives retain the old writer's record. Missing base_source
+# remains a real dependency failure, not repaired by adding a field to its output.
 accepted_record=$(record_dir accepted '.event_base_sha = $event_base')
 record_of() { cat "${1%/artifacts.json}/zip-15805860071/merge-group-work.json"; }
 
@@ -184,7 +189,7 @@ QUIET=''
 # GITHUB_SHA). Sets status, said (stdout), err (stderr), outputs (records of $GITHUB_OUTPUT) and
 # calls (the stand-in gh's log, one call a line).
 scope() {
-  local arg name root
+  local arg name root history='' choice_failure=''
   local -A env=(
     [GITHUB_EVENT_NAME]=workflow_dispatch [GITHUB_REF]="refs/heads/$queue_branch" [GITHUB_SHA]=$head
     [GITHUB_ACTOR]=$bot [GITHUB_TRIGGERING_ACTOR]=$bot
@@ -194,8 +199,8 @@ scope() {
     [IS_MAIN]=false [GH_TOKEN]=t [STEP_TIMEOUT_MINUTES]=5 [GH_RETRY_SECONDS]=0
     [CI_SCOPE_GH_PULLS]=$scope_fixtures/pulls-none.json
     [CI_RUNS_GH_REPLACED_RUN]=$fixtures/run-$replaced.json
-    [CI_RUNS_GH_REPLACED_JOBS]=$fixtures/jobs-$replaced.json
-    [CI_RUNS_GH_WORK_RECORD]=$accepted_record
+    [CI_RUNS_GH_REPLACED_JOBS]=$jobs_fixtures/jobs-$replaced.json
+    [CI_RUNS_GH_WORK_RECORD]=${component_record:-$accepted_record}
     [CI_REPLACEMENT_CLASSES]=$fixtures/classes-$replaced.json
   )
   local -A input=([REPLACES_RUN]=$replaced [ATTEMPT]=1 [MIGRATION_BASE]='')
@@ -204,14 +209,22 @@ scope() {
     name=${arg%%=*}
     case $name in
       CHECKOUT) checkout=${arg#*=} ;;
+      HISTORY) history=${arg#*=} ;;
+      CHOICE_FAILURE) choice_failure=${arg#*=} ;;
       REPLACES_RUN | ATTEMPT | MIGRATION_BASE) input[$name]=${arg#*=} ;;
       *) env[$name]=${arg#*=} ;;
     esac
   done
   [ -n "${env[GITHUB_REF_NAME]:-}" ] || env[GITHUB_REF_NAME]=$(sed -E 's#^refs/(heads|tags)/##' <<<"${env[GITHUB_REF]}")
   root=$(mktemp -d "$work/root.XXXXXX")
+  if [ -n "$history" ]; then
+    git -c protocol.file.allow=always clone -q --shared --no-checkout "$history" "$root"
+  fi
   mkdir -p "$root/.github/workflows" "$root/.git/objects" "$root/.git/refs" "$root/_bin" "$root/_temp" "$root/_tmp"
   cp "$ci" "$root/.github/workflows/ci.yaml"
+  # The file ci.yaml's changes job calls for its steps and outputs, which the selector's router
+  # reading (workflow_paths.py) reads beside it.
+  cp "${ci%/*}/ci-job-ci-filters.yaml" "$root/.github/workflows/ci-job-ci-filters.yaml"
   cp "$producers" "$root/.github/wait-in-place-producers.yaml"
   ln -s "$SCRIPTS" "$root/.github/scripts"
   ln -s "$fixtures/gh" "$root/_bin/gh"
@@ -229,6 +242,10 @@ scope() {
   env[GITHUB_EVENT_PATH]=$root/event.json
   env[GITHUB_OUTPUT]=$root/output
   env[RUNNER_TEMP]=$root/_temp
+  if [ -n "$choice_failure" ]; then
+    : > "$root/not-a-directory"
+    env[RUNNER_TEMP]=$root/not-a-directory
+  fi
   env[CI_SCOPE_GH_LOG]=$root/gh.log
   local vars=(PATH="$root/_bin:$PATH" HOME="$root" TMPDIR="$root/_tmp")
   for name in "${!env[@]}"; do vars+=("$name=${env[$name]}"); done
@@ -238,6 +255,7 @@ scope() {
   err=$(<"$root/stderr")
   outputs=$(records "$root/output")
   calls=$(<"$root/gh.log")
+  scope_root=$root
 }
 
 # out <name>: one output of the last run, empty when it wrote none.
@@ -334,7 +352,6 @@ for name in pull-request head-sha issue check two-builds-previous migration-base
 control reads-run "gh api repos/cybermonklabs/legion/actions/runs/$replaced > /dev/null 2>&1 || true"
 control reads-jobs "gh api --paginate 'repos/cybermonklabs/legion/actions/runs/$replaced/jobs?per_page=100' > /dev/null 2>&1 || true"
 control lint-outside "export CI_REPLACEMENT_CLASSES='$(classes_like lint-outside '.["lint / lint"] = "outside"')'"
-control changes-outside "export CI_REPLACEMENT_CLASSES='$(classes_like changes-outside '.changes = "outside"')'"
 control classes-read "export CI_REPLACEMENT_CLASSES='$fixtures/classes-$replaced.json'"
 control jobs-read 'unset CI_RUNS_GH_REPLACED_JOBS_FAIL'
 control as-is ':'
@@ -390,7 +407,7 @@ yq -o=json '.' "$producers" > "$work/producers.json"
 # consumer is a job whose `needs:` names a member, or whose entry of the producers file does, until
 # nothing is added; ci-ok, which needs every job, is none.
 facts() {
-  python3 - "$work/ci.json" "$work/producers.json" "$1" <<'PY'
+  PYTHONPATH=$script_dir python3 - "$work/ci.json" "$work/producers.json" "$1" "$ci" <<'PY'
 import json
 import re
 import sys
@@ -399,13 +416,16 @@ ci = json.load(open(sys.argv[1]))
 producers = json.load(open(sys.argv[2])) or {}
 job = sys.argv[3]
 jobs = ci.get("jobs") or {}
+# The flags are outputs of the changes job as ci.yaml reads it: the job of the file it calls.
+from workflow_paths import router
+changes_outputs = router(sys.argv[4]).outputs
 
 
 def listed(value):
     return [] if value is None else [value] if isinstance(value, str) else list(value)
 
 
-flags = [name for name, text in (jobs["changes"].get("outputs") or {}).items()
+flags = [name for name, text in changes_outputs.items()
          if re.search(r"steps\.filter\.outputs\." + re.escape(name) + r"(?![A-Za-z0-9_-])", str(text))]
 
 
@@ -503,6 +523,19 @@ check "  go_notices, recorded false, is not written" "$(is "$(out go_notices)" "
 check "negative control: the copy that writes the step gates true fails it" \
   "$(held "$only" "$(against gates-true only_test_shape CI_RUNS_GH_WORK_RECORD="$only_test")")"
 
+
+# All rows below that need valid provenance use a separately constructed selector component
+# input, not an enriched writer record. Real producer positives above and below retain their
+# original input and stay failing until INFRA-7845 supplies its approved new manifest.
+synthetic_outputs=$(jq -n --argjson flags "$all_flags" \
+  'reduce $flags[] as $flag ({matched_filters: "test"}; .[$flag] = "true")')
+component_record=$(raw_record_dir synthetic-selector-component merge-group-work.json \
+  "$(jq -n --arg head "$head" --arg base "$record_base" --arg event "$event_base" \
+    --argjson outputs "$synthetic_outputs" \
+    '{head_sha: $head, base_sha: $base, event_base_sha: $event, base_source: "changes-outputs",
+      changes: {result: "success", outputs: $outputs}}')")
+record_template=${component_record%/artifacts.json}/zip-15805860071/merge-group-work.json
+control work-record "export CI_RUNS_GH_WORK_RECORD='$component_record'"
 echo "case: refused for any other actor"
 # Negative controls (the Trace's): the copy that drops the test of both actors, and the copies that
 # read GITHUB_ACTOR alone and GITHUB_TRIGGERING_ACTOR alone.
@@ -542,7 +575,8 @@ refused_row "a run of another workflow" 1 replaced-run .github/workflows/ci-resu
 refused_row "a pull_request run" 1 replaced-run pull_request CI_RUNS_GH_REPLACED_RUN="$fixtures/run-$replaced-event.json"
 refused_row "a run of another queue branch" 1 replaced-run gh-readonly-queue/main/pr-6862- \
   CI_RUNS_GH_REPLACED_RUN="$fixtures/run-$replaced-branch.json"
-refused_row "a run at another commit" 1 replaced-run "$record_base" CI_RUNS_GH_REPLACED_RUN="$fixtures/run-$replaced-sha.json"
+refused_row "a run at another commit" 1 replaced-run "$(jq -r .head_sha "$fixtures/run-$replaced-sha.json")" \
+  CI_RUNS_GH_REPLACED_RUN="$fixtures/run-$replaced-sha.json"
 # A run GitHub answers 404 for: the stand-in answers only run 47251097814. Negative control: the
 # copy that reads replaces-run as run 47251097814.
 refused_row "a run GitHub answers 404 for" 1 any-run-id 47251097815 REPLACES_RUN=47251097815
@@ -564,7 +598,7 @@ other_head=0123456789abcdef0123456789abcdef01234567
 refused_row "a record whose head_sha is another commit" 2 work-record "$other_head" \
   CI_RUNS_GH_WORK_RECORD="$(record_dir other-head ".head_sha = \"$other_head\"")"
 refused_row "a record whose base_sha is not 40 lower-case hexadecimal characters" 2 work-record \
-  $'base_sha\n'"${record_base^^}" CI_RUNS_GH_WORK_RECORD="$(record_dir upper-base ".base_sha = \"${record_base^^}\"")"
+  $'base_sha\n'"${lettered_sha^^}" CI_RUNS_GH_WORK_RECORD="$(record_dir upper-base ".base_sha = \"${lettered_sha^^}\"")"
 
 echo "case: refused when a request's inputs, two-builds-previous or migration-base stand beside replaces-run"
 # A migration-base would override the recorded base. Negative control (the Trace's): the copy
@@ -587,14 +621,17 @@ refused_row "job=no-such-job" 2 reads-jobs no-such-job JOB=no-such-job
 
 echo "case: the job names work the replaced run lost"
 # test / test is classed outside (the acceptance case above); lint / lint and changes success.
-# Negative controls (the Trace's, a copy that drops the class's test): the copy whose classifier
-# classes lint / lint outside, and the one that classes changes outside, each of which accepts.
+# Lint's false outside answer defeats its guard. For changes, the recorded successful router
+# must still be refused even if a stand-in incorrectly calls it outside.
 refused_row "job=lint, lint / lint classed success" 3 lint-outside lint JOB=lint
-refused_row "job=changes, changes classed success" 3 changes-outside changes JOB=changes
+refused_row "job=changes, changes classed success" 3 - changes JOB=changes
+scope JOB=changes CI_REPLACEMENT_CLASSES="$(classes_like changes-outside '.changes = "outside"')"
+check "an outside stand-in answer cannot turn recorded successful changes into a lost router" \
+  "$(all_true "$(refusal_shape)" "$(holds "$(out refusal)" 'ended success')")"
 # A job other than changes needs the recorded changes to have succeeded. Negative control: the
 # copy that reads no recorded result, run over the accepted record.
 refused_row "job=test when the recorded changes result is cancelled" 3 work-record cancelled \
-  CI_RUNS_GH_WORK_RECORD="$(record_dir changes-cancelled '.changes = {result: "cancelled"}')"
+  CI_RUNS_GH_WORK_RECORD="$(record_dir changes-cancelled '.base_source = "changes-base" | .changes = {result: "cancelled"}')"
 # A classifier that exits 1 (its map holds no class for test / test) is a refusal, never a pass.
 # Negative control: the copy that reads a classifier's failure as outside, run with the map that
 # classes test / test outside.
@@ -603,20 +640,48 @@ refused_row "a classifier that exits 1" 3 classes-read 'test / test' \
 # Negative control: the copy that reads a refused jobs read as read, run with the read answered.
 refused_row "a jobs read GitHub refuses at every attempt" 3 jobs-read jobs CI_RUNS_GH_REPLACED_JOBS_FAIL=1
 
+echo "case: job=changes reads the router by its API leaf, changes / changes, and never by its sibling changes / ci-filters"
+# Run 47251097814's jobs as GitHub names them once the router's steps live in ci-job-ci-filters.yaml:
+# its changes job is `changes / changes`, beside the skipped `changes / ci-filters` of that call
+# (workflow_paths.py's router reading names the two names the router may hold, `changes` and
+# `changes / changes`). The leaf lost to a cancel from outside makes job=changes accepted over the
+# recorded bases; the flat-name rows above keep the historical `changes`.
+jq 'map(if .name == "changes" then .name = "changes / changes" else . end)
+  + [{id: 146000000001, run_id: 47251097814, name: "changes / ci-filters", status: "completed", conclusion: "skipped", steps: []}]' \
+  "$jobs_fixtures/jobs-47251097814.json" > "$work/jobs-leaf.json"
+leaf=(CI_RUNS_GH_REPLACED_JOBS="$work/jobs-leaf.json")
+scope "${leaf[@]}" JOB=changes CI_RUNS_GH_WORK_RECORD="$accepted_record" \
+  CI_REPLACEMENT_CLASSES="$(classes_like leaf-outside 'del(.changes) + {"changes / changes": "outside", "changes / ci-filters": "success"}')"
+leaf_accepted=$(all_true "$(is "$status" 0)" "$(is "$(out refusal)" "")" "$(is "$(out requested_jobs)" "")" \
+  "$(is "$(out merge_group_base)" "$(jq -r .base_sha <<<"$(record_of "$accepted_record")")")" \
+  "$(is "$(out merge_group_event_base)" "$event_base")")
+check "changes / changes classed outside accepts job=changes, writing the recorded bases alone" "$leaf_accepted"
+# Negative control: the same jobs with the router leaf classed success and its skipped sibling
+# classed outside. A reader that took every `changes / ` leaf for the router would accept; this
+# selector refuses, since no job the router's names name was lost.
+scope "${leaf[@]}" JOB=changes \
+  CI_REPLACEMENT_CLASSES="$(classes_like leaf-sibling 'del(.changes) + {"changes / changes": "success", "changes / ci-filters": "outside"}')"
+check "changes / ci-filters classed outside is no lost router: refused, naming no lost work" \
+  "$(all_true "$(refusal_shape)" "$(names_all "$(out refusal)" changes)")"
+
 echo "case: a job inside a called workflow is replaced by its caller's id"
 # Run 46755306161's jobs and classes: dispatch-browser / shard (3) classed outside makes the work
 # dispatch-browser, whose consumers start with it. The run object and the record are run
 # 47251097814's, which the selector reads for the run's tests alone. Negative control: a
 # ci-job-graph.jq copy whose work_of reads a name as the job id it is, so the shard names no job of
 # ci.yaml.
-browser=(CI_RUNS_GH_REPLACED_JOBS="$fixtures/jobs-46755306161.json" CI_REPLACEMENT_CLASSES="$fixtures/classes-46755306161.json")
+browser=(CI_RUNS_GH_REPLACED_JOBS="$jobs_fixtures/jobs-46755306161.json" CI_REPLACEMENT_CLASSES="$fixtures/classes-46755306161.json")
 browser_shape() { accepted_shape dispatch-browser "$accepted_record"; }
-scope "${browser[@]}" JOB=dispatch-browser
+scope "${browser[@]}" JOB=dispatch-browser CI_RUNS_GH_WORK_RECORD="$accepted_record"
 browser_accepted=$(browser_shape)
 check "dispatch-browser / shard (3) classed outside accepts job=dispatch-browser" "$browser_accepted"
 exact_name=$(scripts_with exact-name ci-job-graph.jq 'def work_of($name): $name;')
 check "negative control: the work_of copy that reads a name as it is fails it" \
-  "$(held "$browser_accepted" "$(SCRIPTS=$exact_name against as-is browser_shape "${browser[@]}" JOB=dispatch-browser)")"
+  "$(held "$browser_accepted" "$(SCRIPTS=$exact_name against as-is browser_shape "${browser[@]}" JOB=dispatch-browser CI_RUNS_GH_WORK_RECORD="$accepted_record")")"
 refused_row "job=shard, which is no job of ci.yaml" 2 reads-jobs shard "${browser[@]}" JOB=shard
+
+# Component evidence only: these cases never establish producer/capture/recovery acceptance.
+# shellcheck source=.github/scripts/ci-replacement-component-cases.sh
+source "$script_dir/ci-replacement-component-cases.sh"
 
 summary "the replacement selector accepts the queue's replacement run alone and runs exactly the work its record gives"

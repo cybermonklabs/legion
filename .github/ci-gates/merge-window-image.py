@@ -1,6 +1,7 @@
 # The merge_window_image filter, kept by hand: gates ci-job-merge-window-image.yaml's image build; .github/scripts/check-image-trigger-paths.sh proves it covers every file the build reads.
 EXCLUDED = excluded('merge_window_image', "gates ci-job-merge-window-image.yaml's image build; .github/scripts/check-image-trigger-paths.sh proves it covers every file the build reads", [
     '.github/workflows/ci.yaml',
+    '.github/workflows/ci-job-ci-filters.yaml',
     '.github/ci-gates/merge-window-image.py',
     '.github/workflows/ci-job-merge-window-image.yaml',
     '.dockerignore',

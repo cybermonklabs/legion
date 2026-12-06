@@ -3,9 +3,12 @@
 # starts its producers beside it, as it starts its `needs:` jobs.
 #
 # Readers: `.github/scripts/ci-job-graph.jq#prerequisites`, which the scope step's selector
-# (.github/scripts/ci-scope.sh) runs for a request's closure, and rule 28 of
+# (.github/scripts/ci-scope.sh) runs for a request's closure, and `#consumers`, which
+# .github/scripts/ci-replacement.sh runs for a replacement's work; rule 28 of
 # .github/scripts/check-ci-filters.sh, which holds each entry to the WAIT_IN_PLACE_PRODUCERS its job's
-# wait steps name.
-# Writers: dispatch://INFRA-7843 added it empty, since no job of main waits in place yet;
+# wait steps name; and the workflows group of .github/scripts/wait-in-place.test.sh, which holds it
+# to the fallbacks' wait steps.
+# Writers: dispatch://INFRA-7843 added it empty, since no job of main waited in place yet;
 # dispatch://INFRA-7838 adds the fallback jobs' entries with their wait steps.
-{}
+tool-fallback: [ci-images]
+tool-fallback-arm: [ci-images]

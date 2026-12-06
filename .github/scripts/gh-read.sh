@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The two ways the scripts beside this file, and the workflow steps that source it, make a GitHub
-# call with the run's token: gh_wait_reset, which every call goes through, and gh_read, a retry
-# ladder over it for the calls a single refusal must decide nothing for.
+# The three ways the scripts beside this file, and the workflow steps that source it, make a GitHub
+# call with the run's token: gh_wait_reset, which every gh call goes through, gh_read, a retry
+# ladder over it for the calls a single refusal must decide nothing for, and gh_read_conditional,
+# one conditional request with no retry and no wait, for a poll.
 #
 # Sourced, never run: `source "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"`.
 #
@@ -16,6 +17,8 @@
 # returns the final run's status, the copy's status if the saved stdout cannot be read, or 75 if
 # the helper cannot wait for the rate limit or the retry hits it again. Its own lines go to
 # stderr. It copies stdout only after a successful run.
+# Under GH_READ_DEADLINE (below) it runs the command under `timeout` of the time left to it, and
+# runs nothing once none is left.
 #
 # --stderr <file> writes the stderr of the run it ended on to <file> instead of stderr, for a
 # caller that reads gh's words (a 404 told apart from a refusal); an earlier run's stderr, and
@@ -53,7 +56,8 @@
 # GraphQL lookup and a REST request together, and a paginated read sends one per page, so a log of
 # theirs holds more than one answer's body (a draft release's name and body, ahead of
 # release-push.sh's leak guard, or a raw page) and no one answer's headers that could be picked out
-# of it; a redirect gh follows puts the next request's log after the redirect's body, likewise.
+# of it; a redirect gh follows puts the next request's log after the redirect's body, likewise (a
+# 304, the answer to a request that carried If-None-Match, is no redirect: its answer is read).
 # Those, gh's other commands, and a gh api whose log holds no answer (a failed connection, or a
 # stand-in gh that logs nothing) leave an answer unread. When such a command fails with 1, gh's
 # status for an answer it refuses, the helper asks GET /rate_limit about the budget that command
@@ -78,28 +82,84 @@
 # for each job (actions/runner src/Runner.Listener/JobDispatcher.cs, the worker it spawns per job
 # request), before the job's first step, and each step's shell is that process's child. The
 # nearest Runner.Worker among this shell's parents is the job's start, and its child on the way
-# down is the step's. The earlier of the two limits set is the deadline. With neither set, with
-# no Runner.Worker among the parents (a container job, whose steps run in another process
+# down is the step's. A third limit, GH_READ_DEADLINE (below), is a time and needs no start. The
+# earliest of the limits set is the deadline, and a wait refused past it names it: this job's,
+# this step's or this run's limit. With none set, or with either of the first two set and no
+# Runner.Worker among the parents (a container job, whose steps run in another process
 # namespace, or a run outside Actions), the helper has no deadline and does not wait.
+#
+# The run's deadline. A caller whose reads must all end by one time, whatever the job's and the
+# step's limits allow, sets
+#   GH_READ_DEADLINE      optional: that time, in whole epoch seconds.
+# .github/scripts/wait-in-place.sh, the wait of a job for the jobs it needs, polls each of them
+# with gh_read_conditional and exports it to the classification call it makes; no other caller
+# sets it. Set, it bounds every read here but gh_read_conditional's, whose caller bounds that one
+# (below):
+#   * it is a limit of the wait above, as the job's and the step's are, so a spent budget whose
+#     reset falls after it fails by name at once, with 75;
+#   * gh_wait_reset runs its command under `timeout` of the time left to it, as _gh_read_left
+#     prints it, never rounded up, so a request still in flight then is cut there. The command is
+#     then a program (gh, git, bash, timeout), not a shell function, which timeout cannot run. A
+#     run cut there, or not made because no time was left, fails by name with 75, and no rate
+#     limit is read for it;
+#   * gh_read sleeps no retry pause that would end at or after it, and fails by name with 75
+#     instead;
+#   * the rate_limit read (_gh_read_reset) is bounded by the lesser of its 30 s and the time
+#     left, and is not made once none is left.
+# Unset, each of these runs as it did before the option.
+#
+# The process group. Each `timeout` the helper runs, the rate_limit read's 30 s with no deadline
+# set too, is `timeout --foreground --kill-after=1`, which stays in its caller's process group. So
+# a caller run under a `timeout --kill-after=1` of its own with no --foreground, which signals that
+# whole group, as wait-in-place.sh runs its classification call, ends the helper's runs and reads
+# with it and leaves no gh behind; a `timeout` without --foreground leads a group of its own, which
+# the caller's misses, and its gh would hold its request open for the rest of its own bound. In
+# this mode `timeout` signals its command alone, not the command's children: gh ends on the TERM,
+# and the helper's gh hands it to the real one (_gh_read_gh), but a shell that runs gh among other
+# commands (`bash -c 'gh ...; ...'`) ends without it, and that gh runs on to its own end or to the
+# end of the caller's group. A command still running a second after the TERM is killed, and the
+# cut's status is then 137 rather than 124.
 #
 # gh_read <command>...: runs the command through gh_wait_reset, and on any failure but a rate
 # limit it could not wait for within a limit runs it again twice, GH_RETRY_SECONDS (10 by
 # default; the tests set 0) and then twice as many seconds apart. A rate limit met with no limit
-# set (JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES unset, or no Runner.Worker to measure from)
-# keeps those two later attempts, as the ladder made them before the wait existed: one may land
-# after a short reset. It prints the stdout of the attempt that succeeded and nothing else; every
-# attempt's stderr goes to the caller's stderr, where the job log holds it. It returns 0 for the
-# attempt that succeeded, 75 when gh_wait_reset failed by name on the attempt it stopped at (past
-# a limit, another attempt within seconds cannot find a limit that lifts later), and 1 when all
-# three were refused otherwise, which is the caller's to answer: a refused jobs list leaves
-# ci-ok-report.sh with no result to name for the jobs that have not ended, a refused post leaves
-# no ci-ok at all, and a refused PATCH leaves a stale ci-ok on the head. Its callers: the jobs
-# list and the queue branch's tip of ci-ok-report.sh, the `git ls-remote` ref reads of
-# ci-ok-hold.sh, the check-run post of post-check-run.sh, the check-run list and each PATCH of
-# ci-ok-reconcile.sh, the check-run and annotation reads of runner-shutdown.sh, and the jobs read of
-# dispatch-browser-run-reads.sh, which bounds each attempt with `timeout 30`. GitHub
+# set (none of the three, or no Runner.Worker to measure the job's and the step's from) keeps
+# those two later attempts, as the ladder made them before the wait existed: one may land after a
+# short reset. Under GH_READ_DEADLINE it sleeps no pause that would end at or after that time. It
+# prints the stdout of the attempt that succeeded and nothing else; every attempt's stderr goes to
+# the caller's stderr, where the job log holds it. It returns 0 for the attempt that succeeded, 75
+# when gh_wait_reset failed by name on the attempt it stopped at (past a limit, another attempt
+# within seconds cannot find a limit that lifts later) or a pause would end past GH_READ_DEADLINE,
+# and 1 when all three were refused otherwise, which is the caller's to answer: a refused jobs
+# list leaves ci-ok-report.sh with no result to name for the jobs that have not ended, a refused
+# post leaves no ci-ok at all, and a refused PATCH leaves a stale ci-ok on the head. GitHub
 # refuses a call now and then (a 502), and ci-ok, the check main's ruleset requires, is posted
 # from what one call answered.
+#
+# gh_read_conditional <state dir> <route>: one GET of the REST route (as gh api names it:
+# repos/<owner>/<repo>/..., its query included), for a poll that must send no more requests than
+# it is given. It is one curl request, `curl -sS --max-redirs 0 -D <headers> -H @- [-H
+# "If-None-Match: <ETag>"] $GITHUB_API_URL/<route>`, never gh api, which follows a redirect with a
+# second request. <state dir> keeps the last 200 answer of each route in one file named by the
+# route's sha256, its ETag on the first line and its body after it, so polling two routes keeps
+# two; the request carries If-None-Match where the route's ETag is kept. A 200 replaces the
+# route's file and prints its body; a 304 prints the kept body, after keeping the ETag the 304
+# carried, if any; both return 0. GitHub spends no rate-limit budget on a 304 (REST API, "Best
+# practices for using the REST API", "Use conditional requests if appropriate"). Any other answer
+# (a 3xx, which it does not follow, a 4xx, a 5xx, a rate limit) and a request that got no answer
+# (a refused or dropped connection) leave the kept file as it was, write one line naming it to
+# stderr and return non-zero: curl's own status where curl got no answer, 1 otherwise, and 2
+# where no request was made (other arguments, or no GH_TOKEN). It reads no rate_limit route,
+# waits for no rate limit and sleeps nothing, so polling two routes sends two requests a poll,
+# refusals included. The token, GH_TOKEN, reaches curl on its standard input (-H @-), written by
+# printf, a shell builtin: never on the command line, which every process of the runner can read
+# in /proc, and in no file, which a call killed with SIGKILL, whose traps cannot run, would leave
+# behind; GITHUB_API_URL, which the runner sets for every step, is the API's base
+# (https://api.github.com where it is not set). A caller bounds the request by running it under
+# `timeout`, as wait-in-place.sh runs each poll, in a process group of its own, with the lesser of
+# 5 s and the time left to the end of its wait. A route's file is replaced with one rename of a
+# file the call made for itself, so a call a signal ends never leaves an ETag beside another
+# answer's body, and two calls of one route at once never write into one file.
 
 # Seconds the deadline must leave after the reset: the repeated call and what the step does after
 # it run in that time. A gh call takes about a second and a paginated read a few.
@@ -112,7 +172,7 @@ _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH
 # `set -e` (and inherit_errexit) reaches the decision below rather than leaving at the first
 # refused run.
 gh_wait_reset() {
-  local into='' dir status=0 kind reset=0 seconds until wake now pause limit deadline why failure=''
+  local into='' dir status=0 kind='' reset=0 seconds until wake now pause limit deadline why failure=''
   if [ "${1:-}" = --stderr ]; then
     into=$2
     shift 2
@@ -120,7 +180,9 @@ gh_wait_reset() {
   dir=$(mktemp -d) || return 1
   _gh_read_shim "$dir"
   _gh_read_run "$dir" "$@" || status=$?
-  kind=$(_gh_read_refusal "$status" "$dir")
+  # A run GH_READ_DEADLINE cut, or did not let start, has no answer to read.
+  failure=$(<"$dir/past")
+  [ -n "$failure" ] || kind=$(_gh_read_refusal "$status" "$dir")
   if [ -n "$kind" ]; then
     case $kind in
       budget)
@@ -132,8 +194,9 @@ gh_wait_reset() {
       budget\ *) reset=${kind#budget } kind=budget ;;
       secondary\ *) seconds=${kind#secondary } kind=secondary ;;
     esac
-    # Read after the rate_limit read, which can take its whole 30 s bound: a clock from before it
-    # would sleep that long past the reset, into the margin the deadline check left.
+    # Read after the rate_limit read, which can take its whole bound (30 s, or the time left to
+    # GH_READ_DEADLINE): a clock from before it would sleep that long past the reset, into the
+    # margin the deadline check left.
     now=$(date +%s)
     wake=$now
     if [ "$kind" = budget ] && [ "$reset" -gt 0 ]; then
@@ -166,7 +229,8 @@ gh_wait_reset() {
       fi
       status=0
       _gh_read_run "$dir" "$@" || status=$?
-      if [ -n "$(_gh_read_refusal "$status" "$dir")" ]; then
+      failure=$(<"$dir/past")
+      if [ -z "$failure" ] && [ -n "$(_gh_read_refusal "$status" "$dir")" ]; then
         if [ "$kind" = budget ] && [ "$reset" -gt 0 ]; then
           failure="the API budget is still spent after the wait for its reset at $(_gh_read_utc "$reset"); re-run the job once GitHub's rate_limit route shows it back"
         elif [ "$kind" = secondary ]; then
@@ -199,7 +263,7 @@ gh_wait_reset() {
 }
 
 gh_read() {
-  local attempt output status
+  local attempt output status pause
   for attempt in 1 2 3; do
     if output=$(gh_wait_reset "$@"); then
       printf '%s' "$output"
@@ -212,9 +276,110 @@ gh_read() {
     if [ "$status" -eq 75 ] && _gh_read_deadline > /dev/null; then
       return 75
     fi
-    [ "$attempt" -eq 3 ] || sleep $((attempt * ${GH_RETRY_SECONDS:-10}))
+    [ "$attempt" -lt 3 ] || break
+    pause=$((attempt * ${GH_RETRY_SECONDS:-10}))
+    _gh_read_pause_fits "$pause" || return 75
+    sleep "$pause"
   done
   [ "$status" -ne 75 ] || return 75
+  return 1
+}
+
+gh_read_conditional() {
+  if [ "$#" -ne 2 ]; then
+    echo "gh-read.sh: gh_read_conditional takes <state dir> <route>, and was given $# argument(s)" >&2
+    return 2
+  fi
+  if [ -z "${GH_TOKEN:-}" ]; then
+    echo "gh-read.sh: gh_read_conditional reads GitHub with GH_TOKEN, which is not set, so it makes no request" >&2
+    return 2
+  fi
+  # A subshell, so the traps that remove its scratch files, on a signal too, are its own.
+  (
+    state=$1 route=${2#/} status=0 etag='' new='' api=${GITHUB_API_URL:-https://api.github.com}
+    key=$(printf '%s' "$route" | sha256sum) || exit 2
+    kept=$state/${key%% *}
+    mkdir -p "$state" || exit 2
+    work=$(mktemp -d) || exit 2
+    # new: the file this call writes the route's next kept answer to, made only where it keeps
+    # one, so no other call of the route writes into it or removes it.
+    trap 'rm -rf "$work" "$new"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    [ ! -f "$kept" ] || etag=$(head -n 1 "$kept")
+    if_none_match=()
+    [ -z "$etag" ] || if_none_match=(-H "If-None-Match: $etag")
+    # curl writes no file for an answer with no body (a 304).
+    : > "$work/body"
+    # The token goes to curl on its stdin, which nothing else of this request reads.
+    code=$(printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
+      curl -sS --max-redirs 0 -D "$work/headers" -o "$work/body" -w '%{http_code}' \
+        -H @- -H 'Accept: application/vnd.github+json' "${if_none_match[@]}" \
+        "${api%/}/$route" 2> "$work/curl") || status=$?
+    if [ "$status" -ne 0 ]; then
+      echo "gh-read.sh: the conditional read of $route got no answer: curl exited $status ($(head -n 1 "$work/curl")); the kept answer stays as it was, and the read is not retried" >&2
+      exit "$status"
+    fi
+    case $code in
+      200)
+        etag=$(_gh_read_curl_header etag "$work/headers")
+        if ! new=$(mktemp "$kept.XXXXXX") || ! { printf '%s\n' "$etag" && cat "$work/body"; } > "$new" ||
+          ! mv "$new" "$kept"; then
+          echo "gh-read.sh: the conditional read of $route was answered 200, and its answer could not be kept in $state" >&2
+          exit 1
+        fi
+        cat "$work/body"
+        ;;
+      304)
+        if [ ! -f "$kept" ]; then
+          echo "gh-read.sh: the conditional read of $route was answered 304 Not Modified, and $state keeps no answer of it to print" >&2
+          exit 1
+        fi
+        fresh=$(_gh_read_curl_header etag "$work/headers")
+        if [ -n "$fresh" ] && [ "$fresh" != "$etag" ]; then
+          if ! new=$(mktemp "$kept.XXXXXX") || ! { printf '%s\n' "$fresh" && tail -n +2 "$kept"; } > "$new" ||
+            ! mv "$new" "$kept"; then
+            echo "gh-read.sh: the conditional read of $route was answered 304 Not Modified with a new ETag, which could not be kept in $state" >&2
+            exit 1
+          fi
+        fi
+        tail -n +2 "$kept"
+        ;;
+      3*)
+        echo "gh-read.sh: the conditional read of $route was answered HTTP $code, a redirect to $(_gh_read_curl_header location "$work/headers"), which it does not follow; the kept answer stays as it was, and the read is not retried" >&2
+        exit 1
+        ;;
+      *)
+        echo "gh-read.sh: the conditional read of $route was answered HTTP $code ($(head -c 300 "$work/body" | tr '\n' ' ')); the kept answer stays as it was, and the read is not retried" >&2
+        exit 1
+        ;;
+    esac
+  )
+}
+
+# _gh_read_curl_header <name> <file>: the value of the header of that name (in lowercase) in the
+# last answer of a curl -D <file>, empty where it has none or there is no file.
+_gh_read_curl_header() {
+  [ -f "$2" ] || return 0
+  awk -v name="$1" '
+    { sub(/\r$/, "") }
+    /^HTTP\// { value = "" }
+    tolower(substr($0, 1, length(name) + 1)) == name ":" { value = substr($0, length(name) + 2); sub(/^[ \t]+/, "", value) }
+    END { print value }
+  ' "$2"
+}
+
+# _gh_read_pause_fits <seconds>: whether a pause of gh_read's ladder that long ends before
+# GH_READ_DEADLINE, which it always does when that is unset; where it would end at or after it,
+# logs an ::error:: naming the deadline and fails.
+_gh_read_pause_fits() {
+  local left
+  [ -n "${GH_READ_DEADLINE:-}" ] || return 0
+  if left=$(_gh_read_left "$GH_READ_DEADLINE") && [ "$((10#${left/./}))" -gt "$(($1 * 1000))" ]; then
+    return 0
+  fi
+  echo "::error::gh_read's next attempt would come after a pause of $1 s, at or after the run's deadline at $(_gh_read_utc "$GH_READ_DEADLINE") (GH_READ_DEADLINE), so the read is refused without it" >&2
   return 1
 }
 
@@ -232,14 +397,40 @@ _gh_read_shim() {
   chmod +x "$1/bin/gh"
 }
 
+# _gh_read_run <dir> <command>...: runs the command once, its stdout in <dir>/out and its stderr
+# in <dir>/err, with the helper's gh first on PATH where _gh_read_shim wrote one. Under
+# GH_READ_DEADLINE it runs it under `timeout --foreground --kill-after=1` of the time left
+# (_gh_read_left; the header's "The process group" says why), and runs nothing once none is left;
+# <dir>/past then holds the error that names the deadline, for a run cut there or not made, and is
+# empty otherwise. Returns the command's status (timeout's 124 for a run it cut, or 137 for one it
+# had to kill), or 75 for a run it did not make.
 _gh_read_run() {
-  local dir=$1 status=0
+  local dir=$1 status=0 left=''
   shift
   : > "$dir/answer"
+  : > "$dir/past"
+  if [ -n "${GH_READ_DEADLINE:-}" ]; then
+    if ! [[ $GH_READ_DEADLINE =~ ^[0-9]+$ ]]; then
+      echo "GH_READ_DEADLINE is '$GH_READ_DEADLINE', not a whole number of epoch seconds, so this call is not made" > "$dir/past"
+    elif ! left=$(_gh_read_left "$GH_READ_DEADLINE"); then
+      echo "the run's deadline at $(_gh_read_utc "$GH_READ_DEADLINE") (GH_READ_DEADLINE) has passed, so this call is not made" > "$dir/past"
+    fi
+    if [ -s "$dir/past" ]; then
+      : > "$dir/out"
+      : > "$dir/err"
+      return 75
+    fi
+    set -- timeout --foreground --kill-after=1 "$left" "$@"
+  fi
   if [ -x "$dir/bin/gh" ]; then
     GH_READ_GH=$(<"$dir/gh") PATH="$dir/bin:$PATH" "$@" > "$dir/out" 2> "$dir/err" || status=$?
   else
     "$@" > "$dir/out" 2> "$dir/err" || status=$?
+  fi
+  # timeout's 124, or its 137 for a command it had to kill, with no time left is the deadline's
+  # cut, not the command's own end.
+  if [ -n "$left" ] && { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && ! _gh_read_left "$GH_READ_DEADLINE" > /dev/null; then
+    echo "this call was cut at the run's deadline at $(_gh_read_utc "$GH_READ_DEADLINE") (GH_READ_DEADLINE), $left s after it started, before it ended" > "$dir/past"
   fi
   return "$status"
 }
@@ -362,12 +553,14 @@ _gh_read_budgets() {
 # last `took` is surely gh's (the body precedes it). The answer file gets the status off the first
 # `< HTTP/` line, the URL off the `* Request to` line before it, then the headers after the
 # status, one `Name: value` a line, to the first line that is no header; the body comes after that
-# line, so nothing in it is read as a header. A 3xx is a redirect gh follows, and the next
-# request's log comes after the redirect's body, so no line of it is surely gh's; a log with no
-# answer (a failed connection) has none to read: both write `unread <budgets>`. Lines before the
-# request and after its end are gh's own and are printed as they came (gh closes a request on a
-# failed connection too, then prints its error), and a request gh never closed (gh killed
-# mid-request) ends the log with nothing of gh's own after it.
+# line, so nothing in it is read as a header. A 3xx other than a 304 is a redirect gh follows, and
+# the next request's log comes after the redirect's body, so no line of it is surely gh's; a log
+# with no answer (a failed connection) has none to read: both write `unread <budgets>`. A 304, the
+# answer to a request that carried If-None-Match, is the one answer gh got, though gh exits 1 on
+# it: it is written as an answer, and names no rate limit. Lines before the request and after its
+# end are gh's own and are printed as they came (gh closes a request on a failed connection too,
+# then prints its error), and a request gh never closed (gh killed mid-request) ends the log with
+# nothing of gh's own after it.
 _gh_read_answer() {
   awk -v answer="$2" -v budgets="$3" '
     NR == FNR {
@@ -381,7 +574,7 @@ _gh_read_answer() {
     code && !body && /^< / { headers = headers substr($0, 3) "\n"; next }
     code { body = 1 }
     END {
-      if (code == "" || code ~ /^3/) print "unread " budgets > answer
+      if (code == "" || (code ~ /^3/ && code != "304")) print "unread " budgets > answer
       else printf "%s\n%s\n%s", code, url, headers > answer
     }
   ' "$1" "$1"
@@ -394,7 +587,8 @@ _gh_read_answer() {
 # x-ratelimit-remaining: 0; nothing for any other answer (a REST 200 that spent the last unit
 # before gh failed on its own, say), or where no gh ran by name (an empty answer). An unread
 # answer is decided by GitHub's rate_limit route: `budget <reset>` when it shows a budget the
-# command spends at 0, nothing when it shows none or does not answer. It is asked only when the
+# command spends at 0, nothing when it shows none, does not answer or is not asked
+# (_gh_read_reset, once GH_READ_DEADLINE has passed). It is asked only when the
 # command exited 1, which is how gh exits on an answer it refuses: a command its caller's timeout
 # ended (124) or a signal killed was answered nothing, and the read would add its 30 s bound to
 # every such attempt of an outage that holds connections open.
@@ -427,24 +621,42 @@ _gh_read_refusal() {
   fi
 }
 
+# _gh_read_header <name> <answer file>: the value of the header of that name (in lowercase) in an
+# answer file, split at the first ":" alone, so a value that holds one (a URL) is read whole.
 _gh_read_header() {
   local value
-  value=$(awk -F': *' -v name="$1" 'NR > 2 && tolower($1) == name { value = $2 } END { print value }' "$2")
+  value=$(awk -v name="$1" 'NR > 2 { i = index($0, ":"); if (i && tolower(substr($0, 1, i - 1)) == name) { value = substr($0, i + 1); sub(/^ */, "", value) } } END { print value }' "$2")
   echo "${value%$'\r'}"
 }
 
 # _gh_read_reset [<budget>...]: prints the latest reset (epoch seconds) of the named budgets (core
 # and graphql when none is named) that GET /rate_limit reports at 0, or 0 when none is. Fails with
-# gh's words on stderr when the route does not answer, bounded like every read the ladder makes.
+# the reason on stderr (gh's words, or the helper's) when the route does not answer within its
+# bound: 30 s, like every read the ladder makes, or the time left to GH_READ_DEADLINE where that
+# is less, under `timeout --foreground --kill-after=1` (the header's "The process group" says why).
+# Asks nothing and fails, with 75, once GH_READ_DEADLINE has passed.
 _gh_read_reset() {
-  local reset budget picks=''
+  local reset budget picks='' cap=30 left status=0
   [ "$#" -gt 0 ] || set -- core graphql
+  if [ -n "${GH_READ_DEADLINE:-}" ]; then
+    if ! left=$(_gh_read_left "$GH_READ_DEADLINE"); then
+      echo "the run's deadline at $(_gh_read_utc "$GH_READ_DEADLINE") (GH_READ_DEADLINE) had passed: it was not asked" >&2
+      return 75
+    fi
+    # _gh_read_left's seconds, as milliseconds.
+    [ "$((10#${left/./}))" -ge 30000 ] || cap=$left
+  fi
   for budget in "$@"; do
     picks+="${picks:+, }.resources.$budget"
   done
-  reset=$(timeout 30 gh api rate_limit \
-    --jq "[$picks | select(. != null and .remaining == 0) | .reset] | max // 0") ||
+  reset=$(timeout --foreground --kill-after=1 "$cap" gh api rate_limit \
+    --jq "[$picks | select(. != null and .remaining == 0) | .reset] | max // 0") || status=$?
+  if [ "$status" -ne 0 ]; then
+    if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ "$cap" != 30 ]; then
+      echo "its read was cut at the run's deadline at $(_gh_read_utc "$GH_READ_DEADLINE") (GH_READ_DEADLINE)" >&2
+    fi
     return 1
+  fi
   if ! [[ $reset =~ ^[0-9]+$ ]]; then
     echo "it answered '$reset', not an epoch" >&2
     return 1
@@ -452,11 +664,22 @@ _gh_read_reset() {
   echo "$reset"
 }
 
+# _gh_read_deadline: prints `<epoch> <job|step|run>`, the earliest of the limits set and which it
+# is (the header's "Where the limit comes from"), or fails printing why there is none to wait
+# within.
 _gh_read_deadline() {
-  local job=${JOB_TIMEOUT_MINUTES:-} step=${STEP_TIMEOUT_MINUTES:-} name value
+  local job=${JOB_TIMEOUT_MINUTES:-} step=${STEP_TIMEOUT_MINUTES:-} run=${GH_READ_DEADLINE:-} name value
   local pid=$$ child='' line comm worker='' boot ticks job_end step_end
   local -a fields
+  if [ -n "$run" ] && ! [[ $run =~ ^[0-9]+$ ]]; then
+    echo "GH_READ_DEADLINE is '$run', not a whole number of epoch seconds"
+    return 1
+  fi
   if [ -z "$job" ] && [ -z "$step" ]; then
+    if [ -n "$run" ]; then
+      echo "$run run"
+      return 0
+    fi
     echo "this step names no time limit to wait within (JOB_TIMEOUT_MINUTES is not set)"
     return 1
   fi
@@ -492,10 +715,32 @@ _gh_read_deadline() {
   read -ra fields <<< "$(_gh_read_stat_after_comm "$child")"
   step_end=$((boot + fields[19] / ticks + ${step:-0} * 60))
   if [ -n "$job" ] && { [ -z "$step" ] || [ "$job_end" -le "$step_end" ]; }; then
-    echo "$job_end job"
+    value="$job_end job"
   else
-    echo "$step_end step"
+    value="$step_end step"
   fi
+  if [ -n "$run" ] && [ "$run" -lt "${value%% *}" ]; then
+    value="$run run"
+  fi
+  echo "$value"
+}
+
+# _gh_read_left <deadline>: prints the time left to <deadline> (whole epoch seconds) in seconds
+# with three decimals, never rounded up: `0.200` at 0.8 s past the second before it. Fails,
+# printing nothing, where less than a millisecond is left, so it never prints 0.000, which GNU
+# timeout reads as no limit at all. It reads `date +%s.%N`: `date +%s` is whole seconds, up to one
+# behind the clock, and the time left from it would give a call 0.2 s before the deadline a whole
+# second.
+_gh_read_left() {
+  local now left
+  [[ ${1:-} =~ ^[0-9]+$ ]] || return 1
+  now=$(date +%s.%N) || return 1
+  [[ $now =~ ^([0-9]+)\.([0-9]{9})$ ]] || return 1
+  # Nanoseconds left, then whole milliseconds, rounded down.
+  left=$(((10#$1 - 10#${BASH_REMATCH[1]}) * 1000000000 - 10#${BASH_REMATCH[2]}))
+  [ "$left" -ge 1000000 ] || return 1
+  left=$((left / 1000000))
+  printf '%d.%03d\n' "$((left / 1000))" "$((left % 1000))"
 }
 
 _gh_read_stat_after_comm() {

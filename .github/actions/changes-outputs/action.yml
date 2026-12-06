@@ -1,0 +1,27 @@
+name: Keep the changes job's outputs
+description: >-
+  The last step of ci.yaml's changes job on every run that is not a pull request's: it writes the
+  job's outputs as changes-outputs.json (.github/scripts/changes-outputs.sh) and uploads that file
+  as the artifact `changes-outputs`, kept one day. The calling step sets its `env:` to the alias of
+  the job's `outputs:` map, so each output is in the environment under its own name, evaluated as
+  GitHub evaluates the job's outputs. A verdict that dispatches a replacement run of a merge group's
+  work reads the artifact into the group's record, and the verdict of a replaced `changes` reads the
+  replacement run's own copy
+  (.github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run).
+  The calling step sets `continue-on-error: true`: a write or an upload that fails leaves the run
+  with no such artifact, which the verdict reads as a replacement it cannot make, and never fails
+  the changes job.
+
+runs:
+  using: composite
+  steps:
+    - name: Write the changes job's outputs
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/../../scripts/changes-outputs.sh" "$RUNNER_TEMP/changes-outputs/changes-outputs.json"'
+    - name: Upload the changes job's outputs
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: changes-outputs
+        path: ${{ runner.temp }}/changes-outputs/changes-outputs.json
+        if-no-files-found: error
+        retention-days: 1

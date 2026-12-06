@@ -1,7 +1,7 @@
 name: CI job tool-fallback-arm
 
 # The steps of `.github/workflows/ci.yaml#tool-fallback-arm` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: [changes, ci-images]`
+# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes`
 # and the whole `if:` that decides whether these steps run, so this file carries no `if:` of its
 # own. .github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof, which that job's `# why:`
 # line names, says what the arm64 half proves and why it needs both jobs.
@@ -27,6 +27,13 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      merge-group-base:
+        description: >-
+          The base commit of the merge group a replacement run the router validated stands in
+          for, and empty on every other run: the wait step reads it to know the run can carry the
+          marker of a ci-images cancelled from outside.
+        type: string
+        default: ""
 
 jobs:
   tool-fallback-arm:
@@ -92,13 +99,30 @@ jobs:
     # in, and the limit of 45 is reached first only when the steps before an install take more
     # than about 33 minutes. Either way this job has a log. The twenty-nine
     # timed installs of tool-fallback need their own clock to distinguish a timeout from a refusal.
-    timeout-minutes: 45
+    # 45 + 50, the limit of the step that waits in place for ci-images = 95 min.
+    timeout-minutes: 95
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 95 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # This job starts beside ci-images, not after it, and waits here on its own runner until
+      # ci-images has filled the tool copy the faulted installs below fall back to, or was skipped
+      # (.github/scripts/wait-in-place.sh says how it reads and decides). It comes before the
+      # machine watch, whose sampler stops after 90 minutes, so the watch spans the 45 minutes of
+      # the proof and not the wait; every step below this one is skipped when the wait fails.
+      - id: wait
+        name: Wait in place for ci-images
+        timeout-minutes: 50 # ci-images' timeout-minutes 25 + 25
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 50 # this step's timeout-minutes, which the wait and gh-read.sh's reads stay within
+          WAIT_IN_PLACE_PRODUCERS: ci-images
+          WAIT_CHECK_RUN_ID: ${{ job.check_run_id }}
+          WAIT_MERGE_GROUP_WORK: ${{ inputs.merge-group-base != '' && 'true' || '' }}
+        run: .github/scripts/wait-in-place.sh --step "Fill the copy of every tool asset the package does not hold"
 
       # The same reading as the tool-fallback job's, over both halves of this one, and for the
       # same reason: no other arm64 job of this repository takes this reading of its runner, so
@@ -284,9 +308,10 @@ jobs:
             { echo "::error::the elan the copy served does not answer the elan-aarch64 row's version" >&2; exit 1; }
           "$proof" refusals github.com
 
-      # `always()`, because the reading a reader wants most is the one from a job that failed.
+      # `always()`, because the reading a reader wants most is the one from a job that failed;
+      # not after a failed wait, which starts no machine watch.
       - name: Report what this job ran on
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         run: .github/scripts/disk_watch.py report --state "$RUNNER_TEMP/disk-watch.json"
 
       # The proxy stops with this job, and the steps after this one must not be routed through
@@ -294,7 +319,7 @@ jobs:
       # would otherwise go through a proxy that is about to go. The rig writes the emptied variables, as it
       # wrote the proxy ones.
       - name: Stop routing this job through the fault
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         run: .github/scripts/ci-tools-proof.sh stop-fault
 
       - name: Report ci-ok when this job decides a merge-group run
@@ -304,3 +329,4 @@ jobs:
           job: tool-fallback-arm
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+          upstream: ${{ steps.wait.outputs.upstream }}

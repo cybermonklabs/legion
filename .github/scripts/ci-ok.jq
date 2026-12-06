@@ -1,5 +1,5 @@
-# ci-ok's one reading of whether `changes` selected a job, so no reading of it disagrees with
-# another.
+# ci-ok's one reading of whether `changes` selected a job, of a caller's result from its jobs, and
+# of which listed jobs are a ci.yaml job's, so no reading of any of them disagrees with another.
 #
 # `selection` is read by ci-ok.sh, the verdict ci.yaml's ci-ok job reaches over every job's result
 # and ci-ok-report.sh posts at once on a merge-group run one job's failure has decided. $map is
@@ -58,3 +58,19 @@ def request_only($job; $ro; $out; $event):
   | (($out.filter_verdicts | try (fromjson | objects) catch empty) // {}) as $verdicts
   | {selected: false, gated: ($event == "pull_request" and $output != "" and $verdicts[$output] == "true"),
      why: "it starts only on a request naming it, and this \($event) run is no request"};
+
+# `ended` is a caller's result from the conclusions of its jobs, an array, as GitHub gives a
+# caller's `needs.<caller>.result`: a job that ended in any way but success, skipped or cancelled
+# fails the caller, else a cancelled job cancels it, else one success passes it, and only jobs that
+# were all skipped skip it. ci-ok.sh takes a job's result from its `replaced` lines with it,
+# ci-ok-report.sh a job's result from the jobs the route lists under its name, and
+# ci-ok-replace-work.sh a replacement run's result for an owed job.
+def ended:
+  if any(. == "success" or . == "skipped" or . == "cancelled" | not) then "failure"
+  elif any(. == "cancelled") then "cancelled"
+  elif any(. == "success") then "success"
+  else "skipped" end;
+
+# `of_job($job)` is whether a listed job (an object with a `name`, the input) is the ci.yaml job
+# $job or one of the jobs it calls: a called workflow's jobs are listed `<caller> / <job>`.
+def of_job($job): .name == $job or (.name | startswith($job + " / "));

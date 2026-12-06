@@ -51,8 +51,9 @@ from pathlib import Path
 import yaml
 from audited_scripts import Unreadable, reading_of
 from go_build_tags import constraint_names, decode_stream, go_files, go_skips_dir, is_tag, platforms
-from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, PathsFilter,
-                            UniqueKeyLoader, events, glob_regex, merge_group_check_name, one_line, unread_filter_patterns)
+from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, PathsFilter, Router,
+                            RouterUnreadable, UniqueKeyLoader, events, glob_regex, merge_group_check_name, one_line,
+                            router, unread_filter_patterns)
 
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go cache families WORKFLOW's jobs restore.
@@ -428,6 +429,24 @@ def workflow_documents(problems: list[Annotation]) -> dict:
             continue
         documents[path] = load_repository_yaml(REPO / path) or {}
     return documents
+
+
+def read_router() -> tuple[Router | None, RouterUnreadable | None]:
+    """ci.yaml's changes job as ci.yaml reads it (workflow_paths.router), in the shape this check
+    holds it to: called, ci.yaml's job naming the file of this repository that holds the steps.
+    Each rule that reads the job's steps or outputs reads them here, never in ci.yaml's own text.
+    A refusal is returned beside the job as far as router read it (None where it found none), so
+    rule 19 reports the refusal (check_output_steps) while the other rules read the job there is."""
+    try:
+        return router(REPO / WORKFLOW, called=True, load=load_repository_yaml), None
+    except RouterUnreadable as refusal:
+        return refusal.reading, refusal
+
+
+def router_file(changes: Router | None) -> str:
+    """The file an annotation about the changes job's steps or outputs names: the one that holds
+    them, or ci.yaml where no job was found."""
+    return repository_path(changes.path) if changes else WORKFLOW
 
 
 # ---------------------------------------------------------------- go list
@@ -1171,14 +1190,16 @@ def reads_generated_file(step: dict) -> bool:
     return (step.get("with") or {}).get("filters") == GENERATED_INPUT
 
 
-def changes_quantifier(document: dict, problems: list[Annotation]) -> str:
+def changes_quantifier(changes: Router | None, problems: list[Annotation]) -> str:
     """The predicate-quantifier the changes job's paths-filter step reads the generated filters
-    under. A step that does not hand the action the generated file is rule 21's refusal and is
-    passed over here; two that read it under different quantifiers would make one filter mean two
-    things, which is refused. "" when no step reads it under one quantifier this check models."""
-    steps = filter_input_steps((document.get("jobs") or {}).get("changes") or {})
+    under, the job read as ci.yaml reads it (read_router). A step that does not hand the action the
+    generated file is rule 21's refusal and is passed over here; two that read it under different
+    quantifiers would make one filter mean two things, which is refused. "" when no step reads it
+    under one quantifier this check models."""
+    where = router_file(changes)
+    steps = filter_input_steps(changes.job if changes else {})
     if not steps:
-        problems.append(error(WORKFLOW, "no changes job with a dorny/paths-filter step"))
+        problems.append(error(where, "no changes job with a dorny/paths-filter step"))
         return ""
     declared = set()
     for step in steps:
@@ -1186,15 +1207,15 @@ def changes_quantifier(document: dict, problems: list[Annotation]) -> str:
             continue
         quantifier = str((step.get("with") or {}).get("predicate-quantifier", "some"))
         if quantifier not in PathsFilter.QUANTIFIERS:
-            problems.append(error(WORKFLOW, f"the changes job's paths-filter step {step.get('id')} has "
-                                             f"predicate-quantifier {quantifier}, which this check does not model"))
+            problems.append(error(where, f"the changes job's paths-filter step {step.get('id')} has "
+                                         f"predicate-quantifier {quantifier}, which this check does not model"))
             continue
         declared.add(quantifier)
     if len(declared) != 1:
         if declared:
-            problems.append(error(WORKFLOW, f"the changes job's paths-filter steps read {GENERATED_FILE} under "
-                                            f"predicate-quantifier {' and '.join(sorted(declared))}, so one filter of "
-                                            f"it means two things; give every such step the same quantifier"))
+            problems.append(error(where, f"the changes job's paths-filter steps read {GENERATED_FILE} under "
+                                         f"predicate-quantifier {' and '.join(sorted(declared))}, so one filter of "
+                                         f"it means two things; give every such step the same quantifier"))
         return ""
     return declared.pop()
 
@@ -1236,6 +1257,9 @@ SCOPE_STEP_ID = "scope"
 SCOPE_RUN = ".github/scripts/ci-scope.sh"
 # The paths filter step whose verdicts the outputs hand on, as each output's own value names it.
 FILTER_STEP_ID = "filter"
+# The selection base a successful changes records; no filter is selected by this SHA.
+BASE_OUTPUT = "base"
+BASE_OUTPUT_VALUE = "${{ steps.base.outputs.sha }}"
 
 
 def flag_term(name: str) -> str:
@@ -1297,16 +1321,18 @@ REQUEST_OUTPUTS = {
 }
 
 
-def handed_on(document: dict) -> set:
-    """The filters an output of the changes job hands on: every `<name>` of a
-    `steps.<a paths-filter step>.outputs.<name>` its outputs read."""
-    job = (document.get("jobs") or {}).get("changes") or {}
+def handed_on(changes: Router | None) -> set:
+    """The filters an output of the changes job hands on, the job read as ci.yaml reads it
+    (read_router): every `<name>` of a `steps.<a paths-filter step>.outputs.<name>` its outputs
+    read."""
+    job = changes.job if changes else {}
     filter_steps = {str(s.get("id", "")) for s in filter_input_steps(job)}
-    return {name for expression in (job.get("outputs") or {}).values()
+    return {name for expression in (changes.outputs if changes else {}).values()
             for step_id, name in STEP_OUTPUT_REF.findall(str(expression)) if step_id in filter_steps}
 
 
-def check_output_steps(document: dict, filters: dict, problems: list[Annotation]) -> None:
+def check_output_steps(changes: Router | None, refusal: RouterUnreadable | None, filters: dict,
+                       problems: list[Annotation]) -> None:
     """Rule 19: every `steps.<id>.outputs.<name>` an output of the changes job hands on must name
     the job's dorny/paths-filter step and a filter of the generated file. Such an output is empty
     on every run otherwise, which reads as a filter that never matched. A reference to a
@@ -1340,21 +1366,32 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     `<filter>_count` and `<filter>_files`, each other filter's count and (under list-files) files
     (src/main.ts, exportResults, at the pinned v4.0.3). The action would write two values under one
     name, and the output would hand on whichever it wrote last. GENERATE_SCRIPT's fallback file
-    also leaves out `changes`, so a job gated on a filter of that name would be skipped there."""
-    job = (document.get("jobs") or {}).get("changes") or {}
+    also leaves out `changes`, so a job gated on a filter of that name would be skipped there.
+
+    The job is read as ci.yaml reads it (read_router), in the file that holds its steps, which
+    each refusal here names. read_router's refusal is this rule's too: a changes job of ci.yaml
+    that calls no workflow file of this repository (its steps written back into ci.yaml), a called
+    file with no changes job, a `workflow_call` output that hands ci.yaml another output under its
+    name, and an output the called file hands on as none, which ci.yaml reads as empty on every
+    run. It names the file that holds the job's outputs, ci.yaml where the called file holds no
+    job."""
+    job_file = router_file(changes)
+    if refusal is not None:
+        problems.append(error(job_file, str(refusal)))
+    job = changes.job if changes else {}
     steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
     ids = [str(s.get("id", "")) for s in steps if s.get("id")]
     filter_steps = {str(s.get("id", "")): s for s in filter_input_steps(job)}
     scope = [s for s in steps if str(s.get("id", "")) == SCOPE_STEP_ID]
     if job and (len(scope) != 1 or SCOPE_STEP_ID in filter_steps
                 or str(scope[0].get("run", "")).strip() != SCOPE_RUN):
-        problems.append(error(WORKFLOW, f"the changes job has no one step of id {SCOPE_STEP_ID} that runs "
+        problems.append(error(job_file, f"the changes job has no one step of id {SCOPE_STEP_ID} that runs "
                                         f"`{SCOPE_RUN}`, the selector that writes the flag each filter-backed "
                                         f"output opens with (`{flag_term('<name>')}`): without it a scheduled "
                                         f"run and a dispatch select no job by that flag, and no request is read; "
                                         f"give the job the step \"Read what a scheduled run or a dispatch "
                                         f"selects\", after the checkout"))
-    outputs = job.get("outputs") or {}
+    outputs = changes.outputs if changes else {}
     for name in sorted(filters):
         if name == LIST_SOURCE:
             problems.append(error(GATES_DIR, f"a file of {GATES_DIR} declares a filter named {LIST_SOURCE}, and "
@@ -1372,7 +1409,7 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     if LIST_OUTPUT in outputs:
         value = squash(str(outputs[LIST_OUTPUT]))
         if value != LIST_OUTPUT_VALUE:
-            problems.append(error(WORKFLOW, f"the changes job's output {LIST_OUTPUT} is {value}, and it must be "
+            problems.append(error(job_file, f"the changes job's output {LIST_OUTPUT} is {value}, and it must be "
                                             f"exactly {LIST_OUTPUT_VALUE}: the paths filter's list of the filters "
                                             f"that matched, all on a run the scope step selects every job on and on "
                                             f"an accepted request, whose filter step is skipped, and all on a run "
@@ -1382,7 +1419,7 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
                                             f"own list"))
         generate = [s for s in steps if str(s.get("id", "")) == GENERATE_STEP_ID]
         if len(generate) != 1 or str(generate[0].get("run", "")).strip() != GENERATE_RUN:
-            problems.append(error(WORKFLOW, f"the changes job's output {LIST_OUTPUT} reads "
+            problems.append(error(job_file, f"the changes job's output {LIST_OUTPUT} reads "
                                             f"steps.{GENERATE_STEP_ID}.outputs.{EVERY_FILTER_OUTPUT}, and the job has "
                                             f"no one step of id {GENERATE_STEP_ID} that runs `{GENERATE_RUN}`, which "
                                             f"writes it, so the list is not all on a run whose filters fell open"))
@@ -1405,7 +1442,7 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     if job:
         for output, (value, why) in REQUEST_OUTPUTS.items():
             if output not in outputs:
-                problems.append(error(WORKFLOW, f"the changes job has no output {output}: give it `{output}: {value}`, "
+                problems.append(error(job_file, f"the changes job has no output {output}: give it `{output}: {value}`, "
                                                 f"the scope step's value alone, {why}"))
     exact = {FALLBACK_OUTPUT: (FALLBACK_VALUE, "the scope step's flag, or the schedule step's every_job, written "
                                                "before the checkout, so a scheduled run whose checkout or a later "
@@ -1413,6 +1450,7 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
                                                "verdict of its name"),
              VERDICTS_OUTPUT: (VERDICTS_VALUE, "the paths filter's verdicts whole, or {} on a run the scope step "
                                                "selects every job on, whose filter step is skipped"),
+             BASE_OUTPUT: (BASE_OUTPUT_VALUE, "the commit the base step finds, recorded as base_sha"),
              **{output: (value, f"the scope step's value alone, {why}")
                 for output, (value, why) in REQUEST_OUTPUTS.items()}}
     for output, expression in outputs.items():
@@ -1423,18 +1461,18 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
         if output in exact:
             want, why = exact[output]
             if text != want:
-                problems.append(error(WORKFLOW, f"the changes job's output {output} is {text}, and it must be exactly "
+                problems.append(error(job_file, f"the changes job's output {output} is {text}, and it must be exactly "
                                                 f"{want}: {why}"))
             for step_id, name in refs:
                 if (step_id in filter_steps and reads_generated_file(filter_steps[step_id]) and name not in filters
                         and text == want):
-                    problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                    problems.append(error(job_file, f"the changes job's output {output} reads "
                                                     f"steps.{step_id}.outputs.{name}, and {GENERATED_FILE} hold no "
                                                     f"filter {name}, since no file of .github/ci-gates declares one, so "
                                                     f"the output is empty on every run"))
             continue
         if not text.startswith(flag_term(output)):
-            problems.append(error(WORKFLOW, f"the changes job's output {output} does not open with its own flag "
+            problems.append(error(job_file, f"the changes job's output {output} does not open with its own flag "
                                             f"`{flag_term(output)}`, so a scheduled run and a dispatch whose scope step "
                                             f"turns {output} on do not select its job by it, and an older term in its "
                                             f"place (the every-job term `${{{{ steps.{SCOPE_STEP_ID}.outputs.every_job && "
@@ -1444,40 +1482,40 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
                                             f"does"))
         for step_id, name in refs:
             if step_id not in ids:
-                problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                problems.append(error(job_file, f"the changes job's output {output} reads "
                                                 f"steps.{step_id}.outputs.{name}, and the job has no step {step_id}, "
                                                 f"so the output is empty on every run"))
             elif step_id == SCOPE_STEP_ID and step_id not in filter_steps:
                 if name != output:
-                    problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                    problems.append(error(job_file, f"the changes job's output {output} reads "
                                                     f"steps.{SCOPE_STEP_ID}.outputs.{name}, which is not its own flag: "
                                                     f"an output reads the scope step's output of its own name alone, "
                                                     f"so a run that step selects another job on (every_job's, or the "
                                                     f"release comparison's two_builds_alone) does not select "
                                                     f"{output}'s job beside it"))
             elif step_id == SCHEDULE_STEP_ID and step_id not in filter_steps:
-                problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                problems.append(error(job_file, f"the changes job's output {output} reads "
                                                 f"steps.{SCHEDULE_STEP_ID}.outputs.{name}, which only "
                                                 f"{FALLBACK_OUTPUT} may read, as `{FALLBACK_VALUE}`: the schedule step "
                                                 f"writes every_job on every scheduled run, before the checkout, for the "
                                                 f"two fallbacks alone"))
             elif step_id not in filter_steps:
-                problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                problems.append(error(job_file, f"the changes job's output {output} reads "
                                                 f"steps.{step_id}.outputs.{name}, and step {step_id} is no "
                                                 f"dorny/paths-filter step of the job, so it writes no filter's verdict "
                                                 f"and the output is empty on every run"))
             elif name != output:
-                problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                problems.append(error(job_file, f"the changes job's output {output} reads "
                                                 f"steps.{step_id}.outputs.{name}, another filter's verdict: an output "
                                                 f"reads the filter of its own name, the one its flag stands for, so the "
                                                 f"scope step and the paths filter turn on the same job by it"))
             elif reads_generated_file(filter_steps[step_id]) and name not in filters:
-                problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                problems.append(error(job_file, f"the changes job's output {output} reads "
                                                 f"steps.{step_id}.outputs.{name}, and {GENERATED_FILE} hold no filter "
                                                 f"{name}, since no file of .github/ci-gates declares one, so the output "
                                                 f"is empty on every run"))
         if not any(step_id in filter_steps and name == output for step_id, name in refs):
-            problems.append(error(WORKFLOW, f"the changes job's output {output} reads no verdict of its own filter, "
+            problems.append(error(job_file, f"the changes job's output {output} reads no verdict of its own filter, "
                                             f"steps.{FILTER_STEP_ID}.outputs.{output}, so it is true only on a run whose "
                                             f"scope step turns it on and false on every pull request and merge group; "
                                             f"give it the filter it stands for after its flag"))
@@ -1487,12 +1525,12 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
         later = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith(CHECKOUT_ACTIONS)]
         if (len(schedule) != 1 or "if" in steps[schedule[0]]
                 or str(steps[schedule[0]].get("run", "")).strip() != SCHEDULE_RUN):
-            problems.append(error(WORKFLOW, f"the changes job holds {len(schedule)} step(s) with id {SCHEDULE_STEP_ID}, "
+            problems.append(error(job_file, f"the changes job holds {len(schedule)} step(s) with id {SCHEDULE_STEP_ID}, "
                                             f"and must hold exactly one, with no `if:` and `run: {SCHEDULE_RUN}`: it "
                                             f"writes the every_job that {FALLBACK_OUTPUT} reads on a scheduled run "
                                             f"alone"))
         elif not ref or ref[0] > schedule[0] or any(i < schedule[0] for i in later):
-            problems.append(error(WORKFLOW, f"the changes job's step {SCHEDULE_STEP_ID} must stand after its step "
+            problems.append(error(job_file, f"the changes job's step {SCHEDULE_STEP_ID} must stand after its step "
                                             f"{REF_STEP_ID} and before its .git cache restore and its checkout "
                                             f"({', '.join(CHECKOUT_ACTIONS)}): a ref step that failed skips it, as it "
                                             f"skipped the scope step there, and a scheduled run whose restore or "
@@ -1569,7 +1607,7 @@ def gated_filters(condition: str) -> list:
     none of ci-ok's classes, ci-ok.sh fails its result, and check_ci_ok refuses it. A job
     CI_OK_EXEMPT names, as dispatch-references is, is outside that reading."""
     tested = NOT_TRUE_REF.sub("", condition)
-    return ([name for name in GATE_REF.findall(tested) if name != LIST_OUTPUT and name not in REQUEST_OUTPUTS]
+    return ([name for name in GATE_REF.findall(tested) if name not in (LIST_OUTPUT, BASE_OUTPUT) and name not in REQUEST_OUTPUTS]
             + LIST_GATE.findall(condition))
 
 
@@ -2200,6 +2238,16 @@ ENV_ALLOWED = frozenset({
     # stays within. Every job whose steps call GitHub's API sets it in its own env, the jobs that
     # run go commands among them, and around_job reads a job's env. go reads it nowhere.
     "JOB_TIMEOUT_MINUTES",
+    # The env of the wait step of each browser leg of dispatch-browser.yaml and of the two tool
+    # fallbacks, which .github/scripts/wait-in-place.sh reads: STEP_TIMEOUT_MINUTES, the step's
+    # timeout-minutes, which the wait's own limit stays within; WAIT_CHECK_RUN_ID, the job's own
+    # check run; WAIT_MERGE_GROUP_WORK, BASE_SHA and HEAD_REF, which say whether the run may carry
+    # the marker of a producer cancelled from outside and what the classifier reads (HEAD_SHA is
+    # above); and WAIT_IN_PLACE_PRODUCERS, a fallback's producer jobs. The multiprocess, embedder
+    # and visual jobs run go commands, and around_job reads the env of every step of a job. go
+    # reads none of them.
+    "BASE_SHA", "HEAD_REF", "STEP_TIMEOUT_MINUTES", "WAIT_CHECK_RUN_ID", "WAIT_IN_PLACE_PRODUCERS",
+    "WAIT_MERGE_GROUP_WORK",
     "LEGION_E2E", "LEGION_E2E_DISPATCH_STACK", "LEGION_E2E_ENVOY_STACK", "LEGION_E2E_PG_DSN",
     # Where a live test writes its evidence: the daemon's own log file, and the step-models
     # chain's directory. The chain writes its records, transcripts, captures and verdicts to that
@@ -2523,21 +2571,22 @@ def check_script_steps(data, units: list, caller_jobs: dict, inputs_of: dict,
                     problems.append(error(path, f"{where} runs {script}, {reason}"))
 
 
-def check_table(documents: dict, data, files: set, problems: list[Annotation]) -> dict:
+def check_table(documents: dict, changes: Router | None, data, files: set, problems: list[Annotation]) -> dict:
     """The table must say what ci.yaml says: every gate a filter the changes job hands on to a
     real job, every go command a job's run: steps start listed, every pin and citation still
     found. `documents` is
     ci.yaml and every workflow its jobs call (workflow_documents), since a gate's job may hold
     its steps in a called file: the caller job in ci.yaml keeps the id and the `if:`, so the
     filter test is read off ci.yaml, and the steps are read off that file, which step_holders
-    pairs back with the ci.yaml job that runs them. Returns, per
+    pairs back with the ci.yaml job that runs them. `changes` is the changes job as ci.yaml reads
+    it (read_router), whose outputs are what a needs.changes.outputs.<name> reads. Returns, per
     filter, each claimed command it does not reduce: (Run, the command as the job runs it, why)."""
     caller_jobs = documents[WORKFLOW].get("jobs") or {}
     gates = {g.filter: g for g in data.GATES}
     excluded = dict(data.EXCLUDED)
-    outputs = handed_on(documents[WORKFLOW])
+    outputs = handed_on(changes)
     # Every output the changes job writes, by name: what a needs.changes.outputs.<name> can read.
-    changes_outputs = set(((caller_jobs.get("changes") or {}).get("outputs")) or {})
+    changes_outputs = set(changes.outputs if changes else {})
     for name in sorted(set(gates) & set(excluded)):
         problems.append(error(GATES_DIR, f"{name} is both a gate and EXCLUDED"))
     # What each called file's conditions gate on, which is the caller's to say: a condition of
@@ -2599,7 +2648,7 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
     # A step that reads its filter out of the list of matched filters has it handed on by that
     # list, which names every filter of the generated file that matched (rule 19 holds the output
     # to its one value): only a gate read as an output of its own needs that output.
-    list_output = LIST_OUTPUT in (((caller_jobs.get("changes") or {}).get("outputs")) or {})
+    list_output = LIST_OUTPUT in changes_outputs
     for g in data.GATES:
         via_list = list_output and bool(g.step) and any(
             step_matches(s, g.step) and g.filter in LIST_GATE.findall(
@@ -2918,7 +2967,7 @@ EXEMPT_LIST = "CI_OK_EXEMPT"
 # ENV_ALLOWED above reads the same key.
 
 
-def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
+def check_ci_ok(documents: dict, changes: Router | None, problems: list[Annotation]) -> None:
     """ci-ok.sh fails a job its classes say `changes` selected unless the job succeeded, and
     ci-ok-report.sh reads every selected job's result for the verdict it posts. Both take the
     classes from ci-ok-classes.jq, which reads each job's class off its own if: and leaves
@@ -2946,7 +2995,9 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
     steps to a called file keeps its caller here, which is the job ci-ok's verdict needs and the
     one the report step of the called file names. What that called file owes is checked from here
     all the same, through the caller's `uses:`, read out of the document set main() loaded: the
-    report step that ends each of its jobs the caller runs (called_job_owners), below."""
+    report step that ends each of its jobs the caller runs (called_job_owners), below. The output
+    the verdict's name reads, and the step that writes it, are read off the changes job as ci.yaml
+    reads it (`changes`, read_router), in the file that holds it."""
     # Imported here, not at the top: the harnesses that copy this module into a tree of their own
     # run no check of ci.yaml's verdict and copy no reader of its classes.
     import ci_ok_classes
@@ -3028,21 +3079,22 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                                             f"after the hold step, which must end the job, and not on a skip run, whose "
                                             f"verdict is another run's and must set none of that run's ci-ok"))
     # The output the name and the reconcile step read, and the one step that writes it.
-    changes = jobs.get("changes") or {}
-    have_output = (changes.get("outputs") or {}).get(REF_OUTPUT)
+    job_file = router_file(changes)
+    have_output = (changes.outputs if changes else {}).get(REF_OUTPUT)
     why_shell = ("the shell's `=` is case-sensitive, where an expression's `==` and `!=` ignore case and read "
                  "refs/heads/Main as main")
     if str(have_output) != REF_OUTPUT_VALUE:
         carried = f"has no output {REF_OUTPUT}" if have_output is None else \
             f"carries `{REF_OUTPUT}: {squash(str(have_output))}`"
-        problems.append(error(WORKFLOW, f"the changes job {carried}: give it `{REF_OUTPUT}: {REF_OUTPUT_VALUE}`, the "
+        problems.append(error(job_file, f"the changes job {carried}: give it `{REF_OUTPUT}: {REF_OUTPUT_VALUE}`, the "
                                         f"output job {VERDICT_JOB}'s name and its step \"{RECONCILE_STEP}\" read to tell "
                                         f"a dispatch of exactly refs/heads/main from one of any other ref"))
-    ref_steps = [s for s in changes.get("steps") or [] if isinstance(s, dict) and s.get("id") == REF_STEP_ID]
+    ref_steps = [s for s in (changes.job if changes else {}).get("steps") or []
+                 if isinstance(s, dict) and s.get("id") == REF_STEP_ID]
     exact = (len(ref_steps) == 1 and ref_steps[0].get("name") == REF_STEP_NAME and "if" not in ref_steps[0]
              and str(ref_steps[0].get("run", "")).strip() == REF_STEP_RUN)
     if not exact:
-        problems.append(error(WORKFLOW, f"the changes job holds {len(ref_steps)} step(s) with id {REF_STEP_ID}, and "
+        problems.append(error(job_file, f"the changes job holds {len(ref_steps)} step(s) with id {REF_STEP_ID}, and "
                                         f"must hold exactly one, named \"{REF_STEP_NAME}\", with no `if:` and `run: "
                                         f"{REF_STEP_RUN}`: it is what writes {REF_OUTPUT}, and {why_shell}"))
     for check in REQUIRED_CHECKS:
@@ -4344,12 +4396,15 @@ def check() -> int:
     import ci_workflow_rules as rules
     import ci_report_rule
 
-    quantifier = changes_quantifier(document, problems)
+    # The changes job as ci.yaml reads it, in the file its call names: every rule that reads the
+    # job's steps or outputs reads them there, and rule 19 reports a refusal.
+    changes, refusal = read_router()
+    quantifier = changes_quantifier(changes, problems)
     files = repo_files()
     expander = Expander(files)
     # Every rule that decides what a filter is computed from runs in each mode: a go command no
     # Run claims, or a pin its step no longer holds, leaves what its job reads unknown.
-    unreduced = check_table(documents, data, set(files), problems)
+    unreduced = check_table(documents, changes, data, set(files), problems)
     session = EARLY or Session()
     # The listed blocks need the workspace's node_modules and Bun, which the changes job installs
     # and the ci-filters job does not: only the generation lists them. No rule of the check reads
@@ -4411,11 +4466,11 @@ def check() -> int:
               f"{sum(len(c.negations) for c in computed.values())} `!` patterns")
         return 0
 
-    check_ci_ok(documents, problems)
+    check_ci_ok(documents, changes, problems)
     # Rule 22: a harness's gate reads every script the harness links, sources or imports.
     report += check_harness_reads(data, gate_files, problems)
     check_called_jobs(documents, problems)
-    check_output_steps(document, filters, problems)
+    check_output_steps(changes, refusal, filters, problems)
     check_filter_inputs(rules.directory_workflows(), problems)
     rules.check_push_conditions(documents, problems)
     rules.check_rerun_guard(document, problems)

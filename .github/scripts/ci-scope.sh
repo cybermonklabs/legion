@@ -13,8 +13,9 @@
 # A flag is an output of changes whose expression opens with its own scope output's term,
 # `${{ steps.scope.outputs.<name> && 'true' || ` (tool_fallback's also reads the schedule step:
 # `${{ (steps.scope.outputs.tool_fallback || steps.schedule.outputs.every_job) && 'true' || `), and
-# reads its own filter, `steps.filter.outputs.<name>`. They are read off ci.yaml by
-# `.github/scripts/ci-job-graph.jq#flags`, so no list of outputs is written twice. It writes:
+# reads its own filter, `steps.filter.outputs.<name>`. They are read off the changes job's outputs,
+# in the file ci.yaml's changes job calls, by `.github/scripts/ci-job-graph.jq#flags`, so no list
+# of outputs is written twice. It writes:
 #   - a scheduled run, and a dispatch of exactly refs/heads/main (the ref step's IS_MAIN): every flag
 #     `true`, matched_filters=all and every_job=true. On main a request's inputs are not read, and a
 #     notice says so;
@@ -69,8 +70,8 @@
 # (for gh-read.sh's wait), and the runner's GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA,
 # GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER, GITHUB_OUTPUT and GITHUB_EVENT_PATH (a dispatch's
 # replaces-run and attempt, which it reads there alone, and a pull request's payload), and on a
-# pull request its GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT. It reads .github/workflows/ci.yaml and
-# .github/wait-in-place-producers.yaml under its working directory.
+# pull request its GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT. It reads .github/workflows/ci.yaml, the
+# file its changes job calls, and .github/wait-in-place-producers.yaml under its working directory.
 #
 # Run from the checkout's root, as the step runs it: .github/scripts/ci-scope.sh
 # Its tests are in ci-scope.test.sh.
@@ -104,8 +105,16 @@ values() {
 }
 
 workflow=$(yq -o=json '.' .github/workflows/ci.yaml)
+# The outputs of changes as ci.yaml reads them: those of the changes job of the file its changes
+# job calls, by its `uses:`, or its own while it holds its steps.
+uses=$(jq -r '.jobs.changes.uses // ""' <<<"$workflow")
+case $uses in
+  ./.github/workflows/*) changes_outputs=$(yq -o=json '.jobs.changes.outputs // {}' "${uses#./}") ;;
+  *) changes_outputs=$(jq -c '.jobs.changes.outputs // {}' <<<"$workflow") ;;
+esac
 # The flags of changes, in the file's order.
-flags=$(jq -c -L "$script_dir" 'include "ci-job-graph"; {workflow: .} | flags' <<<"$workflow")
+flags=$(jq -c -L "$script_dir" --argjson outputs "$changes_outputs" \
+  'include "ci-job-graph"; {workflow: ., changes_outputs: $outputs} | flags' <<<"$workflow")
 
 if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && [ "$IS_MAIN" = true ]; then
   echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main" >&2
@@ -140,9 +149,9 @@ if ! jq -e --arg job "$JOB" '.jobs | has($job)' <<<"$workflow" > /dev/null; then
 fi
 
 producers=$(yq -o=json '.' .github/wait-in-place-producers.yaml)
-printf -v document '{"workflow": %s, "producers": %s}' "$workflow" "$producers"
-# graph <jq argument>... <program>: the program run over the workflow and the producers file, with
-# ci-job-graph.jq's functions.
+printf -v document '{"workflow": %s, "changes_outputs": %s, "producers": %s}' "$workflow" "$changes_outputs" "$producers"
+# graph <jq argument>... <program>: the program run over the workflow, the changes job's outputs and
+# the producers file, with ci-job-graph.jq's functions.
 graph() {
   jq -L "$script_dir" "${@:1:$#-1}" "include \"ci-job-graph\"; ${!#}" <<<"$document"
 }

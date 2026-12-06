@@ -24,10 +24,10 @@
 #     merge_group, its head_branch this ref's branch and its head_sha GITHUB_SHA, which the checkout
 #     is too;
 #   - it lists exactly one unexpired artifact merge-group-work, whose zip holds merge-group-work.json:
-#     a JSON object whose head_sha is GITHUB_SHA, whose base_sha and event_base_sha are each 40
-#     lower-case hexadecimal characters, and whose changes.result is a string, with
-#     changes.outputs an object of strings exactly when that result is success (the record of
-#     INFRA-7845's plan, "The record");
+#     a JSON object whose head_sha is GITHUB_SHA and event_base_sha a lowercase 40-digit SHA.
+#     A successful router has base_source changes-outputs and a committed base_sha; a lost router
+#     has changes-base and a committed SHA, or none and JSON null. Only a lost job=changes may use
+#     none. Missing/unknown provenance, wrong JSON types and inconsistent router states are refused;
 #   - job is a job id of ci.yaml other than ci-ok;
 #   - the run's jobs (`jobs?filter=latest`, every page, one JSON array, INFRA-7845's jobs file) hold
 #     a job of that work which `.github/scripts/ci-ok-replace.sh classify <jobs file> <name>` classes
@@ -41,8 +41,11 @@
 #   - merge_group_base, the record's base_sha, the base the group's own changes selected against,
 #     and merge_group_event_base, its event_base_sha, the event's merge_group.base_sha; its being set
 #     marks the run as merge-group work, and the group's head is the run's own commit;
-#   - job=changes: those two alone, so the paths filter runs over base_sha..head_sha, as the
-#     group's run of that range would;
+#   - job=changes with a committed base: those two alone, so the paths filter runs over the
+#     recorded range. Explicit none instead freezes one new canonical choice, then enables every
+#     required merge-group flag and step gate with matched_filters=all, without diff selection.
+#     The original manifest stays null. replacement_base and replacement_main record the new
+#     choice separately, before any marker or work output; a notice records both in the run log.
 #   - job=<J>: requested_jobs, J and its consumers (ci-job-graph.jq's consumers) as a JSON list; each
 #     flag that the `if:` of one of them tests, and each step gate, written true only where its
 #     recorded value is 'true'; and the recorded matched_filters. No other output.
@@ -121,16 +124,31 @@ fi
 jq -e 'type == "object"' <<<"$record" > /dev/null 2>&1 || refuse "run $replaces's merge-group-work.json is no JSON object"
 record_fields=$(jq -r '[.head_sha, .base_sha, .event_base_sha] | map(. // "" | tostring) | join("\u001f")' <<<"$record")
 IFS=$'\x1f' read -r record_head base event_base <<<"$record_fields"
-[ "$record_head" = "$GITHUB_SHA" ] || refuse "the record's head_sha $record_head is not this run's commit $GITHUB_SHA"
-[[ $base =~ $sha_shape ]] || refuse "the record's base_sha $base is not 40 lower-case hexadecimal characters"
-[[ $event_base =~ $sha_shape ]] ||
+jq -e --arg head "$GITHUB_SHA" '.head_sha | type == "string" and . == $head' <<<"$record" > /dev/null ||
+  refuse "the record's head_sha $record_head is not this run's commit $GITHUB_SHA as a JSON string"
+jq -e --arg shape "$sha_shape" '.event_base_sha | type == "string" and test($shape)' <<<"$record" > /dev/null ||
   refuse "the record's event_base_sha $event_base is not 40 lower-case hexadecimal characters"
+# Validate types before shell extraction can turn a number or another JSON value into text.
+jq -e --arg shape "$sha_shape" '.base_sha == null or (.base_sha | type == "string" and test($shape))' \
+  <<<"$record" > /dev/null ||
+  refuse "the record's base_sha $base is not JSON null or 40 lower-case hexadecimal characters"
 jq -e '(.changes.result | type == "string") and ((.changes.result == "success")
     == (.changes.outputs | type == "object" and all(.[]; type == "string")))' <<<"$record" > /dev/null ||
   refuse "the record's changes holds no result, or outputs other than an object of strings beside a success alone"
 result=$(jq -r '.changes.result' <<<"$record")
+source=$(jq -r '.base_source // ""' <<<"$record")
+jq -e '.base_source | type == "string" and IN("changes-outputs", "changes-base", "none")' <<<"$record" > /dev/null ||
+  refuse "the record's base_source is missing or unknown: $source"
+jq -e 'has("base_sha") and
+  (if .base_source == "none" then .base_sha == null and .changes.result != "success"
+   else (.base_sha | type == "string") and
+     ((.base_source == "changes-outputs") == (.changes.result == "success")) end)' <<<"$record" > /dev/null ||
+  refuse "the record's base_source $source, base_sha and changes.result $result are inconsistent"
 
 workflow=$(yq -o=json '.' .github/workflows/ci.yaml)
+reading=$(python3 "$script_dir/workflow_paths.py" .github/workflows/ci.yaml)
+changes_outputs=$(jq -c .outputs <<<"$reading")
+router_names=$(jq -c .names <<<"$reading")
 if [ "$JOB" = ci-ok ] || ! jq -e --arg job "$JOB" '.jobs | has($job)' <<<"$workflow" > /dev/null; then
   refuse "job $JOB is no job of ci.yaml a replacement may name: it names one job of ci.yaml other than ci-ok"
 fi
@@ -141,7 +159,7 @@ if ! gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$replaces/
 fi
 jq -s '.' "$work/jobs.lines" > "$work/jobs.json"
 producers=$(yq -o=json '.' .github/wait-in-place-producers.yaml)
-printf -v document '{"workflow": %s, "producers": %s}' "$workflow" "$producers"
+printf -v document '{"workflow": %s, "changes_outputs": %s, "producers": %s}' "$workflow" "$changes_outputs" "$producers"
 # graph <jq argument>... <program>: the program run over the workflow and the producers file, with
 # ci-job-graph.jq's functions.
 graph() {
@@ -152,7 +170,7 @@ names=$(graph -r --slurpfile jobs "$work/jobs.json" --arg job "$JOB" \
 lost=''
 while IFS= read -r name; do
   [ -n "$name" ] || continue
-  [ "$JOB" != changes ] || [ "$name" = changes ] || continue
+  [ "$JOB" != changes ] || jq -e --arg name "$name" 'index($name) != null' <<<"$router_names" > /dev/null || continue
   if ! line=$("$script_dir/ci-ok-replace.sh" classify "$work/jobs.json" "$name"); then
     refuse "ci-ok-replace.sh classify could not class $name, a job of run $replaces's work $JOB"
   fi
@@ -162,9 +180,46 @@ done <<<"$names"
   refuse "job $JOB names no work run $replaces lost: no job of it is classed outside (cancelled from outside its run, or by a lost runner)"
 [ "$JOB" = changes ] || [ "$result" = success ] ||
   refuse "the recorded changes ended $result, so only job=changes replaces the work of run $replaces"
+[ "$JOB" != changes ] || [ "$result" != success ] ||
+  refuse "the recorded changes ended success, so job=changes names no lost router"
+
+# Explicit absence is the sole new-choice path. Reuse the group's existing base rule: the
+# resolver fetches main once, pins main_sha, and deepens by that SHA, never by a later main.
+# Its origin/main ref is therefore precisely that fetched snapshot, not a second live read.
+if [ "$source" = none ]; then
+  if ! base=$("$script_dir/edited-migrations-base.sh"); then
+    refuse "could not resolve the canonical change base for lost changes of run $replaces"
+  fi
+  if ! snapshot=$(git rev-parse refs/remotes/origin/main) ||
+    [[ ! $base =~ $sha_shape || ! $snapshot =~ $sha_shape ]]; then
+    refuse "could not resolve the canonical base and fetched main snapshot as commit SHAs"
+  fi
+  # Record separately from the downloaded manifest. A failed local write or output write exposes
+  # no replacement marker or work flag. Rename only the replacement's own completed choice.
+  if ! choice=$(mktemp "${RUNNER_TEMP:?}/ci-replacement-choice.XXXXXX") ||
+    ! jq -n --arg base "$base" --arg main "$snapshot" --arg head "$GITHUB_SHA" --arg run "$replaces" \
+      '{base_sha: $base, main_sha: $main, head_sha: $head, replaces_run: $run}' > "$choice" ||
+    ! mv "$choice" "$RUNNER_TEMP/ci-replacement-choice.json" ||
+    ! put replacement_base "$base" || ! put replacement_main "$snapshot"; then
+    refuse "could not record the canonical base and fetched main snapshot for run $replaces"
+  fi
+  echo "::notice title=ci replacement choice::base_sha=$base main_sha=$snapshot head_sha=$GITHUB_SHA replaces_run=$replaces"
+  # Classification is shared with ci-ok, so request-only, pull-request-only and exempt jobs
+  # cannot enter this set merely because their flags exist. Include every required step gate.
+  classes=$(jq -f "$script_dir/ci-ok-classes.jq" <<<"$workflow")
+  flags=$(graph -c 'flags')
+  writes=$(graph -r --argjson classes "$classes" --argjson flags "$flags" '
+    ($classes.selected_by | to_entries | map(select(.key | IN($classes.pull_request_only[]) | not)) | map(.value)) as $selected
+    | ($classes.always_run + ($classes.selected_by | keys) - $classes.pull_request_only) as $required
+    | ($selected + [step_gates($flags) | to_entries[] | select(any(.value[]; IN($required[]))) | .key])
+    | unique[]')
+  for flag in $writes; do put "$flag" true; done
+  put matched_filters all
+  put every_job true
+fi
 
 if [ "$JOB" != changes ]; then
-  flags=$(jq -c -L "$script_dir" 'include "ci-job-graph"; {workflow: .} | flags' <<<"$workflow")
+  flags=$(graph -c 'flags')
   members=$(graph -c --arg job "$JOB" '[$job] + consumers($job)')
   # Each flag the `if:` of a member tests, and each step gate, written only where recorded true.
   writes=$(graph -r --argjson flags "$flags" --argjson members "$members" --argjson record "$record" '
@@ -179,4 +234,4 @@ if [ "$JOB" != changes ]; then
 fi
 put merge_group_base "$base"
 put merge_group_event_base "$event_base"
-echo "::notice title=ci replacement::accepted job=$(escaped "$JOB"), replacing run $replaces's lost $(escaped "$lost"), attempt $(escaped "$attempt"), over the recorded base $base"
+echo "::notice title=ci replacement::accepted job=$(escaped "$JOB"), replacing run $replaces's lost $(escaped "$lost"), attempt $(escaped "$attempt"), over base $base (base_source=$source)"

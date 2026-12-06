@@ -999,6 +999,45 @@ check "succeeds" "$(succeeded)"
 check "writes same_head_run=$other" "$(is "$(skip_written)" "$other")"
 check "a notice names that run" "$(annotation notice "$other")"
 
+# The router's job is named by its API leaf once its steps live in ci-job-ci-filters.yaml, where
+# GitHub names it `changes / changes`, as workflow_paths.py's router reading names it beside the
+# flat historical `changes` the cases above keep. The other leaf of that call,
+# `changes / ci-filters`, is skipped on every run and is never the router.
+leaf_names='map(if .name == "changes" then .name = "changes / changes" else . end)
+  + [{run_id: .[0].run_id, name: "changes / ci-filters", status: "completed", conclusion: "skipped"}]'
+echo "case: S5b, a skip run at H whose router is the extracted leaf changes / changes, completed: no skip"
+# Negative control: the same answers with the router leaf under a name the reading does not give,
+# as a reader of the flat name alone sees changes / changes: no completed changes, so it skips.
+begin_same s5b
+at_head "$(a_run "$other" "$H" completed "$(at -900)")"
+jobs_of "$other" jobs-skip.json "$leaf_names"
+run_mode same-head
+s5b=$(all_true "$(succeeded)" "$(is "$(skip_written)" "")")
+check "succeeds and writes no same_head_run" "$s5b"
+jq 'map(if .name == "changes / changes" then .name = "changes (extracted)" else . end)' "$c/answers/jobs-$other.json" \
+  > "$c/answers/flat.json" && mv "$c/answers/flat.json" "$c/answers/jobs-$other.json"
+run_mode same-head
+check "negative control: a router of another name is not completed, so the run is skipped" \
+  "$(held "$s5b" "$(all_true "$(succeeded)" "$(is "$(skip_written)" "")")")"
+
+echo "case: S5c, a run at H in progress whose changes / changes has not completed beside its skipped changes / ci-filters: same_head_run is that run"
+# Negative control: a copy that reads every `changes / ` leaf as the router takes the completed
+# changes / ci-filters for the router and writes no same_head_run.
+begin_same s5c
+at_head "$(a_run "$other" "$H" in_progress "$(at -900)")"
+jobs_of "$other" jobs-ready.json \
+  "[.[] | select(.name == \"changes\") | .status = \"in_progress\" | .conclusion = null | .completed_at = null] | $leaf_names"
+run_mode same-head
+s5c=$(all_true "$(succeeded)" "$(is "$(skip_written)" "$other")")
+check "succeeds and writes same_head_run=$other" "$s5c"
+check "a notice names that run" "$(annotation notice "$other")"
+jq 'map(if .name == "changes / changes" then .name = "changes / later" else . end)
+  | map(if .name == "changes / ci-filters" then .name = "changes / changes" else . end)' "$c/answers/jobs-$other.json" \
+  > "$c/answers/prefix.json" && mv "$c/answers/prefix.json" "$c/answers/jobs-$other.json"
+run_mode same-head
+check "negative control: the skipped leaf read as the router completes changes, and no same_head_run is written" \
+  "$(held "$s5c" "$(all_true "$(succeeded)" "$(is "$(skip_written)" "$other")")")"
+
 echo "case: S6, the read of the runs at H refused at every attempt: no skip, the warning titled same-head read refused, and the step succeeds"
 # Negative controls (the Trace's): the copy that writes same_head_run, and the copy that fails the
 # step, on a refused read.

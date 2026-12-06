@@ -1,0 +1,1222 @@
+﻿2026-12-04T02:55:25.9423503Z Current runner version: '2.338.2'
+2026-12-04T02:55:25.9456591Z ##[group]Runner Image Provisioner
+2026-12-04T02:55:25.9458092Z Hosted Compute Agent
+2026-12-04T02:55:25.9458790Z Version: 20261111.635
+2026-12-04T02:55:25.9459697Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-04T02:55:25.9460522Z Build Date: 2026-11-11T01:49:01Z
+2026-12-04T02:55:25.9461297Z Worker ID: {a64c4988-6f88-40ff-a465-9eb58b64161d}
+2026-12-04T02:55:25.9462087Z Region: centralus
+2026-12-04T02:55:25.9462700Z Cloud: Azure
+2026-12-04T02:55:25.9463455Z ##[endgroup]
+2026-12-04T02:55:25.9465497Z ##[group]Operating System
+2026-12-04T02:55:25.9466185Z Ubuntu
+2026-12-04T02:55:25.9466954Z 24.04.5
+2026-12-04T02:55:25.9467774Z LTS
+2026-12-04T02:55:25.9468407Z ##[endgroup]
+2026-12-04T02:55:25.9469068Z ##[group]Runner Image
+2026-12-04T02:55:25.9469709Z Image: ubuntu-24.04-arm
+2026-12-04T02:55:25.9470469Z Version: 20261129.199.1
+2026-12-04T02:55:25.9471893Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261129.199/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+2026-12-04T02:55:25.9473600Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261129.199
+2026-12-04T02:55:25.9474607Z ##[endgroup]
+2026-12-04T02:55:25.9475983Z ##[group]GITHUB_TOKEN Permissions
+2026-12-04T02:55:25.9479996Z Actions: read
+2026-12-04T02:55:25.9480853Z Checks: write
+2026-12-04T02:55:25.9481427Z Contents: read
+2026-12-04T02:55:25.9482109Z Metadata: read
+2026-12-04T02:55:25.9482674Z ##[endgroup]
+2026-12-04T02:55:25.9485768Z Secret source: Actions
+2026-12-04T02:55:25.9487040Z Cache mode: write
+2026-12-04T02:55:25.9488233Z Prepare workflow directory
+2026-12-04T02:55:25.9965899Z Prepare all required actions
+2026-12-04T02:55:26.0040920Z Getting action download info
+2026-12-04T02:55:26.2313662Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-12-04T02:55:26.3440644Z Download action repository 'actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e' (SHA:b7ad1dad31e06c5925ef5d2fc7ad053ef454303e)
+2026-12-04T02:55:26.7340619Z Download action repository 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' (SHA:3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c)
+2026-12-04T02:55:27.2284305Z Uses: cybermonklabs/legion/.github/workflows/ci-job-test.yaml@refs/heads/gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1 (6e0db2eea80679b38125c53b1e5b428a8f0ea3d9)
+2026-12-04T02:55:27.2290980Z ##[group] Inputs
+2026-12-04T02:55:27.2291555Z   job: test
+2026-12-04T02:55:27.2360393Z   ci-ok-changes: {
+  "result": "success",
+  "outputs": {
+    "envoy_session_stall": "true",
+    "ref_is_main": "false",
+    "dispatch_browser_pr": "true",
+    "envoy_infra_build": "false",
+    "dispatch_two_builds_go": "true",
+    "envoy_smoke": "true",
+    "proof_sdk_offline": "false",
+    "filter_verdicts": "{\n  \"airlock_lean\": \"false\",\n  \"airlock_lean_count\": \"0\",\n  \"architecture_check_test\": \"false\",\n  \"architecture_check_test_count\": \"0\",\n  \"broker_client\": \"true\",\n  \"broker_client_count\": \"1\",\n  \"broker_multiprocess\": \"false\",\n  \"broker_multiprocess_count\": \"0\",\n  \"browser_image\": \"false\",\n  \"browser_image_count\": \"0\",\n  \"bun_test_reports_test\": \"false\",\n  \"bun_test_reports_test_count\": \"0\",\n  \"bun_test_steps_test\": \"false\",\n  \"bun_test_steps_test_count\": \"0\",\n  \"cancel_started_act_test\": \"false\",\n  \"cancel_started_act_test_count\": \"0\",\n  \"check_action_pins_test\": \"false\",\n  \"check_action_pins_test_count\": \"0\",\n  \"check_biome_tree_test\": \"false\",\n  \"check_biome_tree_test_count\": \"0\",\n  \"check_bun_version_test\": \"false\",\n  \"check_bun_version_test_count\": \"0\",\n  \"check_bun_workspace_manifests_test\": \"false\",\n  \"check_bun_workspace_manifests_test_count\": \"0\",\n  \"check_changelog_fragments_test\": \"false\",\n  \"check_changelog_fragments_test_count\": \"0\",\n  \"check_ci_filters_test\": \"false\",\n  \"check_ci_filters_test_count\": \"0\",\n  \"check_ci_images_test\": \"false\",\n  \"check_ci_images_test_count\": \"0\",\n  \"check_ci_tools_test\": \"false\",\n  \"check_ci_tools_test_count\": \"0\",\n  \"check_daemon_api_contract_test\": \"false\",\n  \"check_daemon_api_contract_test_count\": \"0\",\n  \"check_fireevent_reasons_test\": \"false\",\n  \"check_fireevent_reasons_test_count\": \"0\",\n  \"check_gh_version_test\": \"false\",\n  \"check_gh_version_test_count\": \"0\",\n  \"check_gitleaks_version_test\": \"false\",\n  \"check_gitleaks_version_test_count\": \"0\",\n  \"check_image_build_inputs_test\": \"false\",\n  \"check_image_build_inputs_test_count\": \"0\",\n  \"check_image_trigger_paths_test\": \"false\",\n  \"check_image_trigger_paths_test_count\": \"0\",\n  \"check_kept_for_one_release_test\": \"false\",\n  \"check_kept_for_one_release_test_count\": \"0\",\n  \"check_legion_release_paths_test\": \"false\",\n  \"check_legion_release_paths_test_count\": \"0\",\n  \"check_playwright_version_test\": \"false\",\n  \"check_playwright_version_test_count\": \"0\",\n  \"check_plugin_names_test\": \"false\",\n  \"check_plugin_names_test_count\": \"0\",\n  \"check_private_names_keys_test\": \"false\",\n  \"check_private_names_keys_test_count\": \"0\",\n  \"check_private_names_terms_test\": \"false\",\n  \"check_private_names_terms_test_count\": \"0\",\n  \"check_private_names_test\": \"false\",\n  \"check_private_names_test_count\": \"0\",\n  \"check_readers_place_test\": \"false\",\n  \"check_readers_place_test_count\": \"0\",\n  \"check_release_credentials_test\": \"false\",\n  \"check_release_credentials_test_count\": \"0\",\n  \"check_ts_filters_test\": \"false\",\n  \"check_ts_filters_test_count\": \"0\",\n  \"check_workflow_files_test\": \"false\",\n  \"check_workflow_files_test_count\": \"0\",\n  \"check_workflow_secrets_test\": \"false\",\n  \"check_workflow_secrets_test_count\": \"0\",\n  \"check_zod_version_test\": \"false\",\n  \"check_zod_version_test_count\": \"0\",\n  \"ci_filters\": \"true\",\n  \"ci_filters_count\": \"39\",\n  \"ci_images\": \"false\",\n  \"ci_images_count\": \"0\",\n  \"ci_ok_reconcile_test\": \"false\",\n  \"ci_ok_reconcile_test_count\": \"0\",\n  \"ci_ok_report_test\": \"false\",\n  \"ci_ok_report_test_count\": \"0\",\n  \"ci_ok_test\": \"false\",\n  \"ci_ok_test_count\": \"0\",\n  \"ci_results_private_forms_test\": \"false\",\n  \"ci_results_private_forms_test_count\": \"0\",\n  \"ci_router_carry_test\": \"false\",\n  \"ci_router_carry_test_count\": \"0\",\n  \"ci_router_outputs_test\": \"false\",\n  \"ci_router_outputs_test_count\": \"0\",\n  \"ci_tools_proof_test\": \"false\",\n  \"ci_tools_proof_test_count\": \"0\",\n  \"ci_tools_test\": \"false\",\n  \"ci_tools_test_count\": \"0\",\n  \"claude_envoy\": \"true\",\n  \"claude_envoy_count\": \"1\",\n  \"conflicts_script\": \"false\",\n  \"conflicts_script_count\": \"0\",\n  \"contracts\": \"true\",\n  \"contracts_count\": \"1\",\n  \"daemon_contract_order_test\": \"false\",\n  \"daemon_contract_order_test_count\": \"0\",\n  \"daemon_go_tests\": \"true\",\n  \"daemon_go_tests_count\": \"40\",\n  \"disk_watch_test\": \"false\",\n  \"disk_watch_test_count\": \"0\",\n  \"dispatch_browser\": \"true\",\n  \"dispatch_browser_count\": \"1\",\n  \"dispatch_browser_fetch_binaries_test\": \"false\",\n  \"dispatch_browser_fetch_binaries_test_count\": \"0\",\n  \"dispatch_browser_latest_blobs_test\": \"false\",\n  \"dispatch_browser_latest_blobs_test_count\": \"0\",\n  \"dispatch_browser_pr\": \"true\",\n  \"dispatch_browser_pr_count\": \"1\",\n  \"dispatch_browser_reading_rows_test\": \"false\",\n  \"dispatch_browser_reading_rows_test_count\": \"0\",\n  \"dispatch_browser_run_reads_test\": \"false\",\n  \"dispatch_browser_run_reads_test_count\": \"0\",\n  \"dispatch_browser_samples_test\": \"false\",\n  \"dispatch_browser_samples_test_count\": \"0\",\n  \"dispatch_browser_shard_record_test\": \"false\",\n  \"dispatch_browser_shard_record_test_count\": \"0\",\n  \"dispatch_memory\": \"false\",\n  \"dispatch_memory_count\": \"0\",\n  \"dispatch_multiprocess\": \"false\",\n  \"dispatch_multiprocess_count\": \"0\",\n  \"dispatch_references\": \"false\",\n  \"dispatch_references_count\": \"0\",\n  \"dispatch_two_builds\": \"true\",\n  \"dispatch_two_builds_count\": \"40\",\n  \"dispatch_two_builds_go\": \"true\",\n  \"dispatch_two_builds_go_count\": \"39\",\n  \"dispatch_ui\": \"true\",\n  \"dispatch_ui_count\": \"1\",\n  \"docs\": \"true\",\n  \"docs_count\": \"23\",\n  \"edited_migrations_base_test\": \"false\",\n  \"edited_migrations_base_test_count\": \"0\",\n  \"envoy_client\": \"true\",\n  \"envoy_client_count\": \"1\",\n  \"envoy_e2e_local\": \"true\",\n  \"envoy_e2e_local_count\": \"1\",\n  \"envoy_go\": \"true\",\n  \"envoy_go_count\": \"39\",\n  \"envoy_go_build\": \"true\",\n  \"envoy_go_build_count\": \"2\",\n  \"envoy_go_checks\": \"false\",\n  \"envoy_go_checks_count\": \"0\",\n  \"envoy_go_claim_model\": \"false\",\n  \"envoy_go_claim_model_count\": \"0\",\n  \"envoy_go_race\": \"false\",\n  \"envoy_go_race_count\": \"0\",\n  \"envoy_go_race_api\": \"false\",\n  \"envoy_go_race_api_count\": \"0\",\n  \"envoy_go_race_docs\": \"false\",\n  \"envoy_go_race_docs_count\": \"0\",\n  \"envoy_infra_build\": \"false\",\n  \"envoy_infra_build_count\": \"0\",\n  \"envoy_infra_go\": \"false\",\n  \"envoy_infra_go_count\": \"0\",\n  \"envoy_refill\": \"false\",\n  \"envoy_refill_count\": \"0\",\n  \"envoy_session_stall\": \"true\",\n  \"envoy_session_stall_count\": \"1\",\n  \"envoy_smoke\": \"true\",\n  \"envoy_smoke_count\": \"1\",\n  \"fetch_depth_if_shallow_test\": \"false\",\n  \"fetch_depth_if_shallow_test_count\": \"0\",\n  \"find_pr_payload_test\": \"false\",\n  \"find_pr_payload_test_count\": \"0\",\n  \"gh_read_test\": \"false\",\n  \"gh_read_test_count\": \"0\",\n  \"go_cache_working_set_test\": \"false\",\n  \"go_cache_working_set_test_count\": \"0\",\n  \"go_cpu_record_test\": \"false\",\n  \"go_cpu_record_test_count\": \"0\",\n  \"go_cpu_test\": \"false\",\n  \"go_cpu_test_count\": \"0\",\n  \"go_legs_test\": \"false\",\n  \"go_legs_test_count\": \"0\",\n  \"go_notices\": \"true\",\n  \"go_notices_count\": \"22\",\n  \"go_tagged_tests_test\": \"false\",\n  \"go_tagged_tests_test_count\": \"0\",\n  \"go_test_step_expansion_test\": \"false\",\n  \"go_test_step_expansion_test_count\": \"0\",\n  \"go_work_sum\": \"false\",\n  \"go_work_sum_count\": \"0\",\n  \"go_work_sum_test\": \"false\",\n  \"go_work_sum_test_count\": \"0\",\n  \"guide_layout\": \"true\",\n  \"guide_layout_count\": \"2\",\n  \"harness_case_times_test\": \"false\",\n  \"harness_case_times_test_count\": \"0\",\n  \"harness_pool_test\": \"false\",\n  \"harness_pool_test_count\": \"0\",\n  \"image_order_test\": \"false\",\n  \"image_order_test_count\": \"0\",\n  \"large_pr_lanes_test\": \"false\",\n  \"large_pr_lanes_test_count\": \"0\",\n  \"listener_server_change\": \"false\",\n  \"listener_server_change_count\": \"0\",\n  \"main_bypass_check_test\": \"false\",\n  \"main_bypass_check_test_count\": \"0\",\n  \"merge_group_cancels_test\": \"false\",\n  \"merge_group_cancels_test_count\": \"0\",\n  \"merge_window_image\": \"false\",\n  \"merge_window_image_count\": \"0\",\n  \"mirror_ci_images_test\": \"false\",\n  \"mirror_ci_images_test_count\": \"0\",\n  \"mirror_ci_tools_test\": \"false\",\n  \"mirror_ci_tools_test_count\": \"0\",\n  \"pi_envoy\": \"true\",\n  \"pi_envoy_count\": \"1\",\n  \"pi_legion\": \"true\",\n  \"pi_legion_count\": \"27\",\n  \"pi_legion_build\": \"true\",\n  \"pi_legion_build_count\": \"1\",\n  \"pi_shared\": \"true\",\n  \"pi_shared_count\": \"1\",\n  \"plugin_pack\": \"true\",\n  \"plugin_pack_count\": \"26\",\n  \"postgres_service_settings_test\": \"false\",\n  \"postgres_service_settings_test_count\": \"0\",\n  \"priority_conflicts_test\": \"false\",\n  \"priority_conflicts_test_count\": \"0\",\n  \"private_names_port\": \"true\",\n  \"private_names_port_count\": \"22\",\n  \"private_names_sweep_test\": \"false\",\n  \"private_names_sweep_test_count\": \"0\",\n  \"proof_sdk_offline\": \"false\",\n  \"proof_sdk_offline_count\": \"0\",\n  \"race_memory_test\": \"false\",\n  \"race_memory_test_count\": \"0\",\n  \"red_at_base_test\": \"false\",\n  \"red_at_base_test_count\": \"0\",\n  \"release_bump_test\": \"false\",\n  \"release_bump_test_count\": \"0\",\n  \"release_push_test\": \"false\",\n  \"release_push_test_count\": \"0\",\n  \"repo_paths_test\": \"false\",\n  \"repo_paths_test_count\": \"0\",\n  \"select_e2e_proofs_test\": \"false\",\n  \"select_e2e_proofs_test_count\": \"0\",\n  \"sessions_script\": \"false\",\n  \"sessions_script_count\": \"0\",\n  \"step_models_chain\": \"true\",\n  \"step_models_chain_count\": \"25\",\n  \"test\": \"true\",\n  \"test_count\": \"1\",\n  \"test_fixtures\": \"false\",\n  \"test_fixtures_count\": \"0\",\n  \"testcontainers_links_test\": \"false\",\n  \"testcontainers_links_test_count\": \"0\",\n  \"text_checks\": \"true\",\n  \"text_checks_count\": \"42\",\n  \"tool_fallback\": \"false\",\n  \"tool_fallback_count\": \"0\",\n  \"tooling_checks\": \"true\",\n  \"tooling_checks_count\": \"4\",\n  \"typecheck\": \"true\",\n  \"typecheck_count\": \"39\",\n  \"worker_image\": \"true\",\n  \"worker_image_count\": \"39\",\n  \"workflow_paths_test\": \"false\",\n  \"workflow_paths_test_count\": \"0\",\n  \"changes\": \"[\\\"broker_client\\\",\\\"ci_filters\\\",\\\"claude_envoy\\\",\\\"contracts\\\",\\\"daemon_go_tests\\\",\\\"dispatch_browser\\\",\\\"dispatch_browser_pr\\\",\\\"dispatch_two_builds\\\",\\\"dispatch_two_builds_go\\\",\\\"dispatch_ui\\\",\\\"docs\\\",\\\"envoy_client\\\",\\\"envoy_e2e_local\\\",\\\"envoy_go\\\",\\\"envoy_go_build\\\",\\\"envoy_session_stall\\\",\\\"envoy_smoke\\\",\\\"go_notices\\\",\\\"guide_layout\\\",\\\"pi_envoy\\\",\\\"pi_legion\\\",\\\"pi_legion_build\\\",\\\"pi_shared\\\",\\\"plugin_pack\\\",\\\"private_names_port\\\",\\\"step_models_chain\\\",\\\"test\\\",\\\"text_checks\\\",\\\"tooling_checks\\\",\\\"typecheck\\\",\\\"worker_image\\\"]\"\n}",
+    "typecheck": "true",
+    "daemon_go_tests": "true",
+    "step_models_chain": "true",
+    "matched_filters": "[\"broker_client\",\"ci_filters\",\"claude_envoy\",\"contracts\",\"daemon_go_tests\",\"dispatch_browser\",\"dispatch_browser_pr\",\"dispatch_two_builds\",\"dispatch_two_builds_go\",\"dispatch_ui\",\"docs\",\"envoy_client\",\"envoy_e2e_local\",\"envoy_go\",\"envoy_go_build\",\"envoy_session_stall\",\"envoy_smoke\",\"go_notices\",\"guide_layout\",\"pi_envoy\",\"pi_legion\",\"pi_legion_build\",\"pi_shared\",\"plugin_pack\",\"private_names_port\",\"step_models_chain\",\"test\",\"text_checks\",\"tooling_checks\",\"typecheck\",\"worker_image\"]",
+    "browser_image": "false",
+    "pi_legion": "true",
+    "envoy_infra_go": "false",
+    "listener_server_change": "false",
+    "plugin_pack": "true",
+    "private_names_port": "true",
+    "contracts": "true",
+    "pi_legion_build": "true",
+    "envoy_go_claim_model": "false",
+    "envoy_go_race_docs": "false",
+    "dispatch_two_builds": "true",
+    "airlock_lean": "false",
+    "test": "true",
+    "tooling_checks": "true",
+    "sessions_script": "false",
+    "worker_image": "true",
+    "merge_window_image": "false",
+    "test_fixtures": "false",
+    "pi_envoy": "true",
+    "envoy_refill": "false",
+    "broker_client": "true",
+    "pi_shared": "true",
+    "dispatch_ui": "true",
+    "claude_envoy": "true",
+    "envoy_go": "true",
+    "envoy_go_build": "true",
+    "envoy_go_checks": "false",
+    "text_checks": "true",
+    "envoy_client": "true",
+    "envoy_go_race": "false",
+    "envoy_go_race_api": "false",
+    "dispatch_memory": "false",
+    "dispatch_multiprocess": "false",
+    "broker_multiprocess": "false",
+    "ci_filters": "true",
+    "tool_fallback": "false",
+    "dispatch_browser": "true",
+    "envoy_e2e_local": "true",
+    "go_notices": "true",
+    "ci_images": "false",
+    "docs": "true",
+    "conflicts_script": "false",
+    "dispatch_references": "false"
+  }
+}
+2026-12-04T02:55:27.2416083Z   changes-result: success
+2026-12-04T02:55:27.2419276Z   matched-filters: ["broker_client","ci_filters","claude_envoy","contracts","daemon_go_tests","dispatch_browser","dispatch_browser_pr","dispatch_two_builds","dispatch_two_builds_go","dispatch_ui","docs","envoy_client","envoy_e2e_local","envoy_go","envoy_go_build","envoy_session_stall","envoy_smoke","go_notices","guide_layout","pi_envoy","pi_legion","pi_legion_build","pi_shared","plugin_pack","private_names_port","step_models_chain","test","text_checks","tooling_checks","typecheck","worker_image"]
+2026-12-04T02:55:27.2422201Z ##[endgroup]
+2026-12-04T02:55:27.2422652Z Complete job name: test / test
+2026-12-04T02:55:27.3939364Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-12-04T02:55:27.3940896Z with:
+2026-12-04T02:55:27.3941528Z   persist-credentials: false
+2026-12-04T02:55:27.3942394Z   repository: cybermonklabs/legion
+2026-12-04T02:55:27.3946396Z   token: ***
+2026-12-04T02:55:27.3947111Z   ssh-strict: true
+2026-12-04T02:55:27.3948113Z   ssh-user: git
+2026-12-04T02:55:27.3948699Z   clean: true
+2026-12-04T02:55:27.3949439Z   sparse-checkout-cone-mode: true
+2026-12-04T02:55:27.3950107Z   fetch-depth: 1
+2026-12-04T02:55:27.3950792Z   fetch-tags: false
+2026-12-04T02:55:27.3951459Z   show-progress: true
+2026-12-04T02:55:27.3952046Z   lfs: false
+2026-12-04T02:55:27.3952689Z   submodules: false
+2026-12-04T02:55:27.3953294Z   set-safe-directory: true
+2026-12-04T02:55:27.3953973Z   allow-unsafe-pr-checkout: false
+2026-12-04T02:55:27.3955236Z env:
+2026-12-04T02:55:27.3955909Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:27.3956724Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:27.3957797Z ##[endgroup]
+2026-12-04T02:55:27.4917876Z Syncing repository: cybermonklabs/legion
+2026-12-04T02:55:27.4920457Z ##[group]Getting Git version info
+2026-12-04T02:55:27.4922195Z Working directory is '/home/runner/work/legion/legion'
+2026-12-04T02:55:27.4923753Z [command]/usr/bin/git version
+2026-12-04T02:55:27.5032103Z git version 2.56.1
+2026-12-04T02:55:27.5059705Z ##[endgroup]
+2026-12-04T02:55:27.5067526Z Temporarily overriding HOME='/home/runner/work/_temp/69066282-97da-44af-9826-75c86d90ff3f' before making global git config changes
+2026-12-04T02:55:27.5069439Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-04T02:55:27.5071626Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/legion/legion
+2026-12-04T02:55:27.5108215Z Deleting the contents of '/home/runner/work/legion/legion'
+2026-12-04T02:55:27.5112045Z ##[group]Determining repository object format
+2026-12-04T02:55:27.5113587Z ##[endgroup]
+2026-12-04T02:55:27.5115202Z ##[group]Initializing the repository
+2026-12-04T02:55:27.5118879Z [command]/usr/bin/git init /home/runner/work/legion/legion
+2026-12-04T02:55:27.5332626Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-04T02:55:27.5334689Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-04T02:55:27.5336254Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-04T02:55:27.5337695Z hint: call:
+2026-12-04T02:55:27.5338725Z hint:
+2026-12-04T02:55:27.5339761Z hint: 	git config --global init.defaultBranch <name>
+2026-12-04T02:55:27.5340774Z hint:
+2026-12-04T02:55:27.5341841Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-04T02:55:27.5343214Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-04T02:55:27.5344441Z hint:
+2026-12-04T02:55:27.5345257Z hint: 	git branch -m <name>
+2026-12-04T02:55:27.5346719Z hint:
+2026-12-04T02:55:27.5348404Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-04T02:55:27.5350110Z Initialized empty Git repository in /home/runner/work/legion/legion/.git/
+2026-12-04T02:55:27.5353294Z [command]/usr/bin/git remote add origin https://github.com/cybermonklabs/legion
+2026-12-04T02:55:27.5399669Z ##[endgroup]
+2026-12-04T02:55:27.5400903Z ##[group]Disabling automatic garbage collection
+2026-12-04T02:55:27.5402434Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-04T02:55:27.5449442Z ##[endgroup]
+2026-12-04T02:55:27.5450569Z ##[group]Setting up auth
+2026-12-04T02:55:27.5451326Z Removing SSH command configuration
+2026-12-04T02:55:27.5457590Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-04T02:55:27.5494891Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-04T02:55:27.5884008Z Removing HTTP extra header
+2026-12-04T02:55:27.5890198Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-04T02:55:27.5921959Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-04T02:55:27.6145108Z Removing includeIf entries pointing to credentials config files
+2026-12-04T02:55:27.6150857Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-04T02:55:27.6188773Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-04T02:55:27.6428081Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-d1050736-d47a-4d0b-95c6-a978a751338a.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-04T02:55:27.6474200Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/legion/legion/.git.path /home/runner/work/_temp/git-credentials-d1050736-d47a-4d0b-95c6-a978a751338a.config
+2026-12-04T02:55:27.6518238Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-d1050736-d47a-4d0b-95c6-a978a751338a.config
+2026-12-04T02:55:27.6559537Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-d1050736-d47a-4d0b-95c6-a978a751338a.config
+2026-12-04T02:55:27.6600723Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-d1050736-d47a-4d0b-95c6-a978a751338a.config
+2026-12-04T02:55:27.6650035Z ##[endgroup]
+2026-12-04T02:55:27.6651218Z ##[group]Fetching the repository
+2026-12-04T02:55:27.6653065Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +6e0db2eea80679b38125c53b1e5b428a8f0ea3d9:refs/remotes/origin/gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1
+2026-12-04T02:55:30.9188347Z From https://github.com/cybermonklabs/legion
+2026-12-04T02:55:30.9189301Z  * [new ref]           6e0db2eea80679b38125c53b1e5b428a8f0ea3d9 -> origin/gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1
+2026-12-04T02:55:30.9198498Z [command]/usr/bin/git branch --list --remote origin/gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1
+2026-12-04T02:55:30.9228657Z   origin/gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1
+2026-12-04T02:55:30.9244484Z [command]/usr/bin/git rev-parse refs/remotes/origin/gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1
+2026-12-04T02:55:30.9266997Z 6e0db2eea80679b38125c53b1e5b428a8f0ea3d9
+2026-12-04T02:55:30.9268658Z ##[endgroup]
+2026-12-04T02:55:30.9269127Z ##[group]Determining the checkout info
+2026-12-04T02:55:30.9272851Z ##[endgroup]
+2026-12-04T02:55:30.9278224Z [command]/usr/bin/git sparse-checkout disable
+2026-12-04T02:55:30.9336030Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-04T02:55:30.9375178Z ##[group]Checking out the ref
+2026-12-04T02:55:30.9378402Z [command]/usr/bin/git checkout --progress --force -B gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1 refs/remotes/origin/gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1
+2026-12-04T02:55:31.9610668Z Updating files:  65% (15780/24011)
+2026-12-04T02:55:31.9780017Z Updating files:  66% (15848/24011)
+2026-12-04T02:55:31.9979269Z Updating files:  67% (16088/24011)
+2026-12-04T02:55:32.0167192Z Updating files:  68% (16328/24011)
+2026-12-04T02:55:32.0297582Z Updating files:  69% (16568/24011)
+2026-12-04T02:55:32.0365399Z Updating files:  70% (16808/24011)
+2026-12-04T02:55:32.0593379Z Updating files:  71% (17048/24011)
+2026-12-04T02:55:32.0730444Z Updating files:  72% (17288/24011)
+2026-12-04T02:55:32.0820970Z Updating files:  73% (17529/24011)
+2026-12-04T02:55:32.1001665Z Updating files:  74% (17769/24011)
+2026-12-04T02:55:32.1201423Z Updating files:  75% (18009/24011)
+2026-12-04T02:55:32.1353386Z Updating files:  76% (18249/24011)
+2026-12-04T02:55:32.1532401Z Updating files:  77% (18489/24011)
+2026-12-04T02:55:32.1676509Z Updating files:  78% (18729/24011)
+2026-12-04T02:55:32.1828280Z Updating files:  79% (18969/24011)
+2026-12-04T02:55:32.1994515Z Updating files:  80% (19209/24011)
+2026-12-04T02:55:32.2098058Z Updating files:  81% (19449/24011)
+2026-12-04T02:55:32.2185528Z Updating files:  82% (19690/24011)
+2026-12-04T02:55:32.2242667Z Updating files:  83% (19930/24011)
+2026-12-04T02:55:32.2307490Z Updating files:  84% (20170/24011)
+2026-12-04T02:55:32.2375153Z Updating files:  85% (20410/24011)
+2026-12-04T02:55:32.2502929Z Updating files:  86% (20650/24011)
+2026-12-04T02:55:32.2555277Z Updating files:  87% (20890/24011)
+2026-12-04T02:55:32.2623462Z Updating files:  88% (21130/24011)
+2026-12-04T02:55:32.2762288Z Updating files:  89% (21370/24011)
+2026-12-04T02:55:32.2892071Z Updating files:  90% (21610/24011)
+2026-12-04T02:55:32.3085551Z Updating files:  91% (21851/24011)
+2026-12-04T02:55:32.3228753Z Updating files:  92% (22091/24011)
+2026-12-04T02:55:32.3389655Z Updating files:  93% (22331/24011)
+2026-12-04T02:55:32.3473079Z Updating files:  94% (22571/24011)
+2026-12-04T02:55:32.3661660Z Updating files:  95% (22811/24011)
+2026-12-04T02:55:32.3799026Z Updating files:  96% (23051/24011)
+2026-12-04T02:55:32.3976516Z Updating files:  97% (23291/24011)
+2026-12-04T02:55:32.4106402Z Updating files:  98% (23531/24011)
+2026-12-04T02:55:32.4209258Z Updating files:  99% (23771/24011)
+2026-12-04T02:55:32.4209874Z Updating files: 100% (24011/24011)
+2026-12-04T02:55:32.4210184Z Updating files: 100% (24011/24011), done.
+2026-12-04T02:55:32.4442439Z Switched to a new branch 'gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1'
+2026-12-04T02:55:32.4444187Z branch 'gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1' set up to track 'origin/gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1'.
+2026-12-04T02:55:32.4480808Z ##[endgroup]
+2026-12-04T02:55:32.4530027Z [command]/usr/bin/git log -1 --format=%H
+2026-12-04T02:55:32.4559231Z 6e0db2eea80679b38125c53b1e5b428a8f0ea3d9
+2026-12-04T02:55:32.4573998Z ##[group]Removing auth
+2026-12-04T02:55:32.4583936Z Removing SSH command configuration
+2026-12-04T02:55:32.4584553Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-04T02:55:32.4611026Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-04T02:55:32.4886717Z Removing HTTP extra header
+2026-12-04T02:55:32.4893187Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-04T02:55:32.4932656Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-04T02:55:32.5222400Z Removing includeIf entries pointing to credentials config files
+2026-12-04T02:55:32.5225075Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-04T02:55:32.5255604Z includeif.gitdir:/home/runner/work/legion/legion/.git.path
+2026-12-04T02:55:32.5256200Z includeif.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path
+2026-12-04T02:55:32.5256841Z includeif.gitdir:/github/workspace/.git.path
+2026-12-04T02:55:32.5258154Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-04T02:55:32.5265525Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/legion/legion/.git.path
+2026-12-04T02:55:32.5298142Z /home/runner/work/_temp/git-credentials-d1050736-d47a-4d0b-95c6-a978a751338a.config
+2026-12-04T02:55:32.5308370Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/legion/legion/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-d1050736\-d47a\-4d0b\-95c6\-a978a751338a\.config
+2026-12-04T02:55:32.5360301Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path
+2026-12-04T02:55:32.5386827Z /home/runner/work/_temp/git-credentials-d1050736-d47a-4d0b-95c6-a978a751338a.config
+2026-12-04T02:55:32.5396071Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-d1050736\-d47a\-4d0b\-95c6\-a978a751338a\.config
+2026-12-04T02:55:32.5447396Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-12-04T02:55:32.5482313Z /github/runner_temp/git-credentials-d1050736-d47a-4d0b-95c6-a978a751338a.config
+2026-12-04T02:55:32.5493123Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-d1050736\-d47a\-4d0b\-95c6\-a978a751338a\.config
+2026-12-04T02:55:32.5542771Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-04T02:55:32.5571299Z /github/runner_temp/git-credentials-d1050736-d47a-4d0b-95c6-a978a751338a.config
+2026-12-04T02:55:32.5581362Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-d1050736\-d47a\-4d0b\-95c6\-a978a751338a\.config
+2026-12-04T02:55:32.5645761Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-04T02:55:32.5908765Z Removing credentials config '/home/runner/work/_temp/git-credentials-d1050736-d47a-4d0b-95c6-a978a751338a.config'
+2026-12-04T02:55:32.5921999Z ##[endgroup]
+2026-12-04T02:55:32.6354491Z Prepare all required actions
+2026-12-04T02:55:32.6355657Z Getting action download info
+2026-12-04T02:55:32.7257667Z Download action repository 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6' (SHA:0c5077e51419868618aeaa5fe8019c62421857d6)
+2026-12-04T02:55:33.0850235Z ##[group]Run ./.github/actions/setup-bun
+2026-12-04T02:55:33.0850576Z env:
+2026-12-04T02:55:33.0850859Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:33.0851258Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:33.0851512Z ##[endgroup]
+2026-12-04T02:55:33.0920861Z ##[start-action display=Read whether a Bun of the pinned version is already installed;id=__self.bun-already-here]
+2026-12-04T02:55:33.0974493Z ##[group]Run set -euo pipefail
+2026-12-04T02:55:33.0974946Z [36;1mset -euo pipefail[0m
+2026-12-04T02:55:33.0975315Z [36;1mpinned=$(tr -d '[:space:]' < .bun-version)[0m
+2026-12-04T02:55:33.0975720Z [36;1mexisting=false[0m
+2026-12-04T02:55:33.0976070Z [36;1mif [ -x "$HOME/.bun/bin/bun" ]; then[0m
+2026-12-04T02:55:33.0976526Z [36;1m  revision=$("$HOME/.bun/bin/bun" --revision) || revision=[0m
+2026-12-04T02:55:33.0976982Z [36;1m  [ "${revision%%+*}" != "$pinned" ] || existing=true[0m
+2026-12-04T02:55:33.0977644Z [36;1mfi[0m
+2026-12-04T02:55:33.0977953Z [36;1mprintf 'existing=%s\n' "$existing" >> "$GITHUB_OUTPUT"[0m
+2026-12-04T02:55:33.1015231Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-04T02:55:33.1015666Z env:
+2026-12-04T02:55:33.1016103Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:33.1016423Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:33.1016666Z ##[endgroup]
+2026-12-04T02:55:33.1154418Z ##[end-action id=__self.bun-already-here;outcome=success;conclusion=success;duration_ms=23]
+2026-12-04T02:55:33.1161005Z ##[start-action display=Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6;id=__self.setup-bun]
+2026-12-04T02:55:33.1271996Z ##[group]Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+2026-12-04T02:55:33.1272424Z with:
+2026-12-04T02:55:33.1272771Z   bun-version-file: .bun-version
+2026-12-04T02:55:33.1273053Z   no-cache: true
+2026-12-04T02:55:33.1276029Z   token: ***
+2026-12-04T02:55:33.1276333Z env:
+2026-12-04T02:55:33.1276603Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:33.1276997Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:33.1277408Z ##[endgroup]
+2026-12-04T02:55:33.2773122Z Obtained version 1.4.4 from .bun-version
+2026-12-04T02:55:33.2786953Z Downloading a new version of Bun: https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-aarch64.zip
+2026-12-04T02:55:34.0029425Z [command]/usr/bin/unzip -o -q /home/runner/work/_temp/69ad66bd-b5de-4728-aae8-7eb4446a7597.zip
+2026-12-04T02:55:34.6847166Z [command]/home/runner/.bun/bin/bun --revision
+2026-12-04T02:55:34.6886064Z 1.4.4+38afee6c8
+2026-12-04T02:55:34.6982657Z ##[end-action id=__self.setup-bun;outcome=success;conclusion=success;duration_ms=1582]
+2026-12-04T02:55:34.6986247Z ##[start-action display=Install Bun from npm when the release asset did not serve it;id=__self.bun-second-source]
+2026-12-04T02:55:34.7041727Z ##[group]Run set -euo pipefail
+2026-12-04T02:55:34.7042152Z [36;1mset -euo pipefail[0m
+2026-12-04T02:55:34.7042582Z [36;1m# shellcheck source=.github/scripts/ci-tools.sh[0m
+2026-12-04T02:55:34.7042985Z [36;1m. "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"[0m
+2026-12-04T02:55:34.7043551Z [36;1m# The row is chosen the way oven-sh/setup-bun chooses its asset, so both sources serve[0m
+2026-12-04T02:55:34.7044218Z [36;1m# the same build: an x86_64 CPU without avx2 takes the baseline one, and a /proc/cpuinfo[0m
+2026-12-04T02:55:34.7044830Z [36;1m# this step cannot read counts as having no avx2, which is that action's own fallback.[0m
+2026-12-04T02:55:34.7045351Z [36;1mmachine=$(uname -m)[0m
+2026-12-04T02:55:34.7045654Z [36;1mcase "$machine" in[0m
+2026-12-04T02:55:34.7045923Z [36;1m  x86_64)[0m
+2026-12-04T02:55:34.7046258Z [36;1m    if grep -q avx2 /proc/cpuinfo 2> /dev/null; then[0m
+2026-12-04T02:55:34.7046984Z [36;1m      row=bun-linux-x64[0m
+2026-12-04T02:55:34.7047824Z [36;1m    else[0m
+2026-12-04T02:55:34.7048131Z [36;1m      row=bun-linux-x64-baseline[0m
+2026-12-04T02:55:34.7048428Z [36;1m    fi[0m
+2026-12-04T02:55:34.7048684Z [36;1m    ;;[0m
+2026-12-04T02:55:34.7048985Z [36;1m  aarch64 | arm64) row=bun-linux-aarch64 ;;[0m
+2026-12-04T02:55:34.7049315Z [36;1m  *)[0m
+2026-12-04T02:55:34.7049795Z [36;1m    echo "::error::setup-bun: .github/ci-tools.yaml holds no Bun row for a $machine runner" >&2[0m
+2026-12-04T02:55:34.7050268Z [36;1m    exit 1[0m
+2026-12-04T02:55:34.7050539Z [36;1m    ;;[0m
+2026-12-04T02:55:34.7050791Z [36;1mesac[0m
+2026-12-04T02:55:34.7051163Z [36;1m# What decides this is the filesystem, not whether the step above was green: a cached[0m
+2026-12-04T02:55:34.7051849Z [36;1m# Bun of the pinned version is as good as a downloaded one, and a step that exited 0[0m
+2026-12-04T02:55:34.7052322Z [36;1m# having installed something else is not.[0m
+2026-12-04T02:55:34.7052755Z [36;1mpinned=$(tr -d '[:space:]' < .bun-version)[0m
+2026-12-04T02:55:34.7053104Z [36;1mrevision=[0m
+2026-12-04T02:55:34.7053354Z [36;1mif [ -x "$HOME/.bun/bin/bun" ]; then[0m
+2026-12-04T02:55:34.7053778Z [36;1m  revision=$("$HOME/.bun/bin/bun" --revision) || revision=[0m
+2026-12-04T02:55:34.7054135Z [36;1mfi[0m
+2026-12-04T02:55:34.7054458Z [36;1mif [ -n "$revision" ] && [ "${revision%%+*}" = "$pinned" ]; then[0m
+2026-12-04T02:55:34.7055018Z [36;1m  # Which of the three served those bytes. oven-sh/setup-bun keeps a Bun of the pinned[0m
+2026-12-04T02:55:34.7055660Z [36;1m  # version that was already at that path and reports a cache hit for it, exactly as it[0m
+2026-12-04T02:55:34.7056339Z [36;1m  # does for a restore from this repository's Actions cache, so the step before it is[0m
+2026-12-04T02:55:34.7057204Z [36;1m  # what separates the two: `existing-install` where that Bun was there first, `cache`[0m
+2026-12-04T02:55:34.7058118Z [36;1m  # where no bun was and that action restored one. Neither word is a row's, because[0m
+2026-12-04T02:55:34.7058686Z [36;1m  # neither is a store an install can fetch a tool from, and[0m
+2026-12-04T02:55:34.7059205Z [36;1m  # .github/scripts/ci-tools.sh's header is where both are written down; the release[0m
+2026-12-04T02:55:34.7059812Z [36;1m  # asset is every row's primary, so that word is read from the row.[0m
+2026-12-04T02:55:34.7060217Z [36;1m  if [ "false" = 'true' ]; then[0m
+2026-12-04T02:55:34.7060547Z [36;1m    source=existing-install[0m
+2026-12-04T02:55:34.7060892Z [36;1m  elif [ "false" = 'true' ]; then[0m
+2026-12-04T02:55:34.7061185Z [36;1m    source=cache[0m
+2026-12-04T02:55:34.7061467Z [36;1m  else[0m
+2026-12-04T02:55:34.7061739Z [36;1m    source=$(ci_tools_source_name "$row" primary)[0m
+2026-12-04T02:55:34.7062065Z [36;1m  fi[0m
+2026-12-04T02:55:34.7062512Z [36;1m  echo "setup-bun: $source served Bun $pinned, so this step installs nothing"[0m
+2026-12-04T02:55:34.7062930Z [36;1melse[0m
+2026-12-04T02:55:34.7063241Z [36;1m  source=$(ci_tools_source_name "$row" second)[0m
+2026-12-04T02:55:34.7063731Z [36;1m  echo "setup-bun: no Bun $pinned at $HOME/.bun/bin/bun, so the second source serves it"[0m
+2026-12-04T02:55:34.7064336Z [36;1m  # Whatever is at that path is not the pinned version — that is what this branch was[0m
+2026-12-04T02:55:34.7065002Z [36;1m  # chosen on — and no step has held it to the row's digest. Both names go, and they go[0m
+2026-12-04T02:55:34.7065588Z [36;1m  # before the fetch and not after: a second source that refuses ends this step under[0m
+2026-12-04T02:55:34.7066240Z [36;1m  # errexit, and the fourth step, the one that takes a refused bun away, never runs. The[0m
+2026-12-04T02:55:34.7066834Z [36;1m  # bun and the bunx would then stay in ~/.bun/bin, which the second step put on this[0m
+2026-12-04T02:55:34.7067710Z [36;1m  # job's PATH, where a later step whose `if:` is `always()` would find them.[0m
+2026-12-04T02:55:34.7068257Z [36;1m  rm -f "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"[0m
+2026-12-04T02:55:34.7068844Z [36;1m  mkdir -p "$HOME/.bun/bin"[0m
+2026-12-04T02:55:34.7069313Z [36;1m  # The fetch's own destination, so the 107 MB binary is written once and not three[0m
+2026-12-04T02:55:34.7069938Z [36;1m  # times. The trust boundary is where it was: .github/scripts/ci-tools.sh verifies the[0m
+2026-12-04T02:55:34.7070560Z [36;1m  # digest before it moves the bytes to this path, and removes its own temporary on[0m
+2026-12-04T02:55:34.7071304Z [36;1m  # every path that refuses, so nothing unverified is ever at this name.[0m
+2026-12-04T02:55:34.7071813Z [36;1m  ci_tools_fetch_fallback "$row" "$HOME/.bun/bin/bun"[0m
+2026-12-04T02:55:34.7072241Z [36;1m  chmod 0755 "$HOME/.bun/bin/bun"[0m
+2026-12-04T02:55:34.7072682Z [36;1m  # The bunx link again, which the fetch does not make: it writes the bun alone, and[0m
+2026-12-04T02:55:34.7073296Z [36;1m  # the link the removal above took away is the one oven-sh/setup-bun makes before it[0m
+2026-12-04T02:55:34.7073949Z [36;1m  # downloads anything, so without this line `command -v bunx` finds nothing after an[0m
+2026-12-04T02:55:34.7074517Z [36;1m  # install from the second source and every `bunx` of a later step fails.[0m
+2026-12-04T02:55:34.7075102Z [36;1m  # It is made after the bytes passed the row's digest, and the removal takes the pair[0m
+2026-12-04T02:55:34.7075761Z [36;1m  # rather than the bun alone because what sits at the bunx name need not be a link to[0m
+2026-12-04T02:55:34.7076324Z [36;1m  # the bun beside it: a copy of another binary, or a link to one elsewhere, would[0m
+2026-12-04T02:55:34.7076940Z [36;1m  # outlive a second source that refuses and stay runnable on this job's PATH. Either[0m
+2026-12-04T02:55:34.7077716Z [36;1m  # way this name ends as a link to the bun this step installed.[0m
+2026-12-04T02:55:34.7078398Z [36;1m  ln -sfn "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"[0m
+2026-12-04T02:55:34.7078779Z [36;1mfi[0m
+2026-12-04T02:55:34.7079089Z [36;1mprintf 'row=%s\nsource=%s\n' "$row" "$source" >> "$GITHUB_OUTPUT"[0m
+2026-12-04T02:55:34.7102923Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-04T02:55:34.7103484Z env:
+2026-12-04T02:55:34.7103797Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:34.7104107Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:34.7104410Z ##[endgroup]
+2026-12-04T02:55:34.7857664Z setup-bun: github-release served Bun 1.4.4, so this step installs nothing
+2026-12-04T02:55:34.7868576Z ##[end-action id=__self.bun-second-source;outcome=success;conclusion=success;duration_ms=88]
+2026-12-04T02:55:34.7872114Z ##[start-action display=Check the installed Bun is the pinned binary;id=__self.__run]
+2026-12-04T02:55:34.7906306Z ##[group]Run set -euo pipefail
+2026-12-04T02:55:34.7906827Z [36;1mset -euo pipefail[0m
+2026-12-04T02:55:34.7907146Z [36;1m# shellcheck source=.github/scripts/ci-tools.sh[0m
+2026-12-04T02:55:34.7907876Z [36;1m. "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"[0m
+2026-12-04T02:55:34.7908329Z [36;1mbun=$(command -v bun) || bun=[0m
+2026-12-04T02:55:34.7908635Z [36;1mif [ -z "$bun" ]; then[0m
+2026-12-04T02:55:34.7909152Z [36;1m  echo "::error::setup-bun: no bun is on this job's PATH, so neither source installed one" >&2[0m
+2026-12-04T02:55:34.7909614Z [36;1m  exit 1[0m
+2026-12-04T02:55:34.7909891Z [36;1mfi[0m
+2026-12-04T02:55:34.7910183Z [36;1mecho "setup-bun: checking $bun"[0m
+2026-12-04T02:55:34.7910633Z [36;1m# The one check this action cannot run before the install: the bytes it must hold are[0m
+2026-12-04T02:55:34.7911341Z [36;1m# the ones oven-sh/setup-bun already put at ~/.bun/bin, and that action puts ~/.bun/bin[0m
+2026-12-04T02:55:34.7911963Z [36;1m# on the job's PATH itself, before it downloads them. A refused binary left there is one[0m
+2026-12-04T02:55:34.7912624Z [36;1m# a later step of the same job runs — .github/workflows/dispatch-browser.yaml runs[0m
+2026-12-04T02:55:34.7913309Z [36;1m# `bunx playwright merge-reports` in a step whose `if:` is `always()` — so the refusal[0m
+2026-12-04T02:55:34.7914217Z [36;1m# takes the binary away. ci_tools_verify leaves the file where it is, by design, and[0m
+2026-12-04T02:55:34.7914753Z [36;1m# this is the call site that owns it.[0m
+2026-12-04T02:55:34.7915189Z [36;1mif ! ci_tools_verify "bun-linux-aarch64" "$bun" "github-release"; then[0m
+2026-12-04T02:55:34.7915850Z [36;1m  # Every bun this refusal takes away: the one it refused, at the path it was found at,[0m
+2026-12-04T02:55:34.7916457Z [36;1m  # the bunx beside it, and the pair in ~/.bun/bin where the refused one came from[0m
+2026-12-04T02:55:34.7917042Z [36;1m  # somewhere else, since nothing held that pair to the row either and the second step[0m
+2026-12-04T02:55:34.7917958Z [36;1m  # put that directory on this job's PATH. Removing the refused file is the choice taken[0m
+2026-12-04T02:55:34.7918577Z [36;1m  # over refusing a bun outside ~/.bun/bin and leaving it where it is: a refusal that[0m
+2026-12-04T02:55:34.7919254Z [36;1m  # leaves the binary a later step runs is the state this action exists to prevent.[0m
+2026-12-04T02:55:34.7919856Z [36;1m  # A bunx is a symbolic link to the bun beside it, and a link whose target this loop[0m
+2026-12-04T02:55:34.7920437Z [36;1m  # has already removed answers -e with false, so each path is read as a link too.[0m
+2026-12-04T02:55:34.7920911Z [36;1m  removed=[0m
+2026-12-04T02:55:34.7921143Z [36;1m  left=[0m
+2026-12-04T02:55:34.7921555Z [36;1m  for path in "$bun" "$(dirname -- "$bun")/bunx" "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"; do[0m
+2026-12-04T02:55:34.7922099Z [36;1m    [ -e "$path" ] || [ -L "$path" ] || continue[0m
+2026-12-04T02:55:34.7922465Z [36;1m    rm -f -- "$path" || true[0m
+2026-12-04T02:55:34.7922828Z [36;1m    if [ -e "$path" ] || [ -L "$path" ]; then[0m
+2026-12-04T02:55:34.7923165Z [36;1m      left="$left $path"[0m
+2026-12-04T02:55:34.7923727Z [36;1m    else[0m
+2026-12-04T02:55:34.7924066Z [36;1m      removed="$removed $path"[0m
+2026-12-04T02:55:34.7924361Z [36;1m    fi[0m
+2026-12-04T02:55:34.7924620Z [36;1m  done[0m
+2026-12-04T02:55:34.7925019Z [36;1m  # What this shell ran as bun is in its own hash table, so the table is dropped before[0m
+2026-12-04T02:55:34.7925654Z [36;1m  # the path is read again: this sentence is about the filesystem, not about a name[0m
+2026-12-04T02:55:34.7926195Z [36;1m  # this step looked up before it removed the file.[0m
+2026-12-04T02:55:34.7926552Z [36;1m  hash -r[0m
+2026-12-04T02:55:34.7926850Z [36;1m  still=$(command -v bun) || still=[0m
+2026-12-04T02:55:34.7927620Z [36;1m  message="setup-bun: the bun at $bun is not the binary the bun-linux-aarch64 row pins, so this step refused it."[0m
+2026-12-04T02:55:34.7928352Z [36;1m  # `removed` is empty only where every rm failed, which the sentence below says: the[0m
+2026-12-04T02:55:34.7929004Z [36;1m  # bun this refusal was given came from `command -v bun`, so a file was at that path.[0m
+2026-12-04T02:55:34.7929483Z [36;1m  if [ -n "$removed" ]; then[0m
+2026-12-04T02:55:34.7929969Z [36;1m    message="$message It removed${removed}, so no later step of this job runs them."[0m
+2026-12-04T02:55:34.7930425Z [36;1m  fi[0m
+2026-12-04T02:55:34.7930692Z [36;1m  if [ -n "$left" ]; then[0m
+2026-12-04T02:55:34.7931153Z [36;1m    message="$message It could not remove${left}, which stay on this job's PATH."[0m
+2026-12-04T02:55:34.7931578Z [36;1m  fi[0m
+2026-12-04T02:55:34.7931801Z [36;1m  if [ -n "$still" ]; then[0m
+2026-12-04T02:55:34.7932358Z [36;1m    message="$message A bun this action did not install is still on this job's PATH at $still."[0m
+2026-12-04T02:55:34.7932818Z [36;1m  fi[0m
+2026-12-04T02:55:34.7933084Z [36;1m  echo "::error::$message" >&2[0m
+2026-12-04T02:55:34.7933370Z [36;1m  exit 1[0m
+2026-12-04T02:55:34.7933582Z [36;1mfi[0m
+2026-12-04T02:55:34.7954426Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-04T02:55:34.7955041Z env:
+2026-12-04T02:55:34.7955330Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:34.7955649Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:34.7956005Z ##[endgroup]
+2026-12-04T02:55:34.8028003Z setup-bun: checking /home/runner/.bun/bin/bun
+2026-12-04T02:55:34.9285693Z ci-tools: bun-linux-aarch64: github-release served the bytes, sha256 354c2b049c716aca07b2e5cddb887928ac58950675d1258bb6312083917793b6
+2026-12-04T02:55:34.9305024Z ##[end-action id=__self.__run;outcome=success;conclusion=success;duration_ms=143]
+2026-12-04T02:55:34.9352486Z ##[group]Run bun install --frozen-lockfile
+2026-12-04T02:55:34.9353059Z [36;1mbun install --frozen-lockfile[0m
+2026-12-04T02:55:34.9373779Z shell: /usr/bin/bash -e {0}
+2026-12-04T02:55:34.9374113Z env:
+2026-12-04T02:55:34.9374372Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:34.9374781Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:34.9375065Z ##[endgroup]
+2026-12-04T02:55:34.9458764Z bun install v1.4.4 (38afee6c8)
+2026-12-04T02:55:34.9500545Z Resolving dependencies
+2026-12-04T02:55:34.9501471Z Resolved, downloaded and extracted [11]
+2026-12-04T02:55:39.1039823Z 
+2026-12-04T02:55:39.1042220Z $ bun packages/contracts/scripts/gen-api.ts || { rm -f packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts || exit 1; echo 'postinstall: packages/contracts/scripts/gen-api.ts failed (above), so packages/contracts/src/dispatch-api.generated.ts and packages/contracts/src/dispatch-api-v2.generated.ts are removed: every type check that reads the Dispatch API types fails naming one until `bun run gen:api` in packages/contracts succeeds' >&2; }
+2026-12-04T02:55:40.3375964Z 
+2026-12-04T02:55:40.3377475Z + @biomejs/biome@2.5.15
+2026-12-04T02:55:40.3377848Z + @types/bun@1.4.2
+2026-12-04T02:55:40.3378110Z + @types/spdx-expression-parse@3.0.0
+2026-12-04T02:55:40.3378526Z + @typescript/native-preview@7.0.0-dev.20260707.2
+2026-12-04T02:55:40.3378875Z + mdast-util-from-markdown@2.0.3
+2026-12-04T02:55:40.3379700Z + mdast-util-frontmatter@2.0.1
+2026-12-04T02:55:40.3379970Z + mdast-util-gfm@3.1.0
+2026-12-04T02:55:40.3380229Z + micromark-extension-frontmatter@2.0.0
+2026-12-04T02:55:40.3380584Z + micromark-extension-gfm@3.0.0
+2026-12-04T02:55:40.3380914Z + spdx-expression-parse@3.0.1
+2026-12-04T02:55:40.3381214Z + spdx-license-list@6.12.0
+2026-12-04T02:55:40.3381483Z + typescript@5.9.3
+2026-12-04T02:55:40.3381732Z + @toon-format/toon@4.1.1
+2026-12-04T02:55:40.3382004Z + nats@2.29.3
+2026-12-04T02:55:40.3382254Z + zod@4.3.6
+2026-12-04T02:55:40.3382388Z 
+2026-12-04T02:55:40.3382556Z 1007 packages installed [5.39s]
+2026-12-04T02:55:40.3465440Z Prepare all required actions
+2026-12-04T02:55:40.3985142Z ##[group]Run ./.github/actions/install-changie
+2026-12-04T02:55:40.3985579Z env:
+2026-12-04T02:55:40.3985960Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:40.3986339Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:40.3986595Z ##[endgroup]
+2026-12-04T02:55:40.3991705Z ##[start-action display=Install changie;id=__self_2.__run]
+2026-12-04T02:55:40.4334916Z ##[group]Run set -euo pipefail
+2026-12-04T02:55:40.4335278Z [36;1mset -euo pipefail[0m
+2026-12-04T02:55:40.4335668Z [36;1m# shellcheck source=.github/scripts/ci-tools.sh[0m
+2026-12-04T02:55:40.4336096Z [36;1m. "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"[0m
+2026-12-04T02:55:40.4336502Z [36;1mmachine=$(uname -m)[0m
+2026-12-04T02:55:40.4336775Z [36;1mcase "$machine" in[0m
+2026-12-04T02:55:40.4337045Z [36;1m  x86_64) row=changie ;;[0m
+2026-12-04T02:55:40.4337806Z [36;1m  aarch64 | arm64) row=changie-aarch64 ;;[0m
+2026-12-04T02:55:40.4338274Z [36;1m  *)[0m
+2026-12-04T02:55:40.4338775Z [36;1m    echo "::error::install-changie: .github/ci-tools.yaml holds no changie row for a $machine runner" >&2[0m
+2026-12-04T02:55:40.4339285Z [36;1m    exit 1[0m
+2026-12-04T02:55:40.4339503Z [36;1m    ;;[0m
+2026-12-04T02:55:40.4339805Z [36;1mesac[0m
+2026-12-04T02:55:40.4340153Z [36;1mtarball="$RUNNER_TEMP/$(basename "$(ci_tools_field "$row" primary)")"[0m
+2026-12-04T02:55:40.4340642Z [36;1mci_tools_fetch "$row" "$tarball"[0m
+2026-12-04T02:55:40.4340964Z [36;1mmkdir -p "$RUNNER_TEMP/changie"[0m
+2026-12-04T02:55:40.4341301Z [36;1mtar -xzf "$tarball" -C "$RUNNER_TEMP/changie"[0m
+2026-12-04T02:55:40.4341749Z [36;1mecho "$RUNNER_TEMP/changie" >> "$GITHUB_PATH"[0m
+2026-12-04T02:55:40.4363161Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-04T02:55:40.4363537Z env:
+2026-12-04T02:55:40.4363800Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:40.4364229Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:40.4364492Z ##[endgroup]
+2026-12-04T02:55:41.0123836Z ci-tools: changie-aarch64: github-release served the bytes, sha256 ec1e542014b5134f1cf86b3a12e86d566ab5ec9bd3901bf66f42a09cd9865b6e
+2026-12-04T02:55:41.0700167Z ##[end-action id=__self_2.__run;outcome=success;conclusion=success;duration_ms=670]
+2026-12-04T02:55:41.1121133Z ##[group]Run .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
+2026-12-04T02:55:41.1122007Z [36;1m.github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts[0m
+2026-12-04T02:55:41.1141983Z shell: /usr/bin/bash -e {0}
+2026-12-04T02:55:41.1142204Z env:
+2026-12-04T02:55:41.1142422Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:41.1142688Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:41.1142910Z ##[endgroup]
+2026-12-04T02:55:41.1523715Z bun test v1.4.4 (38afee6c8)
+2026-12-04T02:55:41.1755657Z 
+2026-12-04T02:55:41.1756526Z ##[group]scripts/third-party-notices.test.ts:
+2026-12-04T02:55:41.2209415Z (pass) rejects a bundled package whose declared license is not an SPDX expression [5.08ms]
+2026-12-04T02:55:41.2224064Z (pass) rejects a package that declares no license and ships only a NOTICE file [1.48ms]
+2026-12-04T02:55:41.2236678Z (pass) rejects a LicenseRef license whose terms the package does not ship [1.28ms]
+2026-12-04T02:55:41.2253024Z (pass) rejects a license field in a shape npm does not define [1.63ms]
+2026-12-04T02:55:41.2265908Z (pass) carries the declared license's text for a package that ships no license file [1.29ms]
+2026-12-04T02:55:41.2278873Z (pass) treats a null license the same as nothing declared, when a license file ships [1.20ms]
+2026-12-04T02:55:41.2294075Z (pass) reads the legacy `licenses` array as a declared license [1.55ms]
+2026-12-04T02:55:41.2304052Z (pass) reads the deprecated `{ type }` license object as a declared license [1.03ms]
+2026-12-04T02:55:41.2314451Z (pass) lists the typeface the Dispatch web app ships, with the SIL Open Font License's text [1.02ms]
+2026-12-04T02:55:41.2877769Z (pass) the command lists every package any of its metafiles names, one bundle's alone included [56.17ms]
+2026-12-04T02:55:41.2878407Z 
+2026-12-04T02:55:41.2888459Z ##[endgroup]
+2026-12-04T02:55:41.2888591Z 
+2026-12-04T02:55:41.2888665Z  10 pass
+2026-12-04T02:55:41.2888862Z  0 fail
+2026-12-04T02:55:41.2889019Z  15 expect() calls
+2026-12-04T02:55:41.2889215Z Ran 10 tests across 1 file. [135.00ms]
+2026-12-04T02:55:41.3025078Z ##[group]Run .github/scripts/bun_test_run.py scripts-semantic-line-breaks bun test scripts/semantic-line-breaks.test.ts
+2026-12-04T02:55:41.3025950Z [36;1m.github/scripts/bun_test_run.py scripts-semantic-line-breaks bun test scripts/semantic-line-breaks.test.ts[0m
+2026-12-04T02:55:41.3046724Z shell: /usr/bin/bash -e {0}
+2026-12-04T02:55:41.3046953Z env:
+2026-12-04T02:55:41.3047167Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:41.3047743Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:41.3047945Z ##[endgroup]
+2026-12-04T02:55:41.3446278Z bun test v1.4.4 (38afee6c8)
+2026-12-04T02:55:41.3653678Z 
+2026-12-04T02:55:41.3654505Z ##[group]scripts/semantic-line-breaks.test.ts:
+2026-12-04T02:55:41.3924349Z (pass) R1 finds a second sentence that starts with a lowercase identifier [20.98ms]
+2026-12-04T02:55:41.4097942Z (pass) a paragraph that starts with inline HTML is checked for R2 like any other [17.50ms]
+2026-12-04T02:55:41.4790627Z (pass) a paragraph that opens a <kbd> element is verbatim: check reports nothing and --write leaves it [69.25ms]
+2026-12-04T02:55:41.4974099Z (pass) the end of a list item closes a fence the item left open, so later text is checked [18.14ms]
+2026-12-04T02:55:41.5418063Z (pass) --write reads a table written without leading pipes as a table, which it does not re-lay out [44.38ms]
+2026-12-04T02:55:41.5956388Z (pass) --write does not join a paragraph's last line into the header row of a table below it [53.88ms]
+2026-12-04T02:55:41.6364769Z (pass) --write keeps a link reference definition's title on its own line [40.82ms]
+2026-12-04T02:55:41.6792363Z (pass) --write leaves the inside of a <pre> block as it is, blank lines included [42.76ms]
+2026-12-04T02:55:41.7189687Z (pass) --write leaves a fenced block as it is when a fence line inside it is indented four spaces [39.70ms]
+2026-12-04T02:55:41.7772848Z (pass) --write leaves a code block indented with a tab as it is [58.19ms]
+2026-12-04T02:55:41.7972695Z (pass) R2 finds a list item that opens with a fence and has no blank line before it [19.98ms]
+2026-12-04T02:55:41.8108412Z (pass) an ordered marker whose number is not 1 does not interrupt a paragraph, so R2 does not apply [13.48ms]
+2026-12-04T02:55:41.8248118Z (pass) R3 does not count a nested list toward its parent: a short parent passes [13.71ms]
+2026-12-04T02:55:41.8395319Z (pass) R3 does not count the blank lines R2 requires between nested items toward their parent [14.64ms]
+2026-12-04T02:55:41.8627187Z (pass) R3 reports a nested item longer than one screen at the nested item, not its parent [22.77ms]
+2026-12-04T02:55:41.8826917Z (pass) R3 counts a parent's paragraph after its nested list toward the parent [20.36ms]
+2026-12-04T02:55:41.9538382Z (pass) R3 gives a nested item the same verdict whether a sibling follows it or nothing does [71.11ms]
+2026-12-04T02:55:42.0107084Z (pass) --write leaves a file the check accepts as it is: a sentence over 160 characters with a colon in it [56.85ms]
+2026-12-04T02:55:42.0633920Z (pass) --write leaves a file the check accepts as it is: a list item whose sentence breaks after a comma [52.59ms]
+2026-12-04T02:55:42.1154377Z (pass) --write leaves a file the check accepts as it is: a sentence that breaks after a clause, in a paragraph of two [52.02ms]
+2026-12-04T02:55:42.1701582Z (pass) --write re-lays out only the paragraph with a fault, in a file that also holds one the check accepts [54.69ms]
+2026-12-04T02:55:42.2428969Z (pass) --write refuses, naming the item, a re-layout that would take a list item past 50 screen rows [69.44ms]
+2026-12-04T02:55:42.2991819Z (pass) --write refuses, naming the line, a finding it cannot fix: two sentences in a heading [59.58ms]
+2026-12-04T02:55:42.3541809Z (pass) --write names every fault it cannot fix, each at its own line [54.96ms]
+2026-12-04T02:55:42.4086373Z (pass) --write writes the files it can after one it refuses, and exits 2 [54.44ms]
+2026-12-04T02:55:42.4893763Z (pass) a path that cannot be read is named, and the files after it are still checked and written [80.68ms]
+2026-12-04T02:55:42.5424672Z (pass) --write locates a remaining R1 on its source line after joining a paragraph [53.04ms]
+2026-12-04T02:55:42.5990477Z (pass) --write locates a remaining R1 on its source line after joining a list item [56.62ms]
+2026-12-04T02:55:42.6545054Z (pass) --write locates a remaining R1 on its source line after joining one output line [55.42ms]
+2026-12-04T02:55:42.7103181Z (pass) --write locates a remaining R1 on its source line after joining a wrapped clause [55.76ms]
+2026-12-04T02:55:42.7853315Z (pass) the check accepts what --write writes, where it re-lays out a list item near 50 screen rows [75.01ms]
+2026-12-04T02:55:42.8374079Z (pass) --write does not join a 01. item into the paragraph above it: 01. starts at 1, so it interrupts [52.07ms]
+2026-12-04T02:55:42.8889491Z (pass) --write keeps a footnote definition that interrupts a paragraph on its own line [51.51ms]
+2026-12-04T02:55:42.9355427Z (pass) --write keeps a hard line break and the line after it apart [46.59ms]
+2026-12-04T02:55:42.9891346Z (pass) --write keeps the content of an empty list item's next line inside that item [53.56ms]
+2026-12-04T02:55:43.0421521Z (pass) --write leaves an HTML block opened by a custom element named script-something as it is [53.00ms]
+2026-12-04T02:55:43.0549029Z (pass) R1 does not end a sentence at the abbreviation incl. [12.71ms]
+2026-12-04T02:55:43.0746381Z (pass) R1 finds a second sentence that opens with a parenthesis [18.91ms]
+2026-12-04T02:55:43.1235670Z (pass) --write cuts before a second sentence that opens with a parenthesis [49.46ms]
+2026-12-04T02:55:43.1419033Z (pass) R1 reads a parenthesis that opens with a backtick after a sentence end as a sentence start [18.54ms]
+2026-12-04T02:55:43.1559022Z (pass) R1 reads no sentence start at a parenthesis in the middle of a sentence [14.03ms]
+2026-12-04T02:55:43.2085638Z (pass) R1 reads no sentence start at a parenthesis after an abbreviation [52.66ms]
+2026-12-04T02:55:43.2214425Z (pass) R1 reads no sentence start at a parenthesis that opens with a lowercase word [12.81ms]
+2026-12-04T02:55:43.2764047Z (pass) --write refuses, writing nothing, a re-layout that would change how the file renders [54.93ms]
+2026-12-04T02:55:43.3323869Z (pass) --write names the faults left in a file whose re-layout it refuses for its rendering [55.98ms]
+2026-12-04T02:55:43.3740389Z (pass) --write leaves YAML front matter as it is [41.64ms]
+2026-12-04T02:55:43.4232379Z (pass) --write does not join a task marker with the text on the next line [49.18ms]
+2026-12-04T02:55:43.4701115Z (pass) --write keeps the spaces of a code span that a line break follows [46.83ms]
+2026-12-04T02:55:43.5156467Z (pass) --write keeps the line break inside inline <pre> HTML [45.47ms]
+2026-12-04T02:55:43.5597845Z (pass) --write keeps the line break inside inline <code> HTML, which GitHub shows [44.12ms]
+2026-12-04T02:55:43.6114644Z (pass) --write does not cut inside an inline HTML attribute value that holds a > [51.60ms]
+2026-12-04T02:55:43.6599934Z (pass) --write does not join the lines of an inline HTML attribute value that holds a > [48.58ms]
+2026-12-04T02:55:43.7125558Z (pass) a multi-line setext heading underlined with = is not checked for R1 or re-laid out [52.46ms]
+2026-12-04T02:55:43.7801394Z (pass) a setext heading underlined with - is left as it is, while a rule after a blank line is not one [67.62ms]
+2026-12-04T02:55:43.8470096Z (pass) front matter whose opener has trailing spaces is front matter to check and --write [66.87ms]
+2026-12-04T02:55:43.9190007Z (pass) front matter closed by ... is front matter to check and --write [71.97ms]
+2026-12-04T02:55:44.0115946Z (pass) a second --write changes nothing when a paragraph holds a tag alone on its line [92.56ms]
+2026-12-04T02:55:44.0662402Z (pass) --write refuses a join inside a code span that it misreads as a link destination [54.62ms]
+2026-12-04T02:55:44.1148730Z (pass) --write reads a < that opens no valid tag as text, so a code span after it stays masked [48.60ms]
+2026-12-04T02:55:44.1591462Z (pass) --write reads a < that opens no valid tag as text, so a <code> element after it stays masked [44.22ms]
+2026-12-04T02:55:44.2473007Z (pass) a second --write changes nothing when a paragraph holds a line of only : [88.15ms]
+2026-12-04T02:55:44.3327982Z (pass) a second --write changes nothing when a paragraph holds a line of only -= [85.48ms]
+2026-12-04T02:55:44.4255868Z (pass) a second --write leaves a re-layout the check accepts, though re-laying out its paragraph again would join a line [92.75ms]
+2026-12-04T02:55:44.4717962Z (pass) --write leaves a <pre> element on a blockquote's lazy line as it is [46.21ms]
+2026-12-04T02:55:44.5143830Z (pass) --write leaves a <pre> element in a footnote definition's text as it is [42.58ms]
+2026-12-04T02:55:44.5564191Z (pass) --write leaves a <code> element that runs past an escaped close tag as it is [42.01ms]
+2026-12-04T02:55:44.5977908Z (pass) --write leaves a paragraph byte for byte when a nested <pre> closes before the outer one [41.31ms]
+2026-12-04T02:55:44.6445020Z (pass) --write leaves a paragraph byte for byte when a nested <code> closes before the outer one [46.69ms]
+2026-12-04T02:55:44.6915968Z (pass) --write leaves the lines after a <pre> opened inside emphasis byte for byte [47.10ms]
+2026-12-04T02:55:44.7382253Z (pass) --write leaves every block after an unclosed <pre> byte for byte, to the end of the file [46.61ms]
+2026-12-04T02:55:44.7850296Z (pass) --write leaves the block after the one that closes a <pre> as it is: close tags are not read [46.78ms]
+2026-12-04T02:55:44.8042685Z (pass) a <code> named inside a code span opens no element, so later blocks are still checked [19.21ms]
+2026-12-04T02:55:44.8560316Z (pass) a <code> named inside a code span opens no element, so --write re-lays out later blocks [51.51ms]
+2026-12-04T02:55:44.9001829Z (pass) a </pre> inside an HTML comment closes no <pre>, so the next paragraph stays as it is [44.35ms]
+2026-12-04T02:55:44.9449265Z (pass) a </pre> inside an attribute value closes no <pre>, so the next paragraph stays as it is [44.75ms]
+2026-12-04T02:55:44.9949276Z (pass) an inner </pre> keeps the outer <pre> open into later paragraphs [49.92ms]
+2026-12-04T02:55:45.0462526Z (pass) a <pre> in backticks inside an HTML block counts, so --write leaves the next block as it is [51.31ms]
+2026-12-04T02:55:45.0973472Z (pass) --write leaves the rest of the file as it is after a <pre> inside a processing instruction [51.08ms]
+2026-12-04T02:55:45.1426693Z (pass) --write leaves the rest of the file as it is after a <pre> inside CDATA [45.30ms]
+2026-12-04T02:55:45.1881492Z (pass) --write leaves the rest of the file as it is after a <pre> after a comment's --!> [45.45ms]
+2026-12-04T02:55:45.2340438Z (pass) --write leaves the rest of the file as it is after a <pre> in a tag with no space between attributes [45.89ms]
+2026-12-04T02:55:45.2822854Z (pass) --write leaves the rest of the file as it is after a <pre> in a tag with a quote in an unquoted value [48.21ms]
+2026-12-04T02:55:45.3290816Z (pass) --write leaves the rest of the file as it is after a <pre> before a malformed comment [46.75ms]
+2026-12-04T02:55:45.3765241Z (pass) --write leaves the rest of the file as it is after a <pre> before an unclosed processing instruction [47.44ms]
+2026-12-04T02:55:45.4245920Z (pass) --write leaves the rest of the file as it is after a <pre> before an unclosed tag [48.04ms]
+2026-12-04T02:55:45.4809922Z (pass) the guard refuses a re-layout after a <pre> only micromark reads, in a blockquote [56.36ms]
+2026-12-04T02:55:45.5313851Z (pass) --write leaves a line that starts with <source as it is: "Some words here. More words\n<source \"x\"> *a* more words.\n" [50.31ms]
+2026-12-04T02:55:45.5865259Z (pass) --write leaves a line that starts with <source as it is: "Intro words. More words\n<source \"x\"> <code \"y\">alpha\nbeta gamma</code> tail.\n" [55.08ms]
+2026-12-04T02:55:45.6285398Z (pass) <PRE> opens a verbatim element [42.11ms]
+2026-12-04T02:55:45.6718354Z (pass) <Pre> opens a verbatim element [43.29ms]
+2026-12-04T02:55:45.7143542Z (pass) <CODE> opens a verbatim element [42.01ms]
+2026-12-04T02:55:45.7572770Z (pass) <Code> opens a verbatim element [43.35ms]
+2026-12-04T02:55:45.7997908Z (pass) <TT> opens a verbatim element [42.54ms]
+2026-12-04T02:55:45.8435525Z (pass) <Tt> opens a verbatim element [43.75ms]
+2026-12-04T02:55:45.8867853Z (pass) <KBD> opens a verbatim element [43.20ms]
+2026-12-04T02:55:45.9333303Z (pass) <Kbd> opens a verbatim element [46.37ms]
+2026-12-04T02:55:45.9838400Z (pass) <SAMP> opens a verbatim element [50.54ms]
+2026-12-04T02:55:46.0394808Z (pass) <Samp> opens a verbatim element [55.61ms]
+2026-12-04T02:55:46.0994062Z (pass) <TEXTAREA> opens a verbatim element [59.87ms]
+2026-12-04T02:55:46.1544714Z (pass) <Textarea> opens a verbatim element [55.05ms]
+2026-12-04T02:55:46.2042990Z (pass) <SCRIPT> opens a verbatim element [49.86ms]
+2026-12-04T02:55:46.2477757Z (pass) <Script> opens a verbatim element [43.43ms]
+2026-12-04T02:55:46.2925245Z (pass) <STYLE> opens a verbatim element [44.75ms]
+2026-12-04T02:55:46.3355690Z (pass) <Style> opens a verbatim element [43.03ms]
+2026-12-04T02:55:46.3820945Z (pass) <prefix> is no verbatim element, so --write re-lays out its paragraph [46.50ms]
+2026-12-04T02:55:46.4320587Z (pass) <codex> is no verbatim element, so --write re-lays out its paragraph [49.95ms]
+2026-12-04T02:55:46.4749780Z (pass) --write refuses a file that holds a form feed after <source [42.86ms]
+2026-12-04T02:55:46.5170942Z (pass) --write refuses a file that holds a carriage return with no line feed [42.11ms]
+2026-12-04T02:55:46.5591386Z (pass) --write refuses a file that holds a vertical tab [42.05ms]
+2026-12-04T02:55:46.6004983Z (pass) --write refuses a file that holds CRLF line endings [41.33ms]
+2026-12-04T02:55:46.6188850Z (pass) check mode reads <source followed by a form feed as an HTML block start [18.34ms]
+2026-12-04T02:55:46.6637126Z (pass) --write refuses a file that is not valid UTF-8, leaving its bytes as they are [44.81ms]
+2026-12-04T02:55:46.7092584Z (pass) --write keeps a byte order mark [45.55ms]
+2026-12-04T02:55:46.7272849Z (pass) check warns at the verbatim tag's own line in a multi-line paragraph and keeps exit 0 [17.96ms]
+2026-12-04T02:55:46.7464279Z (pass) check warns about a verbatim tag after a finding and keeps exit 1 [19.15ms]
+2026-12-04T02:55:46.8016133Z (pass) --write warns on a file it changes and on a file it leaves unchanged [55.01ms]
+2026-12-04T02:55:46.8545685Z (pass) a <code> in a code span or a fenced block warns nothing [53.05ms]
+2026-12-04T02:55:46.9078631Z (pass) no rule reads a leading byte order mark as part of line 1 [53.26ms]
+2026-12-04T02:55:46.9541620Z (pass) --write refuses a file that starts with two byte order marks, leaving it as it is [46.32ms]
+2026-12-04T02:55:47.0075813Z (pass) --write adds no byte order mark to a file whose first character shares its first byte [53.32ms]
+2026-12-04T02:55:47.0076855Z 
+2026-12-04T02:55:47.0092786Z ##[endgroup]
+2026-12-04T02:55:47.0093358Z 
+2026-12-04T02:55:47.0093605Z  120 pass
+2026-12-04T02:55:47.0093901Z  0 fail
+2026-12-04T02:55:47.0094179Z  292 expect() calls
+2026-12-04T02:55:47.0094482Z Ran 120 tests across 1 file. [5.66s]
+2026-12-04T02:55:47.0960599Z ##[group]Run .github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch
+2026-12-04T02:55:47.0961290Z [36;1m.github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch[0m
+2026-12-04T02:55:47.0982370Z shell: /usr/bin/bash -e {0}
+2026-12-04T02:55:47.0982600Z env:
+2026-12-04T02:55:47.0982815Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:47.0983082Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:47.0983281Z ##[endgroup]
+2026-12-04T02:55:47.1391340Z bun test v1.4.4 (38afee6c8)
+2026-12-04T02:55:47.1673890Z 
+2026-12-04T02:55:47.1674822Z ##[group]scripts/dispatch/__tests__/ask-census-window.test.ts:
+2026-12-04T02:55:47.2955907Z (pass) ask census since #1671 > counts in-window hand-backs of an approval request opened before the window [114.38ms]
+2026-12-04T02:55:47.4446328Z (pass) ask census since #1671 > refuses while only the OpenCode-era user file is there, naming the move and sending nothing [148.98ms]
+2026-12-04T02:55:47.6001733Z (pass) ask census since #1671 > names a checkout's unread .opencode/envoy.json on stderr and uses the user file's server [155.48ms]
+2026-12-04T02:55:47.6002724Z 
+2026-12-04T02:55:47.6003264Z ##[endgroup]
+2026-12-04T02:55:47.6003590Z 
+2026-12-04T02:55:47.6004215Z ##[group]scripts/dispatch/__tests__/moved-approval-production-check.test.ts:
+2026-12-04T02:55:47.7819200Z (pass) the report of a write that moved the request > a report naming the moved document passes and prints both versions of each [2.22ms]
+2026-12-04T02:55:47.7820866Z (pass) the report of a write that moved the request > a report whose documents all stand at the version asked about fails [0.13ms]
+2026-12-04T02:55:47.7821754Z (pass) the report of a write that moved the request > an answer with no report at all fails and names no document [0.05ms]
+2026-12-04T02:55:47.7823205Z (pass) the report of a write that moved the request > another request's ask and another issue are printed as other [0.07ms]
+2026-12-04T02:55:47.7824413Z (pass) the report of a write that moved the request > a document the check did not upload is printed as other, never by name [0.14ms]
+2026-12-04T02:55:47.7825362Z (pass) the report of a write that moved the request > a report that holds no document at all prints none [0.11ms]
+2026-12-04T02:55:47.7829285Z (pass) the report of a write that moved the request > a report that is not the shape the server sends is malformed [0.54ms]
+2026-12-04T02:55:47.7836994Z (pass) the negative control > an answer with no report passes [0.12ms]
+2026-12-04T02:55:47.7838117Z (pass) the negative control > an answer carrying a report fails [0.08ms]
+2026-12-04T02:55:47.7838548Z (pass) parseArguments > a project key is read [0.14ms]
+2026-12-04T02:55:47.7838895Z (pass) parseArguments > no --project is refused [0.07ms]
+2026-12-04T02:55:47.7839362Z (pass) parseArguments > a value that is not a project key is refused without repeating it [0.04ms]
+2026-12-04T02:55:47.7839909Z (pass) parseArguments > an unknown option is refused without repeating it [0.08ms]
+2026-12-04T02:55:47.7840376Z (pass) parseArguments > a stray argument is refused [0.04ms]
+2026-12-04T02:55:47.7885423Z (pass) a write that landed with no answer to give > is read back, and the run goes on from what it made [4.81ms]
+2026-12-04T02:55:47.7889521Z (pass) a write that landed with no answer to give > is reported as landed, not as transport, when the read back finds nothing it made [0.43ms]
+2026-12-04T02:55:47.7892114Z (pass) a write that landed with no answer to give > fails the status write when the read back finds the issue in another status [0.29ms]
+2026-12-04T02:55:47.8382524Z (pass) the close of the scratch issue > the status write is sent although the closing reason was refused [48.85ms]
+2026-12-04T02:55:47.8427801Z (pass) the session the check's writes act as > DISPATCH_SESSION_ID empty [4.54ms]
+2026-12-04T02:55:47.8451326Z (pass) the session the check's writes act as > DISPATCH_SESSION_ID unset [2.37ms]
+2026-12-04T02:55:47.8472964Z (pass) the session the check's writes act as > DISPATCH_SESSION_ID set [2.11ms]
+2026-12-04T02:55:47.8473521Z 
+2026-12-04T02:55:47.8473921Z ##[endgroup]
+2026-12-04T02:55:47.8474028Z 
+2026-12-04T02:55:47.8474376Z ##[group]scripts/dispatch/__tests__/ask-census-json.test.ts:
+2026-12-04T02:55:48.0839661Z (pass) ask census --json > carries the numbers the helpers count for the same asks, issues, and events [234.40ms]
+2026-12-04T02:55:48.2023085Z (pass) ask census --json > prints one JSON object on stdout and nothing else [118.32ms]
+2026-12-04T02:55:48.5789364Z (pass) ask census --json > refuses a value for --json, and keeps every other flag's refusal [376.54ms]
+2026-12-04T02:55:48.5790279Z 
+2026-12-04T02:55:48.5791052Z ##[endgroup]
+2026-12-04T02:55:48.5791182Z 
+2026-12-04T02:55:48.5791470Z ##[group]scripts/dispatch/__tests__/ask-census.test.ts:
+2026-12-04T02:55:48.5811986Z (pass) ask census > keeps the half-open window and separates blocks, standalone questions, and approvals [0.07ms]
+2026-12-04T02:55:48.5814236Z (pass) ask census > reproduces the live census's approval rounds from the recorded events [0.22ms]
+2026-12-04T02:55:48.5814906Z (pass) ask census > counts the opening request and each hand-back since #1671, but no rewording [0.05ms]
+2026-12-04T02:55:48.5848133Z (pass) ask census > reads every event page before counting approval rounds [3.26ms]
+2026-12-04T02:55:48.5849874Z (pass) ask census > totals supplied judgment codes and excludes known old-plugin sessions [0.23ms]
+2026-12-04T02:55:48.5851741Z (pass) ask census > flags two Inbox arrivals with no human turn, before and since #1671 [0.21ms]
+2026-12-04T02:55:48.5853717Z (pass) ask census > a hand-back after the human answers a decision block in the requested document is within budget [0.16ms]
+2026-12-04T02:55:48.5855515Z (pass) ask census > a reply on a decision block is a turn once the round begins, and only in the requested document [0.17ms]
+2026-12-04T02:55:48.5858192Z (pass) ask census > a reply its author deleted is still a turn, and no edit or delete is one [0.22ms]
+2026-12-04T02:55:48.9607866Z (pass) ask census > reads every issue when the whole run outlasts one client's deadline [374.72ms]
+2026-12-04T02:55:48.9612739Z (pass) ask-census's own read hands its credential the request's deadline [0.64ms]
+2026-12-04T02:55:48.9613051Z 
+2026-12-04T02:55:48.9613435Z ##[endgroup]
+2026-12-04T02:55:48.9613536Z 
+2026-12-04T02:55:48.9613842Z ##[group]scripts/dispatch/__tests__/meaning-search-check.test.ts:
+2026-12-04T02:55:48.9706562Z (pass) build > prints the commit and schema of a 503 body and counts as available [0.96ms]
+2026-12-04T02:55:48.9709719Z (pass) build > a commit that is not a hex sha is malformed and unavailable [0.37ms]
+2026-12-04T02:55:48.9713944Z (pass) A1 > degraded present fails [0.21ms]
+2026-12-04T02:55:48.9714227Z (pass) A1 > degraded absent passes [0.18ms]
+2026-12-04T02:55:48.9716195Z (pass) A1 > an empty answer without degraded is unavailable [0.16ms]
+2026-12-04T02:55:48.9717342Z (pass) A1 > an empty degraded answer fails [0.16ms]
+2026-12-04T02:55:48.9719330Z (pass) A1 > a client error is unavailable [0.19ms]
+2026-12-04T02:55:48.9722092Z (pass) A1 > a non-JSON 2xx the client answers as a string is malformed [0.20ms]
+2026-12-04T02:55:48.9735908Z (pass) A2 > the issue's own row at position 3 passes [1.36ms]
+2026-12-04T02:55:48.9738793Z (pass) A2 > the target's own document at position 1 with no issue row fails [0.29ms]
+2026-12-04T02:55:48.9741218Z (pass) A2 > one shared lexeme fails even with the issue row at position 1 [0.23ms]
+2026-12-04T02:55:48.9744569Z (pass) A2 > a lexer that throws leaves the pair unchecked and unavailable [0.29ms]
+2026-12-04T02:55:48.9746659Z (pass) A2 > no lexer leaves the pair unchecked and unavailable [0.18ms]
+2026-12-04T02:55:48.9750594Z (pass) A2 > one passing pair of three passes A2 and every pair is printed [0.37ms]
+2026-12-04T02:55:48.9752448Z (pass) A2 > competing results above the target push it out of the top five [0.20ms]
+2026-12-04T02:55:48.9754055Z (pass) A2 > fewer than five results with the target at position 2 passes [0.16ms]
+2026-12-04T02:55:48.9760807Z (pass) A2 > an issue row of another key at position 1 is not counted [0.18ms]
+2026-12-04T02:55:48.9761516Z (pass) A2 > asks search for the query's top five alone [0.29ms]
+2026-12-04T02:55:48.9764726Z (pass) A2 > a failed issue read is unavailable with its category [0.32ms]
+2026-12-04T02:55:48.9765160Z (pass) A2 > a failed search prints the pair's category alone [0.24ms]
+2026-12-04T02:55:48.9772158Z (pass) A2 > a search Dispatch refuses as too long is refused [0.24ms]
+2026-12-04T02:55:48.9772552Z (pass) A2 > a result without an owner kind is malformed [0.33ms]
+2026-12-04T02:55:48.9773399Z (pass) queryTreeLexemes > reads each quoted lexeme of a querytree, phrases included [0.17ms]
+2026-12-04T02:55:48.9773925Z (pass) queryTreeLexemes > undoubles an escaped quote and backslash [0.04ms]
+2026-12-04T02:55:48.9774414Z (pass) queryTreeLexemes > a query with nothing indexable holds no lexeme [0.02ms]
+2026-12-04T02:55:48.9774868Z (pass) queryTreeLexemes > a repeated lexeme counts once [0.01ms]
+2026-12-04T02:55:48.9791311Z (pass) A3 > everything current passes on one read and prints each kind [1.66ms]
+2026-12-04T02:55:48.9793357Z (pass) A3 > a failed item fails on the first read without waiting [0.19ms]
+2026-12-04T02:55:48.9797374Z (pass) A3 > an item lacking on every read fails once the wait runs out [0.36ms]
+2026-12-04T02:55:48.9799596Z (pass) A3 > a wait of 0 reads once [0.23ms]
+2026-12-04T02:55:48.9801404Z (pass) A3 > zero items fails [0.19ms]
+2026-12-04T02:55:48.9804692Z (pass) A3 > another identity fails on one read and is never printed [0.21ms]
+2026-12-04T02:55:48.9806802Z (pass) A3 > a null identity fails [0.24ms]
+2026-12-04T02:55:48.9811093Z (pass) A3 > lacking on the first read and current on the second passes on two reads [0.24ms]
+2026-12-04T02:55:48.9812681Z (pass) A3 > empty kinds is malformed [0.33ms]
+2026-12-04T02:55:48.9814902Z (pass) A3 > a kind whose counts do not add up is malformed [0.19ms]
+2026-12-04T02:55:48.9816791Z (pass) A3 > a missing field is malformed [0.20ms]
+2026-12-04T02:55:48.9820735Z (pass) A3 > a place outside the enum is malformed [0.31ms]
+2026-12-04T02:55:48.9822785Z (pass) A3 > a kind name outside the pattern is malformed [0.23ms]
+2026-12-04T02:55:48.9825196Z (pass) A3 > a 429 on the first read is transport [0.23ms]
+2026-12-04T02:55:48.9872156Z (pass) A3 > a body that is not JSON is malformed on the real read [4.51ms]
+2026-12-04T02:55:48.9874124Z (pass) A3 > a 404 on the first read is unavailable [0.23ms]
+2026-12-04T02:55:48.9876208Z (pass) A3 > a 404 on the second read is unavailable [0.25ms]
+2026-12-04T02:55:48.9878659Z (pass) A3 > a report listing other kinds passes when it otherwise holds [0.24ms]
+2026-12-04T02:55:48.9880417Z (pass) A3 > the identity is never printed [0.18ms]
+2026-12-04T02:55:48.9883930Z (pass) exit code > a failure without an unavailable check is 1 [0.25ms]
+2026-12-04T02:55:48.9885759Z (pass) exit code > an unavailable check outranks a failure [0.20ms]
+2026-12-04T02:55:48.9887935Z (pass) exit code > every check passing is 0 [0.20ms]
+2026-12-04T02:55:48.9892696Z (pass) output hygiene > a 502 gateway error prints only its category [0.39ms]
+2026-12-04T02:55:48.9893797Z (pass) output hygiene > a 401 gateway error prints only its category [0.12ms]
+2026-12-04T02:55:48.9895015Z (pass) output hygiene > a 429 gateway error prints only its category [0.14ms]
+2026-12-04T02:55:48.9896461Z (pass) output hygiene > a 408 gateway error prints only its category [0.12ms]
+2026-12-04T02:55:48.9901125Z (pass) output hygiene > the issue title and the queries never appear [0.39ms]
+2026-12-04T02:55:48.9905150Z (pass) parseArguments > --coverage without --expect-model is refused [0.08ms]
+2026-12-04T02:55:48.9905659Z (pass) parseArguments > --expect-model without --coverage is refused [0.07ms]
+2026-12-04T02:55:48.9906076Z (pass) parseArguments > no check flag is refused [0.04ms]
+2026-12-04T02:55:48.9906518Z (pass) parseArguments > a malformed pair key is refused without repeating it [0.07ms]
+2026-12-04T02:55:48.9907034Z (pass) parseArguments > an unknown option is refused without repeating it [0.05ms]
+2026-12-04T02:55:48.9908304Z (pass) parseArguments > --coverage-wait must be a whole number of seconds [0.07ms]
+2026-12-04T02:55:48.9908965Z (pass) parseArguments > a pair splits at its first = [0.04ms]
+2026-12-04T02:55:48.9909516Z (pass) liveDispatch > meaning-search-check's coverage read hands its credential the request's deadline [0.19ms]
+2026-12-04T02:55:48.9909922Z 
+2026-12-04T02:55:48.9910310Z ##[endgroup]
+2026-12-04T02:55:48.9910410Z 
+2026-12-04T02:55:48.9910712Z ##[group]scripts/dispatch/__tests__/comment-delivery.test.ts:
+2026-12-04T02:55:49.0000882Z (pass) the pairs and the comments > a person's reply in a thread they started, owed to the claimant, not addressed and not received, is not-addressed:claimant [0.14ms]
+2026-12-04T02:55:49.0001758Z (pass) the pairs and the comments > the control comment, addressed and received, is delivered [0.03ms]
+2026-12-04T02:55:49.0002447Z (pass) the pairs and the comments > an unlisted receipt makes the comment delivered; its pair alone keeps its cause [0.06ms]
+2026-12-04T02:55:49.0012063Z (pass) the pairs and the comments > an unlisted row with no checked_session is read as one with it [1.10ms]
+2026-12-04T02:55:49.0012954Z (pass) the pairs and the comments > each unknown reason stays unknown, never delivered, and the comment names the pair [0.15ms]
+2026-12-04T02:55:49.0017721Z (pass) the pairs and the comments > a BTW reply is delivered evidence [0.07ms]
+2026-12-04T02:55:49.0019202Z (pass) the pairs and the comments > a role mention that resolved to a session, received there, is delivered [0.04ms]
+2026-12-04T02:55:49.0020538Z (pass) the pairs and the comments > each pair cause, and each not-delivered comment class [0.05ms]
+2026-12-04T02:55:49.0021356Z (pass) the pairs and the comments > a mention's attempts keep their envelope ids and modes aligned, an empty id for none [0.02ms]
+2026-12-04T02:55:49.0022257Z (pass) the pairs and the comments > a comment takes the first cause of its pairs; a sent mention counts as addressed [0.04ms]
+2026-12-04T02:55:49.0037080Z (pass) the pairs and the comments > a pending mention not addressed is not-addressed; a pair owed twice names both reasons [0.87ms]
+2026-12-04T02:55:49.0038211Z (pass) the pairs and the comments > a queued mention is addressed, is not delivered yet, and is refused by nothing [0.90ms]
+2026-12-04T02:55:49.0049040Z (pass) the pairs and the comments > not-running reads the checked session's start too, and an end left empty means still running [1.32ms]
+2026-12-04T02:55:49.0050134Z (pass) the pairs and the comments > a mention's error names its class [0.04ms]
+2026-12-04T02:55:49.0054965Z (pass) the pairs and the comments > a quoted field with a comma, a quote and a newline is one field [0.64ms]
+2026-12-04T02:55:49.1481878Z (pass) the document > opens with the identity and the window, includes each trace verbatim, and gives the same document and pairs file on a re-run [142.59ms]
+2026-12-04T02:55:49.2180924Z (pass) the document > a value with a backtick or a pipe is still one code span, in its table cell [69.94ms]
+2026-12-04T02:55:49.2883418Z (pass) the document > the pairs file holds every pair, after a header, in the order of the comments [70.16ms]
+2026-12-04T02:55:49.3614208Z (pass) the document > the pairs file writes a tab, a newline and a backslash in a value as \t, \n and \\ [73.06ms]
+2026-12-04T02:55:49.5747221Z (pass) the document > puts each findings file in verbatim, in the order given, after the causes table [213.30ms]
+2026-12-04T02:55:49.6405372Z (pass) refusals > a duplicated listed row is refused, naming both lines, and writes nothing [65.78ms]
+2026-12-04T02:55:49.7636265Z (pass) refusals > a findings or trace file that cannot be read is refused, and writes nothing [123.03ms]
+2026-12-04T02:55:49.8249673Z (pass) refusals > a run with no --pairs is refused, and prints nothing [61.30ms]
+2026-12-04T02:55:49.8259737Z (pass) refusals > a duplicated unlisted row is refused: comment_id and target repeat [0.95ms]
+2026-12-04T02:55:49.8264010Z (pass) refusals > an unlisted row whose target is not session:<id> is refused [0.59ms]
+2026-12-04T02:55:49.8277600Z (pass) refusals > receipts.tsv out of order is refused, naming the first row out of order [1.26ms]
+2026-12-04T02:55:49.8281754Z (pass) refusals > a time in receipts.tsv that is not YYYY-MM-DDTHH:MM:SS.mmmZ is refused [0.47ms]
+2026-12-04T02:55:49.8285647Z (pass) refusals > a duplicated comments.csv pair is refused [0.39ms]
+2026-12-04T02:55:49.8951476Z (pass) refusals > a pair with no listed row is refused [66.43ms]
+2026-12-04T02:55:49.8958861Z (pass) refusals > a listed row that comments.csv does not hold is refused [0.82ms]
+2026-12-04T02:55:49.8971238Z (pass) refusals > a row whose comment or event comments.csv does not hold is refused [0.99ms]
+2026-12-04T02:55:49.9641023Z (pass) refusals > a header that is not the expected columns is refused [67.04ms]
+2026-12-04T02:55:49.9653468Z (pass) refusals > a status, reason or evidence outside its values, or one that disagrees with another, is refused [1.32ms]
+2026-12-04T02:55:49.9657904Z (pass) refusals > mention envelope ids that do not align with the modes are refused [0.38ms]
+2026-12-04T02:55:50.0334139Z (pass) refusals > receipts-counts.txt with a sum that its own numbers do not make is refused [67.49ms]
+2026-12-04T02:55:50.0341799Z (pass) refusals > receipts-counts.txt with a number that is not what the report counts is refused [0.89ms]
+2026-12-04T02:55:50.0348499Z (pass) refusals > receipts-counts.txt whose empty_target_pairs is not comments.csv's is refused [0.53ms]
+2026-12-04T02:55:50.0352899Z (pass) refusals > receipts-counts.txt with rows_without_id not 0 is refused [0.58ms]
+2026-12-04T02:55:50.0367843Z (pass) refusals > receipts-counts.txt with keys out of order, missing or extra is refused [1.34ms]
+2026-12-04T02:55:50.0388638Z (pass) refusals > receipts-counts.txt with a malformed value is refused [1.75ms]
+2026-12-04T02:55:50.0408821Z (pass) refusals > rows of one comment that disagree are refused [0.39ms]
+2026-12-04T02:55:50.0500009Z 
+2026-12-04T02:55:50.0500741Z ##[endgroup]
+2026-12-04T02:55:50.0500879Z 
+2026-12-04T02:55:50.0501237Z ##[group]scripts/dispatch/__tests__/display-read-census.test.ts:
+2026-12-04T02:55:50.0561718Z (pass) the display read census classes a text > the two agree: a-heading-and-a-paragraph [0.25ms]
+2026-12-04T02:55:50.0563212Z (pass) the display read census classes a text > the two agree: a-table-whose-body-row-is-short [0.47ms]
+2026-12-04T02:55:50.0574392Z (pass) the display read census classes a text > the two agree: an-answered-ask-read-as-a-version [0.05ms]
+2026-12-04T02:55:50.0575398Z (pass) the display read census classes a text > the browser lost text: a-table-row-wider-than-its-header [0.17ms]
+2026-12-04T02:55:50.0576564Z (pass) the display read census classes a text > the browser lost text: a-used-link-reference-definition [0.11ms]
+2026-12-04T02:55:50.0577227Z (pass) the display read census classes a text > the browser cannot read it: a-block-of-html
+2026-12-04T02:55:50.0578019Z (pass) the display read census classes a text > Go loses text: an-ask-attribute-holding-an-escaped-quote [0.03ms]
+2026-12-04T02:55:50.0578726Z (pass) the display read census classes a text > the text differs both ways: a-text-holding-a-nul [0.02ms]
+2026-12-04T02:55:50.0579365Z (pass) the display read census classes a text > format differs: one-text-drawn-as-two-blocks [0.15ms]
+2026-12-04T02:55:50.0579979Z (pass) the display read census classes a text > Go cannot read it: no-tree-from-the-display-read
+2026-12-04T02:55:50.0580577Z (pass) the display read census classes a text > every class the census can report has a case [0.09ms]
+2026-12-04T02:55:50.0581291Z (pass) the display read census classes a text > the readers themselves made every case but the two the fixture says are written [0.04ms]
+2026-12-04T02:55:50.0582133Z (pass) the display read census classes a text > a document version is held to the editing engine, every other text to the read-only one [0.03ms]
+2026-12-04T02:55:50.0582932Z (pass) the comparison the classes rest on > block ids, null attributes and mark order do not make two trees differ [0.13ms]
+2026-12-04T02:55:50.0584290Z (pass) the comparison the classes rest on > an attribute that is not the block id does make them differ [0.04ms]
+2026-12-04T02:55:50.0589398Z (pass) the comparison the classes rest on > a short table body row is padded to the header's width [1.38ms]
+2026-12-04T02:55:50.0590099Z (pass) the comparison the classes rest on > the visible text is every text node's text, run together [0.08ms]
+2026-12-04T02:55:50.0590903Z (pass) the comparison the classes rest on > a subsequence is the whole with characters deleted, equality included [0.03ms]
+2026-12-04T02:55:50.0591982Z (pass) the comparison the classes rest on > versions are read newest first, one document at a time round the documents [0.17ms]
+2026-12-04T02:55:50.0592760Z (pass) the report > every class is printed, a class with nothing in it as zero [0.04ms]
+2026-12-04T02:55:50.0593315Z (pass) the report > each class splits by group [0.03ms]
+2026-12-04T02:55:50.0593803Z (pass) the report > the groups count the same texts as the classes [0.02ms]
+2026-12-04T02:55:50.0594368Z (pass) the report > a class that must be empty is reported text by text [0.03ms]
+2026-12-04T02:55:50.0595009Z (pass) the report > the requests, the reading time and the refused units come from the units read [0.02ms]
+2026-12-04T02:55:50.0595748Z (pass) --check-no-stored-text > a paragraph shorter than the guard's length is not indexed [0.08ms]
+2026-12-04T02:55:50.0596534Z (pass) --check-no-stored-text > a file holding a stored paragraph is refused, and the stored text named [0.15ms]
+2026-12-04T02:55:50.0597215Z (pass) --check-no-stored-text > a file holding none is accepted [0.04ms]
+2026-12-04T02:55:50.0598175Z (pass) --check-no-stored-text > re-wrapping a stored paragraph does not hide it [0.10ms]
+2026-12-04T02:55:50.0602860Z (pass) reading production > display-read-census's read hands its credential the request's deadline [0.54ms]
+2026-12-04T02:55:51.0624658Z (pass) reading production > a read answered 408 is read again, as an outage [1001.99ms]
+2026-12-04T02:55:52.0697995Z (pass) reading production > a read answered 429 is read again, as an outage [1007.29ms]
+2026-12-04T02:55:53.0712605Z (pass) reading production > a read answered 503 is read again, as an outage [1001.43ms]
+2026-12-04T02:55:53.0715676Z (pass) reading production > a read answered 404 is this run's own answer, thrown at once [0.42ms]
+2026-12-04T02:55:53.0716041Z 
+2026-12-04T02:55:53.0716596Z ##[endgroup]
+2026-12-04T02:55:53.0716702Z 
+2026-12-04T02:55:53.0716768Z  173 pass
+2026-12-04T02:55:53.0716925Z  0 fail
+2026-12-04T02:55:53.0717088Z  502 expect() calls
+2026-12-04T02:55:53.0717422Z Ran 173 tests across 7 files. [5.93s]
+2026-12-04T02:55:53.0982303Z ##[error]The operation was canceled.
+2026-12-04T02:55:53.1134454Z ##[group]Run .github/scripts/harness-pool.sh wait --allow-none --now
+2026-12-04T02:55:53.1134956Z [36;1m.github/scripts/harness-pool.sh wait --allow-none --now[0m
+2026-12-04T02:55:53.1154428Z shell: /usr/bin/bash -e {0}
+2026-12-04T02:55:53.1154654Z env:
+2026-12-04T02:55:53.1154864Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:53.1155127Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:53.1155346Z ##[endgroup]
+2026-12-04T02:55:53.1267176Z harness-pool: no harness was queued under /home/runner/work/_temp/harness-pool, and --allow-none: nothing to judge
+2026-12-04T02:55:53.1323339Z Prepare all required actions
+2026-12-04T02:55:53.1323859Z Getting action download info
+2026-12-04T02:55:53.2158005Z Download action repository 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' (SHA:043fb46d1a93c77aae656e7c1c64a875d1fc6a0a)
+2026-12-04T02:55:53.3172366Z ##[group]Run ./.github/actions/bun-test-reports-upload
+2026-12-04T02:55:53.3172660Z with:
+2026-12-04T02:55:53.3172834Z   check-run-id: 144773559520
+2026-12-04T02:55:53.3173033Z env:
+2026-12-04T02:55:53.3173233Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:53.3173495Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:53.3173688Z ##[endgroup]
+2026-12-04T02:55:53.3177980Z ##[start-action display=Upload the bun test reports;id=__self_3.__actions_upload-artifact]
+2026-12-04T02:55:53.3215275Z ##[group]Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+2026-12-04T02:55:53.3215632Z with:
+2026-12-04T02:55:53.3215810Z   name: bun-test-reports-144773559520
+2026-12-04T02:55:53.3216129Z   path: /home/runner/work/_temp/bun-test-reports/
+2026-12-04T02:55:53.3216407Z   if-no-files-found: error
+2026-12-04T02:55:53.3216619Z   include-hidden-files: true
+2026-12-04T02:55:53.3216837Z   compression-level: 6
+2026-12-04T02:55:53.3217027Z   overwrite: false
+2026-12-04T02:55:53.3217205Z   archive: true
+2026-12-04T02:55:53.3217640Z env:
+2026-12-04T02:55:53.3217845Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:53.3218104Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:53.3218299Z ##[endgroup]
+2026-12-04T02:55:53.4543544Z With the provided path, there will be 9 files uploaded
+2026-12-04T02:55:53.4558285Z Artifact name is valid!
+2026-12-04T02:55:53.4559082Z Root directory input is valid!
+2026-12-04T02:55:53.7807847Z Uploading artifact: bun-test-reports-144773559520.zip
+2026-12-04T02:55:53.7842961Z Beginning upload of artifact content to blob storage
+2026-12-04T02:55:54.0030303Z Uploaded bytes 13482
+2026-12-04T02:55:54.0434091Z Finished uploading artifact content to blob storage!
+2026-12-04T02:55:54.0434825Z SHA256 digest of uploaded artifact is aae83d2e0108dab97c0b2ecbb8490a6591d0abcffeb777d565b593fa8e4759ad
+2026-12-04T02:55:54.0435321Z Finalizing artifact upload
+2026-12-04T02:55:54.4639384Z Artifact bun-test-reports-144773559520 successfully finalized. Artifact ID 15803882356
+2026-12-04T02:55:54.4640267Z Artifact bun-test-reports-144773559520 has been successfully uploaded! Final size is 13482 bytes. Artifact ID is 15803882356
+2026-12-04T02:55:54.4644282Z Artifact download URL: https://github.com/cybermonklabs/legion/actions/runs/47251097814/artifacts/15803882356
+2026-12-04T02:55:54.4745789Z ##[end-action id=__self_3.__actions_upload-artifact;outcome=success;conclusion=success;duration_ms=1156]
+2026-12-04T02:55:54.4789891Z Prepare all required actions
+2026-12-04T02:55:54.4790375Z Getting action download info
+2026-12-04T02:55:54.5716340Z ##[group]Run ./.github/actions/harness-times-upload
+2026-12-04T02:55:54.5716632Z with:
+2026-12-04T02:55:54.5716808Z   check-run-id: 144773559520
+2026-12-04T02:55:54.5717016Z env:
+2026-12-04T02:55:54.5717214Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:54.5719571Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:54.5719826Z ##[endgroup]
+2026-12-04T02:55:54.5724012Z ##[start-action display=Upload the harness case times;id=__self_4.__actions_upload-artifact]
+2026-12-04T02:55:54.5772595Z ##[group]Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+2026-12-04T02:55:54.5772957Z with:
+2026-12-04T02:55:54.5773143Z   name: harness-times-144773559520
+2026-12-04T02:55:54.5775580Z   path: /home/runner/work/_temp/harness-pool/*.lines
+/home/runner/work/_temp/harness-pool/*.lines.end
+/home/runner/work/_temp/harness-pool/*.logbytes
+/home/runner/work/_temp/harness-pool/*.name
+/home/runner/work/_temp/harness-pool/*.started
+/home/runner/work/_temp/harness-pool/*.ended
+/home/runner/work/_temp/harness-pool/*.seconds
+/home/runner/work/_temp/harness-pool/*.exit
+/home/runner/work/_temp/harness-pool/*.bound
+/home/runner/work/_temp/harness-pool/judged
+/home/runner/work/_temp/harness-pool/runner-load.tsv
+
+2026-12-04T02:55:54.5777650Z   if-no-files-found: warn
+2026-12-04T02:55:54.5778047Z   compression-level: 6
+2026-12-04T02:55:54.5778249Z   overwrite: false
+2026-12-04T02:55:54.5778447Z   include-hidden-files: false
+2026-12-04T02:55:54.5778667Z   archive: true
+2026-12-04T02:55:54.5778839Z env:
+2026-12-04T02:55:54.5779046Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:54.5779311Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:54.5779510Z ##[endgroup]
+2026-12-04T02:55:54.7138382Z With the provided path, there will be 1 file uploaded
+2026-12-04T02:55:54.7158236Z Artifact name is valid!
+2026-12-04T02:55:54.7158514Z Root directory input is valid!
+2026-12-04T02:55:54.9813613Z Uploading artifact: harness-times-144773559520.zip
+2026-12-04T02:55:54.9846743Z Beginning upload of artifact content to blob storage
+2026-12-04T02:55:55.1365311Z Uploaded bytes 130
+2026-12-04T02:55:55.1742170Z Finished uploading artifact content to blob storage!
+2026-12-04T02:55:55.1742740Z SHA256 digest of uploaded artifact is 843d2de87cba67e82cda34220c10d91c8ff12d3a9b9a975b945d008d164ad717
+2026-12-04T02:55:55.1743214Z Finalizing artifact upload
+2026-12-04T02:55:55.6802182Z Artifact harness-times-144773559520 successfully finalized. Artifact ID 15803952199
+2026-12-04T02:55:55.6802901Z Artifact harness-times-144773559520 has been successfully uploaded! Final size is 130 bytes. Artifact ID is 15803952199
+2026-12-04T02:55:55.6806576Z Artifact download URL: https://github.com/cybermonklabs/legion/actions/runs/47251097814/artifacts/15803952199
+2026-12-04T02:55:55.6912386Z ##[end-action id=__self_4.__actions_upload-artifact;outcome=success;conclusion=success;duration_ms=1118]
+2026-12-04T02:55:55.6964219Z Prepare all required actions
+2026-12-04T02:55:55.7022488Z ##[group]Run ./.github/actions/ci-ok-report
+2026-12-04T02:55:55.7022779Z with:
+2026-12-04T02:55:55.7022950Z   job: test
+2026-12-04T02:55:55.7060332Z   changes: {
+  "result": "success",
+  "outputs": {
+    "envoy_session_stall": "true",
+    "ref_is_main": "false",
+    "dispatch_browser_pr": "true",
+    "envoy_infra_build": "false",
+    "dispatch_two_builds_go": "true",
+    "envoy_smoke": "true",
+    "proof_sdk_offline": "false",
+    "filter_verdicts": "{\n  \"airlock_lean\": \"false\",\n  \"airlock_lean_count\": \"0\",\n  \"architecture_check_test\": \"false\",\n  \"architecture_check_test_count\": \"0\",\n  \"broker_client\": \"true\",\n  \"broker_client_count\": \"1\",\n  \"broker_multiprocess\": \"false\",\n  \"broker_multiprocess_count\": \"0\",\n  \"browser_image\": \"false\",\n  \"browser_image_count\": \"0\",\n  \"bun_test_reports_test\": \"false\",\n  \"bun_test_reports_test_count\": \"0\",\n  \"bun_test_steps_test\": \"false\",\n  \"bun_test_steps_test_count\": \"0\",\n  \"cancel_started_act_test\": \"false\",\n  \"cancel_started_act_test_count\": \"0\",\n  \"check_action_pins_test\": \"false\",\n  \"check_action_pins_test_count\": \"0\",\n  \"check_biome_tree_test\": \"false\",\n  \"check_biome_tree_test_count\": \"0\",\n  \"check_bun_version_test\": \"false\",\n  \"check_bun_version_test_count\": \"0\",\n  \"check_bun_workspace_manifests_test\": \"false\",\n  \"check_bun_workspace_manifests_test_count\": \"0\",\n  \"check_changelog_fragments_test\": \"false\",\n  \"check_changelog_fragments_test_count\": \"0\",\n  \"check_ci_filters_test\": \"false\",\n  \"check_ci_filters_test_count\": \"0\",\n  \"check_ci_images_test\": \"false\",\n  \"check_ci_images_test_count\": \"0\",\n  \"check_ci_tools_test\": \"false\",\n  \"check_ci_tools_test_count\": \"0\",\n  \"check_daemon_api_contract_test\": \"false\",\n  \"check_daemon_api_contract_test_count\": \"0\",\n  \"check_fireevent_reasons_test\": \"false\",\n  \"check_fireevent_reasons_test_count\": \"0\",\n  \"check_gh_version_test\": \"false\",\n  \"check_gh_version_test_count\": \"0\",\n  \"check_gitleaks_version_test\": \"false\",\n  \"check_gitleaks_version_test_count\": \"0\",\n  \"check_image_build_inputs_test\": \"false\",\n  \"check_image_build_inputs_test_count\": \"0\",\n  \"check_image_trigger_paths_test\": \"false\",\n  \"check_image_trigger_paths_test_count\": \"0\",\n  \"check_kept_for_one_release_test\": \"false\",\n  \"check_kept_for_one_release_test_count\": \"0\",\n  \"check_legion_release_paths_test\": \"false\",\n  \"check_legion_release_paths_test_count\": \"0\",\n  \"check_playwright_version_test\": \"false\",\n  \"check_playwright_version_test_count\": \"0\",\n  \"check_plugin_names_test\": \"false\",\n  \"check_plugin_names_test_count\": \"0\",\n  \"check_private_names_keys_test\": \"false\",\n  \"check_private_names_keys_test_count\": \"0\",\n  \"check_private_names_terms_test\": \"false\",\n  \"check_private_names_terms_test_count\": \"0\",\n  \"check_private_names_test\": \"false\",\n  \"check_private_names_test_count\": \"0\",\n  \"check_readers_place_test\": \"false\",\n  \"check_readers_place_test_count\": \"0\",\n  \"check_release_credentials_test\": \"false\",\n  \"check_release_credentials_test_count\": \"0\",\n  \"check_ts_filters_test\": \"false\",\n  \"check_ts_filters_test_count\": \"0\",\n  \"check_workflow_files_test\": \"false\",\n  \"check_workflow_files_test_count\": \"0\",\n  \"check_workflow_secrets_test\": \"false\",\n  \"check_workflow_secrets_test_count\": \"0\",\n  \"check_zod_version_test\": \"false\",\n  \"check_zod_version_test_count\": \"0\",\n  \"ci_filters\": \"true\",\n  \"ci_filters_count\": \"39\",\n  \"ci_images\": \"false\",\n  \"ci_images_count\": \"0\",\n  \"ci_ok_reconcile_test\": \"false\",\n  \"ci_ok_reconcile_test_count\": \"0\",\n  \"ci_ok_report_test\": \"false\",\n  \"ci_ok_report_test_count\": \"0\",\n  \"ci_ok_test\": \"false\",\n  \"ci_ok_test_count\": \"0\",\n  \"ci_results_private_forms_test\": \"false\",\n  \"ci_results_private_forms_test_count\": \"0\",\n  \"ci_router_carry_test\": \"false\",\n  \"ci_router_carry_test_count\": \"0\",\n  \"ci_router_outputs_test\": \"false\",\n  \"ci_router_outputs_test_count\": \"0\",\n  \"ci_tools_proof_test\": \"false\",\n  \"ci_tools_proof_test_count\": \"0\",\n  \"ci_tools_test\": \"false\",\n  \"ci_tools_test_count\": \"0\",\n  \"claude_envoy\": \"true\",\n  \"claude_envoy_count\": \"1\",\n  \"conflicts_script\": \"false\",\n  \"conflicts_script_count\": \"0\",\n  \"contracts\": \"true\",\n  \"contracts_count\": \"1\",\n  \"daemon_contract_order_test\": \"false\",\n  \"daemon_contract_order_test_count\": \"0\",\n  \"daemon_go_tests\": \"true\",\n  \"daemon_go_tests_count\": \"40\",\n  \"disk_watch_test\": \"false\",\n  \"disk_watch_test_count\": \"0\",\n  \"dispatch_browser\": \"true\",\n  \"dispatch_browser_count\": \"1\",\n  \"dispatch_browser_fetch_binaries_test\": \"false\",\n  \"dispatch_browser_fetch_binaries_test_count\": \"0\",\n  \"dispatch_browser_latest_blobs_test\": \"false\",\n  \"dispatch_browser_latest_blobs_test_count\": \"0\",\n  \"dispatch_browser_pr\": \"true\",\n  \"dispatch_browser_pr_count\": \"1\",\n  \"dispatch_browser_reading_rows_test\": \"false\",\n  \"dispatch_browser_reading_rows_test_count\": \"0\",\n  \"dispatch_browser_run_reads_test\": \"false\",\n  \"dispatch_browser_run_reads_test_count\": \"0\",\n  \"dispatch_browser_samples_test\": \"false\",\n  \"dispatch_browser_samples_test_count\": \"0\",\n  \"dispatch_browser_shard_record_test\": \"false\",\n  \"dispatch_browser_shard_record_test_count\": \"0\",\n  \"dispatch_memory\": \"false\",\n  \"dispatch_memory_count\": \"0\",\n  \"dispatch_multiprocess\": \"false\",\n  \"dispatch_multiprocess_count\": \"0\",\n  \"dispatch_references\": \"false\",\n  \"dispatch_references_count\": \"0\",\n  \"dispatch_two_builds\": \"true\",\n  \"dispatch_two_builds_count\": \"40\",\n  \"dispatch_two_builds_go\": \"true\",\n  \"dispatch_two_builds_go_count\": \"39\",\n  \"dispatch_ui\": \"true\",\n  \"dispatch_ui_count\": \"1\",\n  \"docs\": \"true\",\n  \"docs_count\": \"23\",\n  \"edited_migrations_base_test\": \"false\",\n  \"edited_migrations_base_test_count\": \"0\",\n  \"envoy_client\": \"true\",\n  \"envoy_client_count\": \"1\",\n  \"envoy_e2e_local\": \"true\",\n  \"envoy_e2e_local_count\": \"1\",\n  \"envoy_go\": \"true\",\n  \"envoy_go_count\": \"39\",\n  \"envoy_go_build\": \"true\",\n  \"envoy_go_build_count\": \"2\",\n  \"envoy_go_checks\": \"false\",\n  \"envoy_go_checks_count\": \"0\",\n  \"envoy_go_claim_model\": \"false\",\n  \"envoy_go_claim_model_count\": \"0\",\n  \"envoy_go_race\": \"false\",\n  \"envoy_go_race_count\": \"0\",\n  \"envoy_go_race_api\": \"false\",\n  \"envoy_go_race_api_count\": \"0\",\n  \"envoy_go_race_docs\": \"false\",\n  \"envoy_go_race_docs_count\": \"0\",\n  \"envoy_infra_build\": \"false\",\n  \"envoy_infra_build_count\": \"0\",\n  \"envoy_infra_go\": \"false\",\n  \"envoy_infra_go_count\": \"0\",\n  \"envoy_refill\": \"false\",\n  \"envoy_refill_count\": \"0\",\n  \"envoy_session_stall\": \"true\",\n  \"envoy_session_stall_count\": \"1\",\n  \"envoy_smoke\": \"true\",\n  \"envoy_smoke_count\": \"1\",\n  \"fetch_depth_if_shallow_test\": \"false\",\n  \"fetch_depth_if_shallow_test_count\": \"0\",\n  \"find_pr_payload_test\": \"false\",\n  \"find_pr_payload_test_count\": \"0\",\n  \"gh_read_test\": \"false\",\n  \"gh_read_test_count\": \"0\",\n  \"go_cache_working_set_test\": \"false\",\n  \"go_cache_working_set_test_count\": \"0\",\n  \"go_cpu_record_test\": \"false\",\n  \"go_cpu_record_test_count\": \"0\",\n  \"go_cpu_test\": \"false\",\n  \"go_cpu_test_count\": \"0\",\n  \"go_legs_test\": \"false\",\n  \"go_legs_test_count\": \"0\",\n  \"go_notices\": \"true\",\n  \"go_notices_count\": \"22\",\n  \"go_tagged_tests_test\": \"false\",\n  \"go_tagged_tests_test_count\": \"0\",\n  \"go_test_step_expansion_test\": \"false\",\n  \"go_test_step_expansion_test_count\": \"0\",\n  \"go_work_sum\": \"false\",\n  \"go_work_sum_count\": \"0\",\n  \"go_work_sum_test\": \"false\",\n  \"go_work_sum_test_count\": \"0\",\n  \"guide_layout\": \"true\",\n  \"guide_layout_count\": \"2\",\n  \"harness_case_times_test\": \"false\",\n  \"harness_case_times_test_count\": \"0\",\n  \"harness_pool_test\": \"false\",\n  \"harness_pool_test_count\": \"0\",\n  \"image_order_test\": \"false\",\n  \"image_order_test_count\": \"0\",\n  \"large_pr_lanes_test\": \"false\",\n  \"large_pr_lanes_test_count\": \"0\",\n  \"listener_server_change\": \"false\",\n  \"listener_server_change_count\": \"0\",\n  \"main_bypass_check_test\": \"false\",\n  \"main_bypass_check_test_count\": \"0\",\n  \"merge_group_cancels_test\": \"false\",\n  \"merge_group_cancels_test_count\": \"0\",\n  \"merge_window_image\": \"false\",\n  \"merge_window_image_count\": \"0\",\n  \"mirror_ci_images_test\": \"false\",\n  \"mirror_ci_images_test_count\": \"0\",\n  \"mirror_ci_tools_test\": \"false\",\n  \"mirror_ci_tools_test_count\": \"0\",\n  \"pi_envoy\": \"true\",\n  \"pi_envoy_count\": \"1\",\n  \"pi_legion\": \"true\",\n  \"pi_legion_count\": \"27\",\n  \"pi_legion_build\": \"true\",\n  \"pi_legion_build_count\": \"1\",\n  \"pi_shared\": \"true\",\n  \"pi_shared_count\": \"1\",\n  \"plugin_pack\": \"true\",\n  \"plugin_pack_count\": \"26\",\n  \"postgres_service_settings_test\": \"false\",\n  \"postgres_service_settings_test_count\": \"0\",\n  \"priority_conflicts_test\": \"false\",\n  \"priority_conflicts_test_count\": \"0\",\n  \"private_names_port\": \"true\",\n  \"private_names_port_count\": \"22\",\n  \"private_names_sweep_test\": \"false\",\n  \"private_names_sweep_test_count\": \"0\",\n  \"proof_sdk_offline\": \"false\",\n  \"proof_sdk_offline_count\": \"0\",\n  \"race_memory_test\": \"false\",\n  \"race_memory_test_count\": \"0\",\n  \"red_at_base_test\": \"false\",\n  \"red_at_base_test_count\": \"0\",\n  \"release_bump_test\": \"false\",\n  \"release_bump_test_count\": \"0\",\n  \"release_push_test\": \"false\",\n  \"release_push_test_count\": \"0\",\n  \"repo_paths_test\": \"false\",\n  \"repo_paths_test_count\": \"0\",\n  \"select_e2e_proofs_test\": \"false\",\n  \"select_e2e_proofs_test_count\": \"0\",\n  \"sessions_script\": \"false\",\n  \"sessions_script_count\": \"0\",\n  \"step_models_chain\": \"true\",\n  \"step_models_chain_count\": \"25\",\n  \"test\": \"true\",\n  \"test_count\": \"1\",\n  \"test_fixtures\": \"false\",\n  \"test_fixtures_count\": \"0\",\n  \"testcontainers_links_test\": \"false\",\n  \"testcontainers_links_test_count\": \"0\",\n  \"text_checks\": \"true\",\n  \"text_checks_count\": \"42\",\n  \"tool_fallback\": \"false\",\n  \"tool_fallback_count\": \"0\",\n  \"tooling_checks\": \"true\",\n  \"tooling_checks_count\": \"4\",\n  \"typecheck\": \"true\",\n  \"typecheck_count\": \"39\",\n  \"worker_image\": \"true\",\n  \"worker_image_count\": \"39\",\n  \"workflow_paths_test\": \"false\",\n  \"workflow_paths_test_count\": \"0\",\n  \"changes\": \"[\\\"broker_client\\\",\\\"ci_filters\\\",\\\"claude_envoy\\\",\\\"contracts\\\",\\\"daemon_go_tests\\\",\\\"dispatch_browser\\\",\\\"dispatch_browser_pr\\\",\\\"dispatch_two_builds\\\",\\\"dispatch_two_builds_go\\\",\\\"dispatch_ui\\\",\\\"docs\\\",\\\"envoy_client\\\",\\\"envoy_e2e_local\\\",\\\"envoy_go\\\",\\\"envoy_go_build\\\",\\\"envoy_session_stall\\\",\\\"envoy_smoke\\\",\\\"go_notices\\\",\\\"guide_layout\\\",\\\"pi_envoy\\\",\\\"pi_legion\\\",\\\"pi_legion_build\\\",\\\"pi_shared\\\",\\\"plugin_pack\\\",\\\"private_names_port\\\",\\\"step_models_chain\\\",\\\"test\\\",\\\"text_checks\\\",\\\"tooling_checks\\\",\\\"typecheck\\\",\\\"worker_image\\\"]\"\n}",
+    "typecheck": "true",
+    "daemon_go_tests": "true",
+    "step_models_chain": "true",
+    "matched_filters": "[\"broker_client\",\"ci_filters\",\"claude_envoy\",\"contracts\",\"daemon_go_tests\",\"dispatch_browser\",\"dispatch_browser_pr\",\"dispatch_two_builds\",\"dispatch_two_builds_go\",\"dispatch_ui\",\"docs\",\"envoy_client\",\"envoy_e2e_local\",\"envoy_go\",\"envoy_go_build\",\"envoy_session_stall\",\"envoy_smoke\",\"go_notices\",\"guide_layout\",\"pi_envoy\",\"pi_legion\",\"pi_legion_build\",\"pi_shared\",\"plugin_pack\",\"private_names_port\",\"step_models_chain\",\"test\",\"text_checks\",\"tooling_checks\",\"typecheck\",\"worker_image\"]",
+    "browser_image": "false",
+    "pi_legion": "true",
+    "envoy_infra_go": "false",
+    "listener_server_change": "false",
+    "plugin_pack": "true",
+    "private_names_port": "true",
+    "contracts": "true",
+    "pi_legion_build": "true",
+    "envoy_go_claim_model": "false",
+    "envoy_go_race_docs": "false",
+    "dispatch_two_builds": "true",
+    "airlock_lean": "false",
+    "test": "true",
+    "tooling_checks": "true",
+    "sessions_script": "false",
+    "worker_image": "true",
+    "merge_window_image": "false",
+    "test_fixtures": "false",
+    "pi_envoy": "true",
+    "envoy_refill": "false",
+    "broker_client": "true",
+    "pi_shared": "true",
+    "dispatch_ui": "true",
+    "claude_envoy": "true",
+    "envoy_go": "true",
+    "envoy_go_build": "true",
+    "envoy_go_checks": "false",
+    "text_checks": "true",
+    "envoy_client": "true",
+    "envoy_go_race": "false",
+    "envoy_go_race_api": "false",
+    "dispatch_memory": "false",
+    "dispatch_multiprocess": "false",
+    "broker_multiprocess": "false",
+    "ci_filters": "true",
+    "tool_fallback": "false",
+    "dispatch_browser": "true",
+    "envoy_e2e_local": "true",
+    "go_notices": "true",
+    "ci_images": "false",
+    "docs": "true",
+    "conflicts_script": "false",
+    "dispatch_references": "false"
+  }
+}
+2026-12-04T02:55:55.7098242Z   job-status: cancelled
+2026-12-04T02:55:55.7098458Z env:
+2026-12-04T02:55:55.7098678Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:55.7098952Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:55.7099164Z ##[endgroup]
+2026-12-04T02:55:55.7105990Z ##[start-action display=Post the failing ci-ok when this job's result decides a merge-group run;id=__self_5.__run]
+2026-12-04T02:55:55.7162082Z ##[group]Run "$GITHUB_ACTION_PATH/../../scripts/ci-ok-report.sh"
+2026-12-04T02:55:55.7162521Z [36;1m"$GITHUB_ACTION_PATH/../../scripts/ci-ok-report.sh"[0m
+2026-12-04T02:55:55.7184000Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-04T02:55:55.7184331Z env:
+2026-12-04T02:55:55.7184549Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T02:55:55.7184835Z   JOB_TIMEOUT_MINUTES: 30
+2026-12-04T02:55:55.7187974Z   GH_TOKEN: ***
+2026-12-04T02:55:55.7188177Z   JOB: test
+2026-12-04T02:55:55.7188354Z   JOB_STATUS: cancelled
+2026-12-04T02:55:55.7224607Z   CHANGES: {
+  "result": "success",
+  "outputs": {
+    "envoy_session_stall": "true",
+    "ref_is_main": "false",
+    "dispatch_browser_pr": "true",
+    "envoy_infra_build": "false",
+    "dispatch_two_builds_go": "true",
+    "envoy_smoke": "true",
+    "proof_sdk_offline": "false",
+    "filter_verdicts": "{\n  \"airlock_lean\": \"false\",\n  \"airlock_lean_count\": \"0\",\n  \"architecture_check_test\": \"false\",\n  \"architecture_check_test_count\": \"0\",\n  \"broker_client\": \"true\",\n  \"broker_client_count\": \"1\",\n  \"broker_multiprocess\": \"false\",\n  \"broker_multiprocess_count\": \"0\",\n  \"browser_image\": \"false\",\n  \"browser_image_count\": \"0\",\n  \"bun_test_reports_test\": \"false\",\n  \"bun_test_reports_test_count\": \"0\",\n  \"bun_test_steps_test\": \"false\",\n  \"bun_test_steps_test_count\": \"0\",\n  \"cancel_started_act_test\": \"false\",\n  \"cancel_started_act_test_count\": \"0\",\n  \"check_action_pins_test\": \"false\",\n  \"check_action_pins_test_count\": \"0\",\n  \"check_biome_tree_test\": \"false\",\n  \"check_biome_tree_test_count\": \"0\",\n  \"check_bun_version_test\": \"false\",\n  \"check_bun_version_test_count\": \"0\",\n  \"check_bun_workspace_manifests_test\": \"false\",\n  \"check_bun_workspace_manifests_test_count\": \"0\",\n  \"check_changelog_fragments_test\": \"false\",\n  \"check_changelog_fragments_test_count\": \"0\",\n  \"check_ci_filters_test\": \"false\",\n  \"check_ci_filters_test_count\": \"0\",\n  \"check_ci_images_test\": \"false\",\n  \"check_ci_images_test_count\": \"0\",\n  \"check_ci_tools_test\": \"false\",\n  \"check_ci_tools_test_count\": \"0\",\n  \"check_daemon_api_contract_test\": \"false\",\n  \"check_daemon_api_contract_test_count\": \"0\",\n  \"check_fireevent_reasons_test\": \"false\",\n  \"check_fireevent_reasons_test_count\": \"0\",\n  \"check_gh_version_test\": \"false\",\n  \"check_gh_version_test_count\": \"0\",\n  \"check_gitleaks_version_test\": \"false\",\n  \"check_gitleaks_version_test_count\": \"0\",\n  \"check_image_build_inputs_test\": \"false\",\n  \"check_image_build_inputs_test_count\": \"0\",\n  \"check_image_trigger_paths_test\": \"false\",\n  \"check_image_trigger_paths_test_count\": \"0\",\n  \"check_kept_for_one_release_test\": \"false\",\n  \"check_kept_for_one_release_test_count\": \"0\",\n  \"check_legion_release_paths_test\": \"false\",\n  \"check_legion_release_paths_test_count\": \"0\",\n  \"check_playwright_version_test\": \"false\",\n  \"check_playwright_version_test_count\": \"0\",\n  \"check_plugin_names_test\": \"false\",\n  \"check_plugin_names_test_count\": \"0\",\n  \"check_private_names_keys_test\": \"false\",\n  \"check_private_names_keys_test_count\": \"0\",\n  \"check_private_names_terms_test\": \"false\",\n  \"check_private_names_terms_test_count\": \"0\",\n  \"check_private_names_test\": \"false\",\n  \"check_private_names_test_count\": \"0\",\n  \"check_readers_place_test\": \"false\",\n  \"check_readers_place_test_count\": \"0\",\n  \"check_release_credentials_test\": \"false\",\n  \"check_release_credentials_test_count\": \"0\",\n  \"check_ts_filters_test\": \"false\",\n  \"check_ts_filters_test_count\": \"0\",\n  \"check_workflow_files_test\": \"false\",\n  \"check_workflow_files_test_count\": \"0\",\n  \"check_workflow_secrets_test\": \"false\",\n  \"check_workflow_secrets_test_count\": \"0\",\n  \"check_zod_version_test\": \"false\",\n  \"check_zod_version_test_count\": \"0\",\n  \"ci_filters\": \"true\",\n  \"ci_filters_count\": \"39\",\n  \"ci_images\": \"false\",\n  \"ci_images_count\": \"0\",\n  \"ci_ok_reconcile_test\": \"false\",\n  \"ci_ok_reconcile_test_count\": \"0\",\n  \"ci_ok_report_test\": \"false\",\n  \"ci_ok_report_test_count\": \"0\",\n  \"ci_ok_test\": \"false\",\n  \"ci_ok_test_count\": \"0\",\n  \"ci_results_private_forms_test\": \"false\",\n  \"ci_results_private_forms_test_count\": \"0\",\n  \"ci_router_carry_test\": \"false\",\n  \"ci_router_carry_test_count\": \"0\",\n  \"ci_router_outputs_test\": \"false\",\n  \"ci_router_outputs_test_count\": \"0\",\n  \"ci_tools_proof_test\": \"false\",\n  \"ci_tools_proof_test_count\": \"0\",\n  \"ci_tools_test\": \"false\",\n  \"ci_tools_test_count\": \"0\",\n  \"claude_envoy\": \"true\",\n  \"claude_envoy_count\": \"1\",\n  \"conflicts_script\": \"false\",\n  \"conflicts_script_count\": \"0\",\n  \"contracts\": \"true\",\n  \"contracts_count\": \"1\",\n  \"daemon_contract_order_test\": \"false\",\n  \"daemon_contract_order_test_count\": \"0\",\n  \"daemon_go_tests\": \"true\",\n  \"daemon_go_tests_count\": \"40\",\n  \"disk_watch_test\": \"false\",\n  \"disk_watch_test_count\": \"0\",\n  \"dispatch_browser\": \"true\",\n  \"dispatch_browser_count\": \"1\",\n  \"dispatch_browser_fetch_binaries_test\": \"false\",\n  \"dispatch_browser_fetch_binaries_test_count\": \"0\",\n  \"dispatch_browser_latest_blobs_test\": \"false\",\n  \"dispatch_browser_latest_blobs_test_count\": \"0\",\n  \"dispatch_browser_pr\": \"true\",\n  \"dispatch_browser_pr_count\": \"1\",\n  \"dispatch_browser_reading_rows_test\": \"false\",\n  \"dispatch_browser_reading_rows_test_count\": \"0\",\n  \"dispatch_browser_run_reads_test\": \"false\",\n  \"dispatch_browser_run_reads_test_count\": \"0\",\n  \"dispatch_browser_samples_test\": \"false\",\n  \"dispatch_browser_samples_test_count\": \"0\",\n  \"dispatch_browser_shard_record_test\": \"false\",\n  \"dispatch_browser_shard_record_test_count\": \"0\",\n  \"dispatch_memory\": \"false\",\n  \"dispatch_memory_count\": \"0\",\n  \"dispatch_multiprocess\": \"false\",\n  \"dispatch_multiprocess_count\": \"0\",\n  \"dispatch_references\": \"false\",\n  \"dispatch_references_count\": \"0\",\n  \"dispatch_two_builds\": \"true\",\n  \"dispatch_two_builds_count\": \"40\",\n  \"dispatch_two_builds_go\": \"true\",\n  \"dispatch_two_builds_go_count\": \"39\",\n  \"dispatch_ui\": \"true\",\n  \"dispatch_ui_count\": \"1\",\n  \"docs\": \"true\",\n  \"docs_count\": \"23\",\n  \"edited_migrations_base_test\": \"false\",\n  \"edited_migrations_base_test_count\": \"0\",\n  \"envoy_client\": \"true\",\n  \"envoy_client_count\": \"1\",\n  \"envoy_e2e_local\": \"true\",\n  \"envoy_e2e_local_count\": \"1\",\n  \"envoy_go\": \"true\",\n  \"envoy_go_count\": \"39\",\n  \"envoy_go_build\": \"true\",\n  \"envoy_go_build_count\": \"2\",\n  \"envoy_go_checks\": \"false\",\n  \"envoy_go_checks_count\": \"0\",\n  \"envoy_go_claim_model\": \"false\",\n  \"envoy_go_claim_model_count\": \"0\",\n  \"envoy_go_race\": \"false\",\n  \"envoy_go_race_count\": \"0\",\n  \"envoy_go_race_api\": \"false\",\n  \"envoy_go_race_api_count\": \"0\",\n  \"envoy_go_race_docs\": \"false\",\n  \"envoy_go_race_docs_count\": \"0\",\n  \"envoy_infra_build\": \"false\",\n  \"envoy_infra_build_count\": \"0\",\n  \"envoy_infra_go\": \"false\",\n  \"envoy_infra_go_count\": \"0\",\n  \"envoy_refill\": \"false\",\n  \"envoy_refill_count\": \"0\",\n  \"envoy_session_stall\": \"true\",\n  \"envoy_session_stall_count\": \"1\",\n  \"envoy_smoke\": \"true\",\n  \"envoy_smoke_count\": \"1\",\n  \"fetch_depth_if_shallow_test\": \"false\",\n  \"fetch_depth_if_shallow_test_count\": \"0\",\n  \"find_pr_payload_test\": \"false\",\n  \"find_pr_payload_test_count\": \"0\",\n  \"gh_read_test\": \"false\",\n  \"gh_read_test_count\": \"0\",\n  \"go_cache_working_set_test\": \"false\",\n  \"go_cache_working_set_test_count\": \"0\",\n  \"go_cpu_record_test\": \"false\",\n  \"go_cpu_record_test_count\": \"0\",\n  \"go_cpu_test\": \"false\",\n  \"go_cpu_test_count\": \"0\",\n  \"go_legs_test\": \"false\",\n  \"go_legs_test_count\": \"0\",\n  \"go_notices\": \"true\",\n  \"go_notices_count\": \"22\",\n  \"go_tagged_tests_test\": \"false\",\n  \"go_tagged_tests_test_count\": \"0\",\n  \"go_test_step_expansion_test\": \"false\",\n  \"go_test_step_expansion_test_count\": \"0\",\n  \"go_work_sum\": \"false\",\n  \"go_work_sum_count\": \"0\",\n  \"go_work_sum_test\": \"false\",\n  \"go_work_sum_test_count\": \"0\",\n  \"guide_layout\": \"true\",\n  \"guide_layout_count\": \"2\",\n  \"harness_case_times_test\": \"false\",\n  \"harness_case_times_test_count\": \"0\",\n  \"harness_pool_test\": \"false\",\n  \"harness_pool_test_count\": \"0\",\n  \"image_order_test\": \"false\",\n  \"image_order_test_count\": \"0\",\n  \"large_pr_lanes_test\": \"false\",\n  \"large_pr_lanes_test_count\": \"0\",\n  \"listener_server_change\": \"false\",\n  \"listener_server_change_count\": \"0\",\n  \"main_bypass_check_test\": \"false\",\n  \"main_bypass_check_test_count\": \"0\",\n  \"merge_group_cancels_test\": \"false\",\n  \"merge_group_cancels_test_count\": \"0\",\n  \"merge_window_image\": \"false\",\n  \"merge_window_image_count\": \"0\",\n  \"mirror_ci_images_test\": \"false\",\n  \"mirror_ci_images_test_count\": \"0\",\n  \"mirror_ci_tools_test\": \"false\",\n  \"mirror_ci_tools_test_count\": \"0\",\n  \"pi_envoy\": \"true\",\n  \"pi_envoy_count\": \"1\",\n  \"pi_legion\": \"true\",\n  \"pi_legion_count\": \"27\",\n  \"pi_legion_build\": \"true\",\n  \"pi_legion_build_count\": \"1\",\n  \"pi_shared\": \"true\",\n  \"pi_shared_count\": \"1\",\n  \"plugin_pack\": \"true\",\n  \"plugin_pack_count\": \"26\",\n  \"postgres_service_settings_test\": \"false\",\n  \"postgres_service_settings_test_count\": \"0\",\n  \"priority_conflicts_test\": \"false\",\n  \"priority_conflicts_test_count\": \"0\",\n  \"private_names_port\": \"true\",\n  \"private_names_port_count\": \"22\",\n  \"private_names_sweep_test\": \"false\",\n  \"private_names_sweep_test_count\": \"0\",\n  \"proof_sdk_offline\": \"false\",\n  \"proof_sdk_offline_count\": \"0\",\n  \"race_memory_test\": \"false\",\n  \"race_memory_test_count\": \"0\",\n  \"red_at_base_test\": \"false\",\n  \"red_at_base_test_count\": \"0\",\n  \"release_bump_test\": \"false\",\n  \"release_bump_test_count\": \"0\",\n  \"release_push_test\": \"false\",\n  \"release_push_test_count\": \"0\",\n  \"repo_paths_test\": \"false\",\n  \"repo_paths_test_count\": \"0\",\n  \"select_e2e_proofs_test\": \"false\",\n  \"select_e2e_proofs_test_count\": \"0\",\n  \"sessions_script\": \"false\",\n  \"sessions_script_count\": \"0\",\n  \"step_models_chain\": \"true\",\n  \"step_models_chain_count\": \"25\",\n  \"test\": \"true\",\n  \"test_count\": \"1\",\n  \"test_fixtures\": \"false\",\n  \"test_fixtures_count\": \"0\",\n  \"testcontainers_links_test\": \"false\",\n  \"testcontainers_links_test_count\": \"0\",\n  \"text_checks\": \"true\",\n  \"text_checks_count\": \"42\",\n  \"tool_fallback\": \"false\",\n  \"tool_fallback_count\": \"0\",\n  \"tooling_checks\": \"true\",\n  \"tooling_checks_count\": \"4\",\n  \"typecheck\": \"true\",\n  \"typecheck_count\": \"39\",\n  \"worker_image\": \"true\",\n  \"worker_image_count\": \"39\",\n  \"workflow_paths_test\": \"false\",\n  \"workflow_paths_test_count\": \"0\",\n  \"changes\": \"[\\\"broker_client\\\",\\\"ci_filters\\\",\\\"claude_envoy\\\",\\\"contracts\\\",\\\"daemon_go_tests\\\",\\\"dispatch_browser\\\",\\\"dispatch_browser_pr\\\",\\\"dispatch_two_builds\\\",\\\"dispatch_two_builds_go\\\",\\\"dispatch_ui\\\",\\\"docs\\\",\\\"envoy_client\\\",\\\"envoy_e2e_local\\\",\\\"envoy_go\\\",\\\"envoy_go_build\\\",\\\"envoy_session_stall\\\",\\\"envoy_smoke\\\",\\\"go_notices\\\",\\\"guide_layout\\\",\\\"pi_envoy\\\",\\\"pi_legion\\\",\\\"pi_legion_build\\\",\\\"pi_shared\\\",\\\"plugin_pack\\\",\\\"private_names_port\\\",\\\"step_models_chain\\\",\\\"test\\\",\\\"text_checks\\\",\\\"tooling_checks\\\",\\\"typecheck\\\",\\\"worker_image\\\"]\"\n}",
+    "typecheck": "true",
+    "daemon_go_tests": "true",
+    "step_models_chain": "true",
+    "matched_filters": "[\"broker_client\",\"ci_filters\",\"claude_envoy\",\"contracts\",\"daemon_go_tests\",\"dispatch_browser\",\"dispatch_browser_pr\",\"dispatch_two_builds\",\"dispatch_two_builds_go\",\"dispatch_ui\",\"docs\",\"envoy_client\",\"envoy_e2e_local\",\"envoy_go\",\"envoy_go_build\",\"envoy_session_stall\",\"envoy_smoke\",\"go_notices\",\"guide_layout\",\"pi_envoy\",\"pi_legion\",\"pi_legion_build\",\"pi_shared\",\"plugin_pack\",\"private_names_port\",\"step_models_chain\",\"test\",\"text_checks\",\"tooling_checks\",\"typecheck\",\"worker_image\"]",
+    "browser_image": "false",
+    "pi_legion": "true",
+    "envoy_infra_go": "false",
+    "listener_server_change": "false",
+    "plugin_pack": "true",
+    "private_names_port": "true",
+    "contracts": "true",
+    "pi_legion_build": "true",
+    "envoy_go_claim_model": "false",
+    "envoy_go_race_docs": "false",
+    "dispatch_two_builds": "true",
+    "airlock_lean": "false",
+    "test": "true",
+    "tooling_checks": "true",
+    "sessions_script": "false",
+    "worker_image": "true",
+    "merge_window_image": "false",
+    "test_fixtures": "false",
+    "pi_envoy": "true",
+    "envoy_refill": "false",
+    "broker_client": "true",
+    "pi_shared": "true",
+    "dispatch_ui": "true",
+    "claude_envoy": "true",
+    "envoy_go": "true",
+    "envoy_go_build": "true",
+    "envoy_go_checks": "false",
+    "text_checks": "true",
+    "envoy_client": "true",
+    "envoy_go_race": "false",
+    "envoy_go_race_api": "false",
+    "dispatch_memory": "false",
+    "dispatch_multiprocess": "false",
+    "broker_multiprocess": "false",
+    "ci_filters": "true",
+    "tool_fallback": "false",
+    "dispatch_browser": "true",
+    "envoy_e2e_local": "true",
+    "go_notices": "true",
+    "ci_images": "false",
+    "docs": "true",
+    "conflicts_script": "false",
+    "dispatch_references": "false"
+  }
+}
+2026-12-04T02:55:55.7260702Z   EVENT: merge_group
+2026-12-04T02:55:55.7260943Z   HEAD_SHA: 6e0db2eea80679b38125c53b1e5b428a8f0ea3d9
+2026-12-04T02:55:55.7261266Z   BASE_SHA: 6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1
+2026-12-04T02:55:55.7261552Z   BASE_REF: refs/heads/main
+2026-12-04T02:55:55.7261764Z ##[endgroup]
+2026-12-04T02:55:58.7839080Z changes: success
+2026-12-04T02:55:58.7839392Z lint: in_progress
+2026-12-04T02:55:58.7839608Z priority-conflicts: success
+2026-12-04T02:55:58.7840455Z ci-images: skipped (not selected: needs.changes.outputs.ci_images is false)
+2026-12-04T02:55:58.7841045Z tool-fallback: skipped (not selected: needs.changes.outputs.tool_fallback is false)
+2026-12-04T02:55:58.7841614Z tool-fallback-arm: skipped (not selected: needs.changes.outputs.tool_fallback is false)
+2026-12-04T02:55:58.7842148Z typecheck: in_progress (selected: needs.changes.outputs.typecheck is true)
+2026-12-04T02:55:58.7842599Z test: cancelled (selected: needs.changes.outputs.test is true)
+2026-12-04T02:55:58.7843068Z tooling-checks: queued (selected: needs.changes.outputs.tooling_checks is true)
+2026-12-04T02:55:58.7843587Z daemon-go: in_progress (selected: needs.changes.outputs.daemon_go_tests is true)
+2026-12-04T02:55:58.7844092Z plugin-pack: queued (selected: needs.changes.outputs.plugin_pack is true)
+2026-12-04T02:55:58.7844632Z step-models-chain: in_progress (selected: needs.changes.outputs.step_models_chain is true)
+2026-12-04T02:55:58.7845245Z private-names-port: in_progress (selected: needs.changes.outputs.private_names_port is true)
+2026-12-04T02:55:58.7845777Z docs: in_progress (selected: needs.changes.outputs.docs is true)
+2026-12-04T02:55:58.7846221Z contracts: success (selected: needs.changes.outputs.contracts is true)
+2026-12-04T02:55:58.7846730Z test-fixtures: skipped (not selected: needs.changes.outputs.test_fixtures is false)
+2026-12-04T02:55:58.7847571Z conflicts-script: skipped (not selected: needs.changes.outputs.conflicts_script is false)
+2026-12-04T02:55:58.7848196Z sessions-script: skipped (not selected: needs.changes.outputs.sessions_script is false)
+2026-12-04T02:55:58.7848745Z broker-client: success (selected: needs.changes.outputs.broker_client is true)
+2026-12-04T02:55:58.7849262Z envoy-client: in_progress (selected: needs.changes.outputs.envoy_client is true)
+2026-12-04T02:55:58.7849764Z pi-shared: in_progress (selected: needs.changes.outputs.pi_shared is true)
+2026-12-04T02:55:58.7850246Z pi-envoy: in_progress (selected: needs.changes.outputs.pi_envoy is true)
+2026-12-04T02:55:58.7850705Z pi-legion: queued (selected: needs.changes.outputs.pi_legion is true)
+2026-12-04T02:55:58.7851201Z pi-legion-build: queued (selected: needs.changes.outputs.pi_legion_build is true)
+2026-12-04T02:55:58.7851725Z dispatch-ui: in_progress (selected: needs.changes.outputs.dispatch_ui is true)
+2026-12-04T02:55:58.7852258Z dispatch-browser: queued (selected: needs.changes.outputs.dispatch_browser is true)
+2026-12-04T02:55:58.7852861Z dispatch-browser-pr: skipped (not selected: it runs only on pull_request, and this run is merge_group)
+2026-12-04T02:55:58.7853439Z claude-envoy: queued (selected: needs.changes.outputs.claude_envoy is true)
+2026-12-04T02:55:58.7853956Z envoy-go-build: in_progress (selected: needs.changes.outputs.envoy_go_build is true)
+2026-12-04T02:55:58.7854514Z envoy-go-checks: skipped (not selected: needs.changes.outputs.envoy_go_checks is false)
+2026-12-04T02:55:58.7855021Z envoy-go: queued (selected: needs.changes.outputs.envoy_go is true)
+2026-12-04T02:55:58.7855518Z envoy-infra-go: skipped (not selected: needs.changes.outputs.envoy_infra_go is false)
+2026-12-04T02:55:58.7856095Z envoy-infra-build: skipped (not selected: needs.changes.outputs.envoy_infra_build is false)
+2026-12-04T02:55:58.7856992Z text-checks: in_progress (selected: needs.changes.outputs.text_checks is true)
+2026-12-04T02:55:58.7857753Z envoy-go-race: skipped (not selected: needs.changes.outputs.envoy_go_race is false)
+2026-12-04T02:55:58.7858333Z envoy-go-race-api: skipped (not selected: needs.changes.outputs.envoy_go_race_api is false)
+2026-12-04T02:55:58.7858945Z envoy-go-claim-model: skipped (not selected: needs.changes.outputs.envoy_go_claim_model is false)
+2026-12-04T02:55:58.7859567Z envoy-go-race-docs: skipped (not selected: needs.changes.outputs.envoy_go_race_docs is false)
+2026-12-04T02:55:58.7860154Z dispatch-memory: skipped (not selected: needs.changes.outputs.dispatch_memory is false)
+2026-12-04T02:55:58.7860939Z dispatch-multiprocess: skipped (not selected: needs.changes.outputs.dispatch_multiprocess is false)
+2026-12-04T02:55:58.7861582Z dispatch-two-builds: queued (selected: needs.changes.outputs.dispatch_two_builds is true)
+2026-12-04T02:55:58.7862223Z listener-server-change: skipped (not selected: needs.changes.outputs.listener_server_change is false)
+2026-12-04T02:55:58.7862881Z broker-multiprocess: skipped (not selected: needs.changes.outputs.broker_multiprocess is false)
+2026-12-04T02:55:58.7863460Z airlock-lean: skipped (not selected: needs.changes.outputs.airlock_lean is false)
+2026-12-04T02:55:58.7863963Z envoy-smoke: queued (selected: needs.changes.outputs.envoy_smoke is true)
+2026-12-04T02:55:58.7864501Z envoy-e2e-local: in_progress (selected: needs.changes.outputs.envoy_e2e_local is true)
+2026-12-04T02:55:58.7865074Z envoy-session-stall: queued (selected: needs.changes.outputs.envoy_session_stall is true)
+2026-12-04T02:55:58.7865630Z envoy-refill: skipped (not selected: needs.changes.outputs.envoy_refill is false)
+2026-12-04T02:55:58.7866139Z ci-filters: in_progress (selected: needs.changes.outputs.ci_filters is true)
+2026-12-04T02:55:58.7866688Z proof-sdk-offline: skipped (not selected: needs.changes.outputs.proof_sdk_offline is false)
+2026-12-04T02:55:58.7867536Z worker-image: skipped (not selected: it runs only on pull_request, and this run is merge_group)
+2026-12-04T02:55:58.7868147Z browser-image: skipped (not selected: needs.changes.outputs.browser_image is false)
+2026-12-04T02:55:58.7868726Z merge-window-image: skipped (not selected: needs.changes.outputs.merge_window_image is false)
+2026-12-04T02:55:58.7881608Z ##[error]lint ended in_progress; lint runs on every change, so ci-ok passes only when it succeeded
+2026-12-04T02:55:58.7883686Z ##[error]typecheck ended in_progress, but changes selected it (needs.changes.outputs.typecheck is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7886891Z ##[error]test ended cancelled, but changes selected it (needs.changes.outputs.test is true); a selected job must succeed, and a cancellation here is the job cut off rather than filtered out — its own timeout-minutes, a cancelled run or a force-cancel — so the job's log and its timeout-minutes say which, not its filter
+2026-12-04T02:55:58.7889991Z ##[error]tooling-checks ended queued, but changes selected it (needs.changes.outputs.tooling_checks is true); a selected job must succeed, and a queued is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7892312Z ##[error]daemon-go ended in_progress, but changes selected it (needs.changes.outputs.daemon_go_tests is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7894581Z ##[error]plugin-pack ended queued, but changes selected it (needs.changes.outputs.plugin_pack is true); a selected job must succeed, and a queued is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7896959Z ##[error]step-models-chain ended in_progress, but changes selected it (needs.changes.outputs.step_models_chain is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7900081Z ##[error]private-names-port ended in_progress, but changes selected it (needs.changes.outputs.private_names_port is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7902340Z ##[error]docs ended in_progress, but changes selected it (needs.changes.outputs.docs is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7904823Z ##[error]envoy-client ended in_progress, but changes selected it (needs.changes.outputs.envoy_client is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7907196Z ##[error]pi-shared ended in_progress, but changes selected it (needs.changes.outputs.pi_shared is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7909759Z ##[error]pi-envoy ended in_progress, but changes selected it (needs.changes.outputs.pi_envoy is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7911952Z ##[error]pi-legion ended queued, but changes selected it (needs.changes.outputs.pi_legion is true); a selected job must succeed, and a queued is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7914217Z ##[error]pi-legion-build ended queued, but changes selected it (needs.changes.outputs.pi_legion_build is true); a selected job must succeed, and a queued is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7916531Z ##[error]dispatch-ui ended in_progress, but changes selected it (needs.changes.outputs.dispatch_ui is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7919056Z ##[error]dispatch-browser ended queued, but changes selected it (needs.changes.outputs.dispatch_browser is true); a selected job must succeed, and a queued is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7921331Z ##[error]claude-envoy ended queued, but changes selected it (needs.changes.outputs.claude_envoy is true); a selected job must succeed, and a queued is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7923665Z ##[error]envoy-go-build ended in_progress, but changes selected it (needs.changes.outputs.envoy_go_build is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7925879Z ##[error]envoy-go ended queued, but changes selected it (needs.changes.outputs.envoy_go is true); a selected job must succeed, and a queued is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7928287Z ##[error]text-checks ended in_progress, but changes selected it (needs.changes.outputs.text_checks is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7930679Z ##[error]dispatch-two-builds ended queued, but changes selected it (needs.changes.outputs.dispatch_two_builds is true); a selected job must succeed, and a queued is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7932946Z ##[error]envoy-smoke ended queued, but changes selected it (needs.changes.outputs.envoy_smoke is true); a selected job must succeed, and a queued is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7935273Z ##[error]envoy-e2e-local ended in_progress, but changes selected it (needs.changes.outputs.envoy_e2e_local is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7938174Z ##[error]envoy-session-stall ended queued, but changes selected it (needs.changes.outputs.envoy_session_stall is true); a selected job must succeed, and a queued is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:58.7940506Z ##[error]ci-filters ended in_progress, but changes selected it (needs.changes.outputs.ci_filters is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-12-04T02:55:59.4146675Z posted ci-ok (failure) on 6e0db2eea80679b38125c53b1e5b428a8f0ea3d9: https://github.com/cybermonklabs/legion/runs/144781103219
+2026-12-04T02:55:59.4186107Z ##[end-action id=__self_5.__run;outcome=success;conclusion=success;duration_ms=3707]
+2026-12-04T02:55:59.4372473Z Post job cleanup.
+2026-12-04T02:55:59.4376311Z ##[start-action display=Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6;id=__808a5e6a-a2c9-44c6-8024-adfcde3e23fd.setup-bun]
+2026-12-04T02:55:59.4381179Z ##[end-action id=__808a5e6a-a2c9-44c6-8024-adfcde3e23fd.setup-bun;outcome=skipped;conclusion=skipped;duration_ms=0]
+2026-12-04T02:55:59.4449501Z Post job cleanup.
+2026-12-04T02:55:59.5247898Z [command]/usr/bin/git version
+2026-12-04T02:55:59.5291237Z git version 2.56.1
+2026-12-04T02:55:59.5328317Z Temporarily overriding HOME='/home/runner/work/_temp/6daf3258-d250-4da0-8fbb-6f5a4a235033' before making global git config changes
+2026-12-04T02:55:59.5329266Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-04T02:55:59.5335355Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/legion/legion
+2026-12-04T02:55:59.5372560Z Removing SSH command configuration
+2026-12-04T02:55:59.5380185Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-04T02:55:59.5420717Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-04T02:55:59.5698016Z Removing HTTP extra header
+2026-12-04T02:55:59.5703608Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-04T02:55:59.5744634Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-04T02:55:59.6011497Z Removing includeIf entries pointing to credentials config files
+2026-12-04T02:55:59.6020567Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-04T02:55:59.6088684Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-04T02:55:59.6492420Z Cleaning up orphan processes

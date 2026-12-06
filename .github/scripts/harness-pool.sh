@@ -41,15 +41,16 @@
 #     step still running 7.5 s after its INT cannot cut the report short. A TERM that reaches
 #     the wait while it still waits ends it at once, with status 143 and no report, as a TERM
 #     ends the shell of a plain step. The runner records no exit status for a step it stopped
-#     itself, so .github/scripts/runner-shutdown.sh can read a shutdown only where a TERM from
-#     outside the runner ended the step before the runner cancelled it; a wait that trapped that
-#     TERM would print its report and exit 1, and the shutdown of a job whose suites the pool
-#     runs would read as a failure of the change. --now prints the same report at once and
-#     exits 1, for a job cancelled before its wait step began (a step of its own, under
-#     `if: cancelled()`). The wait step runs the wait with `exec` under `if: ${{ !cancelled() }}`,
-#     so a cancel's signal reaches the wait itself: the runner signals a running step only when
-#     its condition no longer holds, on a cancel or the job's timeout; on its own shutdown and on
-#     a step's own timeout it signals the step whatever its condition.
+#     itself, so the exit-143 line of .github/scripts/runner-shutdown.sh's form 1 is written only
+#     where a TERM from outside the runner ended the step before the runner cancelled it; a wait
+#     that trapped that TERM would print its report and exit 1, which loses form 1's exit-143
+#     line, and the shutdown of a job whose suites the pool runs would read as a failure of the
+#     change. --now prints the same report at once and exits 1, for a job cancelled before its
+#     wait step began (a step of its own, under `if: cancelled()`). The wait step runs the wait
+#     with `exec` under `if: ${{ !cancelled() }}`, so a cancel's signal reaches the wait itself:
+#     the runner signals a running step only when its condition no longer holds, on a cancel or
+#     the job's timeout; on its own shutdown and on a step's own timeout it signals the step
+#     whatever its condition.
 #
 # Each harness inherits the starting step's environment, `env:` included, and its working
 # directory, but for the runner's per-step files: the step that queued it has ended by the time
@@ -490,9 +491,9 @@ wait_all() {
   # action, so a TERM ends the wait at once with 143 and no report, also while it waits on the
   # poll's sleep, as a TERM ends a plain step's shell. The runner sends an INT first on a cancel,
   # a timeout and its own shutdown, and records no exit status for a step it stopped itself, so
-  # runner-shutdown.sh can read a shutdown only where a TERM from outside the runner ended the
-  # step before the cancel; the pool must not hide that TERM for the jobs whose suites it runs
-  # (the header says more).
+  # the exit-143 line of runner-shutdown.sh's form 1 is written only where a TERM from outside the
+  # runner ended the step before the cancel; the pool must not hide that TERM for the jobs whose
+  # suites it runs (the header says more).
   trap 'stopped=1' INT
   # Said once the trap is set, so a reader of the log, and the test, know the wait now answers an
   # INT with its report.
@@ -512,6 +513,7 @@ wait_all() {
   # landing in a subshell of the report would otherwise end it half written. The runner's KILL
   # still ends it.
   trap '' INT TERM
+  printf 'harness-pool: %s of %s harnesses had failed when the report began\n' "$(failed=0; for entry in "${entries[@]}"; do base=${entry%.name}; if { [[ -z $stopped ]] || ! alive "$base"; } && [[ $(cat "$base.exit" 2> /dev/null || true) != 0 ]]; then failed=$((failed + 1)); fi; done; echo "$failed")" "${#entries[@]}"
   local entry base name status wall cpu waited now ended_at result bound_minutes bound_seconds log_now log_was failed=0 unfinished=0
   now=$(date +%s.%N)
   if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then

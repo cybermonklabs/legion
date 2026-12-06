@@ -85,6 +85,7 @@ from typing import NamedTuple
 
 from ci_filter_coverage import CACHE_WORKFLOW, TEST_SUFFIX, Read, TagRun, exact, gotestsum_prefix, repo_files, run
 from ci_filter_coverage import at as at_in, gate as gate_in, load_repository_yaml, workflow_callers, REPO
+from ci_filter_coverage import read_router, router_file
 # Rule 10 of check-workflow-files.sh requires this wrapper for each bun test step of ci.yaml's
 # run and this upload action for each such job. bun_test_record.py defines both paths.
 from bun_test_record import UPLOAD_ACTION, UPLOAD_ACTION_DIR, WRAPPER as BUN_TEST_WRAPPER
@@ -146,14 +147,14 @@ def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
     The job is ci.yaml's, which keeps the `if:` the filter gates whichever file holds the
     steps.
 
-    Every such gate reads three files: ci.yaml, where every job's `if:` is (CI_SELF), the file
-    job_file names, where the steps it runs are, and its own file of .github/ci-gates, which its
-    filter is computed from (ci_filter_sources.load_gate_files adds that one). The first two are
-    appended here rather than written out on each gate, so a gate's own `reads` say only what is
-    its own. The eight gates that name a file - docs, dispatch_browser and dispatch_browser_pr,
-    and the five whose jobs run in legs (daemon_go_tests, envoy_go, envoy_go_race,
-    envoy_go_race_api and envoy_go_race_docs), whose called workflows carry job ids of their
-    own - declare what they read themselves, CI_SELF among it."""
+    Every such gate reads: ci.yaml, where every job's `if:` is, and the file that holds the changes
+    job's steps (CI_SELF), the file job_file names, where the steps it runs are, and its own file
+    of .github/ci-gates, which its filter is computed from (ci_filter_sources.load_gate_files adds
+    that one). CI_SELF and job_file's file are appended here rather than written out on each gate,
+    so a gate's own `reads` say only what is its own. The eight gates that name a file - docs,
+    dispatch_browser and dispatch_browser_pr, and the five whose jobs run in legs (daemon_go_tests,
+    envoy_go, envoy_go_race, envoy_go_race_api and envoy_go_race_docs), whose called workflows
+    carry job ids of their own - declare what they read themselves, CI_SELF among it."""
     if not workflow:
         reads = list(reads) + CI_SELF + job_self(job)
     return gate_in(filter, job, runs, reads, step, exact, workflow or job_file(job))
@@ -440,13 +441,19 @@ def go_test_events(job, workflow=""):
     return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
 
 
-# Every job reads ci.yaml, where its `if:` is: a change to it reaches every job. The docs and
-# dispatch_browser gates add this by hand, since they name the file their steps are in. Each gate
-# reads its own file of .github/ci-gates too, which the loader adds (ci_filter_sources.py): the
-# job's filter is computed from it, as it was read from the filters file this replaced.
+# Every job reads ci.yaml, where its `if:` is, and the file that holds the changes job's steps,
+# which compute every output an `if:` reads: the one ci.yaml's changes job calls, taken from the
+# router's reading (read_router) so the two cannot drift apart, or ci.yaml while it holds them. A
+# change to either reaches every job. The docs and dispatch_browser gates add this by hand, since
+# they name the file their steps are in. Each gate reads its own file of .github/ci-gates too,
+# which the loader adds (ci_filter_sources.py): the job's filter is computed from it, as it was
+# read from the filters file this replaced.
+ROUTER_FILE = router_file(read_router()[0])
 CI_SELF = reads(
     (CI, "a job reads its own definition"),
-)
+) + ([] if ROUTER_FILE == CI else reads(
+    (ROUTER_FILE, "ci.yaml's changes job runs its steps from it, which compute every job's selection"),
+))
 
 
 def job_self(job):
@@ -498,6 +505,11 @@ BROWSER_REPORT_USES = "./.github/actions/dispatch-browser-report"
 
 def at_browser(step, job=BROWSER_SHARD):
     return at(job, step, BROWSER_SITE)
+
+
+def at_legs(step, legs):
+    """at_browser of the step of that name in each job of `legs`, in their order."""
+    return ", ".join(at_browser(step, leg) for leg in legs)
 
 
 def browser_report_job(job):
@@ -736,6 +748,26 @@ def legion_release_paths_runs():
                               started_by, DAEMON, ["./cmd/legion"], mode="build",
                               env={"CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch}))
     return out
+
+
+# lint's boundary step: golangci-lint, at the version the quality report installs
+# (`tools/quality/internal/tools/golangci.go#GolangciVersion`, the one pin), with the envoy
+# module's boundary configuration, over Dispatch's server
+# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages). Its version read, its
+# install and its run are outside the simple form, so .github/ci-gates/lint.go_notices.py pins the
+# step whole. The install names a version, so go builds golangci-lint outside the workspace and
+# reads no file of this repository. It installs into the directory the quality report later in
+# the job installs that version into (`tools/quality/internal/tools/golangci.go#golangciInstall`),
+# so the report finds the binary there and builds none. The run loads BOUNDARY_PACKAGES without
+# their tests: BOUNDARY_CONFIG sets run.tests to false.
+BOUNDARY_STEP = "Dispatch reaches Envoy through public packages"
+BOUNDARY_CONFIG = f"{ENVOY}/.golangci-boundaries.yml"
+GOLANGCI_PIN = "tools/quality/internal/tools/golangci.go"
+BOUNDARY_PACKAGES = ["./internal/dispatch/...", "./cmd/dispatch/..."]
+BOUNDARY_SCRIPT = r"""version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
+[ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
+GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-$version" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
+"$RUNNER_TEMP/quality-cache/golangci-lint-$version/golangci-lint" run -c .golangci-boundaries.yml """ + " ".join(BOUNDARY_PACKAGES)
 
 
 # The steps whose go commands are not in the simple form, pinned whole: envoy-go-build's
@@ -2761,6 +2793,21 @@ BROWSER_STORE_CHECK_STEP = "Check that no write grew the file store"
 # One name, two steps: the shard job's and the alone job's second read of the binaries artifact.
 BROWSER_FETCH_STEP = "Download the binaries again, after a first attempt that did not complete"
 BROWSER_DASHBOARD_FETCH_STEP = "Download the dashboard again, after a first attempt that did not complete"
+# The first read of each artifact by the id the leg's wait step selected, for an id
+# actions/download-artifact cannot fetch, and the step that fails the leg when the run skipped
+# the artifact's producer: the binaries' in the shard and alone jobs, the dashboard's in all five.
+BROWSER_FETCH_FIRST_STEP = "Download the binaries by its id, first read"
+BROWSER_DASHBOARD_FETCH_FIRST_STEP = "Download the dashboard by its id, first read"
+BROWSER_SKIPPED_BINARIES_STEP = "Fail the leg when the run skipped the binaries job"
+BROWSER_SKIPPED_DASHBOARD_STEP = "Fail the leg when the run skipped the dashboard job"
+BROWSER_BINARIES_LEGS = (BROWSER_SHARD, BROWSER_ALONE)
+BROWSER_DASHBOARD_LEGS = (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL)
+# The wait step of each leg (.github/scripts/wait-in-place.sh): the shard and alone jobs wait for
+# the binaries and the dashboard, the multiprocess, embedder and visual jobs for the dashboard.
+BROWSER_WAIT_BOTH_STEP = "Wait in place for binaries and dashboard"
+BROWSER_WAIT_DASHBOARD_STEP = "Wait in place for dashboard"
+# One name, two steps: the shard job's and the alone job's placement of the binaries.
+BROWSER_PLACE_BINARIES_STEP = "Place the binaries of the attempt that completed"
 # One name, two steps: the shard job's and the alone job's, each running a script of its own,
 # since the shard job's machine also runs the file store whose log that job collects.
 BROWSER_RECORD_STEP = "What the run left behind"
@@ -2833,6 +2880,7 @@ PACKAGE_STEP = "Check the package holds every row of .github/ci-images.yaml"
 TOOL_COPY_STEP = "Fill the copy of every tool asset the package does not hold"
 # The steps of the tool-fallback job the reads below cite. The job is one long drive of
 # .github/scripts/ci-tools-proof.sh, so each file it reads is read at a step with a name.
+TOOL_BASE_STEP = "Find main's commit under this merge group"
 TOOL_BLOB_STEP = "Check the package holds the blob of every mirrored row"
 TOOL_ROWS_STEP = "Print every row beside the two call sites that read its digest"
 TOOL_NOWHERE_STEP = "Check all nine installs with nowhere to go failed, and failed in their own time"
@@ -2845,6 +2893,9 @@ TOOL_BUN_BYTE_STEP = "Change the last byte of the installed Bun"
 TOOL_WATCH_STEP = "Start the machine watch over every faulted install"
 # Both jobs name their report step alike, so one constant cites it in both gates.
 TOOL_REPORT_STEP = "Report what this job ran on"
+# Both jobs name their wait step alike too: the step that holds the job on its runner until
+# ci-images has filled the tool copy (.github/scripts/wait-in-place.sh).
+TOOL_WAIT_STEP = "Wait in place for ci-images"
 # The step of the tool-fallback-arm job the reads below cite, beside the fault step that job
 # shares with the one above: the reading of the Bun this runner holds, which the rig makes
 # against the bun-linux-aarch64 row.
@@ -3059,13 +3110,24 @@ def browser_gate(filter, job):
          "`.github/actions/dispatch-browser-report/action.yml#Take the newest attempt of each leg's blob report` "
          f"runs it, in the report action {report_action} runs"),
         (".github/scripts/dispatch-browser-fetch-artifact.sh",
-         f"{at_browser(BROWSER_FETCH_STEP)} and {at_browser(BROWSER_FETCH_STEP, BROWSER_ALONE)} retry the binaries; "
-         + ", ".join(at_browser(BROWSER_DASHBOARD_FETCH_STEP, job) for job in
-                     (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL))
-         + " retry the dashboard when the first download did not complete; and "
+         f"{at_legs(BROWSER_SKIPPED_BINARIES_STEP, BROWSER_BINARIES_LEGS)} fail a leg whose binaries job the run "
+         f"skipped, before any request; {at_legs(BROWSER_FETCH_FIRST_STEP, BROWSER_BINARIES_LEGS)} read the "
+         "binaries by the id the leg's wait step selected where actions/download-artifact cannot, and "
+         f"{at_legs(BROWSER_FETCH_STEP, BROWSER_BINARIES_LEGS)} read that id again when the first read did not "
+         f"complete; {at_legs(BROWSER_SKIPPED_DASHBOARD_STEP, BROWSER_DASHBOARD_LEGS)}, "
+         f"{at_legs(BROWSER_DASHBOARD_FETCH_FIRST_STEP, BROWSER_DASHBOARD_LEGS)} and "
+         f"{at_legs(BROWSER_DASHBOARD_FETCH_STEP, BROWSER_DASHBOARD_LEGS)} do the same for the dashboard; and "
          "`.github/scripts/dispatch-browser-leg-check.sh#$script_dir/dispatch-browser-fetch-artifact.sh` "
          f"downloads each shard leg's rows artifact through it, in {at_browser(BROWSER_ROWS_STEP)} and "
          f"{at_browser(BROWSER_ROWS_STEP, BROWSER_ALONE)}"),
+        (".github/scripts/wait-in-place.sh",
+         f"{at_legs(BROWSER_WAIT_BOTH_STEP, BROWSER_BINARIES_LEGS)} run it to hold each leg on its runner until "
+         "this call's binaries and dashboard jobs are ready, and "
+         f"{at_legs(BROWSER_WAIT_DASHBOARD_STEP, (BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL))} until its "
+         "dashboard job is; the leg's reads of each artifact take the id it selects"),
+        (".github/scripts/dispatch-browser-place-binaries.sh",
+         f"{at_legs(BROWSER_PLACE_BINARIES_STEP, BROWSER_BINARIES_LEGS)} run it to place the binaries of the "
+         "read that completed and to read the connection limit the binaries job packaged with them"),
         (".github/scripts/dispatch-browser-run-reads.sh",
          f"{at(report, BROWSER_REPORT_READ_STEP, CI)} runs its jobs mode over this run's own attempt's "
          "jobs; `.github/actions/dispatch-browser-report/action.yml#Report a refused blob download as a refused read`, "
@@ -3125,7 +3187,8 @@ def browser_gate(filter, job):
         (".github/scripts/gh-read.sh",
          "`.github/scripts/dispatch-browser-run-reads.sh#$script_dir/gh-read.sh` sources it, so the report "
          "job's read of its own attempt's jobs and each leg's reads of the jobs and the artifacts take "
-         "its retry ladder, and the blobs-refused mode makes no request"),
+         "its retry ladder, and the blobs-refused mode makes no request; and each leg's wait step makes "
+         "every read through it (`.github/scripts/wait-in-place.sh#$script_dir/gh-read.sh`)"),
         (f"{ENVOY}/internal/tests3/one-collection.sh",
          f"`.github/scripts/dispatch-browser-wait-for-store.sh#packages/envoy/internal/tests3/one-collection.sh`, which {at_browser(BROWSER_WAIT_STORE_STEP)} runs, "
          f"and {at_browser(BROWSER_STORE_CHECK_STEP)} run it on the file store the shard job starts"),

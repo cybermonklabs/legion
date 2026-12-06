@@ -51,6 +51,7 @@ on:
       - '.github/scripts/fetch-depth-if-shallow.sh'
       - '.github/scripts/postgres-service-settings.sh'
       - '.github/scripts/repo-paths.sh'
+      - '.github/workflows/ci-job-ci-filters.yaml'
       - '.github/workflows/ci.yaml'
       - '.github/workflows/docs-pages.yaml'
       - '.github/workflows/docs-site.yaml'

@@ -18,7 +18,10 @@ arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-r
 
 ## The checkout
 
-The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources and the
+The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources, the
+merge-group-entries.sh it runs on a merge group for the group's pull requests, with the
+edited-migrations-base.sh that one runs for main's commit under the group and its fetch
+helper (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), and the
 ci-ok-report action, so the .github cone is the whole checkout it needs.
 
 ## The merge queue's replacement run

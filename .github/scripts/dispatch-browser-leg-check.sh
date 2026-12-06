@@ -50,13 +50,20 @@
 # holds. Of a leg's usable artifacts the highest attempt is taken, and of two of one attempt the
 # highest id, which is the one dispatch-browser-fetch-artifact.sh reads under that name.
 #
-# A leg that has not uploaded and whose job is completed, whatever its conclusion, will not upload
-# in this attempt, so no leg could compare: the step fails, naming each such leg, its conclusion
-# and the artifact it lacks, and names the legs still open beside them. Where every leg that has
-# not uploaded is still open, each can still upload, and its own check fails it where it does not:
-# the step prints one notice naming each and the artifact it waits for, compares nothing and exits
-# 0, and a leg that finds them all uploaded compares them. The jobs are read before the artifacts,
-# so a leg that ends without its lists between the two reads is read as open.
+# A leg that has not uploaded and whose job is completed will not upload in this attempt. Where
+# its conclusion is success, it was carried from an earlier attempt and runs no own check in this
+# one, so the comparison is what fails for it: the step fails, naming each such leg, its
+# conclusion and the artifact it lacks, and names beside them the legs still open and the legs
+# that ended otherwise. Where its conclusion is any other, its own result already fails the call
+# and its own check, where it ran, names what it lacks, so the step does not fail for it and a
+# re-run of the failed jobs re-runs that leg alone: the step prints a notice naming it, its
+# conclusion and the artifact it lacks, saying that its own result decides the call. Where no leg
+# fails the step and a leg that has not uploaded is still open, each such leg can still upload,
+# and its own check fails it where it does not: the step prints one notice naming each and the
+# artifact it waits for, compares nothing and exits 0, and a leg that finds them all uploaded
+# compares them. Where no leg fails the step and none is open, but a leg ended otherwise without
+# its lists, the step compares nothing and exits 0. The jobs are read before the artifacts, so a
+# leg that ends without its lists between the two reads is read as open.
 #
 # Otherwise it prints the artifact it took for each leg, downloads each by its exact name with
 # dispatch-browser-fetch-artifact.sh into a directory of its own, copies that leg's
@@ -223,7 +230,7 @@ case "$mode" in
           "ended \($n) \($j.conclusion // "none") \($j.started_at // "unknown")"
         else "open \($n)" end' --args "${matrix[@]}")
 
-    absent=0 ended=0 waits="" owed=() used=()
+    absent=0 ended_success=0 ended_other=0 waits="" owed=() used=()
     while read -r kind n a b c; do
       case $kind in
         absent)
@@ -248,9 +255,19 @@ case "$mode" in
             [ "$GITHUB_RUN_ATTEMPT" -eq 2 ] || earlier="one of $earlier"
             expected="$expected, or $earlier created at or after $b"
           fi
-          echo "::error::shard ($n) ended completed (conclusion: $a) with no usable rows" \
-            "artifact (expected $expected)"
-          ended=$((ended + 1))
+          # A leg that ended success with no lists was carried from an earlier attempt and runs no
+          # own check in this one, so it fails here or nowhere. A leg that ended otherwise already
+          # fails the call by its own result, and its own check, where it ran, names what it lacks.
+          if [ "$a" = success ]; then
+            echo "::error::shard ($n) ended completed (conclusion: $a) with no usable rows" \
+              "artifact (expected $expected)"
+            ended_success=$((ended_success + 1))
+          else
+            echo "::notice::shard ($n) ended completed (conclusion: $a) with no usable rows" \
+              "artifact (expected $expected); shard ($n)'s own result decides the call, so this" \
+              "step compares nothing and does not fail for it"
+            ended_other=$((ended_other + 1))
+          fi
           ;;
         open)
           owed+=("shard-$n")
@@ -263,7 +280,7 @@ case "$mode" in
       echo "::notice::no shard legs are owed for $job"
       exit 0
     fi
-    if [ "$ended" -gt 0 ]; then
+    if [ "$ended_success" -gt 0 ]; then
       [ -z "$waits" ] || echo "::notice::not uploaded yet either, and still open: $waits"
       exit 1
     fi
@@ -273,6 +290,7 @@ case "$mode" in
         "uploaded compares them."
       exit 0
     fi
+    [ "$ended_other" -eq 0 ] || exit 0
 
     for entry in "${used[@]}"; do
       read -r n name id attempt <<<"$entry"

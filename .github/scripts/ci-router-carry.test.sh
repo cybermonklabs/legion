@@ -6,9 +6,10 @@
 # Each case builds a git repository from this tree's tracked files (the whole tree, or .github
 # alone where the case reads nothing else) and commits it as main, then branches off it:
 #   - two branches each add a gated job as ci.md's "A new job joins the router" says - its block,
-#     its changes output and its line in ci-ok's needs:, each beside the job it belongs with, and a
-#     gate file of its own - and their merge is clean; ci-ok-classes.sh reads both jobs' classes
-#     off the merged ci.yaml, and check-ci-filters.sh passes on the merged tree;
+#     its changes output (in ci-job-ci-filters.yaml, the file ci.yaml's changes job calls, and in
+#     that file's workflow_call outputs) and its line in ci-ok's needs:, each beside the job it
+#     belongs with, and a gate file of its own - and their merge is clean; ci-ok-classes.sh reads
+#     both jobs' classes off the merged ci.yaml, and check-ci-filters.sh passes on the merged tree;
 #   - the control: the same two additions over a base that still carries the old env lists, each
 #     appending its entry to CI_OK_SELECTED_BY as the old recipe did, conflict;
 #   - a branch made over the old layout, which adds a job to the env lists, two TAG_RUNS entries and
@@ -64,8 +65,10 @@ tree() {
 }
 
 # add_job <root> <job> <beside>: the job joins ci.yaml beside the job <beside> (its block after that
-# job's, its output after that job's output, its id after that job's in ci-ok's needs:), with a gate
-# file of its own. The job's steps are ci.yaml's own, and it ends with the ci-ok report step.
+# job's, its id after that job's in ci-ok's needs:), and its output joins the changes job beside
+# that job's output, in ci-job-ci-filters.yaml, the file ci.yaml's changes job calls: in the job's
+# outputs, and in the file's workflow_call outputs, through which ci.yaml reads it. It comes with a
+# gate file of its own. The job's steps are ci.yaml's own, and it ends with the ci-ok report step.
 add_job() {
   python3 - "$1" "$2" "$3" <<'PY'
 import re, sys
@@ -73,17 +76,24 @@ from pathlib import Path
 root, job, beside = sys.argv[1:4]
 output, beside_output = job.replace("-", "_"), beside.replace("-", "_")
 ci = Path(root, ".github/workflows/ci.yaml")
-lines = ci.read_text().splitlines(keepends=True)
-def index(pattern, start=0):
+host = Path(root, ".github/workflows/ci-job-ci-filters.yaml")
+def index(lines, pattern, start=0):
     for i in range(start, len(lines)):
         if re.match(pattern, lines[i]):
             return i
     raise SystemExit(f"add_job: no line matches {pattern}")
-at = index(rf"^      {beside_output}: ")
+lines = host.read_text().splitlines(keepends=True)
+at = index(lines, rf"^      {beside_output}: ")
 lines.insert(at + 1, f"      {output}: ${{{{ steps.scope.outputs.{output} && 'true' || steps.filter.outputs.{output} }}}}\n")
-at = index(rf"^      - {re.escape(beside)}$", index(r"^  ci-ok:$"))
+at = index(lines, rf"^      {beside_output}:$")
+if not re.match(rf"^        value: \$\{{\{{ jobs\.changes\.outputs\.{beside_output} \}}\}}$", lines[at + 1]):
+    raise SystemExit(f"add_job: the workflow_call output {beside_output} hands on no {beside_output} of the changes job")
+lines.insert(at + 2, f"      {output}:\n        value: ${{{{ jobs.changes.outputs.{output} }}}}\n")
+host.write_text("".join(lines))
+lines = ci.read_text().splitlines(keepends=True)
+at = index(lines, rf"^      - {re.escape(beside)}$", index(lines, r"^  ci-ok:$"))
 lines.insert(at + 1, f"      - {job}\n")
-at = index(rf"^  {re.escape(beside)}:$")
+at = index(lines, rf"^  {re.escape(beside)}:$")
 end = next(i for i in range(at + 1, len(lines)) if not lines[i].strip())
 block = f"""
   {job}:

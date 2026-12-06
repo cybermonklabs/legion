@@ -11,8 +11,9 @@
 # GitHub serves them, so the script's partial fetch and git merge-tree's fetch of the file contents
 # it merges both run as they do in CI. The fixture's commits have the real shapes: a pull request's
 # run commit is a merge of its head into main's tip with main first, a merge group is squash
-# commits whose subjects end with (#<number>) on the group's base, and priority pull requests fork
-# from main before later commits of main that conflict with them. The titles hold a percent sign,
+# commits whose subjects end with (#<number>) on main's tip, each entry's on the one ahead of it,
+# with the origin's main at that tip, and priority pull requests fork from main before later
+# commits of main that conflict with them. The titles hold a percent sign,
 # which an ::error:: line must escape.
 #
 # Every case writes the event it runs on (run_pr, run_group), and run_check sets the label read's
@@ -35,8 +36,6 @@ script="$script_dir/priority-conflicts.sh"
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
-
-has_line() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -117,7 +116,7 @@ merge_of() {
 # n.txt's are short, so git finds that one only at the script's looser second try. k.txt starts
 # with a line that reads like a conflict marker.
 rp=r-a-line-of-the-file-two-sides-rename-long-enough-for-git-to-find-the-rename-
-for prefix in s t o q w x y n; do
+for prefix in s t o q w x y n f; do
   body "$prefix" > "$fixture/$prefix.txt"
 done
 body "$rp" > "$fixture/r.txt"
@@ -133,6 +132,7 @@ main=$(on "$main" "main edits r2" put r.txt "$(body "$rp" 2 "${rp}2 main")")
 main=$(on "$main" "main edits k3" put k.txt "$(body k 1 '<<<<<<< fixture' 3 'k3 main')")
 main=$(on "$main" "main edits y2" put y.txt "$(body y 2 'y2 main')")
 main=$(on "$main" "main edits n2" put n.txt "$(body n 2 'n2 main')")
+main=$(on "$main" "main edits f2" put f.txt "$(body f 2 'f2 main')")
 main=$(on "$main" "main edits b" put_binary b.bin 100 main)
 main=$(on "$main" "main edits v" put_binary v.bin 100 main)
 
@@ -159,6 +159,10 @@ p41=$(on "$p41" "stale priority edits z" put_binary z.bin 300 forty-one)
 # of p.txt, and its copy of p.txt with conflict markers is too little like n.txt for git's 50%.
 p60=$(on "$root" "stale priority renames n to p" git_fixture mv n.txt p.txt)
 p60=$(on "$p60" "stale priority edits n2" put p.txt "$(body n 2 'n2 sixty')")
+# #61 forked there too and edits f2 and f3: it conflicts with main at f2.
+p61=$(on "$root" "stale priority edits f2 and f3" put f.txt "$(body f 2 'f2 sixty-one' 3 'f3 sixty-one')")
+# #70 edits s5, as #11 does.
+p70=$(on "$main" "another priority edits s5" put s.txt "$(body s 5 's5 seventy')")
 
 # Pull request #20's heads, one per case, and the run commit of each: its merge into main.
 m_conflict=$(merge_of "$main" "$(on "$main" "edit s5" put s.txt "$(body s 5 's5 mine')")")
@@ -183,25 +187,34 @@ m_shortedit=$(merge_of "$main" "$(on "$main" "edit n8" put n.txt "$(body n 2 'n2
 m_shortsame=$(merge_of "$main" "$(on "$main" "rename n to p, as #60 does" git_fixture mv n.txt p.txt)")
 m_shortinside=$(merge_of "$main" "$(on "$main" "edit n2" put n.txt "$(body n 2 'n2 mine')")")
 
-# Merge groups: squash commits on the group's base. q11 is #11's squash in a group in front, whose
-# queue branch the origin holds; g30 and g31 are one group of two pull requests; g_dep lands
-# x_one, which #40 and #50 are stacked on, as the queue squashes it.
+# Merge groups: squash commits on main's tip, each entry's on the one ahead of it. q11 is #11's
+# squash, an entry ahead of g21, g37 and g71; g30 and g31 are one group of two pull requests; g_dep
+# lands x_one, which #40 and #50 are stacked on, as the queue squashes it; g32 is #32's squash on
+# g20, #20's, which conflicts with #11; g33 and g34 each edit s5, which #11 edits; g35 adds a line
+# after f2, and g36 makes that line a copy of f3.
 g20=$(on "$main" "edit s5 (#20)" put s.txt "$(body s 5 's5 mine')")
 q11=$(on "$main" "priority edits s5 (#11)" put s.txt "$(body s 5 's5 priority')")
 g21=$(on "$q11" "edit s5 after the priority (#21)" put s.txt "$(body s 5 's5 mine after')")
 g22=$(on "$main" "a commit that names no pull request" put new.txt "new")
 g30=$(on "$main" "add a file (#30)" put thirty.txt "thirty")
 g31=$(on "$g30" "edit s5 (#31)" put s.txt "$(body s 5 's5 mine')")
+g32=$(on "$g20" "add a file (#32)" put thirty-two.txt "thirty-two")
+g33=$(on "$main" "edit s5 (#33)" put s.txt "$(body s 5 's5 thirty-three')")
+g34=$(on "$g33" "edit s5 again (#34)" put s.txt "$(body s 5 's5 thirty-four')")
+g35=$(on "$main" "add a line after f2 (#35)" put f.txt "$(printf '%s\n' f1 'f2 main' 'a line #35 adds' f3 f4 f5 f6 f7 f8 f9)")
+g36=$(on "$g35" "make that line a copy of f3 (#36)" put f.txt "$(printf '%s\n' f1 'f2 main' f3 f3 f4 f5 f6 f7 f8 f9)")
+g37=$(on "$q11" "edit s5 after the priority (#37)" put s.txt "$(body s 5 's5 thirty-seven')")
+g71=$(on "$q11" "add a file (#71)" put seventy-one.txt "seventy-one")
 g_dep=$(on "$main" "a change #40 and #50 are stacked on edits x2 (#20)" put x.txt "$(body x 2 'x2 one')")
 
 for sha in "$p11" "$p12" "$p13" "$p14" "$p15" "$p16" "$p17" "$p18" "$p19" "$p40" "$p41" "$p50" "$p60" \
-  "$m_conflict" "$m_new" "$m_far" "$m_apart" "$m_inside" "$m_moved" "$m_shared" "$m_rename" \
-  "$m_file" "$m_unapproved" "$m_queue" "$m_samename" "$m_literal" "$m_binary" "$m_binedit" \
-  "$m_binsame" "$m_dep" "$m_shortedit" "$m_shortsame" "$m_shortinside" "$g20" "$g21" "$g22" \
-  "$g31" "$g_dep"; do
+  "$p61" "$p70" "$m_conflict" "$m_new" "$m_far" "$m_apart" "$m_inside" "$m_moved" "$m_shared" \
+  "$m_rename" "$m_file" "$m_unapproved" "$m_queue" "$m_samename" "$m_literal" "$m_binary" \
+  "$m_binedit" "$m_binsame" "$m_dep" "$m_shortedit" "$m_shortsame" "$m_shortinside" "$g20" "$g21" \
+  "$g22" "$g31" "$g32" "$g34" "$g36" "$g37" "$g71" "$g_dep"; do
   git_fixture -C "$fixture" push -q "$origin" "$sha:refs/fixture/$sha"
 done
-git_fixture -C "$fixture" push -q "$origin" "$q11:refs/heads/gh-readonly-queue/main/pr-11-$main"
+git_fixture -C "$fixture" push -q "$origin" "$main:refs/heads/main"
 
 cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
@@ -487,40 +500,94 @@ check "it fails" "$(is "$status" 1)"
 check "it names the group's pull request, the priority one, the file and the remedy" \
   "$(has_line "$err" "$(group_line 11 s.txt)")"
 
+# The queue builds #32's group on #20's, so the event names g20 as #32's base_sha. #20 edits s5,
+# which #11 edits too; #32 adds a file. The range from main's tip holds both entries, and the queue
+# lands #20 with #32's group when that group passes, so the group is checked for #20's conflict,
+# and the remedy names #20, whose commit adds it, not #32.
+echo "case: a merge group behind an entry that conflicts with an approved priority pull request fails, naming that entry"
+run_group 32 "$g20" "$g32"
+check "it fails" "$(is "$status" 1)"
+check "it names #32's group, #11, the file, #20's commit and #20's remedy" \
+  "$(has_line "$err" "::error::the merge group of #32 conflicts with priority pull request #11 (priority work 11 at 100%25) in s.txt, through the commit of #20. A priority pull request merges first: wait for #11 to merge, then merge main into #20's branch, resolve the conflict and queue #20 again.")"
+check "it names no other conflict" "$(is "$(grep -c '^::error::' <<<"$err")" 1)"
+check "it reads the range from main's tip, not from #20's squash" \
+  "$(contains "$out" "^edited-migrations base: $main, the merge base of HEAD $g32 with main $main: ")"
+
 echo "case: a merge group whose one pull request is labelled priority passes"
 answer "${standard[@]}" "$(pull 20 "$x_conflict" '"APPROVED"' true)"
 run_group 20 "$main" "$g20"
 check "it passes" "$(is "$status" 0)"
 check "it says why" "$(has_line "$out" "Every pull request of the merge group of #20 (#20) carries the label priority, and priority pull requests are not held to each other: nothing to check.")"
 
-echo "case: a queued priority pull request standing in a group in front lands first"
+echo "case: a priority pull request whose squash is an entry ahead in the group's range lands with the group, queued or not"
 answer "$(pull 11 "$p11" '"APPROVED"' true)" "${standard[@]:1}"
 run_group 21 "$q11" "$g21"
-check "it passes" "$(is "$status" 0)"
-check "it says why" "$(has_line "$out" "#11 stands in a group in front of the merge group of #21, so it lands first.")"
-
-echo "case: an approved priority pull request that is not queued is held against, whatever queue branch names it"
+check "queued: it passes" "$(is "$status" 0)"
+check "queued: it says why" "$(has_line "$out" "#11 is a pull request of the merge group of #21 itself.")"
 run_group 21 "$q11" "$g21"
+check "approved and not queued: it passes" "$(is "$status" 0)"
+check "approved and not queued: it says why" "$(has_line "$out" "#11 is a pull request of the merge group of #21 itself.")"
+
+# #11, a priority pull request, is the entry ahead of #71 and edits s5, which #70, another approved
+# priority pull request, edits too; #71 adds a file. Priority pull requests are not held to each
+# other, so the conflict of #11's own commit with #70 is not counted against #71's group, which
+# adds none of its own.
+echo "case: a priority entry ahead that conflicts with another priority pull request does not fail the group behind it"
+answer "${standard[@]}" "$(pull 70 "$p70" '"APPROVED"' false)"
+run_group 71 "$q11" "$g71"
+check "it passes" "$(is "$status" 0)"
+check "it says that only #11's commit adds the conflict with #70, which is not counted" \
+  "$(contains "$out" "^#70: a conflict with the merge group of #71 that only the commits of priority pull requests add (#11), and priority pull requests are not held to each other: not counted ([0-9]* s)\.\$")"
+check "it passes #11 over as a pull request of the group" "$(has_line "$out" "#11 is a pull request of the merge group of #71 itself.")"
+check "it writes no error" "$(is "$err" "")"
+
+# #37 edits s5 again on #11's squash, so its own commit adds a conflict with #70 too: the group
+# fails, and the remedy names #37 and not #11.
+echo "case: a group whose priority entry and own entry each add a conflict names only the one not labelled priority"
+answer "${standard[@]}" "$(pull 70 "$p70" '"APPROVED"' false)"
+run_group 37 "$q11" "$g37"
 check "it fails" "$(is "$status" 1)"
-check "it names #11" "$(contains "$err" "^::error::the merge group of #21 conflicts with priority pull request #11 (priority work 11 at 100%25) in s.txt. ")"
+check "it names #37's group, #70, the file and #37's remedy, and not #11" \
+  "$(has_line "$err" "::error::the merge group of #37 conflicts with priority pull request #70 (priority work 70 at 100%25) in s.txt. A priority pull request merges first: wait for #70 to merge, then merge main into #37's branch, resolve the conflict and queue #37 again.")"
+check "it names no other conflict" "$(is "$(grep -c '^::error::' <<<"$err")" 1)"
+
+echo "case: a group whose two entries each add a conflict with a priority pull request names both"
+run_group 34 "$g33" "$g34"
+check "it fails" "$(is "$status" 1)"
+check "it names both commits, oldest first, and asks each to merge main" \
+  "$(has_line "$err" "::error::the merge group of #34 conflicts with priority pull request #11 (priority work 11 at 100%25) in s.txt, through the commits of #33 and #34. A priority pull request merges first: wait for #11 to merge, then merge main into the branch of each of #33 and #34, resolve the conflict and queue each again.")"
+check "it names no other conflict" "$(is "$(grep -c '^::error::' <<<"$err")" 1)"
+
+# #61 is stale: it edits f2 and f3, and main edits f2. #35 adds a line after f2, and #36 makes that
+# line a copy of f3. Each commit, applied on its own base to #61 merged into that base, leaves f2
+# and f3 as they are, so neither adds the conflict; the group's diff from main reads #36's copy
+# as a line added after f3, beside #61's edit of it, so the group does.
+echo "case: a group whose conflict no one commit adds alone names every pull request of it"
+answer "${standard[@]}" "$(pull 61 "$p61" '"APPROVED"' false)"
+run_group 36 "$g35" "$g36"
+check "it fails" "$(is "$status" 1)"
+check "it says no one commit adds it, and asks each pull request of the group to merge main" \
+  "$(has_line "$err" "::error::the merge group of #36 conflicts with priority pull request #61 (priority work 61 at 100%25) in f.txt, which no one commit of its pull requests adds alone. A priority pull request merges first: wait for #61 to merge, then merge main into the branch of each of #35 and #36, resolve the conflict and queue each again.")"
+check "it names no other conflict" "$(is "$(grep -c '^::error::' <<<"$err")" 1)"
 
 echo "case: a group of two pull requests, one of them labelled priority, is checked"
 answer "${standard[@]}" "$(pull 30 "$g30" null false)"
 run_group 31 "$main" "$g31"
 check "it fails" "$(is "$status" 1)"
-check "it names the group by the pull request its branch names" \
-  "$(contains "$err" "^::error::the merge group of #31 conflicts with priority pull request #11 (priority work 11 at 100%25) in s.txt. ")"
+check "it names the group by the pull request its branch names, and #31, whose commit adds the conflict, in the remedy" \
+  "$(has_line "$err" "::error::the merge group of #31 conflicts with priority pull request #11 (priority work 11 at 100%25) in s.txt. A priority pull request merges first: wait for #11 to merge, then merge main into #31's branch, resolve the conflict and queue #31 again.")"
 
 echo "case: a group of two pull requests, both labelled priority, passes"
 answer "${standard[@]}" "$(pull 30 "$g30" null false)" "$(pull 31 "$g31" null false)"
 run_group 31 "$main" "$g31"
 check "it passes" "$(is "$status" 0)"
-check "it names both" "$(has_line "$out" "Every pull request of the merge group of #31 (#31 #30) carries the label priority, and priority pull requests are not held to each other: nothing to check.")"
+check "it names both, oldest first" "$(has_line "$out" "Every pull request of the merge group of #31 (#30 #31) carries the label priority, and priority pull requests are not held to each other: nothing to check.")"
 
 echo "case: a merge group commit that names no pull request fails"
 run_group 22 "$main" "$g22"
 check "it fails" "$(is "$status" 1)"
-check "it names the commit" "$(contains "$err" "^::error::commit $g22 of the merge group of #22, 'a commit that names no pull request', names no pull request")"
+check "it names the commit" "$(contains "$err" "^::error::commit $g22 of the merge group of #22 names no pull request: ")"
+check "it prints no subject" "$(is "$(contains "$err" 'a commit that names no pull request')" false)"
 
 echo "case: a merge group whose commits do not hold the pull request its branch names fails"
 run_group 23 "$main" "$g20"
@@ -534,73 +601,140 @@ check "it names the ref" "$(contains "$err" "^::error::merge_group.head_ref 'ref
 check "it reads no route" "$(is "$(gh_calls)" "")"
 
 # The merge queue's replacement run (plan of INFRA-7844, D2 "The merge-group terms", and decision
-# 9): a workflow_dispatch on the group's queue branch, whose ci.yaml job hands the script
-# MERGE_GROUP_BASE, the event base the group's merge-group-work record gives (the scope step's second
-# output beside merge_group_base). When MERGE_GROUP_BASE is set, the script reads the group from
-# GITHUB_REF and that base, as it reads a merge group from its event, so the replacement checks what
-# the replaced group's run checks. With MERGE_GROUP_BASE empty a dispatch lands nothing, as today.
-# run_replacement <number> <base> <sha> [<GITHUB_REF>] [<script>]: the script (or a control's copy)
-# on a workflow_dispatch at <sha>, GITHUB_REF the queue branch of #<number> on <base> unless one is
-# given, MERGE_GROUP_BASE <base>; sets out, err and status, as run_check does.
+# 9): a workflow_dispatch on the group's queue branch, whose ci.yaml job hands the script the two
+# bases the group's merge-group-work record gives (the scope step's outputs): MERGE_GROUP_BASE, the
+# event base (merge_group_event_base), and MERGE_GROUP_SELECTION_BASE, main's commit under the group
+# as its changes job recorded it (merge_group_base). When MERGE_GROUP_BASE is set, the script reads
+# the group from GITHUB_REF and lists its pull requests from the recorded base, as it reads a merge
+# group from its event and from main's commit under it, so the replacement checks what the replaced
+# group's run checks; the group's own entry, the commits above the event base, must lie on that
+# range and hold the pull request the branch names. With MERGE_GROUP_BASE empty a dispatch lands
+# nothing, as today.
+# run_replacement <number> <event base> <selection base> <sha> [<GITHUB_REF>] [<script>]: the script
+# (or a control's copy) on a workflow_dispatch at <sha>, GITHUB_REF the queue branch of #<number>
+# on <event base> unless one is given; sets out, err and status, as run_check does.
 run_replacement() {
-  local ref=${4:-refs/heads/gh-readonly-queue/main/pr-$1-$2}
+  local ref=${5:-refs/heads/gh-readonly-queue/main/pr-$1-$2}
   jq -n --arg ref "$ref" '{inputs: {job: "priority-conflicts", "replaces-run": "47251097814", attempt: "1"}, ref: $ref}' \
     > "$work/event.json"
   rm -rf "$work/gh-calls" "$work/temp"/*
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GH_RETRY_SECONDS=0 GITHUB_REPOSITORY=o/r \
     GITHUB_SERVER_URL="file://$server" RUNNER_TEMP="$work/temp" GITHUB_EVENT_NAME=workflow_dispatch \
-    GITHUB_EVENT_PATH="$work/event.json" GITHUB_SHA="$3" GITHUB_REF="$ref" MERGE_GROUP_BASE="$2" \
+    GITHUB_EVENT_PATH="$work/event.json" GITHUB_SHA="$4" GITHUB_REF="$ref" MERGE_GROUP_BASE="$2" \
+    MERGE_GROUP_SELECTION_BASE="$3" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.file.allow \
-    GIT_CONFIG_VALUE_0=always timeout 120 "${5:-$script}" 2> "$work/err")
+    GIT_CONFIG_VALUE_0=always timeout 120 "${6:-$script}" 2> "$work/err")
   status=$?
   set -e
   err=$(cat "$work/err")
   answer "${standard[@]}"
   rm -f "$work"/answer-c*.json "$work/gh-refuses"
 }
-# The control of each case below: the script with MERGE_GROUP_BASE unset, a copy that reads no
+# The control of most cases below: the script with MERGE_GROUP_BASE unset, a copy that reads no
 # recorded base and so takes the replacement for a dispatch that lands nothing.
 printf '#!/usr/bin/env bash\nunset MERGE_GROUP_BASE\nexec %q "$@"\n' "$script" > "$work/no-merge-group-base"
 chmod +x "$work/no-merge-group-base"
+# The control of the recorded range: a copy of the scripts the check runs whose
+# merge-group-entries.sh never takes MERGE_GROUP_SELECTION_BASE as the range's base and runs the
+# base script instead, and so finds main's commit under the group again, as the group's own run did.
+mkdir -p "$work/found-again"
+cp "$script_dir/priority-conflicts.sh" "$script_dir/gh-read.sh" "$script_dir/edited-migrations-base.sh" \
+  "$script_dir/fetch-depth-if-shallow.sh" "$work/found-again/"
+sed 's/^if \[ -n "\$selection_base" \]; then$/if false; then/' "$script_dir/merge-group-entries.sh" \
+  > "$work/found-again/merge-group-entries.sh"
+chmod +x "$work/found-again/"*.sh
+if cmp -s "$script_dir/merge-group-entries.sh" "$work/found-again/merge-group-entries.sh"; then
+  check "the found-again control changes merge-group-entries.sh" false
+fi
 
-echo "case: a replacement of the merge group of #20 checks its queue branch against MERGE_GROUP_BASE, and fails as that group does"
+echo "case: a replacement of the merge group of #20 checks its queue branch from the recorded bases, and fails as that group does"
 # Negative control: the copy that reads no MERGE_GROUP_BASE, which passes it as a dispatch.
-run_replacement 20 "$main" "$g20"
+run_replacement 20 "$main" "$main" "$g20"
 replacement_fails=$( [ "$status" -eq 1 ] && [ "$(has_line "$err" "$(group_line 11 s.txt)")" = true ] && echo true || echo false)
 check "it fails" "$(is "$status" 1)"
 check "it names the group's pull request, the priority one, the file and the remedy" "$(has_line "$err" "$(group_line 11 s.txt)")"
 check "it reads the priority pull requests once" "$(is "$(gh_calls)" "$read_once")"
-run_replacement 20 "$main" "$g20" "" "$work/no-merge-group-base"
+run_replacement 20 "$main" "$main" "$g20" "" "$work/no-merge-group-base"
 check "negative control: the copy that reads no MERGE_GROUP_BASE passes it" \
   "$( [ "$replacement_fails" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
 
-echo "case: a replacement of #21's group passes over #11, queued in a group in front"
-# The queue's branches say which group stands in front, as for the merge group itself. Negative
-# control: the copy that reads no MERGE_GROUP_BASE, which says the dispatch lands nothing.
+echo "case: a replacement of #21's group, whose recorded range holds #11 ahead of it, passes as that group does"
+# #11, an approved priority pull request, is the entry ahead of #21: the event base is #11's squash
+# and main's commit under the group is main. Negative control: the copy that reads no
+# MERGE_GROUP_BASE, which says the dispatch lands nothing.
 answer "$(pull 11 "$p11" '"APPROVED"' true)" "${standard[@]:1}"
-run_replacement 21 "$q11" "$g21"
-front_says=$(has_line "$out" "#11 stands in a group in front of the merge group of #21, so it lands first.")
+run_replacement 21 "$q11" "$main" "$g21"
+own_says=$(has_line "$out" "#11 is a pull request of the merge group of #21 itself.")
 check "it passes" "$(is "$status" 0)"
-check "it says why" "$front_says"
+check "it says why" "$own_says"
 answer "$(pull 11 "$p11" '"APPROVED"' true)" "${standard[@]:1}"
-run_replacement 21 "$q11" "$g21" "" "$work/no-merge-group-base"
+run_replacement 21 "$q11" "$main" "$g21" "" "$work/no-merge-group-base"
 check "negative control: the copy that reads no MERGE_GROUP_BASE does not say it" \
-  "$( [ "$front_says" = true ] && [ "$(has_line "$out" "#11 stands in a group in front of the merge group of #21, so it lands first.")" = false ] && echo true || echo false)"
+  "$( [ "$own_says" = true ] && [ "$(has_line "$out" "#11 is a pull request of the merge group of #21 itself.")" = false ] && echo true || echo false)"
+
+echo "case: a replacement lists its group's pull requests from the recorded base, and never finds main's commit under the group again"
+# #32's group stands on #20's, and its record names #20's squash as both bases (a stated record:
+# main under the group then held #20). The range from that base holds #32 alone, which adds a file,
+# so the replacement passes; main's commit under the group found now is main, whose range holds
+# #20's conflict with #11 too. Negative control: the found-again copy, which reads that range and
+# fails naming #20.
+run_replacement 32 "$g20" "$g20" "$g32"
+recorded_passes=$( [ "$status" -eq 0 ] && echo true || echo false)
+check "it passes" "$(is "$status" 0)"
+check "it says the range starts at the recorded base" \
+  "$(has_line "$out" "merge-group-entries: the range of the merge group of #32 starts at $g20, main's commit under it as its changes job recorded it")"
+check "it finds no base of its own" "$(is "$(contains "$out" '^edited-migrations base: ')" false)"
+run_replacement 32 "$g20" "$g20" "$g32" "" "$work/found-again/priority-conflicts.sh"
+check "negative control: the found-again copy reads main's range and fails naming #20" \
+  "$( [ "$recorded_passes" = true ] && [ "$status" -eq 1 ] && [ "$(contains "$err" '^::error::the merge group of #32 conflicts with priority pull request #11 .* through the commit of #20\.')" = true ] && echo true || echo false)"
+
+echo "case: a replacement whose event base is no ancestor of its head fails, naming the record"
+# #11's squash is on main, beside #32's group, not under it. Negative control: the same record
+# with #20's squash as the event base, which lies between main and #32's head, passes that test
+# and fails on #20's conflict instead.
+run_replacement 32 "$q11" "$main" "$g32"
+check "it fails" "$(is "$status" 1)"
+check "it says the event base does not lie on the range" \
+  "$(contains "$err" "^::error::the event base $q11 of the merge group of #32 does not lie between main's commit under it, $main, and its head $g32, so the record this run replaces is not this group's")"
+run_replacement 32 "$g20" "$main" "$g32"
+check "negative control: an event base on the range passes that test" \
+  "$( [ "$(contains "$err" "does not lie between main's commit under it")" = false ] && [ "$(contains "$err" 'through the commit of #20\.')" = true ] && echo true || echo false)"
+
+echo "case: a replacement whose own entry does not hold the pull request its branch names fails"
+# The record's event base is #32's head itself, so no commit lies above it. Negative control:
+# #20's squash as the event base, whose own entry is #32's commit.
+run_replacement 32 "$g32" "$main" "$g32" "refs/heads/gh-readonly-queue/main/pr-32-$g20"
+check "it fails" "$(is "$status" 1)"
+check "it names the pull request" \
+  "$(contains "$err" "^::error::no commit of the merge group of #32 above its event base $g32 names #32, the pull request its branch names")"
+run_replacement 32 "$g20" "$main" "$g32" "refs/heads/gh-readonly-queue/main/pr-32-$g20"
+check "negative control: the event base under #32's commit holds it" \
+  "$(is "$(contains "$err" "names #32, the pull request its branch names")" false)"
+
+echo "case: a replacement with no recorded selection base fails before any read"
+# Negative control: the same run with main as that base reads the priority pull requests.
+run_replacement 20 "$main" "" "$g20"
+check "it fails" "$(is "$status" 1)"
+check "it names the missing base" \
+  "$(contains "$err" "^::error::MERGE_GROUP_SELECTION_BASE '', main's commit under the merge group of #20 as its changes job recorded it, is no commit")"
+check "it reads no route" "$(is "$(gh_calls)" "")"
+run_replacement 20 "$main" "$main" "$g20"
+check "negative control: with the base it reads the priority pull requests" "$(is "$(gh_calls)" "$read_once")"
 
 echo "case: a replacement whose GITHUB_REF names no queued pull request fails before any read"
 # Negative control: the copy that reads no MERGE_GROUP_BASE, which passes it as a dispatch.
-run_replacement 20 "$main" "$g20" refs/heads/feature
+run_replacement 20 "$main" "$main" "$g20" refs/heads/feature
 ref_refused=$( [ "$status" -eq 1 ] && [ "$(contains "$err" "^::error::.*'refs/heads/feature' names no queued pull request")" = true ] && echo true || echo false)
 check "it fails" "$(is "$status" 1)"
 check "it names the ref" "$(contains "$err" "^::error::.*'refs/heads/feature' names no queued pull request")"
 check "it reads no route" "$(is "$(gh_calls)" "")"
-run_replacement 20 "$main" "$g20" refs/heads/feature "$work/no-merge-group-base"
+run_replacement 20 "$main" "$main" "$g20" refs/heads/feature "$work/no-merge-group-base"
 check "negative control: the copy that reads no MERGE_GROUP_BASE passes it" \
   "$( [ "$ref_refused" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
 
 echo "case: a dispatch with an empty MERGE_GROUP_BASE lands nothing, on a queue branch too"
-run_replacement 20 "" "$g20" "refs/heads/gh-readonly-queue/main/pr-20-$main"
+run_replacement 20 "" "" "$g20" "refs/heads/gh-readonly-queue/main/pr-20-$main"
 check "it passes" "$(is "$status" 0)"
 check "it says why" "$(has_line "$out" "A workflow_dispatch run lands nothing on a branch, so it cannot land ahead of a priority pull request: nothing to check.")"
 check "it reads no route" "$(is "$(gh_calls)" "")"

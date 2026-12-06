@@ -18,6 +18,13 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (".github/actions/install-zsh/**", at("dispatch-ui-harness", "Install zsh", DISPATCH_UI_FILE)),
     ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_PROGRAMS}, test, build, check:classes, check:asset-sizes and check:clones in packages/dispatch"),
     ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')}, {at('dispatch-ui', 'Check proof editor copies')} and test; build:web bundles the sources `packages/proof-editor/package.json#exports` names; {at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')} scans its src for copies of code"),
+    (EDITED_MIGRATIONS_BASE, f"{at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')}: "
+                             "on a merge group the clone gate runs it for the base its ratchet reads; "
+                             "packages/dispatch/web/src/__tests__/clone-gate.test.ts copies it into its merge-group row, "
+                             f"and {at('dispatch-ui', 'Test dispatch dashboard')} runs that test"),
+    (".github/scripts/fetch-depth-if-shallow.sh",
+     f"{at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')}: "
+     "edited-migrations-base.sh fetches the base through it, and the clone gate's test copies it beside that script"),
     (".github/scripts/ci_ts_programs.py", "`packages/dispatch/scripts/check-programs.ts#ciTable` reads its dispatch_ui entries of PROGRAMS with python3, "
                                           f"and {DISPATCH_UI_PROGRAMS} runs that census, which fails unless they are exactly the programs whose files it holds"),
     # packages/contracts/src is no read of this gate's: which of its modules this job compiles is
@@ -87,7 +94,6 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (".github/workflows/ci-job-dispatch-two-builds.yaml", f"{SCRIPTS_GROUP}, which run build:web and e2e:multiprocess:run in packages/dispatch, places that {CENSUS} prints"),
     (BROWSER_NIGHTLY, f"{SCRIPTS_GROUP}, which run build:web and e2e/tools/compare-recordings.ts in packages/dispatch, places that {CENSUS} prints"),
     (DOCS_SITE, f"{SCRIPTS_GROUP}, one of which runs build:web in packages/dispatch, a place that {CENSUS} prints"),
-    (".github/scripts/dispatch-browser-reading-rows.sh", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#CI_SCRIPTS` holds it: dispatch-browser.yaml's step runs it, and it runs e2e/tools/leg-rows.ts, a place that {CENSUS} prints"),
     ("docs/site/src/content/docs/dispatch/running-dispatch.md", f"{CITING} cites a section of the package README, which {CENSUS} holds to that README's headings"),
     (f"{ENVOY}/cmd/dispatch/README.md", f"{CITING} cites a section of the package README, which {CENSUS} holds to that README's headings"),
     (f"{ENVOY}/deploy/compose/dispatch.acceptance.compose.yml", f"{CITING} names the package README, and {CENSUS} reads what follows the name"),

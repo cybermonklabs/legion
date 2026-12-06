@@ -245,8 +245,8 @@
 #      that exact key is already there, no step of it reads a restored entry, and a prefix hit
 #      would answer for an older key and skip the build that fills this one, leaving it empty.
 #  12. a job of ci.yaml whose `if:` lacks `(github.event_name != 'merge_group' ||
-#      github.run_attempt == '1')`, or, for a job whose `if:` admits merge_group alone (the
-#      one cancel job, `cancel-started`), `github.run_attempt == '1'`: a group is
+#      github.run_attempt == '1')`, or, for a job whose `if:` admits merge_group alone,
+#      `github.run_attempt == '1'` (ci.yaml holds none: its cancel is a step of changes): a group is
 #      tested once, and `gh run rerun --failed` leaves out a `changes` that succeeded and hands
 #      the attempt that job's outputs again, so a job gated on `needs.changes.outputs.<x>`
 #      alone runs in full on a re-run attempt of a merge-group run and posts a ci-ok on a head
@@ -387,7 +387,12 @@
 #      names differ only in case (GitHub's `contains` ignores case). And with or without the
 #      list, a gate declaring a filter whose name the action writes another output under:
 #      `changes`, under which it would write that filter's verdict in place of the list, and which
-#      the fallback file leaves out, or `<another filter>_count` or `_files`,
+#      the fallback file leaves out, or `<another filter>_count` or `_files`. It reads the job as
+#      ci.yaml reads it (workflow_paths.router), and names the file that holds its outputs; it also
+#      refuses that reading: a ci.yaml job `changes` that calls no workflow file of this
+#      repository, a called file that holds no `changes` job, a `workflow_call` output whose value
+#      is not `${{ jobs.changes.outputs.<its own name> }}`, and an output of the job that no
+#      `workflow_call` output hands on, which ci.yaml reads empty,
 #  20. a step's vets for another platform - the Runs of mode vet whose env sets GOOS, one per
 #      tag set, today the three darwin vet steps ci_job_reads.py's darwin_vet pins - that
 #      between them pass over a file go builds for that platform under some tags, naming the
@@ -598,17 +603,22 @@
 #      names (`.github/scripts/ci-job-graph.jq#prerequisites`), so a wait step without its entry
 #      waits, on a request, for a producer nothing started, and an entry without its step
 #      starts a producer nothing waits for. Also a key or a producer of the file that is no job id
-#      of ci.yaml, an entry that is not a list of job ids, a key with an empty list, and a file
-#      that is missing, that the YAML parser refuses or that holds no mapping (an empty one is
-#      `{}`), since the scope step's selector reads it on every request
+#      of ci.yaml (a browser leg of dispatch-browser.yaml waits for binaries and dashboard, jobs of
+#      that file, sets no WAIT_IN_PLACE_PRODUCERS and has no entry), an entry that is not a list of
+#      job ids, a key with an empty list, and a file that is missing, that the YAML parser refuses
+#      or that holds no mapping (an empty one is `{}`), since the scope step's selector reads it on
+#      every request; a job that names a producer of its entry in its `needs:` too, naming the job
+#      and the producer, since GitHub starts it only once that producer has ended and its wait step
+#      waits for nothing; and an entry for changes or for a ci-ok job (ci-ok, or an id that opens
+#      with ci-ok), which decide the run and wait for nothing
 #      (ci_workflow_rules.check_wait_producers).
 #  29. a job of ci.yaml that a dispatch could start where it should not
 #      (ci_workflow_rules.check_request_conditions): a job a request may name starts on a
 #      successful request of it and on no other dispatch, and every other job is skipped on every
 #      dispatch. Which jobs a request may name, and each request's closure, are read by running
 #      .github/scripts/ci-job-graph.jq, the program the scope step's selector runs, over ci.yaml
-#      and the producers file: every job but those its dispatch_reason refuses (changes, ci-ok,
-#      cancel-started and pr-title by name, and each whose `if:` admits no workflow_dispatch) and
+#      and the producers file: every job but those its dispatch_reason refuses (changes, ci-ok and
+#      pr-title by name, and each whose `if:` admits no workflow_dispatch) and
 #      those whose closure holds one. The `if:` of each of those, one CI_OK_EXEMPT names included,
 #      is split as the program splits a condition, at its top-level `||`, then `&&`, and each
 #      conjunct, its enclosing parentheses off and its spaces collapsed, is one of a closed list:
@@ -896,7 +906,7 @@ export CI_FILTERS_MODE="${1:-check}"
 # The engine (ci_filter_coverage.py), its data (ci_job_reads.py, which reads the files of
 # .github/ci-gates and the //ci: lines of the Go files through ci_filter_sources.py), the rules
 # that read no filter and no go command's closure (ci_workflow_rules.py: rules 10 to 14, 16, 25,
-# 27, 28 and 29 above, the workspace one given that data's WORKSPACES by main() rather than importing the data
+# 27, 28, 29 and 30 above, the workspace one given that data's WORKSPACES by main() rather than importing the data
 # itself, the merge-group one and the ci-results one reading .github/workflows itself, the
 # ci-results one .dispatch/spec too, the producers one and the request one the producers file
 # too, the request one running .github/scripts/ci-job-graph.jq with jq; ci_report_rule.py: rule 26, given

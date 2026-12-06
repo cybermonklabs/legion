@@ -1,9 +1,14 @@
 # The tool-fallback job: the live proof that every tool install reads the second source
 # .github/ci-tools.yaml names when the first one does not serve the bytes. It runs no go
-# command, so the gate is its reads alone: the manifest, the fetch helper, the filler and
-# the gate beside it, the rig and the fault proxy it drives, the ten actions it installs
-# through, and the two files a row's version is pinned in that a step of it reads.
+# command, so the gate is its reads alone: the base script that finds a merge group's base, the
+# manifest, the fetch helper, the filler and the gate beside it, the rig and the fault proxy it
+# drives, the ten actions it installs through, the two files a row's version is pinned in that a
+# step of it reads, and the wait for ci-images' tool copy with the GitHub reads it makes.
 GATE = gate("tool_fallback", "tool-fallback", reads=reads(
+    (EDITED_MIGRATIONS_BASE, f"{at('tool-fallback', TOOL_BASE_STEP)} runs it on a merge group for the base "
+                             "the negative control's second tree is checked out at"),
+    (".github/scripts/fetch-depth-if-shallow.sh", f"{at('tool-fallback', TOOL_BASE_STEP)}: "
+                                                  "edited-migrations-base.sh fetches the base through it"),
     (".github/ci-tools.yaml", f"{at('tool-fallback', TOOL_BLOB_STEP)} reads the digest of every ghcr-mirror row, "
                               f"and {at('tool-fallback', TOOL_ROWS_STEP)} reads every row"),
     (".github/scripts/ci-tools.sh", f"{at('tool-fallback', TOOL_STAGE_STEP)}: the rig fetches each row's correct "
@@ -54,4 +59,8 @@ GATE = gate("tool_fallback", "tool-fallback", reads=reads(
                      ".github/actions/setup-bun installs the Bun it pins"),
     (".github/scripts/disk_watch.py", f"{at('tool-fallback', TOOL_WATCH_STEP)} runs it, and "
                                       f"{at('tool-fallback', TOOL_REPORT_STEP)} runs it again"),
+    (".github/scripts/wait-in-place.sh", f"{at('tool-fallback', TOOL_WAIT_STEP)} runs it, which holds this job "
+                                         "on its runner until ci-images has filled the tool copy"),
+    (".github/scripts/gh-read.sh", f"{at('tool-fallback', TOOL_WAIT_STEP)}: wait-in-place.sh makes every read "
+                                   "of GitHub through its gh_read_conditional"),
 ))

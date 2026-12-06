@@ -12,11 +12,20 @@ In the text moved here, "this file" refers to the workflow,
 ## The steps of ci.yaml's tool-fallback job, in a file of their own
 
 The steps of `.github/workflows/ci.yaml#tool-fallback` job, in a file of its own.
-ci.yaml's job of the same id calls this file, and that caller keeps `needs: [changes, ci-images]`
+ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes`
 and the whole `if:` that decides whether these steps run, so this file carries no `if:` of its
 own. The notes on that job,
 .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red,
 say what the proof is and why it is permanent.
+
+The caller has no `needs:` on ci-images, so this job starts beside it, with the other jobs of
+the run. Its step "Wait in place for ci-images", after the two checkouts, holds the job on its
+own runner until ci-images' step "Fill the copy of every tool asset the package does not hold"
+succeeded, or until the run skipped ci-images (.github/scripts/wait-in-place.sh). The checkouts
+do not read that copy, and every install after the wait can. The notes on that job say what the
+wait does at each end of ci-images. Every step after a failed wait is skipped. The machine
+watch's report and the stop of the fault run under `always()`, but only after a wait that
+succeeded: a failed wait started neither the watch nor the fault.
 
 The split is for the filters. The tool_fallback filter names this file beside ci.yaml, so a
 change to these steps selects this job alone, where a change to ci.yaml selects every job.
@@ -30,7 +39,8 @@ case of this job a reading of an install rather than of the Actions cache.
 
 The budget, added up from the slowest run this job can have, the way the
 tool-fallback-arm job of .github/workflows/ci-job-tool-fallback-arm.yaml adds up its own:
-the job's set-up, the two checkouts and the runner's download of the actions (1), the two
+the job's set-up, the two checkouts, the runner's download of the actions and, on a merge group,
+the step that finds the base for the second checkout (1), the two
 steps that read the package and the manifest, and `stage`, which fetches about 323 MB over
 the real sources while the network is whole and so keeps the pinned ladder (2), the
 jj-primary case, which runs before the fault (1), the fault and its probe, whose two
@@ -49,6 +59,13 @@ among them (3), and the readings, the `ladder-report` step, the stop-fault step 
 report (1).
 That is 12, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
 limit carries ten minutes over the sum.
+The first item's minute holds the base step. The set-up and the two checkouts take about 13 s.
+The base step's fetch, the first pass of edited-migrations-base.sh's, took 9 s to 20 s where the
+changes and text-checks jobs ran that pass on dispatches of four branches, the slowest in
+text-checks, whose checkout restores no cache of `.git`, as this job's restores none. A merge
+group's base needs that one pass, since the group is a few commits above main, so the item's work
+takes about half a minute. The step's own bound is one minute, three times the slowest pass, and a
+fetch that bound ends fails the step and the job there, rather than run on into the job's limit.
 This budget replaces 65 minutes with a limit of 75, and 45 of those 65 were the twenty-one
 steps whose primary the fault holds, allowed at 126 s each. That 126 s is what a negative
 control costs, because it drives two ladders; the other fourteen of those steps drive one
@@ -82,6 +99,15 @@ corrupted-payload cases. Its tarball is 2,622,918 bytes: `stage`, the faulted in
 and the two corrupted cases move about 10.5 MB in all. The arranged network failures
 use the shortened ladder. The extra work fits the same budget: 12 minutes plus 10
 minutes of headroom, for a 22-minute limit.
+
+THE WAIT FOR ci-images ADDS ITS OWN LIMIT TO THAT SUM. The step "Wait in place for ci-images"
+carries `timeout-minutes: 50`: ci-images' own limit of 25 minutes, plus 25 minutes. That is a
+bound and not a measurement. The producer's limit bounds its run, and 25 minutes is above the
+longest wait for a runner that a review of 2026-12-04 measured for a build job: 23.5 minutes,
+over 423 jobs of the browser suite's binaries and dashboard builds. The wait is for the fill
+step and not for the end of ci-images, so a later step of ci-images does not lengthen it. The
+job counts the step at its limit: 22 + 50 = 72 minutes, which the job's `env:` passes as
+JOB_TIMEOUT_MINUTES.
 
 EVERY INSTALL STEP OF THIS JOB AND OF tool-fallback-arm DECLARES `timeout-minutes: 11`,
 and the twenty-nine installs whose control accepts a failure are timed as well, against
@@ -123,6 +149,11 @@ read after a pull request's base and a merge group's, as rule 30 of
 `.github/scripts/check-ci-filters.sh` holds a read of the group's base.
 .github/ci-notes/ci-job-tool-fallback.md#the-negative-control-and-why-it-does-not-expire
 says what keeps this checkout here.
+On a pull request it is the event's `base.sha`.
+On a merge group it is main's commit under the group, which the step before the checkout finds
+with .github/scripts/edited-migrations-base.sh, and not the event's `base_sha`, the head of the
+group ahead: every step that checks a merge group's change against a base reads that one commit
+(.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
 
 ## Why the package's blob is read for every mirrored row
 

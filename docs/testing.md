@@ -94,7 +94,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   It lists client connections alone, not leaf nodes, routes or gateways; it reads an in-process `*testnats.Server`, not a container; on a server that has dropped closed records past `max_closed_clients` it fails where `testwait.Until` ends, 30 s before the test binary's deadline; and it waits for no connection that has not been made yet, so a test that counts an operation's connections waits for that operation first.
   A reader of open connections alone keeps its own body, since a closed record's lateness does not reach it: `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
 
-- A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library alone.
+- A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library and `packages/envoy`'s `internal/clock` and `internal/testwait`, which import the standard library alone.
   `Conformance` runs the built binary, of any framework, and checks help on every command; a typo, an unknown flag at the root and on each command, an unknown shell for `completion` and an unknown topic for `help` that each exit 2, print the word they refuse, are no Go runtime crash and make no contact with its `Recorder`; a flag read after a positional; the completion script of each shell; and `__complete`.
   The package documentation is the whole list and the rule each check holds.
   It does not check what a command does with its arguments, its other exit codes or the shape of its tree, which each conversion's own tests hold, and it builds no binary: the caller hands it one.
@@ -1027,7 +1027,6 @@ verify-mode publication and is not an absence witness.
 These tests run beside the others. One deadline control keeps the real timer and stays serial.
 
 `cmd/dispatch` follows the same rule for the tests of its untagged files, which envoy-go leg 3 runs, and runs 8 at once: its `TestMain` sets `-test.parallel` to `dispatchTestParallelism` when the command names none.
-The one exception is `TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce`, which calls `t.Parallel` through `dispatchSlots.parallelHoldingItsProcesses` only after its old process exits.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 
 `TestAnOlderBuildServesOverANewerStoreSchema` and `TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` each build a Dispatch binary of their own.
@@ -1587,6 +1586,15 @@ reminder.
   two zones are 26 hours apart, so the local date moves on whatever the time of day, and Bun
   applies a TZ set at run time.
 
+## A `legion gh` test that spends a session's REST budget
+
+`legion gh` charges each REST call to api.github.com to the session's budget of the UTC hour the call starts in, and each UTC hour starts a new budget (`ghBudget.reserve` in `packages/daemon/cmd/legion/gh_budget.go`).
+So a test on the real clock whose claim needs two budgeted calls in one budget, such as a refusal once the budget is spent, fails for the hour alone when its calls fall on both sides of an hour's start.
+`TestTheGuardReadsTheVisibilityOverGraphQLPastTheBudget` failed so twice in daemon-go leg 1 of cybermonklabs/legion#6964 at `f3c42f66`, in two runs that crossed 19:00:00Z: its second call found a new budget, and the guard read the visibility over REST rather than GraphQL.
+
+- Such a test makes its calls and its checks through `ghBudgetWithinOneHour` (`packages/daemon/cmd/legion/gh_budget_test.go`). The attempt it is given makes the calls in a rig of its own and returns the checks, which run only for an attempt that began and ended in one UTC hour. An attempt across an hour's start runs once more, in a new rig; a test takes far less than an hour, so the second attempt stays within one.
+- A test of the hour's change itself sets the budget's clock instead (`ghBudgetRig` in `gh_budget_state_test.go`).
+
 ## A writer a test holds
 
 A test that needs a live socket's writer held, so that frames queue behind it while the test
@@ -1720,24 +1728,30 @@ that other work shares.
 
 ## A CI job that failed with no log at all
 
-A job that stored no log did not hang: it lost its runner, and the one artifact that outlives the log says so.
+A missing log alone does not establish runner loss.
+Read the job record and the service's annotations before you infer the cause.
 
-GitHub stores a job's log when the runner finalises it.
-A runner the service stops hearing from never finalises, so the logs endpoint answers `HTTP 404` with `<Code>BlobNotFound</Code>`, where a job that was cancelled, that failed and that passed each answers its log.
-The check run's annotation is written by the service and not by the runner, so it is still there:
+A runner can lose communication before GitHub receives its log.
+The log endpoint can then answer `HTTP 404` with `<Code>BlobNotFound</Code>`.
+The service's annotations can remain available without the log:
 
 ```sh
 gh api repos/<owner>/<repo>/check-runs/<job id>/annotations
 ```
 
-It answers one annotation at `annotation_level: failure`, in these words:
+The lost-runner case has exactly one annotation at `annotation_level: failure`, in these words:
 "The hosted runner lost communication with the server.
 Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error."
 
 Read the job record beside it (`gh api repos/<owner>/<repo>/actions/jobs/<job id>`).
-A lost runner leaves one step `in_progress` with a null conclusion and every step after it `pending`, so the last line of the step record is the last second anything was reported.
+A lost runner can leave one step `in_progress` with a null conclusion and every step after it `pending`, so the last line of the step record is the last second anything was reported.
+The record can also list no steps at all, as job 140956701409 did when read on 2026-12-05.
 Compare `created_at` with `completed_at` and with the job's own `timeout-minutes`:
 a job its ceiling ended stops at the ceiling, and one that stopped before it was ended by something else.
+
+The merge-group verdict reads this as lost-runner form 3: a job that concluded `failure`, no listed step that concluded `failure`, and the one failure annotation quoted above.
+That form reads no log, so its 404 does not prevent the merge group from replacing the lost job.
+Outside a merge group, no replacement is started: `ci-ok` fails a selected job that did not succeed, reads its runner loss as cancelled, and tells the author to re-run the job.
 
 Those three causes are what GitHub can say, and none of them is a reading of your job.
 A job that carries `.github/scripts/disk_watch.py` through its steps prints the free disk, the memory the kernel reports available and the one-minute load of every second it watched, which is what tells the second cause from the other two on the next run that does store a log.

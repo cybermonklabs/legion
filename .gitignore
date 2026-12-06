@@ -68,6 +68,8 @@ Temporary Items
 # Logs
 logs
 *.log
+# Captured CI job logs are test fixtures.
+!tests/ci/ci-ok-replace/*.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

@@ -14,5 +14,5 @@
   "dispatch-browser / alone (chromium-bus)": "success",
   "dispatch-browser / alone (chromium-alone)": "success",
   "dispatch-browser / shard (6)": "success",
-  "dispatch-browser / merge": "outside"
+  "dispatch-browser / merge": "failure"
 }

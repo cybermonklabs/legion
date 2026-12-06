@@ -47,10 +47,11 @@
 # reason.
 #
 # One commit races nothing: `.github/workflows/ci.yaml#tool-fallback` and
-# `.github/workflows/ci.yaml#tool-fallback-arm` jobs each declare
-# `needs: [changes, ci-images]`, so the copy of the new row is filled before either reads it, and
-# no other job waits on that copy, because an install reaches the copy only where its primary did
-# not serve the bytes.
+# `.github/workflows/ci.yaml#tool-fallback-arm` jobs each start beside the ci-images job and,
+# before their first install, wait in place on their own runner until its step that fills the
+# copy succeeded (.github/scripts/wait-in-place.sh). So the copy of the new row is filled before
+# either reads it, and no other job waits on that copy, because an install reaches the copy only
+# where its primary did not serve the bytes.
 # The one window it leaves, said out loud: a raise merged while that tool's release asset is
 # down and its copy is not yet filled. In that window the tool has exactly the single source it
 # has today, which is what every install of it had before this file existed.
@@ -639,7 +640,7 @@ no_second_source:
   # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
   # this digest in one commit.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: ccba0b8cd590158e1a2dd44de7450e19ff3e740384b0a44215d6250ac5a28bfa
+    digest: a462fd269f342b5bffd00801f5ba48d171d308f21e7031550545145d44f809f4
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

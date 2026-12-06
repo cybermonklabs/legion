@@ -16,7 +16,7 @@
 # select less, while starting only the few jobs whose filters name that file: one dropped read in a
 # helper every Bun gate shares would skip those jobs in the very run that drops it. So when
 # CI_FILTERS_BASE names the commit the change is measured against (the first parent of a pull
-# request's merge commit, the merge group's base, a dispatched branch's merge base with main:
+# request's merge commit, main's commit under a merge group, a dispatched branch's merge base with main:
 # .github/ci-notes/ci.md#the-commit-a-change-is-measured-against) and the change touches one of
 # those files, this computes the base tree's filters too, with the base tree's own engine, and
 # every filter whose patterns differ between the two is `'**'` in <out>: the run selects every job
@@ -35,14 +35,16 @@
 # starts with `# FAIL-OPEN:` and says why, and the lint job's readers refuse such a file, so the
 # run is red where the cause shows. A base tree whose filters cannot be computed, or a base commit
 # that cannot be read, makes every filter `'**'` in <out> alone: the computed filters stand, and the
-# lint job holds them. The names are every `steps.filter.outputs.<name>` .github/workflows/ci.yaml
-# reads, which needs no engine to find and is the one form in which the changes job hands a job its
-# filter (check-ci-filters.sh's rule 2), but `changes`: that is the action's own list of the filters
-# that matched, which it writes only while no filter has the name (rule 19).
+# lint job holds them. The names are every `steps.filter.outputs.<name>` of the file that holds the
+# changes job's steps (router below: the one .github/workflows/ci.yaml's changes job calls, or
+# ci.yaml while it holds them), which needs no engine to find and is the one form in which the
+# changes job hands a job its filter (check-ci-filters.sh's rule 2), but `changes`: that is the
+# action's own list of the filters that matched, which it writes only while no filter has the name
+# (rule 19).
 # A step reads its filter out of that list instead (the test job's harness steps), and the file
 # holds no such filter, so either fallback also writes `every_filter=true` to the step's outputs
-# (GITHUB_OUTPUT), which ci.yaml's matched_filters reads as `all`, as on a dispatch of main: every
-# step gated on the list runs, whatever form its gate is written in.
+# (GITHUB_OUTPUT), which the changes job's matched_filters reads as `all`, as on a dispatch of
+# main: every step gated on the list runs, whatever form its gate is written in.
 # It exits 0 either way, so the changes job's outputs always come from its paths-filter step; it
 # exits 1 only when it can write no file.
 #
@@ -68,11 +70,22 @@ head_root=$PWD
 # (.github/ci-notes/ci-job-changes.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own).
 LIMIT=${CI_FILTERS_LIMIT:-300}
 
+# router: the file that holds the changes job's steps, found with no engine: the one ci.yaml's
+# changes job calls, by its `uses:` (read with yq), or ci.yaml while the job holds them itself.
+router() {
+  local uses
+  uses=$(yq '.jobs.changes.uses // ""' .github/workflows/ci.yaml)
+  case $uses in
+    ./.github/workflows/*) echo "${uses#./}" ;;
+    *) echo .github/workflows/ci.yaml ;;
+  esac
+}
+
 # every_filter <first line>: a filters file whose every filter is `'**'`, under that first line,
 # with the step's output every_filter=true, which hands every step gated on the list `all`.
 every_filter() {
   local names
-  names=$(grep -o 'steps\.filter\.outputs\.[A-Za-z0-9_-]*' .github/workflows/ci.yaml | sed 's/.*\.//' | grep -vx changes | sort -u)
+  names=$(grep -o 'steps\.filter\.outputs\.[A-Za-z0-9_-]*' "$(router)" | sed 's/.*\.//' | grep -vx changes | sort -u)
   [ -n "$names" ] || return 1
   echo "$1"
   while IFS= read -r name; do
@@ -91,7 +104,7 @@ if [ "$status" -ne 0 ] || [ ! -s "$computed" ]; then
   why="check-ci-filters.sh generate exited $status"
   [ "$status" -eq 124 ] && why="check-ci-filters.sh generate ran past ${LIMIT} s"
   if ! every_filter "# FAIL-OPEN: the filters could not be computed ($why), so every filter matches every path and every job runs." >"$out"; then
-    echo "::error file=.github/workflows/ci.yaml::the filters could not be computed ($why), and no output of ci.yaml reads steps.filter.outputs.<name>, so no file that selects every job can be written either" >&2
+    echo "::error file=$(router)::the filters could not be computed ($why), and no output of $(router) reads steps.filter.outputs.<name>, so no file that selects every job can be written either" >&2
     exit 1
   fi
   cp "$out" "$computed" || exit 1

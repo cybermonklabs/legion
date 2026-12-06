@@ -640,13 +640,18 @@ start_waiter() {
   done
   check "the wait says it is waiting" "$waiting"
 }
+# interrupt_waiter <file>: sends the wait's group the INT a cancel sends, waits for the wait to
+# end, and sets `status` to its exit status and `out` to the file.
+interrupt_waiter() {
+  kill -INT -- "-$waiter"
+  status=0
+  wait "$waiter" || status=$?
+  out=$(cat "$1")
+}
 # A cancel's INT alone first: the runner sends a step an INT first when it cancels it, when it
 # times out and when the runner itself shuts down, and the wait answers it with its report and 1.
 start_waiter "$m/int.out"
-kill -INT -- "-$waiter"
-status=0
-wait "$waiter" || status=$?
-out=$(cat "$m/int.out")
+interrupt_waiter "$m/int.out"
 check "an INT alone stops the wait, which exits 1" "$(is "$status" 1)"
 check "naming the harness still running" "$(contains "$out" '^::error title=hung::was still running after [0-9.]* s when the wait was stopped; ')"
 # A TERM alone ends the wait at once, with 143 and no report, as it ends the shell of a plain
@@ -727,5 +732,48 @@ check "the harness that had ended is reported as ever" "$(contains "$out" '^::gr
 check "and the count names the two unfinished" "$(contains "$out" '^harness-pool: 3 harnesses, 0 failed, 2 unfinished when the wait was stopped$')"
 check "the released harness ends" "$(appears "$HARNESS_POOL_DIR/001.exit")"
 check "and the one behind it then runs" "$(appears "$m/behind-started")"
+
+echo "case: the report names the failed harnesses before any log"
+# CL6c needs the failure count before a long log can hide it when a KILL cuts the report short.
+# One failed harness, one running and one waiting; the count must not call the last two failed.
+fresh early-count
+export HARNESS_POOL_SLOTS=1
+"$pool" start failed bash -c 'for ((n = 0; n < 20000; n++)); do echo a long harness log; done; exit 1'
+check "the failed harness finished" "$(appears "$HARNESS_POOL_DIR/000.exit")"
+"$pool" start running bash -c "touch '$m/running'; until [[ -e '$m/release' ]]; do sleep 0.05; done"
+check "the running harness started" "$(appears "$m/running")"
+"$pool" start queued true
+# Only the completed record is stable: the queued harness's stamper can still create files.
+before=$(find "$HARNESS_POOL_DIR" -maxdepth 1 -type f -name '000.*' -exec sha256sum {} + | sort)
+start_waiter "$m/stopped.out"
+interrupt_waiter "$m/stopped.out"
+report=${out#*$'\n'}
+check "the first report line counts 1 of 3 before any log group" \
+  "$(is "${report%%$'\n'*}" 'harness-pool: 1 of 3 harnesses had failed when the report began')"
+check "the long failed log follows the count" \
+  "$(contains "$report" '^::group::failed: exit 1, ')"
+check "the stopped wait still exits 1" "$(is "$status" 1)"
+check "and still counts the failed and unfinished harnesses" \
+  "$(contains "$out" '^harness-pool: 3 harnesses, 1 failed, 2 unfinished when the wait was stopped$')"
+after=$(find "$HARNESS_POOL_DIR" -maxdepth 1 -type f -name '000.*' -exec sha256sum {} + | sort)
+check "the report leaves the completed harness's files unchanged" "$(is "$after" "$before")"
+check "judged still says three" "$(is "$(< "$HARNESS_POOL_DIR/judged")" 3)"
+check "the failed harness's status is unchanged" "$(is "$(< "$HARNESS_POOL_DIR/000.exit")" 1)"
+check "the unfinished harnesses still have no exit status" \
+  "$([[ ! -e $HARNESS_POOL_DIR/001.exit && ! -e $HARNESS_POOL_DIR/002.exit ]] && echo true || echo false)"
+status_now=0
+out_now=$(timeout 60 "$pool" wait --now 2>&1) || status_now=$?
+report_now=${out_now#*$'\n'}
+check "--now also counts before any log" \
+  "$(is "${report_now%%$'\n'*}" 'harness-pool: 1 of 3 harnesses had failed when the report began')"
+check "--now still exits 1" "$(is "$status_now" 1)"
+touch "$m/release"
+check "the running harness finishes" "$(appears "$HARNESS_POOL_DIR/001.exit")"
+check "the queued harness finishes" "$(appears "$HARNESS_POOL_DIR/002.exit")"
+run_wait
+normal_report=${out#*$'\n'}
+check "a normal report also counts before any log" \
+  "$(is "${normal_report%%$'\n'*}" 'harness-pool: 1 of 3 harnesses had failed when the report began')"
+check "the normal wait still exits 1 for the failed harness" "$(is "$status" 1)"
 
 summary "the harness pool"

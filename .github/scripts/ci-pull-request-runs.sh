@@ -108,6 +108,9 @@ if [ "$mode" = same-head ]; then
     echo "::warning title=same-head read refused::GitHub refused the read of this pull request's runs at $head, so this run does its work"
     exit 0
   }
+  # The router's API leaf names (workflow_paths.py's router reading): the flat historical `changes`
+  # and the leaf of the called file that holds its steps, `changes / changes`; never another leaf.
+  router_names=$(python3 "$script_dir/workflow_paths.py" "$script_dir/../workflows/ci.yaml" | jq -c .names)
   echo "concurrency group: ci-$number-$head"
   gh_read gh api --paginate "$runs_route?event=pull_request&head_sha=$head&per_page=100" --jq '.workflow_runs[]' \
     > "$work/at-head" || refused
@@ -117,8 +120,8 @@ if [ "$mode" = same-head ]; then
       and created_before($self)) | .id' "$work/at-head"); do
     gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" --jq '.jobs[]' \
       > "$work/jobs" || refused
-    why=$(jq -r -s 'def top: split(" / ")[0] | sub(" \\(.*\\)$"; "");
-      if map(select(.name == "changes" and .status == "completed")) == [] then "its changes job has not completed"
+    why=$(jq -r -s --argjson router_names "$router_names" 'def top: split(" / ")[0] | sub(" \\(.*\\)$"; "");
+      if map(select((.name as $name | $router_names | index($name)) != null and .status == "completed")) == [] then "its changes job has not completed"
       else first(.[] | select((.name | top | IN("changes", "ci-ok", "pr-title", "changelog-fragments") | not)
         and .conclusion != "skipped") | "its work job \(.name) is \(.conclusion // .status)") // empty end' "$work/jobs")
     if [ -n "$why" ]; then

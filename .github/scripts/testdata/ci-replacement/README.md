@@ -19,8 +19,9 @@ Biome check requires; formatting changes no value.
   gh api repos/cybermonklabs/legion/actions/runs/47251097814 > run-47251097814.json
   ```
 
-- `jobs-47251097814.json` (99 jobs) and `jobs-46755306161.json` (115 jobs, the run of #6057's group),
-  INFRA-7845's jobs file of each run:
+- The canonical `tests/ci/ci-ok-replace/jobs-47251097814.json` (99 jobs) and
+  `jobs-46755306161.json` (115 jobs, the run of #6057's group), INFRA-7845's captured jobs arrays.
+  The former copies in this directory were byte-identical (`cmp` exited 0 for each) and are removed.
 
   ```bash
   gh api --paginate "repos/cybermonklabs/legion/actions/runs/<id>/jobs?filter=latest&per_page=100" \
@@ -55,45 +56,41 @@ Biome check requires; formatting changes no value.
 - `artifacts-two.json`, made by `jq '.artifacts[1].name = "merge-group-work"' artifacts-one.json`, two artifacts
   of that name.
 
-## Hand-made
+## Writer-produced record
 
-- `zip-15805860071/merge-group-work.json`: the plan's `merge-group-work.json`, the record of
-  INFRA-7845's plan, section "The record", with the field decision 9 of this issue's plan adds:
-  `{"base_sha", "event_base_sha", "head_sha", "changes": {"result", "outputs"}}`. It lies in
-  `zip-15805860071/` because the stand-in `gh` answers the zip of artifact 15805860071, the one
-  `artifacts-one.json` renames, with the files of that directory. Its values are run 47251097814's:
-  `base_sha` is `6fe28d84…`, the `CI_FILTERS_BASE` its `changes` log prints and the base its
-  `head_branch` names; `event_base_sha` is the same commit, the event's `merge_group.base_sha`,
-  since the two are equal until INFRA-6699 lands; `head_sha` is the run's; `changes.result` is
-  `success`, the conclusion of its `changes` job in `jobs-47251097814.json`. The API returns no
-  job's outputs, so `changes.outputs` is what `ci_router_outputs.py` (at `4c4b5987`, before this
-  branch changed it) computes over `ci.yaml` at the run's commit with the paths-filter step's own
-  outputs from that run's `changes` log, the `FILTER` value (`toJSON(steps.filter.outputs)`) its
-  lane-verdicts step prints:
+- `zip-15805860071/merge-group-work.json` is produced by
+  `.github/scripts/ci-replacement-record.test-helper.sh`, which reuses the real WK5 path that
+  `ci-ok-replace-work-test-lib.sh` defines (its functions `wk_before`, `wk_serve`,
+  `wk_before_artifact`, `wk_writer` and `wk_verdict`). It executes the real `changes-outputs.sh` and
+  `ci-ok-replace.sh verdict`, including the real classifier over the canonical F-a evidence.
+  The artifact transport still uses the recorded artifact id renamed by `artifacts-one.json`.
+  The selection base is a stated test SHA, B (`3333333333333333333333333333333333333333`);
+  the event base is H1 (`6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1`), and the head is the
+  captured run's head. The record therefore proves that the writer keeps the bases distinct,
+  rather than deriving that proof by changing JSON after writing it.
+  Its output assignments keep the 55 output values of the earlier hand-made record (at
+  `85a3cc527a28`, read from run 47251097814's `changes` log as that file's history describes);
+  each value is handed through the real changes-output writer, the new `base` output carries B,
+  and the scope outputs a merge group's own run writes empty (`requested_jobs`, `refusal`,
+  `same_head_run`, `merge_group_base`, `merge_group_event_base`) are handed on empty. Made on
+  2026-12-06 by:
 
   ```bash
-  gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/144766717418/logs > changes.log
-  gh api -H 'Accept: application/vnd.github.raw' \
-    'repos/cybermonklabs/legion/contents/.github/workflows/ci.yaml?ref=6e0db2eea80679b38125c53b1e5b428a8f0ea3d9' > ci.yaml
-  n=$(grep -n '^.\{28\} *FILTER: {' changes.log | head -1 | cut -d: -f1)
-  { echo '{'; awk -v s=$((n + 1)) 'NR >= s { if ($0 ~ /^}/) { print "}"; exit } print }' changes.log; } > filter-outputs.json
-  jq -r 'to_entries[] | "\(.key)=\(.value)"' filter-outputs.json > filter-output.txt
-  sed -n '24631,25544p' changes.log | grep -o 'Filter [a-z0-9_]* = [a-z]*' | awk '{print $2": []"}' > filters.yaml
-  .github/scripts/ci_router_outputs.py ci.yaml --filters filters.yaml --event merge_group \
-    --sha 6e0db2eea80679b38125c53b1e5b428a8f0ea3d9 --base 6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1 \
-    --ref refs/heads/gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1 \
-    --step-outputs filter=filter-output.txt > outputs.txt
+  path=.github/scripts/testdata/ci-replacement/zip-15805860071/merge-group-work.json
+  git show "85a3cc527a28:$path" > old.json
+  mapfile -d '' -t kept < <(jq -j '.changes.outputs | to_entries[] | "\(.key)=\(.value)\u0000"' old.json)
+  .github/scripts/ci-replacement-record.test-helper.sh "$path" \
+    3333333333333333333333333333333333333333 6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1 \
+    6e0db2eea80679b38125c53b1e5b428a8f0ea3d9 "${kept[@]}" \
+    requested_jobs= refusal= same_head_run= merge_group_base= merge_group_event_base=
+  jq --indent 2 . "$path" > formatted.json && mv formatted.json "$path"
   ```
 
-  Lines 24631 to 25544 of the log are the paths-filter step's. Each `<name>=<value>` record of
-  `outputs.txt` is one output, in the order of `.jobs.changes.outputs` of that `ci.yaml`, and the
-  lines after one that do not open with the next output's name are the rest of its value
-  (`filter_verdicts` spans lines); a short Python script read them so, asserted that the names are
-  exactly those 55 outputs, and wrote the record with `json.dumps(record, indent=2)`. T3 step 6
-  replaces this file with the record INFRA-7845's writer produces (its case `work: WK5`).
+  The last line only lays the writer's one-line JSON out; `biome format` (2.5.15) leaves the result
+  unchanged. The `replacement-callers` group of `wait-in-place.test.sh` independently produces a
+  fresh B/H1 record through the same helper on every run.
 
-  `event_base_sha` was added by hand, on 2026-12-06, as the line after `base_sha`, with the value
-  of `base_sha`. Every other record a case needs (another base, event base or head, a
+  Every other record a case needs (another base, event base or head, a
   `changes.result` that is not `success`, every flag `true`, a record that is no JSON, a zip
   without the file) the case builds in its own temporary directory from this one: an artifacts
   list copied from `artifacts-one.json` and a `zip-15805860071/` directory beside it, which the
@@ -110,12 +107,33 @@ Biome check requires; formatting changes no value.
   `skipped`, `failure`, the answer of `classify` for a skipped job (its row CL3). On run
   46755306161 they are the jobs of `dispatch-browser`: every one that `jobs-46755306161.json` gives
   `success` is classed `success`, and `dispatch-browser / merge`, which failed after the lost shard
-  alone, `outside`, as INFRA-7845's plan classes it (its row CL9b, from that very job). Both were
-  completed by hand on 2026-12-06 from those two files.
+  alone, `failure`: INFRA-7837 removed the merge job, and with it the row CL9b that classed that
+  very job `outside` (dispatch://INFRA-7844/comment/675d7946-0218-4405-a33a-21e553f21b78), so the
+  real classifier now gives it CL10. Both maps were completed by hand on 2026-12-06 from those two
+  files; the merge job's class was changed on the same day with that decision.
 
 - `history/`: no file. The case of a cancelled `changes` (plan, Trace, "when `changes` was
   cancelled") builds the commits B, H1 and H2 in a temporary repository itself and hands it to
   `ci_router_outputs.py --history`.
+
+## Synthetic selector component inputs
+
+`ci-replacement-component-cases.sh`, sourced by `ci-replacement.test.sh`, constructs fresh JSON
+inputs with explicit `base_source` values and a separate local history B, H1, H2 and main snapshot
+M. These are synthetic selector inputs, not enriched writer outputs or historical captures.
+The only GitHub/classifier doubles are the existing selector harness stand-ins. The selector,
+canonical-base resolver, fetch/deepening code and shared workflow evaluator are the real scripts.
+`ci-replacement-component.test.py` compares the resulting work and test/tooling gates with a
+genuine merge-group all-filter selection and evaluates actual consumer inputs and checkout refs.
+It also checks the frozen choice after main advances and the original manifest's unchanged null.
+
+Later-stage refusal component rows use a separately constructed successful-router JSON input.
+Existing producer-to-selector positive rows still consume the old writer's manifest without
+adding `base_source`. That writer does not implement the approved capture/provenance contract:
+those rows remain failing, blocked on the new INFRA-7845 head. Neither these synthetic positives
+nor their identity/refusal controls pass Verification v31's real producer/capture/recovery check.
+Publication-without-acknowledgement and the other required producer loss boundaries still need
+real produced records passed unchanged into the selector and consumers.
 
 ## Stand-ins
 

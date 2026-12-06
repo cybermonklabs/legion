@@ -51,7 +51,7 @@ def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 
 # The outputs that select no job, which no class counts (the header says why).
 def unclassed: IN("matched_filters", "requested_jobs", "refusal", "same_head_run", "merge_group_base",
-  "merge_group_event_base");
+  "merge_group_event_base", "base");
 
 def tested_outputs:
   ((.if // "") | tostring)

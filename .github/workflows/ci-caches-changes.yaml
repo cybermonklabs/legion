@@ -1,13 +1,13 @@
 name: CI caches (changes job)
 
-# Fills, on every push to main, the two cache entries ci.yaml's changes job restores: changes-git,
+# Fills, on every push to main, the two cache entries the changes job restores: changes-git,
 # this commit's `.git` one commit deep, which the job's checkout fetches only its own commit's
 # additions to, and ci-filters, this commit's filters, which its generation reads in place of
 # generating the base tree when a run is measured against this commit. A workflow of its own, beside
 # ci-caches.yaml, so that each commit's entries land about 40 s after a runner picks the fill up:
 # ci-caches.yaml runs one at a time and a newer push replaces its waiting run, so an entry there
 # would wait for the Go fills of the push before it and a replaced commit would never get one. Rule 11 of
-# check-ci-filters.sh holds this file's saves to ci.yaml's restores as it holds ci-caches.yaml's.
+# check-ci-filters.sh holds this file's saves to the changes job's restores as it holds ci-caches.yaml's.
 # why: ci-caches.md#the-two-entries-the-changes-job-restores
 on:
   push:
@@ -28,9 +28,9 @@ jobs:
   # On ubuntu-24.04-arm, the changes job's runner: go list answers for the machine's own platform,
   # and the keys carry the architecture. changes-git is kept under refs/ci-cache/main, a ref
   # actions/checkout leaves, so the reader's fetch offers this commit and is sent only what its own
-  # adds. ci-filters' lookup key is the changes job's restore key word for word, its base step here
-  # naming this commit as the base step there names a run's base, and its scope step, like a push's
-  # scope step there, naming no replacement run's recorded base.
+  # adds. ci-filters' lookup key is the changes job's restore key word for word, its filter-base
+  # step here naming this commit as the filter-base step there names the base a run's filters are
+  # measured against (a replacement's recorded base, or the commit its base step found).
   fill:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -49,15 +49,13 @@ jobs:
         env:
           KEY: changes-git-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         run: echo "key=$KEY" >>"$GITHUB_OUTPUT"
-      - id: scope
-        run: ":"
-      - id: base
+      - id: filter-base
         run: echo "sha=$GITHUB_SHA" >>"$GITHUB_OUTPUT"
       - id: ci-filters
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-filters-base
-          key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.scope.outputs.merge_group_base || steps.base.outputs.sha }}
+          key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ steps.filter-base.outputs.sha }}
           lookup-only: true
       - if: steps.ci-filters.outputs.cache-hit != 'true'
         timeout-minutes: 3

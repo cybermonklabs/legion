@@ -5,7 +5,8 @@
 #
 # A library, included and never run alone:
 #   jq -L .github/scripts 'include "ci-job-graph"; prerequisites("tool-fallback")'
-# Its input is one object, {"workflow": <ci.yaml>, "producers": <.github/wait-in-place-producers.yaml>},
+# Its input is one object, {"workflow": <ci.yaml>, "changes_outputs": <the outputs of the changes
+# job, in the file ci.yaml's changes job calls>, "producers": <.github/wait-in-place-producers.yaml>},
 # each as `yq -o=json` prints it; with no "producers", no job has a producer.
 #
 #   prerequisites($job)    the jobs a request of $job starts beside it, sorted: its `needs:` jobs
@@ -34,8 +35,8 @@
 #                          that mixes other terms in, which GitHub starts on a dispatch, is not ruled
 #                          out here.
 #   named_reason($job)     why a request may not name $job by its name alone, or null: changes,
-#                          ci-ok, cancel-started and pr-title, since what rules them out is their
-#                          role or their steps, which no `if:` shows.
+#                          ci-ok and pr-title, since what rules them out is their role or their
+#                          steps, which no `if:` shows.
 #   conjuncts($job)        $job's `if:` split at the top level, {or, parts}: the condition, `${{ }}`
 #                          and the parentheses that enclose all of it taken off, is split at its
 #                          top-level `||`, outside parentheses and quotes, as split_top in
@@ -43,10 +44,10 @@
 #                          true and the one part is the whole condition, else `or` is false and the
 #                          parts are its top-level `&&` conjuncts, each with its enclosing
 #                          parentheses taken off.
-#   flags                  the flags of the changes job, in the file's order: each output whose
-#                          expression opens with its own scope output's term,
-#                          `${{ steps.scope.outputs.<name> && 'true' || ` (tool_fallback's also reads
-#                          the schedule step: `${{ (steps.scope.outputs.tool_fallback ||
+#   flags                  the flags of the changes job, read off "changes_outputs" in the file's
+#                          order: each output whose expression opens with its own scope output's
+#                          term, `${{ steps.scope.outputs.<name> && 'true' || ` (tool_fallback's
+#                          also reads the schedule step: `${{ (steps.scope.outputs.tool_fallback ||
 #                          steps.schedule.outputs.every_job) && 'true' || `), and reads its own
 #                          filter, `steps.filter.outputs.<name>`.
 #   read_flags($flags)     the members of $flags that the input names as
@@ -144,7 +145,6 @@ def _event_test:
 def named_reason($job):
   if $job == "changes" then "it is the router, which every run has"
   elif $job == "ci-ok" then "it is the run's verdict, which every run has"
-  elif $job == "cancel-started" then "it is the merge queue's control, which runs only on a merge group"
   elif $job == "pr-title" then "it starts on a workflow_dispatch, but its steps skip on one"
   else null end;
 
@@ -166,7 +166,7 @@ def dispatch_reason($job):
     end;
 
 def flags:
-  .workflow.jobs.changes.outputs // {} | to_entries
+  .changes_outputs // {} | to_entries
   | map(.key as $name | (.value | tostring) as $text
     | select(($text | startswith("${{ steps.scope.outputs.\($name) && 'true' || ")
         or startswith("${{ (steps.scope.outputs.\($name) || steps.schedule.outputs.every_job) && 'true' || "))

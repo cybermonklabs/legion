@@ -87,8 +87,9 @@
 # pod, so a local run that has a filters file at hand names it in CI_FILTERS_FILE.
 # A file written because the filters could not be computed (its first line `# FAIL-OPEN:`) is
 # refused: it selects every job, and holds nothing a program could be checked against. A file is
-# held to a filter as workflow_paths.PathsFilter reads it, under the predicate-quantifier ci.yaml's
-# paths-filter step declares (ci_filter_coverage.changes_quantifier): `some-with-excludes`, where a
+# held to a filter as workflow_paths.PathsFilter reads it, under the predicate-quantifier the changes
+# job's paths-filter step declares, in the file ci.yaml's changes job calls for its steps
+# (ci_filter_coverage.changes_quantifier over read_router): `some-with-excludes`, where a
 # `!` pattern excludes, so a `!` pattern excluding a file of a program or a bundle is a refusal,
 # since the job would then not run on a change that breaks its typecheck or the entry it runs.
 #
@@ -186,9 +187,10 @@ problems: list[engine.Annotation] = []
 
 
 def read_filters() -> tuple:
-    """The lines of the generated filters and the filters with the quantifier ci.yaml's paths-filter
-    step reads them under. A file that is absent, refuses the open, holds no mapping or was written
-    to fail open ends the run here, naming which."""
+    """The lines of the generated filters and the filters with the quantifier the changes job's
+    paths-filter step reads them under, the job read as ci.yaml reads it (engine.read_router). A file
+    that is absent, refuses the open, holds no mapping or was written to fail open ends the run here,
+    naming which."""
     try:
         text = Path(GENERATED).read_text()
     except (OSError, UnicodeError) as exc:
@@ -202,8 +204,7 @@ def read_filters() -> tuple:
         raise SystemExit(1)
     try:
         loaded = engine.load_repository_yaml_text(engine.GENERATED_FILE, text)
-        quantifier = engine.changes_quantifier(engine.load_repository_yaml(engine.REPO / engine.WORKFLOW) or {},
-                                               problems)
+        quantifier = engine.changes_quantifier(engine.read_router()[0], problems)
     except engine.RepositoryInputError as exc:
         print(engine.annotation_line(exc.annotation()), file=sys.stderr)
         raise SystemExit(1) from exc

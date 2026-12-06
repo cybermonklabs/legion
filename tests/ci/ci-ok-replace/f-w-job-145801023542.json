@@ -1,0 +1,98 @@
+{
+  "id": 145801023542,
+  "run_id": 47560694560,
+  "workflow_name": "capture-wait-cancel",
+  "head_branch": "tmp/INFRA-7845-wait-cancel",
+  "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47560694560",
+  "run_attempt": 1,
+  "node_id": "CR_kwDORFy7ds8AAAAh8msQNg",
+  "head_sha": "76c18f7a3a9649e138f7565b72ad9fc909002f01",
+  "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/145801023542",
+  "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47560694560/job/145801023542",
+  "status": "completed",
+  "conclusion": "cancelled",
+  "created_at": "2026-12-05T19:37:48Z",
+  "started_at": "2026-12-05T20:00:53Z",
+  "completed_at": "2026-12-05T20:02:29Z",
+  "name": "wait (failed)",
+  "steps": [
+    {
+      "name": "Set up job",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 1,
+      "started_at": "2026-12-05T20:00:54Z",
+      "completed_at": "2026-12-05T20:00:54Z"
+    },
+    {
+      "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 2,
+      "started_at": "2026-12-05T20:00:54Z",
+      "completed_at": "2026-12-05T20:01:14Z"
+    },
+    {
+      "name": "Queue a",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 3,
+      "started_at": "2026-12-05T20:01:14Z",
+      "completed_at": "2026-12-05T20:01:14Z"
+    },
+    {
+      "name": "Queue b",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 4,
+      "started_at": "2026-12-05T20:01:14Z",
+      "completed_at": "2026-12-05T20:01:14Z"
+    },
+    {
+      "name": "Queue c",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 5,
+      "started_at": "2026-12-05T20:01:14Z",
+      "completed_at": "2026-12-05T20:01:14Z"
+    },
+    {
+      "name": "Wait for the script harnesses and judge them",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "number": 6,
+      "started_at": "2026-12-05T20:01:14Z",
+      "completed_at": "2026-12-05T20:02:27Z"
+    },
+    {
+      "name": "After the wait",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 7,
+      "started_at": "2026-12-05T20:02:27Z",
+      "completed_at": "2026-12-05T20:02:27Z"
+    },
+    {
+      "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 14,
+      "started_at": "2026-12-05T20:02:27Z",
+      "completed_at": "2026-12-05T20:02:27Z"
+    },
+    {
+      "name": "Complete job",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 15,
+      "started_at": "2026-12-05T20:02:27Z",
+      "completed_at": "2026-12-05T20:02:27Z"
+    }
+  ],
+  "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/145801023542",
+  "labels": ["ubuntu-24.04-arm"],
+  "runner_id": 1002018336,
+  "runner_name": "GitHub Actions 1002018336",
+  "runner_group_id": 0,
+  "runner_group_name": "GitHub Actions"
+}
