@@ -667,6 +667,17 @@ log_lines $fa 'NR == 887 { print "2026-12-04T02:55:55.0982303Z" substr($0, 29); 
 check "the cancel line keeps its text" "$(is "$(sed -n '887p' "$stand_in/logs/$fa")" '2026-12-04T02:55:55.0982303Z ##[error]The operation was canceled.')"
 expect 'test / test' CL6c failure
 
+echo "case: class: an earlier step's cancel line does not hide a genuine failure before the cancelled step's cancel"
+# Stated mutation: an earlier step prints `##[error]The operation was canceled.` at 02:55:45Z
+# (outside step 74's seconds 02:55:47Z..02:55:53Z), then step 74 prints a Bun failure and exit 1
+# before its own cancel line (887). Stopping marker reads on the first cancel line anywhere in the
+# log hides step 74's genuine failure while step 74's own cancel line still satisfies `.cancel`.
+fresh
+jobs "$(record $fa)"
+serve $fa
+log_lines $fa 'NR == 650 { print "2026-12-04T02:55:45.1000000Z ##[error]The operation was canceled." } NR == 887 { print "2026-12-04T02:55:53.0900000Z (fail) census > real failure [0.12ms]"; print "2026-12-04T02:55:53.0950000Z ##[error]Process completed with exit code 1." } { print }'
+expect 'test / test' CL6c failure
+
 marker_of() { printf 'cancelled from outside, upstream: %s' "$1"; }
 
 echo "case: class: a form-1 shutdown whose later step starts in the same second is a failure"
