@@ -1,3 +1,5 @@
+/** @stack real boots the base build and this build over a database of their own and compares the
+ *  pages both serve over the same rows */
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";

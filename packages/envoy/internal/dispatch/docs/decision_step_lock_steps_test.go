@@ -101,9 +101,22 @@ func decisionStepRig(t *testing.T) *docsWriterRig {
 // comes after a write of its table and is held by its gate.
 //
 // A version's insert takes the document's fence row and, through the insert's triggers, the
-// document's search row and its re-index mark (document_search, refs_grammar_owed); the decisions
+// document's search row, its question-map revisions and its re-index mark (document_search,
+// question_document_revisions, question_version_revisions, refs_grammar_owed); the decisions
 // document's version event takes the issue's row, which its append locks and moves the last_seq
 // of. Those are the rows the spec's fence finds taken since the decisions document's fence.
+//
+// The revisions are the insert's trigger artifact_versions_question_revisions_written, which
+// Postgres fires after the triggers that take the fence row and the search row and before the one
+// that takes the re-index mark, as it fires one event's triggers in the order of their names. It
+// folds the document's earlier question_document_revisions rows, which it locks and deletes, into
+// one row of this transaction, and adds the question_version_revisions row of the version's
+// number, which no stored row holds. The fence's step declares both tables, since the fence's
+// statement takes them: a gate on a revision row would stop that statement before the re-index
+// mark the fence declares. No other write of the pass moves a revision: the issue holds no ask for
+// it to move, the document's block rows find the row this transaction wrote and bump nothing, the
+// retirement clears a role, which no revision trigger reads, and the pass changes no node's
+// visibility, writes none reserved for its author and appends no copied_from tuple.
 //
 // Each version's write records its reference excerpts (refs' QueueRecordExcerpts), which raises
 // the document's row of reference_excerpt_freshness to the version, under its fence, after its
@@ -126,6 +139,11 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			takes: []docsTableLock{
 				{"document_block_versions", docsRowExclusiveMode},
 				{"document_search", docsRowExclusiveMode}, {"refs_grammar_owed", docsRowExclusiveMode},
+				// Every lock of a revision row is a bump's `for update skip locked`, which takes only
+				// the rows it can lock at once and passes over the others, and no unique key makes its
+				// insert wait, so a revision lock neither waits nor makes another transaction wait,
+				// and taking it at the fence closes no cycle with any writer.
+				{"question_document_revisions", docsRowExclusiveMode}, {"question_version_revisions", docsRowExclusiveMode},
 			},
 		}
 	}

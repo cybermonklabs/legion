@@ -14,5 +14,5 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).listAgentConversation,
 	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Read:        readNoHistory,
-	Shape:       routeShape{Status: http.StatusOK, Response: []messageRead{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: []agentConversationRead{}},
 })

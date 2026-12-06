@@ -1,3 +1,5 @@
+/** @stack real writes a reply and re-reads the thread; live event feed; lands in the document's
+ *  live room */
 import type { Route } from "@playwright/test";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";

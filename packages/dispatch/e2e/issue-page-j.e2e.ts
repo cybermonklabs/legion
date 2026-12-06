@@ -1,4 +1,4 @@
-/** the Spec view reads the server's stored decisions, ties and results */
+/** @stack real the Spec view reads the server's stored decisions, ties and results */
 import type { Locator, Page } from "@playwright/test";
 
 import { ownWords as ownDecisionWords } from "../web/src/features/issue/decision-words";

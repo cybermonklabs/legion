@@ -1,4 +1,5 @@
-/** the Decisions view reads the server's own Decisions read, and the same row runs against the release before's server */
+/** @stack real the Decisions view reads the server's own Decisions read, and the same row runs
+ *  against the release before's server */
 import { answerAsk, createIssue, createProject, listIssueAsks } from "./api";
 import { expect, test } from "./test";
 

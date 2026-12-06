@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Y } from "@legion/proof-editor/sync-wire";
 import { createDecoder, readVarUint } from "lib0/decoding";
 import {
   createEncoder,
@@ -7,7 +8,6 @@ import {
   writeVarUint,
   writeVarUint8Array,
 } from "lib0/encoding";
-import * as Y from "yjs";
 
 import {
   documentWrite,

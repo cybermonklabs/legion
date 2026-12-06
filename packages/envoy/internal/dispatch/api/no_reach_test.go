@@ -477,7 +477,12 @@ func threeBadRequests(t *testing.T) {
 	live, delivered := true, []map[string]any{}
 	listener := sessionListener(t, &live, &delivered)
 	t.Cleanup(listener.Close)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	// The store of the dashboard builds' files holds one source map, which the traversal probe's
+	// read of GET /api/v2/source-maps/{file} answers (seededProbePath).
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL:        listener.URL,
+		dashboardAssets: holdingSourceMap(storedSourceMapName),
+	})
 	// The production table: a test hook is mounted only where Deps.TestHooksEnabled is set, and
 	// a route the server does not serve answers 404 to every caller rather than refusing one.
 	rows := routesBeforeThisChild(t, false)
@@ -993,7 +998,8 @@ func eventLogBound(answered []byte) (string, bool) {
 // wildcard no seeded object fills takes routeProbePath's placeholder. A route under
 // /artifacts/{id} reads the project's own document, which every such route answers for; one of an
 // issue's documents is read through the issue's routes, which is where those send a reader. The
-// /api/v2 read of one mark reads the caller's mark of the project's own issue.
+// /api/v2 read of one mark reads the caller's mark of the project's own issue, and the read of a
+// source map the one map threeBadRequests' store of the dashboard builds' files holds.
 func seededProbePath(pattern string, owned crossProject) string {
 	path := pattern
 	for _, replacement := range []struct{ from, to string }{
@@ -1010,6 +1016,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 		{"/near-copy-checks/{id}", "/near-copy-checks/" + owned.nearCopyCheck},
 		{"{block_id}", owned.documentBlock},
 		{"/me/marks/{kind}/{id}", "/me/marks/issue/" + owned.issue},
+		{"/source-maps/{file}", "/source-maps/" + storedSourceMapName},
 	} {
 		path = strings.ReplaceAll(path, replacement.from, replacement.to)
 	}

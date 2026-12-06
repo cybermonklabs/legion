@@ -635,7 +635,7 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, actor model.Actor, transition askTransition) (model.Ask, []*model.Event, error) {
 	// What the transition states on the ask's node waits for its event, queued below.
 	var held graphstore.Uncaused
-	ask, before, err := s.transitionAskTx(ctx, tx, ledger, id, transition, &held)
+	ask, scope, before, err := s.transitionAskTx(ctx, tx, ledger, id, transition, &held)
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
@@ -652,7 +652,7 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
-	base := model.NewAskEventPayload(ask, changes)
+	base := model.NewAskEventPayload(ask, changes, scope)
 	// What the transition's write is in the ask's thread, planned here and queued right after the
 	// event: an answer is a reply by the person it names, at its own moment, and the ask's marker
 	// moves to that moment in the answer's own update (asks.Change.TuplesStored), so the trigger
@@ -711,6 +711,7 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 
 // transitionAskTx reads an open ask under its owner's lock and applies a transition inside the
 // caller's transaction, leaving in held what it states on the ask's node; it appends no event.
+// It answers the ask's scope beside it (readAskForTransition), which the transition's event names.
 // For an answer it also reads, before the answer's queued update moves the ask's marker, what that
 // marker still owes the store (inboxwrite.ReadAsk), which closeAskTx records with the answer; any
 // other transition reads nothing of it, and answers the zero value. An answer reads who takes part
@@ -720,42 +721,42 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 // (inboxwrite.HoldProjectDefault), after the owner's lock and before any asks row: a move of the
 // default either committed first, and the answer reaches the person it moved the ask to, or waits
 // for the answer and then finds the ask closed, which it moves nothing of.
-func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, inboxwrite.Ask, error) {
+func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, string, inboxwrite.Ask, error) {
 	unlockedAsk, err := s.loadAsk(ctx, tx, id)
 	if err != nil {
-		return model.Ask{}, inboxwrite.Ask{}, err
+		return model.Ask{}, "", inboxwrite.Ask{}, err
 	}
 	if err := s.requireOpenOwner(ctx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
-		return model.Ask{}, inboxwrite.Ask{}, err
+		return model.Ask{}, "", inboxwrite.Ask{}, err
 	}
 	var ask model.Ask
-	var project string
+	var scope, project string
 	if transition.Inbox == inboxwrite.Replies {
-		ask, project, err = s.readAskAndDefaultForTransition(ctx, tx, id)
+		ask, scope, project, err = s.readAskAndDefaultForTransition(ctx, tx, id)
 	} else {
-		ask, err = s.readAskForTransition(ctx, tx, id)
+		ask, scope, err = s.readAskForTransition(ctx, tx, id)
 	}
 	if err != nil {
-		return model.Ask{}, inboxwrite.Ask{}, err
+		return model.Ask{}, "", inboxwrite.Ask{}, err
 	}
 	switch ask.State {
 	case "open":
 		if transition.ReplacesAnswer != nil {
-			return model.Ask{}, inboxwrite.Ask{}, errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
+			return model.Ask{}, "", inboxwrite.Ask{}, errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
 		}
 	case "answered":
 		switch {
 		case transition.EventType != "ask.answered":
-			return model.Ask{}, inboxwrite.Ask{}, errorf(apicode.AskAnswered, "ask is already answered")
+			return model.Ask{}, "", inboxwrite.Ask{}, errorf(apicode.AskAnswered, "ask is already answered")
 		case transition.ReplacesAnswer == nil:
 			// A first answer to an ask someone answered first.
-			return model.Ask{}, inboxwrite.Ask{}, errorf(apicode.AskClosed, "ask is already answered")
+			return model.Ask{}, "", inboxwrite.Ask{}, errorf(apicode.AskClosed, "ask is already answered")
 		}
 		// A change to the current answer, which Apply checks is the answer the human reviewed.
 	case "resolved":
-		return model.Ask{}, inboxwrite.Ask{}, errorf(apicode.AskResolved, "ask is already resolved")
+		return model.Ask{}, "", inboxwrite.Ask{}, errorf(apicode.AskResolved, "ask is already resolved")
 	default:
-		return model.Ask{}, inboxwrite.Ask{}, errorf(apicode.AskStateInvalid, "ask has an invalid state")
+		return model.Ask{}, "", inboxwrite.Ask{}, errorf(apicode.AskStateInvalid, "ask has an invalid state")
 	}
 	// An answer reads the members of the ask's thread with the ask itself
 	// (inboxwrite.ReadAskAndMembers): nothing of its read phase writes before its record is
@@ -763,14 +764,14 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 	var before inboxwrite.Ask
 	if transition.Inbox == inboxwrite.Replies {
 		if err := inboxwrite.HoldProjectDefault(ctx, tx, project); err != nil {
-			return model.Ask{}, inboxwrite.Ask{}, err
+			return model.Ask{}, "", inboxwrite.Ask{}, err
 		}
 		if before, err = inboxwrite.ReadAskAndMembers(ctx, tx, id); err != nil {
-			return model.Ask{}, inboxwrite.Ask{}, err
+			return model.Ask{}, "", inboxwrite.Ask{}, err
 		}
 	}
 	applied, err := transition.Apply(ctx, tx, ledger, ask, held)
-	return applied, before, err
+	return applied, scope, before, err
 }
 
 func selectedOptions(options []model.AskOption, selected []string) bool {

@@ -810,9 +810,12 @@ func (r *settlementReconciliation) nameVersion(
 		}
 		recordAskBlock(ctx, tx, artifactID, retracted)
 		r.answers = append(r.answers, settledAnswer{ask: ask.ID, eventType: "ask.resolved", held: held})
-		// Its thread_logins are read when settlement appends it (settlementEventLogins).
+		// Its thread_logins are read when settlement appends it (settlementEventLogins). Like every
+		// ask event settlement appends, it is of an ask on a block of the document it settles, which
+		// is the ask's question map document: its scope takes its block's document first
+		// (refs.AskScopeColumn).
 		r.events = append(r.events, documentAskEvent(
-			owner, artifactID, "ask.resolved", SettlementActor, model.NewAskEventPayload(retracted, model.ReferenceChanges{}),
+			owner, artifactID, "ask.resolved", SettlementActor, model.NewAskEventPayload(retracted, model.ReferenceChanges{}, artifactID),
 		))
 	}
 	return nil
@@ -1174,7 +1177,7 @@ func (s *Service) reconcileAskBlocks(
 			}
 			reconciled.opened[block.id] = ask.ID
 			reconciled.events = append(reconciled.events, documentAskEvent(
-				owner, artifactID, "ask.opened", blockActor, model.NewAskEventPayload(ask, changes),
+				owner, artifactID, "ask.opened", blockActor, model.NewAskEventPayload(ask, changes, artifactID),
 			))
 			reconciled.repairAsk(block.node, block.id, askReadableWrite(twoBuilds, ask, ""), nil)
 			continue
@@ -1229,7 +1232,7 @@ func (s *Service) reconcileAskBlocks(
 			if err := write(ctx, tx, parts); err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index the parts of restored ask %s: %w", ask.ID, err)
 			}
-			payload := model.NewAskEventPayload(ask, changes)
+			payload := model.NewAskEventPayload(ask, changes, artifactID)
 			payload.Restored = true
 			reconciled.indexed = append(reconciled.indexed, indexedAsk{ask: ask.ID, event: eventType, write: indexed})
 			reconciled.events = append(reconciled.events, documentAskEvent(owner, artifactID, eventType, actor, payload))
@@ -1306,7 +1309,7 @@ func (s *Service) reconcileAskBlocks(
 				artifactID,
 				"ask.edited",
 				actor,
-				model.NewAskEditEventPayload(ask, previous, actor, changes),
+				model.NewAskEditEventPayload(ask, previous, actor, changes, artifactID),
 			))
 		}
 		repaired := documentAskEvent(

@@ -1,3 +1,4 @@
+/** @stack real the one read answers from the tuples the server's writers append */
 import type { MeInboxEntry, MeInboxResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import {
