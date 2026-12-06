@@ -82,3 +82,67 @@ esac
 		})
 	}
 }
+
+func TestTreeWaitsScope(t *testing.T) {
+	t.Parallel()
+	binary := buildLegion(t)
+	const id = "ace2045a-ae93-4318-ae9a-e76a567631a1"
+	const ref = "dispatch://EX-2/comment/" + id
+	for _, row := range []struct {
+		name, reference, parent, noteIssue, deleted, membership, relation string
+	}{
+		{"comparison", ref, `"EX-1"`, "EX-2", "null", "verified", "downstream"},
+		{"outside-tree", ref, "null", "EX-2", "null", "outside_tree", ""},
+		{"deleted-result", ref, `"EX-1"`, "EX-2", `"2026-01-01T00:00:00Z"`, "verified", ""},
+		{"wrong-result-issue", ref, `"EX-1"`, "EX-9", "null", "verified", ""},
+		{"invalid-reference", "dispatch://EX-9/comment/" + id, `"EX-1"`, "EX-2", "null", "", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := t.TempDir()
+			client := `#!/bin/sh
+printf '%s\n' "$3" >> reads
+case "$3" in
+  /api/v1/issues/EX-1) echo '{"key":"EX-1","parent":null}' ;;
+  /api/v1/issues/EX-2) echo '{"key":"EX-2","parent":` + row.parent + `,"status":"in_progress","blocked_by":[]}' ;;
+  /api/v1/issues/EX-3) echo '{"key":"EX-3","parent":"EX-1","status":"todo","blocked_by":["EX-2"]}' ;;
+  /api/v1/comments/` + id + `) echo '{"comment":{"id":"` + id + `","issue_key":"` + row.noteIssue + `","body":"Deliver a result","deleted_at":` + row.deleted + `}}' ;;
+  *) exit 1 ;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(dir, "dispatch"), []byte(client), 0700); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(binary, "tree-waits", "EX-1", "EX-2", row.reference, "--compare", "EX-3")
+			cmd.Dir = dir
+			cmd.Env = []string{"PATH=" + dir, "HOME=" + dir}
+			out, err := cmd.Output()
+			if row.membership == "" {
+				exit, ok := err.(*exec.ExitError)
+				if !ok || exit.ExitCode() != 2 || !strings.Contains(stderrOf(err), "reference on the tree or delivery issue") {
+					t.Fatalf("want reference usage error, got %v: %s", err, stderrOf(err))
+				}
+				if _, err := os.Stat(filepath.Join(dir, "reads")); !os.IsNotExist(err) {
+					t.Fatalf("invalid reference must not read sources; stat error: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("tree-waits: %v\n%s", err, stderrOf(err))
+			}
+			var report treeWaitReport
+			if err := json.Unmarshal(out, &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.Membership != row.membership || report.Wait.State != "unknown" {
+				t.Fatalf("want membership %s with unknown wait, got %s", row.membership, out)
+			}
+			if row.relation != "" {
+				if report.Comparison == nil || report.Comparison.Relation != row.relation {
+					t.Fatalf("want comparison %s, got %s", row.relation, out)
+				}
+			} else if report.Comparison != nil || report.Sources["result"].State == "read" {
+				t.Fatalf("unverified result cannot support a comparison, got %s", out)
+			}
+		})
+	}
+}
