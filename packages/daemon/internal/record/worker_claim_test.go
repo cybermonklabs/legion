@@ -121,7 +121,7 @@ func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
 		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 2, HandoffRecord: "test-2"},
 	}}
 	claims := []pods.IdleClaim{{Role: claim.RoleTester}}
-	if err := FillIdleClaims(context.Background(), store, nil, "INFRA-12", phase.Testing, claims); err != nil {
+	if err := FillIdleClaims(context.Background(), store, nil, Issue{Key: "INFRA-12", Phase: phase.Testing}, claims); err != nil {
 		t.Fatalf("FillIdleClaims: %v", err)
 	}
 	if got := claims[0]; got.RowEntry != 3 || got.RowCompleted {

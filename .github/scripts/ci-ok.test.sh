@@ -115,7 +115,6 @@ needs() {
   echo "$doc"
 }
 
-# The outputs of a `changes` that selected typecheck and worker-image and not envoy-client or docs.
 selects='{"typecheck": "true", "envoy_client": "false", "worker_image": "true", "docs": "false"}'
 # The same with docs selected too.
 selects_docs='{"typecheck": "true", "envoy_client": "false", "worker_image": "true", "docs": "true"}'
@@ -380,8 +379,6 @@ check "says the job failed" \
   "$(contains "$out" 'a selected job must succeed, and this one failed: its log says what broke$')"
 
 echo "case: a job the always-run list names succeeded"
-# The class is the ALWAYS_RUN ci-ok is handed, not two names in the script: a third job of the list
-# is judged as lint is, and the pass line names it with the other two.
 run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped \
   smoke-gate=success)" pull_request "$three_always"
 check "passes" "$(is "$status" 0)"
@@ -405,8 +402,6 @@ check "names it and why" \
   "$(contains "$out" '^::error::smoke-gate ended absent; smoke-gate runs on every change')"
 
 echo "case: a job the always-run list does not name, which ci-ok.sh judged by name before"
-# smoke-gate is in no class while the list is ci.yaml's two: the verdict fails it with the three
-# remedies rather than holding it to success.
 run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped \
   smoke-gate=success)"
 check "fails" "$(is "$status" 1)"
@@ -455,8 +450,6 @@ check "does not tell the author to re-run the job" \
   "$(is "$(contains "$out" 're-running the job is the whole of the remedy')" false)"
 
 echo "case: a selected job that failed of itself"
-# The one thing this reading must not do is take a real failure for a platform kill: the job's
-# own error is what its check run carries, so the result and the error are today's.
 check_runs changes lint typecheck envoy-client worker-image docs
 annotations typecheck 'Process completed with exit code 1.'
 run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"

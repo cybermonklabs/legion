@@ -214,9 +214,21 @@ const textVersionsStartQuery = `select clock_timestamp(), current_setting('trans
 // above it, which the fill has not written. Both are read in one statement and so one snapshot,
 // where every id above the cursor is at most the newest one, so the bound on the ids, which keeps
 // the read to the window's rows whatever the plan, leaves no event out.
+//
+// The events above the cursor are read in a subquery the planner does not flatten, `offset 0`
+// (the fence dispatch/access uses too), so the aggregate reads the primary key's range
+// ($1, $1 + $2] alone, at most textVersionsFillWindow rows. Without the fence, Postgres plans
+// min(created_at) as `order by created_at limit 1` over events_created_at (planagg.c). Either plan
+// can take that read, the plan made for the values and the generic one pgx's cached statement
+// settles on, and the generic one most of all: knowing no value of the range, the planner prices
+// that read as a hit within a few entries of the index, and for a cursor near the newest event it
+// reads the index from its start.
+// TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey holds the plan.
 const textVersionsUnwrittenQuery = `
 select n.near,
-       case when n.near then (select min(e.created_at) from public.events e where e.id > $1 and e.id <= $1 + $2) end
+       case when n.near then (select min(w.created_at)
+                                from (select e.created_at from public.events e
+                                       where e.id > $1 and e.id <= $1 + $2 offset 0) w) end
   from (select coalesce(max(id), 0) between $1 and $1 + $2 as near from public.events) n`
 
 // textVersionsReachMargin is the margin the keyword table's reach stays before T0

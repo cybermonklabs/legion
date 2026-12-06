@@ -28,6 +28,7 @@
   - TestCensusAdmitsSplitWindowMigrationsAndRefusesTheOldIndexShape  # 2.5 s
   - TestCensusAdmitsTheAnswersAndBacklogIndexesOnceBtreeGinIsApplied  # 2.0 s
   - TestCensusAdmitsTheBlockRefsSourceIndexUnderTheTableLimitAndRefusesItAbove  # 10.2 s
+  - TestCensusAdmitsTheForeignIdentityIndexesAtAnyTableSize  # 6.1 s
   - TestCensusAdmitsTheTakenDeliveriesIndexAtAnyTableSize  # 2.6 s
   - TestCensusCountsAComponentWhoseProjectHasNoSource  # 2.8 s
   - TestCensusExemptsAMigrationOfOnlyCatalogStatementsFromTheTableLimit  # 1.0 s
@@ -111,6 +112,8 @@
   - TestSessionTitlesBootScale  # 0.0 s
   - TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented  # 14.9 s
   - TestTextVersionsAtRefusesACutPastTheReach  # 10.7 s
+  - TestTextVersionsUnwrittenQueryMatchesMain  # 6.6 s
+  - TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey  # 10.0 s
   - TestTheAnswersAndBacklogIndexMigrationsCreateNoExtension  # 0.0 s
   - TestTheAskBlockMigrationsOweEveryStoredAsk  # 11.2 s
   - TestTheBlockEmbeddingMigrationsLockOneTableEach  # 0.5 s

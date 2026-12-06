@@ -2104,6 +2104,9 @@ ENV_ALLOWED = frozenset({
     # it picks to the command as an argument, and go reads it nowhere.
     "MIGRATION_BASE",
     "PREVIOUS_COMMIT",
+    # postgres-roundtrips.sh selects measurements with these, not what go builds.
+    "ROUND_TRIPS_EVERY",
+    "ROUND_TRIPS_MODE",
     "TESTCONTAINERS_RYUK_DISABLED",
     # .github/scripts/check-private-names.sh's public-only switch. The private-names jobs of
     # ci-job-lint.yaml and docs-site.yaml set it, since a pull request's own workflow files run them

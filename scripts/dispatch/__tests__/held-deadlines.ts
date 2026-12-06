@@ -15,9 +15,7 @@ import { DISPATCH_TOOL_DEADLINE_MS } from "../../../packages/envoy-client/src/di
  * real one otherwise.
  */
 export interface HeldDeadlines {
-  /** The credential to read with: a bearer that records each call's signal. */
   readonly credential: RequestCredential;
-  /** Holds that each request handed its credential and its fetch the deadline it made. */
   expectEachRequestBoundByItsDeadline(reads: string): void;
   restore(): void;
 }
