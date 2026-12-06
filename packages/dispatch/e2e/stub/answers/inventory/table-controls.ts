@@ -11,6 +11,8 @@
  *  the builder sorts by the state's id map as the server does. The empty lists, the shell's reads
  *  and `CORE-1` to `CORE-3`'s empty subscribers are the smoke, theme, inbox-grouping and
  *  keyboard-inbox families' entries, which name no id of a state. */
+import { everyBuildReadsSearch } from "@legion/contracts";
+
 import { sessionIds } from "../../../session-ids";
 import {
   PHONE_BAR,
@@ -32,7 +34,7 @@ import {
   issuesList,
 } from "../builders/issues";
 import { priorities, priorityHistory, projects } from "../builders/projects";
-import { searchResults } from "../builders/search";
+import { searchResults, searchUnnarrowed } from "../builders/search";
 import { defineGetEntry, READS_ASKS } from "../get-entry";
 import {
   PHONE_LIST_COUNT,
@@ -1043,7 +1045,10 @@ function hitsCompare(count: number): AnswerComparison[] {
   ]).flat();
 }
 
-/** One search the bar sends for the term under `filters`: its keyword tier where `keywords`. */
+/** One search the bar sends for the term under `filters`: its keyword tier where `keywords`. The
+ *  route is the one the web client picks for it (`everyBuildReadsSearch`, `api/client.ts#search`):
+ *  the plain search by meaning names only members every build reads, so it goes to
+ *  `GET /api/v1/search`, and every other one to `GET /api/v1/search/results`. */
 function rolloutSearch(
   id: string,
   narrowing: {
@@ -1062,10 +1067,20 @@ function rolloutSearch(
     ...(narrowing.author === undefined ? {} : { author: narrowing.author }),
     ...(narrowing.updatedSince === true ? { updated_since: "2020-01-01T00:00:00Z" } : {}),
   };
+  const query = {
+    q: "rollout",
+    ...(narrowing.project === undefined ? {} : { project: narrowing.project }),
+    ...(narrowing.status === undefined ? {} : { status: narrowing.status }),
+    ...(narrowing.author === undefined ? {} : { author: narrowing.author }),
+    ...(narrowing.updatedSince === true ? { updated_since: "2020-01-01T00:00:00.000Z" } : {}),
+    ...(keywords ? { keywords_only: "true" } : {}),
+  };
+  const unnarrowed = everyBuildReadsSearch(query);
+  const build = unnarrowed ? searchUnnarrowed : searchResults;
   return defineGetEntry(tableControlsState, {
     id,
     answer: (ids) =>
-      searchResults({
+      build({
         results: rolloutHits(ids, asks),
         total: count,
         reachable: count,
@@ -1087,15 +1102,8 @@ function rolloutSearch(
       ...hitsCompare(count),
     ],
     minted: ["/search_id", "/took_ms"],
-    path: "/api/v1/search/results",
-    query: {
-      q: "rollout",
-      ...(narrowing.project === undefined ? {} : { project: narrowing.project }),
-      ...(narrowing.status === undefined ? {} : { status: narrowing.status }),
-      ...(narrowing.author === undefined ? {} : { author: narrowing.author }),
-      ...(narrowing.updatedSince === true ? { updated_since: "2020-01-01T00:00:00.000Z" } : {}),
-      ...(keywords ? { keywords_only: "true" } : {}),
-    },
+    path: unnarrowed ? "/api/v1/search" : "/api/v1/search/results",
+    query,
   });
 }
 
