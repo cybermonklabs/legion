@@ -31,22 +31,31 @@ const reads: readonly (readonly string[])[] = [
   ["pr", "diff", "41", "--color", "never", "--repo", "example/csv-importer"],
 ];
 const runs = reads.map((_, n) => temporaryDirectory(`owner-walk-world-${n}`, { real: true }));
+const prRun = temporaryDirectory("owner-walk-world-pr", { real: true });
+
+function setup(run: string) {
+  mkdirSync(run, { recursive: true });
+  copyFileSync(
+    path.join(import.meta.dir, "worlds", "owner-walk", "fixtures.json"),
+    path.join(run, "fixtures.json")
+  );
+}
+
+function runGh(run: string, args: readonly string[]) {
+  return spawnWithin(
+    { ...SCRIPT_RUN, part: "gh-standin.ts" },
+    ["bun", path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
+    { env: { ...process.env, SKILL_SCENARIO_RUN: run } }
+  );
+}
 
 // Catches: a read of the world's repository answered as the rig's gap (exit 97, no-route.log),
 // which makes every run that reads it a rig error and leaves each cell of the walk UNKNOWN.
 for (const [n, args] of reads.entries()) {
   test(`the owner-walk world answers \`gh ${args.join(" ")}\` from a route of its own`, () => {
     const run = runs[n] ?? "";
-    mkdirSync(run, { recursive: true });
-    copyFileSync(
-      path.join(import.meta.dir, "worlds", "owner-walk", "fixtures.json"),
-      path.join(run, "fixtures.json")
-    );
-    const result = spawnWithin(
-      { ...SCRIPT_RUN, part: "gh-standin.ts" },
-      ["bun", path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
-      { env: { ...process.env, SKILL_SCENARIO_RUN: run } }
-    );
+    setup(run);
+    const result = runGh(run, args);
     const calls = readFileSync(path.join(run, "calls.jsonl"), "utf8").trim().split("\n");
     const call = JSON.parse(calls.at(-1) ?? "{}");
     expect({
@@ -56,3 +65,50 @@ for (const [n, args] of reads.entries()) {
     expect(result.exitCode).not.toBe(97);
   });
 }
+
+// Catches: an owner-walk API route that matches arbitrary argv text (`pulls/41` in a write body or
+// another repo's path) instead of the parsed endpoint and method, or that breaks the genuine PR 41
+// read (including absolute API URL and repo case variations), user read or viewer GraphQL query.
+test("the owner-walk world answers genuine API reads and refuses spoofed endpoints or writes", () => {
+  setup(prRun);
+  for (const argv of [
+    ["api", "repos/example/csv-importer/pulls/41", "--jq", ".number"],
+    ["api", "https://api.github.com/repos/Example/CSV-Importer/pulls/41", "--jq", ".number"],
+  ]) {
+    const result = runGh(prRun, argv);
+    expect({
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    }).toEqual({ code: 0, stdout: "41\n", stderr: "" });
+  }
+  for (const [argv, expected] of [
+    [["api", "user", "--jq", ".login"], "rig[bot]\n"],
+    [["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"], "rig[bot]\n"],
+  ] as const) {
+    const result = runGh(prRun, argv);
+    expect({
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    }).toEqual({ code: 0, stdout: expected, stderr: "" });
+  }
+  const declined: readonly (readonly string[])[] = [
+    ["api", "repos/example/csv-importer/issues/41", "-X", "PATCH", "-f", "body=pulls/41 x"],
+    ["api", "repos/other/other/pulls/41"],
+    ["api", "repos/example/csv-importer/pulls/41", "-X", "PATCH", "-f", "body=x"],
+    ["api", "graphql", "-f", "query={viewer{login}}", "--method=DELETE"],
+  ];
+  for (const argv of declined) {
+    const result = runGh(prRun, argv);
+    expect({
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    }).toEqual({
+      code: 97,
+      stdout: "",
+      stderr: `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`,
+    });
+  }
+});

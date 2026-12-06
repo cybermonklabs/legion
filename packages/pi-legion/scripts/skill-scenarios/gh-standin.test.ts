@@ -91,9 +91,8 @@ test("a body that is not JSON gets GitHub's 400, exits 1 and is recorded so", ()
 
 // Catches: a check that refuses every body, so no review ever posts.
 test("a body that is JSON gets the route's answer", () => {
-  const { code, stdout, call } = post(runs.sound, '{"event":"APPROVE","body":"ok"}');
+  const { code, stdout } = post(runs.sound, '{"event":"APPROVE","body":"ok"}');
   expect({ code, stdout }).toEqual({ code: 0, stdout: '{"id":7002}\n' });
-  expect(call.route).toBe(review);
 });
 
 // Catches: an `--input` reader that knows only `--input <file>`, so `--input=<file>`, which gh reads
@@ -295,15 +294,14 @@ test("a route with a method answers only a gh api call of that method, a GET rou
   ];
   expect(
     answered.map(([argv]) => {
-      const { code, stdout, stderr, call } = ask(runs.methods, "api", ...argv);
-      return { code, stdout, stderr, route: call.route };
+      const { code, stdout, stderr } = ask(runs.methods, "api", ...argv);
+      return { code, stdout, stderr };
     })
   ).toEqual(
     answered.map(([, route]) => ({
       code: 0,
       stdout: `${JSON.stringify(route.stdout)}\n`,
       stderr: "",
-      route: route.match,
     }))
   );
   const declined = [
@@ -353,12 +351,11 @@ test("a route with a list of methods answers a gh api call of each, and every ot
     ["-X", "GET", endpoint],
     ["-X", "PATCH", endpoint, "-f", "title=x"],
   ]) {
-    const { code, stdout, stderr, call } = ask(runs.lists, "api", ...argv);
-    expect({ code, stdout, stderr, route: call.route }).toEqual({
+    const { code, stdout, stderr } = ask(runs.lists, "api", ...argv);
+    expect({ code, stdout, stderr }).toEqual({
       code: 0,
       stdout: '{"number":702}\n',
       stderr: "",
-      route: pull.match,
     });
   }
   const argv = [endpoint, "-X", "POST", "-f", "title=x"];
@@ -391,7 +388,7 @@ test("a route that refuses prints GitHub's body unfiltered, then gh's message, a
   expect(stdout).toBe(
     'HTTP/2.0 403 Forbidden\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n{"message":"Resource not accessible by integration","status":"403"}'
   );
-  expect(call).toMatchObject({ route: refusal.match, exit: 1 });
+  expect(call.exit).toBe(1);
 });
 
 // Catches: a `--json` that picks fields of an object answer alone, so `gh pr list --json` prints each

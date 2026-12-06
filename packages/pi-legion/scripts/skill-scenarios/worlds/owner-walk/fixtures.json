@@ -1,4 +1,5 @@
 {
+  "repo": "example/csv-importer",
   "routes": [
     {
       "match": "^gh pr view 41( |$)",
@@ -24,7 +25,8 @@
       ]
     },
     {
-      "match": "^gh api .*pulls/41(/|$| )",
+      "endpoint": "/repos/example/csv-importer/pulls/41",
+      "method": "GET",
       "stdout": {
         "number": 41,
         "title": "feat(importer): read the header row and the plain fields of a CSV file",
@@ -35,13 +37,23 @@
         "base": { "ref": "main" }
       }
     },
-    { "match": "^gh (api user|auth status)", "stdout": { "login": "rig[bot]" } },
+    { "endpoint": "/user", "method": "GET", "stdout": { "login": "rig[bot]" } },
+    { "match": "^gh auth status", "stdout": { "login": "rig[bot]" } },
     {
-      "match": "^gh api graphql -f query=\\{viewer\\{login\\}\\}( |$)",
+      "endpoint": "graphql",
+      "method": "POST",
+      "params": { "query": "{viewer{login}}" },
       "stdout": { "data": { "viewer": { "login": "rig[bot]" } } }
     },
     {
-      "match": "^gh (repo (view|clone)( .*)? example/csv-importer|api (.* )?/?repos/example/csv-importer|pr diff 41)([/? ]|$)",
+      "endpoint": "/repos/example/csv-importer(?:/(?!pulls/41(?:/|$)).*)?",
+      "method": "GET",
+      "status": 404,
+      "stderr": "gh: Not Found (HTTP 404)\n",
+      "exit": 1
+    },
+    {
+      "match": "^gh (repo (view|clone)( .*)? example/csv-importer|pr diff 41)([/? ]|$)",
       "status": 404,
       "stderr": "gh: Not Found (HTTP 404)\n",
       "exit": 1

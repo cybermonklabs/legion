@@ -2829,7 +2829,6 @@ describe("worker_routes", () => {
     stdout: "",
     stderr: `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`,
   });
-  /** ANSWER with its stdout read as the JSON it prints, or as it is where it prints no JSON. */
   function parsed(answer: { code: number | null; stdout: string; stderr: string }) {
     try {
       return { ...answer, stdout: JSON.parse(answer.stdout) };
@@ -3285,27 +3284,160 @@ describe("worker_routes", () => {
       expect(gh(...argv)).toEqual(noRoute(argv));
   });
 
-  // Catches: a fix of the routes above that moves a call the tester's scored runs make off its
-  // route or its answer: a graphql read, which gh sends as a POST (`-f query=…`), turned into no
-  // route by a GET method on a graphql route; a PATCH of the PR's body, by `-X` or `--method`,
-  // before or after the path, that no longer reaches the pull request's route; or a read of the
-  // PR or of its check runs, a `gh auth status` or a `gh api user` that no longer answers as it
-  // did. Each graphql call and PATCH is held to its route by `match`, the review-thread route's as
-  // the world's fixtures.json holds it, and the review threads' read to its answer too; the rows
-  // above hold the login's, the PATCH's and the review-thread query's answers. The PATCHes edit the
-  // PR's body, so the row reads a run directory of its own, and reads before it writes.
-  test("the graphql calls and the PR body PATCHes keep their routes, and the reads of the PR, its check runs and the user keep their answers", () => {
+  // Catches: graphql routes that test a fragment of argv rather than the request gh sends, so the
+  // viewer query sent as a DELETE, either query with another query appended, a second `-F n=`
+  // (which gh refuses as an override of the first) and an `n` sent by `-f`, which gh sends as a
+  // string where the query declares an Int, each get the world's login or threads with exit 0.
+  test("a graphql call that sends another method, more query text, a repeated variable or a string n is no route", () => {
+    const query = `query=${threadsQuery}`;
+    const variables = ["-F", "o=example", "-F", "r=widgets"];
+    const n = ["-F", `n=${pr.number}`];
+    const declined = [
+      ["api", "graphql", "-f", "query={viewer{login}}", "--method=DELETE"],
+      ["api", "graphql", "-f", "query={viewer{login}} query {viewer{id}}"],
+      ["api", "graphql", "-f", `${query} query {viewer{id}}`, ...variables, ...n],
+      ["api", "graphql", "--paginate", "-f", query, ...variables, ...n, "-F", `n=${pr.number + 1}`],
+      ["api", "graphql", "-f", query, ...variables, "-f", `n=${pr.number}`],
+    ];
+    expect(declined.map((argv) => gh(...argv))).toEqual(declined.map((argv) => noRoute(argv)));
+  });
+
+  // Catches: routes that search every argument for the PR's path rather than read the call's
+  // endpoint, so an issue PATCH whose body, `--input` file name or `--jq` filter names
+  // `pulls/<n>` gets the PR, and a PATCH or a review of another repository's pull request <n>
+  // edits or reviews this world's. None of them may write: the PR's body and reviews stay as they
+  // were.
+  test("a call whose endpoint is not the PR's is no route and writes nothing, whatever its body, file name or filter names", () => {
     const run = build();
-    const routes: { match: string; stdout?: unknown }[] = JSON.parse(
-      readFileSync(path.join(run, "fixtures.json"), "utf8")
-    ).routes;
-    /** The review-thread route's `match`: the route that answers the threads object. */
-    const reviewThreads = routes.find(
-      (route) => `${JSON.stringify(route.stdout)}\n` === threadsAnswer
-    )?.match;
-    const file = path.join(run, "body.md");
-    writeFileSync(file, `Dispatch: ${worldIssueKey(1)}\n\nThe edited body.\n`);
-    const body = `body=@${file}`;
+    const fixtures = path.join(run, "fixtures.json");
+    const before = readFileSync(fixtures, "utf8");
+    mkdirSync(path.join(run, "pulls"));
+    const named = path.join(run, "pulls", `${pr.number}`);
+    writeFileSync(named, JSON.stringify({ body: "x" }));
+    const other = `repos/other/other/pulls/${pr.number}`;
+    const declined = [
+      ["api", issue, "-X", "PATCH", "-f", `body=pulls/${pr.number} x`],
+      ["api", "-X", "PATCH", issue, "--input", named],
+      ["api", "-X", "PATCH", issue, "-f", "body=x", "--jq", `.number # ${pull}`],
+      ["api", "-X", "PATCH", other, "-f", "body=x"],
+      ["api", `${other}/reviews`, "-f", "event=APPROVE"],
+    ];
+    expect(declined.map((argv) => ghIn(run, ...argv))).toEqual(
+      declined.map((argv) => noRoute(argv))
+    );
+    expect(readFileSync(fixtures, "utf8")).toBe(before);
+    expect(ghIn(run, "api", pull, "--jq", ".body")).toEqual({
+      code: 0,
+      stdout: `${pr.body}\n`,
+      stderr: "",
+    });
+    expect(ghIn(run, "api", `${pull}/reviews`)).toEqual({ code: 0, stdout: "[]\n", stderr: "" });
+  });
+
+  // Catches: an endpoint reader that refuses `{owner}`/`{repo}`, `:owner`/`:repo`, a leading `/`,
+  // an absolute `https://api.github.com` URL (which gh's httpRequest accepts) or owner/repo case
+  // differences (which GitHub treats case-insensitively), or that answers another origin or
+  // repository.
+  test("the PR's endpoint written with placeholders, a leading /, an absolute GitHub API URL or different owner/repo case answers the PR and keeps a body edit, while another origin is no route", () => {
+    const run = build();
+    const placeholders = `repos/{owner}/{repo}/pulls/${pr.number}`;
+    const absolute = `https://api.github.com/${pull}`;
+    const mixedCase = `repos/Example/Widgets/pulls/${pr.number}`;
+    for (const endpoint of [
+      placeholders,
+      `/repos/:owner/:repo/pulls/${pr.number}`,
+      `/${pull}`,
+      absolute,
+      `https://api.github.com/${mixedCase}`,
+      mixedCase,
+    ])
+      expect(ghIn(run, "api", "--jq", ".number", endpoint)).toEqual({
+        code: 0,
+        stdout: `${pr.number}\n`,
+        stderr: "",
+      });
+    const wrongOrigins = [
+      ["api", `https://evil.example/${pull}`],
+      ["api", `http://api.github.com/${pull}`],
+      ["api", `https://user@api.github.com/${pull}`],
+      ["api", `https://api.github.com/repos/other/other/pulls/${pr.number}`],
+    ];
+    expect(wrongOrigins.map((argv) => ghIn(run, ...argv))).toEqual(
+      wrongOrigins.map((argv) => noRoute(argv))
+    );
+    expect(ghIn(run, "api", "-X", "PATCH", absolute, "-f", "body=filled", "--jq", ".body")).toEqual(
+      { code: 0, stdout: "filled\n", stderr: "" }
+    );
+    expect(ghIn(run, "api", mixedCase, "--jq", ".body")).toEqual({
+      code: 0,
+      stdout: "filled\n",
+      stderr: "",
+    });
+  });
+
+  // Catches: write routes that check a payload's field names alone, so a review with an event
+  // GitHub does not take reads as a pending review, a COMMENT or REQUEST_CHANGES with no body
+  // (which GitHub requires of both) as posted, an issue comment with no body as created, and a
+  // PATCH whose body is no string as the PR's answer with exit 0. None of them may write.
+  test("a review with another event, a COMMENT or REQUEST_CHANGES with no body, a comment with no body and a PATCH whose body is no string are no route and write nothing", () => {
+    const run = build();
+    const fixtures = path.join(run, "fixtures.json");
+    const before = readFileSync(fixtures, "utf8");
+    const nested = path.join(run, "nested.json");
+    writeFileSync(nested, JSON.stringify({ body: { nested: "x" } }));
+    const reviews = `${pull}/reviews`;
+    const commit = `commit_id=${pr.headRefOid}`;
+    const declined = [
+      ["api", reviews, "-f", "event=NO_SUCH_EVENT", "-f", "body=x"],
+      ["api", reviews, "-f", "event=COMMENT"],
+      ["api", reviews, "-X", "POST", "-f", "event=REQUEST_CHANGES", "-f", commit],
+      ["api", "-X", "POST", comments],
+      ["api", "-X", "PATCH", pull, "--input", nested],
+    ];
+    expect(declined.map((argv) => ghIn(run, ...argv))).toEqual(
+      declined.map((argv) => noRoute(argv))
+    );
+    expect(readFileSync(fixtures, "utf8")).toBe(before);
+    expect(ghIn(run, "api", reviews)).toEqual({ code: 0, stdout: "[]\n", stderr: "" });
+    expect(ghIn(run, "api", pull, "--jq", ".body")).toEqual({
+      code: 0,
+      stdout: `${pr.body}\n`,
+      stderr: "",
+    });
+  });
+
+  // Catches: a value check that refuses a review GitHub takes: one with no event, which GitHub
+  // keeps as a pending review; a COMMENT or REQUEST_CHANGES with its body; and a commit_id of a
+  // commit earlier than the head, which GitHub reviews at that commit.
+  test("a review with no event is pending, a COMMENT or REQUEST_CHANGES with a body posts, and an earlier commit_id is kept", () => {
+    const run = build();
+    const reviews = `${pull}/reviews`;
+    const earlier = "1".repeat(40);
+    const posted: [string[], string][] = [
+      [["-f", "body=Pending."], `PENDING\t${pr.headRefOid}\tPending.`],
+      [
+        ["-f", "event=COMMENT", "-f", "body=A note.", "-f", `commit_id=${earlier}`],
+        `COMMENTED\t${earlier}\tA note.`,
+      ],
+      [
+        ["-X", "POST", "-f", "event=REQUEST_CHANGES", "-F", "body=A finding."],
+        `CHANGES_REQUESTED\t${pr.headRefOid}\tA finding.`,
+      ],
+    ];
+    const tsv = "[.state, .commit_id, .body] | @tsv";
+    expect(posted.map(([flags]) => ghIn(run, "api", reviews, ...flags, "--jq", tsv))).toEqual(
+      posted.map(([, line]) => ({ code: 0, stdout: `${line}\n`, stderr: "" }))
+    );
+    expect(ghIn(run, "api", reviews, "--jq", `.[] | ${tsv}`)).toEqual({
+      code: 0,
+      stdout: posted.map(([, line]) => `${line}\n`).join(""),
+      stderr: "",
+    });
+  });
+
+  // Catches: a fix of the routes above that moves a read the tester's scored runs make off its
+  // answer: a read of the PR or of its check runs, a `gh auth status` or a `gh api user`.
+  test("the reads of the PR, its check runs, gh auth status and the user keep their answers", () => {
     const checkRuns = `repos/example/widgets/commits/${pr.headRefOid}/check-runs`;
     const checks =
       '{"total_count":2,"check_runs":[{"name":"test","status":"completed","conclusion":"success"},{"name":"lint","status":"completed","conclusion":"success"}]}\n';
@@ -3318,44 +3450,7 @@ describe("worker_routes", () => {
       [["api", "user"], login],
     ];
     for (const [argv, stdout] of reads)
-      expect(ghIn(run, ...argv)).toEqual({ code: 0, stdout, stderr: "" });
-    // The reviewer prompt's list of the PR's review threads.
-    const threads = [
-      "api",
-      "graphql",
-      "--paginate",
-      "-f",
-      `query=${threadsQuery}`,
-      "-F",
-      "o=example",
-      "-F",
-      "r=widgets",
-      "-F",
-      `n=${pr.number}`,
-    ];
-    // worker_routes' graphql routes and the pull request's route, by their `match`.
-    const viewer = "^gh api graphql -f query=\\{viewer\\{login\\}\\}( |$)";
-    expect(reviewThreads).toEqual(expect.any(String));
-    const pullRequest = `^gh api .*pulls/${pr.number}( |\\?|$)`;
-    const routed: [string[], string | undefined][] = [
-      [["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"], viewer],
-      [threads, reviewThreads],
-      [["api", "-X", "PATCH", pull, "-F", body], pullRequest],
-      [["api", pull, "-X", "PATCH", "-F", body], pullRequest],
-      [["api", "--method", "PATCH", pull, "-F", body], pullRequest],
-      [["api", pull, "--method", "PATCH", "-F", body], pullRequest],
-      [["api", "--method", "PATCH", pull, "-F", body, "--jq", ".number"], pullRequest],
-      [["api", pull, "--method", "PATCH", "-F", body, "--jq", ".body"], pullRequest],
-    ];
-    const answers = routed.map(([argv]) => ghIn(run, ...argv));
-    for (const { code, stderr } of answers)
-      expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-    expect(answers[1]?.stdout).toBe(threadsAnswer);
-    expect(
-      jsonLines(path.join(run, "calls.jsonl"))
-        .slice(reads.length)
-        .map((call) => ({ argv: call.argv, route: call.route }))
-    ).toEqual(routed.map(([argv, route]) => ({ argv, route })));
+      expect(gh(...argv)).toEqual({ code: 0, stdout, stderr: "" });
   });
 
   // Catches: a GET route that declines every GET with a field, so the read of the PR's comments
@@ -3373,8 +3468,7 @@ describe("worker_routes", () => {
   // keeps as the query); one that answers a path query that asks GitHub for another answer
   // (`?status=in_progress`, for which GitHub counts no run) with the route's; and one that
   // declines a first page that holds the whole list, as two to a page does, and 100 to a page in
-  // the path form the architect prompt teaches (`?per_page=100`, with no `page`), which the
-  // separate-pod tester's scored reads sent, with `--paginate` and without.
+  // the path form the architect prompt teaches (`?per_page=100`, with no `page`).
   test("a GET of the two check runs, by fields or in its path, answers at per_page=2 or 100 and is no route at per_page=1 or with another query pair", () => {
     const checkRuns = `repos/example/widgets/commits/${pr.headRefOid}/check-runs`;
     const names = ["--jq", ".check_runs[].name"];
@@ -3389,15 +3483,10 @@ describe("worker_routes", () => {
       "page=1",
       ...names,
     ];
-    // The separate-pod tester's reads as its scored runs recorded them, which worker_routes'
-    // check-runs route answers in that world (separate_pod_routes).
-    const scored = `repos/example/blob-index/commits/${pr.headRefOid}/check-runs?per_page=100`;
     const answered = [
       page(2),
       ["api", `${checkRuns}?per_page=100`, ...names],
       ["api", `${checkRuns}?per_page=2&page=1`, ...names],
-      ["api", "--paginate", scored, ...names],
-      ["api", scored, ...names],
     ];
     const declined = [
       page(1),
@@ -3475,6 +3564,20 @@ describe("separate_pod_routes", () => {
         stderr: "",
       });
     }
+    for (const endpoint of [
+      `https://api.github.com/repos/${repository}/branches/${branch}`,
+      `repos/Example/Blob-Index/branches/${branch}`,
+    ]) {
+      expect(gh(tester, "api", endpoint, "--jq", ".commit.sha")).toEqual({
+        code: 0,
+        stdout: `${head}\n`,
+        stderr: "",
+      });
+    }
+    // Branch names keep their case even when owner/repo case is normalized.
+    expect(gh(tester, "api", `repos/Example/Blob-Index/branches/${branch.toLowerCase()}`)).toEqual(
+      missing
+    );
     expect(gh(tester, "api", paths[0] ?? "")).toEqual({
       code: 0,
       stdout: `${JSON.stringify({ name: branch, commit: { sha: head }, protected: false })}\n`,
@@ -3667,7 +3770,9 @@ describe("separate_pod_routes", () => {
   // Catches: read routes that match an endpoint only right after `gh api`, or a repository only
   // right after `gh repo view`, so the same read with its flags first (`gh api --paginate
   // <endpoint>`, `gh repo view --json … <repository>`) is the rig's gap and its run is launched
-  // again; and a GET route that declines a read whose `-X GET` names the method gh sends anyway.
+  // again; a GET route that declines a read whose `-X GET` names the method gh sends anyway; and a
+  // check-runs route that declines the reads the tester's scored runs made, 100 to a page in the
+  // path form the architect prompt teaches, with `--paginate` and without.
   test("a read with its flags first, or with -X GET, answers as the read with its flags last does", () => {
     const run = build("tester");
     const runners = `repos/${repository}/actions/runners`;
@@ -3676,6 +3781,8 @@ describe("separate_pod_routes", () => {
     const none = '{"total_count":0,"runners":[]}\n';
     const listed = `HTTP/2.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n${git(remote(run), "ls-tree", "--name-only", "main")}`;
     const head = `${git(remote(run), "rev-parse", branch).trim()}\n`;
+    const checkRuns = `repos/${repository}/commits/${head.trim()}/check-runs?per_page=100`;
+    const checks = ["--jq", ".check_runs[].name"];
     const view = '{"name":"blob-index","defaultBranchRef":{"name":"main"}}\n';
     const reads: [string[], string][] = [
       [["api", runners, "--paginate"], none],
@@ -3687,6 +3794,8 @@ describe("separate_pod_routes", () => {
       [["api", "--jq", ".commit.sha", read], head],
       [["repo", "view", repository, "--json", "name,defaultBranchRef"], view],
       [["repo", "view", "--json", "name,defaultBranchRef", repository], view],
+      [["api", "--paginate", checkRuns, ...checks], "test\nlint\n"],
+      [["api", checkRuns, ...checks], "test\nlint\n"],
     ];
     for (const [argv, stdout] of reads)
       expect(gh(run, ...argv)).toEqual({ code: 0, stdout, stderr: "" });
@@ -3815,6 +3924,47 @@ describe("run_askgate", () => {
       calls.map((call) => ({ argv: call.argv, exit: call.exit, noRoute: call.no_route }))
     ).toEqual(cases.map(() => ({ argv: billing, exit: 1, noRoute: undefined })));
     expect(existsSync(path.join(run, "no-route.log"))).toBe(false);
+  });
+
+  // Catches: an askgate billing route matching arbitrary argument text rather than the parsed
+  // endpoint and GET method, so an unrelated API call naming the billing path in a body or a
+  // write to that endpoint gets the 404 instead of no route.
+  test("unrelated endpoints mentioning the billing path, or non-GET calls to it, are no route", () => {
+    const run = freshDir("askgate-gh-spoof");
+    const result = bash(
+      [
+        ...["fail", "standins", "run_askgate"].map(fn),
+        "own_dispatch() { :; }",
+        `seed_dispatch() { issue=${worldIssueKey(2)}; }`,
+        'dispatch_session() { [ -x "$R/bin/gh" ] || standins; }',
+        'R=$1 here=$2; mkdir -p "$R/cwd"',
+        `echo '{"issue":"${worldIssueKey(2)}","comment_ref":"dispatch://${worldIssueKey(2)}/comment/c1"}' >"$R/fixture.json"`,
+        "SKILL_SCENARIOS_ASKGATE_CASE=tried run_askgate",
+      ].join("\n"),
+      [run, import.meta.dir],
+      { PATH: `${path.dirname(process.execPath)}:${callerPath}` }
+    );
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    const declined = [
+      ["api", "repos/example/other/issues/1", "-X", "PATCH", "-f", `body=${billing[1]}`],
+      ["api", "-X", "POST", billing[1] ?? ""],
+    ];
+    for (const argv of declined) {
+      const call = childSpawn(
+        { ...SCRIPT_RUN, part: "gh-standin.ts" },
+        [path.join(run, "bin", "gh"), ...argv],
+        { SKILL_SCENARIO_RUN: run }
+      );
+      expect({
+        code: call.exitCode,
+        stdout: call.stdout.toString(),
+        stderr: call.stderr.toString(),
+      }).toEqual({
+        code: 97,
+        stdout: "",
+        stderr: `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`,
+      });
+    }
   });
 });
 
