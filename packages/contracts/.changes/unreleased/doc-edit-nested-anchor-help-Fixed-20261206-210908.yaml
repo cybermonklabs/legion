@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Clarify nested-anchor destinations in `dispatch doc-edit --help` and the shared `after` and
+  `before` descriptions. The help explains document-level placement and the existing table-row
+  and list exceptions. Editing behavior is unchanged.
+time: 2026-12-06T21:09:08Z
+custom:
+  Issue: doc-edit-nested-anchor-help
