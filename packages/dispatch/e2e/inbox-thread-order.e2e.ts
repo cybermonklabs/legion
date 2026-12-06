@@ -1,3 +1,6 @@
+/** @stack real the test seeds comment, message and ask replies and read marks on the server, then
+ *  drives the Inbox over its live thread list and reply reads, which no committed recording
+ *  holds */
 import { setLiveSessions } from "./agents";
 import {
   createAsk,

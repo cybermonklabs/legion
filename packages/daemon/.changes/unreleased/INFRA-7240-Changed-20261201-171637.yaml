@@ -7,6 +7,7 @@ body: |-
   `admission.slots` and the tick notice carry no `belowFirstWaiting`. The daemon contract entry
   20261204042728 serves a caller below it `belowFirstWaiting: {"count": 0}` in its place.
   Each read names the issues that wait for a slot, and the daemon reads again when they change.
+  When an approval restores a slot, the next rank request uses the updated line and holders.
   If the line stays unread longer than the stall notice period, the controller can still receive
   stalled-tree notices. Decisions with hidden inputs expire 60 seconds after the daemon sends its request.
   `legion rank-readers --since` checks which configured projects have stored a rank object

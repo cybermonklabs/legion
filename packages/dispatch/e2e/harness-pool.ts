@@ -29,19 +29,26 @@
  *  answers; and the stack lines below name every port of every stack, so the log of such a run
  *  still shows the collision.
  */
+import { once } from "node:events";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type StackBus, stackBus } from "./harness-bus";
+import type { HarnessListener } from "./harness-listeners";
 import {
   pgBinVariable,
   pgImageVariable,
   type StackDatabase,
   stackPostgres,
 } from "./harness-postgres";
-import { type Harness, startHarness } from "./harness-start";
+import { isDispatchProcess } from "./harness-processes";
+import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
+import { controlPortVariable } from "./process-control";
 import { armsStopListener } from "./signal-ignores";
 
 /** What this module's own lines are prefixed with, as every starter in `e2e/` names itself. */
@@ -65,12 +72,22 @@ export interface StackPoolOptions {
   /** Whether each stack runs a bus (`e2e/harness-bus.ts`): the run's projects are all bus
    *  projects (`busRunOf`, e2e/configurations.ts), which `e2e/global-setup.ts` reads. */
   readonly bus?: boolean;
+  /** Listener table forwarded to `startHarness`, for harness tests that run stand-in listeners
+   *  (`e2e/__tests__/harness-control.test.ts`). */
+  readonly listeners?: readonly HarnessListener[];
+}
+
+/** Per-stack Node HTTP control server for two-process mode, closed when the stack stops. */
+interface ControlServer {
+  readonly port: number;
+  close(): Promise<void>;
 }
 
 /** One stack and what it takes to stop it. */
 interface Running extends Stack {
   readonly database: StackDatabase | undefined;
   readonly bus: StackBus | undefined;
+  readonly control: ControlServer | undefined;
   readonly harness: Harness;
   /** Where its processes write their output, unset for a run of one stack, which writes to this
    *  process's stderr as it always has. */
@@ -218,6 +235,125 @@ function unwatchSignals(): void {
   onTerminate = undefined;
 }
 
+function sendControl(res: ServerResponse, status: number, message?: string): void {
+  if (message === undefined) {
+    res.writeHead(status);
+    res.end();
+    return;
+  }
+  res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" });
+  res.end(message);
+}
+
+/** Parses the optional JSON body of `POST /start/{a|b}`: either empty or `{"webDist": "<abs>"}`.
+ *  Returns the refusal sentence on invalid input. */
+function parseStartBody(
+  pathname: string,
+  raw: string
+): { readonly webDist: string | undefined } | { readonly refusal: string } {
+  if (raw.trim() === "") return { webDist: undefined };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { refusal: `POST ${pathname} body is not valid JSON.` };
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { refusal: `POST ${pathname} body must be a JSON object.` };
+  }
+  const record = parsed as Record<string, unknown>;
+  const unexpected = Object.keys(record).filter((key) => key !== "webDist");
+  if (unexpected.length > 0) {
+    return {
+      refusal: `POST ${pathname} body has unexpected field(s): ${unexpected.join(", ")}.`,
+    };
+  }
+  const { webDist } = record;
+  if (webDist !== undefined && (typeof webDist !== "string" || !isAbsolute(webDist))) {
+    return {
+      refusal: `POST ${pathname} field webDist must be an absolute path, not ${JSON.stringify(webDist)}.`,
+    };
+  }
+  return { webDist };
+}
+
+/** Runs one HTTP control server on `127.0.0.1:0` in this runner process for a two-process stack,
+ *  so worker processes can stop, start or restore Dispatch A and B without holding the Supervisor. */
+async function startControlServer(control: HarnessProcessControl): Promise<ControlServer> {
+  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (req.method !== "POST") {
+      sendControl(res, 400, `Control route ${pathname} accepts POST only, not ${req.method}.`);
+      return;
+    }
+    const body = await text(req);
+    if (pathname === "/restore") {
+      if (body.trim() !== "") {
+        sendControl(res, 400, "POST /restore takes no request body.");
+        return;
+      }
+      await control.restore();
+      sendControl(res, 204);
+      return;
+    }
+    const toggle = /^\/(stop|start)(?:\/(.*))?$/.exec(pathname);
+    if (toggle !== null) {
+      const target = toggle[2] ?? "";
+      if (!isDispatchProcess(target)) {
+        sendControl(
+          res,
+          400,
+          `Unknown Dispatch process ${JSON.stringify(target)} in ${pathname}; expected "a" or "b".`
+        );
+        return;
+      }
+      if (toggle[1] === "stop") {
+        if (body.trim() !== "") {
+          sendControl(res, 400, `POST ${pathname} takes no request body.`);
+          return;
+        }
+        await control.stop(target);
+      } else {
+        const parsed = parseStartBody(pathname, body);
+        if ("refusal" in parsed) {
+          sendControl(res, 400, parsed.refusal);
+          return;
+        }
+        await control.start(target, parsed);
+      }
+      sendControl(res, 204);
+      return;
+    }
+    sendControl(
+      res,
+      400,
+      `Unknown control path ${JSON.stringify(pathname)}; expected /stop/{a|b}, /start/{a|b} or /restore.`
+    );
+  };
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch((error: unknown) => {
+      if (!res.headersSent) {
+        sendControl(res, 500, error instanceof Error ? error.message : String(error));
+      } else {
+        res.end();
+      }
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address() as AddressInfo;
+  return {
+    close: async () => {
+      const closed = Promise.withResolvers<void>();
+      server.close(() => closed.resolve());
+      server.closeAllConnections?.();
+      await closed.promise;
+    },
+    port,
+  };
+}
+
 /** The stack's bucket in the file store the caller started, made here with one request. A bucket
  *  is mutable state every stack would otherwise share; a run of one stack keeps the caller's own,
  *  the bucket it made itself (`.github/workflows/dispatch-browser.yaml`'s shard job). */
@@ -301,7 +437,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     const given = (env.DATABASE_URL ?? "").trim();
     runDir = mkdtempSync(join(tmpdir(), "dispatch-e2e-run-"));
     // A run of one stack against the database the caller named starts no Postgres, which is what
-    // every other user of this harness does (packages/dispatch/README.md).
+    // every other user of this harness does (packages/dispatch/e2e/README.md, "End-to-end tests").
     const postgres =
       count === 1 && given !== ""
         ? undefined
@@ -329,6 +465,8 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
       // bus, the bucket the file store makes and the harness - stops it rather than leave it
       // behind, and stops the bus too once that is up.
       let stackOwnBus: StackBus | undefined;
+      let harness: Harness | undefined;
+      let control: ControlServer | undefined;
       try {
         stackOwnBus = await bus?.start(index, logDir, stopping.signal);
         const own: Record<string, string> = {};
@@ -344,9 +482,19 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         if (stackOwnBus !== undefined) own.DISPATCH_E2E_NATS_URLS = stackOwnBus.url;
         const bucket = await stackBucket(index, count, env);
         if (bucket !== undefined) own.DISPATCH_E2E_FILE_STORE_BUCKET = bucket;
-        const harness = await startHarness({ env: own, logDir, signal: stopping.signal });
+        harness = await startHarness({
+          env: own,
+          listeners: options.listeners,
+          logDir,
+          signal: stopping.signal,
+        });
+        if (harness.processControl !== undefined) {
+          control = await startControlServer(harness.processControl);
+          own[controlPortVariable] = String(control.port);
+        }
         stacks.push({
           bus: stackOwnBus,
+          control,
           database,
           env: { ...own, ...harness.env },
           harness,
@@ -354,6 +502,8 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           logDir,
         });
       } catch (error) {
+        await control?.close();
+        await harness?.stop();
         await stackOwnBus?.stop();
         await database?.stop(true);
         throw error;
@@ -374,12 +524,14 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
       const ports = Object.entries(stack.harness.env)
         .map(([variable, port]) => `${variable}=${port}`)
         .join(" ");
+      const controlPort =
+        stack.control === undefined ? "" : ` ${controlPortVariable}=${stack.control.port}`;
       const postgresSocket =
         stack.database === undefined ? "" : `POSTGRES_SOCKET=${stack.database.socketDirectory} `;
       const busUrl = stack.bus === undefined ? "" : `DISPATCH_E2E_NATS_URLS=${stack.bus.url} `;
       const output = stack.logDir ?? "its output is on this process's stderr";
       console.error(
-        `${named}: stack ${stack.index}: ${postgresSocket}${busUrl}${ports} (${output})`
+        `${named}: stack ${stack.index}: ${postgresSocket}${busUrl}${ports}${controlPort} (${output})`
       );
     }
     // The two numbers a reader of a CI log reads this line for. One stack per worker is the
@@ -434,6 +586,7 @@ export function stopStacks(
 
 async function stopEveryStack(keepLogs: boolean, printContainerLogs: boolean): Promise<void> {
   stopped = true;
+  await Promise.allSettled(stacks.map((stack) => stack.control?.close()));
   await Promise.allSettled(stacks.map((stack) => stack.harness.stop()));
   // After the harnesses, whose server and fake listener are the bus's clients.
   await Promise.allSettled(stacks.map((stack) => stack.bus?.stop()));

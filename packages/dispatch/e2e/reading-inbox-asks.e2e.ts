@@ -24,6 +24,10 @@
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
+ *
+ * @stack real the server reads each stored question, option, answer, earlier wording and resolution
+ * reason into the tree the card draws, resolves each reference's title and the live session's name,
+ * and decides which closed asks the Inbox lists as Reply rows
  */
 import { answerAsk, createAsk, createComment, editAsk, resolveAsk } from "./api";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
