@@ -394,8 +394,8 @@ type issueDecisionsV2Query struct {
 }
 
 // issueDecisionsV2 is GET /api/v2/issues/{key}/decisions's answer: the envelope of decisions, the
-// decisions document's address beside it, and the spec's open questions with
-// include=open_questions.
+// address of the issue's decisions document beside it while one an earlier release stored still
+// stands, and the spec's open questions with include=open_questions.
 type issueDecisionsV2 struct {
 	page[model.Decision]
 	Document      *string  `json:"document"`
@@ -439,12 +439,12 @@ type referenceRowV2 struct {
 // (loadArtifactsByRefKey).
 const referenceRowsV2Statement = `
 	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, ` + keptVersionCount + `
-	from artifacts a
+	from artifacts
 	join lateral (
 		select v.number, v.created_at as written_at, ` + model.VersionSize + ` as size
-		from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1
+		from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
 	) latest on true
-	where a.id = any($1::uuid[])`
+	where artifacts.id = any($1::uuid[])`
 
 // loadReferenceRowsV2 reads the documents ids name as referenceRowsV2Statement does, keyed by id.
 func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[string]artifactV2, error) {
@@ -931,8 +931,11 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueDecisionsV2 answers GET /api/v2/issues/{key}/decisions: one page of the decisions GET
-// /api/v1/issues/{key}/decisions reads (issueDecisionsOf), and with include=open_questions the
-// spec's open asks as ask rows.
+// /api/v1/issues/{key}/decisions answers in its decisions member, read from the store
+// (decisionEntries), its document member beside them (standingDecisionsDocument), and with
+// include=open_questions the spec's open asks as ask rows. The page is of model.Decision, which
+// the /api/v1 read keeps for one release (compat-objects): that read's removal of it leaves this
+// route its reader.
 func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -948,7 +951,12 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	document, decisions, err := s.issueDecisionsOf(r.Context(), s.requestReader(r), key, spec, specFound, reader)
+	_, decisions, err := s.decisionEntries(r.Context(), s.requestReader(r), key, reader)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	document, err := s.standingDecisionsDocument(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -969,10 +977,10 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // putDecisionStateV2 answers PUT /api/v2/issues/{key}/decisions/{block_id}/state: the keep POST
-// /api/v1/artifacts/{id}/blocks/{block_id}/keep records (writeDecisionKeep), of the decision the
-// block opens in the issue's decisions document, once the no-op rule of dispatch://INFRA-4071/spec
-// R8 has found the body is a change: a keep of the same text_sha256 by the person who kept it
-// answers the keep as it stands and writes nothing (putChangesNothing).
+// /api/v1/artifacts/{id}/blocks/{block_id}/keep records (writeDecisionKeep), of the decision at
+// that block of one of the issue's documents (issueDecisionOf), once the no-op rule of
+// dispatch://INFRA-4071/spec R8 has found the body is a change: a keep of the same text_sha256 by
+// the person who kept it answers the keep as it stands and writes nothing (putChangesNothing).
 func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -987,16 +995,7 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
-	document, found, err := s.issueDecisionsDocument(r.Context(), key)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !found {
-		writeError(w, r, apicode.BlockNotFound, fmt.Sprintf("issue %s has no decisions document holding a decision %q", key, blockID))
-		return
-	}
-	decision, err := s.keptDecision(r.Context(), actor, document, blockID)
+	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1015,7 +1014,7 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	keep, err := s.writeDecisionKeep(r.Context(), actor, document, blockID, decision)
+	keep, err := s.writeDecisionKeep(r.Context(), actor, document, decision, onNode)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

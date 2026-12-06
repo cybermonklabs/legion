@@ -354,7 +354,9 @@ func checkTheFacts(t *testing.T, handler http.Handler, database *store.Store) {
 		{"route_status", issue.RouteStatus != nil && *issue.RouteStatus == model.RouteHolderUnresponsive, issue.RouteStatus},
 		{"blocked_by", len(issue.BlockedBy) == 2, issue.BlockedBy},
 		{"external_links", reflect.DeepEqual(kinds, map[string]int{"github_issue": 1, "url": 2}), issue.ExternalLinks},
-		{"design_gates", len(issue.DesignGates) == 2 && gates["spec"] != nil && *gates["spec"] && gates["decisions"] == nil,
+		// The seed stores both rows, as production holds them; the read leaves out the row of the
+		// retired `decisions` step (issueDesignGatesStatement, model.GatedStepsKnown).
+		{"design_gates", len(issue.DesignGates) == 1 && gates["spec"] != nil && *gates["spec"],
 			issue.DesignGates},
 		{"pull_request", issue.PullRequest != nil && issue.PullRequest.State == "merged", issue.PullRequest},
 		{"progress.tasks", issue.Progress.Tasks != nil && *issue.Progress.Tasks == model.ProgressCount{Done: 2, Total: 5}, issue.Progress.Tasks},

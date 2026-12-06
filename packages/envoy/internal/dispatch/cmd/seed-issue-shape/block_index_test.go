@@ -47,11 +47,12 @@ func (s *seeder) indexDocuments(ctx context.Context, tx pgx.Tx, artifacts []writ
 // whose drain would otherwise owe the document its index again. A document with no Markdown
 // version has nothing to index.
 //
-// The index holds no block, as the duty's holds none for a document of the seed: the seed writes
-// no live state, so the server reads no blocks of one (docs' TextWithBlocks) and indexes its
-// stored markdown with none, and windows it with none. The references are read from the stored
-// markdown (text.ExtractAt) under no server's origin, which the seed does not know: its text is
-// filler that names no URL.
+// The index holds no block and no typed facts, as the duty's holds none for a document of the
+// seed: the seed writes no live state, so the server reads no blocks of one (docs' TextWithBlocks)
+// and indexes its stored markdown with none, so the typed-node pass reads nothing
+// (refs.DecisionFacts answers zero facts for no tree), and windows it with none. The references
+// are read from the stored markdown (text.ExtractAt) under no server's origin, which the seed does
+// not know: its text is filler that names no URL.
 func (s *seeder) indexDocument(ctx context.Context, tx pgx.Tx, a writtenArtifact) error {
 	var number int
 	var markdown string
@@ -67,7 +68,7 @@ func (s *seeder) indexDocument(ctx context.Context, tx pgx.Tx, a writtenArtifact
 		return fmt.Errorf("read its newest Markdown version: %w", err)
 	}
 	located := text.ExtractAt(markdown, text.Origins{})
-	_, won, stated, err := refs.IndexBlocks(ctx, tx, a.id, number, at, markdown, nil, located, nil, text.Origins{})
+	_, won, stated, err := refs.IndexBlocks(ctx, tx, a.id, number, at, markdown, nil, located, nil, text.Origins{}, refs.TypedFacts{})
 	switch {
 	case err != nil:
 		return err

@@ -917,6 +917,12 @@ var issueMovedJoin = backlogMoveLateral("i", `$14::boolean and i.status in (`+sq
 // list: a closed issue reports 0 open asks however many it has. The `advances` join is the one a
 // text may leave out (issueSummaryQuery's readAdvances), since nothing else reads its terms.
 // values names the joins of the components, repository and priority (listingValues).
+//
+// The open-ask count reads the ask's row's state, not its node's: the one writer of an answer
+// state writes the two in one transaction (asks.Settle), so they differ only inside a roll's
+// window, between a process of the release before writing an answer state to the row alone and
+// the decisions step's catch-up tick that states it on the node; R3 holds the reads that show an
+// answer to the node, and a count shows none.
 func issueSummaryJoins(readAdvances bool, values listingValues) string {
 	joins := `left join (
 		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
@@ -1944,12 +1950,12 @@ func (s *server) loadIssues(ctx context.Context, q queryer, keys []string) (map[
 // at start, rather than on every read: its component, repository and priority terms are
 // package-level values of their own, so the concatenation is work a request would repeat for a
 // statement that never differs, and pgx caches a prepared plan per statement text.
-var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, false)
+var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, false, false)
 
 // issueRowWithProgressStatement is issueRowStatement with the issue's progress, its direct
 // children counted (issueProgressLateral): the row of GET /api/v1/issues/{key} (getIssue), of GET
 // /api/v2/issues/{key} with include=progress, and of PATCH's answer (loadIssueWithProgress).
-var issueRowWithProgressStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, true)
+var issueRowWithProgressStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, true, false)
 
 // issueRowAdvancesTermsAtCut are the `advances` terms of the issue row at a cut (asof): which
 // priorities were live at the cut (prioritiesLiveAtCutTerm) in place of priority_nodes, which
@@ -1959,10 +1965,11 @@ var issueRowAdvancesTermsAtCut = prioritiesLiveAtCutTerm + `,
 
 // issueRowStatementAtCut and issueRowWithProgressStatementAtCut are issueRowStatement and
 // issueRowWithProgressStatement for a read at a cut (asof): each reads its `advances` at the cut
-// (issueRowAdvancesTermsAtCut) and no component member (issueComponentsTermsAtCut).
+// (issueRowAdvancesTermsAtCut), no component member (issueComponentsTermsAtCut), and excludes
+// updates and checkpoints from the decisions document lookup (refs.DecisionsDocumentOf).
 var (
-	issueRowStatementAtCut             = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, false)
-	issueRowWithProgressStatementAtCut = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, true)
+	issueRowStatementAtCut             = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, false, true)
+	issueRowWithProgressStatementAtCut = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, true, true)
 )
 
 // issueRowStatementAt is the issue row's statement for a read under ctx, with the issue's progress
@@ -1989,7 +1996,7 @@ func issueRowStatementAt(ctx context.Context, progress bool) string {
 // that appends an event on each of many issues reads every payload in one round trip
 // (loadIssues). A write reads no cut, so it has no form for one.
 var issueRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
-		       `+issueRowLinksColumn, `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, true)
+		       `+issueRowLinksColumn, `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, true, false)
 
 // issueRowLinksColumn is the external links of the issue aliased `i` as one JSON array, in the
 // order issueExternalLinksStatement reads them, '[]' for none: the column issueRowsStatement,
@@ -2002,10 +2009,11 @@ const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', 
 // so all of them read every column alike: subjects is the term of the keys whose chains the terms
 // climb, links the columns after every one scanIssueRow scans ("" for none), where the issues the
 // statement answers, advances the terms that answer `advances`, components the terms that answer
-// `comp`, and readProgress whether the row counts the issue's direct children for its progress
+// `comp`, readProgress whether the row counts the issue's direct children for its progress
 // (issueProgressLateral) or answers the progress columns as the constants of no progress
-// (issueProgressColumnsUnread), which scan the same and count nothing.
-func issueRowSelect(subjects, links, where, advances, components string, readProgress bool) string {
+// (issueProgressColumnsUnread), which scan the same and count nothing, and atCut selects the
+// historical decisions document predicate.
+func issueRowSelect(subjects, links, where, advances, components string, readProgress, atCut bool) string {
 	progressColumns, progressJoin := issueProgressColumnsUnread, ""
 	if readProgress {
 		progressColumns, progressJoin = issueProgressColumns, issueProgressLateral
@@ -2024,7 +2032,7 @@ func issueRowSelect(subjects, links, where, advances, components string, readPro
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedVerificationRole + `), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedPlanRole + `), ''),
-		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedDecisionsRole + `), ''),
+		       coalesce((select a.id::text ` + refs.DecisionsDocumentOf("i.key", atCut) + `), ''), -- kept for one release: compat-objects
 		       i.last_seq, ` + issueClaimColumns + `,
 		       ` + progressColumns + `,
 		       ` + issueComponentsColumns + `,
@@ -2258,10 +2266,13 @@ func scanIssueChildren(rows pgx.Rows) ([]model.IssueChild, error) {
 // which is the order the read answers them in and the order PUT /api/v1/issues/{key}/design-gates
 // answers its own write in (issue_design_gates.go). The order is a parameter rather than a case
 // expression built into the text, so model.GatedStepsKnown stays the one place that order is
-// written. A key no issue carries returns no row, which is what the issue read's first batch
-// requires of every statement beside the issue row's.
+// written. A row of a step outside it, the retired `decisions` step a daemon of the release before
+// wrote, is left out by the step filter, which goes with those rows (design-gate-rows). A key no
+// issue carries returns no row, which is what the issue read's first batch requires of every
+// statement beside the issue row's.
 const issueDesignGatesStatement = `
 		select step, artifact_id, holds from design_gates where issue = $1
+		  and step = any($2::text[]) -- kept for one release: design-gate-rows
 		order by array_position($2::text[], step)
 	`
 
