@@ -85,11 +85,13 @@ For the served Chromium proof, the real-stack recovery driver runs the missing, 
 
 ```bash
 LEGION_TEST_CODEX=/absolute/path/to/codex \
-  bun scripts/e2e/envoy-session-recovery.ts head codex-admission
+  bun scripts/e2e/envoy-session-recovery.ts codex-admission
 ```
 
 It builds the current checkout's plugin under `TMPDIR`, installs it through the published host's marketplace, and sends from the real live-view composer.
 It asserts the actionable failure while the native PID lives, no accept request or acceptance, no native user row, no inbox/queue handoff, an unchanged native queue revision and no model request for the Send.
+The driver's `codex-recovery` selection drives the recovery above in processes that run the plugin's router, user-turn state and reply path without a native host, against the served Dispatch:
+a slash refusal a killed process never posted, and an accepted Send resumed with the hook untrusted.
 `scripts/e2e/README.md`, “Native Send stop, death and recovery proof”, documents all inputs, selectors, evidence records and cleanup.
 
 To supply a native fixture to a separately served stack and external browser, use the same native driver with the real local listener/Dispatch configuration:
@@ -129,8 +131,8 @@ codex plugin marketplace add cybermonklabs/legion
 codex plugin add codex-envoy@legion-plugins
 ```
 
-The package's `bin/dispatch` is the `dispatch` command for a terminal, and its npm `bin`. The
-plugin's `dispatch` tool ends a command after 120 s, so a command that waits for a person runs
+The package's `bin/dispatch` is the `dispatch` command for a terminal, and its npm `bin`.
+The plugin's `dispatch` tool ends a command after 120 s, so a command that waits for a person runs
 there, such as the device login of a machine with no identity of its own:
 
 ```bash

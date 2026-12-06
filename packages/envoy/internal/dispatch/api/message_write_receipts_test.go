@@ -8,9 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -401,124 +398,6 @@ func TestWriteReceiptRecoveryKeepsAStoredReplyOrHostErrorAuthoritative(t *testin
 				t.Fatalf("stored outcome authorized a second host turn: %+v", got)
 			}
 		})
-	}
-}
-
-func TestCodexSlashProcessDeathExpiresAndRecoversItsRefusal(t *testing.T) {
-	bun, err := exec.LookPath("bun")
-	if err != nil {
-		t.Skip("requires bun for the claude-envoy Codex process driver")
-	}
-	driver, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "claude-envoy", "tests", "codex-slash-process-death.ts"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, dependency := range []string{"zod", "@legion/envoy-client", "@legion/contracts", "@legion/pi-shared"} {
-		manifest := filepath.Join(filepath.Dir(driver), "..", "node_modules", dependency, "package.json")
-		if _, err := os.Stat(manifest); os.IsNotExist(err) {
-			t.Skipf("requires claude-envoy package install: missing %s", manifest)
-		} else if err != nil {
-			t.Fatal(err)
-		}
-	}
-	world := newWriteReceiptWorld(t)
-	world.server.deps.DeliveryGoneHorizon = 20 * time.Millisecond
-	var hold atomic.Bool
-	hold.Store(true)
-	posting := make(chan struct{}, 1)
-	releaseHeld := make(chan struct{})
-	release := sync.OnceFunc(func() { close(releaseHeld) })
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/messages/"+world.message.ID+"/reply" && hold.Load() {
-			select {
-			case posting <- struct{}{}:
-			default:
-			}
-			select {
-			case <-r.Context().Done():
-			case <-releaseHeld:
-			}
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		world.handler.ServeHTTP(w, r)
-	}))
-	t.Cleanup(proxy.Close)
-	t.Cleanup(release)
-	file := filepath.Join(t.TempDir(), "turns.json")
-	var output bytes.Buffer
-	child := exec.CommandContext(t.Context(), bun, driver, proxy.URL, world.message.ID, file, "start")
-	child.Env = append(os.Environ(), "TEST_DISPATCH_TOKEN=agent-token")
-	child.Stdout, child.Stderr = &output, &output
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = child.Process.Kill() })
-	exited := make(chan error, 1)
-	go func() { exited <- child.Wait() }()
-	ready := make(chan error, 1)
-	go func() {
-		select {
-		case <-posting:
-			ready <- nil
-		case err := <-exited:
-			ready <- fmt.Errorf("Codex router exited before its refusal post: %v", err)
-		case <-t.Context().Done():
-			ready <- t.Context().Err()
-		}
-	}()
-	if err := testwait.Receive(t, "the real Codex slash prepare branch to post its refusal", ready); err != nil {
-		t.Fatalf("%v\n%s", err, output.String())
-	}
-	if err := child.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the Codex router process to die", exited); err == nil {
-		t.Fatal("the process survived SIGKILL")
-	}
-	release()
-	if got := world.read(t); got.ReplyID != nil || deref(got.WriteReceipt) != "pending" {
-		t.Fatalf("the killed refusal committed: %+v\n%s", got, output.String())
-	}
-	world.listener.Store(0)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	stopped := make(chan struct{})
-	go func() { defer close(stopped); world.server.runWriteReceipts(ctx, nil) }()
-	testwait.Eventually(t, "Dispatch itself to expire the killed Codex refusal", func() bool {
-		return deref(world.read(t).WriteReceipt) == "unconfirmed"
-	})
-	cancel()
-	testwait.Receive(t, "the Codex receipt deadline worker to stop", stopped)
-	hold.Store(false)
-	world.listener.Store(1)
-	resume := exec.CommandContext(t.Context(), bun, driver, proxy.URL, world.message.ID, file, "recover")
-	resume.Env = child.Env
-	if result, err := resume.CombinedOutput(); err != nil {
-		t.Fatalf("resume real Codex router: %v\n%s", err, result)
-	}
-	got := world.read(t)
-	if got.ReplyID == nil || got.State != "sent" {
-		t.Fatalf("resumed Codex did not store its missing refusal: %+v", got)
-	}
-	var body string
-	if err := world.database.Pool.QueryRow(t.Context(), `select body from messages where id = $1`, *got.ReplyID).Scan(&body); err != nil {
-		t.Fatal(err)
-	}
-	if body == "" {
-		t.Fatal("the resumed Codex refusal had no stored body")
-	}
-	again := exec.CommandContext(t.Context(), bun, driver, proxy.URL, world.message.ID, file, "recover")
-	again.Env = child.Env
-	if result, err := again.CombinedOutput(); err != nil {
-		t.Fatalf("second resume: %v\n%s", err, result)
-	}
-	var replies int
-	if err := world.database.Pool.QueryRow(t.Context(), `select count(*) from messages where in_reply_to = $1`, world.message.ID).Scan(&replies); err != nil {
-		t.Fatal(err)
-	}
-	if replies != 1 {
-		t.Fatalf("Codex recovery posted %d refusals, want one", replies)
 	}
 }
 

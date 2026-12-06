@@ -2,7 +2,6 @@ import { closeSync, openSync, readdirSync, readFileSync, writeSync } from "node:
 import { join } from "node:path";
 import type { Page } from "../../../packages/dispatch/node_modules/@playwright/test";
 import { span, until as waitFor } from "../../../packages/test-fixtures/src/wait";
-import type { HttpObservation } from "./session-recovery-codex";
 
 export interface OwnedProcess {
   pid: number;
@@ -46,6 +45,18 @@ export interface Gate {
   drop: boolean;
   id?: string;
   release: Release;
+}
+
+export interface HttpObservation {
+  at: number;
+  kind: "accept" | "recover" | "written" | "reply";
+  // A dropped request was held, then answered 503 by the proxy and never forwarded.
+  phase: "request" | "response" | "dropped";
+  id: string;
+  receipt: string | null;
+  status?: number;
+  // The code of Dispatch's refusal, on a response that is not 2xx.
+  code?: string;
 }
 
 export interface RecoverySurface {

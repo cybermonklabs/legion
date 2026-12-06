@@ -4750,7 +4750,7 @@ Do not edit the script while a run is going: bash reads it as it runs.
 
 ### Native Send stop, death and recovery proof
 
-`envoy-session-recovery.ts head` drives the current checkout's served stack with one Chromium browser and real Oh My Pi, Claude Code and published Codex processes.
+`envoy-session-recovery.ts` drives the current checkout's served stack with one Chromium browser and real Oh My Pi, Claude Code and published Codex processes, and Codex router processes of its own.
 The driver owns the stack, HTTP holds, browser, replacement processes and cleanup.
 `lib/session-recovery-host.ts` holds the shared host operations and death/resume windows; `lib/session-recovery-cc.ts`, `lib/session-recovery-pi.ts` and `lib/session-recovery-codex.ts` hold the host-specific scenarios.
 There are no historical-build modes or pinned revisions in this proof.
@@ -4796,25 +4796,48 @@ The untrusted fixture chooses "Continue without trusting" at the host's own hook
 It writes `3` again only when Codex drew nothing in the 2 s after a press, and its `served-codex-hook-review` record counts the presses.
 Only model replies and the HTTP hold boundaries are fixtures; no SQL row mutation supplies these assertions.
 
+The same browser and stack then drive Codex's recovery after its process ends, `codexRecovery` in `lib/session-recovery-codex.ts`, which the selection `codex-recovery` runs alone.
+It replaces the Go fixture `TestCodexSlashProcessDeathExpiresAndRecoversItsRefusal`, whose router child stubbed the reply post.
+Its session process, `packages/claude-envoy/tests/codex-served-recovery.ts`, is the Codex plugin's session side without a native host:
+the real `createCodexUserTurnRouter`, persistent user-turn state and channel delivery path (`createChannelDelivery`), and the plugin's own Dispatch client and `postDispatchReply`, against the served Dispatch through the driver's proxy.
+Its native queue call never answers, and its admission readiness answers what the driver names.
+Each case registers a new session id with the stack's listener through envoy-client's registration, under the Codex package and its delivery modes, so the listener stores a person's Send for that id and the live view lists it with Send.
+The browser sends from that session's live view.
+The driver reads the frame the listener stored on the session's agent subject, hands it to a `take` process and ends that process, then starts a `resume` process whose recovery runs at start and at each heartbeat.
+
+- `recovery-slash`: an unknown `/unknown-<token>` command.
+  The proxy holds the refusal reply that `prepare`'s `/` branch posts, the driver SIGKILLs the process and drops the reply, and Dispatch must store its unconfirmed outcome once the session is gone, which the live view shows as not delivered.
+  The resumed process must post one reply, which Dispatch stores as the session's answer with the plugin's command refusal, and none on three later heartbeats.
+
+- `recovery-untrusted`: a plain Send that Dispatch accepts with a pending write receipt while the admission hook is ready.
+  The driver SIGKILLs the process in its native queue call, which leaves an accepted, unwritten reservation in its state file.
+  The resumed process's admission hook is not trusted: it must post the plugin's admission refusal once through the production reply path, Dispatch must store it as the attempt's failure, and three later heartbeats post nothing.
+  The live view must show the Send's notice as `Failed: ` and that refusal, naming `/hooks`, with no Waiting or Not delivered notice.
+
+A warning, a card or a native queue call from a resumed process fails its case.
+The pull request names `codexRecovery`, run as `envoy-session-recovery.ts codex-recovery`, as the test of Codex's recovery.
+
 Run from the authoritative checkout.
 `TMPDIR`, the loopback `LEGION_TEST_PG_DSN`, the model gateway's `ANTHROPIC_BASE_URL` and its key file must be available as for `--serve`.
 `LEGION_TEST_CODEX` is required for `all` and `codex-admission` and must name the real absolute published 0.154.0 executable, not a shim.
-No copy of a sessions database is needed: the stack and the final Go fixture each create and drop their own database.
+No copy of a sessions database is needed: the stack creates and drops its own database.
 The driver reuses caller-supplied `GOCACHE`, `GOMODCACHE` and `BUN_INSTALL_CACHE_DIR`; otherwise the stack uses caches under its evidence directory.
 Keep caller-supplied caches, installations and toolchains under `TMPDIR`.
 
 ```sh
-cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX=/absolute/path/to/codex bun scripts/e2e/envoy-session-recovery.ts head all
-cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts head command-completion
-cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts head silent-command
-cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX=/absolute/path/to/codex bun scripts/e2e/envoy-session-recovery.ts head codex-admission
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX=/absolute/path/to/codex bun scripts/e2e/envoy-session-recovery.ts all
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts command-completion
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts silent-command
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX=/absolute/path/to/codex bun scripts/e2e/envoy-session-recovery.ts codex-admission
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts codex-recovery
 ```
 
-Omitting the selector after `head` selects `all`.
+Omitting the selection selects `all`.
 `command-completion` runs only Claude's reply probe and Pi's silent command.
 `silent-command` runs only Pi's silent command.
 `codex-admission` runs only the three live served Codex cases.
-All selections use the same stack/browser owner; focused selections omit the other scenarios and the final Codex slash check, not stack setup.
+`codex-recovery` runs only the two Codex recovery cases.
+All selections use the same stack/browser owner; focused selections omit the other scenarios, not stack setup.
 
 The hybrid model forwards only the stack's initial subscription/role setup to the configured gateway, because Claude's deferred MCP tools need its real ToolSearch setup.
 Later responses are local; explicit conditions release held steps, never a readiness sleep.
@@ -4833,7 +4856,7 @@ The driver validates the initial hosts' run-specific arguments before capturing 
 It records replacement identities immediately after creation and checks them again at registration.
 The stack and replacements start under `setsid`; signalling uses `lib/process-tree.sh`, held to the recorded start identity, not a pod-wide process search.
 An ended process, zombie or reused PID receives no termination signal.
-The stack owns its original children and database; the driver owns replacements, HTTP servers, NATS connection and persistent browser context.
+The stack owns its original children and database; the driver owns replacements, Codex recovery processes, HTTP servers, NATS connection and persistent browser context.
 Each native served fixture owns its own native child, terminal and local model until the driver closes its stdin and awaits its exit.
 Cleanup releases holds, attempts every close, restores local configs and lets the stack tear down its services and database even after a failure.
 The original proof error remains the thrown cause if cleanup also fails.
@@ -4845,25 +4868,18 @@ Production defaults remain five minutes, one hour and one minute.
 Expiry assertions wait for the persisted outcome.
 `LEGION_PROOF_DEADLINE_MS` is one whole-run guard (epoch milliseconds, default one hour from launch), not a separate timeout per readiness condition.
 
-After the browser closes, `all` also runs the existing Codex slash child-death fixture against real registered Dispatch handlers and isolated PostgreSQL.
-It holds the actual refusal request, kills the router child, expires the stored delivery and recovers exactly one refusal.
-An unsupported route, failed import or zero selected tests fails the driver.
-Its Go process and compiler children use `GOFLAGS=-p=1`, `GOMAXPROCS=1`, `GOGC=40` and `GOMEMLIMIT=768MiB` while the stack remains up.
-The equivalent narrow command is:
-
-```sh
-cd -- "$LEGION_WORKSPACE" && cd -- "$LEGION_WORKSPACE/packages/envoy" && DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" GOFLAGS=-p=1 GOMAXPROCS=1 GOGC=40 GOMEMLIMIT=768MiB go test ./internal/dispatch/api -run '^TestCodexSlashProcessDeathExpiresAndRecoversItsRefusal$' -count=1 -timeout=180s -v
-```
-
-The final `all-scenarios-passed` record appears only after every browser/process scenario, live Codex admission case and the slash child-death fixture passes.
+The final `all-scenarios-passed` record appears only after every browser/process scenario, live Codex admission case and Codex recovery case passes.
 `selected-scenario-passed` identifies a focused selection.
 `proof.jsonl` contains times, IDs, PIDs/start identities, counts, receipt outcomes and evidence paths.
 `http.json` records each accept, recover, written and reply request on arrival (`phase: request`), including any held request, each forwarded response (`phase: response`) with its status and a refusal's code, and each held request the proxy answered 503 without forwarding it (`phase: dropped`).
 Neither file contains request bodies, credentials or process environments.
 `codex-<capability>.jsonl` holds the served fixture's start, ready and exit records, and the untrusted fixture's hook-review record; its `evidence` path holds the private native transcript, model-request identities, terminal log and installed plugin state.
 Admission `scenario-complete` records include the still-live PID, refusal latency, acceptance and native-row counts, queue revisions, model count, receipt and screenshot.
+Codex recovery `scenario-complete` records include the session, the message, both processes' identities, the message's reply POSTs (requests, dropped, forwarded statuses and the resumed process's count), the recovery passes and Dispatch's stored attempt;
+`recovery-slash` adds the time from the kill to the unconfirmed outcome, the stored reply and the deadline screenshot, and `recovery-untrusted` adds the notice text and screenshot.
+Each case's `codex-<case>/` directory keeps its processes' records (`take.jsonl`, `resume.jsonl`), stderr and user-turn state.
 The `accept-dropped` `scenario-complete` record includes the resumed process's `/recover` count, the stopped process's, the message's accept rows and the milliseconds from the Send to the first forwarded accept.
-The evidence directory also keeps stack/build/process logs, model-step markers, `codex.log` and screenshots.
+The evidence directory also keeps stack/build/process logs, model-step markers and screenshots.
 `stack-ready` reports Dispatch, listener, config path, initial sessions and the loopback Chromium CDP address.
 Keep the automated proof's tab in front.
 Do not open an observer tab during the run: a background page can pause the registry poller.

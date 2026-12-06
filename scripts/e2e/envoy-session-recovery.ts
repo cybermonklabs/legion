@@ -21,14 +21,11 @@ import type {
 import { ownMessages } from "../../packages/pi-shared/test/omp-harness";
 import { until as waitFor } from "../../packages/test-fixtures/src/wait";
 import { claudeRecovery } from "./lib/session-recovery-cc";
-import {
-  codexAdmission,
-  type HttpObservation,
-  type ServedCodex,
-} from "./lib/session-recovery-codex";
+import { codexAdmission, codexRecovery, type ServedCodex } from "./lib/session-recovery-codex";
 import {
   type Attempt,
   type Gate,
+  type HttpObservation,
   hostProof,
   type OwnedProcess,
   type Release,
@@ -39,18 +36,21 @@ import {
 } from "./lib/session-recovery-host";
 import { piRecovery } from "./lib/session-recovery-pi";
 
-const [mode, selection = "all", ...extra] = process.argv.slice(2);
-if (
-  mode !== "head" ||
-  !["all", "silent-command", "command-completion", "codex-admission"].includes(selection) ||
-  extra.length > 0
-)
-  throw new Error(
-    "usage: bun scripts/e2e/envoy-session-recovery.ts head [all|silent-command|command-completion|codex-admission]"
-  );
-const runsCodex = selection === "all" || selection === "codex-admission";
+const selections = [
+  "all",
+  "silent-command",
+  "command-completion",
+  "codex-admission",
+  "codex-recovery",
+] as const;
+const [selection = "all", ...extra] = process.argv.slice(2);
+if (!(selections as readonly string[]).includes(selection) || extra.length > 0)
+  throw new Error(`usage: bun scripts/e2e/envoy-session-recovery.ts [${selections.join("|")}]`);
+const runsHosts = ["all", "silent-command", "command-completion"].includes(selection);
+const runsCodexAdmission = selection === "all" || selection === "codex-admission";
+const runsCodexRecovery = selection === "all" || selection === "codex-recovery";
 const codexExecutable = process.env.LEGION_TEST_CODEX;
-if (runsCodex && (!codexExecutable?.startsWith("/") || !existsSync(codexExecutable)))
+if (runsCodexAdmission && (!codexExecutable?.startsWith("/") || !existsSync(codexExecutable)))
   throw new Error("LEGION_TEST_CODEX must name the published absolute Codex 0.154.0 executable");
 const root = resolve(import.meta.dir, "../..");
 const temporary = process.env.TMPDIR;
@@ -62,7 +62,9 @@ if (!omp.startsWith("/") || !existsSync(omp))
   throw new Error("SESSION_DELIVERY_OMP must name the real absolute Oh My Pi executable");
 // One guard for the complete manual proof; the receipt deadline remains the server's setting.
 process.env.LEGION_PROOF_DEADLINE_MS ??= String(Date.now() + 60 * 60_000);
-const evidence = mkdtempSync(join(temporary, "sr-head-"));
+// Short: the stack binds Unix sockets several directories below this one, and a socket path
+// longer than 107 bytes cannot bind.
+const evidence = mkdtempSync(join(temporary, "sr-"));
 const events = openSync(join(evidence, "proof.jsonl"), "a", 0o600);
 const emit = (record: object) => {
   const line = `${JSON.stringify({ at: Date.now(), ...record })}\n`;
@@ -133,7 +135,7 @@ let stopProxy: (() => Promise<void>) | undefined;
 let stopHarness: (() => Promise<void>) | undefined;
 
 try {
-  emit({ kind: "starting", mode, selection, evidence });
+  emit({ kind: "starting", selection, evidence });
   const stack = join(evidence, "stack");
   mkdirSync(stack);
   for (const directory of ["model-events", "cache", "screenshots"])
@@ -471,7 +473,6 @@ try {
   if (!Number.isInteger(debugPort) || debugPort < 1) throw new Error("Chromium has no debug port");
   emit({
     kind: "stack-ready",
-    mode,
     selection,
     evidence,
     dispatch,
@@ -502,7 +503,7 @@ try {
     return { owned, input, output };
   };
   const surface = { evidence, dispatch, page, emit, latest, getThread, alive, drained };
-  if (selection !== "codex-admission") {
+  if (runsHosts) {
     const hosts = selection === "silent-command" ? (["pi"] as const) : (["cc", "pi"] as const);
     for (const host of hosts) {
       const proof = hostProof({
@@ -526,7 +527,7 @@ try {
       if (selection === "all") await recoveryWindows(proof, wire, heartbeatMs);
     }
   }
-  if (runsCodex) {
+  if (runsCodexAdmission) {
     const plugin = join(evidence, "codex-plugin");
     const build = Bun.spawn(
       [
@@ -610,49 +611,92 @@ try {
       fixtureClosers.delete(close);
     }
   }
+  if (runsCodexRecovery) {
+    const recoveryProcess = join(root, "packages/claude-envoy/tests/codex-served-recovery.ts");
+    await codexRecovery(
+      {
+        ...surface,
+        listener: configs.pi.envoy.url,
+        heartbeatMs,
+        arm,
+        stopGroup,
+        start: (directory, name, argv) => {
+          mkdirSync(directory, { recursive: true });
+          const output = join(directory, `${name}.jsonl`);
+          const stderr = join(directory, `${name}-stderr.log`);
+          const child = Bun.spawn(["setsid", process.execPath, recoveryProcess, ...argv], {
+            cwd: directory,
+            // The served stack's configuration alone: no variable of the caller names another
+            // Dispatch, listener or credential to the session process.
+            env: {
+              PATH: process.env.PATH ?? "",
+              HOME: directory,
+              TMPDIR: directory,
+              ENVOY_CONFIG_FILE: configPaths.pi,
+            },
+            stdin: "pipe",
+            stdout: Bun.file(output),
+            stderr: Bun.file(stderr),
+          });
+          let inputOpen = true;
+          const endInput = async () => {
+            if (!inputOpen) return;
+            inputOpen = false;
+            await child.stdin.end();
+          };
+          // A resumed process reads nothing; a taking process is handed its frame, and cleanup
+          // closes the stdin of one that never was.
+          if (argv[0] === "take") fixtureClosers.add(endInput);
+          else void endInput();
+          const owned = recordProcess(child.pid);
+          ownedProcesses.set(owned.pid, owned);
+          emit({ kind: "process-owned", role: `codex-recovery-${name}`, directory, ...owned });
+          return {
+            owned,
+            output,
+            stderr,
+            input: (line) => {
+              child.stdin.write(`${line}\n`);
+              void endInput();
+            },
+          };
+        },
+        storedFrame: async (subject, id) => {
+          try {
+            const stored = await manager.streams.getMessage("ENVOY_NOTIFICATIONS", {
+              last_by_subj: subject,
+            });
+            const raw: string = stored.string();
+            return raw.includes(id) ? { subject: stored.subject, raw } : undefined;
+          } catch (error) {
+            // JetStream's "no message found" (10037): the listener has stored nothing there yet.
+            const answer =
+              typeof error === "object" && error !== null && "api_error" in error
+                ? error.api_error
+                : undefined;
+            if (
+              typeof answer === "object" &&
+              answer !== null &&
+              "err_code" in answer &&
+              answer.err_code === 10037
+            )
+              return undefined;
+            throw error;
+          }
+        },
+      },
+      wire
+    );
+  }
   await nats.close();
   closeBus = undefined;
   await context.close();
   context = undefined;
-  if (selection !== "all") {
-    emit({ kind: "selected-scenario-passed", mode, scenario: selection, evidence });
-  } else {
-    const testName = "TestCodexSlashProcessDeathExpiresAndRecoversItsRefusal";
-    const codex = Bun.spawn(
-      [
-        "setsid",
-        "bash",
-        "-c",
-        'cd -- "$LEGION_WORKSPACE" && cd -- "$LEGION_WORKSPACE/packages/envoy" && exec go test ./internal/dispatch/api -run "^$RECOVERY_TEST$" -count=1 -timeout=180s -v',
-      ],
-      {
-        cwd: root,
-        env: {
-          ...process.env,
-          LEGION_WORKSPACE: root,
-          DISPATCH_TEST_DATABASE_URL: process.env.LEGION_TEST_PG_DSN,
-          RECOVERY_TEST: testName,
-          GOMAXPROCS: "1",
-          GOGC: "40",
-          GOMEMLIMIT: "768MiB",
-          GOFLAGS: "-p=1",
-          GOCACHE: process.env.GOCACHE ?? join(evidence, "cache/go-build"),
-          GOMODCACHE: process.env.GOMODCACHE ?? join(evidence, "cache/go-mod"),
-        },
-        stdout: Bun.file(join(evidence, "codex.log")),
-        stderr: Bun.file(join(evidence, "codex-stderr.log")),
-      }
-    );
-    const codexProcess = recordProcess(codex.pid);
-    ownedProcesses.set(codexProcess.pid, codexProcess);
-    emit({ kind: "process-owned", role: "codex-slash", ...codexProcess });
-    requireCondition((await codex.exited) === 0, `real Codex proof failed; evidence ${evidence}`);
-    requireCondition(
-      readFileSync(join(evidence, "codex.log"), "utf8").includes(`--- PASS: ${testName}`),
-      "the Codex check selected no test or did not pass"
-    );
-    emit({ kind: "all-scenarios-passed", mode, codex: testName, evidence });
-  }
+  emit(
+    selection === "all"
+      ? { kind: "all-scenarios-passed", evidence }
+      : { kind: "selected-scenario-passed", scenario: selection, evidence }
+  );
 } catch (error) {
   failures.push(error);
 } finally {

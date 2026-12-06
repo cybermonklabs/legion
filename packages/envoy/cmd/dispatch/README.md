@@ -2369,11 +2369,9 @@ For example, use `10s` and `30s`, with `ENVOY_SESSION_REAP_INTERVAL=1s` on both 
 These values change no production default.
 The first probe check is then due 30 seconds after acceptance, with three seconds between later checks.
 
-`TestCodexSlashProcessDeathExpiresAndRecoversItsRefusal` runs the real Codex `prepare` slash branch in a Bun child.
-It holds the real refusal HTTP request before Dispatch receives it, kills the child, and observes Dispatch's independent expiry.
-It then restores the child's state and checks that the missing refusal is stored once without rerunning the command.
-Its process driver is `packages/claude-envoy/tests/codex-slash-process-death.ts`.
-It skips when `bun` or the claude-envoy package install needed by that driver is absent, naming the prerequisite.
+The served end-to-end proof's `codex-recovery` scenario (`scripts/e2e/README.md`, "Native Send stop, death and recovery proof") drives Codex's recovery against a running Dispatch.
+It kills a Codex router child whose slash refusal is in flight and requires Dispatch's expiry, then one stored refusal from the resumed child.
+It kills one after Dispatch accepted a plain Send and requires the resumed child, whose admission hook is untrusted, to store its refusal once and post nothing on later heartbeats.
 
 ## Background loops
 
