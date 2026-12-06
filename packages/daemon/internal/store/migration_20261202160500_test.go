@@ -26,6 +26,7 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // kinds, and a branch row. Every migration from 20261203030000_merged_into_issue_base up stands
 // above this one. The store is migrated through the outbox kinds' 20261203030347 and no migration
 // above them, so it holds two of them and none of those from 20261203085337_phase_step_key up,
+// including the cap prompt's, the starting time's, the release holds' and the request asker's,
 // whose own ways back would run before theirs, newest first, and the ways back of the two it holds
 // run first, the outbox kinds' and then 20261203030000's, since the ways back of a rollback run
 // newest first. This way back then deletes the two branch-refused notices, which the release

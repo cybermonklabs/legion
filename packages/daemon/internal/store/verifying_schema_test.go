@@ -19,8 +19,9 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // that TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan builds, seeded and
 // upgraded as it does them, and on one more: a database of every migration below
 // 20261201223437_done_by_checks. It lacks that one and every migration above it, from
-// 20261201223438_merged_new_work up, and the upgrade applies them after every other list, in
-// version order, as a fresh database does.
+// 20261201223438_merged_new_work up, including the cap prompt's, the starting time's, the release
+// holds' and the request asker's, and the upgrade applies them after every other list, in version
+// order, as a fresh database does.
 // The task copies' 20261202072600 is the last migration that writes outbox_kind_check: of the
 // migrations above it, the outbox kinds' 20261203030347 replaces it and every other writes none.
 // It stands above the merged-new-work migration's 20261201223438, the done-by-checks

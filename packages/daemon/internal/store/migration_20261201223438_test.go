@@ -163,7 +163,8 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // migrated through 20261204000400_tree_run, and the ways back of the twelve migrations above this
 // one that it holds run first, newest first, as a rollback past them runs them
 // (runTheWaysBackFromTheTreeRunThroughTheTaskCopies). The store holds no migration above
-// 20261204000400, so none of those from 20261204000500_stacked_merge_snapshots up, whose own ways
+// 20261204000400, so none of those from 20261204000500_stacked_merge_snapshots up, including the
+// cap prompt's, the starting time's, the release holds' and the request asker's, whose own ways
 // back would run before theirs. So the release before done-by-checks is the database of every
 // migration below 20261201223437.
 //

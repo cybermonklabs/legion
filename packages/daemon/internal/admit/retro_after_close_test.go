@@ -156,20 +156,23 @@ func retroEnd(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) (
 // todo. "never merged" records a person's confirmation that key's work never merged, so the todo
 // re-admits key as today (readmit). "merged" records key's merge snapshot, so the todo starts key's
 // next change (admission's continueChange, workflow's StartRequestedChange).
+// Each door names the exact cause its transition records: the todo's rerun, or the next change.
 var retroAfterCloseDoors = []struct {
 	name   string
 	before func(t *testing.T, pool *pgxpool.Pool, key string)
+	cause  record.RetroEndCause
 }{
-	{name: "never merged", before: func(t *testing.T, pool *pgxpool.Pool, key string) { confirmNeverMerged(t, pool, key) }},
-	{name: "merged", before: mnwSnapshot},
+	{name: "never merged", before: func(t *testing.T, pool *pgxpool.Pool, key string) { confirmNeverMerged(t, pool, key) }, cause: record.RetroEndTodo},
+	{name: "merged", before: mnwSnapshot, cause: record.RetroEndNextChange},
 }
 
 // A person's todo on a closed root while its tree lingers takes the root into a new run at its
 // next generation, and the retro Legion runs after the root's close, still open, ends there (P10,
 // the readmit half of s7): its step row ends stopped with no rating, as a child's todo ends it
 // (the workflow's TestATodoOnAClosedIssueEndsItsOpenRetro), and the run's record ends stopped by
-// the todo. The root's run started at its first phase, which the admission's own start of it
-// (workflow.Engine.StartFirstPhase) began, and its close owed that run its retro. The todo takes
+// the todo's rerun or the next change. The root's run started at its first phase, which the
+// admission's own start of it (workflow.Engine.StartFirstPhase) began, and its close owed that
+// run its retro. The todo takes
 // either door (retroAfterCloseDoors), a row each: "never merged" re-admits the root (readmit), and
 // "merged" starts its next change (continueChange). Either leaves the root at admitted at
 // generation 2 with its linger cleared.
@@ -177,7 +180,7 @@ var retroAfterCloseDoors = []struct {
 // The retro is its tree's last, and a retro's wake has brought the root architect back, so its end
 // would stop that architect and queue its stop for the hour after, were the tree still read as
 // lingering (review round 4 of #5630). Each door ends the retro once it has written the root's new
-// generation, readmit the re-admitted root and StartRequestedChange the change's, so the end finds
+// generation, readmit the re-admitted root and StartNextChange the change's, so the end finds
 // the tree running again and stops nothing of it: no suspend of the root architect and no
 // linger_close row for the hour after the end.
 func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
@@ -217,8 +220,8 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 			if len(ends) != 1 || ends[0].Result == nil || *ends[0].Result != string(workflow.ResultStopped) || ends[0].Generation != 1 || len(rated) != 0 {
 				t.Fatalf("the retro's step row at the todo: ends %+v, ratings %+v; want one end of run 1, stopped, and no rating", ends, rated)
 			}
-			if ended, outcome, endedBy, _ := retroEnd(t, pool, root, 1); ended == nil || outcome != record.RetroOutcomeStopped || endedBy != record.RetroEndTodo {
-				t.Fatalf("the run_retros row of %s run 1 = ended %v, outcome %q, by %q; want it ended stopped by the todo", root, ended, outcome, endedBy)
+			if ended, outcome, endedBy, _ := retroEnd(t, pool, root, 1); ended == nil || outcome != record.RetroOutcomeStopped || endedBy != door.cause {
+				t.Fatalf("the run_retros row of %s run 1 = ended %v, outcome %q, by %q; want it ended stopped by %q", root, ended, outcome, endedBy, door.cause)
 			}
 			if suspends := architectSuspendsSince(t, pool, root, mark); suspends != 0 {
 				t.Fatalf("suspends of the root architect at the todo = %d, want none: the tree runs again", suspends)
@@ -285,8 +288,8 @@ func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
 				t.Fatalf("%s after a person's todo = tree %s, generation %d; want it a root of its own at generation 2", child, got.Tree, got.Generation)
 			}
 			ended, outcome, endedBy, tree := retroEnd(t, pool, child, 1)
-			if ended == nil || outcome != record.RetroOutcomeStopped || endedBy != record.RetroEndTodo || tree != root {
-				t.Fatalf("the child's retro after the todo = ended %v, outcome %q, by %q, in %s's tree; want it ended stopped by the todo in %s's", ended, outcome, endedBy, tree, root)
+			if ended == nil || outcome != record.RetroOutcomeStopped || endedBy != door.cause || tree != root {
+				t.Fatalf("the child's retro after the todo = ended %v, outcome %q, by %q, in %s's tree; want it ended stopped by %q in %s's", ended, outcome, endedBy, tree, door.cause, root)
 			}
 			rows := retrosEndedRowsSince(t, pool, root, mark)
 			if len(rows) != 1 || rows[0].close.Generation != 1 || !rows[0].close.RetrosEnded.Equal(*ended) || !rows[0].due.Equal(ended.Add(pods.RetroWakeWindow)) {
