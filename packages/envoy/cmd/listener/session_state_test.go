@@ -80,7 +80,8 @@ func stalledSessionsRig(t *testing.T) (*listenerDeps, *stateClock) {
 // answering under live connections (testnats.Server.Freeze). Its bus client takes heldClient's
 // options first, so its calls are answered and its own bounds held while the server stays live,
 // and options after them: a row that freezes the server and needs the client's own bounds to end
-// passes bus.WithClock(clock.Real()) and bus.WithRequestWait(0) among them.
+// passes bus.WithClock(clock.Real()), bus.WithPublishAcknowledgementClock(clock.Real()) and
+// bus.WithRequestWait(0) among them.
 func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption) (*listenerDeps, *stateClock) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)

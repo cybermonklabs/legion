@@ -737,23 +737,39 @@ func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOpt
 	return append([]bus.ConnectOption{bus.WithRequestWait(time.Until(end))}, options...)
 }
 
-// heldClient is answeredClient with the client's own bounds held as well (bus.WithClock on a
-// heldBounds of its own, newHeldBounds), for a bus client whose calls a row needs answered: its
-// publish bound, its KV requests' bound, the hang guard of a bucket it opens and the deadline of a
-// recovery arm on a clock nothing moves, where on the machine's clock a loaded runner could pass
-// them and fail a correct row. Its pauses, and the wait between two tries, are heldBounds' timers
-// on the real clock: a wait delays a row and decides nothing. A JetStream request nobody answers
-// still ends at the give-up its request wait sets; a call bounded only by the client's own bound,
-// such as Publish, ends only when the server answers or the binary's -timeout ends the run.
+// heldClient is answeredClient with the client's own bounds held as well, for a bus client whose
+// calls a row needs answered: each runs on a clock nothing moves, where on the machine's clock a
+// loaded runner could pass it and fail a correct row. bus.WithClock on a heldBounds of its own
+// (newHeldBounds) holds the client's own timers: the bound Publish arms, a core publish's bound,
+// its KV requests' bound, the hang guard of a bucket it opens and the deadline of a recovery arm.
+// bus.WithPublishAcknowledgementClock on a clocktest.New fake, whose timers never fire, holds a
+// stored publish's bound (bus.Client.PublishStoredAck, and the second bound Publish takes on the
+// stream's path) and a publish window's wait for the stream's acknowledgement; on a clock other
+// than the bus's wall clock, nats.go's own timeout of that wait is off too. Its pauses, and the
+// wait between two tries, are heldBounds' timers on the real clock: a wait delays a row and
+// decides nothing. A JetStream request nobody answers still ends at the give-up its request wait
+// sets, and a stored publish also ends when its caller's context does; a call bounded only by the
+// client's own bounds, such as Publish, ends only when the server answers or the binary's -timeout
+// ends the run.
 //
 // For a session-consumer connection it also holds each pull's stall (bus.WithPullClock on a
 // clocktest.New fake nothing moves, whose Now stands still and whose timers never fire): a pull
 // whose server stays live never calls itself stalled because a loaded machine delayed the
 // server's heartbeats, since a restart at the ack floor sends a session its unanswered frames again
 // and a row that counts each frame once would fail.
+//
+// options apply after these, and an option replaces an earlier one of its kind: a row that needs
+// one of these bounds to end, as one that freezes the server does, passes the real clock there,
+// bus.WithClock(clock.Real()) for the client's own bounds and
+// bus.WithPublishAcknowledgementClock(clock.Real()) for a stored publish's bound and a publish
+// window's acknowledgement wait.
 func heldClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	t.Helper()
-	return answeredClient(t, append([]bus.ConnectOption{bus.WithClock(newHeldBounds()), bus.WithPullClock(clocktest.New(time.Now()))}, options...)...)
+	return answeredClient(t, append([]bus.ConnectOption{
+		bus.WithClock(newHeldBounds()),
+		bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())),
+		bus.WithPullClock(clocktest.New(time.Now())),
+	}, options...)...)
 }
 
 // holdDeliveryBounds puts cfg's own bounds on a heldBounds of its own (newHeldBounds) and

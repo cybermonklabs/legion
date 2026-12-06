@@ -807,9 +807,9 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 //
 // The first row proves the absence of a message id by the two copies: the two listeners publish
 // their exceptions for one original event at once, on the rig's three-copy stream, one through a
-// client of the row's own, whose publish bound and acknowledgement wait are held (heldClient,
-// bus.WithPublishAcknowledgementClock), and one through applyDeliveryOutcome on that client, and
-// the stream stores both. A window in which a publish is in process is the companion row's,
+// client of the row's own, whose publish bound and acknowledgement wait heldClient holds, and one
+// through applyDeliveryOutcome on that client, and the stream stores both. A window in which a
+// publish is in process is the companion row's,
 // TestAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsStored. The row waits
 // until both publishes have returned, which is the fact that the server answered each; then it
 // reads the stream's copies once, since an answered publish is stored when it is answered, so a
@@ -874,7 +874,7 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 				}
 			})
 			client, err := bus.ConnectOwningStream([]string{rig.cluster.Servers[rig.leader].URL()},
-				heldClient(t, bus.WithReplicas(3), bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))...)
+				heldClient(t, bus.WithReplicas(3))...)
 			if err != nil {
 				t.Fatalf("connect the row's listener to the stream's leader: %v", err)
 			}
