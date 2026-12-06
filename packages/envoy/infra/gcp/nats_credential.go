@@ -45,9 +45,10 @@ func natsTokenCredential(audience string) (corev1.EnvVarArgs, corev1.VolumeArgs)
 }
 
 // natsSeedEnv is the seeded mode's one variable naming its NATS credential's file,
-// NATS_NKEY_SEED_FILE, the seed at natsCredentialDir, whichever volume of the pod holds it.
+// NATS_NKEY_SEED_FILE (natscred.NkeySeedFileEnvVar), the seed at natsCredentialDir, whichever
+// volume of the pod holds it.
 func natsSeedEnv() corev1.EnvVarArgs {
-	return valueEnv("NATS_NKEY_SEED_FILE", natsCredentialDir+"/"+natsSeedFile)
+	return valueEnv(natscred.NkeySeedFileEnvVar, natsCredentialDir+"/"+natsSeedFile)
 }
 
 // natsCredentialMount is a container's read-only mount of volume, its pod's NATS credential, at

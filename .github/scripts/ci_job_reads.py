@@ -1680,8 +1680,8 @@ ENVOY_RACE_LANE = (
             "30m", (RacePackage("internal/dispatch/delivery", tree=True), RacePackage("internal/dispatch/store", tree=True),
                     RacePackage("internal/bus"), RacePackage("cmd/listener"), RacePackage("internal/store"),
                     RacePackage("internal/session"), RacePackage("internal/kvwatch", tree=True),
-                    RacePackage("natscred"), RacePackage("internal/cipher/natscallout"), RacePackage("internal/oidc"),
-                    RacePackage("internal/testnats"))),
+                    RacePackage("natscred"), RacePackage("nkeyseed"), RacePackage("internal/cipher/natscallout"),
+                    RacePackage("internal/oidc"), RacePackage("internal/testnats"))),
     RaceJob("envoy-go-race-api", "Race-test the Dispatch API", "70m", (RacePackage("internal/dispatch/api"),)),
     RaceJob("envoy-go-race-docs", "Race-test the document service", "60m", (RacePackage("internal/dispatch/docs"),)),
 )
@@ -2311,7 +2311,7 @@ def go_top_level_spans(code: str, path) -> list:
 # further such test cannot quietly rejoin the plain step: a file named here that does not
 # carry the tag is refused, a file whose tests are not exactly the names here is refused
 # (race_impossible_tests_of), and a name here the lane's walk never reads is refused
-# (race_impossible_tests). internal/bus's and internal/dispatch/docs' race-skipped tests are in
+# (race_impossible_tests). nkeyseed's and internal/dispatch/docs' race-skipped tests are in
 # none of this: they stay in the plain step.
 TEXT_CHECK_TESTS = {
     f"{ENVOY}/internal/dispatch/api/copy_lock_order_test.go": {
@@ -2571,7 +2571,7 @@ def race_impossible_script(packages, preloaded=None, pool=None) -> str:
 # (TestAPriorityListAnswersWithinItsBoundOnEveryPlan); and the auth service's restart storm, whose
 # five hundred connections must all be admitted within the callout's deadline. The rest hold no
 # bound on the wall clock, so envoy-go-race-impossible starts their go tests at once through the
-# harness pool. They include the bus's allocation count, the priorities read's tests
+# harness pool. They include nkeyseed's count of HoldsSeed's allocations, the priorities read's tests
 # (PG_STAT_STATEMENTS_TESTS), the API's two counts of the work of the walks of the list of terms
 # (spec_form_terms_work_test.go) and its 1 MB bound on the read route's
 # judgment (spec_form_bound_plain_test.go), and the documents package's memory bounds, render

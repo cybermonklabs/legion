@@ -15,10 +15,9 @@ import (
 // the seed or as the seed itself, or a service's platform identity token for a hub whose
 // connections the auth service admits (internal/cipher/natscallout), as a file holding the token
 // (a projected Kubernetes ServiceAccount token) or as the audience this VM's Google identity token
-// is minted for. NkeySeedEnvVar and the two service variables are exported for what writes a
-// process's environment.
+// is minted for. They are exported for what writes or checks a process's environment.
 const (
-	nkeySeedFileVariable        = "NATS_NKEY_SEED_FILE"
+	NkeySeedFileEnvVar          = "NATS_NKEY_SEED_FILE"
 	NkeySeedEnvVar              = "NATS_NKEY_SEED"
 	ServiceTokenFileEnvVar      = "NATS_SERVICE_TOKEN_FILE"
 	ServiceGoogleAudienceEnvVar = "NATS_SERVICE_GOOGLE_AUDIENCE"
@@ -38,7 +37,7 @@ func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, e
 		}
 		return named
 	}
-	services, seeds := set(ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar), set(nkeySeedFileVariable, NkeySeedEnvVar)
+	services, seeds := set(ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar), set(NkeySeedFileEnvVar, NkeySeedEnvVar)
 	switch {
 	case len(services) == 2:
 		return nil, nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], services[1])
@@ -82,19 +81,19 @@ func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, e
 // nkey ("nats: nkeys not supported by the server") rather than connecting without it.
 func nkeyCredential(lookup func(string) (string, bool)) (nats.Option, error) {
 	var seed, source string
-	if file, set := lookup(nkeySeedFileVariable); set {
+	if file, set := lookup(NkeySeedFileEnvVar); set {
 		if file == "" {
-			return nil, fmt.Errorf("%s is set but empty", nkeySeedFileVariable)
+			return nil, fmt.Errorf("%s is set but empty", NkeySeedFileEnvVar)
 		}
 		contents, err := os.ReadFile(file)
 		if err != nil {
-			return nil, fmt.Errorf("%s names a file that could not be read: %w", nkeySeedFileVariable, redact.File(err))
+			return nil, fmt.Errorf("%s names a file that could not be read: %w", NkeySeedFileEnvVar, redact.File(err))
 		}
 		seed = strings.TrimSpace(string(contents))
 		if seed == "" {
-			return nil, fmt.Errorf("%s names %s, which is empty", nkeySeedFileVariable, file)
+			return nil, fmt.Errorf("%s names %s, which is empty", NkeySeedFileEnvVar, file)
 		}
-		source = fmt.Sprintf("%s (%s)", nkeySeedFileVariable, file)
+		source = fmt.Sprintf("%s (%s)", NkeySeedFileEnvVar, file)
 	} else if value, set := lookup(NkeySeedEnvVar); set {
 		seed = strings.TrimSpace(value)
 		if seed == "" {

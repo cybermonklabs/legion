@@ -324,6 +324,7 @@ on:
       - 'packages/envoy/natsgrant/*'
       - 'packages/envoy/natsurl/**'
       - 'packages/envoy/natsversion/*'
+      - 'packages/envoy/nkeyseed/**'
       - 'packages/envoy/pgdsn/**'
       - 'packages/envoy/programfile/**'
       - 'packages/envoy/roleholder/**'

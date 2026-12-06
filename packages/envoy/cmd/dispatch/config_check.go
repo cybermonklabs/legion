@@ -259,7 +259,6 @@ func settingErrorPrefix(err error, lead string, names ...string) string {
 }
 
 func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *settingProblems) {
-	const seedFile = natscred.NkeySeedEnvVar + "_FILE"
 	proxy, proxySet := env.lookup(natsurl.SOCKS5ProxyEnvVar)
 	allowRemote := env.get(natsurl.AllowRemoteEnvVar) == "1"
 	if proxySet {
@@ -283,7 +282,7 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *s
 	}
 	var credentials []string
 	services := 0
-	for _, name := range [...]string{natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar, seedFile, natscred.NkeySeedEnvVar} {
+	for _, name := range [...]string{natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar, natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar} {
 		if _, set := env.lookup(name); set {
 			credentials = append(credentials, name)
 			if name == natscred.ServiceTokenFileEnvVar || name == natscred.ServiceGoogleAudienceEnvVar {

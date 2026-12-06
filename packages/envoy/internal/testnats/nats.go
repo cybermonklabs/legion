@@ -129,7 +129,7 @@ func Accounts(n int) MainOption { return func() { startAccounts = n } }
 // means to pass a seed sets it itself.
 func init() {
 	os.Unsetenv(natscred.NkeySeedEnvVar)
-	os.Unsetenv(natscred.NkeySeedEnvVar + "_FILE")
+	os.Unsetenv(natscred.NkeySeedFileEnvVar)
 }
 
 // Main runs the package's tests through m, then shuts the shared server down and removes its store
