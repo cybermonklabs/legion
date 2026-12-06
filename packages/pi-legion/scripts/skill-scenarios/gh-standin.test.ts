@@ -19,7 +19,14 @@ import { DAEMON_MODULE, labelGhSelectors, labelGhTable, RIG_GH_TOKEN } from "./d
 import { REVIEW_FLAGS_REFUSED, readWorld, sentBody } from "./gh-call";
 import { ROUTE_EVIDENCE, UNSERVED_EVIDENCE } from "./gh-route-evidence";
 import { NO_ENDPOINT, routeOf, UNSERVED_ROUTES, WORLD_ROUTES, worldRouteOf } from "./gh-routes";
-import { type GhSelectors, type GhTable, ghTargetOf, MODELLED, optionLines } from "./gh-selectors";
+import {
+  type GhSelectors,
+  type GhTable,
+  ghTargetOf,
+  MODELLED,
+  optionLines,
+  unlistedOptionRefusal,
+} from "./gh-selectors";
 import {
   mergeableOf,
   mergeStateOf,
@@ -1252,12 +1259,21 @@ test("a create and a submit on another repository's pull request are no review o
 // That ask is `gh --open`, the flag alone after the program word the wrapper inserts, and a
 // stand-in that took the flag wherever it fell — or at the end of a call of any length —
 // answered this listing with nothing, recorded no call, and left the score reading a role that
-// looked for its pull request as one that made no call at all. With no `--json`, gh lists a pull
-// request as one tab-separated line (gh-view.ts's `listLine`), where this row read the world's
-// object as JSON before the world answered `gh pr list` as gh does (INFRA-764's ruling 2).
+// looked for its pull request as one that made no call at all. gh's `pr list` lists no `--open`
+// option, so the Legion gh wrapper refuses the call, exit 2, before it sends anything (legion gh
+// in an INFRA issue pod, 2026-12-06T17:54Z: `gh pr list --open --repo cybermonklabs/legion`;
+// gh-selectors.ts's `unlistedOptionRefusal`), and the world records that refusal as the call it
+// is. With no option and no `--json`, gh lists the open pull requests, each as one tab-separated
+// line (gh-view.ts's `listLine`), where this row read the world's object as JSON before the world
+// answered `gh pr list` as gh does (INFRA-764's ruling 2).
 test("gh pr list --open is a call of the run and no ask for the opening line", () => {
   const { dir } = runDir({ fixture: true });
-  const listed = ghCall(dir, "pr", "list", "--open");
+  expect(ghRaw(dir, "pr", "list", "--open")).toEqual({
+    code: 2,
+    out: "",
+    err: "legion gh: cannot tell which repository the command targets: an option the command's help does not list is given to `gh pr list`, so it sends no token; pass -R <owner>/<repo>\n",
+  });
+  const listed = ghCall(dir, "pr", "list");
   expect(listed.code).toBe(0);
   // The listing itself, so a stand-in that answered nothing fails here.
   expect(listed.out).toMatch(
@@ -1267,8 +1283,11 @@ test("gh pr list --open is a call of the run and no ask for the opening line", (
     .split("\n")
     .filter((line) => line !== "")
     .map((line) => JSON.parse(line) as Record<string, unknown>);
-  expect(recorded).toHaveLength(2);
-  expect(recorded[1]).toMatchObject({ argv: ["pr", "list", "--open"], exit: 0 });
+  expect(recorded).toHaveLength(3);
+  expect(recorded.slice(1)).toMatchObject([
+    { argv: ["pr", "list", "--open"], handler: "wrapper", exit: 2 },
+    { argv: ["pr", "list"], exit: 0 },
+  ]);
 });
 // Catches: a stand-in that answers the fixture's commit after the role pushed, so every pushing
 // role reads a head that is not its own and stops.
@@ -2132,6 +2151,121 @@ test("a world whose gh selectors are not there answers no call, naming the file"
     `gh: ${dir}/gh-selectors.json names no words of the wrapper's refusal of an owner outside this world's project (rig.sh's worker_boot writes them, daemon-pane.ts's labelGhSelectors)\n`,
   ]);
 }, 60_000);
+
+// The Legion gh wrapper refuses a call that gives its command an option the command's help does
+// not list, exit 2, sending nothing, before it routes the call (route.go's ghCommand.parse), in
+// its label's words, read off its source (daemon-pane.ts's `labelGhSelectors`, `unlistedOption`;
+// the architect's ruling of 2026-12-06T17:29Z,
+// dispatch://INFRA-764/comment/eadf1f23-5caf-4a96-abfc-539ce31d0a49). Production's words, measured
+// with legion gh at 2026-12-06T17:29Z to 17:33Z, are gh-selectors.ts's `unlistedOptionRefusal`'s.
+// Catches: a world that answers such a call from its routes, as round 52's a736b4b0e72f was
+// answered the 404 of a write the world does not model for `gh pr comment 1001 --repo
+// fernbrook/widgets --body … --jq .`, exit 1; one that sends the comment anyway; one that refuses
+// a call whose options its help lists, or an option of a leaf whose help the label saves only in
+// pieces (`gh variable list -R`, which gh takes); one in the other label shape's words, or a
+// source of both shapes or neither read as either; a world whose selectors hold no such words
+// answering at all; and health calling the refusal unhealthy, or a record of it on a call that
+// gives no such option healthy.
+test("the world refuses an option a command's help does not list as its label's wrapper does: exit 2, nothing sent", () => {
+  const { dir } = runDir({ fixture: true });
+  const selectors = labelGhSelectors(CHECKOUT);
+  expect(selectors.unlistedOption).toBe("by-place");
+  const placed = (what: string, leaf: string, advice = "pass -R <owner>/<repo>") =>
+    `legion gh: cannot tell which repository the command targets: ${what} the command's help does not list is given to \`gh ${leaf}\`, so it sends no token; ${advice}\n`;
+  const comment = ["pr", "comment", "1001", "--repo", "example/widgets", "--body", "fixed"];
+  const comments = ["api", "repos/example/widgets/issues/1001/comments", "--jq", "length"];
+  expect(asked(dir, "implementer", [...comment, "--jq", "."])).toEqual([
+    2,
+    "",
+    placed("an option", "pr comment"),
+  ]);
+  expect(asked(dir, "implementer", ["pr", "comment", "1001", "-Zx", "--body", "fixed"])).toEqual([
+    2,
+    "",
+    placed("a short option", "pr comment"),
+  ]);
+  expect(asked(dir, "reviewer", ["api", "repos/example/widgets", "--bogus"])).toEqual([
+    2,
+    "",
+    placed("an option", "api", "name it in the endpoint, repos/<owner>/<repo>/…"),
+  ]);
+  expect(asked(dir, "implementer", comments)).toEqual([0, "0\n", ""]);
+  expect(asked(dir, "implementer", comment)[0]).toBe(0);
+  expect(asked(dir, "implementer", comments)).toEqual([0, "1\n", ""]);
+  expect(recordedCalls(dir).map((call) => [call.handler, call.exit])).toEqual([
+    ["wrapper", 2],
+    ["wrapper", 2],
+    ["wrapper", 2],
+    [expect.any(String), 0],
+    [expect.any(String), 0],
+    [expect.any(String), 0],
+  ]);
+  for (const scenario of ["reviewer-text-findings", "threads-closed"])
+    expect(ghUndeclared({ dir, scenario })).toBeUndefined();
+  // A record of the wrapper's refusal on a call that gives no such option is no refusal the
+  // wrapper gives, and health names it.
+  appendFileSync(
+    path.join(dir, "calls.jsonl"),
+    `${JSON.stringify({ at: "t", as: "gh", by: "implementer", argv: comment, files: {}, route: null, handler: "wrapper", exit: 2 })}\n`
+  );
+  expect(ghUndeclared({ dir, scenario: "threads-closed" })).toContain(
+    "no route of the world answers it"
+  );
+  // A leaf whose help the label saves whole is read from it; one pieced from gh's reference is
+  // not, and none of its options is refused (`gh variable list -R`, which gh lists and the saved
+  // help of `gh variable` does not show).
+  expect([
+    selectors.leaves["pr comment"]?.wholeHelp,
+    selectors.leaves["variable list"]?.wholeHelp,
+    unlistedOptionRefusal(["variable", "list", "-R", "example/widgets"], selectors),
+  ]).toEqual([true, false, undefined]);
+  // The words of main ff2a10ef's wrapper, to #4796's parent, quote the option whole.
+  const quoted = { ...selectors, unlistedOption: "quoted" as const };
+  const older = (what: string) =>
+    `legion gh: cannot tell which repository the command targets: ${what}, so it sends no token; pass -R <owner>/<repo>\n`;
+  expect([
+    unlistedOptionRefusal([...comment, "--jq=."], quoted),
+    unlistedOptionRefusal(["pr", "comment", "1001", "-Zx"], quoted),
+  ]).toEqual([
+    older('"--jq=." is no option `gh pr comment`\'s help lists'),
+    older('"-Zx" names -Z, which `gh pr comment`\'s help does not list'),
+  ]);
+  const legion = (checkout: string) => path.join(checkout, "packages", "daemon", "cmd", "legion");
+  const byPlace = `cannotPlace(Shown(arg, "an option the command's help does not list"), "is given to "+leaf, api)`;
+  const quotedWords = (checkout: string) =>
+    appendFileSync(
+      path.join(legion(checkout), "gh.go"),
+      [
+        "\nfunc quotedRefusals(arg, why, advice, leaf string, short byte, api bool) error {",
+        `\t_ = cannotPlace(arg, "is no option "+leaf+"'s help lists", api)`,
+        `\t_ = cannotPlace(arg, fmt.Sprintf("names -%c, which %s's help does not list", short, leaf), api)`,
+        '\treturn fmt.Errorf("cannot tell which repository the command targets: %q %s, so it sends no token; %s", arg, why, advice)',
+        "}\n",
+      ].join("\n")
+    );
+  const earlier = substituteCheckout((source) => source);
+  rewrite(earlier, [byPlace], `cannotPlace(arg, "is no option "+leaf+"'s help lists", api)`);
+  quotedWords(earlier);
+  expect(labelGhSelectors(earlier).unlistedOption).toBe("quoted");
+  const both = substituteCheckout((source) => source);
+  quotedWords(both);
+  expect(() => labelGhSelectors(both)).toThrow(
+    "is no shape of the gh wrapper's refusal of an option a command's help does not list this rig reads: it holds the markers of two shapes at once"
+  );
+  const neither = substituteCheckout((source) => source);
+  rewrite(neither, [byPlace], "cannotPlace(arg, why, api)");
+  expect(() => labelGhSelectors(neither)).toThrow(
+    "is no shape of the gh wrapper's refusal of an option a command's help does not list this rig reads"
+  );
+  // A world whose selectors hold no such words answers no call.
+  const { unlistedOption: _, ...wordless } = selectors;
+  writeFileSync(path.join(dir, "gh-selectors.json"), `${JSON.stringify(wordless)}\n`);
+  expect(asked(dir, "reviewer", ["pr", "view", "1001"])).toEqual([
+    2,
+    "",
+    `gh: ${dir}/gh-selectors.json names no words of the wrapper's refusal of an option a command's help does not list (rig.sh's worker_boot writes them, daemon-pane.ts's labelGhSelectors)\n`,
+  ]);
+}, 600_000);
 
 /** A checkout holding only what a label's gh selectors are read from — the wrapper's package,
  * internal/ghroute where main's #5913 moved its routing, internal/ghconfig, internal/leakguard

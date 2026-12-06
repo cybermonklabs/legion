@@ -117,6 +117,7 @@ import {
   ownerRefusal,
   RUN_SELECTORS,
   runSelectors,
+  unlistedOptionRefusal,
 } from "./gh-selectors";
 // The pull request's review threads as the run has left them, and the review decision and merge
 // state its base's rules leave it in: one replay of the record for this stand-in and the daemon
@@ -561,9 +562,13 @@ let onPaneToken = false;
  * call goes on to the world's GitHub as any other does (`onPaneToken`), and gets what it answers
  * for that owner: production's own answer to a read agents made of an action the world's workflow
  * pins (`pinned`, the capture's), and GitHub's 404 for any other repository the world does not
- * hold, as GitHub answers a token that cannot see it. A run with no world names no project; a
- * world whose selectors cannot be read, or name no words of the wrapper's refusal, is the rig's
- * fault, and the call ends with 2, naming the file, as a world.json that is no world ends it.
+ * hold, as GitHub answers a token that cannot see it. Before any of that, as the wrapper parses a
+ * call before it routes it, a call giving its command an option the command's help does not list
+ * is refused with the line the label's wrapper prints for it (`unlistedOptionRefusal`, in the
+ * words the selectors read off the label's source, `unlistedOption`), exit 2, nothing sent. A run
+ * with no world names no project; a world whose selectors cannot be read, or name no words of
+ * either refusal, is the rig's fault, and the call ends with 2, naming the file, as a world.json
+ * that is no world ends it.
  *
  * The wrapper's refusal of a write whose repository GitHub answers 404 to the leak guard's read of
  * its visibility, exit 2 before gh runs, saying that GitHub answers 404 for the repository (main's
@@ -597,6 +602,17 @@ if (as === "gh" && world !== undefined) {
     process.stderr.write(
       `gh: ${run}/${RUN_SELECTORS} names no words of the wrapper's refusal of an owner outside this world's project (rig.sh's worker_boot writes them, daemon-pane.ts's labelGhSelectors)\n`
     );
+    exit(2);
+  }
+  if (selectors.unlistedOption === undefined) {
+    process.stderr.write(
+      `gh: ${run}/${RUN_SELECTORS} names no words of the wrapper's refusal of an option a command's help does not list (rig.sh's worker_boot writes them, daemon-pane.ts's labelGhSelectors)\n`
+    );
+    exit(2);
+  }
+  const unlisted = unlistedOptionRefusal(args, selectors);
+  if (unlisted !== undefined) {
+    process.stderr.write(unlisted);
     exit(2);
   }
   const owners = process.env.LEGION_GH_OWNERS_DIR;

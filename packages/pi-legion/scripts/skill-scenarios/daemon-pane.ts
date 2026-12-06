@@ -449,8 +449,10 @@ export function labelGhTable(checkout: string): GhTable {
  * own tests (cmd/legion/testdata/gh-help), which is what the wrapper's table is held to there,
  * and whether that wrapper runs a read naming only owners it holds no directory for with the
  * pane's own GH_CONFIG_DIR (`PANE_TOKEN_READ`, main's since #4035) or refuses it
- * (`OWNER_ALWAYS_REFUSED`, main's before), and in which words it refuses such an owner
- * (`OWNER_NOT_SERVED`, main's since #4459, or `OWNER_SETUP_ERROR`, main ff2a10ef's), each read off
+ * (`OWNER_ALWAYS_REFUSED`, main's before), in which words it refuses such an owner
+ * (`OWNER_NOT_SERVED`, main's since #4459, or `OWNER_SETUP_ERROR`, main ff2a10ef's), and in which
+ * an option a command's help does not list (`UNLISTED_BY_PLACE`, main's since #4796, or
+ * `UNLISTED_QUOTED`, main ff2a10ef's to #4796's parent), each read off
  * its source as `labelShapes` reads the daemon's.
  * rig.sh's label_facts reads them at services_up and its worker_boot writes them into each run,
  * which the gh stand-in reads them from; health reads the run's label's here. Throws what the
@@ -491,6 +493,22 @@ export function labelGhSelectors(checkout: string): GhSelectors {
       },
     ]
   );
+  const unlistedOption = sourceShape(
+    checkout,
+    "the gh wrapper's refusal of an option a command's help does not list",
+    [
+      {
+        name: "main's wrapper since #4796, which names the option by its place",
+        markers: UNLISTED_BY_PLACE,
+        value: "by-place" as const,
+      },
+      {
+        name: "main ff2a10ef's wrapper, which quotes the option",
+        markers: UNLISTED_QUOTED,
+        value: "quoted" as const,
+      },
+    ]
+  );
   return {
     ...selectorsOf(
       table,
@@ -499,6 +517,7 @@ export function labelGhSelectors(checkout: string): GhSelectors {
       paneToken
     ),
     unservedOwner,
+    unlistedOption,
   };
 }
 
@@ -570,6 +589,48 @@ const OWNER_SETUP_ERROR: readonly Marker[] = [
   {
     file: GH_GO,
     text: 'return ghTarget{}, fmt.Errorf("the command names more than one owner, %s, so it sends no token; name one repository", strings.Join(listed, " and "))',
+  },
+];
+/** The wrapper since #4796 (bfc96213c): its parse refuses an option a command's help does not list
+ * by its place alone, never by its value (gh.go's cannotPlace and ghShown; since main's #5913 in
+ * internal/ghroute's route.go, `Shown`), long and short, before it routes the call. */
+const UNLISTED_BY_PLACE: readonly Marker[] = [
+  {
+    file: GH_GO,
+    text: 'return fmt.Errorf("cannot tell which repository the command targets: %s %s, so it sends no token; %s", name, why, advice)',
+    or: {
+      file: GHROUTE_ROUTE_GO,
+      text: 'return fmt.Errorf("cannot tell which repository the command targets: %s %s, so it sends no token; %s", name, why, advice)',
+    },
+  },
+  {
+    file: GH_GO,
+    text: `cannotPlace(ghShown(arg, "an option the command's help does not list"), "is given to "+leaf, api)`,
+    or: {
+      file: GHROUTE_ROUTE_GO,
+      text: `cannotPlace(Shown(arg, "an option the command's help does not list"), "is given to "+leaf, api)`,
+    },
+  },
+  {
+    file: GH_GO,
+    text: `cannotPlace(ghShown(arg, "a short option the command's help does not list"), "is given to "+leaf, api)`,
+    or: {
+      file: GHROUTE_ROUTE_GO,
+      text: `cannotPlace(Shown(arg, "a short option the command's help does not list"), "is given to "+leaf, api)`,
+    },
+  },
+];
+/** The wrapper of main ff2a10ef, until #4796: its parse refuses such an option quoting it whole
+ * (gh.go's cannotPlace, `%q`). */
+const UNLISTED_QUOTED: readonly Marker[] = [
+  {
+    file: GH_GO,
+    text: 'return fmt.Errorf("cannot tell which repository the command targets: %q %s, so it sends no token; %s", arg, why, advice)',
+  },
+  { file: GH_GO, text: `cannotPlace(arg, "is no option "+leaf+"'s help lists", api)` },
+  {
+    file: GH_GO,
+    text: `cannotPlace(arg, fmt.Sprintf("names -%c, which %s's help does not list", short, leaf), api)`,
   },
 ];
 

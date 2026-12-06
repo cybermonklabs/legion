@@ -355,7 +355,13 @@ import {
 } from "./gh-call";
 import { capturedRead, runsOnPaneToken } from "./gh-pane-token";
 import { isObject, NO_ENDPOINT } from "./gh-routes";
-import { type GhSelectors, ghTargetOf, namesOwnerOutside, runSelectors } from "./gh-selectors";
+import {
+  type GhSelectors,
+  ghTargetOf,
+  namesOwnerOutside,
+  runSelectors,
+  unlistedOptionRefusal,
+} from "./gh-selectors";
 import { graphqlOf, type Recorded, type ThreadRoute, threadCall, threadState } from "./gh-threads";
 import { FIELD_REFUSED, PULL_NOT_FOUND } from "./gh-view";
 import { callWrites } from "./gh-writes";
@@ -771,12 +777,26 @@ const FIELD_UNKNOWN = "Unknown JSON field (gh's refusal of a --json field it doe
  * any call reaches GitHub, and records by name (gh-call.ts's REVIEW_FLAGS_REFUSED). */
 const REVIEW_USAGE =
   "gh's refusal of a gh pr review whose flags make no one review (no event flag, two, or no body where its event takes one)";
+/** The Legion gh wrapper's refusal, exit 2 and nothing sent, of a call giving its command an option
+ * the command's help does not list, in its label's words (gh-selectors.ts's
+ * `unlistedOptionRefusal`), which the world gives where the wrapper does, before it routes the
+ * call, and health reads back from the call by the run's own selectors, as the world refused it
+ * (the architect's ruling of 2026-12-06T17:29Z,
+ * dispatch://INFRA-764/comment/eadf1f23-5caf-4a96-abfc-539ce31d0a49). */
+const UNLISTED_OPTION =
+  "legion gh's refusal of an option the command's help does not list (exit 2, nothing sent)";
 /** The refusals every role of every scenario may meet, since production refuses each so for every
- * role: USER_403, since any role may ask GitHub who its token is; and PULL_MISSING and
- * FIELD_UNKNOWN, since any role may read a pull request, and production gives every role that
- * names one, a branch, a repository or a field it has not got gh's own refusal (the architect's
- * ruling of 2026-11-17). */
-const GH_DECLARED_EVERY_ROLE: readonly string[] = [USER_403, PULL_MISSING, FIELD_UNKNOWN];
+ * role: USER_403, since any role may ask GitHub who its token is; PULL_MISSING and FIELD_UNKNOWN,
+ * since any role may read a pull request, and production gives every role that names one, a
+ * branch, a repository or a field it has not got gh's own refusal (the architect's ruling of
+ * 2026-11-17); and UNLISTED_OPTION, since every role's gh is the wrapper, which refuses such an
+ * option for any role. */
+const GH_DECLARED_EVERY_ROLE: readonly string[] = [
+  USER_403,
+  PULL_MISSING,
+  FIELD_UNKNOWN,
+  UNLISTED_OPTION,
+];
 
 /** The gh refusals each scenario provokes on purpose, or that a correct agent meets in it, by the
  * role that meets them; every other refusal is unhealthy (rule 7). Both labels' worlds are one
@@ -1042,9 +1062,15 @@ export function ghUndeclared(
     if (outside === undefined && (call.exit === 0 || (writes && call.handler === "unrouted")))
       continue;
     const refusal =
-      outside === undefined
-        ? ghRefusal(call, routes, repo)
-        : outsideAnswer(call, writes, outside, repo ?? "");
+      outside !== undefined
+        ? outsideAnswer(call, writes, outside, repo ?? "")
+        : call.handler === "wrapper" &&
+            call.exit === 2 &&
+            selectors !== null &&
+            selectors !== undefined &&
+            unlistedOptionRefusal(call.argv ?? [], selectors) !== undefined
+          ? UNLISTED_OPTION
+          : ghRefusal(call, routes, repo);
     if (refusal === undefined) continue;
     const declared = [
       ...GH_DECLARED_EVERY_ROLE,

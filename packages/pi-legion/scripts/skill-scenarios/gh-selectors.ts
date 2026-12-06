@@ -20,7 +20,9 @@
 // A kind or a quirk the table holds that this reading does not model (MODELLED) is refused when
 // the table is read, naming it, so a form the wrapper learns later fails the batch at services_up
 // and the pin in gh-standin.test.ts, label by label, rather than reaching a world that would answer
-// it otherwise than production. A call this reading cannot place (an option no help lists, an
+// it otherwise than production. A call giving its command an option the command's help does not
+// list is refused in the wrapper's own words (`unlistedOptionRefusal`). Any other call this reading
+// cannot place (an option whose help does not say whether it takes a value, one with no value, an
 // argument a usage has no room for, a value the wrapper refuses for another reason than its
 // owner) is not read at all: the world answers it as it answers any call, which is the stated
 // limit in packages/pi-envoy/scripts/README.md's rig section.
@@ -253,7 +255,16 @@ const Flag = z.object({
 type Flag = z.infer<typeof Flag>;
 
 /** One leaf of gh: its usage's arguments, whether it passes those after `--` on, its options by
- * long name and shorthand, whether it reads GH_REPO for its own repository, and its quirk. */
+ * long name and shorthand, whether it reads GH_REPO for its own repository, and its quirk. And
+ * `wholeHelp`, whether its options are read from a help the label saves for that leaf, whole as
+ * gh prints it, where every option gh takes is listed; a leaf read from gh's reference with its
+ * nearest group's options can lack one gh lists (the saved help of `gh variable` shows no
+ * inherited `-R`), so the world refuses no option of it as one its help does not list
+ * (`unlistedOptionRefusal`). Measured on 2026-12-06 against `gh <leaf> --help` in an INFRA issue
+ * pod (gh 2.98.0): of this checkout's 197 leaves, each of the 57 read from a saved help listed
+ * every option live help did, and 21 of the 140 read from the reference lacked one (`-R` of 20,
+ * `--label` of `gh alias import`). Absent in the selectors of a run written before the rig read
+ * it. */
 const Leaf = z.object({
   slots: z.array(Slot),
   passthrough: z.boolean(),
@@ -264,6 +275,7 @@ const Leaf = z.object({
   readsRepositoryNumber: z.boolean(),
   pullRequestFinder: z.boolean(),
   targetOption: z.string(),
+  wholeHelp: z.boolean().optional(),
 });
 type Leaf = z.infer<typeof Leaf>;
 
@@ -274,6 +286,15 @@ type Leaf = z.infer<typeof Leaf>;
 export const UnservedOwner = z.enum(["one-line", "setup-error"]);
 export type UnservedOwner = z.infer<typeof UnservedOwner>;
 
+/** In which words a label's Legion gh wrapper refuses a call that gives a command an option its
+ * help does not list (`unlistedOptionRefusal`), read off the label's source by daemon-pane.ts's
+ * `labelGhSelectors`: `by-place`, main's since #4796, which names the option by its place alone
+ * (`an option the command's help does not list is given to `gh pr comment``); `quoted`, main
+ * ff2a10ef's to #4796's parent, which quotes it (`"--jq" is no option `gh pr comment`'s help
+ * lists`). */
+export const UnlistedOption = z.enum(["by-place", "quoted"]);
+export type UnlistedOption = z.infer<typeof UnlistedOption>;
+
 /** A label's selectors: every command of its gh, a group or a leaf, by its path's words joined
  * by a space; every cobra alias its helps list, by its spelling, the path it stands for; the
  * wrapper's patterns of a value, OWNER/REPO#N's only where its wrapper declares it
@@ -281,8 +302,9 @@ export type UnservedOwner = z.infer<typeof UnservedOwner>;
  * owners it holds no directory for with the pane's own GH_CONFIG_DIR rather than refusing it
  * (main's since #4035, read off the label's source by daemon-pane.ts's `labelGhSelectors`), its
  * grammar of such a call (`paneToken`, gh-pane-token.ts); absent for a wrapper that refuses every
- * such call, main's before #4035. And the shape of the wrapper's refusal of such an owner
- * (`unservedOwner`), which the selectors of a run written before the rig read it do not hold.
+ * such call, main's before #4035. And the shapes of the wrapper's refusal of such an owner
+ * (`unservedOwner`) and of an option a command's help does not list (`unlistedOption`), which the
+ * selectors of a run written before the rig read each do not hold.
  * This is the file rig.sh writes into a run (RUN_SELECTORS). */
 export const GhSelectors = z.object({
   groups: z.array(z.string()),
@@ -297,6 +319,7 @@ export const GhSelectors = z.object({
   }),
   paneToken: ReadGrammar.optional(),
   unservedOwner: UnservedOwner.optional(),
+  unlistedOption: UnlistedOption.optional(),
 });
 export type GhSelectors = z.infer<typeof GhSelectors>;
 
@@ -661,6 +684,7 @@ export function selectorsOf(
       // gh_help.go's quirkOf: every pr leaf reads a URL through gh's pr finder.
       pullRequestFinder: quirk.pullRequestFinder === "true" || section.path[0] === "pr",
       targetOption: quirk.targetOption ?? "",
+      wholeHelp: help !== section,
     };
   }
   return {
@@ -688,9 +712,19 @@ export interface GhTarget {
   readonly repo: string;
 }
 
-/** The wrapper's refusal of an argument it cannot place, which this reading does not model: the
- * call is not read (`ghTargetOf` answers undefined). */
-class Unplaced extends Error {}
+/** The wrapper's refusal of an argument it cannot place: the call is not read (`ghTargetOf`
+ * answers undefined). `unlisted` is the option it is, where the command's help does not list it
+ * (`unlistedOptionRefusal`, the one such refusal the world gives): the argument as written, and
+ * for a short option the one letter of it no option takes; for every other reason it is undefined,
+ * a refusal this reading does not model. */
+class Unplaced extends Error {
+  constructor(
+    message: string,
+    readonly unlisted?: { readonly arg: string; readonly short?: string }
+  ) {
+    super(message);
+  }
+}
 
 /** A leaf's arguments as pflag reads them (gh.go's ghCommand.parse): its positional arguments,
  * the values of its options by long name, and whether it only prints its help. */
@@ -730,7 +764,8 @@ function parseArgs(leaf: Leaf, args: readonly string[]): Parsed {
       const name = equals < 0 ? arg.slice(2) : arg.slice(2, equals);
       let value: string | undefined = equals < 0 ? undefined : arg.slice(equals + 1);
       const flag = leaf.flags[name];
-      if (flag === undefined || flag.uncertain) throw new Unplaced(arg);
+      if (flag === undefined) throw new Unplaced(arg, { arg });
+      if (flag.uncertain) throw new Unplaced(arg);
       if (value === undefined) {
         if (!flag.value) value = "true";
         else if (flag.optional) value = undefined;
@@ -749,7 +784,7 @@ function parseArgs(leaf: Leaf, args: readonly string[]): Parsed {
             parsed.help = true;
             return parsed;
           }
-          throw new Unplaced(arg);
+          throw new Unplaced(arg, { arg, short });
         }
         const flag = leaf.flags[name];
         if (flag === undefined || flag.uncertain) throw new Unplaced(arg);
@@ -931,32 +966,14 @@ function isWebURL(value: string): boolean {
   }
 }
 
-/** What the Legion gh wrapper reads of `argv` (gh's arguments, without `gh`) under `env` by the
- * label's `selectors` (gh.go's ghTargetOf): the owners every selector names and the one
- * repository they name, the command's own repository among them where gh resolves it, GH_REPO's
- * for a leaf that reads it. The working directory's git remotes are not read: a world's workspace's
- * origin, and the reviewer's own clone's `github`, name the world's repository (rig.sh's
- * fixture_workspace and review_clone), which GH_REPO, the one gh reads before any remote, names
- * too in every worker pane. Undefined for a call
- * naming no leaf, one that only prints help or a version, and one this cannot place, which the
- * wrapper refuses for some other reason than its owner (`Unplaced`). */
-export function ghTargetOf(
+/** The leaf `argv` names, by the label's `selectors`: its path (an alias resolved to the path it
+ * stands for), its reading, and the arguments it parses, -R and --help given before its name
+ * among them. Undefined for a call naming no leaf, one asking for gh's version or help before it,
+ * and one giving another option before it. */
+function leafCall(
   argv: readonly string[],
-  selectors: GhSelectors,
-  env: Readonly<Record<string, string | undefined>>
-): GhTarget | undefined {
-  return ghCallOf(argv, selectors, env)?.target;
-}
-
-/** `ghTargetOf`'s reading of a call, with the path of the leaf its words resolved to and whether
- * the wrapper reads the working directory's git remotes for it (gh_selectors.go's
- * fromWorkingDirectory), which in a world name the world's repository (`ghTargetOf`), which
- * gh-pane-token.ts's `runsOnPaneToken` reads a call by. */
-export function ghCallOf(
-  argv: readonly string[],
-  selectors: GhSelectors,
-  env: Readonly<Record<string, string | undefined>>
-): { target: GhTarget; path: readonly string[]; remotes: boolean } | undefined {
+  selectors: GhSelectors
+): { leafPath: string[]; leaf: Leaf; rest: string[] } | undefined {
   const rest: string[] = [];
   let leafPath: string[] = [];
   let leaf: Leaf | undefined;
@@ -984,7 +1001,108 @@ export function ghCallOf(
       else if (!selectors.groups.includes(named)) return undefined;
     }
   }
-  if (leaf === undefined) return undefined;
+  return leaf === undefined ? undefined : { leafPath, leaf, rest };
+}
+
+/** Go's strconv.Quote of `text` as far as a command line holds it: `"` and `\` escaped, each
+ * control character as Go writes it, every other character as it is. */
+function goQuote(text: string): string {
+  const named: Record<string, string> = {
+    "\u0007": "\\a",
+    "\b": "\\b",
+    "\f": "\\f",
+    "\n": "\\n",
+    "\r": "\\r",
+    "\t": "\\t",
+    "\v": "\\v",
+  };
+  const quoted = [...text].map((char) => {
+    if (char === '"' || char === "\\") return `\\${char}`;
+    const code = char.codePointAt(0) ?? 0;
+    if (code >= 0x20 && code !== 0x7f) return char;
+    return named[char] ?? `\\x${code.toString(16).padStart(2, "0")}`;
+  });
+  return `"${quoted.join("")}"`;
+}
+
+/** The line the Legion gh wrapper prints on stderr, refusing with exit 2 and sending nothing, a
+ * call whose command its help names (a leaf of `selectors`) and whose first argument the wrapper
+ * cannot place is an option that help does not list, long or short (route.go's ghCommand.parse
+ * and cannotPlace), in the words of the label's wrapper (GhSelectors' `unlistedOption`, read off
+ * its source); undefined for every other call: one whose first such argument the wrapper refuses
+ * for another reason (an option whose help does not say whether it takes a value, one with no
+ * value), which this reading does not model; one of a leaf whose options the label saves no whole
+ * help of (Leaf's `wholeHelp`), whose list can lack an option gh takes; and every call under
+ * selectors that hold no such words.
+ * Measured with legion gh (gh 2.98.0) from an INFRA issue pod on 2026-12-06 between 17:29Z and
+ * 17:33Z, each exit 2 with nothing on stdout: `gh pr comment 999999999 --repo
+ * cybermonklabs/legion --body probe --jq .`, and the same with `-R` and `--jq` before `--body`,
+ * printed `legion gh: cannot tell which repository the command targets: an option the command's
+ * help does not list is given to `gh pr comment`, so it sends no token; pass -R <owner>/<repo>`;
+ * `-Z` in place of `--jq` the same with "a short option"; and `gh api repos/cybermonklabs/legion
+ * --bogus` the same naming `gh api`, its advice "name it in the endpoint,
+ * repos/<owner>/<repo>/…". Round 52's a736b4b0e72f, an implementer, gave `gh pr comment` a
+ * `--jq`, which the world answered its 404 for a write it does not model. */
+export function unlistedOptionRefusal(
+  argv: readonly string[],
+  selectors: GhSelectors
+): string | undefined {
+  const shape = selectors.unlistedOption;
+  const call = shape === undefined ? undefined : leafCall(argv, selectors);
+  if (call?.leaf.wholeHelp !== true) return undefined;
+  let unlisted: Unplaced["unlisted"];
+  try {
+    parseArgs(call.leaf, call.rest);
+    return undefined;
+  } catch (error) {
+    if (!(error instanceof Unplaced)) throw error;
+    unlisted = error.unlisted;
+  }
+  if (unlisted === undefined) return undefined;
+  const command = call.leafPath.join(" ");
+  const leaf = `\`gh ${command}\``;
+  const what =
+    shape === "by-place"
+      ? `${unlisted.short === undefined ? "an option" : "a short option"} the command's help does not list is given to ${leaf}`
+      : unlisted.short === undefined
+        ? `${goQuote(unlisted.arg)} is no option ${leaf}'s help lists`
+        : `${goQuote(unlisted.arg)} names -${unlisted.short}, which ${leaf}'s help does not list`;
+  const advice =
+    command === "api"
+      ? "name it in the endpoint, repos/<owner>/<repo>/…"
+      : "pass -R <owner>/<repo>";
+  return `legion gh: cannot tell which repository the command targets: ${what}, so it sends no token; ${advice}\n`;
+}
+
+/** What the Legion gh wrapper reads of `argv` (gh's arguments, without `gh`) under `env` by the
+ * label's `selectors` (gh.go's ghTargetOf): the owners every selector names and the one
+ * repository they name, the command's own repository among them where gh resolves it, GH_REPO's
+ * for a leaf that reads it. The working directory's git remotes are not read: a world's workspace's
+ * origin, and the reviewer's own clone's `github`, name the world's repository (rig.sh's
+ * fixture_workspace and review_clone), which GH_REPO, the one gh reads before any remote, names
+ * too in every worker pane. Undefined for a call
+ * naming no leaf, one that only prints help or a version, and one this cannot place, which the
+ * wrapper refuses for some other reason than its owner (`Unplaced`). */
+export function ghTargetOf(
+  argv: readonly string[],
+  selectors: GhSelectors,
+  env: Readonly<Record<string, string | undefined>>
+): GhTarget | undefined {
+  return ghCallOf(argv, selectors, env)?.target;
+}
+
+/** `ghTargetOf`'s reading of a call, with the path of the leaf its words resolved to and whether
+ * the wrapper reads the working directory's git remotes for it (gh_selectors.go's
+ * fromWorkingDirectory), which in a world name the world's repository (`ghTargetOf`), which
+ * gh-pane-token.ts's `runsOnPaneToken` reads a call by. */
+export function ghCallOf(
+  argv: readonly string[],
+  selectors: GhSelectors,
+  env: Readonly<Record<string, string | undefined>>
+): { target: GhTarget; path: readonly string[]; remotes: boolean } | undefined {
+  const call = leafCall(argv, selectors);
+  if (call === undefined) return undefined;
+  const { leaf, leafPath, rest } = call;
   const patterns = {
     placeholder: new RegExp(selectors.patterns.ghPlaceholder),
     qualifier: new RegExp(selectors.patterns.ghQualifier),

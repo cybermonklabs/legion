@@ -883,10 +883,12 @@ pull request, a branch, a repository or a `--json` field GitHub or gh has not go
 Legion gh wrapper's refusal, exit 2, of a call naming a repository whose owner is outside the
 project, and the world's 404 to a read of such an owner's repository that the label's wrapper runs
 on the pane's own token (`OWNER_UNHELD`, below), and for the reviewer gh's refusal of a `gh pr
-review` whose flags make no one review (`REVIEW_USAGE`); a read of a path GitHub serves no
-endpoint at that `gh-routes.ts`'s `UNSERVED_ROUTES` declares, recorded `no endpoint`, got
-GitHub's own 404 and is no refusal, each path with its run and production's read of it in
-`gh-route-evidence.ts`'s `UNSERVED_EVIDENCE`; the world answers
+review` whose flags make no one review (`REVIEW_USAGE`); the wrapper's refusal, exit 2 and
+nothing sent, of a call giving its command an option the command's help does not list, in its
+label's words (`gh-selectors.ts`'s `unlistedOptionRefusal`), is, for every role; a read of a path
+GitHub serves no endpoint at that `gh-routes.ts`'s `UNSERVED_ROUTES` declares, recorded `no
+endpoint`, got GitHub's own 404 and is no refusal, each path with its run and production's read
+of it in `gh-route-evidence.ts`'s `UNSERVED_EVIDENCE`; the world answers
 every `gh` read either label's role texts name, which `gh-routes.ts`'s `WORLD_ROUTES` lists, each
 route no text names with its evidence in `gh-route-evidence.ts`); no `gh` write (a GraphQL mutation,
 a `gh api` call sent
@@ -2560,14 +2562,21 @@ Stated limits, each known and kept so:
   in front of the world's `gh` (measured at about 5.6 minutes of build a label).
 - A behaviour of the Legion gh wrapper that its selector table does not describe is not modelled:
   a gh alias or an extension, a set `GH_TOKEN`, `GITHUB_TOKEN` or `GH_HOST`, an option or an
-  argument the wrapper cannot place, the working directory's git remotes (a world's workspace's
+  argument the wrapper cannot place for another reason than an option the command's help does not
+  list (an option whose help does not say whether it takes a value, one with no value, an argument
+  a usage has no room for), the working directory's git remotes (a world's workspace's
   origin, and the reviewer's clone's `github`, name the world's repository, and the world's gh
   reads the repository from the pane's `GH_REPO`, never from a remote; a call for which the
   wrapper would read them is read as naming the world's owner, so the world runs none of them on
   the pane's token), and an option gh's help
   gives a command that the label's saved help does not show (`gh variable list -R`: no saved help
   shows that group's inherited `-R`). The world then answers such a call otherwise than
-  production, health calls the run unhealthy, and the run is replaced.
+  production, health calls the run unhealthy, and the run is replaced. An option the command's
+  help does not list is refused as the label's wrapper refuses it, exit 2, nothing sent, in its
+  label's words read off its source, only for a command the label saves a whole help of, since
+  a help pieced from gh's reference can lack an option gh takes: measured on 2026-12-06, each of
+  the 57 commands with a saved help listed every option live help did, and 21 of the 140 others
+  lacked one.
 - Nor are the wrapper's refusals of a command, an option or a working directory whole, which it
   holds outside its selector table (`gh.go`'s `ghRefusedCommands` and `ghRefusedOptions`,
   `gh_gitconfig.go`'s `ghRepoGitConfigRefusal`, main's since #4424, fdce4e94d2): `gh agent-task`,
