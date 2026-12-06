@@ -1,25 +1,23 @@
 #!/usr/bin/env bash
 # The negative control's own reading: all eight installs with nowhere to go must have failed, and
-# each must have failed in its own time rather than being ended by the runner at its
-# `timeout-minutes`, which leaves the same outcome behind.
+# each must have failed in its own time rather than being ended by its step's bound, which leaves
+# the same outcome behind.
 #
-# Who runs it: the step "Check all eight installs with nowhere to go failed, and failed in their
-# own time" of .github/workflows/ci-job-tool-fallback.yaml's tool-fallback job;
+# Who runs it: the x86_64 tool fallback proof, .github/ci/jobs/tool-fallback.test.sh, after its
+# eight installs with nowhere to go;
 # .github/ci-notes/ci-job-tool-fallback.md#why-the-control-step-reads-the-clock-as-well says
 # why the clock is read here at all. It takes no argument and reads the sixteen variables the
-# step's `env:` map sets: CRANE, CHANGIE, JJ, BUN, ELAN, UV, PULUMI_DOCKER and
-# PULUMI_CLI, the `outcome` of each install with nowhere to go, and the same names with `_AT`
-# appended, the whole number of seconds each mark step wrote. The job checks out this repository
-# in its first step, so this script and the rig it reads the bound from are
-# both in the checkout when the step runs.
+# harness's step sets: CRANE, CHANGIE, JJ, BUN, ELAN, UV, PULUMI_DOCKER and PULUMI_CLI, the
+# outcome of each install with nowhere to go, and the same names with `_AT` appended, the whole
+# number of seconds the harness read before each of those installs began. It runs from the root
+# of the copy of that target's files, which holds this script and the rig it reads the bound from.
 #
 # Run from the repository root: .github/scripts/tool-fallback-nowhere-controls.sh
-# CI runs it in ci-job-tool-fallback.yaml's tool-fallback job, at the step "Check all eight
-# installs with nowhere to go failed, and failed in their own time".
+# CI runs it in //.github/ci/jobs:tool_fallback_test.
 set -euo pipefail
 
-echo "a merge base from before this change reads none of the CI_TOOLS_* seams, so each of these installs has the one source it always had: the release asset this fault holds for crane, changie, jj, bun, elan and uv, and get.pulumi.com, which this job does not fault, behind the dead proxy the pulumi step carries for that reason"
-echo "a base that reads the seams is sent by the dead ports above to something nothing listens on; the docker provider plugin has no action at the original merge base, so it uses the head's action with a dead port for its second source and fails for the same reason"
+echo "each of these installs runs this tree's action with its primary behind the fault, or, for the Pulumi CLI, whose primary get.pulumi.com this proof does not fault, behind the dead proxy the pulumi step carries for that reason"
+echo "and its second source on a dead port that nothing listens on, so it has nowhere to go and must fail"
 wrong=""
 for pair in "crane:$CRANE" "changie:$CHANGIE" "jj:$JJ" "bun:$BUN" "elan:$ELAN" "uv:$UV" "pulumi-docker:$PULUMI_DOCKER" "pulumi-cli:$PULUMI_CLI"; do
   echo "  the install with nowhere to go for ${pair%%:*} ended in ${pair#*:}"
@@ -66,7 +64,7 @@ for pair in "crane:$CRANE_AT" "changie:$CHANGIE_AT" "jj:$JJ_AT" "bun:$BUN_AT" "e
   esac
 done
 if [ -n "$unreadable" ]; then
-  echo "::error::the mark of the install with nowhere to go for$unreadable holds no whole number of seconds, so this step cannot tell how long that install took, and that reading is the one thing that tells an install the runner ended at its own timeout-minutes from an install that failed for the reason this control names; the mark is one echo into \$GITHUB_OUTPUT by the step before that install, so read this job's step record for it" >&2
+  echo "::error::the mark of the install with nowhere to go for$unreadable holds no whole number of seconds, so this step cannot tell how long that install took, and that reading is the one thing that tells an install its step's bound ended from an install that failed for the reason this control names; the mark is the harness's own reading of the clock before that install, so read .github/ci/jobs/tool-fallback.test.sh for it" >&2
   exit 1
 fi
 for pair in "crane:$CRANE_AT" "changie:$CHANGIE_AT" "jj:$JJ_AT" "bun:$BUN_AT" "elan:$ELAN_AT" "uv:$UV_AT" "pulumi-docker:$PULUMI_DOCKER_AT" "pulumi-cli:$PULUMI_CLI_AT" "this check:$(date +%s)"; do
@@ -78,6 +76,6 @@ for pair in "crane:$CRANE_AT" "changie:$CHANGIE_AT" "jj:$JJ_AT" "bun:$BUN_AT" "e
   previous=$pair
 done
 if [ -n "$slow" ]; then
-  echo "::error::the install with nowhere to go for$slow took ${bound} seconds or more, which no timed install does, so the runner ended that step at its own timeout-minutes rather than the step failing for the reason this control names: a step the runner ends leaves outcome=failure behind it, which the test above accepts, so the wall time is the only reading that tells the two apart; read the step record of this job (gh api repos/<owner>/<repo>/actions/jobs/<id> --jq .steps[]) for the step that ran to its bound, and its log for 'The action has timed out.'" >&2
+  echo "::error::the install with nowhere to go for$slow took ${bound} seconds or more, which no timed install does, so its step's bound ended it rather than the step failing for the reason this control names: a step its bound ends leaves outcome=failure behind it, which the test above accepts, so the wall time is the only reading that tells the two apart; read the harness's log for the step that exited 124 (timeout(1), .github/ci/jobs/steps.sh)" >&2
   exit 1
 fi

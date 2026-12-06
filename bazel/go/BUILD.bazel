@@ -13,3 +13,10 @@ exports_files(
     ["contract-order-status.sh"],
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
+
+# The src of every go_test_report target (defs.bzl), in the BUILD file of each package that has one.
+# keep
+exports_files(
+    ["test-report.sh"],
+    visibility = ["//visibility:public"],
+)

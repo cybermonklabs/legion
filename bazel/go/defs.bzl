@@ -16,6 +16,9 @@ that fetches at its own run time, also holds its own marker of @cache_fetch_dril
 where it names none, its module's (go_tools: every test of packages/daemon holds the gh, jj, tmux,
 Oh My Pi and uv it drives).
 
+go_test_report is a part of a go_test whose verdict also rests on a report over the events of its
+run (the store-form backend count of packages/envoy/scripts/backend-count.sh).
+
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
 
@@ -25,6 +28,7 @@ load(
     _go_library = "go_library",
     _go_test = "go_test",
 )
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/fetch:defs.bzl", "fetch_marker")
 load("//bazel/tools:defs.bzl", "go_tools", "tool_attributes")
 load("//bazel/sh:defs.bzl", "step_test")
@@ -100,6 +104,68 @@ def go_test_part(name, of, args, data = None, **kwargs):
         _go_test(data = inherited + fetch_marker(name), **common)
     else:
         go_test(data = data, **common)
+
+# What a go_test_report takes from `of` unless it gives its own: what its run reads from the runner,
+# and how long and where it may run, as a part does (x_defs and gc_goopts shape a build, and a
+# report builds nothing).
+_REPORT_INHERITS = ["env", "env_inherit", "size", "timeout", "tags"]
+
+def go_test_report(name, of, tests, report, report_args = [], data = [], **kwargs):
+    """A part of the go_test `of` written before it in this package whose verdict also rests on a
+    report over its events: `of`'s own binary run with the `-test.run` of `tests`, as a
+    go_test_part runs them, its output made go test -json events, and `report` run over them,
+    `<report> --report <events> [<report_args>...]` (bazel/go/test-report.sh). It fails where a
+    test failed or the report did. `of` passes the complementary `-test.skip`, as it does for a
+    part, and .github/scripts/go_name_lists.py holds the pair as it holds a part's.
+
+    It runs `of`'s binary and builds none of its own. It holds `of`, and so `of`'s data, in its
+    data, beside `report`, `data`, the go whose test2json makes the events (the `go` tool of
+    bazel/tools/defs.bzl), //:bazel_pins and its own fetch marker, and it takes `of`'s env,
+    env_inherit, size, timeout and tags unless it gives its own. A go_test whose env names tools
+    of its own (bazel/tools/defs.bzl) is refused: its variables hold runfiles paths of labels this
+    target would have to hold as well.
+
+    Args:
+      name: the target's name.
+      of: the go_test whose binary runs, written before it in this package.
+      tests: the top-level tests it runs.
+      report: the script that reads the events.
+      report_args: the report's arguments after the events.
+      data: what the report reads beside them.
+      **kwargs: passed to sh_test.
+    """
+    base = native.existing_rule(of)
+    if not base or not base.get("embed"):
+        fail("go_test_report %s: no go_test %s that embeds its package's library is written before it in this package" % (name, of))
+    library = native.existing_rule(base["embed"][0].split(":")[-1])
+    if not library or not library.get("importpath"):
+        fail("go_test_report %s: %s embeds %s, which is no go_library of this package with an importpath" % (name, of, base["embed"][0]))
+    for attr in _REPORT_INHERITS:
+        if attr not in kwargs and base.get(attr):
+            kwargs[attr] = base[attr]
+    env = dict(kwargs.pop("env", {}))
+    for variable in env:
+        if variable.startswith("LEGION_TOOL_"):
+            fail("go_test_report %s: %s's env names its tools (%s), which a report does not hold" % (name, of, variable))
+    held = tool_attributes(["go"])
+    env.update(held.env)
+    sh_test(
+        name = name,
+        srcs = ["//bazel/go:test-report.sh"],
+        args = [
+            "--binary",
+            "$(rootpath :%s)" % of,
+            "--package",
+            library["importpath"],
+            "-test.run",
+            anchored(tests),
+            "--",
+            "$(rootpath %s)" % report,
+        ] + report_args,
+        data = [":" + of, report] + data + held.data + ["//:bazel_pins"] + fetch_marker(name),
+        env = env,
+        **kwargs
+    )
 
 def go_vet_darwin(name, data = [], tags = []):
     """The darwin vet of the Go module whose root is this package.

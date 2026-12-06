@@ -1,31 +1,36 @@
 # Notes for the tool fallback proof's steps
 
-The derivations and the history of `.github/workflows/ci-job-tool-fallback.yaml`, which points
-into this file. Each `# why:` line of that workflow names the section below that holds the
-derivation or the record its step, its job or its key rests on, and the sections stand in the
-order their comment blocks stood in the workflow file. A value's own arithmetic stays beside the
-value, and a comment inside a `run:` body stays beside its command, in the script that body is
-now in.
-In the text moved here, "this file" refers to the workflow,
-`.github/workflows/ci-job-tool-fallback.yaml`.
+The derivations and the history of the steps of the tool-fallback job of
+`.github/workflows/ci-job-tool-fallback.yaml`, a file that is gone: those steps run in
+`//.github/ci/jobs:tool_fallback_test` now (`.github/ci/jobs/tool-fallback.test.sh`), and the
+steps of the two jobs of `ci-job-tool-fallback-arm.yaml` in `:tool_fallback_arm_test`
+(`.github/ci/jobs/tool-fallback-arm.test.sh`).
+Each `# why:` line of the x86_64 harness names the section below that holds the derivation or the
+record its step rests on, and the sections stand in the order its steps run. A value's own
+arithmetic stays beside the value, and a comment inside a step's body stays beside its command, in
+the script that body is in.
+In this text "this job" is a run of a harness, whose steps run as a runner ran the job's
+(`.github/ci/jobs/steps.sh`), each install action whole (`.github/ci/jobs/composite-action.test.py`),
+and .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
+says what the proof is and why it is permanent.
 
-## The steps of ci.yaml's tool-fallback job, in a file of their own
-
-The steps of ci.yaml's tool-fallback job, in a file of its own.
-ci.yaml's job of the same id calls this file, and that caller keeps `needs: [changes, ci-images]`
-and the whole `if:` that decides whether these steps run, so this file carries no `if:` of its
-own. The notes on that job,
-.github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red,
-say what the proof is and why it is permanent.
-
-The split keeps this job's steps out of ci.yaml: on a pull request a change to this file runs
-this job whole, beside tool-fallback-arm and the jobs whose targets read every workflow file
-(test, ci-filters, envoy-go-build), while a change to ci.yaml runs every job whole.
-
-The job id here is the one ci.yaml calls this file under, and it has to stay: a composite
-action reads `github.job` as the id of the job that called it, and .github/actions/setup-bun
-passes no-cache for every job whose id starts with `tool-fallback`, which is what keeps every
-case of this job a reading of an install rather than of the Actions cache.
+A run of the targets departs from the jobs' steps in these, each because a Bazel test cannot do
+what the step did, or because what the step read is gone:
+- no merge base is checked out: the negative control installs with this tree's actions, whose dead
+  ports leave each install nowhere to go by themselves
+  (#the-negative-control-and-why-it-does-not-expire);
+- the docker provider plugin's install is the one command install-docker-plugin ran,
+  `ci_tools_fetch pulumi-docker`, since that action left with the jobs that called it, and the
+  gotestsum rows and their four cases left with the install-gotestsum action and the rows
+  themselves;
+- setup-bazel runs with `restore-cache: "false"`: its Actions cache restores are no install, and
+  no Bazel test reaches the Actions cache;
+- oven-sh/setup-bun, the Node action .github/actions/setup-bun pins, runs as a stand-in that keeps
+  a Bun of the pinned version already installed and otherwise downloads the release asset that
+  action downloads, and that reads no Actions cache;
+- install-jj's mise reads GitHub's API with no token, since a Bazel test holds none;
+- the machine watch (`.github/scripts/disk_watch.py`), a sampler that gated nothing, and the ci-ok
+  report left with the jobs.
 
 ## The job's budget, and the bound every install step carries
 
@@ -121,17 +126,13 @@ out.`; and the `outcome=failure` the caller's later steps read was measured in j
 129872208213, where a later step printed `steps.<id>.outcome`. The runner is about
 twelve seconds late, so a bound is a ceiling and not a stopwatch.
 
-## Why the merge base is checked out
-
-The merge base, for the negative control the seven `base-*` steps run: a second tree of this same repository,
-whose seven installs that control drives with nowhere left to go.
-.github/ci-notes/ci-job-tool-fallback.md#the-negative-control-and-why-it-does-not-expire
-says what keeps this checkout here.
-On a pull request it is the event's `base.sha`.
-On a merge group it is main's commit under the group, which the step before the checkout finds
-with .github/scripts/edited-migrations-base.sh, and not the event's `base_sha`, the head of the
-group ahead: every step that checks a merge group's change against a base reads that one commit
-(.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+THE TARGETS CARRY BAZEL'S `long` TIMEOUT, 900 s, in place of the job's 22 minutes: the job's
+steps took 284 s on a runner (job 129885098900), and the x86_64 harness took 252.5 s in an
+issue pod of two shared CPUs (its blob check read every row there but the two bazel-remote rows,
+whose copies the package did not hold yet), so 900 s is more than three times either.
+Each install step keeps the eleven minutes as its `--timeout 660`, which
+`.github/ci/jobs/steps.sh` hands timeout(1); a step that bound ends exits 124 and leaves the
+outcome `failure`, as a step the runner ended did.
 
 ## Why the package's blob is read for every mirrored row
 
@@ -151,24 +152,6 @@ Each row beside the two call sites that read its digest: the line of the manifes
 holds the literal, and what reads that row in an action or in the rig.
 One literal is what both paths are held to, and this is the evidence of it — there is no
 second digest in an action to read it out of, which is the point.
-
-## What the machine watch records, and what it cannot show
-
-What the machine had, every second from here to the report of the `Report what this job ran on` step: free disk, the memory
-the kernel reports available, and the one-minute load, one line per second, then the
-worst each of them reached (.github/scripts/disk_watch.py, which envoy-smoke drives
-around its live-tests step and which prints the series there too).
-The job record times every step boundary, so a reader lines any step of this job up
-against the second it ran in. That is what this job could not answer on 2026-11-10,
-when one of its runs lost its hosted runner and GitHub's annotation named starvation of
-CPU or memory as one of three causes (dispatch://INFRA-2605).
-WHAT IT DOES NOT SHOW is the loss itself: a runner that stops answering stores no log at
-all, so the series ends where the log ends and says nothing about the second after it.
-It is the headroom of every run that does store a log, and the reading for a command
-that hangs while the runner is alive.
-It starts before the fault, so the two tools `start` asks to name a directory are not
-routed through a proxy that refuses them. The report prints and never fails the job:
-this is the measurement, not a new gate.
 
 ## Case 5 of 18, and why it runs before the fault
 
@@ -246,66 +229,52 @@ The fault, and the routing of every later step through it, in one step: the rig 
 .github/scripts/ci-fault-proxy.py over the release hosts its own FAULT_HOSTS names, and
 writes the four spellings of the two proxy variables and the two emptied bypass lists
 to $GITHUB_ENV itself. Those hosts and those variables are written there and in no step
-of this file, so a release host that moves again is one edit in one place.
-The runner resolves and downloads an action with its own environment rather than a
-step's, so every action this job uses is already on disk when the fault starts, and the
-fault is met only by what an action fetches.
+of the harness, so a release host that moves again is one edit in one place.
+Every action this job uses is a file of the target's own, already on disk when the fault
+starts, so the fault is met only by what an action fetches.
 
 ## The negative control, and why it does not expire
 
-The negative control, under the same fault: eight installs with nowhere to go. Seven
-use the merge base's actions, with a dead port for their second source or proxy.
-The docker provider plugin uses the head's action because the original merge base has
-no such action. It has its second source on a dead port. All eight must fail.
-What it asserts is a property of this change and not a fact about history: an install
-whose primary meets the fault and whose second source cannot be reached fails. That is
-what makes the passes of the head's own installs a reading of the second source rather than of a cache, of a
-tool the runner image already carries, or of a proxy that let the asset through.
-The merge base's seven fail for two reasons, and which one is each install's depends on
-whether that install already read the helper there. Its crane, changie, jj and Bun do,
-so their primary meets the fault and the ghcr and npm seams send them to a dead port.
-Its elan, uv and Pulumi CLI read no seam at all, each being a `curl` of its own: elan's
-and uv's one source is the release asset this fault holds, and the CLI's is
-get.pulumi.com, which this fault does not hold, so that step carries a dead proxy of its
-own instead.
-Once this change is on main the base is this tree. The fault and the dead ports
-still leave the eight installs with no reachable source.
-A control that leaned on the merge base having one source each would expire the day this
-change lands on main: the base would then be this tree, each primary would meet the
-fault, each second source would reach the real ghcr — whose blobs redirect to
-pkg-containers.githubusercontent.com, which this fault leaves alone on purpose — or the
-real npm, PyPI or get.pulumi.com, every one of them would succeed, and this step would
-fail every pull request and merge group that selects this job. On a workflow_dispatch
-the `ref:` of the `Check out the merge base the negative control installs from` step falls through to github.sha, the head itself, so that control is wrong
-already.
+The negative control, under the same fault: eight installs with nowhere to go, each through this
+tree's own action (the docker provider plugin's through the one command its action ran), with a
+dead port for its second source or, for the Pulumi CLI, for its proxy. All eight must fail.
+What it asserts is a property of this tree and not a fact about history: an install whose primary
+meets the fault and whose second source cannot be reached fails. That is what makes the passes
+of the head's own installs a reading of the second source rather than of a cache, of a tool the
+runner image already carries, or of a proxy that let the asset through.
+Crane, changie, jj and Bun read their second sources through the ghcr and npm seams, which the
+control sends to a dead port; elan's is the ghcr copy too; uv's is PyPI, through
+CI_TOOLS_URL_BASE, and so is the docker provider plugin's get.pulumi.com; and the Pulumi CLI's
+primary is get.pulumi.com, which this fault does not hold, so that step carries a dead proxy of
+its own, which takes its second source, the release asset, with it.
+The job checked out the merge base and ran seven of these installs with its actions, while the
+base held installs that read no seam, and it said then that once the change was on main the dead
+ports would drive the control by themselves, as they do here.
+A control that leaned on the merge base having one source each would have expired the day that
+change landed on main: the base would then be this tree, each primary would meet the fault, each
+second source would reach the real ghcr — whose blobs redirect to
+pkg-containers.githubusercontent.com, which this fault leaves alone on purpose — or the real npm,
+PyPI or get.pulumi.com, and every one of them would succeed.
 A dead port rather than a manifest with its `second_source` rows deleted: a row with no
 second source makes ci_tools__second_source refuse the empty field, so the install would
 fail for the wrong reason — it would prove the helper rejects an empty field, not that
 the install had nowhere to go, and a negative control must fail for the reason the check
-names. A base that does not have the helper ignores both variables and fails as it
-always did.
-The merge-base checkout stays. It is this repository's only caller of the rule
-.github/scripts/check-image-trigger-paths.sh keeps about a local `uses:` under a second
-checkout of this same repository, and that check's own comment names this job for it.
-After this change is on main the checkout is redundant to the dead ports (`http://127.0.0.1:1`) of the controls' `env:`, which
-drive the control by themselves, so a later reader who deletes the merge base's seven
-steps is deleting that caller too and should move the rule's exercise rather than lose
-it.
+names.
 
 ## Why each install with nowhere to go carries a mark step
 
-When the install a mark step names started (`mark-base-crane` for `base-crane`, and so on). Each of the eight with nowhere to go carries a mark step
-of its own, and the control step after them reads every one, because a bound that fires
-on one of them is otherwise silent: each carries `continue-on-error` and the control
-accepts a step whose `outcome` is `failure`, which is exactly what the runner leaves
-behind when it ends a step at its bound. The clock is the one signal that tells the two
-apart, since GitHub gives a later step nothing that says an earlier one was cut.
-$GITHUB_OUTPUT rather than $GITHUB_ENV: each mark step passes its timestamp straight to the control
-step without mutating the job's environment.
+The harness reads the clock before each of the eight with nowhere to go (CRANE_AT before
+base-crane, and so on), and the control step after them reads every one, because a bound that
+fires on one of them is otherwise silent: each carries `--continue-on-error` and the control
+accepts a step whose outcome is `failure`, which is exactly what a step its bound ended leaves
+behind. The clock is the one signal that tells the two apart, since a later step is told nothing
+that says an earlier one was cut.
+The readings reach the control step as its own variables, so no reading changes the job's
+environment.
 
 ## Why elan is taken away before the control installs
 
-elan's one source at the merge base is the release asset this fault holds. The removal
+elan's primary is the release asset this fault holds. The removal
 before it is what every elan step of this job carries: .github/actions/install-elan
 exits 0 when $RUNNER_TEMP/elan/bin/elan is executable, and $RUNNER_TEMP is one path for
 the whole job, so an elan step without it reads the elan the step before it installed
@@ -319,37 +288,33 @@ sends to a dead port.
 
 ## The docker provider plugin's control, and why it does not expire
 
-The docker provider plugin has no action at the merge base at all, so its control is the
-head's own action with its second source on a dead port: its primary meets this fault
-and get.pulumi.com is nowhere to go.
-This control does not expire the day this change lands on main, which is the fault
-.github/ci-notes/ci-job-tool-fallback.md#the-negative-control-and-why-it-does-not-expire
-names in the controls that lean on the merge base: it reads nothing of the
-base tree, and the property it states — an install whose primary is faulted and whose
-second source cannot be reached fails — is a property of the head itself.
+The docker provider plugin's install is the one command install-docker-plugin ran,
+`ci_tools_fetch pulumi-docker`, so its control is that command with its second source on a dead
+port: its primary meets this fault and get.pulumi.com is nowhere to go.
+It reads nothing of any base tree, and the property it states — an install whose primary is
+faulted and whose second source cannot be reached fails — is a property of this tree itself.
 
 ## The Pulumi CLI's control, and the two proxy spellings it carries
 
 The Pulumi CLI is the row whose primary this job does not fault: get.pulumi.com is where
 the docker plugin row's second source is, and faulting it would take that source down
 inside the job that proves it.
-So this control carries a proxy of its own on a dead port instead. The merge base's
-action is a bare `curl` to get.pulumi.com and that is the one source it has, and a base
-that reads the seams has its second source, the release asset, behind the same dead
-proxy, so either way the install has nowhere to go.
+So this control carries a proxy of its own on a dead port instead, which holds its second
+source, the release asset, as well, so the install has nowhere to go.
 The two lower-case spellings and no more: curl reads `http_proxy` in lower case only and
-prefers the lower-case `https_proxy` to the upper-case one, and a step `env:` map that
-held two spellings of one name is a workflow GitHub refuses to start at all, which is
-why the rig writes the four spellings of the fault through $GITHUB_ENV.
+prefers the lower-case `https_proxy` to the upper-case one, so the upper-case pair the fault
+set is passed over. A step `env:` map that held two spellings of one name was a workflow GitHub
+refused to start at all, which is why the rig writes the four spellings of the fault through
+$GITHUB_ENV.
 
 ## Why the control step reads the clock as well
 
 A bound belongs only where firing it is loud, and on these eight it is not: each carries
-`continue-on-error`, and this step's test, .github/scripts/tool-fallback-nowhere-controls.sh, accepts a step whose `outcome` is `failure`,
-which is what the runner leaves when it ends a step at its bound. So this step reads the
-clock as well. Without it an install that hung would satisfy its own control and leave
-the job green, where before those bounds the same hang held the job to its own ceiling,
-which cancels it and fails ci-ok, so somebody looked.
+`--continue-on-error`, and this step's test, .github/scripts/tool-fallback-nowhere-controls.sh,
+accepts a step whose outcome is `failure`, which is what a step its bound ended leaves. So this
+step reads the clock as well. Without it an install that hung would satisfy its own control and
+leave the run green, where the same hang without that bound holds the run to the target's own
+timeout, which fails it, so somebody looks.
 
 ## The head's own installs under the fault
 
@@ -540,7 +505,8 @@ that count beside the bound, whether the reading passes or refuses.
 
 ## Why the fault stops before the last steps
 
-The proxy stops with this job, and the steps after this one must not be routed through
-it: the ci-ok-report step, `Report ci-ok when this job decides a merge-group run`, runs ./.github/actions/ci-ok-report, whose ci-ok-report.sh can read the run's jobs and post a check run with gh, which would otherwise
-go through a proxy that is about to go. The rig writes the emptied variables, as it
-wrote the proxy ones.
+The harness's last step empties the proxy variables, as the job's did before the step that
+reported ci-ok for it, which called GitHub's API and so must not go through a proxy about to go.
+No step follows it in the target, so it is the job's last step kept as it stood; the proxy itself
+stops with the run, when `.github/ci/jobs/steps.sh` ends every process the job left that names its
+RUNNER_TEMP. The rig writes the emptied variables, as it wrote the proxy ones.

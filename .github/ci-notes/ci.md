@@ -747,148 +747,49 @@ It runs on a pull request, a merge group and a dispatch, which is every event th
 
 ## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
 
-The live proof of the second source every tool install of this repository now has: it faults
-the host the first source is on, installs all ten tools through the source
-.github/ci-tools.yaml names for each, and then serves twenty corrupted payloads and reads
-the refusal of every one of them.
-It is permanent rather than a scaffold. A second source nothing exercises rots — a copy
-nothing fills, a seam a refactor dropped, a digest nobody reads — and the hour of 504s this
-work answers is the hour nobody wants to learn that in (dispatch://INFRA-1873). This
-repository's own principle is that testing means booting and running it, so what says the
-fallback works on the day the assets are down is a job that takes them down and installs
-anyway.
+The live proof of the second source every tool install of this repository has: it faults the hosts the first sources are on, installs every tool through the source .github/ci-tools.yaml names for it, and then serves eighteen corrupted payloads and reads the refusal of every one of them.
+It is two targets, `//.github/ci/jobs:tool_fallback_test` in an x86-64 shard and `:tool_fallback_arm_test` in an arm64 one, each a harness that runs the steps of the jobs it replaced (tool-fallback, and tool-fallback-arm with tool-fallback-arm-bazel) as a runner runs a job's steps, each install action whole (`.github/ci/jobs/steps.sh` and `.github/ci/jobs/composite-action.test.py`).
+.github/ci-notes/ci-job-tool-fallback.md holds the derivation of each step and case, and says in its first lines where a run of the targets departs from the jobs' steps.
 
-Once the fault is up, no step of this job needs a GitHub release host to answer.
-Every install that must succeed reads a source the fault does not hold — the ghcr copy, npm,
-PyPI or get.pulumi.com — or, for the Pulumi CLI, whose primary is get.pulumi.com and whose
-second source is the release asset, the origin serving that release's own staged bytes; the
-bytes the corrupted cases serve were staged before the fault; and the one case about a
-binary a third party installed seeds mise's install directory from that staged payload
-rather than downloading one inside the fault.
-That is what keeps ci-ok green during the very outage this job proves survivable: this job
-is in ci-ok's `needs:`, and its steps target (`//.github/ci/jobs:tool-fallback_steps`) holds
-.bun-version, the manifest and the helper beside it, and every file under .github/actions, and
-not the worker image's Dockerfile, whose builds read the pins they share with these installs
-from the manifest; a change to ci.yaml runs every job, so a step of it that waited on a release
-host would turn every pull request touching one of
-those files red on exactly the day the fallback is doing its work.
-.github/scripts/ci-tools-proof.sh is the rig, which this job and tool-fallback-arm drive;
-the test job runs its ladder-report verb as well, over logs of its own.
-It needs ci-images for order, since that job fills the copy this proof reads, and carries
-`!cancelled()` so a run that selected this job and not that one still runs: the targets that
-start ci-images hold what that job reads and nothing more, so they are no superset of this
-job's, and a skipped need would otherwise skip a job ci-ok has as selected. The file that
-can bring a new row in, .github/ci-tools.yaml, is an input of both jobs' step targets, so the
-fill runs before this proof on every change that adds one.
+It is permanent rather than a scaffold.
+A second source nothing exercises rots — a copy nothing fills, a seam a refactor dropped, a digest nobody reads — and the hour of 504s this work answers is the hour nobody wants to learn that in (dispatch://INFRA-1873).
+This repository's own principle is that testing means booting and running it, so what says the fallback works on the day the assets are down is a proof that takes them down and installs anyway.
 
-WHAT THIS JOB DRIVES, AND WHAT IT ONLY REASONS ABOUT.
-Everything a case is read on is driven here: the fault, the origin that stands in for all
-four sources, the corrupted payloads, and the removals each case makes before it.
-One thing is not. oven-sh/setup-bun, which .github/actions/setup-bun's second step pins,
-restores a cached Bun into ~/.bun/bin/bun inside a step of its own, and the Actions cache it
-restores from is on hosts this job's fault does not hold.
-.bun-version holds an exact version, so that action builds its key and its URL without
-asking any host which version to take, and nothing the fault refuses stands in its way.
-Taking a bun away before that step is therefore no answer to the cache, since the step would
-put a restored one back.
-What keeps every case here a reading of an install is the wrapper's own `no-cache`, true for
-every job whose id starts with `tool-fallback` — `github.job` in a composite action is the
-id of the job that called it — so no call of that action in this job can be served by the
-Actions cache, on any event and any ref.
-That is read from the wrapper's expression rather than from a run of this job: a run that
-told the action not to read the cache cannot measure what the cache would have served.
-The removals the cases do make are about this job's own state: a case that must read the
-second source takes ~/.bun/bin/bun and the bunx beside it away before its install, so what
-it reads is not the bun an earlier case left.
+Once the fault is up, no step of the proof needs a GitHub release host to answer.
+Every install that must succeed reads a source the fault does not hold — the ghcr copy, npm, PyPI or get.pulumi.com — or, for the Pulumi CLI, whose primary is get.pulumi.com and whose second source is the release asset, the origin serving that release's own staged bytes; the bytes the corrupted cases serve were staged before the fault; and the one case about a binary a third party installed seeds mise's install directory from that staged payload rather than downloading one inside the fault.
+The remote cache keeps the result green on every other day: each target holds .bun-version, the manifest, the helper beside it and the actions it installs with (the x86-64 one every file under .github/actions), and not the worker image's Dockerfile, so a change that reaches none of them is served the result a run already passed, and only a change to what the proof reads runs it again.
+Both fetch from the network on purpose: they are members of R13's exception class (bazel/fetch/targets.json), and the cache serves their results whole.
+.github/scripts/ci-tools-proof.sh is the rig both harnesses drive, and .github/scripts/ci-tools-proof.test.sh holds its ladder-report verb to logs of its own.
+The copies this proof reads are filled by the changes job (#what-the-changes-job-copies-and-why-the-order-is-the-point), which every shard needs, so the copy of a new row lands before either target reads it.
 
-READING THIS JOB WHEN IT IS RED AND HAS NO LOG AT ALL.
-A job whose log GitHub answers `HTTP 404` with `<Code>BlobNotFound</Code>` for did not hang
-and was not cancelled: it lost its runner. The log is written when the runner finalises it,
-and a runner the service stops hearing from never finalises, while a job that was cancelled
-keeps its log. What outlives the log is the check run's annotation, which the service
-writes:
-  gh api `repos/<owner>/<repo>/check-runs/<job id>/annotations`
-On 2026-11-10 that answered, for this job: "The hosted runner lost communication with the
-server. Anything in your workflow that terminates the runner process, starves it for
-CPU/Memory, or blocks its network access can cause this error."
-Read the job record beside it: a lost runner leaves one step `in_progress` and every step
-after it `pending`, and the job ends before its own `timeout-minutes` would have fired.
-Three wrong causes were offered for that one job before anyone ran that command
-(dispatch://INFRA-2605). `docs/testing.md` says the same for any job of this repository.
+WHAT THIS PROOF DRIVES, AND WHAT IT ONLY REASONS ABOUT.
+Everything a case is read on is driven here: the fault, the origin that stands in for all four sources, the corrupted payloads, and the removals each case makes before it.
+One thing is not: oven-sh/setup-bun, the Node action .github/actions/setup-bun's second step pins, which no Bazel test runs.
+The harness runs a stand-in of it in its place, `.github/ci/jobs/composite-action.test.py#setup_bun_release`, which keeps a Bun of the pinned version already at ~/.bun/bin/bun, as that action does, and otherwise downloads the release asset that action downloads, and which reads no Actions cache at all, so every case is a reading of an install and none of a cache.
+So what this proof does not drive is that action's own download code; what it drives is the release asset's bytes, setup-bun's second source, and the digest check after either, which are this repository's.
 
-BEFORE YOU PUT A BOUND ON A STEP OF THIS JOB: A BOUND BELONGS ONLY WHERE FIRING IT IS LOUD.
-A step the runner ends at its `timeout-minutes` leaves the same `outcome` behind it as a
-step that failed on its own, and GitHub gives a later step nothing that tells the two apart.
-That is measured and not assumed: on this change's own run a step with `continue-on-error`
-and `timeout-minutes: 1` whose action slept 180 s was ended after 72 s, and the step after
-it read it as `outcome='failure' conclusion='success'`, so the failure is in the value an
-assertion reads while the job's own result says nothing happened.
-So on a step with no `continue-on-error` a bound is loud: it fails the job. This job's steps
-are in .github/workflows/ci-job-tool-fallback.yaml, and on one of the twenty-nine installs
-there whose control passes a step whose `outcome` is `failure`, a bound is silent: a hang
-would satisfy that control and leave the job green, where the job's own ceiling would have
-cancelled it and failed ci-ok. That is why each of those installs is timed as well as read -
-the nine with nowhere to go by the control step "Check all nine installs with nowhere to go failed, and failed in their own time", the twenty corrupted cases by
-`report` itself - and why a new bound on a step some later assertion accepts the failure of
-needs the same treatment or none at all (dispatch://INFRA-2605).
+READING THIS PROOF WHEN IT IS RED.
+The target's test.log is the job's log as the jobs' were: each step opens a `::group::` naming its command, each step of an install action prints `composite-action: <action>: <step>`, and a step that fails ends the run with `::error::step: <command> exited <status>, so the job fails here`.
+The rig's own refusals are `::error::ci-tools-proof:` lines, and the helper's are `::error::ci-tools:` lines, which name the row and the source that served the bytes.
 
-## Why the tool-fallback job needs no packages scope
-
-contents: read is the two checkouts'; actions: read and checks: write are the
-ci-ok-report step's. Every read of the package here is the anonymous one an install makes,
-so this job needs no packages scope at all.
+BEFORE YOU PUT A BOUND ON A STEP OF THIS PROOF: A BOUND BELONGS ONLY WHERE FIRING IT IS LOUD.
+Each install carries the jobs' `timeout-minutes: 11` as its step's `--timeout 660` (steps.sh hands it to timeout(1)), and a step its bound ends leaves the same outcome behind as a step that failed on its own.
+So on a step with no `--continue-on-error` a bound is loud: it fails the run.
+On one of the twenty-six installs whose control passes a step whose outcome is `failure`, a bound is silent: a hang would satisfy that control and leave the run green, where the target's own timeout would have failed it.
+That is why each of those installs is timed as well as read - the eight with nowhere to go by .github/scripts/tool-fallback-nowhere-controls.sh, the eighteen corrupted cases by `report` itself - and why a new bound on a step some later assertion accepts the failure of needs the same treatment or none at all (dispatch://INFRA-2605).
 
 ## The arm64 half of the tool fallback proof
 
-The same two halves of the Bun install, proved again on an arm64 runner.
-.github/actions/setup-bun's third step selects a row from `uname -m` — `bun-linux-aarch64`
-here — and reads .github/ci-tools.yaml through .github/scripts/ci-tools.sh, which needs
-python3 with PyYAML. Every job of this file that runs on ubuntu-24.04-arm and installs Bun
-makes that same read, so a runner image without PyYAML fails all of them; what this job adds is
-the second half, the install from npm when the release asset serves nothing, which no other
-arm64 job drives and which the arm64 leg of .github/workflows/release-envoy-listener.yaml would
-otherwise meet first, on a push to main and so only after a merge.
-It proves both halves: the healthy path, where the release asset serves Bun and the action's
-fourth step holds it to the aarch64 row, and the npm path, under the fault the tool-fallback
-job uses, where the release hosts answer nothing and the second source serves the same
-binary. Each half ends in a reading of what this runner holds, printed for a person reading
-the run: the machine, the version, the path, the row's own pins, and what ci_tools_verify
-reads that binary as against the row.
-The npm half says which source served it as well, because neither the version nor the
-digest can: the release asset and the npm package are one binary by design, so a run where
-the release host answered after all would read exactly as a run where npm served. What says
-it is the fault proxy's own 504 for github.com after the probe, the refusal that sent the
-install to its second source. The `ci-tools:` line the install wrote would say it too, and
-no step can read it: a composite action writes that line to the job's log, which no later
-step reads.
-What .github/ci-notes/ci-job-tool-fallback.md#the-steps-of-ciyamls-tool-fallback-job-in-a-file-of-their-own
-says of the Actions cache holds here too: the wrapper passes
-no-cache for every job whose id starts with `tool-fallback`, so no call of it in this job
-can be served by the cache either, on any event and any ref.
-The npm half takes ~/.bun/bin away before its install all the same, so no Bun the healthy
-half left behind satisfies it.
-The `tool_fallback` output selects this job as it selects `tool-fallback`: both drive the same
-actions over the same manifest through the same helper, and both declare their units under the
-same output so neither can drift from the other.
-After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
-changie-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once
-from its release asset and once under the fault, where each must read its ghcr copy and each
-install's own 504 is read after a probe of its own (the called file's comments say how). Those
-faulted installs read the copies the ci-images job fills, so this job needs that job for order and
-carries `!cancelled()`, as tool-fallback does and for the reason
-#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
-gives.
-`setup-bazel`'s arm64 rows are proved the same way by a second job of the called file,
-`tool-fallback-arm-bazel`, which reports ci-ok under this job's name. They have a job of their own
-because this job's `timeout-minutes` ceiling is 44 of the 45 minutes it may have (a job's ceiling
-only goes down), and their fetches would add 12.4 minutes; the called file's comment on that job
-adds up its 17.
-
-## Why the tool-fallback-arm job needs no other scope
-
-contents: read is the checkout's; actions: read and checks: write are the ci-ok-report
-step's. Both sources serve this job's bytes without a credential, so it needs no other
-scope.
+The same two halves of the Bun install, proved again on an arm64 runner, by `//.github/ci/jobs:tool_fallback_arm_test`.
+.github/actions/setup-bun's third step selects a row from `uname -m` — `bun-linux-aarch64` there — and reads .github/ci-tools.yaml through .github/scripts/ci-tools.sh, which needs python3 with PyYAML.
+What this half adds is the install from npm when the release asset serves nothing, which nothing else drives on arm64 and which the arm64 leg of .github/workflows/release-envoy-listener.yaml would otherwise meet first, on a push to main and so only after a merge.
+It proves both halves: the healthy path, where the release asset serves Bun and the action's fourth step holds it to the aarch64 row, and the npm path, under the fault the x86-64 proof uses, where the release hosts answer nothing and the second source serves the same binary.
+Each half ends in a reading of what the runner holds: the machine, the version, the path, the row's own pins, and what ci_tools_verify reads that binary as against the row.
+The npm half says which source served it as well, because neither the version nor the digest can: the release asset and the npm package are one binary by design, so a run where the release host answered after all would read exactly as a run where npm served.
+What says it is the fault proxy's own 504 for github.com after the probe, the refusal that sent the install to its second source.
+The stand-in of oven-sh/setup-bun reads no Actions cache (#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red), and the npm half takes ~/.bun/bin away before its install all the same, so no Bun the healthy half left behind satisfies it.
+After the Bun halves it proves the other arm64 rows the same way: crane-aarch64, changie-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its release asset and once under the fault, where each must read its ghcr copy and each install's own 504 is read after a probe of its own.
+`setup-bazel`'s arm64 rows (bazelisk-aarch64, bazel-aarch64 and bazel-diff-aarch64) are proved the same way by the steps of tool-fallback-arm-bazel, the second job the target runs, with a RUNNER_TEMP and a HOME of its own, as a second runner had.
 
 ## The browser suite's targets in this router
 
@@ -1982,6 +1883,8 @@ in `x86-64-base`, which passes `--test_env=CI_BASE_SHA`. The builds the browser 
 became build targets they hold, `//packages/dispatch:e2e_binaries` and `:e2e_dashboard`
 (.github/ci-notes/dispatch-browser.md#what-a-browser-target-runs).
 #what-the-lint-job-runs lists the lint job's checks.
+
+The two jobs that ran `database-skips.sh --report` over the logs of envoy-go's and envoy-go-race-api's legs left with those legs, because R15 holds each such skip in its own test: a database-backed test whose database is not set fails, naming it, under GITHUB_ACTIONS (`testdb.SkipOutsideCI`), and a test that skips for another reason, such as a `t.Skip` left in one, is no longer reported by any job.
 
 ## The remote cache each Bazel job reads
 

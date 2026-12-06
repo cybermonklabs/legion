@@ -17,7 +17,11 @@ target, and `.github/scripts/go_name_lists.py` (rules 1 and 4) holds every `-tes
   ask nothing of it, and `TestTheWebFixtureFindsItsFilesFromAnyDirectory` stats that same file;
   the pattern sets from envoy-go-build run both as a `go_test_part`, the first with `--check`;
 - the backend count's tests of `cmd/cipher` and `internal/cipher/api`, which run as
-  `cipher_backend_count_test` and `api_backend_count_test` in the pattern set from envoy-go/skips;
+  `cipher_backend_count_test` and `api_backend_count_test` in the pattern set from envoy-go/skips:
+  each a `go_test_report` (`bazel/go/defs.bzl`) that runs its package's own test binary with those
+  tests' `-test.run` and holds the run to `packages/envoy/scripts/backend-count.sh --report`, so a
+  test that does not pass on every store fails the target, as the job's step "Count the store-form
+  rows on each backend" failed the job;
 - the rows whose bound is on time, which the pattern set from envoy-go/alone holds.
 
 ## What the database skip counter tests

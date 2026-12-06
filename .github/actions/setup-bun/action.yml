@@ -56,12 +56,10 @@ description: >-
   and ci.yaml's daily scheduled run, which GitHub starts on main too.
   no-cache is setup-bun's only cache input and also skips the restore, so a run off main
   downloads Bun (about 34 MB) instead of restoring it.
-  ci.yaml's tool-fallback and tool-fallback-arm jobs pass it on every ref and every event as
-  well, which is the second term of that expression: both prove what an install reads when the
-  release asset serves nothing, and a Bun the Actions cache restored would be bytes no case of
-  theirs installed.
-  `github.job` is the id of the job that called this action, so those two are held out of the
-  cache by their own ids and no other job loses an entry.
+  The tool fallback proofs (//.github/ci/jobs:tool_fallback_test and :tool_fallback_arm_test),
+  which prove what this action installs when the release asset serves nothing, run it outside
+  GitHub Actions with a stand-in of oven-sh/setup-bun that reads no Actions cache at all
+  (.github/ci/jobs/composite-action.test.py), so no Bun a cache restored reaches a case of theirs.
 
 runs:
   using: composite
@@ -97,16 +95,15 @@ runs:
     # $GITHUB_PATH whether that step succeeded or failed, so every later step finds a bun there
     # either way.
     # This step is also where a cached Bun arrives: it restores one into ~/.bun/bin/bun inside
-    # itself, from Actions cache hosts no fault proxy of this repository holds.
-    # That is why ci.yaml's two proof jobs turn the cache off here rather than by taking a bun
-    # away before this step: every case of theirs reads what an install served, and a Bun this
-    # step restored is one no case of theirs installed.
+    # itself, from Actions cache hosts no fault proxy of this repository holds. The tool fallback
+    # proofs run this action with a stand-in of this step that restores nothing, so every case of
+    # theirs reads what an install served.
     - id: setup-bun
       uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       continue-on-error: true
       with:
         bun-version-file: .bun-version
-        no-cache: ${{ github.ref != 'refs/heads/main' || startsWith(github.job, 'tool-fallback') }}
+        no-cache: ${{ github.ref != 'refs/heads/main' }}
 
     - id: bun-second-source
       name: Install Bun from npm when the release asset did not serve it

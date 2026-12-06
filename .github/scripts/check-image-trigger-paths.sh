@@ -20,14 +20,14 @@
 #     the file READ is this tree's `<rest>/action.yml`. A second checkout of this same
 #     repository holds this same repository's actions, and it can introduce no image builder
 #     this check does not already read at `<rest>`, because `<rest>` is where every other
-#     caller uses it; the tool-fallback proof runs the merge base's seven installs that
-#     way. A step counts only where it checks out this same repository: one that names no
-#     `repository:`, or names this one. A checkout of another repository writes that
-#     repository's tree at `<dir>`, and the action it holds there is one this check never
-#     reads, so `./<dir>/<rest>` under it is refused as any other unknown path is. The rule
-#     refuses what it always did besides: a local `uses:` into a directory no checkout
-#     of the job creates, and one whose `<rest>` names no action of this tree. That typo is
-#     what the refusal exists to catch. A job-level `uses:` must be a `./.github/workflows/`
+#     caller uses it; the tool-fallback job ran the merge base's seven installs that way
+#     before its proof became a target. A step counts only where it checks out this same
+#     repository: one that names no `repository:`, or names this one. A checkout of another
+#     repository writes that repository's tree at `<dir>`, and the action it holds there is one
+#     this check never reads, so `./<dir>/<rest>` under it is refused as any other unknown path
+#     is. The rule refuses what it always did besides: a local `uses:` into a directory no
+#     checkout of the job creates, and one whose `<rest>` names no action of this tree. That typo
+#     is what the refusal exists to catch. A job-level `uses:` must be a `./.github/workflows/`
 #     call, which triggers_for traces. One call by this repository's own name is read as the
 #     local call it stands for by the two readers that ask called_workflow: the scan of every
 #     job, which refuses a call outside this repository, and calling_jobs, through which

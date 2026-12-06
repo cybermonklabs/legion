@@ -666,7 +666,7 @@ for a new test's.
 runs as "Count test for backend-count.sh": a named test with no memory pass fails naming memory,
 and a registry directory with no store file (`BACKEND_COUNT_REGISTRY`) is `UNKNOWN`.
 `GO_TEST_TIMEOUT` replaces the 5-minute `-timeout` for a run of its own.
-In `ci.yaml`, `envoy-go-skips` runs the reached store-form test targets (`cipher_backend_count_test` and `api_backend_count_test`) through `.github/actions/bazel-test`, converts their `test.log` files with `go tool test2json`, and passes the stream to `backend-count.sh --report` in "Count the store-form rows on each backend", while `envoy-go`'s unit targets skip those five tests by name (`-test.skip`).
+The store-form test targets, `//packages/envoy/cmd/cipher:cipher_backend_count_test` and `//packages/envoy/internal/cipher/api:api_backend_count_test`, run the count themselves: each is a `go_test_report` (`bazel/go/defs.bzl`), which runs its package's own test binary with the store-form tests' `-test.run`, makes `go test -json` events of its output with `go tool test2json`, and passes them to `backend-count.sh --report`, so a store-form test that does not pass on every store fails its target; each package's own test target skips those five tests by name (`-test.skip`).
 On CI a standalone test run also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run for the job's artifact.
 Locally it deletes the temporary report on exit; `--report` writes no events file.
 

@@ -1,0 +1,177 @@
+# shellcheck shell=bash
+# The steps of a GitHub Actions job, run in a shell harness as the runner runs them: the library
+# the tool fallback proofs source (.github/ci/jobs/tool-fallback.test.sh and
+# tool-fallback-arm.test.sh), each of which runs the steps its old job ran, from the root of a copy
+# of its target's files (bazel/sh/harness.sh).
+#
+#   job_start <job id>
+#       The job's own environment: RUNNER_TEMP, an empty directory under $TEST_TMPDIR (or under a
+#       directory of mktemp's off Bazel), GITHUB_WORKSPACE the working directory, GITHUB_JOB the
+#       job's id, and HOME a directory of the job's own, so two jobs of one harness share nothing a
+#       step installed. It registers the job's end with `trap ... EXIT`.
+#
+#   step [--id <id>] [--continue-on-error] [--timeout <seconds>] [--env <NAME=value>]...
+#        -- <command> [<argument>...]
+#       One step: the command, in a subshell, with the job's environment, each --env over it, and
+#       a GITHUB_ENV, GITHUB_PATH and GITHUB_OUTPUT file of its own. After it, each variable it wrote
+#       to GITHUB_ENV is exported for every later step, each directory it wrote to GITHUB_PATH goes
+#       first on PATH, and with --id each output it wrote to GITHUB_OUTPUT is what `output <id>
+#       <name>` prints and its result is what `outcome <id>` prints, success or failure.
+#       --timeout ends the step at that many seconds with timeout(1), which leaves the step a
+#       failure, as a step's `timeout-minutes` does on a runner.
+#       A step that fails ends the job, as a failed step skips every later one on a runner, but
+#       for --continue-on-error, which leaves its outcome `failure` and the job going.
+#
+#   uses [the options of step] <action directory> [<input>=<value>...]
+#       A step that runs that composite action of .github/actions (composite-action.test.py,
+#       beside this file).
+#
+#   output <id> <name>     what the step of that id wrote to GITHUB_OUTPUT under that name
+#   outcome <id>           success or failure, the result of the step of that id
+#   now                    the whole number of seconds since the epoch, as the old jobs' mark
+#                          steps wrote it before each install with nowhere to go
+#
+# The job's end, on every exit, success or not: it stops every server a step started in the
+# background (the rig's origin and fault proxy, whose command lines name the job's RUNNER_TEMP),
+# as a runner ends a job's processes when the job ends.
+
+declare -gA STEP_OUTPUTS=() STEP_OUTCOMES=()
+JOB_LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+job_start() {
+  local id=$1 base
+  base=${TEST_TMPDIR:-}
+  [ -n "$base" ] || base=$(mktemp -d)
+  RUNNER_TEMP=$(mktemp -d "$base/$id.runner-temp.XXXXXX")
+  HOME=$(mktemp -d "$base/$id.home.XXXXXX")
+  export RUNNER_TEMP HOME
+  export GITHUB_WORKSPACE=$PWD GITHUB_JOB=$id
+  STEP_OUTPUTS=() STEP_OUTCOMES=()
+  trap job_end EXIT
+  echo "::group::job $id: RUNNER_TEMP=$RUNNER_TEMP HOME=$HOME"
+}
+
+job_end() {
+  local status=$?
+  # Every process a step left running whose command line names this job's directory: the rig
+  # starts its origin and its fault proxy with paths under $RUNNER_TEMP/ci-tools-proof.
+  pkill -f -- "$RUNNER_TEMP/" 2>/dev/null || true
+  echo "::endgroup::"
+  exit "$status"
+}
+
+# _apply_env <file>: each NAME=value and NAME<<DELIMITER pair of a GITHUB_ENV file, exported.
+_apply_env() {
+  local file=$1 line name delimiter value
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    if [[ $line =~ ^([A-Za-z_][A-Za-z0-9_]*)\<\<(.+)$ ]]; then
+      name=${BASH_REMATCH[1]} delimiter=${BASH_REMATCH[2]} value=
+      local first=1 ended=
+      while IFS= read -r line; do
+        if [ "$line" = "$delimiter" ]; then
+          ended=1
+          break
+        fi
+        if [ -n "$first" ]; then value=$line first=; else value+=$'\n'$line; fi
+      done
+      [ -n "$ended" ] || { echo "steps.sh: $file: $name<<$delimiter never ends" >&2; return 1; }
+      export "$name=$value"
+    elif [[ $line =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+      export "${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"
+    else
+      echo "steps.sh: $file: the line '$line' is neither NAME=value nor NAME<<DELIMITER" >&2
+      return 1
+    fi
+  done < "$file"
+}
+
+# _apply_outputs <id> <file>: each pair of a GITHUB_OUTPUT file, kept under the step's id.
+_apply_outputs() {
+  local id=$1 file=$2 line name delimiter value
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    if [[ $line =~ ^([A-Za-z0-9_-]+)\<\<(.+)$ ]]; then
+      name=${BASH_REMATCH[1]} delimiter=${BASH_REMATCH[2]} value=
+      local first=1
+      while IFS= read -r line && [ "$line" != "$delimiter" ]; do
+        if [ -n "$first" ]; then value=$line first=; else value+=$'\n'$line; fi
+      done
+      STEP_OUTPUTS[$id/$name]=$value
+    elif [[ $line =~ ^([A-Za-z0-9_-]+)=(.*)$ ]]; then
+      STEP_OUTPUTS[$id/${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
+    fi
+  done < "$file"
+}
+
+step() {
+  local id="" continue_on_error="" seconds="" status=0 dir line
+  local -a envs=()
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --id) id=$2; shift 2 ;;
+      --continue-on-error) continue_on_error=1; shift ;;
+      --timeout) seconds=$2; shift 2 ;;
+      --env) envs+=("$2"); shift 2 ;;
+      --) shift; break ;;
+      *) echo "steps.sh: step: unknown option '$1'" >&2; exit 2 ;;
+    esac
+  done
+  [ "$#" -gt 0 ] || { echo "steps.sh: step: no command" >&2; exit 2; }
+  dir=$(mktemp -d "$RUNNER_TEMP/step.XXXXXX")
+  : > "$dir/env"
+  : > "$dir/path"
+  : > "$dir/output"
+  echo "::group::step${id:+ $id}: $*"
+  (
+    export GITHUB_ENV="$dir/env" GITHUB_PATH="$dir/path" GITHUB_OUTPUT="$dir/output"
+    [ "${#envs[@]}" -eq 0 ] || export "${envs[@]}"
+    if [ -n "$seconds" ]; then
+      exec timeout --kill-after=10 "$seconds" "$@"
+    fi
+    exec "$@"
+  ) || status=$?
+  echo "::endgroup::"
+  _apply_env "$dir/env"
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -z "$line" ] || PATH="$line:$PATH"
+  done < "$dir/path"
+  export PATH
+  if [ -n "$id" ]; then
+    _apply_outputs "$id" "$dir/output"
+    if [ "$status" -eq 0 ]; then STEP_OUTCOMES[$id]=success; else STEP_OUTCOMES[$id]=failure; fi
+  fi
+  rm -rf "$dir"
+  if [ "$status" -ne 0 ]; then
+    if [ -n "$continue_on_error" ]; then
+      echo "step${id:+ $id}: exited $status, and the job goes on (continue-on-error)"
+    else
+      echo "::error::step${id:+ $id}: $* exited $status, so the job fails here" >&2
+      exit 1
+    fi
+  fi
+}
+
+uses() {
+  local -a options=()
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --id | --timeout | --env) options+=("$1" "$2"); shift 2 ;;
+      --continue-on-error) options+=("$1"); shift ;;
+      *) break ;;
+    esac
+  done
+  step "${options[@]}" -- python3 "$JOB_LIB_DIR/composite-action.test.py" "$@"
+}
+
+output() {
+  [ -n "${STEP_OUTPUTS[$1/$2]+set}" ] || { echo "steps.sh: the step $1 wrote no output $2" >&2; exit 1; }
+  printf '%s\n' "${STEP_OUTPUTS[$1/$2]}"
+}
+
+outcome() {
+  [ -n "${STEP_OUTCOMES[$1]+set}" ] || { echo "steps.sh: no step of id $1 has run" >&2; exit 1; }
+  printf '%s\n' "${STEP_OUTCOMES[$1]}"
+}
+
+now() { date +%s; }

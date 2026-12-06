@@ -177,7 +177,7 @@
         {
           "from": "tool-fallback-arm/tool-fallback-arm",
           "patterns": [
-            "//.github/ci/jobs:tool-fallback-arm_steps"
+            "//.github/ci/jobs:tool_fallback_arm_test"
           ]
         },
         {
@@ -811,7 +811,7 @@
         {
           "from": "tool-fallback/tool-fallback",
           "patterns": [
-            "//.github/ci/jobs:tool-fallback_steps"
+            "//.github/ci/jobs:tool_fallback_test"
           ]
         }
       ]

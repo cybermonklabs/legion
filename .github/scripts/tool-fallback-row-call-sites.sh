@@ -5,16 +5,14 @@
 # bytes held to that digest for the targets that run the tool. A row nothing reads fails the job,
 # since its digest is then pinned and read by no install.
 #
-# Who runs it: the step "Print every row beside the two call sites that read its digest" of
-# .github/workflows/ci-job-tool-fallback.yaml's tool-fallback job;
+# Who runs it: the x86_64 tool fallback proof, .github/ci/jobs/tool-fallback.test.sh, second of
+# its steps;
 # .github/ci-notes/ci-job-tool-fallback.md#why-every-row-is-printed-beside-the-two-call-sites-that-read-its-digest
-# says why one literal is the evidence. It takes no argument. That job checks this repository
-# out in its first
-# step, above every step below it, so this script is in the checkout when the step runs.
+# says why one literal is the evidence. It takes no argument, and runs from the root of the copy
+# of that target's files, which holds every file under .github/actions and MODULE.bazel for it.
 #
 # Run from the repository root: .github/scripts/tool-fallback-row-call-sites.sh
-# CI runs it in ci-job-tool-fallback.yaml's tool-fallback job, at the step "Print every row beside
-# the two call sites that read its digest".
+# CI runs it in //.github/ci/jobs:tool_fallback_test.
 set -euo pipefail
 
 # shellcheck source=.github/scripts/ci-tools.sh

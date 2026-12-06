@@ -2,12 +2,13 @@
 """The rules that hold the Go test name lists of the Bazel targets current.
 
 The Go jobs split a package's tests between targets by name: a part (bazel/go/defs.bzl's
-go_test_part) runs the tests its `-test.run` names, and its package's own `<dir>_test` skips
-them (the alone rows, the plugin-pack tests, the store-form counts, the web fixture, the test
-groups), or a plain part runs what the race build cannot run (the `!race` rows, the claim model,
-the source guards, the pg_stat_statements rows). The lists are written by hand, so a test that is
-renamed, moved or added later would leave a list naming nothing, or would run in no
-configuration, and stay green. This program holds the targets' lists, read from Bazel, to these
+go_test_part, or its go_test_report, which runs its go_test's own binary with the part's
+`-test.run` and holds the run to a report) runs the tests its `-test.run` names, and its package's
+own `<dir>_test` skips them (the alone rows, the plugin-pack tests, the store-form counts, the web
+fixture, the test groups), or a plain part runs what the race build cannot run (the `!race` rows,
+the claim model, the source guards, the pg_stat_statements rows). The lists are written by hand,
+so a test that is renamed, moved or added later would leave a list naming nothing, or would run in
+no configuration, and stay green. This program holds the targets' lists, read from Bazel, to these
 rules:
 
 1. Each name of a part's `-test.run` is a test its package declares: a top-level Test, Fuzz or
@@ -27,8 +28,9 @@ rules:
    configuration has --config=race in its flags, and a plain one has neither that nor a
    --test_filter, nor a Go build tag, whose filter bazel-shards computes.
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
-   run by another go_test target of the package by its `-test.run`: where a BUILD file writes a
-   skip and its part's run as two lists, a name renamed or dropped in one would run nowhere.
+   run by another Go test target of the package (a go_test or a go_test_report) by its
+   `-test.run`: where a BUILD file writes a skip and its part's run as two lists, a name renamed
+   or dropped in one would run nowhere.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -199,10 +201,18 @@ def bazel_query(text: str, output: str = "label") -> list:
         raise SystemExit(f"go_name_lists.py: {error}") from None
 
 
+def go_test_rules(universe: str) -> str:
+    """The query of the Go test targets of `universe`: each go_test rule, and each go_test_report
+    (bazel/go/defs.bzl), the sh_test whose src is bazel/go/test-report.sh, which runs a go_test's
+    binary with the -test.run of its args, as a part does."""
+    return (f'kind("go_test rule", {universe}) + '
+            f'attr("srcs", "//bazel/go:test-report\\.sh", kind("sh_test rule", {universe}))')
+
+
 def go_tests() -> dict:
-    """Each go_test rule of the tree: label -> (package, name, args)."""
+    """Each Go test target of the tree (go_test_rules): label -> (package, name, args)."""
     rules = {}
-    for line in bazel_query('kind("go_test rule", //packages/... + //tools/...)', "streamed_jsonproto"):
+    for line in bazel_query(go_test_rules("//packages/... + //tools/..."), "streamed_jsonproto"):
         rule = json.loads(line).get("rule") or {}
         label = rule.get("name", "")
         args = next((a.get("stringListValue", []) for a in rule.get("attribute", []) if a.get("name") == "args"), [])
@@ -255,17 +265,17 @@ def test_configurations() -> list:
 
 
 def reached(patterns: list, graph: Graph) -> set:
-    """The go_test labels of `graph` the patterns reach, read left to right (a leading - subtracts).
-    The patterns are read against the go_test rules themselves, which is what
-    `kind("go_test rule", tests(...))` answers here: no test_suite widens a pattern (this tree
-    declares none), and only a label of `graph` is read below. A pattern of another shape is asked
-    of Bazel, one query a pattern set."""
+    """The Go test labels of `graph` the patterns reach, read left to right (a leading - subtracts).
+    The patterns are read against the Go test targets themselves, which is what
+    go_test_rules(tests(...)) answers here: no test_suite widens a pattern (this tree declares
+    none), and only a label of `graph` is read below. A pattern of another shape is asked of Bazel,
+    one query a pattern set."""
     if not any(not p.startswith("-") for p in patterns):
         return set()
     found = graph.evaluate(patterns)
     if found is not None:
         return found
-    return set(bazel_query(f'kind("go_test rule", tests({expression(patterns)}))'))
+    return set(bazel_query(go_test_rules(f"tests({expression(patterns)})")))
 
 
 def main():
@@ -321,7 +331,7 @@ def main():
                                 "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
                                 "the name out of the list")
             for test in sorted(hit - elsewhere):
-                problems.append(f"{label}: its -test.skip takes {test}, which no other go_test target of {package} "
+                problems.append(f"{label}: its -test.skip takes {test}, which no other Go test target of {package} "
                                 "runs by its -test.run, so no target runs it: name it in the part that runs it, or "
                                 "take it out of the skip")
     # Rule 3.

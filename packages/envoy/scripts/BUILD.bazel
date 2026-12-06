@@ -711,14 +711,13 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Files the step targets of //.github/ci/jobs read (the backend-count/database-skips/e2e-local step
-# scripts, and the files .github/scripts/check-ci-images.sh reads image references out of), and
-# the database URL helper the browser legs of //packages/dispatch and the docs site's build
-# (//docs/site:build) run.
+# Files the step targets of //.github/ci/jobs read (the database-skips/e2e-local step scripts, and
+# the files .github/scripts/check-ci-images.sh reads image references out of), and the database
+# URL helper the browser legs of //packages/dispatch and the docs site's build (//docs/site:build)
+# run.
 # keep
 exports_files(
     [
-        "backend-count.sh",
         "corpus-copy.sh",
         "database-skips.sh",
         "dev-postgres.sh",
@@ -731,6 +730,19 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
+    ],
+)
+
+# The report of the store-form targets (cmd/cipher's and internal/cipher/api's backend-count
+# go_test_report targets), and a step file of envoy-go's, which //.github/ci/jobs:envoy-go_steps
+# holds.
+# keep
+exports_files(
+    ["backend-count.sh"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/cmd/cipher:__pkg__",
+        "//packages/envoy/internal/cipher/api:__pkg__",
     ],
 )
 

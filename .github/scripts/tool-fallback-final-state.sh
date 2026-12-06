@@ -4,17 +4,14 @@
 # neither the bun nor the bunx a refusal took away is back, so not one of those payloads was
 # installed.
 #
-# Who runs it: the step "Print what every tool answers now" of
-# .github/workflows/ci-job-tool-fallback.yaml's tool-fallback job;
+# Who runs it: the x86_64 tool fallback proof, .github/ci/jobs/tool-fallback.test.sh, after its
+# eighteen corrupted cases;
 # .github/ci-notes/ci-job-tool-fallback.md#what-this-runner-holds-after-the-eighteen-refusals says
-# what each install left behind and why. It takes no argument. That job checks this repository
-# out in its
-# first step, above every step below it, so this script, the helper it sources and the rig it runs
-# are all in the checkout when the step runs.
+# what each install left behind and why. It takes no argument, and runs from the root of the copy
+# of that target's files, which holds this script, the helper it sources and the rig it runs.
 #
 # Run from the repository root: .github/scripts/tool-fallback-final-state.sh
-# CI runs it in ci-job-tool-fallback.yaml's tool-fallback job, at the step "Print what every tool
-# answers now".
+# CI runs it in //.github/ci/jobs:tool_fallback_test.
 set -euo pipefail
 
 # shellcheck source=.github/scripts/ci-tools.sh

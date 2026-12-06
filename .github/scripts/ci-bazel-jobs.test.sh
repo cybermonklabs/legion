@@ -586,7 +586,7 @@ STEP_TRANSITIVE_READS = [
         "envoy-go-build's spec-check guard reads every file of the four CI directories (spec-check/guard.go, ciDirs)",
     ),
     (
-        "//.github/ci/jobs:tool-fallback_steps",
+        "//.github/ci/jobs:tool_fallback_test",
         ".github/actions/",
         "the grep of tool-fallback-row-call-sites.sh reads every file under .github/actions for each row's readers",
     ),
@@ -611,17 +611,17 @@ STEP_TRANSITIVE_READS = [
         "bazel/go/contract-order-status.sh runs scripts/daemon-contract-order.sh for daemon-go's merge-order unit",
     ),
     (
-        "//.github/ci/jobs:proof-sdk-offline_steps",
+        "//.github/ci/jobs:proof_sdk_offline_test",
         "packages/contracts/scripts/gen-api.ts",
         "bun install runs the root package.json postinstall (packages/contracts/scripts/gen-api.ts)",
     ),
     (
-        "//.github/ci/jobs:proof-sdk-offline_steps",
+        "//.github/ci/jobs:proof_sdk_offline_test",
         "packages/contracts/schemas/dispatch-openapi.json",
         "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
     ),
     (
-        "//.github/ci/jobs:proof-sdk-offline_steps",
+        "//.github/ci/jobs:proof_sdk_offline_test",
         "packages/contracts/schemas/dispatch-openapi-v2.json",
         "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
     ),

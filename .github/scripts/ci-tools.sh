@@ -168,8 +168,8 @@
 #                                         as its bearer, the answer's headers in <headers>. The
 #                                         bearer goes with the first request alone, and a
 #                                         redirect to an https store is followed with none.
-#                                         .github/scripts/mirror-ci-tools.sh and the
-#                                         tool-fallback job read the package with it.
+#                                         .github/scripts/mirror-ci-tools.sh and the x86_64
+#                                         tool fallback proof read the package with it.
 #   ci_tools_token_of <file>              the `.token` of a registry token response. It is the
 #                                         one reader of such an answer this repository has, and
 #                                         ci_tools_ghcr_token below reads every token with it.

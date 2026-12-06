@@ -66,9 +66,10 @@ test:audit --nocache_test_results
 # Bazel 8.9.0's UiOptions takes -1 as no limit.
 test:ci --experimental_ui_max_stdouterr_bytes=-1
 # Each Go test runs with -test.v=test2json under rules_go's wrapper, so its test.log holds every
-# test's events and its test.xml every test, passed and skipped ones too: the steps after a run
-# that count skips (database-skips.sh --report) and store-form passes (backend-count.sh) read the
-# events go tool test2json makes of that test.log.
+# test's events and its test.xml every test, passed and skipped ones too, which a reader of a run's
+# kept test logs reads. A go_test_report target (bazel/go/defs.bzl), whose own report counts those
+# events (the store-form backend count), sets the same variables for the binary it runs, so its
+# verdict is the same with or without this configuration.
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
 # The environment the tests read to decide whether a missing tool fails or skips the test, and
 # the databases and NATS servers a job starts for its tests. A bare --test_env passes a variable
