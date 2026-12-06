@@ -57,6 +57,12 @@ func parametersOf(m Models) []Parameter {
 		for _, cause := range each.Causes {
 			sent += cause.Count
 			add(modelSendBacks, fmt.Sprintf("%s by %s: chance", each.Phase, cause.Cause), share(float64(cause.Count), float64(each.Segments)))
+			for _, move := range each.Moves {
+				if move.Cause == cause.Cause {
+					add(modelSendBacks, fmt.Sprintf("%s by %s: the share that moved to %s", each.Phase, cause.Cause, move.To),
+						share(float64(move.Count), float64(cause.Count)))
+				}
+			}
 		}
 		add(modelSendBacks, fmt.Sprintf("%s: chance", each.Phase), share(float64(sent), float64(each.Segments)))
 	}

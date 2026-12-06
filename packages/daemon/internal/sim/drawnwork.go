@@ -1,24 +1,78 @@
 package sim
 
 import (
+	"math/rand/v2"
+	"slices"
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // This file is where a run takes each length and each outcome of the work from the models of
 // the spec's R5 rather than from the record (Options.Lengths): the length of each work
-// segment, the send-back that follows it, the stay of each pull request in a merge queue with
-// its outcome, the time a removed pull request takes to enter the queue again, and the time a
-// person takes to answer. A run that is given no models reads none of this, and keeps the
-// record's own lengths and outcomes (R2).
+// segment, the send-back that follows it with the rework it adds, the stay of each pull request
+// in a merge queue with its outcome, the time a removed pull request takes to enter the queue
+// again, and the time a person takes to answer. A run that is given no models reads none of
+// this, and keeps the record's own lengths and outcomes (R2).
+
+// drawnRounds is the most send-back rounds a run that draws its outcomes adds to one stretch of
+// an issue's work (drawStage). Each segment of a round draws its own send-back, so the rounds
+// end where the models' chance of a send-back after a phase is below one; the bound ends them
+// where that chance is one, as in models whose every segment of a phase was sent back. No issue
+// of the three recorded windows took more than 29 send-backs, a conflict's left out, in one
+// window's span, so the bound ends no round of models fitted on them (assumption 30).
+const drawnRounds = 32
+
+// dropRounds takes out of each issue's recorded work the send-back rounds the record shows
+// inside the window, where the run draws its outcomes from the models (forwardWork): a
+// send-back is an outcome of the window a forecast is about, so the models alone say whether a
+// segment is sent back and how much rework follows (drawLengths). It runs before the scenario
+// draws the work of an issue the record never started, which so takes its donor's forward work.
+func (r *run) dropRounds() {
+	if r.lengths == nil {
+		return
+	}
+	for _, key := range r.keys {
+		for _, stage := range r.issues[key].stages {
+			stage.pieces = forwardWork(stage.pieces, r.w.From)
+		}
+	}
+}
+
+// forwardWork is the pieces of a stage with each send-back round the record shows inside the
+// window taken out: the piece the move sent back and the rework after it, up to the piece in
+// which the issue came back into the phase the move left, which stays as the forward visit of
+// that phase. A round the window's end cuts keeps the piece it sent back, the last forward
+// visit the record shows, and none of its rework. A round sent back by a piece that ended
+// before from is the state the run enters at the window's start (run.enter), and stays.
+func forwardWork(pieces []piece, from time.Time) []piece {
+	out := make([]piece, 0, len(pieces))
+	for at := 0; at < len(pieces); {
+		sent := pieces[at]
+		if sent.back == "" || sent.recEnd.Before(from) {
+			out = append(out, sent)
+			at++
+			continue
+		}
+		back := at + 1
+		for back < len(pieces) && pieces[back].phase != sent.backFrom {
+			back++
+		}
+		if back == len(pieces) {
+			out = append(out, sent)
+		}
+		at = back
+	}
+	return out
+}
 
 // drawLengths gives each work segment of the run a length and turns the models draw, the turns
-// of one segment the models hold with its length, and the send-back the models draw after it,
-// in place of the record's own. The pieces of a stage then run back to back: the record's own
-// gaps between them are the waits the rule decides, and a forecast takes none of them from the
-// window it forecasts.
+// of one segment the models hold with its length, and the send-back the models draw after it
+// with the round of rework it adds (drawStage), in place of the record's own. The pieces of a
+// stage then run back to back: the record's own gaps between them are the waits the rule
+// decides, and a forecast takes none of them from the window it forecasts.
 func (r *run) drawLengths() {
 	if r.lengths == nil {
 		return
@@ -26,26 +80,87 @@ func (r *run) drawLengths() {
 	segment, sendBack := r.draws.of(DrawSegment), r.draws.of(DrawSendBack)
 	for _, key := range r.keys {
 		iss := r.issues[key]
+		own := len(iss.in.Timeline.Segments) > 0
 		for _, stage := range iss.stages {
-			due := time.Duration(0)
-			for at := range stage.pieces {
-				each := &stage.pieces[at]
-				work := r.lengths.Segment(each.phase, segment)
-				each.length, each.turns = work.Length, work.Turns
-				each.back, each.backFrom = r.lengths.SendBack(each.phase, sendBack), each.phase
-				if each.back == "" {
-					each.backFrom = ""
-				}
-				each.due = due
-				due += each.length
-				r.drew[DrawnSegment]++
-				r.drew[DrawnSendBack]++
-			}
+			r.drawStage(stage, own, segment, sendBack)
 		}
 		if len(iss.stages) > 0 {
 			iss.left = iss.stages[0].pieces[0].length
 		}
 	}
+}
+
+// drawStage draws the work of one stage, whose pieces are its forward work (forwardWork): each
+// piece's length and turns, and the send-back after it. A send-back adds its round after the
+// piece, as a conflict decision adds a loop (run.placeConflictLoop): the rework, one piece of
+// each phase of the stage's own forward work from the phase the models move the work back to
+// up to the phase it was sent back from (reworkOf), then the piece the issue comes back in, of
+// that phase. Each piece of a round draws its own length, turns and send-back, as any piece
+// does, up to drawnRounds rounds a stage. A piece of the issue's own record that ended before
+// the window's start is the state the run enters there (run.enter): it keeps the send-back the
+// record shows, and adds no round. The pieces run back to back from the stage's start.
+func (r *run) drawStage(stage *stage, own bool, segment, sendBack *rand.Rand) {
+	forward := stage.pieces
+	path := make([]phase.Phase, len(forward))
+	for at, each := range forward {
+		path[at] = each.phase
+	}
+	pieces, rounds := make([]piece, 0, len(forward)), 0
+	var draw func(each piece)
+	draw = func(each piece) {
+		work := r.lengths.Segment(each.phase, segment)
+		each.length, each.turns = work.Length, work.Turns
+		r.drew[DrawnSegment]++
+		if own && each.recEnd.Before(r.w.From) {
+			pieces = append(pieces, each)
+			return
+		}
+		cause, to := r.lengths.SendBack(each.phase, sendBack)
+		r.drew[DrawnSendBack]++
+		each.back, each.backFrom = "", ""
+		if cause == "" || rounds == drawnRounds {
+			pieces = append(pieces, each)
+			return
+		}
+		rounds++
+		each.back, each.backFrom = cause, each.phase
+		pieces = append(pieces, each)
+		walk := reworkOf(path, to, each.phase)
+		if walk == nil && to != "" {
+			draw(piece{phase: to, recStart: each.recEnd, recEnd: each.recEnd})
+		}
+		for _, rework := range walk {
+			draw(piece{phase: rework, recStart: each.recEnd, recEnd: each.recEnd})
+		}
+		draw(piece{phase: each.phase, recStart: each.recEnd, recEnd: each.recEnd})
+	}
+	for _, each := range forward {
+		draw(each)
+	}
+	due := time.Duration(0)
+	for at := range pieces {
+		pieces[at].due = due
+		due += pieces[at].length
+	}
+	stage.pieces = pieces
+}
+
+// reworkOf is the phases of the rework a send-back from the phase sent back to the phase to
+// adds, in the stage's forward work path: each phase of path from its first visit of to up to
+// its first visit of sent after that, which is the walk the record's own rounds take, and nil
+// where path holds no visit of to before one of sent, whose rework is to alone. A round of a
+// send-back the models hold no move of, to being "", is the piece the issue comes back in
+// alone. A piece of a round is of no recorded moment of its own, so the facts of the issue's
+// work that the record places by their moments fall in none of it.
+func reworkOf(path []phase.Phase, to, sent phase.Phase) []phase.Phase {
+	from := slices.Index(path, to)
+	if to == "" || from < 0 {
+		return nil
+	}
+	if end := slices.Index(path[from+1:], sent); end >= 0 {
+		return path[from : from+1+end]
+	}
+	return nil
 }
 
 // drawAnswers gives each ask of the window the moment the models say a person answered it: its

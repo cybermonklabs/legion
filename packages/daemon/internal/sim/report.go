@@ -135,7 +135,7 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 		Seeds:              seeds,
 		Scenario:           scenario,
 		Slowdown:           slowdownOf(opts),
-		Assumptions:        AssumptionsOf(w),
+		Assumptions:        AssumptionsOf(w, opts.Lengths != nil),
 		QueueSettings:      queueSettingsUsed(w),
 		ClassifiedRemovals: ClassifiedRemovals(w),
 	}

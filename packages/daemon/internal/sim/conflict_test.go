@@ -857,7 +857,7 @@ type drawnLengths struct{}
 
 func (drawnLengths) Segment(phase.Phase, *rand.Rand) Work { return Work{Length: 30 * time.Minute} }
 
-func (drawnLengths) SendBack(phase.Phase, *rand.Rand) string { return "" }
+func (drawnLengths) SendBack(phase.Phase, *rand.Rand) (string, phase.Phase) { return "", "" }
 
 func (drawnLengths) Stay(string, bool, *rand.Rand) (time.Duration, bool) {
 	return 20 * time.Minute, true

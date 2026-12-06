@@ -20,10 +20,11 @@ import (
 
 // This file is the forecast of the spec's R5: it runs a held-out window under the rule its
 // parts name and the settings of its queues in force, taking from that window only its
-// arrivals with their priorities and ranks, its dependencies and its queues' entries of other
-// projects, and every length and outcome from models fitted on other windows. It runs the
-// window once more with its recorded lengths and outcomes, so that a reader sees which part of
-// an error comes from the models and which from the rule.
+// arrivals with their priorities and ranks, its dependencies, its queues' entries of other
+// projects and the forward phases of each issue's work, and every length and outcome, each
+// send-back and its rework among them, from models fitted on other windows. It runs the window
+// once more with its recorded lengths and outcomes, so that a reader sees which part of an
+// error comes from the models and which from the rule.
 
 // forecastMerge is the merge rule a forecast runs under: GitHub's own merge queue, with the
 // settings the held-out window holds in force and with each group's run, each removal's cause

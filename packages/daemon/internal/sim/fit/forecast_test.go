@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/sim"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -128,8 +129,10 @@ func TestTheForecastsRebuiltGroupsComeFromTheQueueModel(t *testing.T) {
 // TestAForecastTakesOnlyArrivalsDependenciesAndOtherEntriesFromItsWindow proves R5: a forecast
 // reads from the held-out window its arrivals with their priorities and ranks, its
 // dependencies and its queues' entries of other projects, and every length and outcome from
-// the models. Replacing every length, outcome and turn inside the window moves no forecast;
-// replacing an arrival moves one.
+// the models. Replacing every length, outcome and turn inside the window moves no forecast, and
+// neither does a second send-back round in the record, of another cause; replacing an arrival
+// moves one. The send-backs and their rework are the models' alone: models that always send the
+// work back after a review run rounds of rework, and models that never do run none.
 func TestAForecastTakesOnlyArrivalsDependenciesAndOtherEntriesFromItsWindow(t *testing.T) {
 	t.Parallel()
 	models := fitted(t)
@@ -144,6 +147,75 @@ func TestAForecastTakesOnlyArrivalsDependenciesAndOtherEntriesFromItsWindow(t *t
 				t.Errorf("%s forecast %v after every length and outcome was replaced, want %v", name, got[name], was[name])
 			}
 		}
+	}
+
+	// ACME-1's rework after its review asked for changes, implementing from 12:20 to 13:00,
+	// becomes ten minutes of implementing, a review of ten minutes that sends the work back
+	// again for another cause, and twenty minutes of implementing: the record's forward work,
+	// and every moment the issue's other facts stand at, are what they were.
+	twice := fixture(t, "three", "2001-03-07", 10)
+	one := twice.W.Issues["ACME-1"]
+	rework := one.Timeline.Segments[3]
+	if one.Timeline.Segments[2].Outcome != "review_rejected" || rework.Phase != string(phase.Implementing) {
+		t.Fatalf("the fixture's ACME-1 is not the review round this test reads: %+v", one.Timeline.Segments)
+	}
+	sentAgain, backAgain := rework.Start.Add(10*time.Minute), rework.Start.Add(20*time.Minute)
+	split := []window.WorkSegment{
+		{Phase: string(phase.Implementing), Start: rework.Start, End: sentAgain, EndedBy: "move", Outcome: "implementer_completed"},
+		{Phase: string(phase.Reviewing), Start: sentAgain, End: backAgain, EndedBy: "move", Outcome: "review_rejected"},
+		{Phase: string(phase.Implementing), Start: backAgain, End: rework.End, EndedBy: "move", Outcome: "implementer_completed"},
+	}
+	one.Timeline.Segments = slices.Replace(one.Timeline.Segments, 3, 4, split...)
+	one.Timeline.Turns = slices.Replace(one.Timeline.Turns, 3, 4,
+		window.Turn{Role: "implementer", Generation: 1, Start: rework.Start, End: sentAgain, EndedBy: "ended"},
+		window.Turn{Role: "reviewer", Generation: 1, Start: sentAgain, End: backAgain, EndedBy: "ended"},
+		window.Turn{Role: "implementer", Generation: 1, Start: backAgain, End: rework.End, EndedBy: "ended"})
+	one.Timeline.Moves = append(one.Timeline.Moves, window.PhaseMove{
+		At: backAgain, From: string(phase.Reviewing), To: string(phase.Implementing),
+		Trigger: "review_rejected", Cause: "other_backward",
+	})
+	if got := forecasts(forecastOf(t, twice, models, seeds)); !reflect.DeepEqual(got, was) {
+		for _, name := range sortedNames(was) {
+			if got[name] != was[name] {
+				t.Errorf("%s forecast %v once the held-out window's record held a second review round, want %v: "+
+					"the forecast ran the window's own send-back round", name, got[name], was[name])
+			}
+		}
+	}
+
+	sendsBack := func(chance bool) Models {
+		each := fitted(t)
+		for at := range each.SendBacks {
+			if each.SendBacks[at].Phase != phase.Reviewing {
+				continue
+			}
+			each.SendBacks[at].Causes, each.SendBacks[at].Moves = nil, nil
+			if segments := each.SendBacks[at].Segments; chance {
+				each.SendBacks[at].Causes = []CauseCount{{Cause: "review_changes", Count: segments}}
+				each.SendBacks[at].Moves = []MoveCount{{Cause: "review_changes", To: phase.Implementing, Count: segments}}
+			}
+		}
+		return each
+	}
+	segmentsDrawn := func(got Result) int {
+		for _, drawn := range got.Distributions {
+			if drawn.Name == string(sim.DrawnSegment) {
+				return drawn.Draws
+			}
+		}
+		return 0
+	}
+	always := forecastOf(t, fixture(t, "three", "2001-03-07", 10), sendsBack(true), seeds)
+	never := forecastOf(t, fixture(t, "three", "2001-03-07", 10), sendsBack(false), seeds)
+	if rounds := forecasts(always)["loops[review_changes].rounds"]; rounds == 0 {
+		t.Error("models that send the work back after every review ran no round of review_changes")
+	}
+	if rounds := forecasts(never)["loops[review_changes].rounds"]; rounds != 0 {
+		t.Errorf("models that never send the work back after a review ran %v rounds of review_changes, want none", rounds)
+	}
+	if more, fewer := segmentsDrawn(always), segmentsDrawn(never); more <= fewer {
+		t.Errorf("models that send the work back after every review drew %d work segments and models that never do "+
+			"%d: each round adds its rework and the review the issue comes back in", more, fewer)
 	}
 
 	moved := fixture(t, "three", "2001-03-07", 10)

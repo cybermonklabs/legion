@@ -26,7 +26,7 @@ type Direction struct {
 // Assumption is one assumption the simulator makes about a window under another rule.
 type Assumption struct {
 	// Number is the assumption's number: 1 to 18 are the list of the spec's Design, in its
-	// order, and 19 to 29 the ones the simulator adds of its own.
+	// order, and 19 to 30 the ones the simulator adds of its own.
 	Number int `json:"number"`
 	// Text is what the simulator assumes.
 	Text string `json:"text"`
@@ -37,12 +37,14 @@ type Assumption struct {
 	// Reading is the reading of a window that would test it.
 	Reading string `json:"reading"`
 	// applies answers whether a run of w rests on the assumption; nil is an assumption every
-	// run of every window rests on.
+	// run of every window rests on. drawn says only a run that draws its outcomes from the
+	// models rests on it (Options.Lengths).
 	applies func(w window.Window) bool
+	drawn   bool
 }
 
 // Assumptions is every assumption the simulator makes, by number, in order: the eighteen of
-// the spec's Design in its order, then the eleven the simulator adds of its own. A run names the
+// the spec's Design in its order, then the twelve the simulator adds of its own. A run names the
 // ones its own window and rules rest on (AssumptionsOf).
 var Assumptions = []Assumption{
 	{
@@ -349,6 +351,17 @@ var Assumptions = []Assumption{
 		},
 		Reading: "Read the slot-hours in a turn of each issue inside and outside its work segments, and the hours in a turn of the segments of the record's own conflict loops, over a window.",
 	},
+	{
+		Number:   30,
+		Text:     "A send-back a run draws from the models moves the work back to a phase the fitted moves of its cause give, and the issue then works each phase of its own forward work from there up to the phase it left, each segment drawing its own length, turns and send-back, for at most 32 rounds a stretch of work.",
+		Evidence: "In w1, 751 of the 761 rounds of a failed test were one segment of implementing before testing again, and 587 of the 855 rounds of a review that asked for changes were implementing and testing before reviewing again; most of the rest walk the same phases with a further send-back inside them, and the most send-backs one issue took in one window's span, a conflict's left out, is 29, in w2.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "A round of another shape moves the rework each send-back adds alike under every rule, which only a forecast's error shows."},
+			{Measure: "loops", Moves: "The rounds and hours of the send-back loops are the drawn rounds': a walk shorter than the record's understates their hours, and the bound understates the rounds of models whose chance of a send-back is near one."},
+		},
+		Reading: "Read the phases each send-back round of a window walks, by its cause and the phase it left, against the issue's own forward work, and the most rounds one stretch of work took.",
+		drawn:   true,
+	},
 }
 
 // hasRebuiltPriority says whether any issue of w takes a resolved priority the reader rebuilt
@@ -386,11 +399,12 @@ func ClassifiedRemovals(w window.Window) int {
 }
 
 // AssumptionsOf is the number of each assumption a run of w rests on, in order: every
-// assumption but those whose window holds nothing for them to bear on.
-func AssumptionsOf(w window.Window) []int {
+// assumption but those whose window holds nothing for them to bear on, and, for a run that
+// keeps the record's own outcomes, drawn being false, those of a run that draws them.
+func AssumptionsOf(w window.Window, drawn bool) []int {
 	numbers := make([]int, 0, len(Assumptions))
 	for _, assumption := range Assumptions {
-		if assumption.applies != nil && !assumption.applies(w) {
+		if (assumption.applies != nil && !assumption.applies(w)) || (assumption.drawn && !drawn) {
 			continue
 		}
 		numbers = append(numbers, assumption.Number)

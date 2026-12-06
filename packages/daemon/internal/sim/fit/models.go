@@ -5,8 +5,9 @@
 // manifest: each window it read with its sha256, the simulator's commit, and each model's
 // parameters. A forecast runs the held-out window under the rule its
 // parts name and the settings of its queues in force, taking from that window only its
-// arrivals with their priorities and ranks, its dependencies and its queues' entries of other
-// projects, and every length and outcome from the models (internal/sim's Lengths). It refuses
+// arrivals with their priorities and ranks, its dependencies, its queues' entries of other
+// projects and the forward phases of each issue's work, and every length and outcome, each
+// send-back and its rework among them, from the models (internal/sim's Lengths). It refuses
 // models whose manifest names the held-out window, and it runs the window once more with its
 // recorded lengths and outcomes, so that a reader sees which part of an error comes from the
 // models and which from the rule. The document it writes is read by a person.
@@ -21,7 +22,8 @@ import (
 )
 
 // Format is the version of the models file this package writes and reads: 2 since each
-// segment holds its turns, by their offsets and lengths, and not only how many there were.
+// segment holds its turns, by their offsets and lengths, and not only how many there were, and
+// each phase's send-backs the phases their moves went to.
 const Format = 2
 
 // Window is one recorded window a fit reads or a forecast is of: the window itself, with the
@@ -85,18 +87,28 @@ type Outcome struct {
 	Turns   [][]sim.TurnSpan `json:"turns"`
 }
 
-// SendBacks is the chance of a send-back after a work segment of one phase, and the cause it
-// takes: how many segments of the phase the fit read, and how many of them each cause followed.
+// SendBacks is the chance of a send-back after a work segment of one phase, the cause it takes
+// and the phase it moves the work back to: how many segments of the phase the fit read, how many
+// of them each cause followed, and how many of the moves of each cause went to each phase.
 type SendBacks struct {
 	Phase    phase.Phase  `json:"phase"`
 	Segments int          `json:"segments"`
 	Causes   []CauseCount `json:"causes,omitempty"`
+	Moves    []MoveCount  `json:"moves,omitempty"`
 }
 
 // CauseCount is one cause and how many times the fit read it.
 type CauseCount struct {
 	Cause string `json:"cause"`
 	Count int    `json:"count"`
+}
+
+// MoveCount is how many times the fit read a send-back of one cause move the work back to one
+// phase.
+type MoveCount struct {
+	Cause string      `json:"cause"`
+	To    phase.Phase `json:"to"`
+	Count int         `json:"count"`
 }
 
 // Checks is the checks of one repository's pull requests: the length of each and how many

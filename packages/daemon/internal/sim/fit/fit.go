@@ -74,7 +74,7 @@ func holdsSpan(w window.Window, from, to time.Time) bool {
 
 // fitSegments reads the work segments of one issue the window's span holds whole into the
 // lengths and the turns of their phase and outcome, and the send-back the record shows at the
-// end of each into the chances of that phase.
+// end of each, with the phase it moved the work back to, into the chances of that phase.
 func fitSegments(w window.Window, iss *window.Issue, segments map[phase.Phase]map[string]*Outcome, sendBacks map[phase.Phase]*SendBacks) {
 	for _, segment := range iss.Timeline.Segments {
 		if !holdsSpan(w, segment.Start, segment.End) {
@@ -100,26 +100,39 @@ func fitSegments(w window.Window, iss *window.Issue, segments map[phase.Phase]ma
 			sendBacks[in] = chance
 		}
 		chance.Segments++
-		if cause := sentBackAt(iss, segment.End); cause != "" {
-			addCause(&chance.Causes, cause)
+		if move, sent := sentBackAt(iss, segment.End); sent {
+			addCause(&chance.Causes, move.Cause)
+			addMove(&chance.Moves, move.Cause, phase.Phase(move.To))
 		}
 	}
 }
 
-// sentBackAt is the cause of the backward phase move the record shows at the moment ends, ""
-// where it shows none and for a move a conflicting head made: a forecast draws every conflict
+// sentBackAt is the backward phase move with a cause the record shows at the moment ends, and
+// whether it shows one; a move a conflicting head made is none: a forecast draws every conflict
 // through the conflict model of R2, which its run asks at each read of a merge state, so a
 // conflict counted here too would be drawn twice.
-func sentBackAt(iss *window.Issue, ends time.Time) string {
+func sentBackAt(iss *window.Issue, ends time.Time) (window.PhaseMove, bool) {
 	for _, move := range iss.Timeline.Moves {
 		if move.Cause == "" || raw.IsConflict(move.Cause) || !move.At.Equal(ends) {
 			continue
 		}
 		if phase.MovesBack(phase.Phase(move.From), phase.Phase(move.To)) {
-			return move.Cause
+			return move, true
 		}
 	}
-	return ""
+	return window.PhaseMove{}, false
+}
+
+// addMove counts one more move back of the cause to the phase to among moves, in the order the
+// moves were first read.
+func addMove(moves *[]MoveCount, cause string, to phase.Phase) {
+	for at := range *moves {
+		if (*moves)[at].Cause == cause && (*moves)[at].To == to {
+			(*moves)[at].Count++
+			return
+		}
+	}
+	*moves = append(*moves, MoveCount{Cause: cause, To: to, Count: 1})
 }
 
 // addCause counts one more of the cause among counts, in the order the causes were first read.

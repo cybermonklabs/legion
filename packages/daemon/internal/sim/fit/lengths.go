@@ -36,11 +36,14 @@ type lengths struct {
 	answers []time.Duration
 }
 
-// sendBackChance is the chance that a send-back follows a segment of one phase, and the cause
-// it takes: the causes in order with the running share of each, so that one draw picks one.
+// sendBackChance is the chance that a send-back follows a segment of one phase, the cause it
+// takes and the phase it moves the work back to: the causes in order with the running share of
+// each, so that one draw picks one, and the moves of each cause with how many went to each
+// phase.
 type sendBackChance struct {
 	chance float64
 	causes []CauseCount
+	moves  []MoveCount
 	sent   int
 }
 
@@ -79,7 +82,7 @@ func newLengths(m Models) *lengths {
 		}
 	}
 	for _, each := range m.SendBacks {
-		chance := sendBackChance{causes: each.Causes}
+		chance := sendBackChance{causes: each.Causes, moves: each.Moves}
 		for _, cause := range each.Causes {
 			chance.sent += cause.Count
 		}
@@ -144,13 +147,42 @@ func (l *lengths) Segment(in phase.Phase, draw *rand.Rand) sim.Work {
 }
 
 // SendBack is the cause of the send-back that follows a work segment of the phase in, drawn by
-// the chance the models give that phase, and "" where none follows it.
-func (l *lengths) SendBack(in phase.Phase, draw *rand.Rand) string {
+// the chance the models give that phase, and "" where none follows it; and the phase it moves
+// the work back to, drawn by the share of the moves of that cause the models hold that went to
+// each phase, "" where they hold none.
+func (l *lengths) SendBack(in phase.Phase, draw *rand.Rand) (string, phase.Phase) {
 	chance, held := l.sendBacks[in]
 	if !held || chance.sent == 0 || draw.Float64() >= chance.chance {
-		return ""
+		return "", ""
 	}
-	return drawCause(chance.causes, chance.sent, draw)
+	cause := drawCause(chance.causes, chance.sent, draw)
+	return cause, drawMove(chance.moves, cause, draw)
+}
+
+// drawMove is the phase a send-back of the cause moves the work back to, drawn by the share of
+// the moves of that cause that went to each phase, and "" where moves holds none of it. A cause
+// whose moves all went to one phase takes no draw.
+func drawMove(moves []MoveCount, cause string, draw *rand.Rand) phase.Phase {
+	total, kinds, to := 0, 0, phase.Phase("")
+	for _, move := range moves {
+		if move.Cause == cause {
+			total, kinds, to = total+move.Count, kinds+1, move.To
+		}
+	}
+	if kinds <= 1 {
+		return to
+	}
+	at := draw.IntN(total)
+	for _, move := range moves {
+		if move.Cause != cause {
+			continue
+		}
+		if at < move.Count {
+			return move.To
+		}
+		at -= move.Count
+	}
+	return to
 }
 
 // Stay is how long a pull request of the repository stays in its merge queue and whether the

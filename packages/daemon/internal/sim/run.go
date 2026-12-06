@@ -557,6 +557,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	for _, key := range r.keys {
 		r.issues[key] = newIssueRun(w.Issues[key], r.end, fitted.turns[key])
 	}
+	r.dropRounds()
 	r.drawWork()
 	r.drawLengths()
 	r.drawAnswers()

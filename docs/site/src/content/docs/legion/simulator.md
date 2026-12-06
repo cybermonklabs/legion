@@ -496,9 +496,10 @@ Before any comparison of rules, the forecast shows how well the rule a window ra
 "$TMPDIR/legion-sim" forecast --window w1.json.gz --models models-for-w1.json --seeds 1-100 --doc forecast-w1.md
 ```
 
-`fit` fits the length of each work segment by phase and outcome with each turn of a worker inside it, the chance of each send-back and its cause, each check's length and result, the conflicts, the merge queues' outcomes, the time a person takes to answer, and the load of the signals.
+`fit` fits the length of each work segment by phase and outcome with each turn of a worker inside it, the chance of each send-back with its cause and the phase it moves the work back to, each check's length and result, the conflicts, the merge queues' outcomes, the time a person takes to answer, and the load of the signals.
 A forecast draws each work segment whole, its length and its turns at their offsets in it, so the time its slots hold a worker in a turn is the fitted segments' and not the whole of each segment.
-`forecast` runs the held-out window under the rule its parts name and the queue settings in force in it, taking from the window only its arrivals with their priorities and ranks, its dependencies and its queues' entries of other projects.
+`forecast` runs the held-out window under the rule its parts name and the queue settings in force in it, taking from the window only its arrivals with their priorities and ranks, its dependencies, its queues' entries of other projects and the forward phases of each issue's work.
+It leaves out each send-back round the window's record shows: after each segment it draws whether the work is sent back, and a send-back adds a round of rework through the issue's own phases, up to 32 rounds a stretch of work (assumption 30).
 It refuses models fitted on the held-out window itself, and it runs that window once more with its recorded lengths and outcomes, so a reader sees which part of an error comes from the models and which from the rule.
 The document it writes gives each measure with its recorded value, the forecast mean with its 95% interval and the error, and names the five measures with the largest errors, each with its cause or the words "no cause found" and the assumptions of R3 the miss puts in doubt.
 
@@ -751,3 +752,9 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   If it is wrong, every measure: A turn the run leaves out, or one it adds in a loop's segment, moves the time in a turn of every rule alike, and the time in flight of none.
   If it is wrong, `slotHours`: `slotHours.inTurn` is understated, and `slotHours.noTurn` overstated, by the slot-hours of the turns outside a segment, and overstated by the time no worker is in a turn of a conflict loop's segments.
   The reading that would test it: Read the slot-hours in a turn of each issue inside and outside its work segments, and the hours in a turn of the segments of the record's own conflict loops, over a window.
+
+- **30.** A send-back a run draws from the models moves the work back to a phase the fitted moves of its cause give, and the issue then works each phase of its own forward work from there up to the phase it left, each segment drawing its own length, turns and send-back, for at most 32 rounds a stretch of work.
+  Evidence: In w1, 751 of the 761 rounds of a failed test were one segment of implementing before testing again, and 587 of the 855 rounds of a review that asked for changes were implementing and testing before reviewing again; most of the rest walk the same phases with a further send-back inside them, and the most send-backs one issue took in one window's span, a conflict's left out, is 29, in w2.
+  If it is wrong, every measure: A round of another shape moves the rework each send-back adds alike under every rule, which only a forecast's error shows.
+  If it is wrong, `loops`: The rounds and hours of the send-back loops are the drawn rounds': a walk shorter than the record's understates their hours, and the bound understates the rounds of models whose chance of a send-back is near one.
+  The reading that would test it: Read the phases each send-back round of a window walks, by its cause and the phase it left, against the issue's own forward work, and the most rounds one stretch of work took.

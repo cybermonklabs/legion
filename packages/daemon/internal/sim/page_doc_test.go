@@ -22,7 +22,7 @@ const (
 	measuresFrom    = "**`done`**: the issues that reach"
 	measuresTo      = "given apart from the slots (assumption 11)."
 	assumptionsFrom = "**1.** A work segment takes the length"
-	assumptionsTo   = "the record's own conflict loops, over a window."
+	assumptionsTo   = "and the most rounds one stretch of work took."
 )
 
 // measureFacts is what the page says about each measure of R4 (MeasureGroups) beside naming it:

@@ -13,10 +13,11 @@ import (
 // This file holds the hook the spec's R5 needs: where a run takes each length and each outcome
 // of the work from. A run of a recorded window takes them from that window's own record (R2).
 // A forecast of a held-out window takes every one of them from models fitted on the other
-// windows, and reads from the held-out window only its arrivals with their priorities and
-// ranks, its dependencies and its queues' entries of other projects. The models themselves are
-// fitted in internal/sim/fit, which this package does not import: a run is given one value
-// that answers each draw (Options.Lengths).
+// windows, each send-back and the rework it adds among them, and reads from the held-out window
+// only its arrivals with their priorities and ranks, its dependencies, its queues' entries of
+// other projects and the forward phases of each issue's work (dropRounds). The models
+// themselves are fitted in internal/sim/fit, which this package does not import: a run is given
+// one value that answers each draw (Options.Lengths).
 
 // Drawn is one kind of value a run takes from the models in place of the record. A run's output
 // names each kind it drew from, with where the lengths came from and how many draws it made
@@ -155,9 +156,10 @@ type Lengths interface {
 	// phase is a draw over all of them, since the outcome of the work a forecast is about to
 	// run is itself an outcome the models give.
 	Segment(in phase.Phase, draw *rand.Rand) Work
-	// SendBack is the cause of the send-back that follows a work segment of the phase in, and
-	// "" where none follows it.
-	SendBack(in phase.Phase, draw *rand.Rand) string
+	// SendBack is the cause of the send-back that follows a work segment of the phase in, ""
+	// where none follows it, and the phase it moves the work back to, "" where the models
+	// hold no move of that cause.
+	SendBack(in phase.Phase, draw *rand.Rand) (cause string, to phase.Phase)
 	// Stay is how long a pull request of the repository repo stays in its merge queue and
 	// whether the stay ends in a merge, which a merge rule that keeps the record's own exits
 	// reads. other says the pull request belongs to another project, whose entries are

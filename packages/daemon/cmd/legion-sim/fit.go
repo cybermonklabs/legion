@@ -76,7 +76,8 @@ func newForecastCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 		Short: "forecast a held-out window from models fitted on other windows",
 		Long: "Run one held-out window under the rule its parts name and the settings of its queues\n" +
 			"in force, taking from it only its arrivals with their priorities and ranks, its\n" +
-			"dependencies and its queues' entries of other projects, and every length and outcome\n" +
+			"dependencies, its queues' entries of other projects and the forward phases of each\n" +
+			"issue's work, and every length and outcome, each send-back and its rework among them,\n" +
 			"from the models. It refuses models fitted on the held-out window itself, and runs the\n" +
 			"window once more with its recorded lengths and outcomes.",
 		Args: noArguments,
