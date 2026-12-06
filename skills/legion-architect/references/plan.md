@@ -35,8 +35,9 @@ It starts each other task once every task it needs is done, from their joined wo
 Exactly one task is needed by no task: Legion runs the retro and the merge in that task alone, and its pull request carries the work of every task to the default branch.
 Each other task is done when its last step passes.
 
-Each other task with one need has its pull request against that need's branch, and one with several against its join branch, where Legion joins their work.
+Each other task with a step of the type implementation and one need has its pull request against that need's branch, and one with several against its join branch, where Legion joins their work.
 The implementer's completion of such a task is refused (`HANDOFF_PULL_REQUEST_BASE`) while its pull request is against another base, so never ask for another base in such a task's text.
+A task with no step of the type implementation has the pull request Legion opens for it against the default branch.
 Work that must build on unmerged work of the same issue is a task that `needs` the task that does it.
 
 Task b, on the work of task a:

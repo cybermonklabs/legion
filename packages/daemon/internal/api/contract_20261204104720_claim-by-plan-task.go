@@ -19,8 +19,11 @@ package api
 // the plan's tasks or the tasks that have a step of the role, and records nothing: the spawn with
 // its sentence alone (`spawn refused: planTask bb is no task of the plan of <KEY> ...`), the agent
 // door with the code `PLAN_TASK_NOT_OF_ROLE`, a `claim` in the body or not; it never reads the
-// role's phases row, which names whichever task's agent completed last. An issue whose plan holds
-// one task and an issue with no plan rows read the claim the role's phases row names, as before.
+// role's phases row, which names whichever task's agent completed last. A request on an issue
+// whose plan holds one task reaches the agent of that task's step of the role, whatever `planTask`
+// names, and one on an issue with no plan rows, or of several tasks where no running step of the
+// role selects a task, reaches the role's current worker, the claim the role's phases row names
+// (`workerToken`), as before.
 //
 // A request with no `planTask` is byte for byte the request of the release before (`omitempty`),
 // so a caller built before this entry speaks to this daemon as it always has while at most one

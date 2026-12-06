@@ -551,7 +551,7 @@ func (w planWorld) givesWithSlug() {
 // workflow: it stores each need as the id of the task it names, so plan_tasks.needs of d reads
 // {a,c}, and the answer names each task's needs by id, d's ["a","c"] and [] for a task that needs
 // none, and every task as added, since it is the generation's first version. The steps of each
-// task name no key, which this release does not carry out yet.
+// task name no key.
 //
 // The fault it catches is a plan recorded with the words of its needs, which no reader of a task
 // id reads (its control: plan.FromBlocks without its resolution of needs, under which the words

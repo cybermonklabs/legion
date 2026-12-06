@@ -116,10 +116,11 @@ func TestAListenersReportReadsItsClaimByTokenAndBySessionInAnyState(t *testing.T
 	}
 }
 
-// One open resume per role is the whole of the dedupe: the second wake of a role whose pod is
-// already coming back writes nothing and answers false, and the wake of another role of the same
-// pod is taken, since a wake resumes one claim. A role whose resume has its first turn stamped
-// is free to be woken again, which is a pod that came back, ran and was released afresh.
+// One open resume per claim (pod_resumes_one_open_per_claim) is the whole of the dedupe: the second
+// wake of a claim whose pod is already coming back writes nothing and answers false, and the wake
+// of another claim of the same pod, here another role's, is taken, since a wake resumes one claim.
+// A claim whose resume has its first turn stamped is free to be woken again, which is a pod that
+// came back, ran and was released afresh.
 func TestARoleTakesOneWakeWhileItsPodIsComingBack(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)

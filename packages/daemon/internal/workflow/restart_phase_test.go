@@ -181,7 +181,7 @@ func TestARestartOfAPhaseNotHeldLogsNoRelease(t *testing.T) {
 }
 
 // The operator's restart of a role whose step no task runs, but a stopped task stands at, is read
-// on that stopped task (scopeOfAgent, through scopeOfRoleOn's heldOrStoppedOf) and refused as a
+// on that stopped task (scopeOfRole, through its fallback heldOrStoppedOf) and refused as a
 // retry of a stopped task is (planHoldRefusal): 409 TASK_STOPPED naming the task, nothing started
 // and the issue where it stood. Each row stops task b, `implementer reviewer`, at its review, and
 // restarts the reviewer. In the row of two tasks, task a runs at its implementer's step, so the

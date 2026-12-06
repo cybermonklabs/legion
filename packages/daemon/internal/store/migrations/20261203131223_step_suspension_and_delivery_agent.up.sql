@@ -37,10 +37,14 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the
--- newest releases' ways back first, whatever their stamps: 20261203182606_release_suspends_claims,
--- then 20261203182604_pod_resume_claim, then this one, where the rollback runs them.
--- Next run 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since,
--- 20261204085751_cap_prompt, then the older releases, in that order.
+-- newest releases' ways back first, whatever their stamps: 20261205170634_claim_role_entries,
+-- 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
+-- 20261204104442_task_pull_request_kinds, 20261204062900_join_wait,
+-- 20261128145838_idle_decline_claim, 20261128145835_pod_wake_backstop_claim,
+-- 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then this one,
+-- in that order where the rollback runs them. Next run 20261205154717_claim_starting_since,
+-- 20261204085751_cap_prompt, 20261205174728_release_cyber_policy_holds, then the older releases,
+-- in that order. Newest means the newest to reach main, not the largest migration stamp.
 -- The update, the drops and the delete of this
 -- migration's row go together: the delete makes the version the store reports that release's own
 -- again, and the drops are owed to the roll-forward, which adds the columns again at their defaults;

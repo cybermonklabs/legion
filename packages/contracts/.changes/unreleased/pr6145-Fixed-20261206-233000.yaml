@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  `LegionClaimRequest`, the body of each of the controller's six agent-door actions, takes the
+  optional non-empty `planTask` of daemon API contract entry `20261204104720`
+  (`claim-by-plan-task`), which names the task of the issue's plan whose step of the role the
+  request reaches; the strict schema refused the field before. A request with no `planTask` keeps
+  the wire shape of the release before, and a daemon below that entry refuses one that names it.
+  The fixture `fixtures/daemon-api/task-dirs.json` gains a reviewer's own clone under `reviews/`:
+  on a task's own branch it names that task's working copy beside the issue's, and on the issue's
+  own branch the clone itself.
+time: 2026-12-06T23:30:00Z
+custom:
+  Issue: pr6145

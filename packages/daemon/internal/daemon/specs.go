@@ -772,7 +772,7 @@ func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repositor
 // the correction stays in the system prompt for the life of the issue, and no claim turns them
 // off: the branch and the pull request of that issue are on the old repository for ever.
 //
-// A correction that left an open pull request behind (RepositoryCorrection.PullRequest) adds two
+// Each open pull request a correction left behind (RepositoryCorrection.PullRequests) adds two
 // more sentences, which name that pull request and the repository it is open on. They are the
 // whole of what a role is told about it: no notice is sent, and the record is where a role reads
 // the same thing (api.Issue.PullRequest, whose repository is that pull request's own).

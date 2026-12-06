@@ -41,9 +41,8 @@ func (s TaskScope) Task() string { return s.walk.Task }
 // keeps the start it holds (waitsByTask), which steps a CI settlement tells and wakes
 // (settlementReach), where a completion is keyed and judged (api's handoffPosition), which task's
 // branch the start read looks a missing pull request up on (record's
-// HandedOffWithoutOpenOrMergedPullRequest), whether the per-issue read reads the implementer's
-// phases row to judge a task (daemon's implementerDecides), and the refusal of a plan of several
-// tasks at its registration (plan.Supported).
+// HandedOffWithoutOpenOrMergedPullRequest), and whether the per-issue read reads the implementer's
+// phases row to judge a task (daemon's implementerDecides).
 func textNamesTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
 
 // waitsByTask is the one rule of where the move of s's task into awaiting_children writes the start
@@ -735,11 +734,12 @@ func (s TaskScope) pullRequestTask() string {
 	return s.walk.Task
 }
 
-// PromotedScope is the scope a re-admitted tree's promotion starts role on (admit's
-// startMidPhaseMembers): the scope of the task whose step role works among the steps that take
-// work (OpenStepsOf, the first in task id order, as the promotion takes each role once), else the
-// plan's task that merges. The promotion starts the role (StartPromotedWorker) on it. A run with
-// no plan rows is its issue. Readers of a particular open step use OpenStepWorkers' Scope.
+// PromotedScope is the scope of role's first open step of issue: the scope of the task whose step
+// role works among the steps that take work (OpenStepsOf, the first in task id order), else the
+// plan's task that merges. A run with no plan rows is its issue. The promotion of a re-admitted
+// tree (admit's startMidPhaseMembers) does not read it: it starts each open step's worker on that
+// step's own scope (OpenStepWorkers' Scope, StartPromotedWorker), so two open steps of one role
+// each start on their own task. Tests read it for the scope of a role's step.
 func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {

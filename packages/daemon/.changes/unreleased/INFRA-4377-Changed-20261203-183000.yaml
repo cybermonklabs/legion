@@ -5,7 +5,8 @@ body: |-
     release's mark and its record name the claims it suspended by their tokens
     (issue_releases.suspended, pod_releases.claims), a pod resume names the claim its wake brought
     back (pod_resumes.claim, one open resume per claim in place of one per role), and the cancel
-    resumes, holds and retells each claim by its token. The pod-wake backstop stays keyed by role.
+    resumes, holds and retells each claim by its token. The pod-wake backstop is keyed by role and
+    claim (pod_wake_backstops.claim, store migration 20261128145835_pod_wake_backstop_claim).
     Every walk that acts on an issue's claims now reaches a second claim of a role: the idle
     release's and the left pod close's stops, a role worker's suspend and a stopped step's stop each
     name the claim they act on, so a numbered agent's claim beside the role's own is suspended or released

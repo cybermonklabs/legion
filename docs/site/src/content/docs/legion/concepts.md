@@ -24,8 +24,11 @@ section can use the words without stopping to explain them.
 - **[Dispatch](/legion/dispatch/)** is where people and agents meet: the issue, its spec, the
   questions an agent asks you, the approvals, the messages and the status everyone reads. Legion
   never reads or writes a GitHub issue.
-- **GitHub** holds the code: one branch, `legion/<KEY>`, and one pull request per issue, in the
-  issue's repository. Each issue targets one repository, the one Dispatch resolves for it (its
+- **GitHub** holds the code: one branch and one pull request for each task of the issue's
+  [plan](#the-plan-of-an-issue), in the issue's repository, the issue's branch `legion/<KEY>` for
+  the first task to start and a branch of its own, `legion/<KEY>.<part>`, for each other task, so
+  an issue of one task has one of each.
+  Each issue targets one repository, the one Dispatch resolves for it (its
   own, else its nearest ancestor's in its own project, else the project's default repository,
   which is set in Dispatch), which Legion records, with that repository's default branch as GitHub
   names it, when it first records the issue. The record then follows Dispatch: a later change of
@@ -183,8 +186,9 @@ first phase, so a child it files stops the child's phase in this way.
 
 ## Phase workers
 
-The daemon starts each phase's worker itself, one phase at a time, and runs only the phases of the
-steps the issue's [plan](#the-plan-of-an-issue) names, in the order the plan names them; the table
+The daemon starts each phase's worker itself, one phase at a time in each task, and runs only the
+phases of the steps each task of the issue's [plan](#the-plan-of-an-issue) names, in the order the
+plan names them, while tasks that need nothing of each other run at one time; the table
 below lists them in the order of the default steps. A role keeps
 its session between its assignments, and also after its issue leaves the workflow, so its next task reaches
 the same session. Under the Kubernetes runtime the pod is shorter-lived than the session: the
@@ -204,7 +208,7 @@ working copy and no bookmark reaches, such as a side head, is not kept.
 | `testing` | tester | Runs the changed surface for real, tries to break it, judges whether the tests would catch what breaks, and reads CI for everything static; reports `pass` or `fail`. | review App |
 | `reviewing` | reviewer | Reviews the pull request and submits an approval of the head, or changes requested. | review App |
 | `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where the acceptance is its last step, to the merge and the retro, which start together) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
-| `retro` | implementer, or the issue's own architect where the task that merges has no implementation step | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes, and rates the plan. It commits nothing, moves no work back and holds neither the merge nor the close: the pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start, and where the task has no acceptance step it reports a requirement it finds unmet as a defect. Where the task that merges has no step of the type implementation, the owner of that task, the issue's own architect, is sent the retro's task and completes it from its own claim. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App |
+| `retro` | implementer, or the issue's own architect where the task that merges has no implementation step | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes, and rates the plan. It commits nothing, moves no work back and holds neither the merge nor the close: the pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start, and where the task has no acceptance step it reports a requirement it finds unmet as a defect. Where the task that merges has no step of the type implementation, the owner of that task, the issue's own architect, is sent the retro's task and completes it from its own claim. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App for the implementer, review App for the architect |
 | `merging` | merger | Reads the pull request and merges it itself, at the head it read and under a message it writes, which GitHub completes under the base branch's own rules. The merge closes nothing by itself: once the daemon reads it, the issue moves to `verifying`. | implement App |
 | `verifying` | none | The issue's pull request has merged, and its close waits ([the close](#the-close)): for each check of its Verification document to pass, for its production check, for each issue beneath it, for a defect or for a next change. It holds no admission slot, and its Dispatch status is `testing`. A retro beside the merge that still runs goes on while the issue verifies, and the close does not wait for it. | none |
 
@@ -252,8 +256,9 @@ the claim of the agent its plan names. In a plan of one task a step runs on its 
 that name belongs to its role, including a numbered name, and otherwise on its role's own claim.
 A key keeps the name it held in an earlier version, any other agent takes the name of its first
 step's role, and an agent whose role's name another agent of the version took or a key held takes
-that name with a number, as `implementer-2`, so the names do not depend on the order a plan lists
-its tasks in and a name a key held stays that key's. The owner writes the plan as the issue's
+that name with a number, as `implementer-2`. New names are given in the order of each agent's
+first step in the plan, so listing the tasks in another order can give the new agents other
+names, while a name a key held stays that key's. The owner writes the plan as the issue's
 `plan.md` document, with a `plan_task` block for each task, such as
 `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
