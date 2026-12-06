@@ -42,10 +42,13 @@ A cancelled job's run time ends when its first cancelled step ended, not when it
 With no cancelled step, use the job's end; the early reporter uses the current clock only while that end is absent.
 The limit comes from `timeout-minutes`, or the platform default of 360, never from `JOB_TIMEOUT_MINUTES`.
 Queue time alone does not reach a job's limit.
+In the log, cancellation is the cancel's own line: the first cancel line (`##[error]The operation was canceled.`) in the seconds of the first step that concluded `cancelled`, or the log's first cancel line where no step did; a cancel line before it is an error line like any other.
 Before cancellation, an error line, a failing Bun summary or a failed step is evidence of failure.
 So is a failure line of a test runner that a required job runs, read after the time GitHub puts before each line: Bun's `(fail)` line; the `--- FAIL:`, `=== FAIL:` and `FAIL<tab><package>` lines of go test and gotestsum, and gotestsum's `DONE` line with 1 or more failures; Playwright's `✘` line and its summary of 1 or more failed; and a pytest or vitest summary with 1 or more failed.
 A count of 0, or a test name that holds the word FAIL, is no such line.
+A line that a test runner colours with ANSI escape sequences counts as its plain text does.
 `runner-shutdown.sh` holds these markers, and a test runner that a later change adds to a required job needs its own marker there, or its failure before a cancel reads as no failure.
+A Playwright `✘` line before the cancel stays a failure marker even where Playwright's own retry then passed the test (`packages/dispatch/e2e/playwright.config.ts` sets `retries: process.env.CI ? 1 : 0`): such a job is a failure, so a flaky test followed by an outside cancel in the same job is not recovered, and no failure passes.
 The pool's failed-count lines also count during cleanup, because they describe harnesses that had ended before the report.
 Its three stopped-harness messages are cancellation evidence only inside its wait step.
 An empty log of a cancelled job that ran, or a log with no cancel line in the seconds of its first cancelled step, is evidence of failure too: such a log shows no proof that nothing failed, as a 404 log does not.

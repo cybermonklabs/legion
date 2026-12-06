@@ -40,7 +40,7 @@
 #     or the failed step has no number, one that started in a second before the cancel moment, or
 #     whose start or cancel moment the record does not give, since a time not read proves no step
 #     was cleanup after the cancel;
-#   - before the log's first `##[error]The operation was canceled.` line (the cancel's own), an
+#   - before the cancel's own line (the paragraph after this list says which line that is), an
 #     `##[error]` line that is none of: the lines of the three lost-runner forms, and, in the step
 #     of a harness-pool wait after its wait line, the three lines that name a harness the cancel
 #     stopped (harness-pool.sh's wait). The runner writes each of those `::error title=<name>::`
@@ -48,14 +48,19 @@
 #     145810107177 and 145810107466 of run 47563557141, tests/ci/ci-ok-replace/README.md);
 #   - before the cancel's own line, a failure line of a test runner that a required job of ci.yaml
 #     runs, as runner-shutdown.sh lists them ("The failure markers"), each read after the line's
-#     time and none with a count of 0: Bun's `(fail)` line and its `<n> fail` summary; go test's
-#     and gotestsum's `--- FAIL:`, `=== FAIL:` and `FAIL<tab><package>` lines and gotestsum's
-#     `DONE <n> tests, <m> failure(s)` line; Playwright's `✘` line and its `<n> failed` summary; and
-#     a pytest or vitest summary with 1 or more failed;
+#     time with its ANSI escape sequences removed, and none with a count of 0: Bun's `(fail)` line
+#     and its `<n> fail` summary; go test's and gotestsum's `--- FAIL:`, `=== FAIL:` and
+#     `FAIL<tab><package>` lines and gotestsum's `DONE <n> tests, <m> failure(s)` line;
+#     Playwright's `✘` line and its `<n> failed` summary; and a pytest or vitest summary with 1 or
+#     more failed;
 #   - anywhere in the log, a harness-pool count line with 1 or more failed;
 #   - a log that holds no line of text, or, where a step concluded `cancelled`, no cancel line
 #     (`##[error]The operation was canceled.`) in the seconds of the first such step: such a log
 #     shows no proof that nothing failed, as a 404 does not.
+# The cancel's own line is the first `##[error]The operation was canceled.` line in the seconds of
+# the first step that concluded `cancelled`, or, where no step did, the log's first such line. A
+# cancel line before it ends no reading of markers: it is an `##[error]` line like any other, and
+# so a marker.
 # A job that never ran on a runner (no `runner_name`, no step) has no log to read. A cancelled job
 # that ran and whose log GitHub answers 404 for shows no proof that nothing failed, so it is CL6c.
 # A test runner that a later change adds to a required job needs its own marker in
@@ -631,7 +636,9 @@ _replace_markers() {
     *) return 1 ;;
   esac
   # The first step that concluded `cancelled`, the one the cancel ended, whose cancel line the log
-  # must hold in its seconds; null where no step did.
+  # must hold in its seconds; null where no step did. The cancel's own line, which ends the reading
+  # of markers, is the first cancel line in that step's seconds, or the log's first where $step is
+  # null; a cancel line before it is an `##[error]` line like any other.
   answer=$(jq -R -n --argjson job "$job" "$_runner_shutdown_jq"'
     def allowed($wait):
       runner_shutdown_form_line
@@ -649,11 +656,12 @@ _replace_markers() {
              elif ($t | test("^harness-pool: (waiting for the harnesses still running of [0-9]+ queued|the job was cancelled; judging the [0-9]+ harnesses queued as they are now)$")) then .wait = true
              else . end)
           | .wait as $wait
-          | (if $t == "##[error]The operation was canceled." and $step != null and ($line | runner_shutdown_tied($step))
-             then .cancel = true else . end)
+          | ($t == "##[error]The operation was canceled.") as $cancel
+          | ($cancel and $step != null and ($line | runner_shutdown_tied($step))) as $tied
+          | (if $tied then .cancel = true else . end)
           | if ($t | runner_shutdown_pool_failure) then .marker = true
             elif .before | not then .
-            elif $t == "##[error]The operation was canceled." then .before = false
+            elif $cancel and ($step == null or $tied) then .before = false
             elif ($t | startswith("##[error]")) and ($t | ltrimstr("##[error]") | allowed($wait) | not) then .marker = true
             elif ($t | runner_shutdown_test_failure) then .marker = true
             else . end

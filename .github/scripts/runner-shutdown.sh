@@ -129,8 +129,8 @@
 #
 # The failure markers. The lines a test runner that a required job of ci.yaml runs prints of a test
 # that failed, and the pool's counts of the harnesses that failed, each read after the time GitHub
-# puts in front of the line. Each is as narrow as its runner's own format, so a test name that holds
-# the word FAIL, or a count of 0, is none:
+# puts in front of the line and with the line's ANSI escape sequences removed. Each is as narrow as
+# its runner's own format, so a test name that holds the word FAIL, or a count of 0, is none:
 #   Bun          `(fail) <test name>`, the line of a test that failed, and its summary `<n> fail`
 #                with <n> of 1 or more, as job 143634541770's log holds both;
 #   go test and gotestsum, in the standard-quiet and standard-verbose formats the Go jobs run it in:
@@ -150,6 +150,15 @@
 # No captured log holds a go test, gotestsum, pytest or vitest failure, so those formats are the
 # runners' own documented ones. A test runner that a later change adds to a required job needs its
 # own marker here: until it has one, its failure before a cancel or a shutdown is read as no failure.
+#
+# A runner that colours its output writes ANSI escape sequences into its lines, and the job's log
+# keeps them: job 146248583355 (envoy-go) printed gotestsum's `=== FAIL: <package> <test>` line
+# with ESC `[31m` before FAIL and ESC `[0m` after it. So each marker reads the line's text with
+# every CSI sequence removed (ESC `[`, its parameter bytes 0x30 to 0x3F, its intermediate bytes
+# 0x20 to 0x2F and its final byte 0x40 to 0x7E, as ECMA-48 forms it), and a coloured line is a
+# marker, or none, as its plain text is: a count of 0, a pass or a test name that holds FAIL is
+# none in colour too. The `##[error]` lines, the lost-runner forms' lines and the cancel line are
+# read as written.
 #
 # The cutter. A job's log is cut into the segments of the steps that ended on their exit status,
 # by the order of its lines: each `run:` step's output starts with a line `##[group]Run <command>`,
@@ -249,7 +258,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-read.sh"
 # annotation is one a lost runner's forms write (form 1's shutdown message and exit-143 line, form
 # 2's shutdown message, form 3's lost communication), and whether a log line's text is a failure
 # marker (the header's "The failure markers"): a test runner's failure line, or a pool count of a
-# harness that failed.
+# harness that failed, each read with its ANSI escape sequences removed.
 _runner_shutdown_jq='
 def runner_shutdown_line:
   ltrimstr("\ufeff") | rtrimstr("\r")
@@ -264,15 +273,18 @@ def runner_shutdown_form_line:
   startswith("The runner has received a shutdown signal")
   or . == "Process completed with exit code 143."
   or startswith("The hosted runner lost communication with the server.");
+def runner_shutdown_plain: gsub("\u001b\\[[0-?]*[ -/]*[@-~]"; "");
 def runner_shutdown_test_failure:
-  test("^\\s*[1-9][0-9]* fail$") or test("^\\(fail\\) ")
+  runner_shutdown_plain
+  | test("^\\s*[1-9][0-9]* fail$") or test("^\\(fail\\) ")
   or test("^( {4})*--- FAIL: ") or test("^=== FAIL: ") or test("^FAIL\t")
   or test("^DONE ([0-9]+ runs, )?[0-9]+ tests?(, [0-9]+ skipped)?, [1-9][0-9]* failures?( in |, |$)")
   or test("^  ✘ +[0-9]+ ") or test("^  [1-9][0-9]* failed$")
   or test("^=+ ([0-9]+ [a-z]+, )*[1-9][0-9]* failed(, [0-9]+ [a-z]+)* in [0-9.]+s( \\([0-9:]+\\))? =+$")
   or test("^ *(Test Files|Tests)  [1-9][0-9]* failed (\\||\\()");
 def runner_shutdown_pool_failure:
-  test("^harness-pool: [0-9]+ harnesses, [1-9][0-9]* failed")
+  runner_shutdown_plain
+  | test("^harness-pool: [0-9]+ harnesses, [1-9][0-9]* failed")
   or test("^harness-pool: [1-9][0-9]* of [0-9]+ harnesses had failed when the report began$");
 def runner_shutdown_marker: runner_shutdown_test_failure or runner_shutdown_pool_failure;
 '
