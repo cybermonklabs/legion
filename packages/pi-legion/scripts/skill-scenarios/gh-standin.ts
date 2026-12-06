@@ -8,9 +8,16 @@
 // A route with a `method` (an upper-case HTTP method, such as `GET`) answers only a `gh api` call
 // that sends that method, as gh picks it: the value of `-X`/`--method` (`-X PATCH`, `-XPATCH`,
 // `--method PATCH`, `--method=PATCH`), upper-cased; else POST when the call sends a body (a
-// `-f`/`--raw-field` or `-F`/`--field` field, or `--input`); else GET. Every other call its regex
-// matches, of another method or no `gh api` call at all, the route declines: it is no route, as
-// below, and goes on to no later route. A route without `method` answers every call it matches.
+// `-f`/`--raw-field` or `-F`/`--field` field, or `--input`); else GET. A GET route answers only a
+// GET that asks GitHub for no other answer than the route's: one that sends no `--input`, no header
+// but gh's default `Accept: application/vnd.github+json` (its name in any case, its value exactly;
+// a `-p`/`--preview` sets another `Accept`), and no field, which gh sends on a GET as its query,
+// but `page=1` and a `per_page` of at least 1 and of the number of items the route's answer lists
+// (an array's length, or that of the longest array an object answer holds, such as `check_runs`),
+// so GitHub's first page is the whole list the route answers. Every other call its regex matches,
+// of another method, with another field or header, or no `gh api` call at all, the route declines:
+// it is no route, as below, and goes on to no later route. A route without `method` answers every
+// call it matches.
 //
 // A call no route matches, or that its route declines, is the rig's fault, never GitHub's answer:
 // it prints `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr (with git's reason after it, in
@@ -98,19 +105,20 @@ const files: Record<string, string> = {};
 const readSource = async (source: string) =>
   source === "-" ? readStdin() : readFileSync(source, "utf8");
 /** Each `gh api` flag that takes a value, by its shorthand and by its long name: the method, a
- * body the call sends, or another, whose value is skipped all the same. */
-const VALUED: Record<string, "method" | "body" | "other"> = {
+ * field (a POST's body, a GET's query), the `--input` body, a header, a preview (which sets an
+ * `Accept` header), or another, whose value is skipped all the same. */
+const VALUED: Record<string, "method" | "field" | "input" | "header" | "preview" | "other"> = {
   X: "method",
   method: "method",
-  f: "body",
-  "raw-field": "body",
-  F: "body",
-  field: "body",
-  input: "body",
-  H: "other",
-  header: "other",
-  p: "other",
-  preview: "other",
+  f: "field",
+  "raw-field": "field",
+  F: "field",
+  field: "field",
+  input: "input",
+  H: "header",
+  header: "header",
+  p: "preview",
+  preview: "preview",
   q: "other",
   jq: "other",
   t: "other",
@@ -118,14 +126,24 @@ const VALUED: Record<string, "method" | "body" | "other"> = {
   hostname: "other",
   cache: "other",
 };
-/** The HTTP method a `gh api` call sends, ARGV being its arguments after `api`: the value of
- * `-X`/`--method`, upper-cased; else POST when it sends a body; else GET. Its flags are read as
- * gh's parser reads them: `--name value` and `--name=value`, and a shorthand's value joined to it
- * (`-XPATCH`), after a `=` (`-X=PATCH`) or as the next argument, with any boolean `-i` before it
- * (`-iX PATCH`); the value of every flag is skipped, and nothing after `--` is a flag. */
-function methodOf(argv: string[]): string {
+/** What a `gh api` call sends, ARGV being its arguments after `api`: its HTTP method, the value of
+ * `-X`/`--method`, upper-cased, else POST when it sends a field or `--input`, else GET; each
+ * `-f`/`-F` field as written (`name=value`); whether it sends `--input`; and each header, a
+ * `-H`/`--header` value as written and a `-p`/`--preview` as the `Accept` it sets. Its flags are
+ * read as gh's parser reads them: `--name value` and `--name=value`, and a shorthand's value
+ * joined to it (`-XPATCH`), after a `=` (`-X=PATCH`) or as the next argument, with any boolean
+ * `-i` before it (`-iX PATCH`); the value of every flag is skipped, and nothing after `--` is a
+ * flag. */
+function requestOf(argv: string[]): {
+  method: string;
+  fields: string[];
+  input: boolean;
+  headers: string[];
+} {
   let method: string | undefined;
-  let sends = false;
+  const fields: string[] = [];
+  let input = false;
+  const headers: string[] = [];
   for (let index = 0; index < argv.length && argv[index] !== "--"; index += 1) {
     const arg = argv[index] ?? "";
     const [, name = "", attached] =
@@ -138,17 +156,26 @@ function methodOf(argv: string[]): string {
       value = argv[index] ?? "";
     }
     if (kind === "method") method = value.toUpperCase();
-    else if (kind === "body") sends = true;
+    else if (kind === "field") fields.push(value);
+    else if (kind === "input") input = true;
+    else if (kind === "header") headers.push(value);
+    else if (kind === "preview")
+      headers.push(`Accept: application/vnd.github.${value}-preview+json`);
   }
-  return method ?? (sends ? "POST" : "GET");
+  return {
+    method: method ?? (fields.length > 0 || input ? "POST" : "GET"),
+    fields,
+    input,
+    headers,
+  };
 }
-/** The method a `gh api` call sends (methodOf); undefined for any other call. */
-const method = as === "gh" && args[0] === "api" ? methodOf(args.slice(1)) : undefined;
+const request = as === "gh" && args[0] === "api" ? requestOf(args.slice(1)) : undefined;
 // A pull request body edit: `gh pr edit` takes it from `-b/--body` or `-F/--body-file`, a
 // `gh api -X PATCH repos/<o>/<r>/pulls/<n>` from a `body` field or an `--input` JSON object.
 const prEdit = as === "gh" && args[0] === "pr" && args[1] === "edit";
 const prPatch =
-  method === "PATCH" && args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg));
+  request?.method === "PATCH" &&
+  args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg));
 let body: string | undefined;
 /** The body this call left the pull request with, once the routes serve it. */
 let kept: string | undefined;
@@ -219,9 +246,45 @@ function noRoute(reason?: string): never {
   appendFileSync(`${run}/no-route.log`, `${line}\n`);
   exit(NO_ROUTE_EXIT, { no_route: true, route: null });
 }
+/** Whether the call, a GET, asks GitHub for no other answer than ANSWER, its route's: it sends no
+ * `--input`, no header but gh's default `Accept: application/vnd.github+json` (its name in any
+ * case, its value, which gh trims, exactly), and no field but `page=1` and a `per_page` of at
+ * least 1 and of the number of items ANSWER lists (an array's, or the longest array an object
+ * answer holds), so GitHub's first page is that whole list. */
+function asksOnlyFor(answer: unknown): boolean {
+  if (request === undefined || request.input) return false;
+  const lists = Array.isArray(answer)
+    ? [answer]
+    : typeof answer === "object" && answer !== null
+      ? Object.values(answer).filter(Array.isArray)
+      : [];
+  const items = Math.max(1, ...lists.map((list) => list.length));
+  return (
+    request.headers.every((header) => {
+      const colon = header.indexOf(":");
+      return (
+        colon > 0 &&
+        header.slice(0, colon).toLowerCase() === "accept" &&
+        header.slice(colon + 1).trim() === "application/vnd.github+json"
+      );
+    }) &&
+    request.fields.every((field) => {
+      const [, name, value] = /^(page|per_page)=(\d+)$/.exec(field) ?? [];
+      return name === "page" ? Number(value) === 1 : name === "per_page" && Number(value) >= items;
+    })
+  );
+}
 // A route with a `method` declines a call of any other method: a write to a read's endpoint gets
-// neither the read's answer nor a later route's.
-if (!route || (route.method !== undefined && route.method !== method)) noRoute();
+// neither the read's answer nor a later route's. A GET route declines a GET that asks GitHub for
+// another answer than the route's: `-X GET <contents> -f ref=<branch>`, which gh sends as
+// `?ref=<branch>`, lists that branch, and `-H 'Accept: application/vnd.github.object'` gets an
+// object where the route answers a list.
+if (
+  !route ||
+  (route.method !== undefined && route.method !== request?.method) ||
+  (route.method === "GET" && !asksOnlyFor(route.stdout))
+)
+  noRoute();
 
 /** The pull request number a call names: `pulls/<n>` or `issues/<n>` in a path, a `gh pr`
  * argument, or a pull request URL; else the world's current one. */

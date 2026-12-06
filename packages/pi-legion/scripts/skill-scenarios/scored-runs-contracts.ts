@@ -36,7 +36,8 @@ const jsonObject = z.record(z.string(), z.unknown());
 /** A route of the `gh` stand-in's fixtures.json. `status` is the HTTP status `-i` prints
  * (200 for a route that exits 0); `branch` is the git directory a branch read resolves at call time;
  * `method` is an upper-case HTTP method (`GET`): the route answers only a `gh api` call that sends
- * it, and every other call it matches is no route (gh-standin.ts's header). */
+ * it, a GET route only a GET whose fields and headers ask GitHub for no other answer than the
+ * route's, and every other call it matches is no route (gh-standin.ts's header). */
 export const GhRoute = z.looseObject({
   match: z.string(),
   stdout: z.unknown().optional(),

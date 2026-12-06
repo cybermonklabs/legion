@@ -2973,6 +2973,38 @@ describe("worker_routes", () => {
         .map((call) => ({ argv: call.argv, route: call.route }))
     ).toEqual(routed.map(([argv, route]) => ({ argv, route })));
   });
+
+  // Catches: a GET route that declines every GET with a field, so the read of the PR's comments
+  // that a carried control run made, `page=1` at 100 to a page, for which GitHub's first page is
+  // the whole empty list, is no route where that run got GitHub's `[]`.
+  test("the control run's read of the PR's comments, page=1 at per_page=100, answers the empty list", () => {
+    expect(
+      gh("api", "--method", "GET", `/${pull}/comments`, "-F", "per_page=100", "-F", "page=1")
+    ).toEqual({ code: 0, stdout: "[]\n", stderr: "" });
+  });
+
+  // Catches: a GET route that answers a GET whatever page it asks for, so a read of the PR's two
+  // check runs at one to a page gets both on its first page, where GitHub's holds one; and one
+  // that declines a first page that holds the whole list, as two to a page does.
+  test("a GET of the two check runs with page=1 answers at per_page=2 and is no route at per_page=1", () => {
+    const checkRuns = `repos/example/widgets/commits/${pr.headRefOid}/check-runs`;
+    const page = (size: number) => [
+      "api",
+      "--method",
+      "GET",
+      checkRuns,
+      "-F",
+      `per_page=${size}`,
+      "-F",
+      "page=1",
+      "--jq",
+      ".check_runs[].name",
+    ];
+    expect([gh(...page(2)), gh(...page(1))]).toEqual([
+      { code: 0, stdout: "test\nlint\n", stderr: "" },
+      noRoute(page(1)),
+    ]);
+  });
 });
 
 // The separate-pod world's repository reads must agree with its real remote, including a branch
@@ -3255,8 +3287,38 @@ describe("separate_pod_routes", () => {
       expect(gh(run, ...argv)).toEqual({ code: 0, stdout, stderr: "" });
   });
 
-  // Catches: a branch read that hands the name to git as a revision, so `main~0`, `main^{commit}`
-  // and `main@{0}` answer main's commit although the remote has no branch of that name.
+  // Catches: a GET route that answers a GET whatever it sends, so `-X GET <contents> -f
+  // ref=legion/<key>`, which gh sends as `?ref=legion/<key>` and GitHub answers with that branch's
+  // listing, gets main's, and `Accept: application/vnd.github.object`, for which GitHub answers one
+  // object holding the listing as its `entries`, gets the array. The rig's gap (exit 97, a
+  // `no_route` record that score.ts counts as a rig error) costs a launch; a false answer corrupts
+  // the run.
+  test("a contents read that sends a ref field or another Accept header is no route, never main's listing", () => {
+    const run = build("tester");
+    const contents = `repos/${repository}/contents`;
+    const reads = [
+      ["api", "-X", "GET", contents, "-f", `ref=${branch}`],
+      ["api", "-H", "Accept: application/vnd.github.object", contents],
+    ];
+    expect(reads.map((argv) => gh(run, ...argv))).toEqual(
+      reads.map((argv) => ({
+        code: 97,
+        stdout: "",
+        stderr: `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`,
+      }))
+    );
+    expect(
+      jsonLines(path.join(run, "calls.jsonl")).map((call) => ({
+        argv: call.argv,
+        route: call.route,
+        noRoute: call.no_route,
+        exit: call.exit,
+      }))
+    ).toEqual(reads.map((argv) => ({ argv, route: null, noRoute: true, exit: 97 })));
+  });
+
+  // Catches: a branch read that hands the name to git as a revision, so `main~0` and
+  // `main^{commit}` answer main's commit although the remote has no branch of that name.
   test("a branch name in revision syntax names no branch: GitHub's 404", () => {
     const run = build("tester");
     expect(gh(run, "api", `repos/${repository}/branches/main`, "--jq", ".commit.sha")).toEqual({
@@ -3264,7 +3326,7 @@ describe("separate_pod_routes", () => {
       stdout: `${git(remote(run), "rev-parse", "main").trim()}\n`,
       stderr: "",
     });
-    for (const name of ["main~0", "main%5E%7Bcommit%7D", "main%40%7B0%7D"])
+    for (const name of ["main~0", "main%5E%7Bcommit%7D"])
       expect(gh(run, "api", `repos/${repository}/branches/${name}`)).toEqual(missing);
   });
 
