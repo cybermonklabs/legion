@@ -27,7 +27,7 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // 20261204000100_task_held, the step wait's 20261204000200_step_wait, the waited starts'
 // 20261204000201_waited_starts, the delivery branch's 20261204000300_delivery_branch,
 // 20261204000400_tree_run, 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt and
-// 20261205174728_release_cyber_policy_holds, with any later migration, and the upgrade applies them
+// 20261205174728, with any later migration, and the upgrade applies them
 // after every other list, in version order, as a fresh database does.
 // The task copies' 20261202072600 is the last migration that writes outbox_kind_check: of the
 // migrations above it, the outbox kinds' 20261203030347 replaces it and every other writes none.

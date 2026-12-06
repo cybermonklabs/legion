@@ -145,7 +145,7 @@ func (s rollBackStore) recordID(place string) string {
 // above it that the store recorded, since a rollback undoes the newest migration first. It writes
 // the key (issue, role) again: the earlier release's upsert of a phases row names it, and no
 // unique index of the newer key answers it. The ten migrations above it,
-// 20261205174728_release_cyber_policy_holds, 20261204085751_cap_prompt,
+// 20261205174728, 20261204085751_cap_prompt,
 // 20261204000500_stacked_merge_snapshots, 20261204000400_tree_run, 20261204000300_delivery_branch,
 // 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held,
 // 20261203110224_claim_session_agent and 20261203093000_outbox_kind_agent_message, are recorded

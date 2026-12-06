@@ -364,7 +364,7 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // of the outbox its root's generation, 3, and then 20261201223438_merged_new_work's, which changes
 // this migration's table of defects. The store holds no migration above 20261204000400, so none of
 // the three above it, 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt and
-// 20261205174728_release_cyber_policy_holds, whose own ways back would run before theirs. Block B
+// 20261205174728, whose own ways back would run before theirs. Block B
 // then leaves the store exactly as the store of every migration below this one and the answer
 // records' seven, which is the store the release before boots on after the rollback: each column,
 // constraint, function, index and version recorded. That includes 20261201022639's outbox check,
@@ -534,7 +534,7 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // 20261203110224_claim_session_agent, the held task's 20261204000100_task_held, the step wait's
 // 20261204000200_step_wait, the waited starts' 20261204000201_waited_starts, the delivery branch's
 // 20261204000300_delivery_branch, 20261204000400_tree_run, 20261204000500_stacked_merge_snapshots,
-// 20261204085751_cap_prompt and 20261205174728_release_cyber_policy_holds, with any later one, and
+// 20261204085751_cap_prompt and 20261205174728, with any later one, and
 // the upgrade applies them in version order, as a fresh database does. A database
 // of every migration below 20261202072600_task_copies is compared in migration_20261202072600_test.go,
 // migration_20261202072700_test.go builds a database through the version below

@@ -48,7 +48,7 @@ const (
 // 20261203110224_claim_session_agent, 20261204000100_task_held, 20261204000200_step_wait,
 // 20261204000201_waited_starts, 20261204000300_delivery_branch, 20261204000400_tree_run,
 // 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt and
-// 20261205174728_release_cyber_policy_holds, whose own ways back would run before theirs, newest
+// 20261205174728, whose own ways back would run before theirs, newest
 // first. It is then exactly the store the release before migrated, every migration below this one
 // and the answer records' seven, which is the store that release boots on after the rollback.
 //
@@ -171,7 +171,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // answer records' seven (answerRecordVersions) too, which carry no way back. The store holds no
 // migration above 20261204000400, so none of the three above it,
 // 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt and
-// 20261205174728_release_cyber_policy_holds, whose own ways back would run before theirs. So the
+// 20261205174728, whose own ways back would run before theirs. So the
 // release before done-by-checks is the database of every migration below 20261201223437 and the
 // answer records' seven.
 //
