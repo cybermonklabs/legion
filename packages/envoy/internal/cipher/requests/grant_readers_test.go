@@ -34,7 +34,9 @@ import (
 const mainLiveGrantsQuery = `select id, request_id, approver, expires_at from grants g
 		where enrollment_id=$1 and revoked_at is null and (g.expires_at is null or g.expires_at > now()) order by expires_at nulls last, created_at`
 
-// mainProxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement on main.
+// mainProxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement on main, with p.name
+// and p.slot after g.id in its order by, as the statement orders them: with g.id alone the rows of
+// one grant tie, and two plans can answer them in two orders.
 const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service
@@ -45,7 +47,7 @@ const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_a
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where g.enrollment_id = $1 and g.id::text <> $2 and g.revoked_at is null and (g.expires_at is null or g.expires_at > now()) and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
 		and exists (select 1 from airlock_placeholders b where b.grant_id = g.id and b.name = any($3))
-		order by g.id`
+		order by g.id, p.name, p.slot`
 
 // mainGrantsForApproverQuery is GrantsForApprover's statement on main. grantsForApproverQuery is
 // the same text; grants_live_expiry is the index that serves its expiry test.
