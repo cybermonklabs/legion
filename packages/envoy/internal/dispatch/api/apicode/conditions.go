@@ -395,6 +395,15 @@ var (
 	QuoteSpansBlocks = Condition{"quote spans blocks"}
 	// TableRowsTooWide is table rows an edit inserts that hold more cells than the table is wide.
 	TableRowsTooWide = Condition{"table rows too wide"}
+	// FindCrossesMarkedSpan is an edit's find that crosses a marked span's edge without spelling
+	// the span's markup, that would leave a bold or italic span ending or starting on a space beside
+	// the written text, or that spells a link with another URL or title where the edit removes the
+	// link whole.
+	FindCrossesMarkedSpan = Condition{"find crosses a marked span"}
+	// InsertParentCannotHold is an edit's insert whose markdown, or a move whose block, the content
+	// rule of its anchor's parent, the innermost typed block, list item or blockquote holding the
+	// anchor, cannot hold there.
+	InsertParentCannotHold = Condition{"insert its parent cannot hold"}
 	// EditPreconditionMalformed is an edit's precondition that names neither or both of document
 	// and blocks, a block without its id or token or twice, or no token for a block or a quote
 	// spanning blocks that its operations resolve.

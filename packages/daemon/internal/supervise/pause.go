@@ -106,8 +106,9 @@ func (m *Machine) startCutShort() bool {
 
 // dropEndedPauseHold drops a project pause's held suspension whose pause is no longer the open one
 // (decision 5), and is the one place such a hold goes. It runs at the start of every decision,
-// once the lock is taken and before settle and the fence (Handle), and at the start of a start
-// run against the claim (StartedBy), the one decision that does not go through Handle. So every
+// once the lock is taken and before settle and the fence (Handle), at the start of a start run
+// against the claim (StartedBy), and before the give-back a read of the claim's process makes
+// (ReadProcess, returnDroppedCompaction): the two decisions outside Handle. So every
 // row, timer, event and send of a decision reads a held suspension only while it still stands: a
 // compaction is not refused for an ended pause's hold, a task is not held back behind one, and
 // where a held suspension fires — the end of a turn or of a compaction, the agent's ready, the

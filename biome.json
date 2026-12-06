@@ -33,6 +33,7 @@
       "!!packages/envoy/internal/dispatch/legionfacts/testdata",
       "!!packages/envoy/internal/dispatch/textversions/testdata",
       "!!packages/envoy/internal/testnats/testdata",
+      "!!packages/envoy/internal/bus/testdata/room-replies",
       "!!packages/envoy/infra/scripts/testdata",
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",
       "!!packages/envoy/internal/cipher/api/testdata",

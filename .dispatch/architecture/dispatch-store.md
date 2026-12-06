@@ -67,12 +67,24 @@ Migration `20261201081635_graph_supertags_check_ci_repo` requires `2026120107593
 
 Migration `20261201193844_graph_supertags_version_15` requires `20261201081635_graph_supertags_check_ci_repo` first, and its release follows `legion-envoy-v35.69.0`, as those two migrations' releases do. It moves all eight block types to version 15 over what `20261201081635` left, by the same bounded writes with a `version` tuple each, and moves the `creatable_since` of the `plan_role` type node and of the `check/ci_repo` attribute node from 15 to 16, with a `creatable_since` tuple each, leaving their `since` as it was, since this release writes neither. It leaves the `decision` and `reading` type nodes, `decision`'s attribute nodes and `ask/shaped` at the `creatable_since` 15 that `20261201081635` gave them, so version 15, the release that writes them, creates them.
 
-It holds the keyword table of each past version of the searchable text, in two tables with no foreign key (`20261120021308_search_text_versions`).
+It holds the keyword table of each past version of the searchable text, in three tables with no foreign key (`20261120021308_search_text_versions`, `20261202072449_search_text_versions_spec`).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask; a new version is a new row.
-`search_text_versions_fill` holds the one cursor row of the keyword fill: every event at or below its `event_id` has its rows.
-The keyword fill (`dispatch-textversions`) is the one writer of both tables, and no migration writes them.
-Rows are updated in one case: the fill's re-read, after a fill of a lower rules version wrote, writes again the rows that version decided otherwise.
+`search_text_versions_fill` holds the one cursor row of the keyword fill: every event at or below its `event_id` has its rows, and its `token` is new for each cursor row written (`gen_random_uuid()`, the column's default), the one a fill of an earlier build writes again after a reset of the log included.
+`search_text_versions_spec` holds the marks of the fill's spec vector pass, one row for each issue version the pass examined, keyed by the issue's key and the version's `event_seq`: `'version'` for a row that stores its spec's vector once, with the bytes of the spec vector it was compared with (`spec_vector_bytes`), and `'row'` for one the pass keeps whole, each with `fill_token`, the cursor row's token it was written under.
+A mark counts only while its `fill_token` is the cursor row's `token`: a fill of an earlier build, which knows no mark, empties the keyword table of a reset log and leaves the marks, each keyed by a row of the table it emptied.
+The keyword fill's package (`dispatch-textversions`) is the one writer of the three tables, and no migration writes them except migration `20261202072449`, whose volatile default on `search_text_versions_fill.token` rewrites the one cursor row to give it a token.
+Rows are updated in three cases: the fill's re-read, after a fill of a lower rules version wrote, writes again the rows that version decided otherwise; the fill's spec vector pass narrows an issue version once a later version of the same issue has replaced it; and the restore (`envoy-dispatch keyword-versions-restore`) writes a narrowed row whole again.
 The cursor row's `rules` is the lowest rules version that wrote the rows up to the cursor, which only that re-read raises.
+The fill writes every version whole and marks none, so an issue's latest version is always whole and unmarked.
+The pass narrows a replaced issue version where its vector equals `ts_filter(search, '{a}') || setweight(av.search, 'C')` byte for byte, `av` being the row of `artifact_versions` that the version names by `spec_artifact_id` and `spec_version`: in one statement it stores `ts_filter(search, '{a}') || strip(av.search)`, the key and the title with their positions and the spec's lexemes without them, and writes the row's `'version'` mark.
+The relation `store.TextVersions` answers `search` as each version's whole vector: for a row marked `'version'` by a mark that counts, `ts_filter(search, '{a}') || setweight(av.search, 'C')`, or the stored vector where no `av.search` is found, and for every other row the stored vector.
+It reads the cursor row's token once in each statement, an uncorrelated scalar subquery inside its read of the mark.
+It reads the mark and `av.search` each by a unique key in its select list, as it reads `deleted_at`, so a statement that never reads `search` reads neither.
+Its last column, `match_search`, is the vector the row stores, which the GIN index `search_text_versions_search` holds.
+A narrowed row's stored vector holds the same lexemes as its whole vector, so it answers a query's words alone, the query's querytree with each phrase operator made `&` (lexemes, `&` and `|`), as its whole vector does.
+So a search at a past time matches `match_search` through the index by the query's words alone (`api.searchAsOfQueryWords`), and rechecks and ranks on `search`, unless its querytree is T, which it tests on `search` with no index read.
+A change of a stored `artifact_versions.search` changes the `search` the relation answers for each `'version'` row that names it, whether it is an update of the version's `markdown`, which the trigger `artifact_versions_search` follows, or a write of the vector past that trigger.
+Each first sweep of the pass logs at ERROR the rows marked `'version'` whose spec vector is gone or changed size since the pass compared them.
 The relation's `deleted_at` is the post's own delete mark on every version of a deleted comment or message.
 `store.TextVersionsAt` gives `store.TextVersions`, the relation of the version of each item that held at a cut, only for a cut at or before the reach.
 It refuses a later cut with `store.TextVersionsNotReachedError`, which names the reach.
@@ -133,7 +145,7 @@ The lease pool that `LeaseCallers.For` hands out checks no cut too.
 `asof.CutReadTables` names tables with no shadow that a read at a cut reads, each with the predicate that such a read must apply to it.
 The relation inventory test (`api/as_of_relations_test.go`) admits the tables of both lists with no shadow.
 Some reads at a cut also read other tables as they are now, outside these lists.
-The shadows read `schema_migrations`, and some statements name `public.events`, `public.asks`, `public.comments` or `public.messages` to read their present rows (`asof.AsksWordingUnknownStatement`, `store.TextVersions`).
+The shadows read `schema_migrations`, and some statements name `public.events`, `public.asks`, `public.comments`, `public.messages` or `public.artifact_versions` to read their present rows (`asof.AsksWordingUnknownStatement`, `store.TextVersions`).
 `asof.AbsentFields` holds, by route, the members that an answer at a cut can leave out, each with its reason.
 Twelve indexes on `events` serve the reads at a cut.
 A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, the `-- pgmigrate:non-transactional` marker and a `select 0` census.
