@@ -84,11 +84,12 @@ func (rig *mergeOrderNoticeRig) issue(t *testing.T, title, parent string) string
 	return key
 }
 
-// architect publishes session as the architect of issue, as the daemon's publication stores it.
+// architect publishes session as the architect of issue, as the daemon's own token's publication
+// stores it: daemon-proven (putIssueRoleHolders).
 func (rig *mergeOrderNoticeRig) architect(t *testing.T, issue, session string) {
 	t.Helper()
 	seedExec(t, rig.database, "the architect of "+issue, `
-		insert into issue_role_holders (issue_key, role, session) values ($1, 'architect', $2)
+		insert into issue_role_holders (issue_key, role, session, daemon_proven) values ($1, 'architect', $2, true)
 	`, issue, session)
 }
 
@@ -386,6 +387,51 @@ func TestMergeOrderNoticeWithNoAssigneeAsksTheProjectDefault(t *testing.T) {
 	pass(t, rig.server)
 
 	requirePersonNotice(t, rig, id, rig.dependent, "bob")
+}
+
+// The chain a notice climbs stays in the dependent's project, as owningArchitectSQL's does: the
+// architect of a parent in another project is not the dependent's, and is told nothing of it. With
+// no architect in its own project and no claim, the notice is an ask in its assignee's Inbox.
+func TestMergeOrderNoticeSkipsTheArchitectOfAParentInAnotherProject(t *testing.T) {
+	t.Parallel()
+	rig := newMergeOrderNoticeRig(t)
+	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "OT", "name": "Another project",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project OT: status=%d body=%s", response.Code, response.Body.String())
+	}
+	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "OT", "title": "Another project's parent", "spec": "A spec",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create OT's parent: status=%d body=%s", created.Code, created.Body.String())
+	}
+	foreign := decodeBody[model.Issue](t, created).Key
+	rig.architect(t, foreign, "s1")
+	dependent := rig.issue(t, "A dependent under another project's issue", foreign)
+	assignIssue(t, rig.handler, dependent, "bob")
+	id := rig.due(t, dependent, "closed_unmerged", "", time.Now())
+
+	pass(t, rig.server)
+
+	requirePersonNotice(t, rig, id, dependent, "bob")
+}
+
+// An architect pair that no daemon's own token published (daemon_proven false) is not the
+// dependent's architect, as owningArchitectSQL decides, and is told nothing: the notice goes to
+// the session that holds the dependent's claim.
+func TestMergeOrderNoticeSkipsAnArchitectNoDaemonProved(t *testing.T) {
+	t.Parallel()
+	rig := newMergeOrderNoticeRig(t)
+	seedExec(t, rig.database, "an unproven architect of "+rig.parent, `
+		insert into issue_role_holders (issue_key, role, session, daemon_proven) values ($1, 'architect', 's-unproven', false)
+	`, rig.parent)
+	rig.claim(t, rig.dependent, "s1")
+	id := rig.due(t, rig.dependent, "parked", "", time.Now())
+
+	pass(t, rig.server)
+
+	requireSessionNotice(t, rig, id, rig.dependent, "s1")
 }
 
 // A closed dependent merges nothing more, so a notice on its merge order is moot: the pass stores

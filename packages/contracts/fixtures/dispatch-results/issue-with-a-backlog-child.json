@@ -116,6 +116,8 @@
   "labels": [],
   "last_seen": null,
   "last_seq": 3,
+  "merge_after": [],
+  "merge_before": [],
   "number": 1,
   "open_asks": [],
   "parent": null,
