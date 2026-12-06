@@ -86,8 +86,8 @@ var askRowsLock = `
 //
 // The two events come from one aggregate over the ask's events (written): the lowest id of its
 // ask.opened and the highest of the three types that write an answer state. Its rows are one probe
-// of events_ask_payload_id (migration 0030) by the ask, and the read names that index's own type
-// list, ask.edited included, as every read of it does (events' openedEventTypes): a list of the
+// of events_ask_payload_id (migration 0030) by the ask, and this query matches the index's full
+// type list, ask.edited included, as events.openedEventTypes does: a list of the
 // three alone also implies the predicate of events_issue_ask_turns, which the planner can then
 // AND in, read whole, for each ask. The aggregate holds no order and no limit, and its FILTERs
 // prevent the min/max shortcut based on event id ordering. Without expression statistics, the
