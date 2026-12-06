@@ -39,8 +39,8 @@ body: |-
   `Retry-After: 1` (logging the failure class alone) instead of `503 BROKER_UNAVAILABLE`.
   `/metrics` now serves the histogram `envoy_dispatch_auth_duration_seconds{credential}` timing
   each request's and socket upgrade's credential resolution and access gates by credential kind,
-  on the route table, `GET /auth/whoami`, `POST /auth/logout` and the GitHub proxy; a request that
-  resolves no credential and runs no gate is not observed.
+  on the route table, `GET /auth/whoami`, `POST /auth/logout`, the RUM forward and the GitHub proxy;
+  a request that resolves no credential and runs no gate is not observed.
 time: 2026-12-02T14:01:38Z
 custom:
   Issue: INFRA-7327

@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,8 +18,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // GET /ws/live is a page's one live socket. The page sends subscribe and unsubscribe frames
@@ -130,6 +133,14 @@ type liveSocket struct {
 	clock    clock.Clock
 	readsEnd clock.Timer
 	readsDue time.Time
+	// These ping measurements share the deadline lock with the reader's pong handler. The
+	// socket keeps only the last ping's nonce and monotonic send time, and its latest RTT.
+	pingTag   [8]byte
+	pingSent  time.Time
+	roundTrip time.Duration
+	// The writer takes the relay wall time from the server clock, not the ping/deadline clocks.
+	relayClock   clock.Clock
+	relayLatency *metrics.Histogram
 	// subs is every subscription the socket holds, by sub. Only the handler's goroutine touches it:
 	// the read loop, then the cleanup once the loop has ended.
 	subs map[string]*liveSub
@@ -227,6 +238,36 @@ func (socket *liveSocket) awaitPong(wait time.Duration) {
 	if !socket.closing {
 		socket.endReadsInLocked(wait)
 	}
+}
+
+// ping sends one control ping and returns the heartbeat that goes with it. Take the latest
+// completed sample before sending, so the first heartbeat never races its own pong.
+func (socket *liveSocket) ping(pings clock.Clock) (LiveHeartbeat, error) {
+	var tag [8]byte
+	_, _ = cryptorand.Read(tag[:])
+	socket.deadline.Lock()
+	socket.pingTag, socket.pingSent = tag, pings.Now()
+	beat := liveHeartbeat
+	beat.RoundTripMS = float64(socket.roundTrip) / float64(time.Millisecond)
+	socket.deadline.Unlock()
+	return beat, socket.conn.WriteControl(gws.PingMessage, tag[:], time.Now().Add(liveSocketWriteWait))
+}
+
+func (socket *liveSocket) receivePong(payload string, at time.Time, wait time.Duration) {
+	socket.deadline.Lock()
+	defer socket.deadline.Unlock()
+	if socket.closing {
+		return
+	}
+	if !socket.pingSent.IsZero() && payload == string(socket.pingTag[:]) {
+		if elapsed := at.Sub(socket.pingSent); elapsed > 0 {
+			socket.roundTrip = elapsed
+		}
+		socket.pingSent = time.Time{}
+	}
+	// Even an unsolicited pong keeps a healthy connection alive. Only an exact
+	// match measures RTT.
+	socket.endReadsInLocked(wait)
 }
 
 // endReads ends the page's reads within wait: the time its close frame has to arrive once the
@@ -334,7 +375,7 @@ func (socket *liveSocket) closeUnserved(code int, reason string) {
 // frame, a stream frame, one the pick took out of the stream earlier, and a heartbeat's ping and
 // frame, and once it is done closes as its own case does (closeForCaller) and writes nothing more.
 func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, pings clock.Clock, aged <-chan time.Time, readerDone <-chan struct{}) {
-	ticker := clock.NewTicker(cmp.Or[clock.Clock](pings, clock.Real()), defaultStreamHeartbeat, false)
+	ticker := clock.NewTicker(pings, defaultStreamHeartbeat, false)
 	defer ticker.Stop()
 	// taken is a stream frame the pick took while a hub frame waited; its from is nil while it
 	// holds none. It goes out once the hub's queue is empty.
@@ -389,11 +430,12 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, p
 				socket.closeForCaller(ctx)
 				return
 			}
-			if err := socket.conn.WriteControl(gws.PingMessage, nil, time.Now().Add(liveSocketWriteWait)); err != nil {
+			beat, err := socket.ping(pings)
+			if err != nil {
 				socket.endReads(0)
 				return
 			}
-			if !socket.writeFrame(ctx, liveHeartbeat) {
+			if !socket.writeFrame(ctx, beat) {
 				return
 			}
 			ticker.Next()
@@ -437,6 +479,12 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 		socket.closeForCaller(ctx)
 		return false
 	}
+	var relayMillis int64
+	var measured bool
+	if agent, ok := frame.(LiveAgentFrame); ok && agent.timing.closing != 0 {
+		agent.Data, relayMillis, measured = agent.timing.relay(agent.Data, socket.relayClock.Now())
+		frame = agent
+	}
 	data, err := json.Marshal(frame)
 	if err != nil {
 		slog.Error("dispatch: live socket closed: a frame did not encode", "frame", fmt.Sprintf("%T", frame), "error", err)
@@ -447,6 +495,9 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 	if err := socket.conn.WriteMessage(gws.TextMessage, data); err != nil {
 		socket.endReads(0)
 		return false
+	}
+	if measured && socket.relayLatency != nil {
+		socket.relayLatency.Observe(float64(relayMillis) / 1000)
 	}
 	return true
 }
@@ -465,7 +516,8 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	live, retired, err := s.retiredBuild(r.Context(), r.URL.Query().Get(contracts.LiveSocketWebBuildParam))
+	build := r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
+	live, retired, err := s.retiredBuild(r.Context(), build)
 	if err != nil {
 		// A read that fails retires nothing: the socket is served as it was before pages named a build.
 		slog.Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
@@ -486,9 +538,11 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
 	socket.beforePick = s.liveWriterBeforePick
+	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
 	if retired {
-		// The request's own line names the page's build (web_build).
-		slog.Info("dispatch: live socket closed: its page's build is retired", "live_entry", live)
+		// web_build is cut as the request's own line cuts it (accesslog.Clip), so this line's bound
+		// does not rest on retiredBuild's, which retires no value longer than pageBuildMaxBytes.
+		slog.Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
 		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
 		return
 	}
@@ -505,8 +559,9 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	pongWait := 2 * defaultStreamHeartbeat
 	conn.SetReadLimit(liveSocketReadLimit)
 	socket.awaitPong(pongWait)
-	conn.SetPongHandler(func(string) error {
-		socket.awaitPong(pongWait)
+	pings := cmp.Or[clock.Clock](s.deps.LiveSocketPingClock, clock.Real())
+	conn.SetPongHandler(func(payload string) error {
+		socket.receivePong(payload, pings.Now(), pongWait)
 		return nil
 	})
 	readerDone := make(chan struct{})
@@ -514,7 +569,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(writerDone)
 		defer socket.ended()
-		socket.write(r.Context(), s.lifetime.Done(), s.deps.LiveSocketPingClock, aged.C(), readerDone)
+		socket.write(r.Context(), s.lifetime.Done(), pings, aged.C(), readerDone)
 	}()
 
 	var readErr error
