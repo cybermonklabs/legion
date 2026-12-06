@@ -5,7 +5,10 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/envoy/testdbcost/setunset"
 )
 
@@ -19,9 +22,10 @@ import (
 // openFillTestStore, openFleetStore, openLabelTestStore, openMigratedProjectStore), runs the
 // spec-check down migration on one (runRunReadsDown), and drops a test database and the role a test
 // made in it (dropRoleAfterTestDatabase). Each step's databases are dropped by its own cleanups, one
-// step after another, and the version template by TestMain. It prints each database's migrations
-// and what each helper answered. runSessionTitlesBootScale is not here: its CHECKPOINT needs
-// pg_checkpoint, which the issue pod's test login lacks.
+// step after another, and the version template by TestMain. It prints each database's migrations,
+// what each helper answered, and whether the database and role remain after their cleanups.
+// runSessionTitlesBootScale is not here: its CHECKPOINT needs pg_checkpoint, which the issue pod's
+// test login lacks.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{
@@ -33,6 +37,7 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 			"drop store.dropRoleAfterTestDatabase", "create store.localeDatabase", "drop store.localeDatabase",
 			"migrate store.migratedThrough", "migrate store.migratedEmptyStore", "migrate store.openFillTestStore",
 			"migrate store.openFleetStore", "migrate store.openLabelTestStore", "migrate store.openMigratedProjectStore",
+			"drop store.setunsetCleanup",
 		},
 		Run: func(t *testing.T) {
 			ctx := context.Background()
@@ -109,6 +114,14 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 				}
 			})
 			t.Run("openMigratedProjectStore", func(t *testing.T) { describe(t, "openMigratedProjectStore", openMigratedProjectStore(t)) })
+			adminURL := adminDatabaseURL(t)
+			admin, err := pgx.Connect(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_setunset_admin"))
+			if err != nil {
+				t.Fatalf("connect to the scenario's own admin database: %v", err)
+			}
+			t.Cleanup(func() { admin.Close(context.Background()) })
+			parent := t
+			var cleanupDatabase, cleanupRole string
 			t.Run("dropRoleAfterTestDatabase", func(t *testing.T) {
 				database := openEmptyTestStore(t)
 				role := "setunset_role_" + randomDatabaseSuffix(t)
@@ -116,8 +129,34 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { dropRoleAfterTestDatabase(t, database, role) })
+				cleanupDatabase, cleanupRole = database.Pool.Config().ConnConfig.Database, role
+				// The parent compensates only after it reads the subtest's cleanup state.
+				// Both statements run in either mode, even when the helper left nothing.
+				parent.Cleanup(func() {
+					statement := "drop database if exists " + pgx.Identifier{cleanupDatabase}.Sanitize() + " with (force)"
+					drop := testdbcost.Start(parent, "drop", "store.setunsetCleanup", testdbcost.String("database", "test"), testdbcost.DB(cleanupDatabase))
+					_, err := admin.Exec(context.Background(), statement)
+					drop.End(err)
+					if err != nil {
+						parent.Errorf("compensate for the scenario's cleanup: %s: %v", statement, err)
+					}
+					statement = "drop role if exists " + pgx.Identifier{cleanupRole}.Sanitize()
+					if _, err := admin.Exec(context.Background(), statement); err != nil {
+						parent.Errorf("compensate for the scenario's cleanup: %s: %v", statement, err)
+					}
+				})
 				setunset.Value(t, "dropRoleAfterTestDatabase's input: %s, %s", setunset.Normalize(database.Pool.Config().ConnConfig.Database), setunset.Normalize(role))
 			})
+			var databaseRemains, roleRemains bool
+			err = admin.QueryRow(ctx, `
+				select exists (select from pg_database where datname = $1),
+				       exists (select from pg_roles where rolname = $2)`,
+				cleanupDatabase, cleanupRole).Scan(&databaseRemains, &roleRemains)
+			setunset.Value(t, "dropRoleAfterTestDatabase's state after cleanup: database remains %t, role remains %t, %v",
+				databaseRemains, roleRemains, err)
+			if err != nil {
+				t.Fatal(err)
+			}
 			setunset.Value(t, "all synchronous database and role cleanups finished")
 		},
 	})

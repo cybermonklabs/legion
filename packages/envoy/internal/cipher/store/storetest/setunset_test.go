@@ -20,7 +20,8 @@ import (
 // (migrateTemplate) and renames it. The scenario then asks makeTemplate again, which finds the
 // template, copies the template as the login (databaseOn, through testdb.DatabaseOn) and reads the
 // copy's migrations, and asks migrateTemplate to migrate a build that is not there. It prints what
-// each gave: the template's name, the copy's migrations and search path, and the failure's text.
+// each gave: whether the login preserves the server URL's non-secret properties, the template's
+// name, the copy's migrations and search path, and the failure's text.
 // The copy is dropped by its own cleanup (dropDatabase), and the template and the login by
 // newLogin's.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
@@ -48,6 +49,10 @@ func templateScenario(t *testing.T) {
 		t.Fatal("the server's URL does not parse")
 	}
 	login := newLogin(t, *server, "broker_setunset")
+	// Compare URL properties without printing any endpoint or credential text.
+	setunset.Value(t, "newLogin preserves the server URL: scheme %t, host %t, path %t, RawQuery %t",
+		login.url.Scheme == server.Scheme, login.url.Host == server.Host,
+		login.url.Path == server.Path, login.url.RawQuery == server.RawQuery)
 
 	name, err := makeTemplate(login.url.String())
 	setunset.Value(t, "makeTemplate of a login with no template: %s, %v", setunset.Normalize(name), err)

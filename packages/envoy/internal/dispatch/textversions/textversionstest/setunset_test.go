@@ -15,8 +15,8 @@ import (
 // database work with the recorder set and unset (packages/envoy/testdbcost/setunset): the same
 // values and errors, and the same statements in the same order. In each copy of the binary the
 // scenario migrates a database of its own, seeds ACME-1 (SeedIssue, which calls SeedProject) and
-// writes ACME-2's events (WriteIssue). It prints the issue it read back and what WriteIssue
-// answered.
+// writes ACME-2's events (WriteIssue). It prints the project and issue it read back and what
+// WriteIssue answered.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{
@@ -33,6 +33,12 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 				t.Fatal(err)
 			}
 			SeedIssue(t, database) // SeedIssue calls SeedProject before InsertIssue.
+			var projectName, defaultAssignee string
+			err = database.Pool.QueryRow(ctx, "select name, default_assignee from projects where key = $1", Project).Scan(&projectName, &defaultAssignee)
+			setunset.Value(t, "SeedProject's row: name %s, default_assignee %s, %v", projectName, defaultAssignee, err)
+			if err != nil {
+				t.Fatal(err)
+			}
 			var project, title string
 			err = database.Pool.QueryRow(ctx, "select project_key, title from issues where key = $1", Issue).Scan(&project, &title)
 			setunset.Value(t, "SeedIssue and SeedProject: %s, %s, %v", project, title, err)
