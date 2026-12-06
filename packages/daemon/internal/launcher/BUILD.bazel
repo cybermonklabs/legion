@@ -129,10 +129,17 @@ go_test(
         "workspaceread_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//bazel/postgres",  # keep
+        "//bazel/postgres:bin_postgres",  # keep
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     embed = [":launcher"],
+    # The pinned PostgreSQL 18, with pgvector, that its TestPGDisk tests serve their clusters from
+    # through PGBIN (testpg_disk_test.go, newPGDiskRig).
+    env = {
+        "LAUNCHER_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    },
     # The role layouts of namespaceScratch (rolenamespace_test.go) sit outside /tmp, which a role
     # mounts over, under HOME, with a unix socket under them that holds at most 107 bytes. The HOME
     # .bazelrc gives a test is its $TEST_TMPDIR, whose path under the output base passes that before

@@ -192,12 +192,6 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
-      # Every NATS server of Envoy's tests runs in the test process; no NATS image is pulled.
-      - name: Pull test container images
-        uses: ./.github/actions/pull-test-images
-        with:
-          consts: |
-            packages/envoy/internal/tests3/seaweedfs.go Image
       # why: .github/ci-notes/ci-job-envoy-go.md#why-the-unit-leg-samples-its-postgres-connections
       - name: Sample the service's connections while the unit tests run
         run: |
@@ -839,14 +833,6 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
-      # tests3.Image, the one image a test of this job starts, pulled first for the reason the
-      # action gives. Every NATS server here runs in the test process: the release the module
-      # links, or another that forced-order.sh builds in (the harness step).
-      - name: Pull test container images
-        uses: ./.github/actions/pull-test-images
-        with:
-          consts: |
-            packages/envoy/internal/tests3/seaweedfs.go Image
       - name: Ensure patch and jq are installed
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive-harness'] != null
         run: command -v patch >/dev/null && command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq; }

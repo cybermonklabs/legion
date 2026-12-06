@@ -3,13 +3,12 @@ package tests3
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
-	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/testcontainers/testcontainers-go"
 )
 
 // storeCase is one case of TestOneCollectionFailsWhenTheRuleDoesNotHold: one-collection.sh with
@@ -28,8 +27,7 @@ type storeCase struct {
 	// check of that server failed by that growth. A shared case reads nothing of the server that
 	// another case sets either. A case that does any of these runs in a server of its own.
 	shared bool
-	// deadline is runScript's for the case's steps; scriptDeadline when it is zero. It counts the
-	// docker exec's own start too, which took up to minutes on a loaded host, so a case leaves it
+	// deadline is runScript's for the case's steps; scriptDeadline when it is zero. A case leaves it
 	// at scriptDeadline unless what it wants is that deadline's message.
 	deadline time.Duration
 	// step is the step that must fail, and want the whole line its error prints; the failing
@@ -42,7 +40,7 @@ type storeCase struct {
 var growElsewhere = [2]string{"collection=$collection&count=7", "collection=elsewhere&count=7"}
 
 // noGrow cuts the grow, for a case that fails after it and needs no volumes: every volume the
-// grow makes preallocates its 1 GiB in the container (the image's -master.volumePreallocate).
+// grow makes preallocates its 1 GiB (-master.volumePreallocate, startServer).
 var noGrow = [2]string{"\n  grow\n  configure\n", "\n  configure\n"}
 
 // noPrepare makes prepare do nothing, for a case that fails in check and needs no state.
@@ -95,10 +93,10 @@ var storeCases = []storeCase{{
 	// check's read of the volume server, on a master that lists none: a store that stopped
 	// during the run fails by name at once, not at a shell's bound. check's reading of the log
 	// comes first and passes on the shared server's log, since no shared case makes that store
-	// write (shared). The case times the refusal inside the container, where a docker exec's own
-	// start, up to 40 s on a loaded host, is not counted: the script's exit prints the line
-	// alsoWant wants only when check ended within 5 s of its start, so a read that waits fails
-	// the case, as `registered 30` would wait 30 s.
+	// write (shared). The case times the refusal inside the script, where the start of the shell
+	// that runs it is not counted: the script's exit prints the line alsoWant wants only when check
+	// ended within 5 s of its start, so a read that waits fails the case, as `registered 30` would
+	// wait 30 s.
 	name:   "no volume server listed: check fails by name at once",
 	cuts:   [][2]string{noPrepare, {"  check) check ;;", `  check) listed() { : > "$work/status.txt"; false; }; started=$(date +%s); trap '[ $(( $(date +%s) - started )) -le 5 ] && echo "check ended within 5 s of its start"; rm -rf "$work"' EXIT; check ;;`}},
 	shared: true,
@@ -113,7 +111,7 @@ var storeCases = []storeCase{{
 	// runScript's deadline.
 	name: "a master that never answers: prepare fails at the end of its wait for a volume server",
 	cuts: [][2]string{
-		{`timeout -s KILL 10 wget -q -O - "http://127.0.0.1:9333$1"`, `{ tries=$((${tries:-0} + 1)); echo "try $tries of a request no one answers"; timeout -s KILL 5 sleep 100000; }`},
+		{`timeout -s KILL 10 wget -q -O - "http://$master_http$1"`, `{ tries=$((${tries:-0} + 1)); echo "try $tries of a request no one answers"; timeout -s KILL 5 sleep 100000; }`},
 		{"prepare() {\n  registered 60\n", "prepare() {\n  registered 3\n"},
 	},
 	shared: true,
@@ -125,7 +123,7 @@ var storeCases = []storeCase{{
 	// later, by the rule read back; with no bound it would wait for ever and meet runScript's
 	// deadline.
 	name:   "a shell that hangs: prepare fails by its bound",
-	cuts:   [][2]string{noGrow, {`shell 60 "$work/rule.txt"`, `shell 3 "$work/rule.txt"`}, {"weed shell -master=127.0.0.1:9333 ", "weed shell -master=127.0.0.1:1 "}},
+	cuts:   [][2]string{noGrow, {`shell 60 "$work/rule.txt"`, `shell 3 "$work/rule.txt"`}, {`weed shell -master="$master" `, "weed shell -master=127.0.0.1:1 "}},
 	shared: true,
 	step:   "prepare", want: "::error::weed shell could not run",
 }, {
@@ -157,30 +155,24 @@ var storeCases = []storeCase{{
 // Each check and each wait of one-collection.sh fails when what it checks is broken or what it
 // waits for never comes, on the plain server and not only on the rare run where the growth race
 // comes. Each case runs the script with parts cut; the cases that make their store write nothing
-// share one server, each with its script at a path of its own, and the rest run in a server each,
-// so the test starts six servers, not one a case. TestS3AgainstAnS3CompatibleServer
-// (internal/dispatch/files) runs the whole script through Start, which is the case that must
-// pass. The shard job of .github/workflows/dispatch-browser.yaml runs the same script, so these
-// cases hold for its server too. Every weed shell of the script runs behind its wait for a
-// registered volume server and under its own bound, so no case can leave a shell waiting for ever.
+// share one server, each with its script at a path of its own beside it, and the rest run in a
+// server each, so the test starts six servers, not one a case, each from the weed of its runfiles on
+// ports of its own (startServer). TestS3AgainstAnS3CompatibleServer (internal/dispatch/files) runs
+// the whole script through Start, which is the case that must pass. The shard job of
+// .github/workflows/dispatch-browser.yaml runs the same script, so these cases hold for its server
+// too. Every weed shell of the script runs behind its wait for a registered volume server and under
+// its own bound, so no case can leave a shell waiting for ever.
 func TestOneCollectionFailsWhenTheRuleDoesNotHold(t *testing.T) {
-	if os.Getenv("DISPATCH_TEST_NO_CONTAINERS") == "1" {
-		t.Skip("DISPATCH_TEST_NO_CONTAINERS=1: this box runs no test containers")
-	}
 	t.Run("on one shared server", func(t *testing.T) {
 		t.Parallel()
-		server, endpoint := startServer(context.Background(), t, oneCollection)
+		server := startServer(t)
 		for i, c := range storeCases {
 			if !c.shared {
 				continue
 			}
 			t.Run(c.name, func(t *testing.T) {
 				t.Parallel()
-				path := fmt.Sprintf("/one-collection-case-%d.sh", i)
-				if err := server.CopyToContainer(context.Background(), []byte(cutScript(t, c)), path, 0o755); err != nil {
-					t.Fatalf("copy the case's one-collection.sh into the shared server: %v", err)
-				}
-				runCase(t, c, server, endpoint, path)
+				runCase(t, c, server, server.script(t, fmt.Sprintf("one-collection-case-%d.sh", i), cutScript(t, c)))
 			})
 		}
 	})
@@ -190,10 +182,52 @@ func TestOneCollectionFailsWhenTheRuleDoesNotHold(t *testing.T) {
 		}
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			server, endpoint := startServer(context.Background(), t, cutScript(t, c))
-			runCase(t, c, server, endpoint, scriptPath)
+			server := startServer(t)
+			runCase(t, c, server, server.script(t, "one-collection.sh", cutScript(t, c)))
 		})
 	}
+}
+
+// Two servers started at once listen on ports of their own: each holds the eight ports it is told
+// (portFlags) from before it starts (startServer), so no port of one is the other's, and each is a
+// port its own server answers a connection on, its S3 port with a GET / answered 200 among them.
+// TestOneCollectionFailsWhenTheRuleDoesNotHold starts six servers at once.
+func TestTwoServersStartedAtOnceTakeDifferentPorts(t *testing.T) {
+	var ports [2][]int
+	t.Run("at once", func(t *testing.T) {
+		for i := range ports {
+			t.Run(fmt.Sprintf("server %d", i+1), func(t *testing.T) {
+				t.Parallel()
+				s := startServer(t)
+				for j, port := range s.ports {
+					conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 5*time.Second)
+					if err != nil {
+						t.Errorf("the server's %s %d takes no connection: %v", portFlags[j], port, err)
+						continue
+					}
+					_ = conn.Close()
+				}
+				ports[i] = s.ports
+			})
+		}
+	})
+	if t.Failed() {
+		return
+	}
+	held := map[int]string{}
+	for i, list := range ports {
+		if len(list) != len(portFlags) {
+			t.Fatalf("server %d holds %d ports, want one for each of %v", i+1, len(list), portFlags)
+		}
+		for j, port := range list {
+			name := fmt.Sprintf("server %d's %s", i+1, portFlags[j])
+			if other, taken := held[port]; taken {
+				t.Errorf("%s and %s are both port %d", other, name, port)
+			}
+			held[port] = name
+		}
+	}
+	t.Logf("the two servers listen on %v and %v", ports[0], ports[1])
 }
 
 // cutScript answers one-collection.sh with c's cuts made, each of which must match once.
@@ -218,9 +252,9 @@ func replaceOnce(t *testing.T, file, text, old, replacement string) string {
 	return strings.Replace(text, old, replacement, 1)
 }
 
-// runCase runs c's steps with the script at path in server, and fails t unless c's step fails
-// with c's message.
-func runCase(t *testing.T, c storeCase, server testcontainers.Container, endpoint, path string) {
+// runCase runs c's steps with the script at path for s, and fails t unless c's step fails with c's
+// message.
+func runCase(t *testing.T, c storeCase, s server, path string) {
 	t.Helper()
 	ctx := context.Background()
 	deadline := c.deadline
@@ -230,7 +264,7 @@ func runCase(t *testing.T, c storeCase, server testcontainers.Container, endpoin
 	// run answers a step's exit and output, and an error of runScriptWithin as an exit of -1
 	// with the error for output, so a case can want it.
 	run := func(step string) (int, string) {
-		code, output, err := runScriptWithin(ctx, server, path, step, deadline)
+		code, output, err := runScriptWithin(ctx, s, path, step, deadline)
 		if err != nil {
 			return -1, err.Error()
 		}
@@ -252,14 +286,14 @@ func runCase(t *testing.T, c storeCase, server testcontainers.Container, endpoin
 	}
 	if c.write {
 		const bucket = "cut-bucket"
-		if status, body := call(ctx, t, http.MethodPut, endpoint+"/"+bucket, ""); status != http.StatusOK {
+		if status, body := call(ctx, t, http.MethodPut, s.endpoint+"/"+bucket, ""); status != http.StatusOK {
 			t.Fatalf("create bucket %s: %d %s", bucket, status, body)
 		}
 		// This write grows the collection, so it meets the growth race the script exists to keep
 		// from every other write, and its answer can be a 500. The master logs the growth when the
 		// write's assign asks for it, before the race can act, and that line is all check reads,
 		// so the answer is logged and not asserted.
-		status, body := call(ctx, t, http.MethodPut, endpoint+"/"+bucket+"/object", "bytes")
+		status, body := call(ctx, t, http.MethodPut, s.endpoint+"/"+bucket+"/object", "bytes")
 		t.Logf("write an object: %d %s", status, body)
 	}
 	if code, output := run("check"); !failed(code, output) {

@@ -87,9 +87,10 @@ bun_install(
     package_json = "//:package.json",
 )
 
-# PostgreSQL 18 with pgvector, one tree for each CPU type (bazel/postgres/extensions.bzl).
+# PostgreSQL 18 with pgvector, PostgreSQL 16 and PgBouncer 1.25.2, one tree of each for each CPU
+# type (bazel/postgres/extensions.bzl).
 postgres = use_extension("//bazel/postgres:extensions.bzl", "postgres")
-use_repo(postgres, "postgresql_aarch64", "postgresql_x86_64")
+use_repo(postgres, "pgbouncer_aarch64", "pgbouncer_x86_64", "postgresql16_aarch64", "postgresql16_x86_64", "postgresql_aarch64", "postgresql_x86_64")
 
 # The helm v3.20.2 gcp's natslive tests render the clustered hub's chart with, the release
 # pulumi-kubernetes v4.34.2's provider links (its provider/go.mod), one archive for each CPU type,
@@ -113,6 +114,24 @@ http_archive(
     sha256 = "5ea2d6bc2cda3f8edf985e028809f5a9278f404fb8ab24044de9b7cb9b79a691",
     strip_prefix = "linux-arm64",
     urls = ["https://get.helm.sh/helm-v3.20.2-linux-arm64.tar.gz"],
+)
+
+# SeaweedFS 3.97's weed, the S3-compatible server the file store's tests run (bazel/seaweedfs), one
+# archive for each CPU type, each checked by the sha256 GitHub shows for the release's asset (the
+# release publishes only .md5 files). The binary is static: the release builds it with
+# CGO_ENABLED=0 and -extldflags -static. //bazel/seaweedfs:weed picks the host's.
+http_archive(
+    name = "seaweedfs_linux_amd64",
+    build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
+    sha256 = "a5b73384efb1b3848e8ba464420475b2e0c12c17c32d7939546cd496728849a7",
+    urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_amd64.tar.gz"],
+)
+
+http_archive(
+    name = "seaweedfs_linux_arm64",
+    build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
+    sha256 = "e82e23057f9d1a917cb3a41464f6e6b5ca65c7095d11df0b287626b399471931",
+    urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
 )
 
 # The module files every build of packages/envoy/scripts/forced-order.sh reads, each fetched from

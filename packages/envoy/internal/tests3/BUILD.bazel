@@ -8,10 +8,8 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/files/filestest",
-        "@com_github_docker_docker//api/types/container",
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
-        "@com_github_testcontainers_testcontainers_go//exec",
-        "@com_github_testcontainers_testcontainers_go//wait",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
     ],
 )
 
@@ -25,26 +23,25 @@ go_test(
     data = [
         "//:.github/workflows/dispatch-browser.yaml",  # keep
         "//.github/scripts:dispatch-browser-wait-for-store.sh",  # keep
+        "//bazel/seaweedfs:weed",  # keep
     ],
     embed = [":tests3"],
-    # Its tests start SeaweedFS containers through testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
-    deps = [
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
-        "@in_gopkg_yaml_v3//:yaml_v3",
-    ],
+    # The weed its tests start their servers from (seaweedfs.go, startServer).
+    env = {
+        "TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)",
+    },
+    # Its tests start their own servers from the runfiles, on loopback ports alone, and reach no
+    # server outside the target.
+    tags = ["block-network"],  # keep
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
 )
 
 # Files the step targets of //.github/ci/jobs read: the file store's check the browser legs' steps
-# run, and the image pin the pull step reads.
+# run.
 # keep
 exports_files(
     [
         "one-collection.sh",
-        "seaweedfs.go",
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",

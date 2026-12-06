@@ -3,16 +3,22 @@
 # and the checks that say it held. This is the one implementation of that rule, and both places
 # that start this store run it: the shard job of .github/workflows/dispatch-browser.yaml, for the
 # browser suite's file store, and tests3.Start (seaweedfs.go beside this file, which embeds it),
-# inside the Go tests' SeaweedFS container. So the order of its steps, its waits and its checks
-# cannot drift apart between the two.
+# for the Go tests' SeaweedFS server. So the order of its steps, its waits and its checks cannot
+# drift apart between the two.
 #
-#   one-collection.sh prepare <collection> <server log>   once the S3 port answers, before any write
-#   one-collection.sh check <collection> <server log>     after writes
+#   one-collection.sh prepare <collection> <server log> [<master> [<filer>]]
+#       once the S3 port answers, before any write
+#   one-collection.sh check <collection> <server log> [<master> [<filer>]]
+#       after writes
 #
-# It drives the `weed server` on this machine's default ports (master 127.0.0.1:9333, filer
-# 127.0.0.1:8888) with `weed shell` and `wget`, which both images carry (busybox's in the
-# SeaweedFS image), and reads that server's log from the file named. It stays POSIX: the
-# SeaweedFS image's sh is busybox's, and the shard job runs its steps with `sh -e`. On a failure
+# It drives the `weed server` whose master and filer are at the addresses given, by default this
+# machine's default ports (master 127.0.0.1:9333, filer 127.0.0.1:8888), which the shard job's
+# server uses. An address is weed's own form, <host>:<port> or <host>:<port>.<gRPC port>: a
+# `weed shell` reaches a server's gRPC port at its HTTP port plus 10000 unless the address names
+# it, and a server on ports a test chose names it (tests3's own servers and //bazel/seaweedfs:server,
+# whose ports svcinit assigns, where the HTTP port plus 10000 can pass 65535). It runs `weed shell`,
+# the first `weed` on PATH (tests3 puts its runfiles' first), and `wget`, and reads that server's
+# log from the file named. It stays POSIX: the shard job runs its steps with `sh -e`. On a failure
 # it prints a `::error::` line naming what failed, what it read, and the end of the server's log,
 # and exits 1.
 #
@@ -33,18 +39,26 @@
 # its own, and TestOneCollectionFailsWhenTheRuleDoesNotHold (one_collection_test.go) has a case
 # that ends in each.
 #
-# The log lines this reads are SeaweedFS 3.97's, which .github/ci-images.yaml pins by digest for
-# both images; whoever moves that row reads them again.
+# The log lines this reads are SeaweedFS 3.97's: the weed that .github/ci-images.yaml's seaweedfs
+# row pins by digest, which the shard job's image carries, and the release archives MODULE.bazel
+# pins for the Go tests; whoever moves either reads them again.
 set -eu
 
 usage() {
-  echo "::error::usage: one-collection.sh prepare|check <collection> <server log>; it was given: $*" >&2
+  echo "::error::usage: one-collection.sh prepare|check <collection> <server log> [<master> [<filer>]]; it was given: $*" >&2
   exit 1
 }
-[ $# -eq 3 ] || usage "$@"
+[ $# -ge 3 ] && [ $# -le 5 ] || usage "$@"
 step=$1
 collection=$2
 log=$3
+master=${4:-127.0.0.1:9333}
+filer=${5:-127.0.0.1:8888}
+# The master's HTTP address, which wget asks: the address without a .<gRPC port> after its port.
+case $master in
+  *:*.*) master_http=${master%.*} ;;
+  *) master_http=$master ;;
+esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -61,18 +75,18 @@ fail() {
 }
 
 # shell <seconds> <file> <command>...: one `weed shell` running the commands, its output into file.
-# It runs under timeout(1), which both images carry (busybox's in the SeaweedFS image), and its calls
+# It runs under timeout(1), which the shard job's image and CI's runners carry, and its calls
 # after registered below has seen a volume server, where it is quick: in each of CI's four shard
 # legs every shell took under 0.2 s by the master's log, and with the
 # store held to a tenth of a CPU on a dev box the slowest took 1.8 s. A shell still running at 60 s
 # is talking to a store that stopped answering, and 60 s fails it by name a minute in, rather than
 # at the shard job's timeout-minutes or go test's -timeout. It is ended by KILL: weed shell catches
-# TERM and exits 0, and busybox's timeout answers its program's own exit, so a shell ended by TERM
-# read as one that succeeded in the SeaweedFS image.
+# TERM and exits 0, and a timeout(1) that answers its program's own exit, as busybox's does, read a
+# shell ended by TERM as one that succeeded.
 run_shell() {
   shell_seconds=$1 out=$2
   shift 2
-  printf '%s\n' "$@" | timeout -s KILL "$shell_seconds" weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 > "$out" 2>&1
+  printf '%s\n' "$@" | timeout -s KILL "$shell_seconds" weed shell -master="$master" -filer="$filer" > "$out" 2>&1
 }
 
 shell() {
@@ -87,7 +101,7 @@ shell() {
 # as for a shell, and the file says so; the wait that sent it tries again until its own seconds
 # run out.
 master() {
-  timeout -s KILL 10 wget -q -O - "http://127.0.0.1:9333$1" > "$2" 2>&1 || {
+  timeout -s KILL 10 wget -q -O - "http://$master_http$1" > "$2" 2>&1 || {
     status=$?
     echo "(no answer: exit $status; 137 is the 10 s bound ending it)" >> "$2"
     return "$status"

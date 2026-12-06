@@ -41,20 +41,19 @@ name: CI job daemon-go
 #   * LEGION_RUN_FUZZ_ITERS in daemon-go-legs, read by classify's fuzz tests; and
 #     LEGION_KEPT_PROPERTY_RUNS in daemon-go-race-legs, read by internal/daemon's keptPropertyEnv;
 #   * tmux, jj and Oh My Pi in both, and uv in daemon-go-legs, each refused-without by a test the
-#     job runs (the comment on each step says which), and the images those tests start: NATS in
-#     the race jobs (the daemon's own NATS servers run in the test process, but two tests still
-#     start images of other versions), PgBouncer in daemon-go-legs, and PostgreSQL 16 in leg 2 of
-#     daemon-go-legs, which runs the one test that starts it;
+#     job runs (the comment on each step says which);
 #   * the user-namespace sysctl internal/launcher's role-namespace tests and its tests of a
 #     process of another mount namespace (requireUserNamespaces) need, in daemon-go-race-rest,
 #     which runs them;
-#   * PostgreSQL 18 and its pgvector, from apt.postgresql.org, in daemon-go-race-rest, which runs
-#     internal/launcher's TestPGDisk tests, each of which serves a cluster of its own from that
-#     server with the worker image's legion-testpg;
 #   * setup-go and the go-daemon cache restore in both, this module's build cache. The `test`
 #     job keeps a setup-go of its own — the host go its harness targets run — but no restore:
 #     the entry holds what compiling packages/daemon leaves behind, and those targets compile
 #     scratch modules and the envoy listener instead.
+# No server a test starts itself is installed or pulled: the module's NATS tests run their
+# servers in the test process (packages/daemon/internal/testnats), the release this module links
+# or another that forced-order.sh builds in, and internal/ompsessions' PostgreSQL 16 and PgBouncer
+# and the PostgreSQL 18 internal/launcher's TestPGDisk tests serve their clusters from come from
+# the targets' runfiles, archives bazel/postgres/extensions.bzl checks by sha256.
 # No Bun and no install: the tests of this module that needed the workspace built, or the
 # repository's skills, are internal/daemon's three that load a plugin on the real Oh My Pi — the
 # `bun pm pack` of the two plugins and the two prompt probes, one of which stages each plugin's
@@ -226,19 +225,6 @@ jobs:
       # the image's own ARG UV_VERSION; main's #3280 moved the address and the checksum there.
       - uses: ./.github/actions/install-uv
 
-      # internal/ompsessions' TestEveryPoolPinsItsSearchPath starts PoolImage, PgBouncer 1.25.2,
-      # with docker; it is pulled first for the reason the action gives. The module's NATS tests
-      # run their servers in the test process (packages/daemon/internal/testnats), the one this
-      # module links or another release forced-order.sh builds in, so no NATS image is pulled.
-      # internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting starts PostgreSQL 16
-      # (Postgres16Image) directly and behind PoolImage; Bazel's split of the reached targets
-      # decides which leg runs it, so every leg pulls it.
-      - name: Pull the PgBouncer and PostgreSQL 16 test container images
-        uses: ./.github/actions/pull-test-images
-        with:
-          consts: |
-            packages/daemon/internal/ompsessions/searchpath_test.go PoolImage
-            packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -523,27 +509,6 @@ jobs:
       - name: Install tmux
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
-      - name: Install PostgreSQL 18 and pgvector (the launcher's TestPGDisk tests)
-        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
-        timeout-minutes: 5
-        run: |
-          dockerfile=packages/daemon/docker/worker.Dockerfile
-          sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
-          if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error file=$dockerfile::$dockerfile holds no ARG PGDG_KEY_SHA256=<64 hex>, the SHA-256 of apt.postgresql.org's signing key (it read '$sha256')" >&2
-            exit 1
-          fi
-          sudo install -d -m 0755 /etc/apt/keyrings /etc/postgresql-common
-          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then
-            echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
-            exit 1
-          fi
-          echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
-          echo 'create_main_cluster = false' | sudo tee -a /etc/postgresql-common/createcluster.conf
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-18 postgresql-18-pgvector
-          bash packages/daemon/docker/legion-testpg check
       - if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/install-jj
       - if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null

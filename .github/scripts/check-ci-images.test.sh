@@ -105,9 +105,8 @@ fixture() {
     "$root/.github/actions/pull-test-images" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" \
-    "$root/packages/daemon/internal/ompsessions" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
-    "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
+    "$root/packages/envoy-client/test" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
     "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
     "$root/tools/quality/internal/tools"
@@ -204,9 +203,7 @@ FROM $REGISTRY@$BUN_SLIM AS plugin
 RUN bun install
 YAML
   local go_file
-  for go_file in packages/daemon/internal/ompsessions/searchpath_test.go \
-    packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
-    packages/envoy/internal/tests3/seaweedfs.go \
+  for go_file in packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
     tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
     cat > "$root/$go_file" <<YAML
 package testimage
@@ -905,7 +902,7 @@ check "says what to delete" "$(contains "$out" 'Delete its line from EXCEPTIONS'
 
 echo "case: a file of CI's reach that is gone"
 root=$(fixture reach-missing)
-rm "$root/packages/envoy/internal/tests3/seaweedfs.go"
+rm "$root/packages/envoy/internal/testpg/testpg.go"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "says the list names it" "$(contains "$out" "CI's reach names this file, and it is gone")"

@@ -37,7 +37,7 @@ passes bash -n, a Python script compiles.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_env", "without")
+load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "without")
 
 # How long and how a test runs, which the service_test takes from the inner test.
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
@@ -102,6 +102,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         )
         return
     given = service_env("harness_test //%s:%s" % (package, name), services, env)
+    data = service_data(services, data)
     sh_test(
         name = name + "_inner",
         srcs = [runner],

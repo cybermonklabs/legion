@@ -39,12 +39,15 @@ go_test(
         "s3_server_test.go",
         "s3_test.go",
     ],
+    data = [
+        "//bazel/seaweedfs:weed",  # keep
+    ],
     embed = [":files"],
-    # Its S3 tests start a SeaweedFS container through testcontainers (tests3).
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # The weed its S3 tests start their server from (tests3.Start), until the target names
+    # bazel/go/defs.bzl's seaweedfs service, which gives TESTS3_WEED with the server's endpoint.
+    env = {
+        "TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)",
+    },
     deps = [
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/store",

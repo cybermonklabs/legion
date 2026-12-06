@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -28,16 +27,17 @@ const ownServerPort = 5432
 // ownServer starts a Postgres server of t's own and returns its URL as the server's superuser,
 // postgres, naming its postgres database: for a test whose server no other test binary may reach,
 // such as one that holds a lock every broker test binary on a shared server takes. The programs
-// are initdb and postgres (serverPrograms), which TestMain finds once for the test binary. A
-// program that is missing, or a process that runs as root, which both programs refuse, skips t,
-// naming it, and fails t on GitHub Actions (testdb.SkipOutsideCI).
+// are initdb and postgres of the pinned PostgreSQL 18 in the test's runfiles (serverPrograms),
+// which TestMain finds once for the test binary. A program that is missing, as under a plain go
+// test, or a process that runs as root, which both programs refuse, skips t, naming it, and fails t
+// on GitHub Actions (testdb.SkipOutsideCI).
 //
 // The data directory, data under t.TempDir(), is a copy of the test binary's one untouched data
 // directory, which TestMain has initdb make before any test runs (main_test.go), with trust
 // authentication, UTF8 and the C locale whatever the machine's is, syncing nothing to disk
-// (--no-sync). The copy is there because the two tests that call ownServer run in parallel from
-// the binary's start, so an initdb of each one's own, or a lazy one the first of them ran for
-// both, would be paid inside a test: in an issue pod initdb took about 0.8 s, the copy about
+// (--no-sync). The copy is there because the tests that call ownServer run in parallel from the
+// binary's start, so an initdb of each one's own, or a lazy one the first of them ran for all,
+// would be paid inside a test: in an issue pod initdb took about 0.8 s, the copy about
 // 0.15 s. An initdb that failed fails t with what initdb wrote. postgres runs as a child of the
 // test process with fsync off, listening on no TCP address (listen_addresses is empty) and on one
 // unix socket, in a directory from testtmp, since a socket under t.TempDir() can pass the 107
@@ -152,38 +152,83 @@ type serverUnavailable string
 
 func (reason serverUnavailable) Error() string { return string(reason) }
 
-// serverPrograms is the paths of initdb and postgres: in the directory pg_config --bindir names
-// where pg_config is on the PATH, as on a Debian or Ubuntu machine, whose server programs are in
-// /usr/lib/postgresql/<major>/bin, off the PATH, and on the PATH where it is not. Both come from
-// the one place, so the two are of one major. One missing there is a serverUnavailable naming it,
-// and a pg_config that names no directory an error. TestMain looks them up once for the test
-// binary (makePristineData) and keeps either answer for ownServer to report.
+// postgresEnv names the runfiles path of the pinned PostgreSQL 18's bin/postgres, which
+// storetest_test's BUILD.bazel gives as $(rlocationpath //bazel/postgres:bin_postgres), with that
+// archive's tree (//bazel/postgres:postgres), checked by its sha256, in its data.
+const postgresEnv = "BROKER_TEST_POSTGRES"
+
+// serverPrograms is the paths of initdb and postgres of the pinned PostgreSQL 18 in the test's
+// runfiles: postgres where postgresEnv names it, under $RUNFILES_DIR, else $TEST_SRCDIR, as Bazel
+// sets them for a test, and initdb beside it, so the two are of one release and the server runs
+// from the archive the build checked, not from a server the machine happens to have. One missing
+// there, as under a plain go test, which sets neither, is a serverUnavailable naming it. TestMain
+// looks them up once for the test binary (makePristineData) and keeps either answer for ownServer
+// to report.
 func serverPrograms() (initdb, postgres string, err error) {
-	find := exec.LookPath
-	if pgConfig, err := exec.LookPath("pg_config"); err == nil {
-		out, err := exec.Command(pgConfig, "--bindir").Output()
-		if err != nil {
-			var exit *exec.ExitError
-			if errors.As(err, &exit) {
-				return "", "", fmt.Errorf("%s --bindir: %v: %s", pgConfig, err, exit.Stderr)
-			}
-			return "", "", fmt.Errorf("%s --bindir: %v", pgConfig, err)
+	unavailable := func(why string) error {
+		return serverUnavailable("a Postgres server of the test's own needs the pinned PostgreSQL 18 of the test's runfiles, " +
+			"which bazel test gives (" + postgresEnv + " names its postgres): " + why)
+	}
+	rel := os.Getenv(postgresEnv)
+	root := os.Getenv("RUNFILES_DIR")
+	if root == "" {
+		root = os.Getenv("TEST_SRCDIR")
+	}
+	switch {
+	case rel == "":
+		return "", "", unavailable(postgresEnv + " names no runfiles path")
+	case root == "":
+		return "", "", unavailable("neither RUNFILES_DIR nor TEST_SRCDIR is set")
+	}
+	postgres = filepath.Join(root, filepath.FromSlash(rel))
+	initdb = filepath.Join(filepath.Dir(postgres), "initdb")
+	for _, program := range []string{initdb, postgres} {
+		info, err := os.Stat(program)
+		switch {
+		case err != nil:
+			return "", "", unavailable(err.Error())
+		case !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0:
+			return "", "", unavailable(program + " is not an executable file")
 		}
-		bin := strings.TrimSpace(string(out))
-		find = func(name string) (string, error) { return exec.LookPath(filepath.Join(bin, name)) }
-	}
-	program := func(name string) (string, error) {
-		path, err := find(name)
-		if err != nil {
-			return "", serverUnavailable(fmt.Sprintf("a Postgres server of the test's own needs %s: %v", name, err))
-		}
-		return path, nil
-	}
-	if initdb, err = program("initdb"); err != nil {
-		return "", "", err
-	}
-	if postgres, err = program("postgres"); err != nil {
-		return "", "", err
 	}
 	return initdb, postgres, nil
+}
+
+// A server of the test's own runs the pinned PostgreSQL 18 of the test's runfiles: serverPrograms
+// answers initdb and postgres under the runfiles, the two side by side, and the server ownServer
+// starts from them answers a server_version_num of 18xxxx, so neither a pg_config nor a PATH of the
+// machine chose them.
+func TestOwnServerRunsThePinnedPostgres(t *testing.T) {
+	t.Parallel()
+	initdb, postgres, err := serverPrograms()
+	var unavailable serverUnavailable
+	if errors.As(err, &unavailable) {
+		testdb.SkipOutsideCI(t, "%s", unavailable)
+	}
+	root := os.Getenv("RUNFILES_DIR")
+	if root == "" {
+		root = os.Getenv("TEST_SRCDIR")
+	}
+	for _, program := range []string{initdb, postgres} {
+		if !strings.HasPrefix(program, root+string(filepath.Separator)) {
+			t.Errorf("serverPrograms answered %s, which is not under the test's runfiles %s", program, root)
+		}
+	}
+	if filepath.Dir(initdb) != filepath.Dir(postgres) || filepath.Base(initdb) != "initdb" || filepath.Base(postgres) != "postgres" {
+		t.Errorf("serverPrograms answered initdb %s and postgres %s, want the two programs side by side", initdb, postgres)
+	}
+	server := ownServer(t)
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, server.String())
+	if err != nil {
+		t.Fatalf("connect to the test's own Postgres server: %v", err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	var version int
+	if err := conn.QueryRow(ctx, "select current_setting('server_version_num')::int").Scan(&version); err != nil {
+		t.Fatalf("read the server's server_version_num: %v", err)
+	}
+	if version/10000 != 18 {
+		t.Errorf("the test's own server answers server_version_num %d, want 18xxxx, the pinned PostgreSQL 18", version)
+	}
 }

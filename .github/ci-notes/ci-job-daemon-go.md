@@ -14,7 +14,6 @@ reported that tmux was already installed, spent 5 s in the old installer, and pa
 
 The daemon steps call the [install-tmux action](../actions/install-tmux/action.yml).
 Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout.
-daemon-go-race-rest's PostgreSQL 18 install has a five-minute limit of its own.
 
 To measure this setup on a non-draft pull request whose change Bazel's answer says reaches the daemon lane,
 add [`lane:daemon_go_tests`](ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) before

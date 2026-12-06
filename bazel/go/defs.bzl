@@ -17,6 +17,8 @@ go_test with `services` starts its servers in the target (rules_itest). It write
 `<name>_inner`, rules_go's go_test, tagged manual; `<name>_run`, an sh_test tagged manual that runs
 the inner binary (service-test-run.sh); and `<name>`, the service_test that starts the services,
 waits for their health checks and runs `<name>_run` with each server's URL in its environment.
+The service_test holds the target's data too, so a `$(rlocationpath)` of the target's env, such as
+the path of a pinned program a test starts itself, names a file of its runfiles.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
@@ -29,7 +31,7 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_env", "without")
+load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "without")
 load("//bazel/sh:defs.bzl", "step_test")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test reads too), and the
@@ -103,6 +105,7 @@ def _test(name, data, env = {}, services = [], tags = [], args = [], env_inherit
         )
         return
     given = service_env("go_test " + _label(name), services, env)
+    data = service_data(services, data)
     _go_test(
         name = name + "_inner",
         data = data,
@@ -131,11 +134,13 @@ def _test(name, data, env = {}, services = [], tags = [], args = [], env_inherit
     # svcinit runs the test it is given with its own arguments and its own environment, the
     # service_test's env merged in: rules_itest drops the test's args (rules_itest #54), and Bazel
     # applies a test's env only to a test it runs itself. So the inner test's args, env and
-    # env_inherit are the service_test's.
+    # env_inherit are the service_test's, and so is its data, against which the service_test
+    # expands each `$(rlocationpath)` of that env.
     service_test(
         name = name,
         test = ":" + name + "_run",
         services = [_SERVICES[service].label for service in services],
+        data = data,
         env = env | given,
         args = args,
         env_inherit = env_inherit,

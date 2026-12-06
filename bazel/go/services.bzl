@@ -1,4 +1,5 @@
-"""The servers a test target may start before its tests, and the variables each gives the test.
+"""The servers a test target may start before its tests, the variables each gives the test, and
+the files it adds to the test's data for them.
 
 Both test macros that take `services` read this one table: bazel/go/defs.bzl's go_test and
 bazel/sh/defs.bzl's harness_test, which wrap their test in a rules_itest service_test.
@@ -8,9 +9,9 @@ bazel/sh/defs.bzl's harness_test, which wrap their test in a rules_itest service
 # password ci, on the port svcinit assigned the service (`$${<label>}`), with no TLS.
 _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disable"
 
-# The services a test may name: each one's itest_service, and the variables it gives the test,
-# the names the repository's tests already read for that server (docs/testing.md, "The server
-# `LEGION_TEST_PG_DSN` names").
+# The services a test may name: each one's itest_service, the variables it gives the test, the
+# names the repository's tests already read for that server (docs/testing.md, "The server
+# `LEGION_TEST_PG_DSN` names"), and the files it adds to the test's data for them.
 SERVICES = {
     "postgres": struct(
         label = "//bazel/postgres:server",
@@ -19,12 +20,29 @@ SERVICES = {
             "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server",
             "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server",
         },
+        data = [],
     ),
     "postgres_pg_stat": struct(
         label = "//bazel/postgres:server_pg_stat",
         env = {
             "DISPATCH_PG_STAT_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
         },
+        data = [],
+    ),
+    # SeaweedFS's S3 gateway, which packages/envoy/internal/tests3's Start uses when TESTS3_ENDPOINT
+    # is set: its endpoint; its master's and its filer's addresses in weed's own form,
+    # <host>:<port>.<gRPC port>, which one-collection.sh takes; its log, in svcinit's socket
+    # directory (bazel/seaweedfs:server writes it there); and the weed whose shell that script runs.
+    "seaweedfs": struct(
+        label = "//bazel/seaweedfs:server",
+        env = {
+            "TESTS3_ENDPOINT": "http://127.0.0.1:$${@@//bazel/seaweedfs:server.s3}",
+            "TESTS3_FILER": "127.0.0.1:$${@@//bazel/seaweedfs:server.filer}.$${@@//bazel/seaweedfs:server.filer_grpc}",
+            "TESTS3_LOG": "$${SOCKET_DIR}/seaweedfs.log",
+            "TESTS3_MASTER": "127.0.0.1:$${@@//bazel/seaweedfs:server.master}.$${@@//bazel/seaweedfs:server.master_grpc}",
+            "TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)",
+        },
+        data = ["//bazel/seaweedfs:weed"],
     ),
 }
 
@@ -61,3 +79,17 @@ def service_env(target, services, env):
                 ))
             given[key] = value
     return given
+
+def service_data(services, data):
+    """data, with each file services add to the test's data that data does not already hold, once:
+    Bazel refuses a label that one data names twice. Call it after service_env, which refuses a
+    service SERVICES does not hold."""
+    held = None
+    for service in services:
+        for label in SERVICES[service].data:
+            if held == None:
+                held = [str(native.package_relative_label(entry)) for entry in data]
+            if str(Label(label)) not in held:
+                held.append(str(Label(label)))
+                data = data + [label]
+    return data

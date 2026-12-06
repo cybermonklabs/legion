@@ -2612,9 +2612,9 @@ cache runs its binary every time: the `go test -list .` that `database-skips.sh`
 envoy-go-alone runs no row that starts a container, so it has no "Pull test container images" step
 and does not set `TESTCONTAINERS_RYUK_DISABLED` (no job of envoy-go installs Bun; see "No job of
 envoy-go installs Bun" above). Its Bazel step passes no `--config` that sets a build tag, so the
-NATS rig's container half, built only under `natslive`, is not compiled, and the starters of the
-two rigs an untagged build can link, internal/testpg's `URL` and internal/tests3's `Start`, have
-no caller in the rows' packages. At main the pull took 7 to 8 s of each run (jobs 140853846659 and
+NATS rig's container half, built only under `natslive`, is not compiled; internal/testpg's `URL`,
+the one rig an untagged build can link, starts its container only outside Bazel, and
+internal/tests3's `Start` runs SeaweedFS from the runfiles. At main the pull took 7 to 8 s of each run (jobs 140853846659 and
 140850239615, of runs 46104362970 and 46103162044). A row that comes to need a test image brings
 the step back.
 

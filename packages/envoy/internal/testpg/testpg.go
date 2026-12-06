@@ -1,10 +1,10 @@
 // Package testpg gives a test that brings its own servers, as a natslive test does with testnats,
 // an empty Postgres database and the URL to hand a binary. The caller migrates it itself. URL is
 // the helper for a test that may have no server: it takes the one DISPATCH_TEST_DATABASE_URL
-// names, or starts a container when that variable is unset. A test that already holds the URL of
-// the server it runs on calls internal/testpg/testdb's DatabaseOn instead, which reads no variable,
-// starts nothing and links no testcontainers package. A test of Dispatch's store that wants a
-// migrated store rather than a URL calls internal/dispatch/store/storetest instead.
+// names, or, outside Bazel, starts a container when that variable is unset. A test that already
+// holds the URL of the server it runs on calls internal/testpg/testdb's DatabaseOn instead, which
+// reads no variable, starts nothing and links no testcontainers package. A test of Dispatch's store
+// that wants a migrated store rather than a URL calls internal/dispatch/store/storetest instead.
 package testpg
 
 import (
@@ -22,8 +22,7 @@ import (
 
 // Image is the pgvector server image CI uses for Dispatch's Postgres service: pgvector 0.8.7 on
 // PostgreSQL 18 (tag 0.8.7-pg18), as ghcr.io/cybermonklabs/legion/ci holds it, the copy of
-// pgvector/pgvector (.github/ci-images.yaml). The envoy-infra-go job pulls it before the natslive
-// tests run, so a test does not fetch it in the middle of a lane.
+// pgvector/pgvector (.github/ci-images.yaml). URL starts it only outside Bazel, which no CI job is.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
 
 // databaseURLEnv names the Postgres server a test may be given instead of starting one. It is
@@ -38,20 +37,27 @@ const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // dropped when the test ends. It is reached two ways.
 //
 // With DISPATCH_TEST_DATABASE_URL set, the database is created on the server that variable names
-// — the Postgres service the envoy-go job of .github/workflows/ci.yaml already runs — and
-// dropped from it afterwards. That variable is
+// — under bazel test the target's own //bazel/postgres:server, which bazel/go/defs.bzl's postgres
+// service starts and names there — and dropped from it afterwards. That variable is
 // storetest's own, reused rather than doubled: it is how every Postgres-backed Dispatch test is
-// already told which server CI provides, and a second name would have to be set beside it on every
-// job and in every developer's shell for the same answer. Its database path is ignored exactly as
-// storetest ignores it: the admin connection uses the postgres database.
+// already told which server it has, and a second name would have to be set beside it on every
+// target and in every developer's shell for the same answer. Its database path is ignored exactly
+// as storetest ignores it: the admin connection uses the postgres database.
 //
-// With it unset, Image is started as a container and the whole server ends with the test. A
-// developer with a container runtime and no server therefore needs no setup, and a lane that has
-// a server needs no runtime.
+// With it unset outside Bazel, as on a developer's box, Image is started as a container and the
+// whole server ends with the test, so a developer with a container runtime and no server needs no
+// setup. Under bazel test, which sets TEST_SRCDIR, a target with no server is one whose go_test
+// names no postgres service, and no container starts: the test skips outside CI and fails on
+// GitHub Actions, naming the service (testdb.SkipOutsideCI).
 func URL(t testing.TB) string {
 	t.Helper()
 	if server := os.Getenv(databaseURLEnv); server != "" {
 		return databaseOn(t, server)
+	}
+	if os.Getenv("TEST_SRCDIR") != "" {
+		testdb.SkipOutsideCI(t, "%s is unset under bazel test, so the test has no Postgres server: give its go_test "+
+			"services = [\"postgres\"] (bazel/go/defs.bzl), which starts //bazel/postgres:server in the target and names it in %s; "+
+			"testpg starts a container only outside Bazel", databaseURLEnv, databaseURLEnv)
 	}
 	return containerURL(t)
 }

@@ -3,11 +3,13 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
 # The PostgreSQL 18 servers a Go test target's services start (rules_itest), each one its own
-# cluster on a port svcinit assigns, from the tree extensions.bzl merges for the host's CPU type.
+# cluster on a port svcinit assigns, from the tree extensions.bzl merges for the host's CPU type;
+# and the pinned trees a test that starts its own servers takes into its runfiles (PostgreSQL 18,
+# PostgreSQL 16 and PgBouncer), each with the program whose runfiles path the test's env names.
 
 # The tree of the host's CPU type, which pg_server.sh runs and a test that starts a server itself
-# takes into its runfiles; and the two programs of it whose runfiles paths the scripts are given
-# (initdb is beside postgres).
+# takes into its runfiles; and the two programs of it whose runfiles paths the scripts and such a
+# test are given (initdb is beside postgres).
 alias(
     name = "postgres",
     actual = select({
@@ -23,6 +25,7 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:bin/postgres",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:bin/postgres",
     }),
+    visibility = ["//visibility:public"],
 )
 
 alias(
@@ -31,6 +34,47 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:bin/pg_isready",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:bin/pg_isready",
     }),
+)
+
+# PostgreSQL 16.16, the server internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting starts
+# for itself, with its postgres (initdb is beside it).
+alias(
+    name = "postgres16",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql16_aarch64//:tree",
+        "@platforms//cpu:x86_64": "@postgresql16_x86_64//:tree",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "bin_postgres16",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql16_aarch64//:bin/postgres",
+        "@platforms//cpu:x86_64": "@postgresql16_x86_64//:bin/postgres",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+# PgBouncer 1.25.2, the pool internal/ompsessions' tests start in front of a server: bin/pgbouncer,
+# and lib/ beside bin/ with the libraries it loads that Ubuntu 24.04 may lack, which the test names
+# in LD_LIBRARY_PATH.
+alias(
+    name = "pgbouncer",
+    actual = select({
+        "@platforms//cpu:aarch64": "@pgbouncer_aarch64//:tree",
+        "@platforms//cpu:x86_64": "@pgbouncer_x86_64//:tree",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "bin_pgbouncer",
+    actual = select({
+        "@platforms//cpu:aarch64": "@pgbouncer_aarch64//:bin/pgbouncer",
+        "@platforms//cpu:x86_64": "@pgbouncer_x86_64//:bin/pgbouncer",
+    }),
+    visibility = ["//visibility:public"],
 )
 
 sh_binary(

@@ -183,7 +183,7 @@
   "moduleExtensions": {
     "//bazel/postgres:extensions.bzl%postgres": {
       "general": {
-        "bzlTransitiveDigest": "vYxFBA4arSHyzHtKx5T5EFT+wZwcAaBW+F7mmQDmbVY=",
+        "bzlTransitiveDigest": "v5rHNOWeVouITkfY5zgw7zhXUORWsGEHBdcyswEgnGI=",
         "usagesDigest": "CpoC6sjywUv+9/Fjtw7uCmu39tDaiAk48ngcz/XJD9g=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
@@ -198,6 +198,26 @@
               "pgvector_package": "pgvector-0.8.6-h5a35c78_0"
             }
           },
+          "postgresql16_aarch64": {
+            "repoRuleId": "@@//bazel/postgres:extensions.bzl%_postgresql",
+            "attributes": {
+              "postgresql_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/16.16.0/postgresql-16.16.0-aarch64-unknown-linux-gnu.tar.gz",
+              "postgresql_sha256": "05f13472e1da9df11e801fc7b1ad92408ba02fb6af7f7cbaffd346934a5e5b0a",
+              "postgresql_strip_prefix": "postgresql-16.16.0-aarch64-unknown-linux-gnu"
+            }
+          },
+          "pgbouncer_aarch64": {
+            "repoRuleId": "@@//bazel/postgres:extensions.bzl%_pgbouncer",
+            "attributes": {
+              "pgbouncer_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgbouncer/pgbouncer_1.25.2-1.pgdg24.04%2B1_arm64.deb",
+              "pgbouncer_sha256": "5d62e021af4c60bb4e7c2d931214fcd34cbb9c05009e837fe8243dda69abc1c3",
+              "libevent_url": "http://ports.ubuntu.com/ubuntu-ports/pool/main/libe/libevent/libevent-2.1-7t64_2.1.12-stable-9ubuntu2_arm64.deb",
+              "libevent_sha256": "e095ad42f0ab92bc63c007234ad90c34bc27b1e01d55f971161581d96bc0107a",
+              "libcares_url": "http://ports.ubuntu.com/ubuntu-ports/pool/main/c/c-ares/libcares2_1.27.0-1.0ubuntu1_arm64.deb",
+              "libcares_sha256": "67947d310297512ac7882455b4d2a153e95ad11fad574c51a3494038cf06da52",
+              "multiarch": "aarch64-linux-gnu"
+            }
+          },
           "postgresql_x86_64": {
             "repoRuleId": "@@//bazel/postgres:extensions.bzl%_postgresql",
             "attributes": {
@@ -207,6 +227,26 @@
               "pgvector_url": "https://conda.anaconda.org/conda-forge/linux-64/pgvector-0.8.6-h1b92c21_0.conda",
               "pgvector_sha256": "c822d543da828d00f48fd67973a8661edcc67342ea7bda8aa51d7d05ee6f4395",
               "pgvector_package": "pgvector-0.8.6-h1b92c21_0"
+            }
+          },
+          "postgresql16_x86_64": {
+            "repoRuleId": "@@//bazel/postgres:extensions.bzl%_postgresql",
+            "attributes": {
+              "postgresql_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/16.16.0/postgresql-16.16.0-x86_64-unknown-linux-gnu.tar.gz",
+              "postgresql_sha256": "f668fbc685cdcb71d6a82f57035bed7d97b059e2d8a1d3adf317ec36c5e861d2",
+              "postgresql_strip_prefix": "postgresql-16.16.0-x86_64-unknown-linux-gnu"
+            }
+          },
+          "pgbouncer_x86_64": {
+            "repoRuleId": "@@//bazel/postgres:extensions.bzl%_pgbouncer",
+            "attributes": {
+              "pgbouncer_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgbouncer/pgbouncer_1.25.2-1.pgdg24.04%2B1_amd64.deb",
+              "pgbouncer_sha256": "660146d7e434f1a74b3514dffd29519cb9c7882dd4aa40ac1d47ad8a42e7c47e",
+              "libevent_url": "http://archive.ubuntu.com/ubuntu/pool/main/libe/libevent/libevent-2.1-7t64_2.1.12-stable-9ubuntu2_amd64.deb",
+              "libevent_sha256": "f95eddfc9e9028567a21b8162a1cb8aae96b2fb168f149c0a5b01d72bfd42471",
+              "libcares_url": "http://archive.ubuntu.com/ubuntu/pool/main/c/c-ares/libcares2_1.27.0-1.0ubuntu1_amd64.deb",
+              "libcares_sha256": "f84475f79e5b95c4caf98a7aef781bada3de44e9db05438b45b231da8fc7fc04",
+              "multiarch": "x86_64-linux-gnu"
             }
           }
         },

@@ -80,7 +80,8 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 - A peer that is not there is the module's `internal/testport`: `Refused(t)` is a loopback address whose port the test holds bound, never listening, until it ends, so every dial to it is refused and no other program can bind the port, with or without `SO_REUSEADDR` or `SO_REUSEPORT`.
   It replaces the address of a server or listener the test closed: a freed port is any program's to take, and on a shared machine one took it and answered HTTP (dispatch://INFRA-3904).
   It holds no listening socket and hands nothing to a child: a process the test starts takes a socket the test holds (`cmdtest.HoldPort` and `Pass`, `DISPATCH_LISTEN_FD`, `ENVOY_LISTEN_FD`, `LEGION_LISTEN_FD`) or binds port 0 and names its port, never a port the test picked and let go of.
-  A server that takes neither and can listen on a unix socket listens on one in a directory of the test's own (`testtmp.Dir`), and on no TCP port, as `internal/ompsessions`' PgBouncer does in a directory docker mounts into its container.
+  A server that takes neither and can listen on a unix socket listens on one in a directory of the test's own (`testtmp.Dir`), and on no TCP port, as `internal/ompsessions`' PostgreSQL 16 and PgBouncer do.
+  A server a test starts itself from its runfiles that must listen on TCP binds ports the test holds from before its start (`testport.Reserve`, which binds a port with `SO_REUSEADDR` and never listens), as `internal/tests3`'s SeaweedFS servers do, each gRPC port named, so two servers started at once never share one.
   A daemon a test boots in its own process (`packages/daemon/internal/daemon`) takes its API listener from a socket the test holds (`heldListen`, through `overrides.listen`), and a test whose daemons must listen on one port across a restart, as the controller sandbox rig's worker stream must, hands each boot a descriptor of a socket it holds for its whole run (`heldSocketListen`, through `overrides.listen` and `overrides.streamListen`).
   A port a test holds so that another bind of it fails is held at the address that bind names: a wildcard listener from `net.Listen` (`0.0.0.0` or `[::]`, which sets `SO_REUSEADDR`) keeps a bind of one address off its port under Linux but not under gVisor, whose netstack lets a second socket that sets `SO_REUSEADDR` bind that address beside it (`internal/testnats`'s `TestAServerThatLoggedAFatalErrorFailsItsStartEvenOnceReady` holds its server's profiler port at the server's own host for this reason).
 
@@ -1250,9 +1251,9 @@ A server of another major is not the same test: it can plan a statement another 
 `internal/record`'s `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` passes on
 18.6 and fails on 16.16 and 17.11, whose planner has no B-tree skip scan and reads
 `claim_sessions` whole at the test's size. The daemon's three other tests
-that read a plan pass on all three servers. The PostgreSQL 16.16 row of
-`.github/ci-images.yaml` is the server `internal/ompsessions`' `TestTheClientHoldsUnderEveryLeftSetting`
-starts for itself; no test reads it through `LEGION_TEST_PG_DSN`.
+that read a plan pass on all three servers. `internal/ompsessions`' `TestTheClientHoldsUnderEveryLeftSetting`
+starts PostgreSQL 16.16 for itself, from the pinned archive in its runfiles
+(`//bazel/postgres:postgres16`); no test reads it through `LEGION_TEST_PG_DSN`.
 
 ## A database a Go test creates
 
@@ -1284,8 +1285,9 @@ In Envoy, a test that already holds a server's URL makes its database with
 `internal/testpg/testdb`'s `DatabaseOn`, never `internal/testpg`'s: `testpg` links
 testcontainers, whose package init walks every process on the machine before any test runs, and
 on a box running some 26,000 processes that cost a test binary about 9.8 seconds of start
-(`GODEBUG=inittrace=1`). `testpg.URL`, which may start a container, keeps that cost for the tests
-that need it. The broker's `storetest` holds itself to it: `TestStoretestLinksNoContainerRuntime`
+(`GODEBUG=inittrace=1`). `testpg.URL`, which starts a container for a run outside Bazel that is
+given no server, keeps that cost for the tests that need it. The broker's `storetest` holds itself
+to it: `TestStoretestLinksNoContainerRuntime`
 fails when its dependencies reach testcontainers.
 
 A test that needs the schema takes a clone of a template its package migrated once, rather than
@@ -1739,6 +1741,16 @@ says why) and the Pulumi containers of `packages/envoy/infra/host/live_test.go`,
 `Listener` component has no CPU or memory inputs. Tests and the live proofs run on shared dev boxes
 as well as on CI runners, and an unlimited server can take every core and all the memory of a host
 that other work shares.
+
+Under Bazel a Go test starts no container for a PostgreSQL, PgBouncer or SeaweedFS server. The server comes from an archive the
+build checks by its sha256: an `itest_service` the target's `go_test` names in `services`
+(`bazel/go/defs.bzl`: `//bazel/postgres:server`, `//bazel/seaweedfs:server`), or a program the test
+starts itself from its runfiles, whose runfiles path the target's `env` names
+(`$(rlocationpath ...)`), as `internal/ompsessions`' PostgreSQL 16 and PgBouncer, the broker
+`storetest`'s `ownServer`, `internal/launcher`'s `TestPGDisk` and `internal/tests3`'s SeaweedFS do.
+Such a program missing from the runfiles, as under a plain `go test`, skips the test outside CI and
+fails it on GitHub Actions, naming it. Envoy's `testpg.URL` starts a container only for a run
+outside Bazel that is given no server. The rules below are for the containers tests still start.
 
 - In Go, set `Resources.NanoCPUs` and `Resources.Memory` in the container's host configuration:
   through `testcontainers.WithHostConfigModifier` for a `Run`, or as the request's
