@@ -267,6 +267,8 @@ packages/envoy:
       - internal/cipher/answer
       - internal/cipher/projectaccess
       - internal/cipher/record
+      - internal/cipher/audit
+      - internal/cipher/auditexport
       - internal/cipher/logmask
       - internal/cipher/rulehost
       - internal/cipher/proof
@@ -280,6 +282,7 @@ packages/envoy:
       - cipherclient
       - internal/cipher/ciphertest/requestseed
       - internal/cipher/ciphertest/podclient
+      - internal/cipher/ciphertest/pgrelay
       - internal/cipher/dispatchread
       - internal/cipher/enroll/enrolltest
       - internal/cipher/groups/groupstest
@@ -475,6 +478,7 @@ packages/envoy:
       - internal/testpg
       - internal/testpg/roundtrips
       - internal/tests3
+      - internal/gcstest
       - internal/testsocks5
       - internal/tlsalert/tlsalerttest
       - sessiontiming
