@@ -144,6 +144,11 @@ fault in the tool-fallback job.
 The proof selector e2e.yaml's select job runs, over fixture trees and over this
 repository's own .github/e2e-scripts.json and scripts/e2e/.
 
+## Test the worker-image dispatch (a stand-in gh)
+
+The dispatch e2e.yaml's head-worker-image job makes of worker-image.yaml, and its wait for
+that run, against a stand-in gh that answers with GitHub's captured answers.
+
 ## Test the build-tag test lister
 
 The lister the build-tag steps take their `-run` from, over fixture packages and over
