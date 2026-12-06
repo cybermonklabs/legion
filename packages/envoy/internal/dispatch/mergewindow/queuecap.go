@@ -191,8 +191,10 @@ func headKind(h headJudgement) VerdictKind {
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
-	// freed is the places settled for the layers above them: freed, charged a place or kept as
-	// recorded.
+	// freed is the places settled for the layers above them: each pull request the cap frees, each
+	// kept as recorded, each charged a place at a head kept as published or at the head of one
+	// queued or on its way in, and each on its way in whose own verdict is Free. One on its way in
+	// whose own verdict is not Free is charged a place and is not settled.
 	freed := map[int]bool{}
 	taken := 0
 	for k, h := range heads {
