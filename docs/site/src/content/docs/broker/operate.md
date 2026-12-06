@@ -291,11 +291,13 @@ changed or archived in that time is released as it was until the next reload, wh
 refreshes its grants. A session's request for a name the broker does not serve rereads the
 replica's last list with no call, whatever that list's age. A secret made since is served from
 the next successful reload, not its first request. Failed reloads keep the last good policy
-and report `agent secret policy load failed; previous policy kept`. A failed List refresh is
-retried at most once per five-minute reload interval on each replica. Value reads past six
-minutes fail during that backoff rather than serve an older kept value. A Postgres count failure
-does not start that service backoff. The reread `agent-secrets secret` asks for after a write asks the
-vault, subject to the reread budget below.
+and report `agent secret policy load failed; previous policy kept`. Failed List refreshes back off
+for one minute, then two, four and at most five minutes on consecutive service failures. Each
+delay starts when the failed call started, not when it returned, so call latency cannot skip
+the next five-minute reload tick. A successful refresh resets the delay to one minute for the
+next failure. Value reads past six minutes fail during that backoff rather than serve an older
+kept value. A Postgres count failure does not start that service backoff. The reread
+`agent-secrets secret` asks for after a write asks the vault, subject to the reread budget below.
 Revoking a leaked secret on this store, by archiving or deleting its item, works like this.
 
 - Its value stops flowing within six minutes, held budget or not. Once the replica's kept copy expires, the read asks the vault and sees the archive if its budget has room, or returns the budget error at the ceiling. It never extends the old value's life.

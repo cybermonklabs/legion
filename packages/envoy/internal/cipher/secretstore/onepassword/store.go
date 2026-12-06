@@ -78,8 +78,9 @@ type Store struct {
 	listed map[string]Overview
 	// listedAt is when the last List answered, the zero time before the first.
 	listedAt time.Time
-	// A failed service call is retried at most once per five-minute reload interval.
+	// Consecutive failed service refreshes back off from one minute to five.
 	// refreshing protects these fields; waiting reads never extend their kept value's lag.
+	listBackoff time.Duration
 	retryListAt time.Time
 	listErr     error
 }
@@ -144,16 +145,19 @@ func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, k
 		return false, s.listErr
 	}
 	// Only a failed service call starts the backoff, never a Postgres count failure
-	// or a hold. Pace retries to the policy's five-minute reload interval.
+	// or a hold. Count from the call's start so its latency cannot skip the next tick.
 	var serviceErr error
+	var serviceAt time.Time
 	defer func() {
 		if serviceErr != nil && !errors.Is(serviceErr, context.Canceled) {
-			s.retryListAt, s.listErr = s.now().Add(5*time.Minute), serviceErr
+			s.listBackoff = min(max(2*s.listBackoff, time.Minute), 5*time.Minute)
+			s.retryListAt, s.listErr = serviceAt.Add(s.listBackoff), serviceErr
 		}
 	}()
 	if held, err := s.spend(ctx, call, ListRequests); held || err != nil {
 		return held, err
 	}
+	serviceAt = s.now()
 	overviews, err := s.client.List(ctx)
 	if err != nil {
 		serviceErr = failure("list 1Password vault "+s.vault, err)
@@ -173,6 +177,7 @@ func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, k
 		if held, err := s.spend(ctx, call, GetRequests(len(ids))); held || err != nil {
 			return held, err
 		}
+		serviceAt = s.now()
 		items, err = s.client.Get(ctx, ids...)
 		if errors.Is(err, secretstore.ErrNotFound) {
 			return false, fmt.Errorf("an item of 1Password vault %s was deleted between its List and its read; a later read will retry the vault List", s.vault)
@@ -182,6 +187,7 @@ func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, k
 			return false, serviceErr
 		}
 	}
+	s.listBackoff, s.retryListAt, s.listErr = 0, time.Time{}, nil
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.listed = make(map[string]Overview, len(overviews))

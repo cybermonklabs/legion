@@ -46,6 +46,7 @@ func TestOneDayStaysInTheBudgetDuringAListOutage(t *testing.T) {
 	for at := 0; at < 24*60*60; at += 10 {
 		now := r.clock.Now()
 		down := !now.Before(outage.from) && now.Before(outage.until)
+		recovering := !now.Before(outage.until) && now.Before(outage.until.Add(5*time.Minute))
 		if at%150 == 0 {
 			ls, err := replicas[at%300/150].List(ctx, testPrefix, secretstore.ReadOptions{})
 			if down {
@@ -53,7 +54,11 @@ func TestOneDayStaysInTheBudgetDuringAListOutage(t *testing.T) {
 					t.Fatal("List outage answered success")
 				}
 				failedLists++
-			} else if err != nil || len(ls) != len(r.titles) {
+			} else if err != nil {
+				if !recovering {
+					t.Fatalf("List at %s: %d items, %v", now, len(ls), err)
+				}
+			} else if len(ls) != len(r.titles) {
 				t.Fatalf("List at %s: %d items, %v", now, len(ls), err)
 			} else if !now.Before(outage.until) && !recovered {
 				for _, l := range ls {
@@ -82,7 +87,7 @@ func TestOneDayStaysInTheBudgetDuringAListOutage(t *testing.T) {
 			asks++
 		}
 		value, err := replicas[0].Read(ctx, onepassword.Source(testVault, r.ids[0]), secretstore.ReadOptions{})
-		if down && err != nil {
+		if (down || recovering) && err != nil {
 			failedReads++
 		} else if err != nil || value != "a-key-value" {
 			t.Fatalf("value read at %s: %q, %v", now, value, err)

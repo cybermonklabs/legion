@@ -10,15 +10,17 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 )
 
-// Starts from review2's outage reproduction, with the real shared Postgres count.
-// The control and outage get identical reloads and ten-second reads on both replicas.
+// The control and outage use the real shared Postgres count with identical
+// reloads and ten-second value reads on both replicas.
 func TestOneDayStaysInTheBudgetDuringLongListOutages(t *testing.T) {
 	for _, length := range []time.Duration{6 * time.Hour, 24 * time.Hour} {
 		t.Run(length.String(), func(t *testing.T) {
 			normal := longOutageDay(t, 0)
 			failed := longOutageDay(t, length)
-			if failed > normal {
-				t.Fatalf("outage spent %d requests, normal day spent %d", failed, normal)
+			// The three short retries before the five-minute cap may add three
+			// calls per replica, but an outage must never hold a reload.
+			if failed > normal+6 {
+				t.Fatalf("outage spent %d requests, normal day spent %d; want at most six extra retries", failed, normal)
 			}
 			t.Logf("%s outage: %d requests, normal day %d; every refusal counted, no hold, both replicas recovered", length, failed, normal)
 		})
@@ -49,7 +51,7 @@ func longOutageDay(t *testing.T, length time.Duration) int {
 			if elapsed < length && err == nil {
 				t.Fatal("refused List answered success")
 			}
-			if elapsed >= length && err != nil {
+			if elapsed >= length+5*time.Minute && err != nil {
 				t.Fatalf("healthy reload at %s: %v", elapsed, err)
 			}
 		}

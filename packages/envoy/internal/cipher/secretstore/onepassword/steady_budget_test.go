@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 )
 
-// Based on thermo-deep2's 50-hour reproduction, using its real Postgres fixture.
+// Two replicas share a real Postgres count through 50 hours of hourly item changes.
 // The no-reread control must also run past the first complete 25-row window.
 func TestOneDayStaysInTheBudgetInSteadyState(t *testing.T) {
 	for _, attack := range []bool{false, true} {
@@ -90,7 +90,7 @@ func TestDescribeAndListHoldsEachLogTheirStartAndEnd(t *testing.T) {
 	r := newBudgetRig(t, 900)
 	b := onepassword.NewBudget(r.db, 900, r.clock.Now, slog.New(slog.NewTextHandler(r.log, nil)))
 	ctx := context.Background()
-	// Starts with review2's latch reproduction: saturate Describe, then hold List.
+	// Saturate Describe, then hold List.
 	for range 91 {
 		if _, err := b.Spend(ctx, onepassword.SpendDescribe, 1); err != nil {
 			t.Fatal(err)
