@@ -791,7 +791,9 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": [],
+      "flags": [
+        "--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222"
+      ],
       "pattern_sets": [
         {
           "from": "dispatch-two-builds/dispatch-two-builds",
@@ -815,15 +817,6 @@
             "//packages/pi-envoy:bun_test",
             "//packages/pi-envoy:pack",
             "//.github/ci/jobs:pi-envoy_steps"
-          ]
-        },
-        {
-          "from": "pi-legion/pi-legion",
-          "patterns": [
-            "//packages/contracts:build",
-            "//packages/pi-legion:bun_test",
-            "//packages/pi-legion:bun_test_score",
-            "//.github/ci/jobs:pi-legion_steps"
           ]
         },
         {
@@ -1068,6 +1061,26 @@
           "patterns": [
             "//packages/envoy:merge_window_image",
             "//.github/ci/jobs:merge-window-image_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-pi-legion",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222"
+      ],
+      "pattern_sets": [
+        {
+          "from": "pi-legion/pi-legion",
+          "patterns": [
+            "//packages/contracts:build",
+            "//packages/pi-legion:bun_test",
+            "//packages/pi-legion:bun_test_score",
+            "//.github/ci/jobs:pi-legion_steps"
           ]
         }
       ]

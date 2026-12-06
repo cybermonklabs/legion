@@ -67,7 +67,7 @@ Bazel's cached `PASSED` results count.
 Whole-run success or a requested label alone does not prove that the compatibility suite passed.
 
 The plan prints the time each query took and their sum.
-The earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query; the current file holds 52 configurations, with the registry's varying inputs confined to its own query.
+The earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query; the current file holds 53 configurations, with the registry's varying inputs confined to its own query.
 The step keeps its 15-minute bound.
 The job's 35 minutes hold the copy's 25, which the job that made the copy before held for it, and the plan.
 
@@ -189,7 +189,21 @@ ShellCheck is the `shellcheck` rows' `ci_tool`, and the Go of the Go checks the 
 
 Every shard job starts the Postgres service on port 5432, on `.github/scripts/postgres-service-settings.sh --command`'s command line and read back by its step, a second Postgres on port 5433 that preloads `pg_stat_statements` (#why-every-shard-job-starts-a-second-postgres), and the NATS service on port 4222, the copy of nats:2.15.1, whose image's own configuration runs JetStream.
 A shard holds labels of every configuration of its architecture, so it starts every service a test of any of them reaches.
-The job's `env:` sets each address to a fixed string: LEGION_TEST_PG_DSN, DISPATCH_TEST_DATABASE_URL, BROKER_TEST_DATABASE_URL, LEGION_E2E_PG_DSN and DATABASE_URL name the 5432 service, and LEGION_TEST_NATS_URL the NATS service.
+The job's `env:` sets each Postgres address to a fixed string: LEGION_TEST_PG_DSN, DISPATCH_TEST_DATABASE_URL, BROKER_TEST_DATABASE_URL, LEGION_E2E_PG_DSN and DATABASE_URL name the 5432 service.
+Only the `x86-64` and `x86-64-pi-legion` configurations name the NATS service, each with the same fixed flag `--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222`, as `arm64-pg-stat` names the 5433 Postgres.
+They hold the targets of the pi-envoy and pi-legion jobs, which set this client URL alone, and no daemon Go target.
+The pi-legion targets have a configuration of their own because the two Bun suites conflict on one server.
+pi-envoy's `card-delivery-omp.test.ts` calls `deleteRelayCapturingStreams` (`packages/pi-shared/test/omp-harness.ts`), which deletes each stream that captures a relay subject and fails if a second list still finds one.
+pi-legion's `controller-start-omp.test.ts` adds such streams on purpose, and one of its cases makes a stream again while that delete runs.
+In one configuration, Bazel can run both targets at the same time against the one service, so a pi-legion stream can fail a pi-envoy case.
+`bazel-shards run` runs the configurations of one entry one after another, and each entry is a job with services of its own.
+So the two targets never use one server at the same time, as under their old jobs, which each had a NATS server of their own.
+The job's `env:` sets no NATS address, so a test of any other configuration sees neither LEGION_TEST_NATS_URL nor LEGION_TEST_NATS_MONITOR_URL, although `.bazelrc`'s ci configuration forwards both names.
+The daemon's Go tests need this: `packages/daemon/internal/testnats` fails a test that sees one of the two without the other, and with neither set each test binary starts NATS servers of its own.
+The daemon-go and envoy-go jobs that the shard replaced set neither name, so their tests ran on servers of their own too.
+Setting LEGION_TEST_NATS_MONITOR_URL as well is no fix.
+With both names set, every daemon test binary uses the one service and empties it for each test.
+`packages/daemon/internal/testnats` allows that for one test binary at a time (`go test -p 1`), and a shard runs many daemon test targets at once.
 The browser targets' own values, the Postgres image of the legs that start one among them, are fixed `--test_env` values of their configurations (.github/ci-notes/dispatch-browser.md#the-values-a-browser-target-reads-fixed-in-its-configuration).
 Each value is the same string in every run of an architecture, so a variable that `.bazelrc`'s ci configuration or a configuration's bare `--test_env` passes keeps each target's key.
 Until INFRA-8065's `bazel/go/services-kept.txt` lands, a shard starts these services as the jobs it replaced did; the pull request that lands second of the two makes each shard start the services its labels' lines name (dispatch://INFRA-8065/comment/8717c57c-62a0-4487-b199-e79922c61adc).
