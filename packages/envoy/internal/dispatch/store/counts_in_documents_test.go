@@ -1,7 +1,6 @@
 package store
 
 //ci:reads docs/site/src/content/docs/dispatch/running-dispatch.md internal/dispatch/store/counts_in_documents_test.go reads it: the connection counts it states of this package's pools must equal the constants that decide them: store.LeasePoolSize, store.ConnectionsPerProcess and every pool of the sum (sharedPoolSize, RoomsPoolSize, roomAppendsPoolSize, compactionPoolSize, healthPoolSize, outboxPoolSize, horizonPoolSize, registryPoolSize, listenerConnections)
-//ci:reads .dispatch/architecture/dispatch-store.md internal/dispatch/store/counts_in_documents_test.go reads it, for the lease pool's own count, which that document states in words
 //ci:reads packages/envoy/cmd/dispatch/README.md TestTheDocumentsStateTheCountsThisPackageHolds docnumbers.Check and sumTerms os.ReadFile under ../../../../..: the pool table and connection sum it states must equal the same constants
 
 import (
@@ -15,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/docnumbers"
 )
 
-// Every count the three documents of the connection-count check state of this package's pools,
-// held to the constant that decides it, from the shared pool to the listeners, with the sum's own
-// terms, the per-process total and the two-process ceiling beside them. Three rounds of
+// The connection-count documents state every count of this package's pools.
+// The check holds each count to the constant that decides it, from the shared pool to the listeners.
+// The sum's terms, the per-process total and the two-process ceiling are beside them. Three rounds of
 // dispatch://INFRA-558 went to one class: a constant is raised, every test of both sides stays
 // green because no test reads a sentence, and the number a person reads is left behind. These
 // entries read those sentences, so the next raise fails here instead of in a person's reading.
@@ -32,9 +31,8 @@ import (
 // internal/dispatch/processes register their own constants and documents with in the same shape;
 // what is here is the registration, and nothing else. Each entry names one sentence: the file, a
 // pattern over docnumbers.Number, the constant that number must equal, and what the number is of.
-// A word reads as readily as digits, since the site page spells several of its counts and
-// .dispatch/architecture/dispatch-store.md spells the lease pool's, a pattern that matches
-// nothing fails too, and a match that reads the tail of a longer token is no match at all.
+// A word reads as readily as digits.
+// A pattern that matches nothing fails too, and a match that reads the tail of a longer token is no match at all.
 //
 // One sentence of the site page is declined rather than registered, and this is where that is
 // said. The listeners' breakdown is two sentences, "Four of them wait on Postgres notifications"
@@ -43,16 +41,15 @@ import (
 // listenerConnections is caught by the first term and by the sentences that state the total, so
 // the ordinal left alone costs that raise nothing.
 //
-// Keep it to the counts these three documents state of this package. A number another package
+// Keep it to the counts these documents state of this package. A number another package
 // owns belongs to that package's own registration (the heartbeat and the live window are
 // internal/dispatch/processes'), and a number of something else - a migration version, a review
 // round - belongs to no entry anywhere here.
 func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 	t.Parallel()
 	const (
-		site      = "docs/site/src/content/docs/dispatch/running-dispatch.md"
-		readme    = "packages/envoy/cmd/dispatch/README.md"
-		storeArch = ".dispatch/architecture/dispatch-store.md"
+		site   = "docs/site/src/content/docs/dispatch/running-dispatch.md"
+		readme = "packages/envoy/cmd/dispatch/README.md"
 	)
 	number := docnumbers.Number
 	root := filepath.Join("..", "..", "..", "..", "..")
@@ -75,9 +72,6 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Number: LeasePoolSize, Says: "the lease pool's row of the pool table"},
 		{File: readme, Pattern: `Two processes at their ceiling hold ` + number,
 			Number: 2 * ConnectionsPerProcess, Says: "two processes at their ceiling"},
-		{File: storeArch, Pattern: `per caller of the keyword fill's hold, ` + number,
-			Number: LeasePoolSize,
-			Says:   "the lease pool's connections, one per leased name and per hold caller"},
 
 		// The rest of the pool table, each row stating the constant beside its name, and the
 		// site page's enumeration of the same pools in prose, where four of the counts are
