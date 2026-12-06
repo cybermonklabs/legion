@@ -41,7 +41,7 @@ func seedRetroAfterClose(t *testing.T, h *harness, key string, agent claim.Token
 	run := issueGeneration(t, h, key)
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.MarkRunStarted(ctx, tx, key, run, key, retroStepStartedAt.Add(-24*time.Hour)); err != nil {
+		if err := records.MarkRunStarted(ctx, tx, key, run, key, retroStepStartedAt.Add(-24*time.Hour), true); err != nil {
 			return err
 		}
 		if err := records.MarkRetroStarted(ctx, tx, key, run, retroStepStartedAt); err != nil {

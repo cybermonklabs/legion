@@ -251,17 +251,14 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // its open ask was not made of records the merge landing, as that synchronize would
 // (mergeForwardLanded). Where the merge of the head is still owed, it queues the ask for a launch
 // it did not reach and the hold for the worker the merge keeps waiting (askAtReopen). A new generation
-// deletes a pull request that is not open, and all of them with it. An issue that waits to close on
-// its recorded merge (awaitsMerge) keeps that merge: GitHub never sends the merge again, so a pull
-// request opened from its branch is not recorded, while an issue set back to todo reruns and its
-// branch's new pull request replaces the merged one. The pull request is the row of its branch
-// (record.Store.PutPullRequest), so it is recorded for the task whose branch it is
-// (record.PullRequest.Task), and the row it is judged against is the one it replaces, its branch's,
-// read whole (record.Store.PullRequestOnBranch): the pull request of one task of an issue never
-// takes the place of another's. Whether the issue waits on its merge, and whether the opened lets
-// an implementation move, are read on that task's scope (pullRequestScope), never on the phase the
-// issue's tasks derive: the merge it waits on is the task's, and the implementer's completion it
-// moves on is the task's.
+// deletes a pull request that is not open, and all of them with it. The pull request is the row of
+// its repository and its number (record.Store.PutPullRequest), so a pull request opened from a
+// branch replaces none, a merged one of an issue that waits to close on its merge among them, and
+// that merge stays the record's; the row it is judged against is its own (replacedPullRequest). It
+// is recorded for the task whose branch it is (record.PullRequest.Task), and the pull request of
+// one task of an issue never takes the place of another's. Whether the opened lets an
+// implementation move is read on that task's scope (pullRequestScope), never on the phase the
+// issue's tasks derive: the implementer's completion it moves on is the task's.
 //
 // It is recorded only on the issue's own branch (claim.IssueBranch) or on a branch that a task of
 // the issue's plan at its generation holds (record.StoredPlan.TaskOfBranch). A branch of a task's
@@ -593,26 +590,29 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 // escalation, its owner's stop of its task at its merge or the upgrade's data move, since the merge
 // is the one fact GitHub never sends again. A merge before merging is the architect's to act on, as
 // the shipped daemon routes it: it is told, and the merge is taken once the issue reaches merging
-// (transition). A merge into the branch of another issue's pull request (OtherIssueBase) is no
-// merge of the issue: it records the pull request merged with that decision
-// (record.PullRequest.MergedIntoIssueBase), writes no merge snapshot, and tells the owning
-// architect once (otherIssueBaseReason). The merge there of a pull request the issue links holds
-// the issue's close no longer, as every merge of a linked pull request does
+// (transition, through startMove). So is a merge while a parent is held from merging for its
+// children, which awaits no merge (awaitsMerge): the release of that hold moves it into merging,
+// which takes the merge (StartHeldRetro, through startMove). A merge into the branch of another
+// issue's pull request (OtherIssueBase) is no merge of the issue: it records the pull request
+// merged with that decision (record.PullRequest.MergedIntoIssueBase), writes no merge snapshot,
+// and tells the owning architect once (otherIssueBaseReason). The merge there of a pull request the
+// issue links holds the issue's close no longer, as every merge of a linked pull request does
 // (dispatch://INFRA-5910 D4): the review round is asked again (reaskRound) and the wait of the
 // issue's merge is judged again (judgeMergeWait), and it opens no production check of its own,
 // since its change reaches the default branch only through the merge of that branch. Any other
-// merge there takes no merge, moves no phase and settles no review round. A task's own pull
-// request that the issue also links is the task's own (D2), so its merge is read as the task's
-// merge with no link: merged there, it is a stacked merge, and the architect is told how the issue
-// leaves the workflow, as for the same merge with no link. A merge of another pull request of the
-// issue's set is mergedNotOwn's. In either case, a merge advances production checks waiting for
-// its branch: they open when a later merge reaches the default branch or a base that is not
-// another issue's branch. No merge opens a production check while its issue runs
-// (dispatch://INFRA-5910 D6): the move into verifying writes the merge of the set whose check the
-// close waits for as the snapshot (closeMerged, keepMergeOfRun). A merge that GitHub made before
-// the issue's run began, of a pull request the record holds open (a row a clear kept, whose merge
-// event GitHub delivers late) or closed (one whose reopen has not reached the daemon), records
-// nothing of the pull request and is asked before anything is written (earlierRunChange, decision
+// merge there takes no merge, here or at a later move into merging (mergeClosesAtMove), moves no
+// phase and settles no review round. A task's own pull request that the issue also links is the
+// task's own (D2), so its merge is read as the task's merge with no link: merged there, it is a
+// stacked merge, and the architect is told how the issue leaves the workflow, as for the same
+// merge with no link. A merge of another pull request of the issue's set is mergedNotOwn's. In
+// each case, a merge advances production checks waiting for its branch: they open when a later
+// merge reaches the default branch or a base that is not another issue's branch. No merge opens a
+// production check while its issue runs (dispatch://INFRA-5910 D6): the move into verifying writes
+// the merge of the set whose check the close waits for as the snapshot (closeMerged,
+// keepMergeOfRun). A merge that GitHub made before the issue's run began, of a pull request the
+// record holds open (a row a clear kept, whose merge event GitHub delivers late) or closed (one
+// whose reopen has not reached the daemon), records nothing of the pull request and is asked before
+// anything is written (earlierRunChange, decision
 // dispatch://INFRA-5910/comment/79bdb032-dba3-46c4-9d5d-3571b2c0bf3e): the pull request is no part
 // of that run, so its row goes as a clear takes a row, and the merge itself moves nothing, opens
 // no check and tells nobody. The merge is placed by GitHub's merged_at alone (fact.MergedAt): the

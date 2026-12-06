@@ -438,6 +438,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			}
 			return changed
 		}, end: func(t *testing.T, r *retroRig, merge time.Time) {
+			walksTodaysLine(t, r.pool, child, issueRecord(t, r.pool, child).Generation)
 			r.walkTo(t, child, phase.Retro)
 			r.at(5 * time.Hour)
 			move(t, r.pool, r.engine, child, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
@@ -459,6 +460,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 				return
 			}
 
+			walksTodaysLine(t, r.pool, child, issueRecord(t, r.pool, child).Generation)
 			r.walkTo(t, child, phase.Retro)
 			r.at(5 * time.Hour)
 			move(t, r.pool, r.engine, child, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
@@ -522,6 +524,7 @@ func TestAnOwnMergeRecordedBeforeTheRunStartsIsTheRunsMerge(t *testing.T) {
 	r.at(3 * time.Hour)
 	firstStep(t, r.pool, r.engine, child)
 
+	walksTodaysLine(t, r.pool, child, issueRecord(t, r.pool, child).Generation)
 	r.walkTo(t, child, phase.Retro)
 	r.at(5 * time.Hour)
 	move(t, r.pool, r.engine, child, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
@@ -555,6 +558,7 @@ func releaseBeforeMergeInVerifying(t *testing.T, r *retroRig) {
 	if row, found := runRetroOf(t, r.pool, child, issueRecord(t, r.pool, child).Generation); !found || !row.startedAt.Equal(retroOpened) {
 		t.Fatalf("premise: the run_retros row of %s = %+v (found %t), want its start at %s, after #43's merge", child, row, found, retroOpened.Format(time.RFC3339))
 	}
+	walksTodaysLine(t, r.pool, child, issueRecord(t, r.pool, child).Generation)
 	r.walkTo(t, child, phase.Retro)
 	r.at(2 * time.Hour)
 	move(t, r.pool, r.engine, child, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
