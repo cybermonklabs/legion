@@ -41,28 +41,15 @@ const (
 var testNow = time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
 
 // fakeGate is the daemon's gate as the loop sees it: a session whose claim runs it, one whose
-// claim started (Write refused), one whose claim the daemon released, and one whose
-// conversation is held for OpenAI's cyber-policy refusal, each set by the test; started may be set
-// while an answer is generated, as a claim's start would. writing are the sessions whose Write
-// runs its write now. refused are the refusals the loop asked it to record, in order, each held
-// from then on as the daemon's claim holds it (cyber_policy_sessions), unless refuseErr is set:
-// then the record fails with it and holds nothing.
+// claim started (Write refused), and one whose claim the daemon released, each set by the test;
+// started may be set while an answer is generated, as a claim's start would. writing are the
+// sessions whose Write runs its write now.
 type fakeGate struct {
-	mu        sync.Mutex
-	running   map[string]bool
-	started   map[string]bool
-	released  map[string]bool
-	held      map[string]bool
-	writing   map[string]bool
-	refused   []refusal
-	refuseErr error
-}
-
-// refusal is one record of OpenAI's cyber-policy refusal the loop asked the gate for: the claim's
-// token and the refused session.
-type refusal struct {
-	token   claim.Token
-	session string
+	mu       sync.Mutex
+	running  map[string]bool
+	started  map[string]bool
+	released map[string]bool
+	writing  map[string]bool
 }
 
 func (g *fakeGate) Running(_ claim.Token, session string) bool {
@@ -75,30 +62,6 @@ func (g *fakeGate) Released(_ claim.Token, session string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.released[session] && !g.running[session] && !g.started[session]
-}
-
-func (g *fakeGate) HeldForCyberPolicy(_ claim.Token, session string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.held[session]
-}
-
-func (g *fakeGate) CyberPolicyRefused(_ context.Context, token claim.Token, session string) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.refused = append(g.refused, refusal{token, session})
-	if g.refuseErr != nil {
-		return g.refuseErr
-	}
-	g.held[session] = true
-	return nil
-}
-
-// refusals are the records the loop asked for so far.
-func (g *fakeGate) refusals() []refusal {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return slices.Clone(g.refused)
 }
 
 func (g *fakeGate) Write(_ claim.Token, session string, write func() error) (bool, error) {
@@ -119,13 +82,6 @@ func (g *fakeGate) set(field map[string]bool, session string, on bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	field[session] = on
-}
-
-// hold has session's conversation held for OpenAI's cyber-policy refusal from now on.
-func (g *fakeGate) hold(session string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.held[session] = true
 }
 
 // request is one request a stand-in took: its method, path and decoded body.
@@ -371,7 +327,7 @@ func newRig(t *testing.T) *rig {
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_answerloop")
 	r := &rig{
-		t: t, ctx: ctx, st: st, gate: &fakeGate{running: map[string]bool{}, started: map[string]bool{}, released: map[string]bool{}, held: map[string]bool{},
+		t: t, ctx: ctx, st: st, gate: &fakeGate{running: map[string]bool{}, started: map[string]bool{}, released: map[string]bool{},
 			writing: map[string]bool{}},
 		tool: &fakeTool{found: map[int]ghtool.Found{}, err: map[int]error{}}, rec: &recorder{st: st}, dir: t.TempDir(),
 	}

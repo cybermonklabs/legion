@@ -68,21 +68,21 @@ func commandEngine(t *testing.T, credential config.AnswerCredential) (*Engine, s
 }
 
 // TestAnswerCommandForEachStore builds an answer's Oh My Pi for a files store and for a database
-// store: `--mode rpc`, the session it resumes, every off flag, the agent directory's config.yml as
-// the overlay that outranks a project's settings, and no --model, --max-cost or --max-time. A files
-// store's session is `--resume <the full session id> --session-dir <dir>`; a database store's is
-// `--resume=<the session table's key>` alone (Store.SessionFile), the row's path as the role
-// launcher hands it, with no --session-dir. Each has OMP_SESSION_EXCLUSIVE=1, the engine's own home
-// and agent directory, an empty working directory, and an environment of the engine's listed names
-// alone, with no OMP_PROFILE, PI_PROFILE, XDG_* or PI_CONFIG_FILES, no variable carrying a
-// provider's key, and nothing else of the daemon's. The agent directory's settings load no
-// project's MCP servers (mcp.enableProjectConfig false), give the judge role the models
-// answers.prices prices, cheapest first, with no fallback past them, and move the answer to no
-// other model (retry.modelFallback and contextPromotion.enabled false).
+// store: `--mode rpc`, the session it resumes, every off flag, the answer's own settings file beside
+// its working directory as the overlay that outranks a project's settings, and no --model,
+// --max-cost or --max-time. A files store's session is `--resume <the full session id>
+// --session-dir <dir>`; a database store's is `--resume=<the session table's key>` alone
+// (Store.SessionFile), the row's path as the role launcher hands it, with no --session-dir. Each
+// has OMP_SESSION_EXCLUSIVE=1, the engine's own home and agent directory, an empty working
+// directory, and an environment of the engine's listed names alone, with no OMP_PROFILE,
+// PI_PROFILE, XDG_* or PI_CONFIG_FILES, no variable carrying a provider's key, and nothing else of
+// the daemon's. The agent directory's settings, which every answer shares, load no project's MCP
+// servers (mcp.enableProjectConfig false), give the judge role the models answers.prices prices,
+// cheapest first, with no fallback past them, move the answer to no larger model
+// (contextPromotion.enabled false), and hold no request's chains and no retry.modelFallback.
 func TestAnswerCommandForEachStore(t *testing.T) {
 	e, engineDir := commandEngine(t, unrunCredential)
-	settingsFile := filepath.Join(engineDir, "home", ".omp", "agent", "config.yml")
-	raw, err := os.ReadFile(settingsFile)
+	raw, err := os.ReadFile(filepath.Join(engineDir, "home", ".omp", "agent", "config.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,11 +110,11 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 	if want := "anthropic/claude-haiku-5-5, anthropic/claude-sonnet-5-5, anthropic/claude-opus-5-5"; settings.ModelRoles.Judge != want {
 		t.Errorf("modelRoles.judge = %q; want %q", settings.ModelRoles.Judge, want)
 	}
-	if chain, ok := settings.Retry.FallbackChains["judge"]; !ok || len(chain) != 0 {
-		t.Errorf("retry.fallbackChains.judge = %q (set %v); want an empty chain:\n%s", chain, ok, raw)
+	if chain, ok := settings.Retry.FallbackChains["judge"]; len(settings.Retry.FallbackChains) != 1 || !ok || len(chain) != 0 {
+		t.Errorf("retry.fallbackChains = %q; want the judge's empty chain alone:\n%s", settings.Retry.FallbackChains, raw)
 	}
-	if fallback, promotion := settings.Retry.ModelFallback, settings.ContextPromotion.Enabled; fallback == nil || *fallback || promotion == nil || *promotion {
-		t.Errorf("the settings do not set retry.modelFallback and contextPromotion.enabled false:\n%s", raw)
+	if fallback, promotion := settings.Retry.ModelFallback, settings.ContextPromotion.Enabled; fallback != nil || promotion == nil || *promotion {
+		t.Errorf("the settings set retry.modelFallback, or do not set contextPromotion.enabled false:\n%s", raw)
 	}
 	const session = "01a22637-d184-752b-8683-7fca0ee608ad"
 	const row = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-7--/2026-11-19T22-12-27-829Z_" +
@@ -140,7 +140,7 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 			}
 			p := e.process(req, work)
 			want := append([]string{"--mode", "rpc"}, tc.resumeArgs...)
-			want = append(want, "--no-tools", "--no-skills", "--no-rules", "--no-context-files", "--no-extensions", "--no-lsp", "--config="+settingsFile)
+			want = append(want, "--no-tools", "--no-skills", "--no-rules", "--no-context-files", "--no-extensions", "--no-lsp", "--config="+work+".yml")
 			if !slices.Equal(p.args, want) {
 				t.Errorf("args = %q\nwant %q", p.args, want)
 			}
@@ -170,6 +170,116 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 			path, args := e.launch(p)
 			if path != "/bin/sh" || !slices.Equal(args[:3], []string{"-c", `exec /opt/omp/bin/omp "$@"`, "omp"}) || !slices.Equal(args[3:], p.args) {
 				t.Errorf("launch = %s %q; want the host's launch fragment under /bin/sh with the arguments untouched", path, args)
+			}
+		})
+	}
+}
+
+// TestAnAnswersSettingsCarryItsRequestsChains writes the answer's own settings, the --config overlay
+// beside its working directory, for a request that carries the asking agent's fallback chains and
+// for one that carries none, and logs both. With chains they set retry.modelFallback true and hold
+// the request's chains under retry.fallbackChains, the judge's chain empty over the one the request
+// gives it; with none they hold the judge's empty chain alone and no retry.modelFallback. Each keeps
+// the settings every answer shares (mcp.enableProjectConfig and contextPromotion.enabled false, the
+// judge role's models), is 0600, and leaves the agent directory's config.yml, which every answer
+// reads, holding no request's chains.
+func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
+	e, engineDir := commandEngine(t, unrunCredential)
+	shared := filepath.Join(engineDir, "home", ".omp", "agent", "config.yml")
+	before, err := os.ReadFile(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type document struct {
+		MCP struct {
+			EnableProjectConfig *bool `yaml:"enableProjectConfig"`
+		} `yaml:"mcp"`
+		ModelRoles map[string]string `yaml:"modelRoles"`
+		Retry      struct {
+			ModelFallback  *bool               `yaml:"modelFallback"`
+			FallbackChains map[string][]string `yaml:"fallbackChains"`
+		} `yaml:"retry"`
+		ContextPromotion struct {
+			Enabled *bool `yaml:"enabled"`
+		} `yaml:"contextPromotion"`
+	}
+	chains := map[string][]string{
+		"anthropic/claude-opus-5-5": {"anthropic/claude-sonnet-5-5", "openai/gpt-5.2"},
+		"gateway/*":                 {"anthropic/*"},
+		"default":                   {"anthropic/claude-haiku-5-5"},
+		"judge":                     {"openai/gpt-5.2"},
+	}
+	for _, tc := range []struct {
+		name     string
+		chains   map[string][]string
+		fallback bool
+		want     map[string][]string
+	}{
+		{name: "a request with chains", chains: chains, fallback: true, want: map[string][]string{
+			"anthropic/claude-opus-5-5": {"anthropic/claude-sonnet-5-5", "openai/gpt-5.2"},
+			"gateway/*":                 {"anthropic/*"},
+			"default":                   {"anthropic/claude-haiku-5-5"},
+			"judge":                     {},
+		}},
+		{name: "a request with none", want: map[string][]string{"judge": {}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work, err := e.workDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := e.writeAnswerSettings(Request{FallbackChains: tc.chains}, work); err != nil {
+				t.Fatal(err)
+			}
+			path := work + ".yml"
+			if p := e.process(Request{Store: Store{SessionDir: "/state/sessions/INFRA-7"}}, work); !slices.Contains(p.args, "--config="+path) {
+				t.Errorf("args = %q; want the overlay %s", p.args, path)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != 0o600 {
+				t.Errorf("the answer's settings mode = %v; want 0600", info.Mode().Perm())
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("the settings %s holds:\n%s", path, raw)
+			var got document
+			if err := yaml.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			if enabled := got.MCP.EnableProjectConfig; enabled == nil || *enabled {
+				t.Errorf("the settings do not set mcp.enableProjectConfig false")
+			}
+			if promotion := got.ContextPromotion.Enabled; promotion == nil || *promotion {
+				t.Errorf("the settings do not set contextPromotion.enabled false")
+			}
+			if want := "anthropic/claude-haiku-5-5, anthropic/claude-sonnet-5-5, anthropic/claude-opus-5-5"; len(got.ModelRoles) != 1 || got.ModelRoles["judge"] != want {
+				t.Errorf("modelRoles = %q; want the judge's %q alone", got.ModelRoles, want)
+			}
+			switch fallback := got.Retry.ModelFallback; {
+			case tc.fallback && (fallback == nil || !*fallback):
+				t.Errorf("retry.modelFallback = %v; want true", fallback)
+			case !tc.fallback && fallback != nil:
+				t.Errorf("retry.modelFallback = %v; want it unset", *fallback)
+			}
+			if len(got.Retry.FallbackChains) != len(tc.want) {
+				t.Errorf("retry.fallbackChains = %q; want %q", got.Retry.FallbackChains, tc.want)
+			}
+			for key, chain := range tc.want {
+				if have, ok := got.Retry.FallbackChains[key]; !ok || !slices.Equal(have, chain) {
+					t.Errorf("retry.fallbackChains[%q] = %q (set %v); want %q", key, have, ok, chain)
+				}
+			}
+			after, err := os.ReadFile(shared)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(after) != string(before) {
+				t.Errorf("the agent directory's config.yml changed:\n%s\nwas:\n%s", after, before)
 			}
 		})
 	}

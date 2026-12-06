@@ -17,10 +17,9 @@
 -- decision_relayed is whether the parked-decision relay carries the held decision itself
 -- (record.RelayDecisionOutcome), which the loop reads where it records the question and never
 -- changes either (store.AnswerQuestion.DecisionRelayed). That relay acts when the person decides,
--- and sends nothing while the tree runs. A pass of the decision later, the row's or the loop's own
--- for a claim held for OpenAI's cyber-policy refusal since, goes by this answer and does not judge
--- the tree again: a root gone to the backlog in between reads as the relay's, and the decision
--- would reach nobody.
+-- and sends nothing while the tree runs. The row's later pass of the decision goes by this answer
+-- and does not judge the tree again: a root gone to the backlog in between reads as the relay's,
+-- and the decision would reach nobody.
 --
 -- Every row before this one reads false in both columns: its wake row, written or still to be
 -- written, carries no decision.

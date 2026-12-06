@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -54,14 +52,19 @@ type run struct {
 	ready    bool
 	promptID string
 	model    string
-	price    config.AnswerPrice
 
 	// calls counts the model calls (the assistant messages Oh My Pi started), and lastCall is
-	// whether the last one the model_calls bound allows has started.
+	// whether the last one the model_calls bound allows has started. usage and modelUSD are what
+	// those calls used and cost, each call at the answers.prices price of the model its message
+	// names (count); metered is whether any of them reported a token; and unpriced, where set, is
+	// the fault of a call whose tokens no price prices (NoPrice), which ends a reply with it in
+	// place of the reply.
 	calls    int
 	lastCall bool
 	usage    Usage
+	modelUSD float64
 	metered  bool
+	unpriced ending
 	// refused is why the latest reply out of form was refused, "" when none was.
 	refused string
 	// turn are the model's tool-call ids of the latest assistant message's calls but its reply calls,
@@ -159,13 +162,19 @@ func (r *run) answer(parent context.Context) Reply {
 	if end.fault != Ended && end.fault != Lease && r.client != nil && r.client.SessionHeld() {
 		end = faulted(Lease, "Oh My Pi stopped during the answer, since another process writes session %s: %s", r.req.Agent.Session, strings.TrimSpace(r.client.Stderr()))
 	}
+	if end.form != nil && r.unpriced.fault != "" {
+		end = r.unpriced
+	}
 	if end.form != nil && r.judgeFault.fault != "" {
 		end = r.judgeFault
 	}
-	_ = os.RemoveAll(r.work)
+	if r.work != "" {
+		_ = os.RemoveAll(r.work)
+		_ = os.Remove(settingsFile(r.work))
+	}
 	reply := Reply{
 		Model: r.model, Calls: r.calls, Usage: r.usage.plus(r.judgeUsage), WebSearches: r.searches, WebSearchUSD: r.searchUSD,
-		CostUSD: costOf(r.usage, r.price) + r.judgeUSD + r.searchUSD,
+		CostUSD: r.modelUSD + r.judgeUSD + r.searchUSD,
 	}
 	switch {
 	case end.form == nil:
@@ -180,13 +189,14 @@ func (r *run) answer(parent context.Context) Reply {
 	return reply
 }
 
-// converse starts the answer's Oh My Pi, offers the tools and checks the tools the process holds;
-// for a question answered again (Request.Again), it reads what the session holds of the earlier
-// runs (restartRead), and answers with the reply one of them made, if any; it checks the session's
-// model, sends the prompt (the question's where the session does not show the question's prompt,
-// or, where the session shows an earlier run cut off, the one that has the model finish it, each
-// with every call the daemon recorded of the earlier runs) and reads the process's frames until
-// the answer ends.
+// converse writes the answer's own settings, with the request's fallback chains
+// (writeAnswerSettings), starts the answer's Oh My Pi, offers the tools and checks the tools the
+// process holds; for a question answered again (Request.Again), it reads what the session holds of
+// the earlier runs (restartRead), and answers with the reply one of them made, if any; it checks
+// the session's model, sends the prompt (the question's where the session does not show the
+// question's prompt, or, where the session shows an earlier run cut off, the one that has the
+// model finish it, each with every call the daemon recorded of the earlier runs) and reads the
+// process's frames until the answer ends.
 func (r *run) converse(ctx, parent context.Context) ending {
 	if err := r.e.writeConfiguration(); err != nil {
 		r.log.Warn("answers: the configuration directory could not be written again; what was last written stands", "err", err)
@@ -196,6 +206,9 @@ func (r *run) converse(ctx, parent context.Context) ending {
 		return faulted(OmpFailed, "make the answer's working directory: %v", err)
 	}
 	r.work = work
+	if err := r.e.writeAnswerSettings(r.req, work); err != nil {
+		return faulted(OmpFailed, "%v", err)
+	}
 	p := r.e.process(r.req, work)
 	path, args := r.e.launch(p)
 	r.client, err = omprpc.Start(omprpc.Spec{Path: path, Args: args, Env: p.env, Dir: p.dir, Start: r.e.start, Log: r.log})
@@ -356,7 +369,9 @@ func (r *run) checkTools(state omprpc.State) ending {
 // answers.prices prices (routes): a model Oh My Pi serves as one of its built-in models that
 // answers.prices does not price keeps Oh My Pi's own output limit, and what it lacks is the price,
 // not a provider. The provider's key is Oh My Pi's to read at the model call (keyCommand): one that
-// cannot be read fails that call (ProviderError, result).
+// cannot be read fails that call (ProviderError, result). The price of each model call, a call on
+// the next model of a fallback chain among them, is read again at its message_start (handle) and
+// counted at its message_end (count).
 func (r *run) checkModel(state omprpc.State) ending {
 	if state.Model == nil {
 		return faulted(NoProvider, "Oh My Pi resumed session %s on no model", r.req.Agent.Session)
@@ -365,14 +380,12 @@ func (r *run) checkModel(state omprpc.State) ending {
 	if _, ok := r.e.answers.Providers[provider]; !ok {
 		return faulted(NoProvider, "the session's model %s is on a provider answers.providers does not name", r.model)
 	}
-	price, ok := r.e.answers.Prices[r.model]
-	if !ok {
+	if !r.priced(r.model) {
 		return faulted(NoPrice, "answers.prices prices no %s", r.model)
 	}
 	if bound := r.e.answers.Bounds.OutputTokens; state.Model.MaxTokens != bound {
 		return faulted(NoProvider, "the routes give the session's model %s an output limit of %d, not the output_tokens bound %d", r.model, state.Model.MaxTokens, bound)
 	}
-	r.price = price
 	return ending{}
 }
 
@@ -405,16 +418,22 @@ func (r *run) read(ctx, parent context.Context) ending {
 
 // handle reads one frame, and answers whether the answer is over and how it ended. It counts a
 // model call at its message_start, and ends the answer at a message_start past the model_calls
-// bound (ModelCalls). On the answer's last allowed model call it ends the answer at that call's
-// message_end where no reply in form can follow: a call that failed (StopError), as CyberPolicy
-// where its error is OpenAI's cyber-policy refusal (cyberPolicyRefusal) and ProviderError
-// otherwise, and a call whose calls hold no reply (ModelCalls), whatever its stop reason, since Oh
-// My Pi runs the calls of a message that ends with stop reason stop as well as toolUse. On any call,
-// a call cut at the output_tokens bound (StopLength) ends the answer at its message_end, as Length:
-// Oh My Pi runs no tool call of a cut message, a complete reply call among them, and answers each
-// itself as not run, so an answer that waited for the prompt's result would run on to the
-// model_calls bound. A reply call Oh My Pi refuses itself on the last allowed call ends the answer
-// at the refused call's result (refusedReply, Malformed).
+// bound (ModelCalls), or at the message_start of a call on a model answers.prices does not price
+// (NoPrice): Oh My Pi starts such a call when it moves the answer to the next model of a fallback
+// chain (Request.FallbackChains), and the message_start names the call's model. That call's
+// request can reach the provider before the engine's abort lands: the tokens Oh My Pi reports of it
+// before its answer to the abort (afterAbort) count in the answer's Usage and add nothing to its
+// CostUSD, since no price prices them (count). It counts each call's tokens and cost at its
+// message_end, and ends the answer there where that message names a model no price prices, which
+// leaves the answer's cost unknown (NoPrice). On the answer's last allowed model call it ends the
+// answer at that call's message_end where no reply in form can follow: a call that failed
+// (StopError), as ProviderError, and a call whose calls hold no reply (ModelCalls), whatever its
+// stop reason, since Oh My Pi runs the calls of a message that ends with stop reason stop as well as
+// toolUse. On any call, a call cut at the output_tokens bound (StopLength) ends the answer at its
+// message_end, as Length: Oh My Pi runs no tool call of a cut message, a complete reply call among
+// them, and answers each itself as not run, so an answer that waited for the prompt's result would
+// run on to the model_calls bound. A reply call Oh My Pi refuses itself on the last allowed call
+// ends the answer at the refused call's result (refusedReply, Malformed).
 //
 // What holds Oh My Pi after the answer ends is a host tool call the engine leaves pending: Oh My Pi
 // calls the model again only once every call of the turn has its result. On the last allowed call
@@ -426,20 +445,21 @@ func (r *run) read(ctx, parent context.Context) ending {
 // calls hold no reply and that Oh My Pi handed over. On every other path Oh My Pi can start one
 // more model request by itself before stop's abort lands, and nothing at the pin makes it wait for
 // the engine: the retry of a failure it holds transient (retry.enabled, on by default at the pin,
-// which the engine keeps), the malformed-function-call continuation, the call after a message cut
-// at the output bound, the call after a message whose calls Oh My Pi refused itself (arguments
-// that are no JSON or fail their schema, a tool name it does not hold), and the call after a last
-// call whose reply Oh My Pi refused and whose other calls the engine answered first. After a last
-// call that ended with none of the rules above, Oh My Pi's unexpected-stop continuation of a
-// thinking-only turn, a Codex pause_turn re-sample and a DeepSeek DSML nudge start that request
-// too, and the engine ends the answer at its message_start, counting it. On each path the answer
-// posts nothing; the engine counts as model calls those whose message_start it read while the
-// answer ran, and the tokens of every call Oh My Pi reports before its answer to the abort
-// (afterAbort), a request past the bound among them. A request past the bound that reaches the
-// provider is a model call past the bound, and its tokens are not counted where Oh My Pi reports
-// none of them before that answer: the pin bounds no prompt's model calls, and that gap is closed
-// only by a bound Oh My Pi itself enforces before each main-loop request, in its beforeModelCall
-// gate, which the engine sets once the pin carries it.
+// which the engine keeps), the move of a failed call to the next model of a fallback chain
+// (retry.modelFallback, settings), the malformed-function-call continuation, the call after a
+// message cut at the output bound, the call after a message whose calls Oh My Pi refused itself
+// (arguments that are no JSON or fail their schema, a tool name it does not hold), and the call
+// after a last call whose reply Oh My Pi refused and whose other calls the engine answered first.
+// After a last call that ended with none of the rules above, Oh My Pi's unexpected-stop
+// continuation of a thinking-only turn, a Codex pause_turn re-sample and a DeepSeek DSML nudge
+// start that request too, and the engine ends the answer at its message_start, counting it. On
+// each path the answer posts nothing; the engine counts as model calls those whose message_start
+// it read while the answer ran, and the tokens of every call Oh My Pi reports before its answer to
+// the abort (afterAbort), a request past the bound among them. A request past the bound that
+// reaches the provider is a model call past the bound, and its tokens are not counted where Oh My
+// Pi reports none of them before that answer: the pin bounds no prompt's model calls, and that gap
+// is closed only by a bound Oh My Pi itself enforces before each main-loop request, in its
+// beforeModelCall gate, which the engine sets once the pin carries it.
 func (r *run) handle(frame omprpc.Frame) (ending, bool) {
 	switch frame.Type {
 	case omprpc.TypeMessageStart:
@@ -450,6 +470,9 @@ func (r *run) handle(frame omprpc.Frame) (ending, bool) {
 		r.calls++
 		if bound := r.e.answers.Bounds.ModelCalls; r.calls > bound {
 			return faulted(ModelCalls, "Oh My Pi started model call %d, past the model_calls bound of %d", r.calls, bound), true
+		}
+		if model := event.Message.Provider + "/" + event.Message.Model; !r.priced(model) {
+			return faulted(NoPrice, "Oh My Pi started model call %d on %s, which answers.prices does not price", r.calls, model), true
 		}
 		r.lastCall = r.calls == r.e.answers.Bounds.ModelCalls
 	case omprpc.TypeMessageEnd:
@@ -463,13 +486,14 @@ func (r *run) handle(frame omprpc.Frame) (ending, bool) {
 		if event.Message.Role != omprpc.RoleAssistant {
 			return ending{}, false
 		}
-		r.count(event.Message.Usage)
+		r.count(event.Message)
+		if r.unpriced.fault != "" {
+			return r.unpriced, true
+		}
 		r.turn = otherCalls(event.Message)
 		switch message := event.Message; {
 		case message.StopReason == omprpc.StopLength:
 			return faulted(Length, "model call %d was cut at the output_tokens bound of %d", r.calls, r.e.answers.Bounds.OutputTokens), true
-		case r.lastCall && message.StopReason == omprpc.StopError && cyberPolicyRefusal.MatchString(message.ErrorMessage):
-			return faulted(CyberPolicy, "%s", message.ErrorMessage), true
 		case r.lastCall && message.StopReason == omprpc.StopError:
 			return faulted(ProviderError, "the answer's last allowed model call, %d of the model_calls bound, failed: %s %s: %s", r.calls, message.Provider, message.Model, message.ErrorMessage), true
 		case r.lastCall && len(r.turn) > 0 && !callsReply(message):
@@ -536,15 +560,40 @@ func (r *run) handle(frame omprpc.Frame) (ending, bool) {
 	return ending{}, false
 }
 
-// count adds one model call's tokens to the answer's.
-func (r *run) count(usage *omprpc.Usage) {
-	if usage == nil {
+// count adds one model call's tokens to the answer's, and their cost at the answers.prices price of
+// the model the call's message names (`<provider>/<model>`), which need not be the session's: a
+// call Oh My Pi moved to the next model of a fallback chain is priced at that model's price, not at
+// the session model's. Tokens of a model answers.prices does not price count in Usage and add no
+// cost; there the answer's cost is unknown, and unpriced holds the NoPrice fault that ends the
+// answer at that message_end (handle) and replaces a reply in form (answer). The engine ends an
+// answer at the message_start of a call on such a model, so only a message_end that names another
+// model than its start did, or one Oh My Pi reports after the engine's abort (afterAbort), counts
+// such tokens.
+func (r *run) count(message omprpc.Message) {
+	if message.Usage == nil {
 		return
 	}
-	r.usage = r.usage.plus(usageOf(*usage))
-	if usage.Input+usage.Output+usage.CacheRead+usage.CacheWrite > 0 {
-		r.metered = true
+	usage := usageOf(*message.Usage)
+	r.usage = r.usage.plus(usage)
+	if usage.InputTokens+usage.OutputTokens+usage.CacheReadTokens+usage.CacheWriteTokens == 0 {
+		return
 	}
+	r.metered = true
+	model := message.Provider + "/" + message.Model
+	price, ok := r.e.answers.Prices[model]
+	if !ok {
+		if r.unpriced.fault == "" {
+			r.unpriced = faulted(NoPrice, "a model call on %s, which answers.prices does not price, reported tokens", model)
+		}
+		return
+	}
+	r.modelUSD += costOf(usage, price)
+}
+
+// priced says whether answers.prices prices model (`<provider>/<model>`).
+func (r *run) priced(model string) bool {
+	_, ok := r.e.answers.Prices[model]
+	return ok
 }
 
 // usageOf is the Usage of one message's or one recorded model call's token counts.
@@ -649,12 +698,6 @@ func (r *run) holdReply() (ending, bool) {
 	return ending{form: r.pendingReply}, true
 }
 
-// cyberPolicyRefusal is how Oh My Pi tells OpenAI's cyber-policy refusal of a model call from any
-// other failure, read off the failed assistant message's errorMessage, as the prompt's result gives
-// it the code cyber_policy (CYBER_POLICY_PATTERN and isCyberPolicyRefusal in
-// packages/ai/src/error/flags.ts, promptError in modes/rpc/rpc-prompt-results.ts at the pin).
-var cyberPolicyRefusal = regexp.MustCompile(`(?i)\bcyber_policy\b|trusted access for cyber|\bflagged for possible cybersecurity risk\b`)
-
 // reply reads one reply call. Oh My Pi checks none of the form but the object's own type
 // (replySchema), so it hands the engine every reply call whose arguments it can read as a JSON
 // object. The first in form is the answer, and the answer is over once every other call of its
@@ -720,17 +763,14 @@ func (r *run) refusedReply(message omprpc.Message) (ending, bool) {
 }
 
 // result is how the prompt's result ends an answer that had no reply in form: a model call that
-// failed (CyberPolicy for OpenAI's cyber-policy refusal, else ProviderError), or a run that ended
-// after a reply out of form (Malformed) or with no reply (NoReply). A model call cut at the output
-// bound ends the answer before the prompt's result can (handle).
+// failed (ProviderError), or a run that ended after a reply out of form (Malformed) or with no
+// reply (NoReply). A model call cut at the output bound ends the answer before the prompt's result
+// can (handle).
 func (r *run) result(result omprpc.PromptResult) ending {
 	switch result.Status {
 	case omprpc.PromptFailed:
 		if result.Error == nil {
 			return faulted(ProviderError, "the run failed and Oh My Pi named no error")
-		}
-		if result.Error.Code == claim.TurnCodeCyberPolicy {
-			return faulted(CyberPolicy, "%s", result.Error.Message)
 		}
 		if result.Error.HTTPStatus != 0 {
 			return faulted(ProviderError, "%s %s: HTTP %d: %s", result.Error.Provider, result.Error.Model, result.Error.HTTPStatus, result.Error.Message)
@@ -847,7 +887,9 @@ func (r *run) stop() {
 // among them: Oh My Pi writes the message_end of the model call the abort cut short, with the
 // tokens it used so far, before that answer (agent-loop.ts at the pin), so an answer that ended at
 // its time bound, by the daemon's End, or at a model call Oh My Pi started past the bound counts
-// that call's tokens and cost too. The call itself was counted at its message_start, or is
+// that call's tokens and cost too, at the price of the model its message names (count): a call on a
+// model answers.prices does not price, at whose message_start the engine ended the answer
+// (NoPrice), adds its tokens and no cost. The call itself was counted at its message_start, or is
 // one Oh My Pi started as the answer ended, which the engine does not count as a model call. Each
 // other frame is read and set aside: the answer is over. ctx bounds the read, and a process whose
 // output ends first ends it.
@@ -861,7 +903,7 @@ func (r *run) afterAbort(ctx context.Context) {
 			}
 			var event omprpc.MessageEvent
 			if frame.Type == omprpc.TypeMessageEnd && frame.Decode(&event) == nil && event.Message.Role == omprpc.RoleAssistant {
-				r.count(event.Message.Usage)
+				r.count(event.Message)
 			}
 		case <-ctx.Done():
 			return

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -39,12 +38,12 @@ var offFlags = []string{"--no-tools", "--no-skills", "--no-rules", "--no-context
 var passed = []string{"PATH", "TMPDIR", "LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"}
 
 // process is the Oh My Pi that answers req, in work. Its arguments are `--mode rpc`, the session it
-// resumes, offFlags, and `--config=<the agent directory's config.yml>`, which loads the settings
-// the engine writes (settings) a second time as the overlay that outranks a project's own
-// settings (Settings in config/settings.ts at the pin), since Oh My Pi can resume into the agent's
-// checkout and read its .omp/config.yml as the project's; never --model, --max-cost or
-// --max-time, so the session's own model and thinking level answer and the engine keeps the
-// bounds itself. The session is the store's:
+// resumes, offFlags, and `--config=<the answer's own settings file>` (settingsFile, beside work),
+// which loads the answer's settings (settings, with req's fallback chains) as the overlay that
+// outranks a project's own settings (Settings in config/settings.ts at the pin), since Oh My Pi can
+// resume into the agent's checkout and read its .omp/config.yml as the project's; never --model,
+// --max-cost or --max-time, so the session's own model and thinking level start the answer and the
+// engine keeps the bounds itself. The session is the store's:
 //
 //   - for a files store, `--resume <the session's full id> --session-dir <dir>`, which Oh My Pi
 //     resolves to the session's file among those of the store's session directory;
@@ -58,7 +57,7 @@ var passed = []string{"PATH", "TMPDIR", "LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO
 //
 //   - passed, each the daemon's own value where the daemon sets it;
 //   - HOME, the engine's home, and PI_CODING_AGENT_DIR, Oh My Pi's agent directory under it, which
-//     holds the routes and the settings the engine writes (Engine.writeConfiguration) and Oh My
+//     holds the routes and the settings every answer shares (Engine.writeConfiguration) and Oh My
 //     Pi's own caches, kept between answers;
 //   - OMP_SESSION_EXCLUSIVE=1 (runtime.SessionExclusiveVariable): a session another process holds
 //     ends this one rather than moving the answer to a new session id (Lease);
@@ -82,7 +81,7 @@ func (e *Engine) process(req Request, work string) process {
 		args = append(args, "--resume", req.Agent.Session, "--session-dir", req.Store.SessionDir)
 	}
 	args = append(args, offFlags...)
-	args = append(args, "--config="+filepath.Join(e.agentDir(), "config.yml"))
+	args = append(args, "--config="+settingsFile(work))
 	env := []string{}
 	for _, name := range passed {
 		if value, ok := lookup(e.environ, name); ok && value != "" {
@@ -107,11 +106,17 @@ func (e *Engine) process(req Request, work string) process {
 }
 
 // workDir makes an answer's working directory: a new empty directory under the engine's own work
-// directory, outside its home, so no configuration of Oh My Pi's own lies in it or above it. The
-// answer removes it once its process has ended.
+// directory, outside its home, so no configuration Oh My Pi reads by itself lies in it or above it.
+// The answer removes it, and its settings file (settingsFile), once its process has ended.
 func (e *Engine) workDir() (string, error) {
 	return os.MkdirTemp(e.work, "answer-")
 }
+
+// settingsFile is the answer's own settings file, the one whose working directory is work: beside
+// work, `<work>.yml`, in the engine's work directory. Oh My Pi reads it only as process's --config
+// overlay: it is in no directory Oh My Pi reads as a project's configuration (`<cwd>/.omp`,
+// getProjectAgentDir at the pin), and no answer's process is handed another answer's.
+func settingsFile(work string) string { return work + ".yml" }
 
 // launch is the program and arguments that start p: the host's launch fragment under /bin/sh, as a
 // pane's launch runs it, with p's arguments handed through untouched ("$@").
@@ -292,12 +297,15 @@ func listOf(value any) []any {
 const settingsHeader = "# The Legion daemon's answer engine writes this file before every answer; a change made here\n" +
 	"# is lost.\n"
 
-// settings are the settings an answer's Oh My Pi reads, as the global layer of its settings (its
-// agent directory's config.yml) and again as the overlay that outranks a project's (process's
-// --config; Settings in config/settings.ts at the pin). Oh My Pi resumes a session into its
-// recorded working directory whenever it can enter it, and reads that directory as its project
-// (switchToResumedProject, main.ts at the pin): on a host the daemon shares with its agents, the
-// agent's own working copy, whose .omp/config.yml these outrank. They set:
+// settings are the settings an answer's Oh My Pi reads, at two layers of its settings (Settings in
+// config/settings.ts at the pin). With no request's chains (writeConfiguration) they are its global
+// layer, its agent directory's config.yml, the same for every answer. With the request's fallback
+// chains, none where it carries none (writeAnswerSettings), they are the answer's own settings file
+// (settingsFile), which process hands Oh My Pi as the --config overlay that outranks a project's
+// settings. Oh My Pi resumes a session into its recorded working directory whenever it can enter
+// it, and reads that directory as its project (switchToResumedProject, main.ts at the pin): on a
+// host the daemon shares with its agents, the agent's own working copy, whose .omp/config.yml the
+// overlay outranks. They set:
 //
 //   - mcp.enableProjectConfig false, so Oh My Pi loads no MCP server a project's .mcp.json or
 //     mcp.json names (mcp/settings.ts and loadAllMCPConfigs in mcp/config.ts at the pin). Other
@@ -308,10 +316,10 @@ const settingsHeader = "# The Legion daemon's answer engine writes this file bef
 //     ModelControls.applyAutoThinkingLevel at the pin), which reads the prompt: the models
 //     answers.prices prices, cheapest first (judgeModels), of which Oh My Pi takes the first it
 //     holds a route and a key for, and no other model of the role's chain (retry.fallbackChains.judge
-//     empty; resolveRoleChain in config/model-resolver.ts at the pin). Where that one is not the
-//     session's own model, the judge adds the session's model as the last candidate, tried after
-//     the first fails, since neither is TypeSafe's native judge (withSessionFallback in
-//     judgment/index.ts at the pin);
+//     empty, whatever chain the request's chains hold for judge; resolveRoleChain in
+//     config/model-resolver.ts at the pin). Where that one is not the session's own model, the
+//     judge adds the session's model as the last candidate, tried after the first fails, since
+//     neither is TypeSafe's native judge (withSessionFallback in judgment/index.ts at the pin);
 //     run.checkModel refuses a session whose model answers.prices does not price before the
 //     prompt, so that candidate is priced too, and run.countJudge prices its calls as any other.
 //     The role's own defaults would send the prompt to typesafe/jev-1.14.0, a small model such as
@@ -322,17 +330,64 @@ const settingsHeader = "# The Legion daemon's answer engine writes this file bef
 //     session/model-controls.ts at the pin): where it holds no candidate, or its candidates' calls
 //     fail or run past that bound, the prompt runs at a concrete level (applyAutoThinkingLevel's
 //     fallback). The run counts each judge call's tokens and cost (run.judge);
-//   - retry.modelFallback and contextPromotion.enabled false, so no provider error moves the
-//     answer to another model of a retry.fallbackChains entry and no context overflow to a larger
-//     one (cfgRetryModelFallback in session/settings.ts and cfgContextPromotionEnabled in
-//     session/context-settings.ts at the pin): the session's own model answers, at its own price.
-//     Oh My Pi's defaults move nothing either (no chain, no promotion); the overlay holds that
-//     against a project's settings.
-func settings(prices map[string]config.AnswerPrice) string {
-	return settingsHeader + "mcp:\n  enableProjectConfig: false\n" +
-		"modelRoles:\n  judge: " + strconv.Quote(strings.Join(judgeModels(prices), ", ")) + "\n" +
-		"retry:\n  modelFallback: false\n  fallbackChains:\n    judge: []\n" +
-		"contextPromotion:\n  enabled: false\n"
+//   - contextPromotion.enabled false, so no context overflow moves the answer to a larger model
+//     (cfgContextPromotionEnabled in session/context-settings.ts at the pin);
+//   - with chains, retry.modelFallback true and the chains under retry.fallbackChains
+//     (cfgRetryModelFallback and cfgRetryFallbackChains in session/settings.ts at the pin), so a
+//     model call that fails moves the answer to the next model of its chain under Oh My Pi's own
+//     retry rules, as the agent's own run moves (TurnRecovery in session/turn-recovery.ts at the
+//     pin): a call the provider refuses goes on on the next model of the chain whose route Oh My Pi
+//     does not hold cooling. Each such call counts against the model_calls bound, and run.count
+//     prices it at its own model's price. The chains are written with their keys sorted
+//     (yaml.Marshal), as a Go map holds no order; Oh My Pi reads a record's order only to choose
+//     among keys that match a model equally (resolveRetryFallbackChainKey in
+//     session/retry-fallback-chains.ts at the pin). With no chain they hold none, and leave
+//     retry.modelFallback at Oh My Pi's default (true): the session's model has no model to move
+//     to, and a call the provider refuses ends the answer (ProviderError).
+//
+// Oh My Pi merges its layers in order, the global layer, a project's, then the overlay, each over
+// the one below it key by key, a record's keys such as retry.fallbackChains' too, and takes a list
+// whole (#deepMerge in config/settings.ts at the pin). So the overlay's chain for a key replaces
+// the chain the layers below hold for it, and judge's empty chain outranks any other; but no layer
+// takes out a key a layer below it holds. That is why the global layer, which every answer's Oh My
+// Pi reads, holds no request's chains: one answer's chains there would reach every answer started
+// meanwhile, and no overlay could take them out. For the same reason a chain a project's settings
+// hold for a key the request's chains do not name stays, as it stays in the agent's own run in that
+// working copy; each call on it is still counted and priced.
+func settings(prices map[string]config.AnswerPrice, chains map[string][]string) ([]byte, error) {
+	var document settingsDocument
+	document.ModelRoles.Judge = strings.Join(judgeModels(prices), ", ")
+	document.Retry.FallbackChains = map[string][]string{}
+	for key, chain := range chains {
+		if key != "judge" {
+			document.Retry.FallbackChains[key] = chain
+		}
+	}
+	document.Retry.ModelFallback = len(document.Retry.FallbackChains) > 0
+	document.Retry.FallbackChains["judge"] = []string{}
+	body, err := yaml.Marshal(document)
+	if err != nil {
+		return nil, fmt.Errorf("answer: write the settings: %w", err)
+	}
+	return append([]byte(settingsHeader), body...), nil
+}
+
+// settingsDocument is the settings as settings writes them, its groups in this order;
+// modelFallback is left out where it is false.
+type settingsDocument struct {
+	MCP struct {
+		EnableProjectConfig bool `yaml:"enableProjectConfig"`
+	} `yaml:"mcp"`
+	ModelRoles struct {
+		Judge string `yaml:"judge"`
+	} `yaml:"modelRoles"`
+	Retry struct {
+		ModelFallback  bool                `yaml:"modelFallback,omitempty"`
+		FallbackChains map[string][]string `yaml:"fallbackChains"`
+	} `yaml:"retry"`
+	ContextPromotion struct {
+		Enabled bool `yaml:"enabled"`
+	} `yaml:"contextPromotion"`
 }
 
 // judgeModels are the ids answers.prices prices (`<provider>/<model>`), cheapest first by the sum
@@ -346,9 +401,9 @@ func judgeModels(prices map[string]config.AnswerPrice) []string {
 }
 
 // writeConfiguration writes the engine's configuration into Oh My Pi's agent directory, one answer
-// at a time: the settings into config.yml, then the routes into models.yml (writeAgentFile). A
-// routes file that cannot be read at an answer leaves the last routes written in place (Answer
-// logs it); New refuses one.
+// at a time: the settings every answer shares, with no request's chains, into config.yml, then the
+// routes into models.yml (writeAgentFile). A routes file that cannot be read at an answer leaves
+// the last routes written in place (Answer logs it); New refuses one.
 func (e *Engine) writeConfiguration() error {
 	e.configMu.Lock()
 	defer e.configMu.Unlock()
@@ -356,10 +411,30 @@ func (e *Engine) writeConfiguration() error {
 	if err != nil {
 		return err
 	}
-	if err := e.writeAgentFile("config.yml", []byte(settings(e.answers.Prices))); err != nil {
+	shared, err := settings(e.answers.Prices, nil)
+	if err != nil {
+		return err
+	}
+	if err := e.writeAgentFile("config.yml", shared); err != nil {
 		return err
 	}
 	return e.writeAgentFile("models.yml", routes)
+}
+
+// writeAnswerSettings writes the settings of req's answer, whose working directory is work, with
+// req's fallback chains (settings), into the answer's own settings file (settingsFile), 0600,
+// before its process starts. Each answer has its own: answers run at once, each on its own session
+// (internal/answerloop runs a worker for each conversation, several at a time), and two of them can
+// carry different chains, so no request's chains go into a file another answer's Oh My Pi reads.
+func (e *Engine) writeAnswerSettings(req Request, work string) error {
+	content, err := settings(e.answers.Prices, req.FallbackChains)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(settingsFile(work), content, 0o600); err != nil {
+		return fmt.Errorf("answer: write the answer's settings: %w", err)
+	}
+	return nil
 }
 
 // writeAgentFile writes content into the agent directory's file name, 0600, by a rename so a

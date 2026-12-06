@@ -485,9 +485,12 @@ const agentKey = "engine-key-0f3a"
 // rig is one test's stand-in, the agent's session it made on a files store or, with
 // withDatabase, on a database store, and the engine.
 type rig struct {
-	t        *testing.T
-	omp      string
-	stand    *standIn
+	t     *testing.T
+	omp   string
+	stand *standIn
+	// second is the stand-in of a second provider the engine routes to (withSecondProvider); nil
+	// where it routes to the rig's provider alone.
+	second   *standIn
 	dir      string
 	routes   string
 	sessions string
@@ -559,6 +562,35 @@ func withProviders(providers []string, prices ...string) rigOption {
 		r.answers.Prices = map[string]config.AnswerPrice{}
 		for _, model := range prices {
 			r.answers.Prices[model] = price
+		}
+	}
+}
+
+// withSecondProvider gives the engine a second provider, api's, at a stand-in of its own (rig.second)
+// with a base URL of its own: in the engine's routes file (answers.routes_file), beside the rig's
+// provider, and in answers.providers with the rig's provider credential. Where price is not nil,
+// answers.prices prices api's model at it; else answers.prices does not price it. The agent's own
+// Oh My Pi still reads the agents' routes file, with the rig's provider alone (agentSession).
+func withSecondProvider(api apiCase, price *config.AnswerPrice) rigOption {
+	return func(r *rig) {
+		r.second = newStandIn(r.t, api)
+		r.answers.RoutesFile = filepath.Join(r.dir, "engine-models.yml")
+		writeFile(r.t, r.answers.RoutesFile, agentRoutes(r.stand.api, r.stand.baseURL())+
+			"  "+api.provider+":\n"+
+			"    baseUrl: "+r.second.baseURL()+"\n"+
+			"    auth: apiKey\n"+
+			"    api: "+api.api+"\n"+
+			"    apiKey: agents-own-key\n"+
+			"    models:\n"+
+			"      - id: "+api.model+"\n"+
+			"        name: Second stand-in\n"+
+			"        reasoning: false\n"+
+			"        maxTokens: 128000\n")
+		endpoint := r.answers.Providers[config.AnswerProvider(r.stand.api.provider)]
+		endpoint.BaseURL = r.second.baseURL()
+		r.answers.Providers[config.AnswerProvider(api.provider)] = endpoint
+		if price != nil {
+			r.answers.Prices[api.provider+"/"+api.model] = *price
 		}
 	}
 }
@@ -712,11 +744,16 @@ func (r *rig) answer(req Request) Reply {
 }
 
 // resume starts a new Oh My Pi process on the agent's session, as the engine's own would resume it
-// (Engine.process, Engine.launch), hands its client, once ready, to read, and ends it.
+// (Engine.writeAnswerSettings, Engine.process, Engine.launch), hands its client, once ready, to
+// read, and ends it.
 func (r *rig) resume(read func(ctx context.Context, client *omprpc.Client) error) {
 	t := r.t
 	t.Helper()
-	p := r.engine.process(r.request(), t.TempDir())
+	req, work := r.request(), t.TempDir()
+	if err := r.engine.writeAnswerSettings(req, work); err != nil {
+		t.Fatal(err)
+	}
+	p := r.engine.process(req, work)
 	path, args := r.engine.launch(p)
 	client, err := omprpc.Start(omprpc.Spec{Path: path, Args: args, Env: p.env, Dir: p.dir, Start: procgroup.NoReaper})
 	if err != nil {

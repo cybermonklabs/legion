@@ -275,7 +275,7 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The outbox kinds
 // (20261203030347) then put the task copies' list in the table outbox_kinds, whose foreign key
 // validates those rows too, and the agent-message kind (20261203093000) inserts one row and writes
-// no list. None of the eight answer-record migrations rewrites the outbox check or changes the rows
+// no list. None of the seven answer-record migrations rewrites the outbox check or changes the rows
 // seeded here. After the upgrade the outbox refuses a merge_holds_changed row, the kind
 // 20261126110259 adds: the removal's list, the controller publication's, the done-by-checks and
 // merged-new-work lists and the task copies' above them leave it out, and the table outbox_kinds,
@@ -728,31 +728,22 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 
 // A database from main at e6bc1bf8 holds a queued outbox row of each of the forty-one kinds in
 // outbox_kinds (20261203030347), including task_branch, the three close-wait kinds,
-// project_controller_publish, retro_bound and the three state kinds. It also holds a claim whose
-// retry forgot the session OpenAI refused for cyber policy, which the claim still names as its
-// abandoned session. The upgrade applies the nine missing migrations: 20261202073000 through
-// 20261202073007 (below main's newest), then 20261203093000 (above it). 20261202073006 backfills
-// claims.cyber_policy_sessions and 20261203093000 inserts agent_message into outbox_kinds.
-// After the upgrade every seeded row stands, the outbox takes agent_message, and the claim
-// records the refused session among its cyber-policy sessions.
+// project_controller_publish, retro_bound and the three state kinds. The upgrade applies the eight
+// missing migrations: 20261202073000 through 20261202073005 and 20261202073007 (below main's
+// newest), then 20261203093000 (above it), which inserts agent_message into outbox_kinds. After
+// the upgrade every seeded row stands and the outbox takes agent_message.
 //
-// The negative controls: 20261203093000 without its insert leaves the outbox refusing an
-// agent_message row queued after the upgrade (SQLSTATE 23503); and 20261202073006 without its
-// update leaves the claim with no session.
+// The negative control: 20261203093000 without its insert leaves the outbox refusing an
+// agent_message row queued after the upgrade (SQLSTATE 23503).
 func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	const (
-		token     = "legion-LEGION-208-implementer"
-		abandoned = `{"session":"ses_refused","why":"a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content (HTTP 400)","at":"2026-11-27T12:00:00Z"}`
-	)
 	var seeded []string
 	upgradeFrom(t, releaseDatabase{
 		name:   "main at e6bc1bf8",
 		newest: migrations.OutboxKinds,
 		lacks: []int{
 			20261202073000, 20261202073001, 20261202073002, 20261202073003,
-			20261202073004, 20261202073005, 20261202073006, 20261202073007,
+			20261202073004, 20261202073005, 20261202073007,
 		},
 		seed: func(t *testing.T, store *Store) {
 			seeded = rowsAsText(t, store, `select kind from outbox_kinds order by kind`)
@@ -769,13 +760,6 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 					t.Fatalf("queue the %s row main's outbox_kinds admits: %v", kind, err)
 				}
 			}
-			if _, err := store.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation,
-				session, session_file, state, failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak,
-				failure_cause, held_for, abandoned_session)
-				values ($1, 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 1, '', '', 'launching', '', 0, 0, 0, 0, '', '', $2::jsonb)`,
-				token, abandoned); err != nil {
-				t.Fatalf("write the claim main's daemon left after the retry that forgot the refused session: %v", err)
-			}
 		},
 		check: func(t *testing.T, store *Store) {
 			kept := rowsAsText(t, store, `select kind from outbox`)
@@ -785,10 +769,6 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 			}
 			if err := queueRowOfKind(store, "agent_message"); err != nil {
 				t.Errorf("queue an agent_message row after the upgrade: %v", err)
-			}
-			const recorded = `select row(token, cyber_policy_sessions)::text from claims order by token`
-			if got, want := rowsAsText(t, store, recorded), []string{"(" + token + ",{ses_refused})"}; !slices.Equal(got, want) {
-				t.Errorf("the claims after the upgrade (token, cyber_policy_sessions) = %v, want %v: the session main's retry forgot after the refusal", got, want)
 			}
 		},
 	})

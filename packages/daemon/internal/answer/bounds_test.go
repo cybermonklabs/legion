@@ -457,6 +457,66 @@ func TestTheJudgesCallsCountSinceTheAnswerStarted(t *testing.T) {
 	}
 }
 
+// TestEachModelCallIsPricedAtItsOwnModel feeds the engine's frame reader the message_start and
+// message_end of model calls (run.handle): each call's tokens cost the answers.prices price of the
+// model its own message names, the session's or the next model of a chain; a call that starts on a
+// model answers.prices does not price ends the answer at its message_start, and a message_end that
+// names such a model with tokens ends it there, each NoPrice with the tokens counted and no cost; a
+// message_end of such a model with no tokens costs nothing and ends nothing.
+func TestEachModelCallIsPricedAtItsOwnModel(t *testing.T) {
+	session := config.AnswerPrice{Input: 3, Output: 15, CacheRead: 0.3, CacheWrite: 3.75}
+	next := config.AnswerPrice{Input: 1, Output: 5, CacheRead: 0.1, CacheWrite: 1.25}
+	start := func(model string) string {
+		return `{"type":"message_start","message":{"role":"assistant","provider":"anthropic","model":"` + model + `","content":[]}}`
+	}
+	end := func(model string, input, output int) string {
+		return fmt.Sprintf(`{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":%q,"stopReason":"stop","usage":{"input":%d,"output":%d},"content":[]}}`, model, input, output)
+	}
+	for _, tc := range []struct {
+		name   string
+		frames []string
+		overAt int // the frame the answer ends at, -1 for none
+		usage  Usage
+		usd    float64
+	}{
+		{name: "a call on the session's model, then one on the next model", overAt: -1,
+			frames: []string{start("claude-sonnet-5-5"), end("claude-sonnet-5-5", 1000, 100), start("claude-haiku-5-5"), end("claude-haiku-5-5", 2000, 300)},
+			usage:  Usage{InputTokens: 3000, OutputTokens: 400}, usd: (1000*session.Input+100*session.Output)/1e6 + (2000*next.Input+300*next.Output)/1e6},
+		{name: "a call that starts on an unpriced model", overAt: 0, frames: []string{start("claude-opus-5-5")}},
+		{name: "a message_end that names an unpriced model", overAt: 1,
+			frames: []string{start("claude-sonnet-5-5"), end("claude-opus-5-5", 1000, 100)}, usage: Usage{InputTokens: 1000, OutputTokens: 100}},
+		{name: "an unpriced message_end with no tokens", overAt: -1, frames: []string{start("claude-sonnet-5-5"), end("claude-opus-5-5", 0, 0)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &run{e: &Engine{answers: config.Answers{
+				Prices: map[string]config.AnswerPrice{"anthropic/claude-sonnet-5-5": session, "anthropic/claude-haiku-5-5": next},
+				Bounds: config.AnswerBounds{ModelCalls: 5},
+			}}}
+			overAt := -1
+			for i, raw := range tc.frames {
+				var head struct {
+					Type string `json:"type"`
+				}
+				if err := json.Unmarshal([]byte(raw), &head); err != nil {
+					t.Fatalf("decode %s: %v", raw, err)
+				}
+				end, over := r.handle(omprpc.Frame{Type: head.Type, Raw: json.RawMessage(raw)})
+				if !over {
+					continue
+				}
+				if end.fault != NoPrice || !strings.Contains(end.detail, "anthropic/claude-opus-5-5, which answers.prices does not price") {
+					t.Fatalf("frame %d ended the answer %+v; want the no_price fault naming anthropic/claude-opus-5-5", i, end)
+				}
+				overAt = i
+				break
+			}
+			if overAt != tc.overAt || r.usage != tc.usage || math.Abs(r.modelUSD-tc.usd) > 1e-12 {
+				t.Errorf("ended at frame %d, usage %+v, %v USD; want frame %d, %+v, %v USD", overAt, r.usage, r.modelUSD, tc.overAt, tc.usage, tc.usd)
+			}
+		})
+	}
+}
+
 // TestTheLeafIsTheSessionsNewestEntry reads the agent's session through the pinned Oh My Pi, as the
 // judge read does: the leaf read from the cursor of a one-message page (omprpc.Client.Leaf) is the
 // id of the newest of the session's entries, and the entries written since that leaf are none, so

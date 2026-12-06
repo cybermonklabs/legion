@@ -18,9 +18,9 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // and the three of verifyingOutboxKinds, and refuses merge_holds_changed, on each database shape
 // that TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan builds, seeded and
 // upgraded as it does them, and on one more: a database of every migration below
-// 20261201223437_done_by_checks. It lacks that one and the twenty-three above it,
+// 20261201223437_done_by_checks. It lacks that one and the twenty-two above it,
 // 20261201223438_merged_new_work, the task copies' 20261202072600_task_copies, the pull requests
-// by task's 20261202072700_pull_requests_by_task, the answer records' eight
+// by task's 20261202072700_pull_requests_by_task, the answer records' seven
 // (answerRecordVersions), 20261202160500_branch_refusals, 20261203030000_merged_into_issue_base,
 // the outbox kinds' 20261203030347_outbox_kinds, 20261203085337_phase_step_key,
 // 20261203093000_outbox_kind_agent_message, 20261203110224_claim_session_agent, the held task's
