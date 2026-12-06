@@ -3,44 +3,24 @@
 package main
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
-	"sync"
+	"net/http"
+	"net/url"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestNewCreateKeepsIndexSettlementOwedAfterThePreviousBuildIndexesIt(t *testing.T) {
 	builds := newTwoBuilds(t)
 	ctx := testwait.Context(t)
-	leases := storetest.Leases(t, builds.database.Pool)
-	entered, release, done := make(chan bool, 1), make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(done)
-		if !duty.Exclusive(ctx, nil, leases, docs.BlockIndexLease, time.Time{}, 0, func(context.Context) {
-			entered <- true
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-		}) {
-			select {
-			case entered <- false:
-			default:
-			}
-		}
-	}()
-	unhold := sync.OnceFunc(func() { close(release); <-done })
+	unhold := holdWorkerLeases(t, "created spec index", builds.database, []string{docs.BlockIndexLease})
 	defer unhold()
-	if !testwait.Receive(t, "the test to hold the block-index lease", entered) {
-		t.Fatal("could not hold the block-index lease")
-	}
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
 	project := uniqueProjectKey(t, "SETL")
@@ -49,6 +29,13 @@ func TestNewCreateKeepsIndexSettlementOwedAfterThePreviousBuildIndexesIt(t *test
 	markdown := "# Settlement fixture\n\nSee dispatch://" + target + ".\n"
 	oldKey, oldSpec := previous.createIssueIn(t, project, "Create through the previous build", markdown)
 	key, spec := current.createIssueIn(t, project, "Create through the current build", markdown)
+	current.call(t, http.MethodPost, "/api/v1/issues/"+target+"/comments", `{"body":"Advance the mention cursor."}`, http.StatusCreated)
+	var cursor int64
+	if err := builds.database.Pool.QueryRow(ctx, `select max(id) from events`).Scan(&cursor); err != nil {
+		t.Fatal(err)
+	}
+	requireCreatedSpecMentionPages(t, previous, key, target, cursor, 0, false)
+	requireCreatedSpecMentionPages(t, current, key, target, cursor, 0, false)
 	pool := builds.database.Pool
 	state := func(id string) (version *int, owed bool, rule int) {
 		t.Helper()
@@ -70,7 +57,7 @@ func TestNewCreateKeepsIndexSettlementOwedAfterThePreviousBuildIndexesIt(t *test
 	if !previousDefers {
 		// Take the oracle before releasing the lease: only the previous build's create
 		// transaction can have written this index.
-		want = twoBuildSpecIndex(t, builds, oldKey, oldSpec, false)
+		want = twoBuildSpecIndex(t, builds, oldKey, oldSpec, false, false)
 	}
 	stop(t, current)
 	unhold()
@@ -89,7 +76,17 @@ func TestNewCreateKeepsIndexSettlementOwedAfterThePreviousBuildIndexesIt(t *test
 	if !previousDefers && eventCount(key) != 0 {
 		t.Fatal("the previous release appended a settlement event")
 	}
-	builds.startCurrent(t, nil)
+	tupleLog := func() string {
+		t.Helper()
+		var log string
+		if err := pool.QueryRow(ctx, `select coalesce(jsonb_agg(to_jsonb(g) order by seq), '[]')::text
+			from graph_tuples g where from_kind = 'block' and starts_with(from_id, $1 || '/spec#')`, key).Scan(&log); err != nil {
+			t.Fatal(err)
+		}
+		return log
+	}
+	beforeSettlement := tupleLog()
+	current = builds.startCurrent(t, nil)
 	testwait.Eventually(t, "the current build to clear the mark and report the reference", func() bool {
 		version, owed, _ := state(spec)
 		return version != nil && *version == 1 && !owed && eventCount(key) == 1
@@ -103,24 +100,25 @@ func TestNewCreateKeepsIndexSettlementOwedAfterThePreviousBuildIndexesIt(t *test
 			version, owed, _ := state(oldSpec)
 			return version != nil && *version == 1 && !owed && eventCount(oldKey) == 1
 		})
-		want = twoBuildSpecIndex(t, builds, oldKey, oldSpec, true)
+		want = twoBuildSpecIndex(t, builds, oldKey, oldSpec, true, true)
 	}
-	if got := twoBuildSpecIndex(t, builds, key, spec, previousDefers); got != want {
+	if got := twoBuildSpecIndex(t, builds, key, spec, true, previousDefers); got != want {
 		t.Fatalf("restarted spec differs from the previous build's spec:\ngot  %s\nwant %s", got, want)
+	}
+	if after := tupleLog(); after != beforeSettlement {
+		t.Fatalf("settling create debt rewrote the immutable graph log:\nbefore %s\nafter  %s", beforeSettlement, after)
 	}
 	var blocks, texts, docRefs, blockRefs, graphRefs, graphParents int
 	if err := pool.QueryRow(ctx, `
 		with created as (select id from events where issue_key = $2 and type = 'issue.created'),
-		stamped as (select case when $5 then
-			(select id from events where issue_key = $2 and type = $4 and payload->>'artifact_id' = $1::text)
-			else id end as id from created)
+		stamped as (select id from events where issue_key = $2 and type = $4 and payload->>'artifact_id' = $1::text)
 		select (select count(*) from document_blocks where artifact_id = $1::text::uuid),
 		       (select count(*) from document_block_texts where artifact_id = $1::text::uuid and version = 1),
 		       (select count(*) from refs, stamped where from_kind = 'artifact' and from_id = $1 and to_id = $3 and source_seq = stamped.id and excerpt_version = 1),
 		       (select count(*) from block_refs, stamped where artifact_id = $1::text::uuid and to_id = $3 and source_seq = stamped.id),
 		       (select count(*) from graph_tuples, created where from_kind = 'block' and starts_with(from_id, $2 || '/spec#') and to_id = $3 and kind = 'mentions' and source_event = created.id and asserted),
 		       (select count(*) from graph_tuples, created where from_kind = 'block' and starts_with(from_id, $2 || '/spec#') and kind = 'part_of' and source_event = created.id and asserted)
-	`, spec, key, target, docs.ReferencesIndexedEvent, previousDefers).Scan(&blocks, &texts, &docRefs, &blockRefs, &graphRefs, &graphParents); err != nil {
+	`, spec, key, target, docs.ReferencesIndexedEvent).Scan(&blocks, &texts, &docRefs, &blockRefs, &graphRefs, &graphParents); err != nil {
 		t.Fatal(err)
 	}
 	if blocks != 2 || texts != 2 || docRefs != 1 || blockRefs != 1 || graphRefs != 1 || graphParents != 2 {
@@ -136,23 +134,49 @@ func TestNewCreateKeepsIndexSettlementOwedAfterThePreviousBuildIndexesIt(t *test
 	if want := fmt.Sprintf(`[{"id": %q, "kind": "issue"}]`, target); payload != want {
 		t.Fatalf("settlement names %s, want %s", payload, want)
 	}
+	var stamp int64
+	if err := pool.QueryRow(ctx, `select id from events where issue_key = $1 and type = $2 and payload->>'artifact_id' = $3`,
+		key, docs.ReferencesIndexedEvent, spec).Scan(&stamp); err != nil || stamp <= cursor {
+		t.Fatalf("settlement stamp %d (%v), want it after cursor %d", stamp, err, cursor)
+	}
+	requireCreatedSpecMentionPages(t, previous, key, target, cursor, stamp, true)
+	requireCreatedSpecMentionPages(t, current, key, target, cursor, stamp, true)
+	for _, through := range []int64{cursor, stamp - 1, stamp} {
+		edges, err := refs.Edges(ctx, pool, model.Actor{Kind: "user", ID: dispatchTestLogin}, refs.Query{
+			Direction: "in", Kind: "issue", ID: target, Kinds: []string{"mentions"}, Since: &cursor, Through: &through,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found bool
+		for _, edge := range edges {
+			if edge.Node.Kind == "block" && strings.HasPrefix(edge.Node.ID, key+"/spec#") {
+				found = true
+			}
+		}
+		if found != (through >= stamp) {
+			t.Errorf("mention through %d present=%t; want it visible only from settlement %d", through, found, stamp)
+		}
+	}
 }
 
 // twoBuildSpecIndex compares both creates' stored projections. Blocks in this fixture have
 // distinct texts, so use those in place of block IDs. Both specs cite the same issue.
-func twoBuildSpecIndex(t *testing.T, builds *twoBuilds, key, spec string, stampedBySettlement bool) string {
+func twoBuildSpecIndex(t *testing.T, builds *twoBuilds, key, spec string, stampedBySettlement, tuplesStampedBySettlement bool) string {
 	t.Helper()
 	var snapshot string
 	if err := builds.database.Pool.QueryRow(testwait.Context(t), `
 		with created as (select id, case when $4 then
 			(select id from events where issue_key = $2 and type = $3 and payload->>'artifact_id' = $1::text)
-			else id end as stamp from events where issue_key = $2 and type = 'issue.created'),
+			else id end as stamp, case when $5 then
+			(select id from events where issue_key = $2 and type = $3 and payload->>'artifact_id' = $1::text)
+			else id end as tuple_stamp from events where issue_key = $2 and type = 'issue.created'),
 		blocks as (select * from document_blocks where artifact_id = $1::text::uuid),
 		tuples as (
 			select jsonb_build_array(b.excerpt, g.kind, g.to_kind,
 				case when g.to_id = $2 || '/spec' then '$spec' else coalesce(dst.excerpt, g.to_id) end,
 				g.asserted, g.source_event = created.id,
-				case when g.legacy_source_seq is not null then g.legacy_source_seq = created.stamp end) as fact
+				case when g.legacy_source_seq is not null then g.legacy_source_seq = created.tuple_stamp end) as fact
 			from graph_tuples g join blocks b on g.from_id = b.node_id
 			left join blocks dst on g.to_kind = 'block' and g.to_id = dst.node_id
 			cross join created where g.from_kind = 'block'
@@ -175,8 +199,53 @@ func twoBuildSpecIndex(t *testing.T, builds *twoBuilds, key, spec string, stampe
 			                from graph_nodes n join blocks b on n.id = b.node_id cross join created where n.kind = 'block'),
 			'graph_tuples', (select jsonb_agg(fact order by fact) from tuples)
 		)::text
-	`, spec, key, docs.ReferencesIndexedEvent, stampedBySettlement).Scan(&snapshot); err != nil {
+	`, spec, key, docs.ReferencesIndexedEvent, stampedBySettlement, tuplesStampedBySettlement).Scan(&snapshot); err != nil {
 		t.Fatalf("read the spec index for %s: %v", key, err)
 	}
 	return snapshot
+}
+
+func requireCreatedSpecMentionPages(t *testing.T, process *dispatchProcess, key, target string, cursor, stamp int64, want bool) {
+	t.Helper()
+	type mention struct {
+		Kind      string                    `json:"kind"`
+		SourceSeq *int64                    `json:"source_seq"`
+		Node      struct{ Kind, ID string } `json:"node"`
+	}
+	for _, version := range []int{1, 2} {
+		found := 0
+		for offset := 0; ; offset++ {
+			path := fmt.Sprintf("/api/v1/references?to=%s&since=%d", url.QueryEscape("dispatch://"+target), cursor)
+			if version == 2 {
+				path = fmt.Sprintf("/api/v2/references?to=%s&after=%d&limit=1&offset=%d", url.QueryEscape("dispatch://"+target), cursor, offset)
+			}
+			body := process.call(t, http.MethodGet, path, "", http.StatusOK)
+			var page struct{ Edges, Items []mention }
+			if err := json.Unmarshal(body, &page); err != nil {
+				t.Fatalf("read %s: %v: %s", path, err, body)
+			}
+			edges := page.Edges
+			if version == 2 {
+				edges = page.Items
+			}
+			for _, edge := range edges {
+				if edge.Node.Kind == "block" && strings.HasPrefix(edge.Node.ID, key+"/spec#") {
+					found++
+					if !want || edge.Kind != "mentions" || edge.SourceSeq == nil || *edge.SourceSeq != stamp {
+						t.Errorf("%s answered %+v, want the mention at settlement %d (present=%t)", path, edge, stamp, want)
+					}
+				}
+			}
+			if version == 1 || len(edges) == 0 {
+				break
+			}
+		}
+		expected := 0
+		if want {
+			expected = 1
+		}
+		if found != expected {
+			t.Errorf("v%d mention feed after %d found %d blocks of %s, want %d", version, cursor, found, key, expected)
+		}
+	}
 }
