@@ -93,6 +93,14 @@
 #     Exits 0 when it classed the job; 1 when it did not: the jobs file lists no one job of that
 #     name, the job has not ended, or GitHub refused a read it needed at every attempt. A usage
 #     error exits 2.
+#   verdict <jobs file>
+#     the merge group's verdict: one line on stdout for each job whose state is not its own listed
+#     conclusion (`upload`, `replacing`, `replaced` or `no-replacement`), dispatching the
+#     replacement runs of the works of the jobs this rule classes outside (WK1 to WK22).
+#   wait
+#     the ci-ok job's wait for those replacement runs, which calls `verdict` every minute.
+#   ci-ok-replace-work.sh, which this script sources, says what each of the two reads, writes and
+#   prints.
 #
 # The class line, on stderr for each ended job it classes: `ci-ok-replace: <job name>: <row>
 # (<kind>)`, the kind success, skipped, outside or failure. No caller parses it.
@@ -134,7 +142,9 @@
 #   replace_inventory: prints the path of the inventory of the workflow files.
 #
 # Run from anywhere: .github/scripts/ci-ok-replace.sh classify <jobs file> <producer job name>
-# Its tests are in ci-ok-replace.test.sh, which ci.yaml's test job runs.
+#   (and `verdict <jobs file>`, `wait`, with the environment ci-ok-replace-work.sh names)
+# Its tests are in ci-ok-replace.test.sh, which ci.yaml's test job runs; the verdict's and the
+# wait's are in ci-ok-replace-work.test.sh, which it runs.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   set -euo pipefail
   shopt -s inherit_errexit
@@ -801,8 +811,11 @@ replace_classify() {
   esac
 }
 
+# shellcheck source=.github/scripts/ci-ok-replace-work.sh
+source "$replace_dir/ci-ok-replace-work.sh"
+
 _replace_usage() {
-  echo "ci-ok-replace.sh: usage: ci-ok-replace.sh classify <jobs file> <producer job name>" >&2
+  echo "ci-ok-replace.sh: usage: ci-ok-replace.sh classify <jobs file> <producer job name> | verdict <jobs file> | wait" >&2
   exit 2
 }
 
@@ -815,6 +828,14 @@ _replace_main() {
     classify)
       [ "$#" -eq 3 ] || _replace_usage
       replace_classify "$2" "$3"
+      ;;
+    verdict)
+      [ "$#" -eq 2 ] || _replace_usage
+      replace_verdict "$2"
+      ;;
+    wait)
+      [ "$#" -eq 1 ] || _replace_usage
+      replace_wait
       ;;
     *) _replace_usage ;;
   esac

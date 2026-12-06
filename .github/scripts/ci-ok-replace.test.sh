@@ -1237,4 +1237,7 @@ check "the table of ci-ok-replace.sh holds rows" "$(is "$(wc -l <<<"$table")" 13
 uncovered=$(comm -23 <(printf '%s\n' "$table") <(sort -u "$rows"))
 check "each row has a case that classify classed on it${uncovered:+; none for: $uncovered}" "$(is "$uncovered" "")"
 
+# shellcheck source=.github/scripts/ci-ok-replace-work.test.sh
+source "$script_dir/ci-ok-replace-work.test.sh"
+
 summary "ci-ok-replace.sh classes each ended job of a run by its one rule, and its inventories hold"

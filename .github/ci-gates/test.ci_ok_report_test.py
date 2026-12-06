@@ -16,6 +16,9 @@ GATE = harness("ci_ok_report_test", "Test ci-ok's report and the check-run post 
      "`.github/scripts/ci-ok-report.sh#$script_dir/ci-ok-replace.sh` sources its helpers for its own job's limit, cancel moment, "
      "run time and definition and whether its failed step waits for the upstream producer, and runs its classify mode for "
      "changes, for the upstream producer and for the merge job's needs"),
+    (f"{SCRIPTS}/ci-ok-replace-work.sh",
+     "`.github/scripts/ci-ok-replace.sh#ci-ok-replace-work.sh` sources it when ci-ok-report.sh sources ci-ok-replace.sh: "
+     "its functions load beside the classifier's"),
     (f"{SCRIPTS}/testdata/ci-ok-replace/**",
      "ci-ok-report.test.sh serves the captured job records, annotations and logs of the outside-cancel, lost-runner and "
      "merge-job cases from it"),
