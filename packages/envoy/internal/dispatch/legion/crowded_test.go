@@ -259,6 +259,7 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRu
 		rig.publish("INFRA", change(31+seq, "INFRA-1", moved("phase", past)))
 	}
 	last := rig.lastStreamSeq()
+	// JetStream can deliver the messages before Dispatch commits the hold and handles the drops.
 	rig.waitFor(20*time.Second, func() bool {
 		info := rig.consumerInfo()
 		return info.Delivered.Stream >= last && info.NumAckPending == stateMaxWaiting+1 &&

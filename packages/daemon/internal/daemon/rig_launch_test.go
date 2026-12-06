@@ -100,6 +100,109 @@ func TestRigLaunch(t *testing.T) {
 		}
 	})
 
+	t.Run("a controller's launch", func(t *testing.T) {
+		t.Parallel()
+		listener := newLaunchListener(t)
+		req := rigOwnLaunch(t, listener.URL)
+		controllerNotice := rigTick(t)
+		req.Claim = rigLaunchClaim{Role: string(claim.RoleController)}
+		req.Notices = []rigLaunchNotice{controllerNotice}
+		encoded, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err = decodeRigLaunchRequest(encoded)
+		if err != nil {
+			t.Fatalf("decode controller request: %v", err)
+		}
+		got := rigLaunch(t, req)
+
+		prompt, err := os.ReadFile(got.SystemPromptFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := os.ReadFile(filepath.Join(req.StateDir, "prompts", "shared", "controller-root.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		controllerHeading, _, _ := strings.Cut(string(part), "\n")
+		for _, line := range []string{controllerHeading, rigPlantedInstructions} {
+			if held := strings.Count(string(prompt), line); held != 1 {
+				t.Errorf("the prompt file %s holds %q %d times, want once", got.SystemPromptFile, line, held)
+			}
+		}
+		for name, want := range map[string]string{
+			"LEGION_CONTROLLER": "1", "LEGION_ROLE": "controller", "LEGION_SLACK_CHANNELS": "",
+			"LEGION_PROJECT": "rig", "LEGION_BOOT_TOKEN_FILE": req.BootTokenFile,
+		} {
+			if value, present := got.Env[name]; !present || value != want {
+				t.Errorf("the pane's %s = %q (present: %t), want %q", name, value, present, want)
+			}
+		}
+		for _, name := range []string{"LEGION_ISSUE", "LEGION_TREE"} {
+			if value, present := got.Env[name]; present {
+				t.Errorf("the pane has %s=%q, want no %s in a controller's pane", name, value, name)
+			}
+		}
+		want := rigLaunchPublish{Topic: "notifications.role.legion-rig-controller", Message: "tick on RIG", Key: record.OutboxKey(controllerNotice.Row)}
+		if !slices.Equal(got.Published, []rigLaunchPublish{want}) {
+			t.Errorf("the answer's publishes = %+v, want %+v", got.Published, want)
+		}
+		publishes := listener.publishes()
+		if len(publishes) != 1 || publishes[0].Topic != want.Topic || !publishes[0].Keep ||
+			!publishes[0].OptedOut || publishes[0].Bearer != "Bearer rig-envoy-token" ||
+			publishes[0].Message != want.Message || publishes[0].Key != want.Key {
+			t.Fatalf("the listener received %+v, want %+v, kept, opted out of the hand-off, with the run's Envoy bearer", publishes, want)
+		}
+		var tick record.Notice
+		if err := json.Unmarshal([]byte(publishes[0].Payload), &tick); err != nil || tick.Kind != record.TickNotice {
+			t.Errorf("the listener's payload = %q, want the tick notice: %v", publishes[0].Payload, err)
+		}
+	})
+
+	t.Run("a controller's launch refuses a tree's notice and a tree's launch a controller notice", func(t *testing.T) {
+		t.Parallel()
+		tree := rigOwnLaunch(t, "http://127.0.0.1:1")
+		controller := tree
+		controller.Claim = rigLaunchClaim{Role: string(claim.RoleController)}
+		controller.Notices = []rigLaunchNotice{rigTick(t)}
+		encode := func(t *testing.T, req rigLaunchRequest) []byte {
+			t.Helper()
+			data, err := json.Marshal(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return data
+		}
+		for _, tc := range []struct {
+			name   string
+			claim  rigLaunchClaim
+			notice rigLaunchNotice
+			want   string
+		}{
+			{"tree with tick", tree.Claim, controller.Notices[0], "tick"},
+			{"controller with catch-up", controller.Claim, tree.Notices[0], "catch-up"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := tree
+				req.Claim = tc.claim
+				req.Notices = []rigLaunchNotice{tc.notice}
+				if _, err := decodeRigLaunchRequest(encode(t, req)); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("the launch request is answered %v, want a refusal naming %s", err, tc.want)
+				}
+			})
+		}
+		for _, field := range []string{"tree", "issue"} {
+			t.Run("controller with "+field, func(t *testing.T) {
+				data := bytes.Replace(encode(t, controller), []byte(`"role":"controller"`),
+					[]byte(`"role":"controller","`+field+`":""`), 1)
+				if _, err := decodeRigLaunchRequest(data); err == nil || !strings.Contains(err.Error(), field) {
+					t.Errorf("the controller request is answered %v, want a refusal naming %s", err, field)
+				}
+			})
+		}
+	})
+
 	// The plan guidance reaches a launch at a label whose daemon has it, and this label's has none:
 	// a request that names it is refused, naming the field, and the same request without it is read.
 	t.Run("a launch request with planGuidanceFile is refused, naming it", func(t *testing.T) {
@@ -150,6 +253,15 @@ func rigOwnLaunch(t *testing.T, envoyURL string) rigLaunchRequest {
 	}
 }
 
+func rigTick(t *testing.T) rigLaunchNotice {
+	t.Helper()
+	payload, err := json.Marshal(record.ControllerNotice{Kind: record.TickNotice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rigLaunchNotice{Issue: "RIG", Kind: string(record.TickNotice), Row: 18, Payload: payload}
+}
+
 // rigLaunchRequest is texts/launch-request.json (LaunchRequest in
 // packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts), less planGuidanceFile,
 // which this label has no plan guidance to take.
@@ -173,9 +285,44 @@ type rigLaunchRequest struct {
 }
 
 type rigLaunchClaim struct {
-	Tree  string `json:"tree"`
-	Issue string `json:"issue"`
+	Tree  string `json:"tree,omitempty"`
+	Issue string `json:"issue,omitempty"`
 	Role  string `json:"role"`
+}
+
+func (c *rigLaunchClaim) UnmarshalJSON(data []byte) error {
+	// A controller names neither field, not even as an empty string or null.
+	var wire struct {
+		Tree  json.RawMessage `json:"tree"`
+		Issue json.RawMessage `json:"issue"`
+		Role  string          `json:"role"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return err
+	}
+	c.Role = wire.Role
+	if claim.Role(c.Role) == claim.RoleController {
+		if wire.Tree != nil {
+			return errors.New("a controller claim must not name a tree")
+		}
+		if wire.Issue != nil {
+			return errors.New("a controller claim must not name an issue")
+		}
+		return nil
+	}
+	if wire.Tree != nil {
+		if err := json.Unmarshal(wire.Tree, &c.Tree); err != nil {
+			return fmt.Errorf("claim.tree: %w", err)
+		}
+	}
+	if wire.Issue != nil {
+		if err := json.Unmarshal(wire.Issue, &c.Issue); err != nil {
+			return fmt.Errorf("claim.issue: %w", err)
+		}
+	}
+	return nil
 }
 
 type rigLaunchNotice struct {
@@ -216,7 +363,33 @@ func decodeRigLaunchRequest(data []byte) (rigLaunchRequest, error) {
 			return rigLaunchRequest{}, fmt.Errorf("%s is %q, want an absolute path", name, path)
 		}
 	}
+	role := claim.Role(req.Claim.Role)
+	for _, queued := range req.Notices {
+		controller, architect := rigNoticeAudience(record.NoticeKind(queued.Kind))
+		if (role == claim.RoleController && !controller) || (role != claim.RoleController && !architect) {
+			return rigLaunchRequest{}, fmt.Errorf("notice row %d: %s is not a notice for the %s", queued.Row, queued.Kind, role)
+		}
+	}
 	return req, nil
+}
+
+// The kinds outbox.controllerNotice sends, including those that can also go to an architect.
+// The controller row codec also accepts tree-only kinds, so decoding the row cannot check its
+// audience. The architect row codec still validates the rest of the tree's kinds.
+func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
+	switch kind {
+	case record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice,
+		record.ParkedDecisionNotice, record.UpdateStalledNotice, record.TreeStalledNotice,
+		record.ArchitectStalledNotice, record.MemoryGuardKillNotice, record.ProjectPausedNotice,
+		record.ProjectResumedNotice, record.IntakeGaveUpNotice:
+		return true, false
+	case "held", "worker-died", "worker-stalled", "session-store-fault",
+		record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.ProviderErrorsNotice,
+		record.ClaimWriteRefusedNotice:
+		return true, true
+	default:
+		return false, true
+	}
 }
 
 // rigLaunch makes req's launch as this label makes a launch of its claim:
@@ -231,9 +404,9 @@ func decodeRigLaunchRequest(data []byte) (rigLaunchRequest, error) {
 //   - the claim's gh files (ghconfig.WriteBundle, under runtime.GHConfigDir), its launch secret's
 //     file, and the pane's variables (tmux.PaneVariables), with the rig's boot token file and the
 //     PATH workerbin.Path makes;
-//   - each notice published to the request's listener as the notice executor publishes it, to the
-//     claim's role topic with noticeSummary and Notice.Published, asking the listener to keep it,
-//     since the launch comes after the publish.
+//   - each notice published to the claim's role topic as its outbox executor publishes it, using
+//     the row's role-specific payload and key. The rig asks the listener to keep the notice
+//     because the launch comes after the publish.
 func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 	t.Helper()
 	ctx := context.Background()
@@ -242,9 +415,14 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 		t.Fatal(err)
 	}
 	role := claim.Role(req.Claim.Role)
-	token, err := claim.NewToken(project, req.Claim.Issue, role)
-	if err != nil {
-		t.Fatal(err)
+	var token claim.Token
+	if role == claim.RoleController {
+		token = claim.ControllerToken(project)
+	} else {
+		token, err = claim.NewToken(project, req.Claim.Issue, role)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	repo, err := ghrepo.Parse("the launch request's repository", req.Repository)
 	if err != nil {
@@ -318,20 +496,32 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 		answer.Env[name] = value
 	}
 
-	if len(req.Notices) > 0 && role != claim.RoleArchitect {
-		t.Fatalf("the launch request gives %d notices to the %s: a notice reaches an architect alone", len(req.Notices), role)
+	if len(req.Notices) > 0 && role != claim.RoleArchitect && role != claim.RoleController {
+		t.Fatalf("the launch request gives %d notices to the %s: a notice reaches an architect or controller", len(req.Notices), role)
+	}
+	outboxKind := record.OutboxKindNotice
+	if role == claim.RoleController {
+		outboxKind = record.OutboxKindControllerNotice
 	}
 	for _, queued := range req.Notices {
-		decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: queued.Row, Kind: record.Notice{}.OutboxKind(), Issue: queued.Issue, Payload: queued.Payload})
+		decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: queued.Row, Kind: outboxKind, Issue: queued.Issue, Payload: queued.Payload})
 		if err != nil {
 			t.Fatalf("notice row %d: %v", queued.Row, err)
 		}
-		notice, ok := decoded.(record.Notice)
-		if !ok || string(notice.Kind) != queued.Kind {
+		var published record.Notice
+		var key string
+		switch notice := decoded.(type) {
+		case record.Notice:
+			published, key = notice.Published(queued.Row)
+		case record.ControllerNotice:
+			published, key = record.Notice(notice), record.OutboxKey(queued.Row)
+		default:
+			t.Fatalf("notice row %d holds an unexpected payload type %T", queued.Row, decoded)
+		}
+		if string(published.Kind) != queued.Kind {
 			t.Fatalf("notice row %d holds %+v, want a notice of kind %s", queued.Row, decoded, queued.Kind)
 		}
-		published, key := notice.Published(queued.Row)
-		topic, message := notify.RoleTopicPrefix+string(token), noticeSummary(notice.Kind, queued.Issue)
+		topic, message := notify.RoleTopicPrefix+string(token), noticeSummary(published.Kind, queued.Issue)
 		if err := rigPublishKept(ctx, req.EnvoyURL, envoyToken, topic, message, published, key); err != nil {
 			t.Fatalf("publish notice row %d: %v", queued.Row, err)
 		}
@@ -402,24 +592,28 @@ type launchListenerPublish struct {
 	Keep     bool
 	OptedOut bool
 	Bearer   string
+	Message  string
+	Key      string
+	Payload  string
 }
 
 func newLaunchListener(t *testing.T) *launchListener {
 	t.Helper()
 	l := &launchListener{}
 	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Topic   string `json:"topic"`
-			Keep    *bool  `json:"keep"`
-			Handoff *bool  `json:"handoff"`
-		}
+		var body listenerwire.PublishRequest
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" || json.NewDecoder(r.Body).Decode(&body) != nil {
 			http.Error(w, "not a publish", http.StatusBadRequest)
 			return
 		}
+		var payload string
+		if body.Payload != nil {
+			payload = *body.Payload
+		}
 		l.mu.Lock()
 		l.seen = append(l.seen, launchListenerPublish{Topic: body.Topic, Keep: body.Keep != nil && *body.Keep,
-			OptedOut: body.Handoff != nil && !*body.Handoff, Bearer: r.Header.Get("Authorization")})
+			OptedOut: body.Handoff != nil && !*body.Handoff, Bearer: r.Header.Get("Authorization"),
+			Message: body.Message, Key: body.DedupeKey, Payload: payload})
 		l.mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
 	}))

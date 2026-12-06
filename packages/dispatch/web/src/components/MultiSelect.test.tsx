@@ -49,6 +49,7 @@ function Host({
 function SingleHost({
   ariaDisabled,
   disabled,
+  disabledOption,
   focusOnOpen,
   initial,
   marks,
@@ -57,10 +58,10 @@ function SingleHost({
   onTriggerFocus,
   optionLabel,
   options,
-  triggerKeys,
 }: {
   ariaDisabled?: boolean;
   disabled?: boolean;
+  disabledOption?: { label: string; value: string };
   focusOnOpen?: boolean;
   initial?: string;
   marks?: ListMarks;
@@ -69,7 +70,6 @@ function SingleHost({
   onTriggerFocus?: (from: Element | null) => void;
   optionLabel?: (value: string) => string | undefined;
   options: string[];
-  triggerKeys?: "list" | "page";
 }) {
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState(initial);
@@ -81,6 +81,7 @@ function SingleHost({
         ariaDisabled={ariaDisabled}
         createLabel={(typed) => `Use "${typed}"`}
         disabled={disabled}
+        disabledOption={disabledOption}
         emptyMessage="Nothing here."
         focusOnOpen={focusOnOpen}
         label="Epic"
@@ -101,7 +102,6 @@ function SingleHost({
         optionLabel={optionLabel}
         options={options}
         searchLabel="Search epics"
-        triggerKeys={triggerKeys}
         value={value}
       />
       <output data-testid="handed">{handed.join(",")}</output>
@@ -1037,6 +1037,35 @@ test("a multi-select's error is announced as it appears, and its text box names 
   }
 });
 
+test("the search box marks refused text, not other errors, as invalid", () => {
+  const list = (error: string | null, searchInvalid = false) => (
+    <MultiSelect
+      emptyMessage="Nothing here."
+      error={error}
+      label="Repositories"
+      mode="single"
+      onOpenChange={() => undefined}
+      onPick={() => undefined}
+      open
+      options={["acme/widgets"]}
+      searchInvalid={searchInvalid}
+      searchLabel="Search repositories"
+    />
+  );
+  const view = render(list("Could not load repositories."));
+  try {
+    const search = screen.getByRole("combobox", { name: "Search repositories" });
+    expect(search).not.toHaveAttribute("aria-invalid");
+    view.rerender(list("Write the repository as owner/name.", true));
+    expect(search).toHaveAttribute("aria-invalid", "true");
+    expect(search).toHaveAccessibleDescription("Write the repository as owner/name.");
+    view.rerender(list(null));
+    expect(search).not.toHaveAttribute("aria-invalid");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("with onCreate, a search that matches no option offers a Create row that Enter takes", async () => {
   const user = userEvent.setup();
   const created: string[] = [];
@@ -1258,7 +1287,7 @@ test("a single pick's trigger is named for its list and then for what it shows",
 // in an ellipsis. In both modes, the trigger truncates its text in a separate element before
 // a hidden chevron. A single pick's text carries its whole value as its title and still ends
 // the trigger's name. A host that supplies its own children, such as a badge, draws them alone.
-// `e2e/table-controls.e2e.ts` reads the ellipsis and the chevron in a browser.
+// `e2e/table-controls-interactions.e2e.ts` reads the ellipsis and the chevron in a browser.
 test("a trigger's text truncates in its own element before a hidden chevron, unless its host draws a look of its own", () => {
   const view = render(
     <>
@@ -1497,6 +1526,83 @@ test("a single pick's text box narrows its options, and Enter over none picks no
     await user.keyboard("{Enter}");
     expect(screen.getByTestId("handed").textContent).toBe("");
     expect(screen.getByRole("listbox", { name: "Epic options" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A row no pick takes (`disabledOption`), as a `<select>` lists an `<option disabled>`: the ask
+// card's hand-on heads its people with Nobody so, as main's native select did. It is drawn first
+// and held; a press of it picks nothing and leaves the list open with the focus in its text box;
+// the arrows pass it by and Enter never takes it, even where it is the only row left; the search
+// narrows it by its words; and it is marked picked while the value is its own.
+test("a disabled option is listed first and held: no press, arrow or Enter picks it, and the search narrows it", async () => {
+  const user = userEvent.setup();
+  const nobody = { label: "Nobody", value: "" };
+  const view = render(<SingleHost disabledOption={nobody} options={["api", "docs"]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Epic" }));
+    const search = screen.getByRole("combobox", { name: "Search epics" });
+    const held = () => screen.getByRole("option", { name: "Nobody" });
+    const option = (name: string) => screen.getByRole("option", { name });
+    // Nothing is picked, so each row's text is its words alone.
+    const rows = () => screen.getAllByRole("option").map((row) => row.textContent);
+    expect(rows()).toEqual(["Nobody", "api", "docs"]);
+    expect(held()).toHaveAttribute("aria-disabled", "true");
+    expect(held()).toHaveAttribute("aria-selected", "false");
+    expect(search).toHaveAttribute("aria-activedescendant", option("api").id);
+
+    await user.click(held());
+    expect(screen.getByTestId("handed").textContent).toBe("");
+    expect(screen.getByRole("listbox", { name: "Epic options" })).toBeTruthy();
+    expect(search).toHaveFocus();
+
+    // ArrowUp from the first option wraps to the last, and ArrowDown from the last back to the
+    // first, past the held row both ways.
+    await user.keyboard("{ArrowUp}");
+    expect(search).toHaveAttribute("aria-activedescendant", option("docs").id);
+    await user.keyboard("{ArrowDown}");
+    expect(search).toHaveAttribute("aria-activedescendant", option("api").id);
+
+    await user.paste("DO");
+    expect(rows()).toEqual(["docs"]);
+    await user.clear(search);
+    await user.paste("nob");
+    expect(rows()).toEqual(["Nobody"]);
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("handed").textContent).toBe("");
+    expect(screen.getByRole("listbox", { name: "Epic options" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+
+  const picked = render(<SingleHost disabledOption={nobody} initial="" options={["api"]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: pickNamed("Epic") }));
+    expect(screen.getByRole("option", { name: "Nobody" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("option", { name: "api" })).toHaveAttribute("aria-selected", "false");
+  } finally {
+    picked.unmount();
+  }
+});
+
+test("the empty message is shown only when the search leaves no option, including the disabled option", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <SingleHost disabledOption={{ label: "Nobody", value: "" }} options={["api", "docs"]} />
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Epic" }));
+    const search = screen.getByRole("combobox", { name: "Search epics" });
+
+    await user.paste("nob");
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(["Nobody"]);
+    expect(screen.queryByText("Nothing here.")).toBeNull();
+
+    await user.clear(search);
+    await user.paste("xyz");
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(screen.getByText("Nothing here.")).toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -1743,72 +1849,6 @@ test("a disabled or busy trigger opens on none of the keys that open an enabled 
       expect(screen.queryByRole("listbox"), key).toBeInTheDocument();
       await user.keyboard("{Escape}");
     }
-  } finally {
-    view.unmount();
-  }
-});
-
-// A host that keeps the keys its trigger had before the shared list (`triggerKeys="page"`) draws
-// a plain button to the page's keys: a typed character and ArrowDown open nothing and reach the
-// page unhandled, the trigger carries the mark the keymap reads it as a button by, and Space still
-// presses it open. The default trigger opens on the same character.
-test("a trigger that keeps the page's keys opens on no typed character or arrow, and carries the keymap's mark", async () => {
-  const user = userEvent.setup();
-  const reached: string[] = [];
-  const hear = (event: KeyboardEvent) => {
-    if (!event.defaultPrevented) reached.push(event.key);
-  };
-  document.addEventListener("keydown", hear);
-  const view = render(<SingleHost options={["api", "docs"]} triggerKeys="page" />);
-  try {
-    const trigger = screen.getByRole("button", { name: "Epic" });
-    expect(trigger).toHaveAttribute("data-page-keys", "");
-    expect(trigger).toHaveAttribute("aria-haspopup", "listbox");
-    for (const key of ["d", "{ArrowDown}"]) {
-      act(() => trigger.focus());
-      await user.keyboard(key);
-      expect(screen.queryByRole("listbox"), key).not.toBeInTheDocument();
-      expect(trigger, key).toHaveAttribute("aria-expanded", "false");
-      expect(trigger, key).toHaveFocus();
-    }
-    expect(reached).toEqual(["d", "ArrowDown"]);
-    await user.keyboard(" ");
-    expect(screen.getByRole("listbox")).toBeInTheDocument();
-    await user.keyboard("{Escape}");
-    expect(trigger).toHaveFocus();
-
-    view.rerender(<SingleHost options={["api", "docs"]} />);
-    expect(trigger).not.toHaveAttribute("data-page-keys");
-    act(() => trigger.focus());
-    await user.keyboard("d");
-    expect((screen.getByRole("combobox", { name: "Search epics" }) as HTMLInputElement).value).toBe(
-      "d"
-    );
-  } finally {
-    document.removeEventListener("keydown", hear);
-    view.unmount();
-  }
-});
-
-// The same host keeps the page's keys on the open list's controls too: the list's panel carries
-// the keymap's mark beside the one every panel carries, so a key on a row reaches the page's
-// bindings. The default list's panel carries the panel's mark alone.
-test("the open list of a trigger that keeps the page's keys carries the keymap's mark on its panel, and the default list's does not", async () => {
-  const user = userEvent.setup();
-  const view = render(<SingleHost options={["api", "docs"]} triggerKeys="page" />);
-  try {
-    const trigger = screen.getByRole("button", { name: "Epic" });
-    await user.click(trigger);
-    const marked = panelOf(trigger);
-    expect(marked).toHaveAttribute("data-anchored-panel", "");
-    expect(marked).toHaveAttribute("data-page-keys", "");
-    await user.keyboard("{Escape}");
-
-    view.rerender(<SingleHost options={["api", "docs"]} />);
-    await user.click(trigger);
-    const plain = panelOf(trigger);
-    expect(plain).toHaveAttribute("data-anchored-panel", "");
-    expect(plain).not.toHaveAttribute("data-page-keys");
   } finally {
     view.unmount();
   }
