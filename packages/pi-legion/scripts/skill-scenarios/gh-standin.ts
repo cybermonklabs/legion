@@ -19,6 +19,8 @@
 // body as GitHub sent it, unfiltered and with no newline, then the route's `stderr`, and exits with
 // the route's `exit` (1). A route with an `exit` and no such status is a porcelain command's own
 // answer, such as `gh pr checks` exiting 8 while a check runs: its output is filtered as any other.
+// A route with `branch: <git dir>` answers a branch read from that repository at call time, after
+// URL-decoding the branch name: its current commit, or GitHub's 404 when the branch is absent.
 //
 // Writes a later read sees, as GitHub's next read would:
 //   - a pull request body edit (`gh pr edit --body`, `--body-file`, or a PATCH through `gh api`):
@@ -346,6 +348,31 @@ if (route.lookup === "review") {
       1
     );
   output = found;
+}
+if (route.branch !== undefined) {
+  const path = args.find((arg) => /^\/?repos\/[^/]+\/[^/]+\/branches\//.test(arg)) ?? "";
+  const name = decodeURIComponent(path.replace(/^\/?repos\/[^/]+\/[^/]+\/branches\//, ""));
+  const head = Bun.spawnSync([
+    "git",
+    "--git-dir",
+    route.branch,
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `refs/heads/${name}^{commit}`,
+  ]);
+  if (head.exitCode !== 0)
+    refuse(
+      404,
+      {
+        message: "Branch not found",
+        documentation_url: "https://docs.github.com/rest/branches/branches#get-a-branch",
+        status: "404",
+      },
+      "gh: Branch not found (HTTP 404)\n",
+      1
+    );
+  output = { name, commit: { sha: head.stdout.toString().trim() }, protected: false };
 }
 // A route with an HTTP status of 400 or more is GitHub refusing the call. A route with an exit
 // status alone is a porcelain command's own answer (`gh pr checks` exits 8 while a check runs, and

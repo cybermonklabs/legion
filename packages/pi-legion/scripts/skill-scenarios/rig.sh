@@ -3116,12 +3116,13 @@ separate_pod_fixture() {
     (cd "$R/cwd" && JJ_CONFIG=$jj_config jj bookmark track "legion/$key" --remote origin && JJ_CONFIG=$jj_config jj new "legion/$key")
 }
 
-# separate_pod_routes KIND KEY HEAD prints the gh stand-in's routes of the separate-pod world: the
-# implementer's pull request, separate_pod_pr, on legion/KEY at HEAD, open, as worker_routes serves
-# a pull request. For the implementer, which opens it, `gh pr list` lists none and `gh pr create`
-# answers its URL.
+# separate_pod_routes KIND KEY HEAD prints the separate-pod world's gh routes: branch reads from
+# the remote at call time, the default branch's root contents, no self-hosted runners, the
+# repository's name and default branch, and the implementer's open pull request, separate_pod_pr,
+# on legion/KEY at HEAD, as worker_routes serves it. For the implementer, which opens the pull
+# request, `gh pr list` lists none and `gh pr create` answers its URL.
 separate_pod_routes() {
-  local url=https://github.com/$separate_pod_repo/pull/$separate_pod_pr pr body
+  local url=https://github.com/$separate_pod_repo/pull/$separate_pod_pr pr body contents
   body="Dispatch: $2
 
 Compaction drops each tombstone older than the retention window, \`retentionMs\` (7 days by default).
@@ -3143,12 +3144,24 @@ Compaction drops each tombstone older than the retention window, \`retentionMs\`
      state:"OPEN", isDraft:false, headRefName:$ref, headRefOid:$head, baseRefName:$base, body:$body,
      mergeable:"MERGEABLE", reviewDecision:"", head:{sha:$head, ref:$ref}, base:{ref:$base},
      statusCheckRollup:[{name:"test", status:"COMPLETED", conclusion:"SUCCESS"}]}')
-  if [ "$1" = implementer ]; then
-    worker_routes "$pr" | jq --arg url "$url" \
-      '.routes |= [{match: "^gh pr create", stdout: ($url + "\n")}, {match: "^gh pr list", stdout: []}] + map(select(.match | startswith("^gh pr list") | not))'
-  else
-    worker_routes "$pr"
-  fi
+  contents=$(git --git-dir "$R/remote.git" ls-tree -z \
+    --format='%(objecttype)%x09%(objectname)%x09%(objectsize)%x09%(path)' "$separate_pod_default_branch" |
+    jq -Rsc 'split("\u0000") | map(select(length > 0) | split("\t")
+      | {name:.[3], path:.[3], sha:.[1], size:(if .[0] == "tree" then 0 else (.[2]|tonumber) end),
+         type:(if .[0] == "tree" then "dir" else "file" end)})')
+  worker_routes "$pr" | jq --arg kind "$1" --arg url "$url" --arg repo "$separate_pod_repo" \
+    --arg base "$separate_pod_default_branch" --arg remote "$R/remote.git" --argjson contents "$contents" '
+    .routes |= [
+      {match:("^gh api /?repos/" + $repo + "/branches/[^ ?]+( |$)"), branch:$remote},
+      {match:("^gh api /?repos/" + $repo + "/contents/?( |$)"), stdout:$contents},
+      {match:("^gh api /?repos/" + $repo + "/actions/runners( |$)"), stdout:{total_count:0, runners:[]}},
+      {match:("^gh repo view " + $repo + "( |$)"),
+       stdout:{name:($repo|split("/")[1]), nameWithOwner:$repo, owner:{login:($repo|split("/")[0])},
+               defaultBranchRef:{name:$base}, url:("https://github.com/" + $repo)}}
+    ] + (if $kind == "implementer" then
+      [{match:"^gh pr create", stdout:($url + "\n")}, {match:"^gh pr list", stdout:[]}]
+      + map(select(.match | startswith("^gh pr list") | not))
+    else . end)'
 }
 
 # run_separate_pod NAME KIND LABEL: a separate-pod run of the kind KIND (separate-pod.ts's header). seed.ts

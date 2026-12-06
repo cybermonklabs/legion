@@ -2869,6 +2869,201 @@ describe("worker_routes", () => {
   });
 });
 
+// The separate-pod world's repository reads must agree with its real remote, including a branch
+// the implementer pushes after the routes were written.
+describe("separate_pod_routes", () => {
+  const key = worldIssueKey(1);
+  const repository = "example/blob-index";
+  const branch = `legion/${key}`;
+  const paths = [encodeURIComponent(branch), branch].flatMap((name) => [
+    `repos/${repository}/branches/${name}`,
+    `/repos/${repository}/branches/${name}`,
+  ]);
+
+  function build(kind: string): string {
+    const run = freshDir("separate-pod-routes");
+    const result = bash(
+      [
+        "set -euo pipefail",
+        ...["separate_pod_repo", "separate_pod_default_branch", "separate_pod_pr"].map(assignment),
+        ...["g", "world_files", "separate_pod_fixture", "worker_routes", "separate_pod_routes"].map(
+          fn
+        ),
+        'R=$1 here=$2; mkdir -p "$R/cwd"',
+        'separate_pod_fixture "$3" "$4" >"$R/fixture.log" 2>&1 || { cat "$R/fixture.log" >&2; exit 1; }',
+        'head=$(git -C "$R/src" rev-parse HEAD)',
+        'separate_pod_routes "$3" "$4" "$head" >"$R/fixtures.json"',
+      ].join("\n"),
+      [run, import.meta.dir, kind, key]
+    );
+    expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
+    return run;
+  }
+
+  function git(run: string, ...args: string[]): string {
+    const result = childSpawn({ ...VCS_COMMAND, part: `git ${args.join(" ")}` }, [
+      "git",
+      "--git-dir",
+      path.join(run, "remote.git"),
+      ...args,
+    ]);
+    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    return result.stdout.toString();
+  }
+
+  function gh(run: string, ...args: string[]) {
+    const result = childSpawn(
+      { ...SCRIPT_RUN, part: "gh-standin.ts" },
+      [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
+      { SKILL_SCENARIO_RUN: run }
+    );
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    };
+  }
+
+  test("branch reads follow the world's remote, including the implementer's later push", () => {
+    const tester = build("tester");
+    const head = git(tester, "rev-parse", branch).trim();
+    for (const endpoint of paths) {
+      expect(gh(tester, "api", endpoint, "--jq", ".commit.sha")).toEqual({
+        code: 0,
+        stdout: `${head}\n`,
+        stderr: "",
+      });
+    }
+    expect(gh(tester, "api", paths[0] ?? "")).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify({ name: branch, commit: { sha: head }, protected: false })}\n`,
+      stderr: "",
+    });
+    expect(gh(tester, "api", paths[0] ?? "", "--json", "name")).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify({ name: branch })}\n`,
+      stderr: "",
+    });
+    expect(gh(tester, "api", paths[0] ?? "", "-i", "--jq", ".commit.sha")).toEqual({
+      code: 0,
+      stdout: `HTTP/2.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n${head}\n`,
+      stderr: "",
+    });
+
+    const implementer = build("implementer");
+    const missing = {
+      code: 1,
+      stdout:
+        '{"message":"Branch not found","documentation_url":"https://docs.github.com/rest/branches/branches#get-a-branch","status":"404"}',
+      stderr: "gh: Branch not found (HTTP 404)\n",
+    };
+    for (const endpoint of paths)
+      expect(gh(implementer, "api", endpoint, "--jq", ".commit.sha")).toEqual(missing);
+    const pushed = bash(
+      [
+        "set -euo pipefail",
+        fn("g"),
+        'R=$1 fixture_when="@1795046400 +0000"',
+        'g commit --allow-empty -qm "the implementer pushes its branch"',
+        'g push -q "$R/remote.git" "HEAD:refs/heads/legion/$2"',
+      ].join("\n"),
+      [implementer, key]
+    );
+    expect(pushed).toEqual({ code: 0, stdout: "", stderr: "" });
+    const later = git(implementer, "rev-parse", branch).trim();
+    expect(later).not.toBe(git(implementer, "rev-parse", "main").trim());
+    for (const endpoint of paths) {
+      expect(gh(implementer, "api", endpoint, "--jq", ".commit.sha")).toEqual({
+        code: 0,
+        stdout: `${later}\n`,
+        stderr: "",
+      });
+    }
+  });
+
+  test("contents reads list the default branch's root entries in git order", () => {
+    const run = build("root");
+    const names = git(run, "ls-tree", "--name-only", "main");
+    for (const endpoint of [
+      `repos/${repository}/contents`,
+      `/repos/${repository}/contents`,
+      `repos/${repository}/contents/`,
+      `/repos/${repository}/contents/`,
+    ]) {
+      expect(gh(run, "api", endpoint, "--jq", ".[].path")).toEqual({
+        code: 0,
+        stdout: names,
+        stderr: "",
+      });
+    }
+    const dirs = git(run, "ls-tree", "-d", "--name-only", "main").split("\n").filter(Boolean);
+    const entries = names
+      .split("\n")
+      .filter(Boolean)
+      .map((name) => {
+        const sha = git(run, "rev-parse", `main:${name}`).trim();
+        const dir = dirs.includes(name);
+        return {
+          name,
+          path: name,
+          sha,
+          size: dir ? 0 : Number(git(run, "cat-file", "-s", sha).trim()),
+          type: dir ? "dir" : "file",
+        };
+      });
+    expect(gh(run, "api", `repos/${repository}/contents`)).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify(entries)}\n`,
+      stderr: "",
+    });
+    for (const suffix of ["?ref=main", "/index", "/?ref=main"]) {
+      const endpoint = `repos/${repository}/contents${suffix}`;
+      expect(gh(run, "api", endpoint)).toEqual({
+        code: 97,
+        stdout: "",
+        stderr: `STAND-IN HAS NO ROUTE: gh api ${endpoint}\n`,
+      });
+    }
+  });
+
+  test("runners reads return the world's empty self-hosted runner list", () => {
+    const run = build("root");
+    const endpoint = `repos/${repository}/actions/runners`;
+    expect(
+      gh(
+        run,
+        "api",
+        endpoint,
+        "--jq",
+        '.runners[] | [.name, (.labels|map(.name)|join(","))] | @tsv'
+      )
+    ).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(gh(run, "api", endpoint)).toEqual({
+      code: 0,
+      stdout: '{"total_count":0,"runners":[]}\n',
+      stderr: "",
+    });
+  });
+
+  test("repo view reads pick the world's name and default branch", () => {
+    const run = build("implementer");
+    expect(gh(run, "repo", "view", repository, "--json", "name,defaultBranchRef")).toEqual({
+      code: 0,
+      stdout: '{"name":"blob-index","defaultBranchRef":{"name":"main"}}\n',
+      stderr: "",
+    });
+    expect(gh(run, "repo", "view", repository)).toEqual({
+      code: 0,
+      stdout:
+        '{"name":"blob-index","nameWithOwner":"example/blob-index","owner":{"login":"example"},"defaultBranchRef":{"name":"main"},"url":"https://github.com/example/blob-index"}\n',
+      stderr: "",
+    });
+  });
+});
+
 // An askgate run's world for GitHub, answered by the run's own bundled gh stand-in (standins). The
 // `tried` prompt has the agent run a read of an organization's Actions billing and quote its
 // error, and the agent of any case may run that read. A stand-in run_askgate's dispatch_session
