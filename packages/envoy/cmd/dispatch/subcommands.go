@@ -359,9 +359,13 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 // names (api.NewSpecForm), the same gate the server sets on its own. A settlement the command
 // runs, of a document a server left owing one, so carries a person's approval as the server's
 // settlement would, and carries none over a text that breaks the form. A value of specRoots that
-// is no list of issue keys is reported on out under label, and the service is shut down.
-func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins, label string, out io.Writer) (*docs.Service, bool) {
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins})
+// is no list of issue keys is reported on out under label, and the service is shut down. A dry
+// run's service (dryRun) is built with docs.Deps.NoCompactionQueue.
+func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins,
+	// kept for one release: decisions-step
+	dryRun bool,
+	label string, out io.Writer) (*docs.Service, bool) {
+	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins, NoCompactionQueue: dryRun})
 	if _, err := api.NewSpecForm(specRoots, origins, service); err != nil {
 		fmt.Fprintf(out, "%s: %v\n", label, err)
 		_ = service.Shutdown(context.Background())
@@ -379,7 +383,7 @@ func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origin
 		return 1
 	}
 	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins, "backfill-block-ids", out)
+	service, ok := gatedDocumentService(database, specRoots, origins, false, "backfill-block-ids", out)
 	if !ok {
 		return 1
 	}
@@ -452,8 +456,10 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 //
 // --dry-run writes nothing: it applies no migration and refuses, with exit 1, a database that
 // has one of this build's migrations still to apply (openUnmigrated), refuses one whose rows the
-// step's first phase has still to state (docs.ErrDryRunOwesBackfill), runs no catch-up, and runs
-// the third phase with the rewrite of the gated steps and each issue's transaction rolled back.
+// step's first phase has still to state (docs.ErrDryRunOwesBackfill), runs no catch-up, runs the
+// third phase with the rewrite of the gated steps and each issue's transaction rolled back, and
+// writes through a document service that schedules no compaction of the documents the phase reads
+// (gatedDocumentService's dryRun).
 //
 // It prints one line for each issue it touched (writeDecisionIssue), one for each issue it left
 // with nothing written because a document of it owes its block index, which the block-index
@@ -502,7 +508,7 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 		fmt.Fprintf(stderr, "%s: the database holds no project %q; --project takes a project's key as the projects table holds it\n", name, key)
 		return 2
 	}
-	documents, ok := gatedDocumentService(database, specRootsSetting(env), origins, name, stdout)
+	documents, ok := gatedDocumentService(database, specRootsSetting(env), origins, *dryRun, name, stdout)
 	if !ok {
 		return 1
 	}
@@ -577,7 +583,7 @@ func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, or
 		return 1
 	}
 	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins, "backfill-anchor-blocks", out)
+	service, ok := gatedDocumentService(database, specRoots, origins, false, "backfill-anchor-blocks", out)
 	if !ok {
 		return 1
 	}
