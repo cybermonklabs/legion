@@ -798,14 +798,16 @@ type orderReadGap struct {
 }
 
 // orderCompletionCancel cancels each read of a merge completion that waits on legion_settings and
-// answers how many: the read is the one statement waiting there that opens with
-// mergeCompletionQuery's words (its subjects, then refs.IssueRepoTerms' repo_chain), which
-// pg_stat_activity keeps the first kilobyte of; legionfacts' read of repositories opens with the
-// same words, and names no legion_settings.
+// answers how many: the read is the one statement with an ungranted pg_locks request on
+// legion_settings that opens with mergeCompletionQuery's words (its subjects, then
+// refs.IssueRepoTerms' repo_chain), which pg_stat_activity keeps the first kilobyte of;
+// legionfacts' read of repositories opens with the same words, and names no legion_settings. The
+// wait is read from pg_locks, never from wait_event_type (docs/testing.md, "A test reads a lock
+// wait from pg_locks").
 const orderCompletionCancel = `
 	select count(*) filter (where pg_cancel_backend(a.pid))
 	from pg_stat_activity a
-	where a.datname = current_database() and a.pid <> pg_backend_pid() and a.wait_event_type = 'Lock'
+	where a.datname = current_database() and a.pid <> pg_backend_pid()
 		and a.query like '%select unnest($1::text[]) as key), repo_chain as (%'
 		and exists (select 1 from pg_locks l where l.pid = a.pid and not l.granted and l.relation = 'legion_settings'::regclass)`
 

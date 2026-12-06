@@ -12,5 +12,6 @@ EXCLUDED = excluded('merge_window_image', "gates ci-job-merge-window-image.yaml'
     'packages/envoy/cmd/merge-window/**',
     'packages/envoy/internal/dispatch/mergewindow/conflicts/**',
     'packages/envoy/internal/logging/**',
+    'packages/envoy/listenfd/**',
     '!packages/envoy/**/*_test.go',
 ])

@@ -2,7 +2,7 @@
 # of its own. Build context is the repo root, as for docker/Dockerfile.
 #
 # A Dockerfile of its own rather than a stage of docker/Dockerfile: the worker compiles the
-# standard library, mergewindow/conflicts and internal/logging alone, so it needs none of the
+# standard library, mergewindow/conflicts, internal/logging and listenfd alone, so it needs none of the
 # Envoy image's web stage or other binaries, and .github/scripts/check-image-trigger-paths.sh
 # reads every COPY of a Dockerfile whatever stage a build stops at. Each COPY below names a file
 # the worker builds from, so the job that builds this file on a pull request
@@ -26,11 +26,13 @@ COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /
 RUN go-third-party-notices.sh --install
 
 # The packages the worker compiles, and nothing else of the module: the command, the conflict
-# method and the log handler, each importing the standard library alone.
+# method, the log handler and listenfd, which adopts the socket MERGE_WINDOW_LISTEN_FD names
+# (golang.org/x/sys/unix is its one module from outside the standard library).
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 COPY packages/envoy/cmd/merge-window ./cmd/merge-window
 COPY packages/envoy/internal/dispatch/mergewindow/conflicts ./internal/dispatch/mergewindow/conflicts
 COPY packages/envoy/internal/logging ./internal/logging
+COPY packages/envoy/listenfd ./listenfd
 
 # /out/THIRD_PARTY_NOTICES: the licenses of what envoy-merge-window compiles in, the Go standard
 # library and runtime among them. Fails the build when a license cannot be determined.
