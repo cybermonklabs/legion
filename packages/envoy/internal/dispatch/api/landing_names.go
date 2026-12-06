@@ -203,6 +203,18 @@ func (c *landingCitations) messages(threads []messageRead) {
 	}
 }
 
+// agentConversations adds what the conversations of an Agent row cite, each message and reply as
+// messages reads an issue's.
+func (c *landingCitations) agentConversations(threads []agentConversationRead) {
+	for index := range threads {
+		thread := &threads[index]
+		c.message(&thread.Message.shapedMessage)
+		for reply := range thread.Replies {
+			c.message(&thread.Replies[reply].shapedMessage)
+		}
+	}
+}
+
 // message adds what a message's body and the excerpt of the block it answers cite.
 func (c *landingCitations) message(message *shapedMessage) {
 	c.cite(message.Body)
@@ -345,7 +357,7 @@ func (c *landingCitations) inboxPage(inbox []inboxAsk, page *landingInboxPage) {
 	}
 	c.comments(reads.Comments)
 	c.messages(reads.Messages)
-	c.messages(reads.AgentMessages)
+	c.agentConversations(reads.AgentMessages)
 	if read := reads.AskThread; read != nil {
 		c.ask(read.Ask.Ask)
 		c.thread(read.askThread)

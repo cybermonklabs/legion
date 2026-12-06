@@ -458,7 +458,7 @@ type landingInboxOpenedReads struct {
 	// AskThread is GET /api/v1/asks/{id} for an ask's thread, whose id is the ask's.
 	AskThread *askRead `json:"ask_thread"`
 	// AgentMessages is GET /api/v1/agents/{session_id}/messages, for an Agent row.
-	AgentMessages []messageRead `json:"agent_messages"`
+	AgentMessages []agentConversationRead `json:"agent_messages"`
 }
 
 // landingDocumentPage is what a project document's page draws before it paints.
@@ -1605,7 +1605,7 @@ func (s *server) landingInboxOpenedReads(parts *landingDatabaseParts, caller mod
 		}
 		session := thread.Session.ID
 		reads.SessionID = &session
-		reads.AgentMessages = startLandingDatabasePart(parts, "inbox.opened_reads.agent_messages", func(ctx context.Context) ([]messageRead, error) {
+		reads.AgentMessages = startLandingDatabasePart(parts, "inbox.opened_reads.agent_messages", func(ctx context.Context) ([]agentConversationRead, error) {
 			return s.loadAgentMessages(ctx, caller, session, trees)
 		}).wait()
 		return reads
