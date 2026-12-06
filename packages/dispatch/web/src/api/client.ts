@@ -579,6 +579,16 @@ function threadPageNotOffered(): ApiError {
  *  where the caller leaves it out. */
 type ThreadPageQuery<P extends PathsOf<"get">> = Query<P, "get">;
 
+/** The page of a thread's replies a read of one thread takes (`GET /api/v1/comments/{id}`,
+ *  `/messages/{id}` and `/asks/{id}`; dispatch://INFRA-6935, S10): `replies_limit`, the most
+ *  replies the page holds, the newest of them, and `replies_before`, the `replies_before` an
+ *  earlier page answered, from which the page holds the replies before it. A read without it
+ *  answers every reply, as each read always did. */
+export type ReplyPageQuery = Pick<
+  Query<"/api/v1/comments/{id}", "get">,
+  "replies_before" | "replies_limit"
+>;
+
 /** The ask page as `thread=1` answers it: each row carries its ask's thread, which the document
  *  leaves optional since asking for it is what makes it present (`IssueAskThreadRow`). */
 type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
@@ -1621,8 +1631,10 @@ export class DispatchApiClient {
     return this.post("/api/v1/asks/{id}/decline", { id }, input, bounds);
   }
 
-  getAsk(id: string) {
-    return this.read("/api/v1/asks/{id}", { id });
+  /** `GET /api/v1/asks/{id}`: the ask with its thread, every reply of it, or under `page` one page
+   *  of the replies (`ReplyPageQuery`), with `replies_remaining` and `replies_before`. */
+  getAsk(id: string, page?: ReplyPageQuery) {
+    return this.read("/api/v1/asks/{id}", { id }, page);
   }
 
   /** `GET /api/v1/me/answers`: the signed-in person's answers and ask replies, newest first,
@@ -1708,8 +1720,10 @@ export class DispatchApiClient {
     return this.post("/api/v1/issues/{key}/comments", { key }, input, bounds);
   }
 
-  getComment(id: string) {
-    return this.read("/api/v1/comments/{id}", { id });
+  /** `GET /api/v1/comments/{id}`: the comment with every reply of its thread, or under `page` one
+   *  page of the replies (`ReplyPageQuery`), with `replies_remaining` and `replies_before`. */
+  getComment(id: string, page?: ReplyPageQuery) {
+    return this.read("/api/v1/comments/{id}", { id }, page);
   }
 
   resolveComment(id: string, bounds: WriteBounds) {
@@ -1806,10 +1820,11 @@ export class DispatchApiClient {
   }
 
   /** `GET /api/v1/messages/{id}`: the whole conversation a message belongs to, read by any
-   *  message id in it, its root with every reply. Threads reads it for a record that no page it
-   *  holds has (dispatch://INFRA-5704/spec#b-r-addresses); nothing on today's page calls it. */
-  getMessageThread(id: string) {
-    return this.read("/api/v1/messages/{id}", { id });
+   *  message id in it, its root with every reply, or under `page` one page of the replies
+   *  (`ReplyPageQuery`), with `replies_remaining` and `replies_before`. Threads reads it for an
+   *  opened record (dispatch://INFRA-5704/spec#b-r-addresses, dispatch://INFRA-6935 S10). */
+  getMessageThread(id: string, page?: ReplyPageQuery) {
+    return this.read("/api/v1/messages/{id}", { id }, page);
   }
 
   /** `GET /api/v1/issues/{key}/messages`: every root message of the issue, oldest first, each

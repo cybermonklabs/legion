@@ -8,6 +8,9 @@ import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import {
+  askThreadsQuery,
+  commentThreadsQuery,
+  messageThreadsQuery,
   pageNarrowing,
   type RoutePlan,
   type RouteReads,
@@ -171,6 +174,8 @@ test("a page with no narrowing reads each route as before: the newest activity f
     const query = heard.get(route)?.[0];
     expect(query?.get("order"), route).toBe("activity");
     expect(query?.get("limit"), route).toBe("20");
+    // Each page answers its threads in their rows' form (S9): no thread's every reply.
+    expect(query?.getAll("replies"), route).toEqual(["row"]);
     for (const name of ["q", "dir", "author", "on_text", "target", "kind", "state"]) {
       expect(query?.has(name), `${route} sends ${name}`).toBe(false);
     }
@@ -201,6 +206,7 @@ test("a narrowed page sends the search, the sort, With's pick and its route's ow
     expect(query.get("order"), route).toBe("started");
     expect(query.get("dir"), route).toBe("asc");
     expect(query.get("author"), route).toBe("bob");
+    expect(query.getAll("replies"), route).toEqual(["row"]);
   }
   expect(heard.get("comments")?.map((query) => query.get("on_text"))).toEqual(["true"]);
   expect(heard.get("messages")?.map((query) => query.get("target"))).toEqual(["none"]);
@@ -209,4 +215,17 @@ test("a narrowed page sends the search, the sort, With's pick and its route's ow
     [["approval"], "open"],
     [["approval"], "resolved"],
   ]);
+});
+
+test("the pages a writer of a row reads are read in their rows' form too (S9)", async () => {
+  const heard = heardReads();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await client.fetchInfiniteQuery(commentThreadsQuery(KEY, "alice"));
+  await client.fetchInfiniteQuery(messageThreadsQuery(KEY, "none"));
+  await client.fetchInfiniteQuery(askThreadsQuery(KEY));
+  expect(
+    ["comments", "messages", "asks"].map((route) =>
+      heard.get(route)?.map((query) => query.getAll("replies"))
+    )
+  ).toEqual([[["row"]], [["row"]], [["row"]]]);
 });

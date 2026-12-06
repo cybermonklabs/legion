@@ -97,3 +97,84 @@ test("the control draws the ghost control that starts its line unless its host h
     drawn.unmount();
   }
 });
+
+/** A fold over `count` replies read, with `notRead` earlier replies its host has not read, which
+ *  each press of the second control reads 200 of, as Threads' opened record pages them (S10). */
+function PagedFold({
+  count,
+  notRead,
+  repliesBeforeControl,
+}: {
+  readonly count: number;
+  readonly notRead: number;
+  readonly repliesBeforeControl?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [left, setLeft] = useState(notRead);
+  return (
+    <EarlierReplies
+      count={count}
+      earlier={{
+        count: left,
+        onRead: () => setLeft((value) => Math.max(0, value - 200)),
+        reading: false,
+      }}
+      onToggle={() => setOpen((value) => !value)}
+      open={open}
+      replies={(id) => (
+        <ol aria-label="Earlier replies" id={id}>
+          <li>A reply read.</li>
+        </ol>
+      )}
+      repliesBeforeControl={repliesBeforeControl}
+    />
+  );
+}
+
+for (const before of [undefined, true]) {
+  test(`a host that reads its thread a page at a time names every earlier reply folded, and the replies not read on a second control at the ${before ? "foot" : "head"} of the replies once open`, async () => {
+    const user = userEvent.setup();
+    const view = render(<PagedFold count={198} notRead={657} repliesBeforeControl={before} />);
+    try {
+      const fold = view.getByRole("button", { name: "Show 855 earlier replies" });
+      expect(view.getAllByRole("button")).toHaveLength(1);
+      await user.click(fold);
+      expect(fold).toHaveAccessibleName("Show fewer replies");
+      const list = view.getByRole("list", { name: "Earlier replies" });
+      for (const left of [657, 457, 257, 57]) {
+        const more = view.getByRole("button", { name: `Show ${left} earlier replies` });
+        expect(more).toHaveAttribute("aria-controls", list.id);
+        // Over the replies in Oldest first, under them where the tree is drawn first.
+        expect(more.compareDocumentPosition(list)).toBe(before ? 2 : 4);
+        await user.click(more);
+      }
+      expect(view.getAllByRole("button")).toEqual([fold]);
+      await user.click(fold);
+      expect(fold).toHaveAccessibleName("Show 198 earlier replies");
+      expect(view.queryByRole("list")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("a fold whose replies are all unread pages still draws its control, and a read out holds the second control", async () => {
+  const view = render(
+    <EarlierReplies
+      count={0}
+      earlier={{ count: 3, onRead: () => {}, reading: true }}
+      onToggle={() => {}}
+      open
+      replies={() => <p>A reply.</p>}
+    />
+  );
+  try {
+    expect(view.getByRole("button", { name: "Show fewer replies" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Show 3 earlier replies" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+  } finally {
+    view.unmount();
+  }
+});

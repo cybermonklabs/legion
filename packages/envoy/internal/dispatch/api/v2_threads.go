@@ -369,7 +369,7 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCommentV2(w, r, id) {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), s.requestReader(r), id, wantsDisplayTrees(r))
+	read, err := s.readCommentThread(r.Context(), s.requestReader(r), id, wantsDisplayTrees(r), nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -730,7 +730,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireMessageV2(w, r, id) {
 		return
 	}
-	read, ok := s.readableThreadAs(w, r, id, requestSession(r))
+	read, ok := s.readableThreadAs(w, r, id, requestSession(r), nil)
 	if !ok {
 		return
 	}
@@ -785,7 +785,7 @@ func (s *server) listMessageCorrectionsV2(w http.ResponseWriter, r *http.Request
 	if !s.requireMessageV2(w, r, id) {
 		return
 	}
-	if _, ok := s.readableThreadAs(w, r, id, requestSession(r)); !ok {
+	if _, ok := s.readableThreadAs(w, r, id, requestSession(r), nil); !ok {
 		return
 	}
 	s.answerPostCorrectionsV2(w, r, refs.ItemMessage)

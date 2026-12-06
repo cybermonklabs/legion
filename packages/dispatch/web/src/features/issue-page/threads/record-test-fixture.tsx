@@ -1,4 +1,4 @@
-import type { AskRead, IssueAskThreadRow } from "@legion/contracts";
+import type { AskRead } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { type RenderResult, render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -14,8 +14,8 @@ import type { PublishedReferences } from "../../refs/reference-names";
 import { NoTooltips } from "../NoTooltips";
 import { Publisher } from "../projection-fixture";
 import { AppProviders } from "../slots/stage-fixtures";
-import { issueAskThreadsQuery } from "../useIssueTree";
 import repliesBody from "./fixtures/replies-limit-200.json";
+import { askPageQuery } from "./record-reads";
 import { OpenedRecord } from "./ThreadRecord";
 import type { ThreadRecord } from "./thread-records";
 import { ISSUE } from "./threads-view-fixture";
@@ -49,11 +49,10 @@ export function drawOpenedRecord(
       pageParams: [undefined],
     });
   }
+  // A question's card reads its own thread, 200 replies at a time (S10), under the key
+  // `askPageQuery` names; the case's captured thread is that read's answer.
   if (record.kind === "ask" && ask !== undefined) {
-    const { ask: root, ...thread } = ask;
-    client.setQueryData(issueAskThreadsQuery(issue.key).queryKey, [
-      { ...root, thread } as IssueAskThreadRow,
-    ]);
+    client.setQueryData(askPageQuery(record.thread).queryKey, ask);
   }
   const view = render(
     <MemoryRouter>

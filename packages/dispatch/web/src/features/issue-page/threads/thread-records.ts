@@ -82,11 +82,22 @@ interface RecordFields {
   readonly node: RecordNode | undefined;
   /** Every write of the record, oldest first. */
   readonly writes: readonly RecordWrite[];
+  /** Each actor who wrote in the record, once by kind and id, in the order of their first write:
+   *  the authors of its writes, and for the first record of a thread a page row answers in its
+   *  rows' form (`replies=row`, dispatch://INFRA-6935 S9), every author the row names, since the
+   *  row holds its newest replies alone. The row's names, avatars and "+N" draw them, and Mine and
+   *  With keep a record by them. */
+  readonly authors: readonly Actor[];
+  /** How many replies of the record stand before every reply it holds, which the read it came
+   *  from did not carry: a page row's replies past its newest (S9), or the replies before a read's
+   *  page (S10). 0 where the record holds every reply. Only a thread's first record has any: a
+   *  record a reply with a quote begins holds no reply older than that reply. */
+  readonly earlier: number;
   /** Each person the server keeps a read mark of the record's thread for, once, in the order of
    *  their first write there: the person who wrote a comment, a message or an ask in it, or who
    *  answered it, and never for a resolution alone (migrations `0095_user_threads` and
    *  `0096_user_threads_asks_trigger`). Every record of one thread holds the same
-   *  list. */
+   *  list. From a row in its rows' form, the people among the row's authors. */
   readonly threadWriters: readonly Actor[];
   /** The person an open ask waits on (`waiting_on_person`), on each record of that ask's thread,
    *  and undefined for every other thread (R7). */
@@ -202,6 +213,17 @@ function people(authors: readonly Actor[]): Actor[] {
   });
 }
 
+/** How much of its thread a source holds beyond the entries it carries (dispatch://INFRA-6935,
+ *  S9 and S10): the replies it does not hold, every one older than each reply it holds, and every
+ *  author of the thread where a page row in its rows' form names them. */
+interface ThreadExtent {
+  readonly earlier: number;
+  readonly authors: readonly Actor[] | undefined;
+}
+
+/** A source that holds every reply of its thread. */
+const WHOLE: ThreadExtent = { authors: undefined, earlier: 0 };
+
 /** What every record of one thread shares. */
 interface ThreadFields {
   readonly thread: string;
@@ -212,6 +234,19 @@ interface ThreadFields {
   readonly whole: boolean;
   /** An entry of the thread as its node, or undefined where no view draws it (`nodeOf`). */
   readonly entry: (id: string) => RecordNode | undefined;
+  /** What the source holds of the thread, which its first record carries. */
+  readonly extent: ThreadExtent;
+}
+
+/** Each of `actors` once by kind and id, in their order. */
+function distinctActors(actors: readonly Actor[]): Actor[] {
+  const seen = new Set<string>();
+  return actors.filter((actor) => {
+    const identity = `${actor.kind}:${actor.id}`;
+    if (seen.has(identity)) return false;
+    seen.add(identity);
+    return true;
+  });
 }
 
 /**
@@ -246,7 +281,15 @@ function fieldsOf<P extends Post>(
     (latest, write) => (compareTimestamps(write.at, latest) > 0 ? write.at : latest),
     writes[0]?.at ?? ""
   );
+  // The thread's first record is the one whose id is the thread's; it alone stands over the
+  // replies the source does not hold.
+  const first = part.id === shared.thread;
+  const own = writes.map((write) => write.author);
   return {
+    authors: distinctActors(
+      first && shared.extent.authors !== undefined ? [...shared.extent.authors, ...own] : own
+    ),
+    earlier: first ? shared.extent.earlier : 0,
     id: part.id,
     lastActivity: shared.whole && shared.lastActivity !== undefined ? shared.lastActivity : newest,
     node: nodeOf(part, shared.entry),
@@ -276,7 +319,8 @@ function commentRecord(
 function askRecords(
   ask: AskWithTrees,
   comments: readonly CommentWithTrees[],
-  lastActivity: string | undefined
+  lastActivity: string | undefined,
+  extent: ThreadExtent
 ): ThreadRecord[] {
   const answerer: Actor | undefined =
     ask.answer === null ? undefined : { id: ask.answer.user, kind: "user" };
@@ -297,9 +341,11 @@ function askRecords(
   const commentNode = drawnEntry(history, "comment");
   const shared: ThreadFields = {
     entry: (id) => (id === ask.id ? askNode : commentNode(id)),
+    extent,
     lastActivity,
     thread: ask.id,
     threadWriters: people([
+      ...(extent.authors ?? []),
       ask.author,
       ...comments.map((comment) => comment.author),
       ...(answerer === undefined ? [] : [answerer]),
@@ -330,7 +376,8 @@ function askRecords(
 function commentRecords(
   head: CommentWithTrees,
   replies: readonly CommentWithTrees[],
-  lastActivity: string | undefined
+  lastActivity: string | undefined,
+  extent: ThreadExtent
 ): ThreadRecord[] {
   const headQuote = quoteOf(head);
   const root: Part<CommentWithTrees> = {
@@ -345,9 +392,13 @@ function commentRecords(
   const history = historyIds([head, ...replies], undefined, undefined);
   const shared: ThreadFields = {
     entry: drawnEntry(history, "comment"),
+    extent,
     lastActivity,
     thread: head.id,
-    threadWriters: people([head, ...replies].map((comment) => comment.author)),
+    threadWriters: people([
+      ...(extent.authors ?? []),
+      ...[head, ...replies].map((comment) => comment.author),
+    ]),
     waitsOn: undefined,
     whole: parts.length === 1,
   };
@@ -364,7 +415,8 @@ function commentRecords(
 function messageRecords(
   first: MessageWithTrees,
   replies: readonly MessageWithTrees[],
-  lastActivity: string | undefined
+  lastActivity: string | undefined,
+  extent: ThreadExtent
 ): ThreadRecord[] {
   const root: Part<MessageWithTrees> = {
     answers: undefined,
@@ -378,9 +430,13 @@ function messageRecords(
   const history = historyIds(undefined, [thread], undefined);
   const shared: ThreadFields = {
     entry: isThreadsOnly(thread) ? () => undefined : drawnEntry(history, "message"),
+    extent,
     lastActivity,
     thread: first.id,
-    threadWriters: people([first, ...replies].map((message) => message.author)),
+    threadWriters: people([
+      ...(extent.authors ?? []),
+      ...[first, ...replies].map((message) => message.author),
+    ]),
     waitsOn: undefined,
     whole: parts.length === 1,
   };
@@ -396,6 +452,26 @@ function messageRecords(
   });
 }
 
+/** What `source` holds of its thread, `held` the replies it carries: a page row in its rows' form
+ *  counts and names its whole thread (`reply_count`, `authors`; dispatch://INFRA-6935 S9), and a
+ *  read of one page of a thread's replies says how many stand before it (`replies_remaining`,
+ *  S10). A source with neither holds every reply. */
+function extentOf(
+  source: {
+    readonly authors?: readonly Actor[];
+    readonly reply_count?: number;
+    readonly replies_remaining?: number;
+  },
+  held: number
+): ThreadExtent {
+  if (source.reply_count !== undefined) {
+    return { authors: source.authors, earlier: Math.max(0, source.reply_count - held) };
+  }
+  return source.replies_remaining === undefined
+    ? WHOLE
+    : { authors: undefined, earlier: source.replies_remaining };
+}
+
 /**
  * The records of one thread (R8), the newest first and the larger id first on the same time, as
  * All draws them together at the thread's place (R3). An ask's record is the ask, its comments,
@@ -405,6 +481,13 @@ function messageRecords(
  * unless the entry it answers is in a record on text already, which it then joins (decision 469).
  * The entries that answer such a reply are in its record and left out of the post's, so each
  * record counts only its own writes.
+ *
+ * A source that holds part of its thread's replies - a page row in its rows' form (S9), which
+ * holds the newest five, or one page of a read (S10) - gives records of the replies it holds: its
+ * first record counts the rest as `earlier` and, from a row, names every author of the thread
+ * (`authors`). A reply with a quote older than every reply the source holds begins no record of
+ * its own there: the limit of a row that no longer holds every entry of its record, which the
+ * owner's list of differences names (INFRA-5704 R9, plan v28 section 10).
  */
 export function threadRecords(source: ThreadSource): readonly ThreadRecord[] {
   const records =
@@ -412,17 +495,29 @@ export function threadRecords(source: ThreadSource): readonly ThreadRecord[] {
       ? commentRecords(
           source.comment,
           source.replies ?? [],
-          "last_activity_at" in source ? source.last_activity_at : undefined
+          "last_activity_at" in source ? source.last_activity_at : undefined,
+          extentOf(source, source.replies?.length ?? 0)
         )
       : "message" in source
         ? messageRecords(
             source.message,
             source.replies ?? [],
-            "last_activity_at" in source ? source.last_activity_at : undefined
+            "last_activity_at" in source ? source.last_activity_at : undefined,
+            extentOf(source, source.replies?.length ?? 0)
           )
         : "ask" in source
-          ? askRecords(source.ask, source.replies ?? [], undefined)
-          : askRecords(source, source.thread?.replies ?? [], source.last_activity_at);
+          ? askRecords(
+              source.ask,
+              source.replies ?? [],
+              undefined,
+              extentOf(source, source.replies?.length ?? 0)
+            )
+          : askRecords(
+              source,
+              source.thread?.replies ?? [],
+              source.last_activity_at,
+              extentOf(source, source.thread?.replies?.length ?? 0)
+            );
   return records.sort(
     (one, two) =>
       compareTimestamps(two.lastActivity, one.lastActivity) || (two.id > one.id ? 1 : -1)

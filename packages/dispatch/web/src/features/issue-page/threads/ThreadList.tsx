@@ -726,8 +726,8 @@ export function useThreadLists(
   }
   const people = new Map<string, Actor>();
   for (const record of records.values()) {
-    for (const write of record.writes) {
-      if (!people.has(write.author.id)) people.set(write.author.id, write.author);
+    for (const author of record.authors) {
+      if (!people.has(author.id)) people.set(author.id, author);
     }
   }
   // A page past the first stays as it was drawn while the reader stays on it (content PG-5, the

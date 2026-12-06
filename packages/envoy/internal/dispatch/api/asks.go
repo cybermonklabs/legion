@@ -980,7 +980,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, trees)
+	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, trees, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -994,13 +994,21 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 
 // attachIssueAskThreads hangs each row's thread off it, read for who. loadAskThreads leaves
 // `answers` empty - an Inbox row, its other caller, is an open ask and can have none - so this
-// list, which does carry answered asks, merges them over the same ask ids itself.
-func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader) error {
+// list, which does carry answered asks, merges them over the same ask ids itself. replies, where
+// it is not nil, is the replies each thread holds (a page under replies=row, askThreadRows); nil
+// reads every reply of each thread.
+func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader, replies map[string][]model.Comment) error {
 	askIDs := make([]string, len(rows))
 	for index := range rows {
 		askIDs[index] = rows[index].ID
 	}
-	threads, err := s.loadAskThreads(ctx, who, askIDs, reader)
+	var threads map[string]askThread
+	var err error
+	if replies == nil {
+		threads, err = s.loadAskThreads(ctx, who, askIDs, reader)
+	} else {
+		threads, err = s.askThreadsWith(ctx, askIDs, replies, reader)
+	}
 	if err != nil {
 		return err
 	}
@@ -1048,10 +1056,12 @@ func parseAskListThread(r *http.Request) (bool, error) {
 }
 
 // askRead is the body GET /api/v1/asks/{id} answers: the single-ask read is a thread with the
-// ask beside it.
+// ask beside it. Under ?replies_limit= its replies are a page of them, with what the page answers
+// beside them (replyWindowAnswer; dispatch://INFRA-6935, S10), which no other ask read carries.
 type askRead struct {
 	Ask shapedAsk `json:"ask"`
 	askThread
+	replyWindowAnswer
 }
 
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
@@ -1059,6 +1069,10 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	who, ok := s.actingReader(w, r)
+	if !ok {
+		return
+	}
+	window, ok := s.replyWindowOf(w, r)
 	if !ok {
 		return
 	}
@@ -1095,7 +1109,13 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	replies, err := s.loadReplyChain(r.Context(), s.deps.Store.Pool, who, "ask_id", ask.ID)
+	var replies []model.Comment
+	var page replyWindowAnswer
+	if window == nil {
+		replies, err = s.loadReplyChain(r.Context(), s.deps.Store.Pool, who, "ask_id", ask.ID)
+	} else {
+		replies, page, err = s.readReplyWindow(r.Context(), s.deps.Store.Pool, who, fmt.Sprintf(replyChainEntriesQuery, "ask_id"), ask.ID, *window)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1132,7 +1152,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		Answers:   askAnswerReads(answers, reader),
 		Followers: followers,
 		askReach:  reaches[ask.ID],
-	}}
+	}, replyWindowAnswer: page}
 	read.Ask.Ask = ask
 	read.Ask.shape(reader)
 	reader.resolve()

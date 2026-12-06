@@ -182,14 +182,22 @@ function routePagesKey(key: string, plan: RoutePlan, { author, narrowing, person
 }
 
 /** One page of one route, from `before`, the position the page above it names. Every ask row
- *  carries its thread (`thread=1`); no ask read carries `person` (R5). */
+ *  carries its thread (`thread=1`); no ask read carries `person` (R5). Every page is read in its
+ *  rows' form (`replies=row`, dispatch://INFRA-6935 S9): each thread holds its newest replies
+ *  alone, with its reply count and its authors, which is all a row draws and counts. */
 function readRoutePage(
   key: string,
   plan: RoutePlan,
   { author, narrowing, person }: RouteReads,
   before: string | null
 ): Promise<ThreadPage> {
-  const page = { author, before: before ?? undefined, limit: THREADS_PAGE, ...narrowing };
+  const page = {
+    author,
+    before: before ?? undefined,
+    limit: THREADS_PAGE,
+    replies: "row" as const,
+    ...narrowing,
+  };
   switch (plan.route) {
     case "comments":
       return api.listCommentThreads(key, { ...page, on_text: plan.onText, person: "in" });
@@ -231,6 +239,7 @@ export const commentThreadsQuery = (key: string, author?: string) =>
         before: pageParam ?? undefined,
         limit: THREADS_PAGE,
         person: "in",
+        replies: "row",
       }),
     getNextPageParam: (page) => page.before ?? undefined,
     retry: pageRetry,
@@ -249,6 +258,7 @@ export const messageThreadsQuery = (key: string, person: "in" | "none", author?:
         before: pageParam ?? undefined,
         limit: THREADS_PAGE,
         person,
+        replies: "row",
       }),
     getNextPageParam: (page) => page.before ?? undefined,
     retry: pageRetry,
@@ -266,6 +276,7 @@ export const askThreadsQuery = (key: string, author?: string) =>
         author,
         before: pageParam ?? undefined,
         limit: THREADS_PAGE,
+        replies: "row",
         thread: "1",
       }),
     getNextPageParam: (page) => page.before ?? undefined,

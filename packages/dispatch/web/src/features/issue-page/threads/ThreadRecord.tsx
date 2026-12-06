@@ -30,27 +30,55 @@ import { buildReferencePath } from "../../refs/routes";
 import { Timestamp } from "../../refs/Timestamp";
 import { WorkspaceLink } from "../../refs/WorkspaceLink";
 import { takesText } from "../../shell/keymap";
-import { EarlierReplies } from "../../threads/EarlierReplies";
+import { type EarlierPages, EarlierReplies } from "../../threads/EarlierReplies";
+import { REPLIES_PAGE, useEarlierReplyPages } from "../../threads/reply-pages";
 import { ThreadHead } from "../../threads/ThreadHead";
 import { threadLayout } from "../../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../../threads/thread-order";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
-import { issueAskThreadsQuery } from "../useIssueTree";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
 import { MessageRecipient, RecordAuthor, recipientActor } from "./message-recipient";
 import { depthStyle, ENTRY_INDENT, RecordEntry } from "./RecordEntry";
 import { RecordHead } from "./RecordHead";
+import { type RecordPage, recordEarlierPage, recordPageQuery } from "./record-reads";
 import { useRowNames } from "./ThreadList";
 import { recordDocument, ThreadQuote } from "./ThreadQuote";
 import { POINTER_HEIGHT, THREADS_CONTROL, THREADS_CONTROL_START } from "./thread-controls";
 import { type MarkReads, recordUnread } from "./thread-marks";
-import { nodeLink, type ThreadRecord } from "./thread-records";
+import { nodeLink, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 import { threadRow } from "./thread-row";
 
 type Post = CommentWithTrees | MessageWithTrees;
+
+/** Whether `post` is a message. */
+function isMessage(post: Post): post is MessageWithTrees {
+  return "in_reply_to" in post;
+}
+
+/** Whether `post` is a comment. */
+function isComment(post: Post): post is CommentWithTrees {
+  return !isMessage(post);
+}
+
+/** `page`, the newest page of a thread's replies (S10), with `earlier`, the replies of the
+ *  earlier pages the reader has asked for, before its own, and `remaining`, the replies still
+ *  before them, as the one source its records are made from (`threadRecords`). */
+function withEarlier(page: RecordPage, earlier: readonly Post[], remaining: number): ThreadSource {
+  return "message" in page
+    ? {
+        ...page,
+        replies: [...earlier.filter(isMessage), ...(page.replies ?? [])],
+        replies_remaining: remaining,
+      }
+    : {
+        ...page,
+        replies: [...earlier.filter(isComment), ...(page.replies ?? [])],
+        replies_remaining: remaining,
+      };
+}
 
 /** No entry unread, while the list's marks are still read. */
 const NOTHING_UNREAD: ReadonlySet<string> = new Set();
@@ -61,11 +89,13 @@ interface Placed {
 }
 
 /** Visible parents precede their children. A folded parent is named on its reply, which starts
- * at the thread's first reply depth. Siblings follow the shared preference in either order. */
+ * at the thread's first reply depth, and so is a parent no page read holds, by the author its
+ * read names (`parents`, S10). Siblings follow the shared preference in either order. */
 function placedEntries(
   record: ThreadRecord,
   replies: readonly Post[],
-  order: ThreadOrder
+  order: ThreadOrder,
+  parents: Readonly<Record<string, Actor>>
 ): readonly Placed[] {
   if (record.kind === "ask") return [];
   const shown = new Set(replies.map((post) => post.id));
@@ -78,7 +108,10 @@ function placedEntries(
     const sibling = children.get(under) ?? [];
     sibling.push({
       depth: 0,
-      parent: parentShown || parentId == null ? undefined : all.get(parentId)?.author,
+      parent:
+        parentShown || parentId == null
+          ? undefined
+          : (all.get(parentId)?.author ?? parents[parentId]),
       post,
     });
     children.set(under, sibling);
@@ -169,8 +202,8 @@ export function OpenedRecord({
   focus,
   issue,
   marks,
-  record,
-  thread,
+  record: given,
+  thread: givenThread,
 }: {
   readonly focus?: string;
   readonly issue: IssueDetails;
@@ -180,6 +213,27 @@ export function OpenedRecord({
   readonly record: ThreadRecord;
   readonly thread: readonly ThreadRecord[];
 }): ReactNode {
+  // The record's own read of its thread (dispatch://INFRA-6935, S10): its newest 200 replies, and
+  // each earlier page of 200 only when the reader presses for it (`record-reads.ts`). A page row
+  // holds the newest five replies alone (S9), so the record reads its thread where its row holds
+  // part of it (`earlier`); a row that holds every reply is the record whole, and a lookup has
+  // read the same first page under the same key already. The record is drawn from `given` until
+  // the read answers. An ask's card reads its own thread.
+  const pageRead = useQuery({
+    ...recordPageQuery(given, issue.key),
+    ...EVENT_FRESH,
+    enabled: given.kind !== "ask" && given.earlier > 0,
+  });
+  const pages = useEarlierReplyPages<CommentWithTrees | MessageWithTrees>(
+    given.kind === "ask" ? undefined : pageRead.data,
+    (before) => recordEarlierPage(given, issue.key, before)
+  );
+  const read =
+    given.kind === "ask" || pageRead.data === undefined
+      ? undefined
+      : threadRecords(withEarlier(pageRead.data, pages.replies, pages.remaining));
+  const record = read?.find((one) => one.id === given.id) ?? given;
+  const thread = read ?? givenThread;
   const names = useRowNames(issue.project);
   const named = threadRow(record, names);
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
@@ -222,9 +276,19 @@ export function OpenedRecord({
     () => (marks === undefined ? NOTHING_UNREAD : recordUnread(record, marks)),
     [marks, record]
   );
-  const askRead = useQuery({ ...issueAskThreadsQuery(issue.key), enabled: record.kind === "ask" });
-  const cardAsk =
-    record.kind === "ask" ? askRead.data?.find((row) => row.id === record.root.id) : undefined;
+  // The replies of the record's thread not read yet, which the fold names with those it holds
+  // and its second control reads 200 at a time (`EarlierReplies`; the architect's ruling
+  // dispatch://INFRA-6935/comment/93ab8745-d00b-4586-94f0-44693e6985f2). Until the record's own
+  // read answers, they are what its row counted past the replies the row holds, and no press
+  // reads them.
+  const earlier: EarlierPages | undefined =
+    record.earlier === 0
+      ? undefined
+      : {
+          count: record.earlier,
+          onRead: pages.read,
+          reading: pageRead.data === undefined || pages.reading,
+        };
   const { agents } = useAgents(false);
   const registry = useAgentRegistry(false);
   const target = record.kind === "message" ? messageThread(record, thread) : undefined;
@@ -233,7 +297,7 @@ export function OpenedRecord({
   const leave = () => setOpen(undefined);
   const layout = threadLayout<Post>({ collapse: true, order, replies: record.replies, unread });
   const visible = expanded ? [...layout.folded, ...layout.shown] : layout.shown;
-  const placed = placedEntries(record, visible, order);
+  const placed = placedEntries(record, visible, order, pages.parents);
   const source =
     target === undefined ? undefined : (
       <>
@@ -333,29 +397,28 @@ export function OpenedRecord({
         onKeyDown={escapeTakesTheCaret}
         ref={article}
       >
-        {cardAsk === undefined ? null : (
-          <AskSnoozeWritesProvider>
-            <AskCard
-              ask={cardAsk}
-              head={{
-                issueLine: false,
-                oneQuestion: true,
-                priority: {
-                  priority: issue.priority,
-                  priority_from: issue.priority_from,
-                  resolved_priority: issue.resolved_priority,
-                },
-                snoozes: true,
-              }}
-              initialThread={{ ask: cardAsk, ...cardAsk.thread }}
-              initialThreadUpdatedAt={askRead.dataUpdatedAt}
-              markRead
-              pictureRuns="side-by-side"
-              referenceStyle="full"
-              variant="full"
-            />
-          </AskSnoozeWritesProvider>
-        )}
+        {/* The card reads its own thread, 200 replies at a time (`repliesPage`, S10), from the
+            ask the record holds: Threads reads no list of the issue's asks to open one. */}
+        <AskSnoozeWritesProvider>
+          <AskCard
+            ask={record.root}
+            head={{
+              issueLine: false,
+              oneQuestion: true,
+              priority: {
+                priority: issue.priority,
+                priority_from: issue.priority_from,
+                resolved_priority: issue.resolved_priority,
+              },
+              snoozes: true,
+            }}
+            markRead
+            pictureRuns="side-by-side"
+            referenceStyle="full"
+            repliesPage={REPLIES_PAGE}
+            variant="full"
+          />
+        </AskSnoozeWritesProvider>
       </article>
     );
   const foot =
@@ -386,11 +449,14 @@ export function OpenedRecord({
     ...(recipient === undefined ? [] : [`${recipient.kind}:${recipient.id}`]),
   ]);
   const people = named.actors.filter((actor) => !known.has(`${actor.kind}:${actor.id}`));
-  const expandedFold = expanded && layout.folded.length > 0;
+  // The fold stands where it holds a reply or names one not read yet, and while it is open it
+  // draws the replies in place of the list under it.
+  const expandedFold = expanded && (layout.folded.length > 0 || earlier !== undefined);
   const fold = (
     <EarlierReplies
       controlClassName={THREADS_CONTROL_START}
       count={layout.folded.length}
+      earlier={earlier}
       onToggle={() => setExpanded((value) => !value)}
       open={expanded}
       replies={(id) => (
@@ -452,7 +518,7 @@ export function OpenedRecord({
       >
         <ThreadHead
           controlHeight={POINTER_HEIGHT}
-          count={record.replies.length}
+          count={record.replies.length + record.earlier}
           onOrderChange={setOrder}
           order={order}
         />

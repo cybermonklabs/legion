@@ -268,7 +268,13 @@ test("ROW-7 to ROW-10 and CR-23: one name, the ask card's avatars, then +N, repl
     },
     id: agent.session_id,
   }));
-  const crowded = { ...shown, writes: [...shown.writes, ...extra] };
+  // A row names the thread's authors (`ThreadRecord.authors`, S9), each writer once, so the
+  // crowded record's writers are among its authors as well as its writes.
+  const crowded = {
+    ...shown,
+    authors: [...shown.authors, ...extra.map((write) => write.author)],
+    writes: [...shown.writes, ...extra],
+  };
   const base = issueDetails().artifacts?.[0];
   if (base === undefined) throw new Error("No document fixture.");
   const name = "weekend-docket-2026-11-07.md";

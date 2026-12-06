@@ -16,8 +16,18 @@ import { isViewer } from "../../refs/actor";
 import { EVENTS_PAGE } from "./thread-reads";
 import type { ThreadRecord } from "./thread-records";
 
-/** What the count of one record reads of it. */
-export type MarkedRecord = Pick<ThreadRecord, "thread" | "threadWriters" | "waitsOn" | "writes">;
+/** What the count of one record reads of it: with `earlier` and `replies`, how many of its
+ *  replies its read did not carry and the oldest reply it holds (dispatch://INFRA-6935, S9). */
+export type MarkedRecord = Pick<ThreadRecord, "thread" | "threadWriters" | "waitsOn" | "writes"> &
+  Partial<Pick<ThreadRecord, "earlier" | "replies">>;
+
+/** Whether `entries`, the writes of `record` counted unread, may miss older ones the record's
+ *  read did not carry: a page row in its rows' form holds the newest replies alone (S9), so where
+ *  the oldest reply it holds is unread, a reply before it can be too, and the count says `N+`. */
+function missesEarlier(record: MarkedRecord, entries: readonly string[]): boolean {
+  const oldest = record.replies?.[0]?.id;
+  return (record.earlier ?? 0) > 0 && oldest !== undefined && entries.includes(oldest);
+}
 
 /** The reads the count is read from. */
 export interface MarkReads {
@@ -92,7 +102,7 @@ function markedWrites(record: MarkedRecord, reads: MarkReads): MarkedWrites {
         (write) => !isViewer(write.author, reader) && compareTimestamps(write.at, through) > 0
       )
       .map((write) => write.id);
-    return { entries, more: false };
+    return { entries, more: missesEarlier(record, entries) };
   }
   const lastRead = stateForIssue(reads.state, reads.issueKey).last_read_seq;
   const first = reads.events.pages[0] ?? [];
@@ -111,7 +121,12 @@ function markedWrites(record: MarkedRecord, reads: MarkReads): MarkedWrites {
   }
   if (entries.length === 0) return NO_WRITES;
   const oldest = first.at(-1)?.seq ?? 0;
-  return { entries, more: first.length >= EVENTS_PAGE && oldest > lastRead && oldest > 1 };
+  return {
+    entries,
+    more:
+      (first.length >= EVENTS_PAGE && oldest > lastRead && oldest > 1) ||
+      missesEarlier(record, entries),
+  };
 }
 
 /** The mark the row of `record` draws, or undefined where it counts no write (R7): the number of

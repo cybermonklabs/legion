@@ -43,7 +43,7 @@ import { type DocumentOwner, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
-import { EarlierReplies } from "../threads/EarlierReplies";
+import { type EarlierPages, EarlierReplies } from "../threads/EarlierReplies";
 import { ThreadHead } from "../threads/ThreadHead";
 import { threadLayout } from "../threads/thread-layout";
 import type { ThreadOrder } from "../threads/thread-order";
@@ -181,6 +181,13 @@ interface ReplyPress extends AskPress {
 /** AskCard owns the `["ask-thread", ask.id]` query, initializing it from an Inbox row when
  *  available; every card renders the shared thread without a duplicate read. */
 export type AskThreadQuery = UseQueryResult<AskRead, Error>;
+
+/** The earlier pages of a thread read a page at a time (`AskCardProps.repliesPage`;
+ *  dispatch://INFRA-6935, S10): the replies the reader's presses have read, oldest first, each
+ *  older than every reply `thread` holds, and how many stand before them (`EarlierPages`). */
+export interface AskThreadEarlier extends EarlierPages {
+  readonly replies: readonly CommentWithTrees[];
+}
 
 /** The draft a file pasted or dropped into a reply joins: the ask's (`reply-drafts.ts`), with
  *  whether the ask took a reply as a settled ask at the paste, which the text it adds records
@@ -554,6 +561,11 @@ export interface AskThreadProps {
   unread?: ReadonlySet<string>;
   /** What the thread is on, which each reply's head names (`ThreadOn`): the Inbox's alone. */
   threadOn?: OpenAskOwner | null;
+  /** The earlier pages of a thread the card reads a page at a time (`AskThreadEarlier`): their
+   *  replies stand before the ones `thread` holds, the head counts every reply, and the fold
+   *  names every earlier reply, read or not. Absent, `thread` holds every reply, as on every host
+   *  but Threads' opened record. */
+  earlier?: AskThreadEarlier;
 }
 
 /**
@@ -588,8 +600,12 @@ export function AskThread({
   onOrderChange,
   unread,
   threadOn,
+  earlier,
 }: AskThreadProps): ReactNode {
-  const replies = thread.data?.replies ?? [];
+  const replies =
+    earlier === undefined
+      ? (thread.data?.replies ?? [])
+      : [...earlier.replies, ...(thread.data?.replies ?? [])];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
   const { composerFirst, folded, foldedUnread, shown } = threadLayout({
     collapse: true,
@@ -625,6 +641,7 @@ export function AskThread({
   const fold = (
     <EarlierReplies
       count={folded.length}
+      earlier={earlier}
       onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
       replies={(id) => (
@@ -761,7 +778,11 @@ export function AskThread({
       {/* The one thread head every thread of the app draws (`threads/ThreadHead.tsx`): a reply
           thread and an agent message thread in the Inbox draw this same one (the design's Part
           2, 10.3 row 2). */}
-      <ThreadHead count={replies.length} onOrderChange={onOrderChange} order={order} />
+      <ThreadHead
+        count={replies.length + (earlier?.count ?? 0)}
+        onOrderChange={onOrderChange}
+        order={order}
+      />
       {/* Three slots, so a change of order moves the ends and leaves the replies where they
           are: the box the reader writes in sits next to the newest message, the fold over the
           earlier replies furthest from it. */}

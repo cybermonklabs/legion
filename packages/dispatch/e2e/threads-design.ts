@@ -202,6 +202,7 @@ import {
   expect,
   type Locator,
   type Page,
+  type Request,
   type Response,
   type TestInfo,
 } from "@playwright/test";
@@ -246,7 +247,13 @@ import { issuePage, viewportAt } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { pressThreads, readAs } from "./issue-page-threads";
 import { expandedState, settledState, settledValue } from "./settled";
-import { type ApiRequests, expectLoadSettled, type RouteCount, watchApiRequests } from "./traffic";
+import {
+  type ApiRequests,
+  apiRoute,
+  expectLoadSettled,
+  type RouteCount,
+  watchApiRequests,
+} from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -1101,19 +1108,75 @@ async function expectOwnScroll(
 // The cost of a cold load
 // =============================================================================================
 
-/** What one cold load cost: its requests under `/api/`, the bytes of the JSON they answered, and
- *  the reads of one thread each it sent. */
-export interface LoadCost {
+/** One request of a cold load under `/api/`: its path and query as sent, its route
+ *  (`apiRoute`), and the bytes of the JSON it answered, 0 for an answer that is not JSON. */
+export interface LoadRead {
+  readonly bytes: number;
+  readonly path: string;
+  readonly route: string;
+}
+
+/** What a set of a cold load's requests cost: how many there were, by route, and the bytes of
+ *  the JSON they answered. */
+export interface ReadsCost {
   readonly byRoute: readonly RouteCount[];
   readonly jsonBytes: number;
+  readonly requests: number;
+}
+
+/** What one cold load cost: its requests under `/api/`, the bytes of the JSON they answered, and
+ *  the reads of one thread each it sent; and of them, Threads' own reads (`own`), which R40's
+ *  bound counts, and every other read with its bytes (`others`), which it does not. */
+export interface LoadCost extends ReadsCost {
+  /** Threads' own reads, as INFRA-5704's R15 lists them (`isThreadsOwnRead`). */
+  readonly own: ReadsCost;
+  /** Every other read of the load, in the order the page sent them, with its bytes: the page's
+   *  whole-list outline reads (`useOutlineReads`), the shell's and the like. The whole page's
+   *  first load is part N's (dispatch://INFRA-3940, decision 465 (3) of
+   *  dispatch://INFRA-1196/artifact/part-decisions-md), so a row prints them and counts none
+   *  (dispatch://INFRA-6935/comment/bd3980fa-e207-442a-8c3a-843b42881dbf). */
+  readonly others: readonly LoadRead[];
   /** The requests that read one thread by its id: a comment, a message or an ask. */
   readonly perThread: readonly string[];
-  readonly requests: number;
 }
 
 /** The routes that read one thread by its id. */
 const PER_THREAD =
   /^\/api\/v1\/(comments|asks|messages)\/:id$|^\/api\/v1\/issues\/:id\/messages\/:id$/;
+
+/** The three thread page routes; a page read names its `order` (the outline's whole-list reads
+ *  of the same routes name none). */
+const THREAD_PAGES = /^\/api\/v1\/issues\/:id\/(comments|messages|asks)$/;
+
+/** The routes of Threads' own reads that are Threads' whatever their query: the opened record's
+ *  reads and R12's lookups (one thread by its id), the reference names, R7's events, and
+ *  `me/replies` and `me/state`, which Threads reads where the page does not hold them. */
+const THREADS_OWN =
+  /^\/api\/v1\/(comments|asks|messages)\/:id$|^\/api\/v1\/reference-targets$|^\/api\/v1\/issues\/:id\/events$|^\/api\/v1\/me\/(replies|state)$/;
+
+/** Whether `read` is one of Threads' own reads, as INFRA-5704's R15 lists them: the three thread
+ *  pages, the opened record's reads, the reference names, R7's events, and `me/replies` and
+ *  `me/state` (R40; dispatch://INFRA-6935/comment/bd3980fa-e207-442a-8c3a-843b42881dbf). */
+function isThreadsOwnRead(read: LoadRead): boolean {
+  if (THREADS_OWN.test(read.route)) return true;
+  return (
+    THREAD_PAGES.test(read.route) &&
+    new URL(read.path, "http://threads.test").searchParams.has("order")
+  );
+}
+
+/** What `reads` cost together. */
+function readsCost(reads: readonly LoadRead[]): ReadsCost {
+  const counts = new Map<string, number>();
+  for (const read of reads) counts.set(read.route, (counts.get(read.route) ?? 0) + 1);
+  return {
+    byRoute: [...counts]
+      .map(([route, count]) => ({ count, route }))
+      .sort((a, b) => b.count - a.count || a.route.localeCompare(b.route)),
+    jsonBytes: reads.reduce((sum, read) => sum + read.bytes, 0),
+    requests: reads.length,
+  };
+}
 
 /** Opens `path` in a context of its own, cold, signed in as the reader with the new page on, at
  *  `width` (1440 px where none is named), and answers what the load cost once `ready` holds and
@@ -1129,12 +1192,19 @@ export async function coldLoad(
     await withIssuePage(context, READER);
     const page = await context.newPage();
     const traffic: ApiRequests = watchApiRequests(page);
-    const bodies: Promise<number>[] = [];
+    // Each request under `/api/` in the order the page sent it, and the bytes of the JSON each
+    // answered, so every read is named with its own bytes.
+    const sent: Request[] = [];
+    const bodies = new Map<Request, Promise<number>>();
+    page.on("request", (request: Request) => {
+      if (new URL(request.url()).pathname.startsWith("/api/")) sent.push(request);
+    });
     page.on("response", (response: Response) => {
       const url = new URL(response.url());
       const type = response.headers()["content-type"] ?? "";
       if (!url.pathname.startsWith("/api/") || !type.includes("json")) return;
-      bodies.push(
+      bodies.set(
+        response.request(),
         response.body().then(
           (body) => body.length,
           () => 0
@@ -1144,14 +1214,21 @@ export async function coldLoad(
     await gotoThreads(page, path);
     await ready(page);
     await expectLoadSettled(traffic);
-    const lengths = await Promise.all(bodies);
+    const reads = await Promise.all(
+      sent.map(async (request): Promise<LoadRead> => {
+        const url = new URL(request.url());
+        return {
+          bytes: (await bodies.get(request)) ?? 0,
+          path: `${url.pathname}${url.search}`,
+          route: apiRoute(url.pathname),
+        };
+      })
+    );
     return {
-      byRoute: traffic.byRoute(),
-      jsonBytes: lengths.reduce((sum, length) => sum + length, 0),
-      perThread: traffic.requests
-        .filter((request) => PER_THREAD.test(request.route))
-        .map((request) => request.path),
-      requests: traffic.total(),
+      ...readsCost(reads),
+      others: reads.filter((read) => !isThreadsOwnRead(read)),
+      own: readsCost(reads.filter(isThreadsOwnRead)),
+      perThread: reads.filter((read) => PER_THREAD.test(read.route)).map((read) => read.path),
     };
   } finally {
     await context.close();

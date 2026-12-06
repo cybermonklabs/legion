@@ -1,11 +1,12 @@
 import { type ReactNode, useContext, useId, useState } from "react";
 
-import type { DeclineAskInput, WriteBounds } from "../../api/client";
+import type { DeclineAskInput, ReplyPageQuery, WriteBounds } from "../../api/client";
 import type {
   AnswerAskInput,
   Ask,
   AskRead,
   Comment,
+  CommentWithTrees,
   CreateCommentInput,
   OpenAskOwner,
 } from "../../api/types";
@@ -21,11 +22,12 @@ import type { PictureRuns } from "../refs/DispatchPicture";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { type ReferenceStyle, ReferenceStyleContext } from "../refs/reference-style";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
+import { useEarlierReplyPages } from "../threads/reply-pages";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { type AskCardHead, AskFrameHead } from "./AskFrameHead";
 import { AskRecipients } from "./AskRecipients";
-import { AskThread, askUploadOwner } from "./AskThread";
+import { AskThread, type AskThreadEarlier, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
@@ -58,7 +60,7 @@ export interface AskCardProps {
   answerAsk?: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>;
   declineAsk?: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
   /** Reply-thread fetch/write seams for tests; default to the real API. */
-  getAskThread?: (id: string) => Promise<AskRead>;
+  getAskThread?: (id: string, page?: ReplyPageQuery) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for the first card render. */
   initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
@@ -130,6 +132,13 @@ export interface AskCardProps {
    *  the card draws neither its own Change answer nor its earlier answers' fold, which the
    *  record holds. Every other host draws none. */
   record?: ReactNode;
+  /** The page the card's thread reads its replies in (dispatch://INFRA-6935, S10; the
+   *  architect's ruling dispatch://INFRA-6935/comment/93ab8745-d00b-4586-94f0-44693e6985f2):
+   *  unset, the card reads every reply, as every host of today reads it; set, it reads the newest
+   *  `repliesPage` of them, its fold names every earlier reply, read or not, and each press of the
+   *  control over the replies not yet read reads `repliesPage` more. Threads' opened record alone
+   *  sets it, to 200 (`threads/reply-pages.ts`). */
+  repliesPage?: number;
 }
 
 /**
@@ -195,6 +204,7 @@ function AskCardContent({
   questionTestId,
   pictureRuns,
   record,
+  repliesPage,
 }: AskCardProps): ReactNode {
   const form = useAskAnswerForm({
     answer,
@@ -207,9 +217,29 @@ function AskCardContent({
     initiallySelected: initialSelected,
     onAnswered,
     onChangeClosed,
+    repliesPage,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
+  // The earlier pages of a paged thread, each read on the reader's press, none without
+  // `repliesPage` (`useEarlierReplyPages` reads nothing without a first page).
+  const pages = useEarlierReplyPages<CommentWithTrees>(
+    repliesPage === undefined ? undefined : threadQuery.data,
+    (before) => ({
+      queryFn: () => getThread(ask.id, { replies_before: before, replies_limit: repliesPage }),
+      queryKey: ["ask-thread", ask.id, "replies", repliesPage, before],
+      staleTime: Number.POSITIVE_INFINITY,
+    })
+  );
+  const earlier: AskThreadEarlier | undefined =
+    repliesPage === undefined
+      ? undefined
+      : {
+          count: pages.remaining,
+          onRead: pages.read,
+          reading: pages.reading,
+          replies: pages.replies,
+        };
   const [referencesOpen, setReferencesOpen] = useState(false);
   // One page can host the same ask twice (a decision block and the margin sheet), so the
   // panel each control names is this instance's.
@@ -262,7 +292,10 @@ function AskCardContent({
     newestShownAt: answerIsNewest ? recordedAnswer?.at : newestReply?.created_at,
     owner: askRepliesOwner(displayedAsk),
     threadId: displayedAsk.id,
-    writes: threadQuery.data?.replies ?? undefined,
+    writes:
+      earlier === undefined
+        ? (threadQuery.data?.replies ?? undefined)
+        : [...earlier.replies, ...(threadQuery.data?.replies ?? [])],
   });
   const markNewest = threadRead.ref;
   const unreadReplies = unread ?? threadRead.unread;
@@ -335,6 +368,7 @@ function AskCardContent({
         ask={currentAsk}
         createReply={reply}
         currentReplyId={currentReplyId}
+        earlier={earlier}
         embedded={completed === null}
         markNewest={answerIsNewest ? undefined : markNewest}
         onOrderChange={setThreadOrder}

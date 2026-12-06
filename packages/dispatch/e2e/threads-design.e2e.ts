@@ -448,7 +448,7 @@ test("an 880-thread issue and an 858-entry thread load within 40 requests and 2 
     await expect(threadRows(page), "the list draws one page of rows").toHaveCount(PAGE_ROWS);
   });
   console.log(
-    `cold list: ${list.requests} requests, ${list.jsonBytes} bytes of JSON, by route ${JSON.stringify(list.byRoute)}`
+    `cold list: Threads' own ${list.own.requests} requests, ${list.own.jsonBytes} bytes of JSON, by route ${JSON.stringify(list.own.byRoute)}; uncounted ${JSON.stringify(list.others)}`
   );
   const record = await coldLoad(
     browser,
@@ -462,17 +462,20 @@ test("an 880-thread issue and an 858-entry thread load within 40 requests and 2 
     }
   );
   console.log(
-    `cold thread: ${record.requests} requests, ${record.jsonBytes} bytes of JSON, by route ${JSON.stringify(record.byRoute)}`
+    `cold thread: Threads' own ${record.own.requests} requests, ${record.own.jsonBytes} bytes of JSON, by route ${JSON.stringify(record.own.byRoute)}; uncounted ${JSON.stringify(record.others)}`
   );
+  // R40's bound counts Threads' own reads as INFRA-5704's R15 lists them; every other read of the
+  // page is printed above with its bytes and not counted (part N's, decision 465 (3);
+  // dispatch://INFRA-6935/comment/bd3980fa-e207-442a-8c3a-843b42881dbf).
   for (const [what, cost] of [
-    ["the list", list],
-    ["the thread", record],
+    ["the list", list.own],
+    ["the thread", record.own],
   ] as const) {
     expect
-      .soft(cost.requests, `${what}'s cold load: requests under /api/`)
+      .soft(cost.requests, `${what}'s cold load: Threads' own requests under /api/`)
       .toBeLessThanOrEqual(COLD_LOAD_REQUESTS);
     expect
-      .soft(cost.jsonBytes, `${what}'s cold load: bytes of JSON`)
+      .soft(cost.jsonBytes, `${what}'s cold load: bytes of JSON of Threads' own reads`)
       .toBeLessThanOrEqual(COLD_LOAD_JSON_BYTES);
     expect
       .soft(

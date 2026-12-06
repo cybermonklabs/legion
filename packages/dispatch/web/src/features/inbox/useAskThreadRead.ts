@@ -1,6 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef } from "react";
 
+import type { ReplyPageQuery } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead, InboxRow } from "../../api/types";
 import type { AskThreadQuery } from "./AskThread";
@@ -47,11 +48,17 @@ interface UseAskThreadReadOptions {
   /** Whether the thread is read at all (`GET /api/v1/asks/{id}`). Default `true`; a host that
    *  draws no thread and sends no such read turns it off (`useAskAnswerForm`'s `readThread`). */
   readonly enabled?: boolean;
-  readonly getAskThread: (id: string) => Promise<AskRead>;
+  readonly getAskThread: (id: string, page?: ReplyPageQuery) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for the first render. */
   readonly initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
   readonly initialThreadUpdatedAt?: number;
+  /** The page the thread's replies are read in (dispatch://INFRA-6935, S10): unset, the read
+   *  answers every reply under `["ask-thread", id]`, as every host of the card reads it; set, it
+   *  answers the newest `repliesPage` of them under `["ask-thread", id, "replies", repliesPage]`,
+   *  with how many stand before them, which Threads' opened record alone reads, and seeds from no
+   *  `initialThread`. */
+  readonly repliesPage?: number;
 }
 
 /**
@@ -67,12 +74,19 @@ export function useAskThreadRead({
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
+  repliesPage,
 }: UseAskThreadReadOptions): AskThreadQuery {
   const queryClient = useQueryClient();
+  const threadKey =
+    repliesPage === undefined
+      ? ["ask-thread", ask.id]
+      : ["ask-thread", ask.id, "replies", repliesPage];
+  // A paged read is the card's own, which no Inbox snapshot seeds.
+  const seed = repliesPage === undefined ? initialThread : undefined;
   // A thread invalidated while its Inbox snapshot was in flight bypasses that snapshot, and so
   // does every thread on an issue whose claim or route moved while it was in flight.
   const refreshInitialThread =
-    initialThread !== undefined && hasPendingAskThreadInvalidation(queryClient, ask);
+    seed !== undefined && hasPendingAskThreadInvalidation(queryClient, ask);
   // A view that reads this thread with no seed (the reading column's thread, `ThreadPane`) may
   // already have a read of it out, asked at a time this host cannot know: perhaps before the
   // Inbox read the seed comes from, so that it answers an older thread - the ask still open, say,
@@ -81,9 +95,9 @@ export function useAskThreadRead({
   // compare of their ages. So the host notes on its first render, before `useQuery` puts the seed
   // in, whether it seeds over such a read, and if it does, puts the seed over that read as every
   // write goes over the reads still out (`replaceQueryData`).
-  const threadBeforeSeed = queryClient.getQueryState(["ask-thread", ask.id]);
+  const threadBeforeSeed = queryClient.getQueryState(threadKey);
   const seedsOverRead = useRef(
-    initialThread !== undefined &&
+    seed !== undefined &&
       !refreshInitialThread &&
       threadBeforeSeed !== undefined &&
       threadBeforeSeed.data === undefined &&
@@ -91,10 +105,13 @@ export function useAskThreadRead({
   );
   const threadQuery = useQuery<AskRead, Error>({
     enabled,
-    initialData: refreshInitialThread ? undefined : initialThread,
+    initialData: refreshInitialThread ? undefined : seed,
     initialDataUpdatedAt: refreshInitialThread ? undefined : initialThreadUpdatedAt,
-    queryKey: ["ask-thread", ask.id],
-    queryFn: () => getAskThread(ask.id),
+    queryKey: threadKey,
+    queryFn: () =>
+      repliesPage === undefined
+        ? getAskThread(ask.id)
+        : getAskThread(ask.id, { replies_limit: repliesPage }),
     staleTime: Number.POSITIVE_INFINITY,
   });
   // In a layout effect, so that no answer from the network lands between the commit that drew the

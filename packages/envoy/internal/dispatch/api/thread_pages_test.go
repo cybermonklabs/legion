@@ -22,6 +22,7 @@ func TestThreadPageRefusesAQueryItCannotAnswerExactly(t *testing.T) {
 		author = "one non-empty login or session ID"
 		search = "one non-empty search of at most 1000 characters"
 		dir    = "one value: asc or desc"
+		rows   = "one value: row"
 	)
 	must := func(key, values string) string { return key + " must be " + values }
 	absent := func(key, values string) string {
@@ -50,6 +51,8 @@ func TestThreadPageRefusesAQueryItCannotAnswerExactly(t *testing.T) {
 		{"order=activity&q=" + strings.Repeat("a", 1001), must("q", search)},
 		{"dir=asc", absent("dir", dir)}, {"order=activity&dir=", must("dir", dir)},
 		{"order=started&dir=up", must("dir", dir)}, {"order=activity&dir=asc&dir=asc", must("dir", dir)},
+		{"replies=row", absent("replies", rows)}, {"order=activity&replies=", must("replies", rows)},
+		{"order=activity&replies=rows", must("replies", rows)}, {"order=activity&replies=row&replies=row", must("replies", rows)},
 	}
 	for _, route := range []struct{ name, person, narrow, values string }{
 		{"comments", "one value: in", "on_text", "one value: true or false"},

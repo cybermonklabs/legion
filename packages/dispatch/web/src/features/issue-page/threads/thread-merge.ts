@@ -82,10 +82,13 @@ export function mergeThreads({
   if (routes.some((pages) => pages.length === 0)) {
     return { count: 0, left: 0, refill: [], rows: [] };
   }
+  // A record is kept by its authors, every author of its thread where a page row in its rows'
+  // form names them (dispatch://INFRA-6935, S9), so a thread the reader wrote in long ago is kept
+  // though the row holds its newest replies alone.
   const kept = (record: ThreadRecord) =>
-    (mine === undefined || record.writes.some((write) => isViewer(write.author, mine))) &&
+    (mine === undefined || record.authors.some((author) => isViewer(author, mine))) &&
     (person === undefined ||
-      record.writes.some((write) => write.author.id.toLowerCase() === person.toLowerCase()));
+      record.authors.some((author) => author.id.toLowerCase() === person.toLowerCase()));
   // A thread that a write moved while its route was paged can stand on two pages: it is drawn
   // once, as its newest activity stands, at that place in the list's order.
   const newest = new Map<string, Row>();

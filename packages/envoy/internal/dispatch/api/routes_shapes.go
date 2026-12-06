@@ -135,6 +135,22 @@ type asOfQuery struct {
 	AsOf string `query:"as_of"`
 }
 
+// threadReadQuery is the query of the three reads of one thread, GET /api/v1/comments/{id}, GET
+// /api/v1/messages/{id} and GET /api/v1/asks/{id}: the page of the replies a read answers in
+// place of every reply (replyWindow, parseReplyWindow; dispatch://INFRA-6935, S10), and as_of.
+type threadReadQuery struct {
+	// RepliesLimit, 1 to contracts.MaxReplyPageLimit, answers the thread's newest replies up to
+	// it in place of every reply, with how many stand before them.
+	RepliesLimit int `query:"replies_limit"`
+	// RepliesBefore is the replies_before an earlier page answered, the position of its oldest
+	// reply: the page then holds the replies before it. It requires RepliesLimit.
+	RepliesBefore string `query:"replies_before"`
+	// AsOf is the cut the route answers as of (asOfQuery). With RepliesLimit or RepliesBefore it
+	// is 400 AS_OF_NOT_SERVED: a page of a thread's replies is answered at the present only
+	// (replyWindowOf).
+	AsOf string `query:"as_of"`
+}
+
 // projectArtifactsQuery is GET /api/v1/projects/{key}/artifacts's query.
 type projectArtifactsQuery struct {
 	// Unlinked, `true`, lists only the project's documents that belong to no issue.
@@ -585,6 +601,9 @@ type issueAsksQuery struct {
 	Dir string `query:"dir" enum:"asc,desc"`
 	// Kind keeps the asks of the kinds it names, given once for each kind.
 	Kind []string `query:"kind" enum:"question,approval,decision"`
+	// Replies, `row`, answers each thread in its row's form: its newest replies alone, with
+	// reply_count and authors (threadRowSummary).
+	Replies string `query:"replies" enum:"row"`
 	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
 	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
 	AsOf string `query:"as_of"`
@@ -691,6 +710,9 @@ type issueCommentsQuery struct {
 	Dir string `query:"dir" enum:"asc,desc"`
 	// OnText, `true`, keeps the threads on text; `false` keeps the others.
 	OnText string `query:"on_text" enum:"true,false"`
+	// Replies, `row`, answers each thread in its row's form: its newest replies alone, with
+	// reply_count and authors (threadRowSummary).
+	Replies string `query:"replies" enum:"row"`
 	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
 	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
 	AsOf string `query:"as_of"`
@@ -717,6 +739,9 @@ type issueMessagesQuery struct {
 	// Target, `agent`, keeps the threads whose root targets an agent; `none` keeps the threads
 	// whose root targets nobody.
 	Target string `query:"target" enum:"agent,none"`
+	// Replies, `row`, answers each thread in its row's form: its newest replies alone, with
+	// reply_count and authors (threadRowSummary).
+	Replies string `query:"replies" enum:"row"`
 	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
 	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
 	AsOf string `query:"as_of"`

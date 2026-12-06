@@ -119,14 +119,10 @@ export function threadRow(record: ThreadRecord, names: RowNames): RowText {
       break;
     }
   }
-  const actors: Actor[] = [];
-  const identities = new Set<string>();
-  for (const write of record.writes) {
-    const identity = `${write.author.kind}:${write.author.id}`;
-    if (identities.has(identity)) continue;
-    identities.add(identity);
-    actors.push(write.author);
-  }
+  // Every author of the record, by kind and id in the order of first write: from a page row in
+  // its rows' form, every author of the thread, which the row holds the newest replies of alone
+  // (dispatch://INFRA-6935, S9).
+  const actors = record.authors;
   return {
     activity: record.lastActivity,
     actors,
@@ -134,7 +130,7 @@ export function threadRow(record: ThreadRecord, names: RowNames): RowText {
     glyph,
     kind,
     people: actors.map((actor) => nameOf(actor, names)),
-    replies: record.replies.length,
+    replies: record.replies.length + record.earlier,
     state,
     urgency,
     waiting,

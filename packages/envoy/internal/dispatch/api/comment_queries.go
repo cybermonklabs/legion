@@ -215,7 +215,9 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner, paged bo
 // one count never share a validator. An issue's key alone does not name it, since a new issue
 // takes the key of one gone (answerCommentList), so its created_at is written beside the key as
 // eventFeedETag writes it. A page hashes its parameters and the block index's stand; the
-// parameters a page took before order=started (threadPage.shaped) hash only when one is given.
+// parameters a page took before order=started (threadPage.shaped) hash only when one is given,
+// and replies=row, which answers each row in its own form, only when it is given, so a page read
+// without it keeps the validator it had.
 func (s *server) commentListETag(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n",
@@ -229,6 +231,9 @@ func (s *server) commentListETag(owner owner, artifactFilter string, basis comme
 			page.limit, before, page.author, page.person)
 		if page.shaped() {
 			_, _ = fmt.Fprintf(hash, "started=%t\nasc=%t\nq=%q\non_text=%q\n", page.started, page.asc, page.q, page.narrow)
+		}
+		if page.rows {
+			_, _ = fmt.Fprint(hash, "replies=row\n")
 		}
 		_, _ = fmt.Fprintf(hash, "blocks=%q\n", basis.blocks)
 	}
@@ -291,10 +296,13 @@ func commentHasOwner(comment model.Comment, owner owner) bool {
 }
 
 // commentRead is the body GET /api/v1/comments/{id} answers, and the read GET
-// /api/v2/comments/{id} builds its own answer from (readCommentThread, getCommentV2).
+// /api/v2/comments/{id} builds its own answer from (readCommentThread, getCommentV2). Under
+// ?replies_limit= GET /api/v1/comments/{id} answers a page of the replies with what the page
+// answers beside them (replyWindowAnswer), which no other read carries.
 type commentRead struct {
 	Comment shapedComment   `json:"comment"`
 	Replies []shapedComment `json:"replies"`
+	replyWindowAnswer
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
@@ -305,7 +313,11 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r))
+	window, ok := s.replyWindowOf(w, r)
+	if !ok {
+		return
+	}
+	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r), window)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -318,8 +330,10 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 // anchorBlockDeletedOf, read with the comment's own row), and every comment replying to it, as
 // who may see them, as GET /api/v1/comments/{id} and GET /api/v2/comments/{id} both read it; a
 // comment that does not exist is pgx.ErrNoRows. At a cut the read reads no block index, which
-// a read there may not read (asof.CutReadTables), and leaves block_deleted out.
-func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, error) {
+// a read there may not read (asof.CutReadTables), and leaves block_deleted out. Under window,
+// which GET /api/v1/comments/{id} alone passes and never at a cut (replyWindowOf), the replies
+// are the window's page of them (readReplyWindow).
+func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, trees bool, window *replyWindow) (commentRead, error) {
 	_, atCut := asof.CutFrom(ctx)
 	var comment model.Comment
 	var err error
@@ -338,11 +352,17 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	if err != nil {
 		return commentRead{}, err
 	}
-	query := focusedReplyChainQuery
+	query, entriesQuery := focusedReplyChainQuery, focusedReplyChainEntriesQuery
 	if comment.ReplyTo == nil && comment.AskID == nil {
-		query = fmt.Sprintf(replyChainQuery, "reply_to")
+		query, entriesQuery = fmt.Sprintf(replyChainQuery, "reply_to"), fmt.Sprintf(replyChainEntriesQuery, "reply_to")
 	}
-	replies, err := s.readReplyChain(ctx, s.deps.Store.Pool, who, query, comment.ID)
+	var replies []model.Comment
+	var page replyWindowAnswer
+	if window == nil {
+		replies, err = s.readReplyChain(ctx, s.deps.Store.Pool, who, query, comment.ID)
+	} else {
+		replies, page, err = s.readReplyWindow(ctx, s.deps.Store.Pool, who, entriesQuery, comment.ID, *window)
+	}
 	if err != nil {
 		return commentRead{}, err
 	}
@@ -373,7 +393,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		}
 	}
 	reader := s.readDisplayTrees(ctx, trees)
-	read := commentRead{Replies: shapedComments(replies, reader)}
+	read := commentRead{Replies: shapedComments(replies, reader), replyWindowAnswer: page}
 	read.Comment.Comment = comments[0]
 	read.Comment.shape(reader)
 	reader.resolve()

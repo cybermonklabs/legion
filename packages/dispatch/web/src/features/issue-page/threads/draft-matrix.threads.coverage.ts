@@ -114,7 +114,10 @@ export const coverage: readonly CoverageEntry[] = [
     "EarlierReplies | CommentBox | conditional | (open && !repliesBeforeControl) ? …",
     folded
   ),
-  ...answers("EarlierReplies | CommentBox | early return | if (count === 0) return …", folded),
+  ...answers(
+    "EarlierReplies | CommentBox | early return | if (count + notRead === 0) return …",
+    folded
+  ),
 
   ...answers(
     'OpenedRecord | CommentEditBox | early return | if (record.kind === "ask") return …',
@@ -151,7 +154,10 @@ export const coverage: readonly CoverageEntry[] = [
     "EarlierReplies | CommentEditBox | conditional | (open && !repliesBeforeControl) ? …",
     folded
   ),
-  ...answers("EarlierReplies | CommentEditBox | early return | if (count === 0) return …", folded),
+  ...answers(
+    "EarlierReplies | CommentEditBox | early return | if (count + notRead === 0) return …",
+    folded
+  ),
 
   ...answers("ThreadsView | OpenedRecord | key | <OpenedRecord key={opened.id}>", ...everyBox),
   ...answers(

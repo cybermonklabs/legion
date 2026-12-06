@@ -15,6 +15,7 @@ import {
   ApiError,
   apiErrorMessage,
   isSpecFormRefusal,
+  type ReplyPageQuery,
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
@@ -73,7 +74,7 @@ interface UseAskAnswerFormOptions {
     input: CreateCommentInput,
     bounds: WriteBounds
   ) => Promise<Comment>;
-  getAskThread: (id: string) => Promise<AskRead>;
+  getAskThread: (id: string, page?: ReplyPageQuery) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for this card's first render. */
   initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
@@ -99,6 +100,9 @@ interface UseAskAnswerFormOptions {
    *  thread and sends no such read turns it off, and the form then draws from the ask it is
    *  handed and the answers it records. */
   readThread?: boolean;
+  /** The page the thread's replies are read in (`useAskThreadRead`'s `repliesPage`): unset, every
+   *  reply, as every card reads them; Threads' opened record alone pages them. */
+  repliesPage?: number;
 }
 
 /** A failed answer, as the card shows it. */
@@ -349,6 +353,7 @@ export function useAskAnswerForm({
   onAnswered,
   onChangeClosed,
   readThread = true,
+  repliesPage,
   takeInitialChangeFocus,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
@@ -415,6 +420,7 @@ export function useAskAnswerForm({
     getAskThread,
     initialThread,
     initialThreadUpdatedAt,
+    repliesPage,
   });
   const edits = threadQuery.data?.edits ?? [];
   const answers = threadQuery.data?.answers ?? [];
