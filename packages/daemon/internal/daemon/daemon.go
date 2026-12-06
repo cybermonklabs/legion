@@ -1829,23 +1829,27 @@ func (p plan) backgroundHoldNotice(ctx context.Context, held supervise.Claim, no
 
 // backgroundHoldMessage is the plain body of the holder's notice. It names the held task by its
 // role, phase and issue and the work by its known kinds, never by a claim token, and dates the
-// hold by the time of the report that opened its episode. It gives no command to stop work: the
-// message keeps the role-message lifecycle (outbox.roleMessage), so it can arrive after the hold
-// has ended, and it says only what ends the wait.
+// hold by the time of the report that opened its episode, with that time's whole fraction, so the
+// body names that report's own time rather than the second it fell in. It gives no command to stop
+// work: the message keeps the role-message lifecycle (outbox.roleMessage), so it can arrive after
+// the hold has ended, and it says only what ends the wait.
 func backgroundHoldMessage(held supervise.Claim, notice supervise.BackgroundHoldNotice) string {
 	kinds := "no known kind reported"
 	if len(notice.Kinds) > 0 {
 		kinds = strings.Join(notice.Kinds, ", ")
 	}
-	since := notice.Since.UTC().Format(time.RFC3339)
-	hold := fmt.Sprintf("Your background work (%s) holds the %s's %s task of %s since %s.",
-		kinds, held.Role, notice.Phase, held.Issue, since)
+	since := notice.Since.UTC().Format(time.RFC3339Nano)
 	if notice.Self {
-		hold = fmt.Sprintf("Your own background work (%s) holds your own %s task of %s since %s.",
+		return fmt.Sprintf("Your own background work (%s) holds your own %s task of %s since %s. "+backgroundHoldEnds,
 			kinds, notice.Phase, held.Issue, since)
 	}
-	return hold + " The daemon sends that task once this work is finished or stopped and a turn of yours has ended."
+	return fmt.Sprintf("Your background work (%s) holds the %s's %s task of %s since %s. "+backgroundHoldEnds,
+		kinds, held.Role, notice.Phase, held.Issue, since)
 }
+
+// backgroundHoldEnds is the sentence every holder's notice ends with: what ends the wait, and no
+// command to stop anything (backgroundHoldMessage).
+const backgroundHoldEnds = "The daemon sends that task once this work is finished or stopped and a turn of yours has ended."
 
 // prepare is every refusal that needs nothing but the configuration and the machine (readBoot's,
 // then what writes or runs something: the state directory, the instructions copy, and what the
@@ -2644,6 +2648,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
 		IssueBackgroundWork:       sup.claimBackgroundWork,
+		BackgroundLaunchEnded:     sup.backgroundLaunchEnded,
 		AdoptionBackgroundLimit:   cfg.WorkerBackground,
 		AdoptionBackgroundStalled: p.adoptionBackgroundStalled,
 		Secrets:                   p.secretsEnroller,
@@ -3777,6 +3782,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RoleHoldersChanged: roleHoldersChanged,
 		ReleaseRecords:     st,
 		ClaimActivity:      st,
+		ActivityStored:     s.supervisor.activityStored,
 		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
 		// overrides.afterSignOffStatusWrite); nil in production.
 		GateRegistrationRead:    p.gateRegistrationRead,

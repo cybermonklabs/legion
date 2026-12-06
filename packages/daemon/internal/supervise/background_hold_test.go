@@ -416,6 +416,9 @@ func (s *clearDuringHoldWrite) PutDelivery(ctx context.Context, token claim.Toke
 	return err
 }
 
+// A clear stored while a decision writes a new record is seen by one of the two: the opened record
+// of a delivery, and a record the BackgroundHoldCleared row replaces in a suspended claim, where no
+// later event, sweep or timer would read the hold again.
 func TestAClearStoredWhileTheHoldIsWrittenStillClearsIt(t *testing.T) {
 	for _, replacing := range []bool{false, true} {
 		t.Run(map[bool]string{false: "opened record", true: "replaced suspended record"}[replacing], func(t *testing.T) {
@@ -446,7 +449,7 @@ func TestAClearStoredWhileTheHoldIsWrittenStillClearsIt(t *testing.T) {
 					}
 					var err error
 					if replacing {
-						err = r.refresh()
+						err = r.handle(BackgroundHoldCleared{Claim: r.token, Holder: prior.Holder, HolderGeneration: prior.HolderGeneration})
 					} else {
 						err = r.deliver()
 					}
@@ -464,6 +467,7 @@ func TestAClearStoredWhileTheHoldIsWrittenStillClearsIt(t *testing.T) {
 						prompts = 0
 					}
 					r.wantPrompts(prompts)
+					r.wantRetry(false)
 				})
 			}
 		})
@@ -872,4 +876,203 @@ func TestAFailedHoldReadIsTriedAgain(t *testing.T) {
 			t.Fatal("hold retry armed while an owed read would drop it")
 		}
 	})
+}
+
+// heldIn is the rig's tester in state, its phase task held by the recorded hold of the
+// implementer's launch 7 (the rig's report), and that record. A state a claim sends from, or
+// reaches through a turn or the operator's suspension, is reached through those events; any other
+// is the row the store holds in that state, restored as a daemon start restores it.
+func heldIn(t *testing.T, state ClaimState) (*backgroundHoldRig, *BackgroundHold) {
+	t.Helper()
+	r := newBackgroundHoldRig(t)
+	if state == StateIdle {
+		r.must(StreamTurnStart{Claim: r.token})
+		r.must(StreamTurnEnd{Claim: r.token})
+	}
+	hold := r.open()
+	switch state {
+	case StateReady, StateIdle:
+	case StateWorking:
+		// A turn of the agent's own: the held task was never sent, so the turn is not its.
+		r.must(StreamTurnStart{Claim: r.token})
+	case StateSuspended:
+		r.must(RequestSuspend{Claim: r.token, By: SuspendedByOperator})
+	default:
+		row := r.store.load(r.token)
+		row.State = state
+		if !slices.Contains(live, state) {
+			row.Locator = nil
+		}
+		if err := r.store.PutClaim(r.ctx, StoredClaim(row)); err != nil {
+			t.Fatal(err)
+		}
+		r.restart()
+	}
+	r.wantState(state)
+	if p := r.store.load(r.token).Pending; p == nil || p.BackgroundHold == nil || p.BackgroundHold.Episode != hold.Episode {
+		t.Fatalf("the %s claim's stored task is %+v, want the recorded hold %+v", state, p, hold)
+	}
+	return r, hold
+}
+
+// BackgroundHoldCleared reads a matching record's hold again in every state, which clears,
+// replaces or keeps it as the read says, and only a claim that sends then sends, through the gates
+// sendPending already holds, so a decision need not send. A record of another holder or launch, and
+// a claim with no task, change nothing: no read, no write, no send.
+func TestBackgroundHoldClearedDecidesInEveryState(t *testing.T) {
+	cleared := BackgroundHoldCleared{Holder: testToken, HolderGeneration: 7}
+	for _, state := range States() {
+		sends := state == StateReady || state == StateIdle
+		t.Run(string(state), func(t *testing.T) {
+			t.Run("the hold ended", func(t *testing.T) {
+				r, _ := heldIn(t, state)
+				r.activity = AdoptionBackgroundHold{}
+				reads := r.reads
+				r.must(BackgroundHoldCleared{Claim: r.token, Holder: cleared.Holder, HolderGeneration: cleared.HolderGeneration})
+				p := r.store.load(r.token).Pending
+				if p == nil || p.BackgroundHold != nil {
+					t.Fatalf("stored task %+v, want the task kept with its hold cleared", p)
+				}
+				if r.reads == reads {
+					t.Fatal("the event did not read the hold again")
+				}
+				if sends {
+					r.wantPrompts(1)
+				} else {
+					r.wantPrompts(0)
+				}
+				r.wantRetry(false)
+			})
+			t.Run("another holder now holds the task", func(t *testing.T) {
+				r, before := heldIn(t, state)
+				notices := len(r.notices)
+				r.activity.Holder = testerToken
+				r.activity.Since = r.activity.Since.Add(time.Minute)
+				r.must(BackgroundHoldCleared{Claim: r.token, Holder: cleared.Holder, HolderGeneration: cleared.HolderGeneration})
+				after := r.storedHold()
+				if after.Holder != testerToken || after.Episode == before.Episode || !after.Since.Equal(r.activity.Since) || !after.NoticeQueued {
+					t.Fatalf("stored hold %+v, want a new episode of the held claim's own work, its notice queued", after)
+				}
+				if len(r.notices) != notices+1 || r.notices[notices].Holder != testerToken || r.notices[notices].Episode != after.Episode {
+					t.Fatalf("notices %+v, want one of the new episode to its holder", r.notices[notices:])
+				}
+				r.wantPrompts(0)
+			})
+			t.Run("the same hold still stands", func(t *testing.T) {
+				r, before := heldIn(t, state)
+				notices, writes := len(r.notices), len(r.store.deliveryLog())
+				r.must(BackgroundHoldCleared{Claim: r.token, Holder: cleared.Holder, HolderGeneration: cleared.HolderGeneration})
+				if after := r.storedHold(); !reflect.DeepEqual(after, before) {
+					t.Fatalf("stored hold %+v, want the standing episode %+v kept", after, before)
+				}
+				if len(r.notices) != notices || len(r.store.deliveryLog()) != writes {
+					t.Fatalf("a standing hold asked notices %+v or wrote deliveries %v again", r.notices[notices:], r.store.deliveryLog()[writes:])
+				}
+				r.wantPrompts(0)
+			})
+			for _, other := range []struct {
+				name string
+				ev   BackgroundHoldCleared
+			}{
+				{"a record of another holder", BackgroundHoldCleared{Holder: testerToken, HolderGeneration: cleared.HolderGeneration}},
+				{"a record of another launch", BackgroundHoldCleared{Holder: cleared.Holder, HolderGeneration: cleared.HolderGeneration - 1}},
+			} {
+				t.Run(other.name, func(t *testing.T) {
+					r, before := heldIn(t, state)
+					r.activity = AdoptionBackgroundHold{}
+					reads, writes := r.reads, len(r.store.deliveryLog())
+					other.ev.Claim = r.token
+					r.must(other.ev)
+					if after := r.storedHold(); !reflect.DeepEqual(after, before) {
+						t.Fatalf("stored hold %+v, want %+v untouched", after, before)
+					}
+					if r.reads != reads || len(r.store.deliveryLog()) != writes {
+						t.Fatalf("an event for another hold read %d times or wrote %v", r.reads-reads, r.store.deliveryLog()[writes:])
+					}
+					r.wantPrompts(0)
+				})
+			}
+		})
+	}
+	// The gates sendPending holds still hold the task in a state that sends: the record goes, and
+	// the task waits for what holds it.
+	for _, gate := range []struct {
+		name string
+		set  func(*backgroundHoldRig)
+	}{
+		{"another claim's turn", func(r *backgroundHoldRig) {
+			r.m.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) { return "legion-LEGION-209-reviewer", true }
+		}},
+		{"a project pause", func(r *backgroundHoldRig) {
+			r.m.deps.Paused = func() (int64, bool) { return 1, true }
+		}},
+	} {
+		t.Run(string(StateReady)+" under "+gate.name, func(t *testing.T) {
+			r, _ := heldIn(t, StateReady)
+			gate.set(r)
+			r.activity = AdoptionBackgroundHold{}
+			r.must(BackgroundHoldCleared{Claim: r.token, Holder: cleared.Holder, HolderGeneration: cleared.HolderGeneration})
+			if p := r.store.load(r.token).Pending; p == nil || p.BackgroundHold != nil {
+				t.Fatalf("stored task %+v, want its hold cleared", p)
+			}
+			r.wantPrompts(0)
+			r.wantCalls("AdoptWorkingCopy", 0)
+		})
+	}
+	t.Run("no pending task", func(t *testing.T) {
+		r := newBackgroundHoldRig(t)
+		reads, writes := r.reads, len(r.store.deliveryLog())
+		r.must(BackgroundHoldCleared{Claim: r.token, Holder: cleared.Holder, HolderGeneration: cleared.HolderGeneration})
+		if r.reads != reads || len(r.store.deliveryLog()) != writes || r.store.load(r.token).Pending != nil {
+			t.Fatal("an event for a claim with no task read or wrote something")
+		}
+		r.wantPrompts(0)
+	})
+}
+
+// A machine waiting for the read of its row after a refused claim write drops every event, the
+// BackgroundHoldCleared of a hold that has ended among them, and nothing posts it again. So the
+// read that lands reads the recorded hold again; its clear waits out the window that read opens,
+// and at the window's end, with no other event, the row the store holds has no record.
+func TestAnOwedReadThatLandsReadsTheHoldAgain(t *testing.T) {
+	r := newBackgroundHoldRig(t)
+	hold := r.open()
+	refusing := &refusingStore{memStore: r.store, err: checkRefusal(), now: r.clock.Now}
+	r.m.deps.Store = refusing
+	refusing.refuseWhere(func(method string, _ Claim) bool {
+		return method == "PutClaim" || method == "PutClaimAndDelivery" || method == "PutDelivery"
+	})
+	r.store.fail("ReadClaim", brokenConnection())
+	if err := r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, refusing.err) {
+		t.Fatalf("suspend returned %v, want the refusal %v", err, refusing.err)
+	}
+	r.m.mu.Lock()
+	owed := r.m.rereadOwed
+	r.m.mu.Unlock()
+	if owed == "" {
+		t.Fatal("the read of the row was not left owed")
+	}
+	r.activity = AdoptionBackgroundHold{}
+	reads := r.reads
+	r.must(BackgroundHoldCleared{Claim: r.token, Holder: hold.Holder, HolderGeneration: hold.HolderGeneration})
+	if r.reads != reads {
+		t.Fatal("the machine read the hold while the read of its row was owed")
+	}
+
+	refusing.refuseWhere(nil)
+	r.store.fail("ReadClaim", nil)
+	r.advance(testProbe)
+	if r.reads == reads {
+		t.Fatal("the read that landed did not read the hold again")
+	}
+	if p := r.store.load(r.token).Pending; p == nil || p.BackgroundHold == nil || p.BackgroundHold.Episode != hold.Episode {
+		t.Fatalf("stored task %+v, want the record kept while the window holds the clear back", p)
+	}
+	r.wantRetry(true)
+
+	r.advance(testProbe)
+	if p := r.store.load(r.token).Pending; p == nil || p.BackgroundHold != nil {
+		t.Fatalf("stored task %+v after the window's end, want the task with no record", p)
+	}
+	r.wantRetry(false)
 }

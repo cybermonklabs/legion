@@ -184,13 +184,24 @@ func (m *Machine) reread(ctx context.Context, store string) {
 // and so is the end of a compaction, whose answer is what Machine.Compact reads of it; the caller
 // asks again then. Every other event is dropped, counted by its kind (Machine.rereadDropped), and
 // named in the line of the read that lands.
+//
+// A BackgroundHoldCleared is among the events dropped, and nothing posts it again, so a read that
+// lands over a row whose pending task records a hold reads that hold again before its decision
+// ends (readHoldAgain). The read opens the window after a refused write (writesWaitUntil), which
+// holds a record's write back: a clear or a replacement made here stays unsaved, with the hold
+// read owed, and TimerHoldReread at the window's end makes it (armHoldReread), a replacement's
+// notice asked for only once its record's write has landed.
 func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 	if timer, ok := ev.(Timer); ok && timer.Kind == TimerReread {
 		if pass, err := m.fence(ctx, ev); !pass {
 			return err
 		}
 		m.reread(ctx, m.rereadOwed)
-		return nil
+		if m.rereadOwed != "" {
+			return nil
+		}
+		_, err := m.readHoldAgain(ctx)
+		return err
 	}
 	_, request := requestName(ev)
 	if _, ending := ev.(CompactEnded); request || ending {

@@ -453,12 +453,20 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 
 // activity is a live role's session reporting what it is doing, after each of its turns and
 // whenever the report's content changes (INFRA-945), so the idle rule can decide whether the
-// session's pod may be released. It decides nothing about the claim, so it posts no request to
-// the claim's machine: the report is written onto the claim's row alone
-// (store.Store.PutClaimActivity, reached through Options.ClaimActivity), where a machine's own
-// write never carries it and a launch's write clears it, and where a report older than the one
-// recorded is dropped rather than written. It is written onto the launch whose secret
-// authenticated it — the generation read with the capability check — and nowhere else.
+// session's pod may be released and a phase task held by the session's background work can go. It
+// decides nothing about the claim and posts no request to the claim's machine: the report is
+// written onto the claim's row alone (store.Store.PutClaimActivity, reached through
+// Options.ClaimActivity), where a machine's own write never carries it and a launch's write clears
+// it, and where a report older than the one recorded is dropped rather than written. It is written
+// onto the launch whose secret authenticated it — the generation read with the capability check —
+// and nowhere else.
+//
+// The daemon's clock is read before the write, which dates the report's receipt. Once the store
+// has taken the report at that launch, the route tells Options.ActivityStored of the launch and the
+// receipt before it answers: where the stored report says no background work runs, the daemon's
+// hook posts an event to each claim whose phase task that launch's work held, and each claim's
+// machine decides its task on its own feed, so the request decides nothing. A report the route
+// refuses, or one the store does not write, tells no one.
 //
 // It refuses exactly as its siblings do — a blank field with the field's name, a claim this
 // daemon does not hold or a wrong secret with claim.InvalidSecret, a stale plugin with the
@@ -495,6 +503,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon has no store to record session activity in")
 		return
 	}
+	received := s.now()
 	known, err := s.claimActivity.PutClaimActivity(r.Context(), req.ClaimToken, held.Generation, req.Activity)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a session's activity report was not recorded", "claim", req.ClaimToken,
@@ -505,6 +514,14 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	if !known {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
+	}
+	if s.activityStored != nil {
+		// The store has taken the report, so the hook runs whether or not its caller is still
+		// there: a hang-up that cancelled the hook's read would leave each hold the report ended
+		// to the held claim's next decision, which can be hours away.
+		ctx, done := s.outliving(r)
+		s.activityStored(ctx, req.ClaimToken, held.Generation, received)
+		done()
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

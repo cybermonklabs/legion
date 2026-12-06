@@ -1105,10 +1105,10 @@ type ClaimView struct {
 func (c Claim) treeRoot() bool { return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) }
 
 // Event is everything that reaches a machine: RuntimeObservation, StreamHello, StreamTurnStart,
-// StreamTurnEnd, IssueTurnEnded, StreamPromptResult, StreamClosed, StreamLateRefusal,
-// PromptAcked, PromptRefused, Timer, StalePlugin, PodUpdateOpen, PodUpdateEnded,
-// PodUpdateSignalled, ResumePause, and the requests. The transition table has a row or a named
-// ignore for every one in every state.
+// StreamTurnEnd, IssueTurnEnded, BackgroundHoldCleared, StreamPromptResult, StreamClosed,
+// StreamLateRefusal, PromptAcked, PromptRefused, Timer, StalePlugin, PodUpdateOpen,
+// PodUpdateEnded, PodUpdateSignalled, ResumePause, and the requests. The transition table has a
+// row or a named ignore for every one in every state.
 type Event interface{ isEvent() }
 
 // Store is the persistence a machine writes through. A claim and its pending delivery are
@@ -7041,6 +7041,8 @@ func claimOf(ev Event) claim.Token {
 	case StreamTurnEnd:
 		return ev.Claim
 	case IssueTurnEnded:
+		return ev.Claim
+	case BackgroundHoldCleared:
 		return ev.Claim
 	case StreamToolStep:
 		return ev.Claim

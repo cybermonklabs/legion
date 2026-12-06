@@ -330,6 +330,46 @@ func holdRereadDue(m *Machine, ctx context.Context, _ Event) error {
 	return nil
 }
 
+// backgroundHoldCleared is BackgroundHoldCleared's row, in every state. Where the pending task's
+// record names the event's holder and launch, the hold is read again (readHoldAgain), and a claim
+// in a state that sends then sends through sendPending's gates: a project pause, another claim's
+// turn, an update round or a send in flight still holds the task, so the read need not send. A
+// record of another holder or launch, a task with no record and a claim with no task change
+// nothing: the event says nothing of a hold they hold.
+func backgroundHoldCleared(m *Machine, ctx context.Context, ev Event) error {
+	cleared := ev.(BackgroundHoldCleared)
+	p := m.claim.Pending
+	if p == nil || p.BackgroundHold == nil || p.BackgroundHold.Holder != cleared.Holder ||
+		p.BackgroundHold.HolderGeneration != cleared.HolderGeneration {
+		return nil
+	}
+	if read, err := m.readHoldAgain(ctx); err != nil || !read {
+		return err
+	}
+	if m.claim.State == StateReady || m.claim.State == StateIdle {
+		return m.sendPending(ctx)
+	}
+	return nil
+}
+
+// readHoldAgain reads the pending task's recorded hold again (refreshBackgroundHold) and answers
+// whether that step finished. A record write the window after a refused claim write held back
+// (errWritesWait) is no failure: the step kept the hold read owed, unlock arms TimerHoldReread for
+// the window's end (armHoldReread), and the step runs again there, where its write lands; a send
+// before then would only meet the record the window kept. A task with no record reads nothing.
+func (m *Machine) readHoldAgain(ctx context.Context) (bool, error) {
+	if p := m.claim.Pending; p == nil || p.BackgroundHold == nil {
+		return false, nil
+	}
+	if _, err := m.refreshBackgroundHold(ctx); err != nil {
+		if errors.Is(err, errWritesWait) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
 // armAdoptionRetry arms TimerAdoptionRetry, on the held task's delivery, at the grace deadline of
 // a hold that awaits a turn's report (AdoptionBackgroundHold.RetryAt). The hold lapses there, and
 // nothing else need come then: the activity route wakes no claim, the holding claim's agent may

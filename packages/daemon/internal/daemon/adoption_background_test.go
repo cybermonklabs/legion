@@ -3,7 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var backgroundStart = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
@@ -21,10 +26,12 @@ var backgroundStart = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 // the store keeps it: one report per launch, under the claim's token and the generation of the
 // launch that sent it, since the store writes a report onto the launch it names and onto no other
 // (store.PutClaimActivity). A read of a launch that has sent nothing, the claim's next launch
-// among them, answers no report.
+// among them, answers no report. A report read before the one recorded is dropped, as the store
+// drops it, and a read answers the error failReads set while it stands.
 type launchReports struct {
 	mu      sync.Mutex
 	reports map[launchReportKey]supervise.ActivityReport
+	failed  error
 }
 
 type launchReportKey struct {
@@ -38,14 +45,28 @@ func (l *launchReports) put(token claim.Token, generation uint64, r supervise.Ac
 	if l.reports == nil {
 		l.reports = map[launchReportKey]supervise.ActivityReport{}
 	}
-	l.reports[launchReportKey{token: token, generation: generation}] = r
+	key := launchReportKey{token: token, generation: generation}
+	if held, ok := l.reports[key]; ok && held.At.After(r.At) {
+		return
+	}
+	l.reports[key] = r
 }
 
 func (l *launchReports) read(_ context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.failed != nil {
+		return supervise.ActivityReport{}, false, l.failed
+	}
 	r, held := l.reports[launchReportKey{token: token, generation: generation}]
 	return r, held, nil
+}
+
+// failReads has every read answer err until it is called again with nil.
+func (l *launchReports) failReads(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failed = err
 }
 
 var errRelaunchRefused = errors.New("the tree's lifecycle refuses the launch")
@@ -53,11 +74,13 @@ var errRelaunchRefused = errors.New("the tree's lifecycle refuses the launch")
 // relaunchRefusingStore is outboxClaimStore whose lifecycle check refuses every launch once
 // refuseRelaunches is called, as a tree lifecycle that will not have the claim launched does
 // (supervise's checkLaunch). A claim whose process the runtime found gone then stays over that
-// dead process, which still records its launch's generation (supervise's relaunchRefused).
+// dead process, which still records its launch's generation (supervise's relaunchRefused). Its
+// read of a claim's row answers the error failReads set, as a store that cannot be reached does.
 type relaunchRefusingStore struct {
 	*outboxClaimStore
 	refuseMu sync.Mutex
 	refusing bool
+	readErr  error
 }
 
 func (s *relaunchRefusingStore) refuseRelaunches() {
@@ -75,6 +98,42 @@ func (s *relaunchRefusingStore) CheckLaunch(context.Context, supervise.Claim) er
 	return nil
 }
 
+// failReads has every read of a claim's row answer err until it is called again with nil.
+func (s *relaunchRefusingStore) failReads(err error) {
+	s.refuseMu.Lock()
+	defer s.refuseMu.Unlock()
+	s.readErr = err
+}
+
+func (s *relaunchRefusingStore) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.refuseMu.Lock()
+	err := s.readErr
+	s.refuseMu.Unlock()
+	if err != nil {
+		return supervise.Claim{}, false, err
+	}
+	return s.outboxClaimStore.ReadClaim(ctx, token)
+}
+
+// stored is every claim the store holds with its pending delivery, as a daemon start reads them
+// (store.Store.Claims), but those of gone, which no row holds any more.
+func (s *relaunchRefusingStore) stored(gone ...claim.Token) []supervise.Claim {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	claims := make([]supervise.Claim, 0, len(s.claims))
+	for token, c := range s.claims {
+		if slices.Contains(gone, token) {
+			continue
+		}
+		c = supervise.StoredClaim(c)
+		if d, ok := s.deliveries[token]; ok {
+			c.Pending = &d
+		}
+		claims = append(claims, c)
+	}
+	return claims
+}
+
 type backgroundRig struct {
 	*issueRig
 	clock       *heldClock
@@ -88,18 +147,91 @@ type backgroundRig struct {
 	// adoptionsBefore is how many working copies were adopted when the tester's task was
 	// delivered (deliverTesterTask).
 	adoptionsBefore int
+	// logs is the supervisor's own log, as JSON lines (linesOf).
+	logs *testlog.Buffer
+	// pause is the open pause of the project the machines read (Deps.Paused), 0 while it runs.
+	pause atomic.Int64
+	// fed is every event a claim's feed handed its machine (supervisor.beforeDecision), and
+	// notices every holder's notice a machine asked for (Deps.BackgroundHoldNotice).
+	mu      sync.Mutex
+	fed     []fedEvent
+	notices []supervise.BackgroundHoldNotice
+}
+
+// fedEvent is one event a claim's feed handed its machine.
+type fedEvent struct {
+	claim claim.Token
+	ev    supervise.Event
 }
 
 func newBackgroundRig(t *testing.T) *backgroundRig {
 	t.Helper()
 	r := &backgroundRig{issueRig: newIssueRig(t), clock: &heldClock{at: backgroundStart}, reports: &launchReports{},
-		claims: &relaunchRefusingStore{outboxClaimStore: &outboxClaimStore{}}, testerConn: fake.NewConn()}
-	// A machine takes its Deps when it is made, so they are set before any claim is.
+		claims: &relaunchRefusingStore{outboxClaimStore: &outboxClaimStore{}}, testerConn: fake.NewConn(), logs: &testlog.Buffer{}}
+	// A machine takes its Deps when it is made, so they are set before any claim is, and so are
+	// the supervisor's log and its hook before each decision of a feed.
 	r.sup.deps.Store, r.sup.deps.Clock, r.sup.deps.ClaimActivity = r.claims, r.clock, r.reports.read
-	r.sup.deps.IssueBackgroundWork = r.sup.claimBackgroundWork
+	r.sup.deps.IssueBackgroundWork, r.sup.deps.BackgroundLaunchEnded = r.sup.claimBackgroundWork, r.sup.backgroundLaunchEnded
+	r.sup.deps.Paused = func() (int64, bool) {
+		pause := r.pause.Load()
+		return pause, pause > 0
+	}
+	r.sup.deps.BackgroundHoldNotice = r.notice
+	r.sup.log = slog.New(slog.NewJSONHandler(r.logs, nil))
+	r.sup.beforeDecision = r.feed
 	r.implementer, r.writing = r.ready(claim.RoleImplementer, fake.NewConn())
 	r.tester, r.waiting = r.ready(claim.RoleTester, r.testerConn)
 	return r
+}
+
+// notice is Deps.BackgroundHoldNotice as the outbox answers it: queued every time, written the
+// first time an episode is asked for (plan.backgroundHoldNotice's once-only key).
+func (r *backgroundRig) notice(_ context.Context, _ supervise.Claim, notice supervise.BackgroundHoldNotice) (bool, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	written := !slices.ContainsFunc(r.notices, func(n supervise.BackgroundHoldNotice) bool { return n.Episode == notice.Episode })
+	r.notices = append(r.notices, notice)
+	return true, written, nil
+}
+
+func (r *backgroundRig) feed(token claim.Token, ev supervise.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.fed = append(r.fed, fedEvent{claim: token, ev: ev})
+}
+
+// fedSince is every event the feeds handed a machine after the first mark of them.
+func (r *backgroundRig) fedSince(mark int) []fedEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.fed[mark:])
+}
+
+func (r *backgroundRig) fedCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.fed)
+}
+
+func (r *backgroundRig) noticesAsked() []supervise.BackgroundHoldNotice {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.notices)
+}
+
+// settle waits until the machine of each of tokens has decided every event put on its inbox so
+// far (supervisor.drained), and the send any of those decisions started. It posts nothing and
+// wakes no claim; its one bound is the test binary's deadline (testwait.Receive).
+func (r *backgroundRig) settle(tokens ...claim.Token) {
+	r.t.Helper()
+	for _, token := range tokens {
+		done := make(chan struct{})
+		r.sup.drained(token, done)
+		testwait.Receive(r.t, "the decisions of the events on "+string(token)+"'s inbox", done)
+		if m, ok := r.sup.Machine(token); ok {
+			m.Wait()
+		}
+	}
 }
 
 func (r *issueRig) sayReady(token claim.Token, m *supervise.Machine) {
@@ -148,27 +280,31 @@ func (r *backgroundRig) findGone(token claim.Token, m *supervise.Machine, displa
 
 func (r *backgroundRig) restart() {
 	r.t.Helper()
-	r.sup.stop()
-	sup := newSupervisor(r.ctx, nil, "legion", r.t.TempDir(), quietLogger())
-	sup.deps = r.sup.deps
-	sup.deps.IssueInTurn, sup.deps.IssueBackgroundWork = sup.claimInTurn, sup.claimBackgroundWork
-	r.t.Cleanup(sup.stop)
-	r.claims.mu.Lock()
-	stored := make([]supervise.Claim, 0, len(r.claims.claims))
-	for _, c := range r.claims.claims {
-		stored = append(stored, supervise.StoredClaim(c))
-	}
-	r.claims.mu.Unlock()
-	if _, err := sup.restore(r.ctx, stored); err != nil {
-		r.t.Fatalf("restore: %v", err)
-	}
+	r.reboot()
 	var implementer, tester bool
-	r.sup = sup
-	r.writing, implementer = sup.Machine(r.implementer)
-	r.waiting, tester = sup.Machine(r.tester)
+	r.writing, implementer = r.sup.Machine(r.implementer)
+	r.waiting, tester = r.sup.Machine(r.tester)
 	if !implementer || !tester {
 		r.t.Fatalf("the restart supervises the implementer %v and the tester %v, want both", implementer, tester)
 	}
+}
+
+// reboot is a daemon restart over the claims the store holds, with their pending deliveries, but
+// those of gone, which no row holds any more: the supervisor stops, and a new one restores each
+// claim (supervisor.restore) with the rig's deps, log and feed hook.
+func (r *backgroundRig) reboot(gone ...claim.Token) {
+	r.t.Helper()
+	r.sup.stop()
+	sup := newSupervisor(r.ctx, nil, "legion", r.t.TempDir(), r.sup.log)
+	sup.deps = r.sup.deps
+	sup.deps.IssueInTurn, sup.deps.IssueBackgroundWork = sup.claimInTurn, sup.claimBackgroundWork
+	sup.deps.BackgroundLaunchEnded = sup.backgroundLaunchEnded
+	sup.beforeDecision = r.sup.beforeDecision
+	r.t.Cleanup(sup.stop)
+	if _, err := sup.restore(r.ctx, r.claims.stored(gone...)); err != nil {
+		r.t.Fatalf("restore: %v", err)
+	}
+	r.sup = sup
 }
 
 // deliverTesterTask hands the tester its phase task, which adopts the working copy the issue's

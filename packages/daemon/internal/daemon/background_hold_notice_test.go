@@ -100,8 +100,9 @@ func TestTheBackgroundHoldNoticeNamesTheTaskTheKindsAndTheStart(t *testing.T) {
 	t.Parallel()
 	tester := supervise.Claim{Token: "legion-legion-legion-209-tester", Issue: "LEGION-209", Role: claim.RoleTester}
 	implementer := claim.Token("legion-legion-legion-209-implementer")
-	// The report's own zone is not UTC, so the body's start shows the daemon writes it in UTC.
-	since := time.Date(2026, 3, 4, 7, 6, 7, 0, time.FixedZone("UTC+2", 2*60*60))
+	// The report's own zone is not UTC, so the body's start shows the daemon writes it in UTC; its
+	// fraction of a second shows the body names that report's own time, not the second it fell in.
+	since := time.Date(2026, 3, 4, 7, 6, 7, 123456789, time.FixedZone("UTC+2", 2*60*60))
 	const ends = "The daemon sends that task once this work is finished or stopped and a turn of yours has ended."
 	for _, row := range []struct {
 		name   string
@@ -113,21 +114,21 @@ func TestTheBackgroundHoldNoticeNamesTheTaskTheKindsAndTheStart(t *testing.T) {
 			name: "another role's work",
 			notice: supervise.BackgroundHoldNotice{Phase: phase.Testing, Holder: implementer, HolderGeneration: 2,
 				Kinds: []string{"async-job", "subagent"}, Since: since, Episode: "episode-other"},
-			want:   []string{"Your background work (async-job, subagent)", "the tester's testing task of LEGION-209", "since 2026-03-04T05:06:07Z", ends},
+			want:   []string{"Your background work (async-job, subagent)", "the tester's testing task of LEGION-209", "since 2026-03-04T05:06:07.123456789Z.", ends},
 			absent: []string{"Your own", "your own"},
 		},
 		{
 			name: "its own work",
 			notice: supervise.BackgroundHoldNotice{Phase: phase.Testing, Holder: tester.Token, HolderGeneration: 3,
 				Kinds: []string{"subagent"}, Since: since, Episode: "episode-self", Self: true},
-			want:   []string{"Your own background work (subagent)", "your own testing task of LEGION-209", "since 2026-03-04T05:06:07Z", ends},
+			want:   []string{"Your own background work (subagent)", "your own testing task of LEGION-209", "since 2026-03-04T05:06:07.123456789Z.", ends},
 			absent: []string{"the tester's"},
 		},
 		{
 			name: "no known kind",
 			notice: supervise.BackgroundHoldNotice{Phase: phase.Testing, Holder: implementer, HolderGeneration: 2,
 				Since: since, Episode: "episode-none"},
-			want: []string{"Your background work (no known kind reported)", "the tester's testing task of LEGION-209", "since 2026-03-04T05:06:07Z", ends},
+			want: []string{"Your background work (no known kind reported)", "the tester's testing task of LEGION-209", "since 2026-03-04T05:06:07.123456789Z.", ends},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
