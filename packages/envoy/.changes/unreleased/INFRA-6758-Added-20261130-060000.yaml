@@ -9,6 +9,9 @@ body: |-
 
   An Inbox `?item=` link to a row beyond its group's first 50 rows shows that group's rows down
   to the named row.
+
+  In the issue sidebar's issue lists, a short status word moves below a crowded issue key instead
+  of splitting, and a long custom status wraps inside its entry.
 time: 2026-11-30T06:00:00Z
 custom:
     Issue: INFRA-6758

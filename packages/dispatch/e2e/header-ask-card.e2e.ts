@@ -9305,6 +9305,57 @@ test("row 31: an Inbox row is no taller than main's", async ({ page }) => {
   }
 });
 
+/** How `line` (`IssueKeyLine`) draws its status word: the word, each word of it that stands on
+ *  more than one line, whether any of it stands past the entry's box, and whether the key leaves
+ *  its first word room to start on the key's line but not to end there. Null for no word. */
+function statusWordOf(
+  line: Locator
+): Promise<{ broken: string[]; crowded: boolean; outside: boolean; words: string } | null> {
+  return line.evaluate((link) => {
+    const key = link.querySelector("[data-issue-key]");
+    const status = key?.nextElementSibling;
+    const text = status?.firstChild;
+    const entry = key?.parentElement;
+    if (key == null || status == null || entry == null || !(text instanceof Text)) return null;
+    const range = document.createRange();
+    /** The boxes the status's characters `from` to `to` are drawn in: one for each line. */
+    const boxes = (from: number, to: number) => {
+      range.setStart(text, from);
+      range.setEnd(text, to);
+      return [...range.getClientRects()].filter((rect) => rect.width > 0);
+    };
+    const words: { from: number; to: number; word: string }[] = [];
+    const pattern = /\S+/g;
+    for (let found = pattern.exec(text.data); found !== null; found = pattern.exec(text.data)) {
+      words.push({ from: found.index, to: found.index + found[0].length, word: found[0] });
+    }
+    const first = words[0];
+    if (first === undefined) return null;
+    // The width of the first word's first letter, and of the whole word over every line it is on.
+    const [letter, whole] = [first.from + 1, first.to].map((to) =>
+      boxes(first.from, to).reduce((sum, rect) => sum + rect.width, 0)
+    );
+    const box = entry.getBoundingClientRect();
+    const style = getComputedStyle(status);
+    // What the key's line leaves the status: from the key's end and the status's opening margin
+    // to the entry's edge.
+    const room =
+      box.right - key.getBoundingClientRect().right - Number.parseFloat(style.marginLeft);
+    const closing = words.length === 1 ? Number.parseFloat(style.marginRight) : 0;
+    return {
+      broken: words
+        .map(({ from, to, word }) => ({ lines: boxes(from, to).length, word }))
+        .filter(({ lines }) => lines !== 1)
+        .map(({ lines, word }) => `"${word}" stands on ${lines} lines`),
+      crowded: letter <= room && whole + closing > room,
+      outside: boxes(0, text.length).some(
+        (rect) => rect.left < box.left - 1 || rect.right > box.right + 1
+      ),
+      words: text.data,
+    };
+  });
+}
+
 // Row 32 of Verification v59, "the sidebar's Blocked by and Blocks draw each issue with its
 // title, and Blocked by keeps its editor" (the INFRA-6758 architect, 2026-12-03,
 // dispatch://INFRA-6758/comment/f65350ea-2d9c-491c-81ba-45e2397185f5). At `8e696223` both rows
@@ -9332,6 +9383,10 @@ test("row 32: the sidebar's Blocked by and Blocks draw each issue with its title
       await at(page, width);
       await gotoIssuePage(page, address);
       await openSidebarFold(page);
+      // The readings below measure drawn words, so they wait for the page's own face.
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      /** The issues whose key leaves their status word too little room to end on its line. */
+      const crowded: string[] = [];
 
       // Each issue it waits on, and the one it blocks: its status as the page's one icon, its
       // key, its status word and its whole title, all in one link to the issue.
@@ -9355,7 +9410,29 @@ test("row 32: the sidebar's Blocked by and Blocks draw each issue with its title
             "href",
             new RegExp(`/issues/${issue.key}(?:$|[?#])`)
           );
+          // The status word moves as one unit and no word of it breaks; a status of several
+          // words may wrap at its spaces, inside the entry.
+          const status = await settledValue(`${named}: ${issue.key}'s status word`, () =>
+            statusWordOf(line)
+          );
+          expect(status?.words, `${named}: ${issue.key}'s status word after its key`).toBe(
+            statusLabel(issue.status as Parameters<typeof statusLabel>[0])
+          );
+          expect(
+            status?.broken,
+            `${named}: a word of ${issue.key}'s status breaks inside itself`
+          ).toEqual([]);
+          expect(
+            status?.outside,
+            `${named}: ${issue.key}'s status word stands past its entry`
+          ).toBe(false);
+          if (status?.crowded === true) crowded.push(issue.key);
         }
+      }
+      // The seed's wide keys crowd some status word at 1440 px on the new page, so the readings
+      // above can see a word break.
+      if (where === "the new page" && width === 1440) {
+        expect(crowded, `${named}: no key leaves its status word too little room`).not.toEqual([]);
       }
     }
   }

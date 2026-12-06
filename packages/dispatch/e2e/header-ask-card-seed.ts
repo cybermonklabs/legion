@@ -2904,6 +2904,10 @@ export async function seedHoverRefs(): Promise<HoverRefsSeed> {
   return { askId: opened.id, issueKey: host.key, references };
 }
 
+/** Row 32's project: its keys are wide enough that, at 1440 px on the new page, a key leaves a
+ *  status word room to start on its line and too little to end there. */
+const BLOCKED_BY_PROJECT = "WAREHOUSE";
+
 /** Row 32's issues: one that waits on two and blocks a third, each blocker in a status of its
  *  own with a title of its own, so the sidebar's Blocked by and Blocks rows draw a status, a
  *  key, a status word and a title for each (Verification v59 row 32; root R13, "what blocks it
@@ -2914,14 +2918,18 @@ export async function seedBlockedBy(): Promise<{
   issueKey: string;
   spare: string;
 }> {
-  const first = await newIssue("The ledger's nightly export holds its window");
+  await createProject({ key: BLOCKED_BY_PROJECT, name: "The sidebar's wide keys" });
+  /** A new issue of the project, past the possible-duplicate guard, as `newIssue` makes one. */
+  const wideKeyIssue = (title: string) =>
+    createIssue({ force: true, project: BLOCKED_BY_PROJECT, title });
+  const first = await wideKeyIssue("The ledger's nightly export holds its window");
   await patchIssue(first.key, { status: "in_progress" });
-  const second = await newIssue("The cutover's rollback path is written down");
+  const second = await wideKeyIssue("The cutover's rollback path is written down");
   await patchIssue(second.key, { status: "testing" });
-  const issue = await newIssue("The ledger's cutover night");
-  const blocked = await newIssue("The ledger's first month under the new rates");
+  const issue = await wideKeyIssue("The ledger's cutover night");
+  const blocked = await wideKeyIssue("The ledger's first month under the new rates");
   await patchIssue(blocked.key, { status: "backlog" });
-  const spare = await newIssue("The ledger's second month under the new rates");
+  const spare = await wideKeyIssue("The ledger's second month under the new rates");
   await patchIssue(issue.key, { blocked_by: [first.key, second.key] });
   await patchIssue(blocked.key, { blocked_by: [issue.key] });
   expect(
