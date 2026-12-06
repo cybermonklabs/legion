@@ -57,7 +57,7 @@ jobs:
         timeout-minutes: 2 # 1.5 × 1 s
         with:
           path: ${{ runner.temp }}/ci-filters-base
-          key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
+          key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ steps.base.outputs.sha }}
           lookup-only: true
       - if: steps.ci-filters.outputs.cache-hit != 'true'
         timeout-minutes: 6 # 320 s + 1.5 × 6 s
