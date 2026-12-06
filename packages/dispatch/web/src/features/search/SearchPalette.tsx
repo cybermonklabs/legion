@@ -19,6 +19,7 @@ import { useNavigate } from "react-router-dom";
 
 import { goingConversationsQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import type {
+  DisplayTree,
   GoingContextInput,
   GoingLine,
   Project,
@@ -94,12 +95,12 @@ import {
   documentRouteOf,
   parseIssuePath,
 } from "../refs/page-routes";
-import { postDeletion } from "../refs/post-marks";
+import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { issueSummaryQuery } from "../refs/reference-target";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
-import { textSourceKind, textSourceOf } from "../refs/text-references";
+import { type TextSource, textSourceKind, textSourceOf } from "../refs/text-references";
 import { useFollowInPlace } from "../refs/useFollowInPlace";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
 import { KeyHints } from "../shell/ShortcutHelp";
@@ -126,6 +127,7 @@ import {
   kindLabel,
   optionId,
   ownerWords,
+  type SnippetCut,
   searchOperators,
   searchResultKind,
   snippetCut,
@@ -363,6 +365,43 @@ function ItemRow({
   );
 }
 
+/** What a hit's row draws its snippet from, in a hit under its owner's row (`ResultOption`) and a
+ *  best match (`BestOption`) alike. */
+interface HitSnippet {
+  /** Where the server's window cut the snippet's text, and the tree the row draws of it. */
+  readonly snippet: { readonly cut: SnippetCut; readonly tree: DisplayTree | undefined };
+  /** The record whose text the snippet is; undefined for a kind that names no reference source. */
+  readonly record: TextSource | undefined;
+  /** The post's delete; null for a post that is not deleted. */
+  readonly deleted: PostDeletion | null;
+}
+
+/** The snippet of `result`'s row, the record it is the text of, and the post's delete. */
+function useHitSnippet(result: SearchResult): HitSnippet {
+  // The same tree, and so the same drawing, on every render of the row: a tree cut anew each
+  // time would paint the snippet again on each.
+  const snippet = useMemo(() => {
+    const cut = snippetCut(result.snippet_tree);
+    const drawn = snippetWithoutDirectives(result.snippet_tree);
+    return { cut, tree: cut.start ? snippetFromSentence(drawn) : drawn };
+  }, [result.snippet_tree]);
+  // The hit's snippet is the record's own text, cut: the row names the record (`result.id`), the
+  // kind it was indexed under, which is what a `#id` in it resolves against, and the issue it is
+  // on, its owner. A kind that names no reference source - a project, an agent - answers none
+  // (`textSourceKind`).
+  const record = textSourceOf(
+    textSourceKind(result.kind),
+    result.id,
+    result.owner.kind === "issue" ? result.owner.key : undefined
+  );
+  // A delete takes the post's windows with its body, so a deleted post is no hit once the
+  // delete commits. The mark is the backstop for a hit of one all the same, whose snippet is
+  // empty: the deleted line stands where the snippet would, as it does in the referenced-by
+  // list.
+  const deleted = postDeletion(result);
+  return { deleted, record, snippet };
+}
+
 /**
  * A hit under the row of the issue or document it belongs to, which names that owner, so the hit
  * names only itself: its kind's icon and word, the document it is in where it is one, and its
@@ -394,27 +433,7 @@ function ResultOption({
   // The route table carries the kind as a plain string; a kind this build has no icon or label
   // for keeps its own word and draws no icon, rather than borrowing another kind's.
   const kind = searchResultKind(result.kind);
-  // The same tree, and so the same drawing, on every render of the row: a tree cut anew each
-  // time would paint the snippet again on each.
-  const snippet = useMemo(() => {
-    const cut = snippetCut(result.snippet_tree);
-    const drawn = snippetWithoutDirectives(result.snippet_tree);
-    return { cut, tree: cut.start ? snippetFromSentence(drawn) : drawn };
-  }, [result.snippet_tree]);
-  // The hit's snippet is the record's own text, cut: the row names the record (`result.id`), the
-  // kind it was indexed under, which is what a `#id` in it resolves against, and the issue it is
-  // on, its owner. A kind that names no reference source - a project, an agent - answers none
-  // (`textSourceKind`).
-  const record = textSourceOf(
-    textSourceKind(result.kind),
-    result.id,
-    result.owner.kind === "issue" ? result.owner.key : undefined
-  );
-  // A delete takes the post's windows with its body, so a deleted post is no hit once the
-  // delete commits. The mark is the backstop for a hit of one all the same, whose snippet is
-  // empty: the deleted line stands where the snippet would, as it does in the referenced-by
-  // list.
-  const deleted = postDeletion(result);
+  const { deleted, record, snippet } = useHitSnippet(result);
 
   return (
     <PaletteOption
@@ -516,27 +535,7 @@ function BestOption({
   }, [itself, result, segments]);
   const words = muted ? textMutedOnSelectedCard : textPrimaryOnSurface;
   const highlight = `rounded px-0.5 ${searchHitBg} ${searchHitText}`;
-  // The same tree, and so the same drawing, on every render of the row: a tree cut anew each
-  // time would paint the snippet again on each.
-  const snippet = useMemo(() => {
-    const cut = snippetCut(result.snippet_tree);
-    const drawn = snippetWithoutDirectives(result.snippet_tree);
-    return { cut, tree: cut.start ? snippetFromSentence(drawn) : drawn };
-  }, [result.snippet_tree]);
-  // The hit's snippet is the record's own text, cut: the row names the record (`result.id`), the
-  // kind it was indexed under, which is what a `#id` in it resolves against, and the issue it is
-  // on, its owner. A kind that names no reference source - a project, an agent - answers none
-  // (`textSourceKind`).
-  const record = textSourceOf(
-    textSourceKind(result.kind),
-    result.id,
-    result.owner.kind === "issue" ? result.owner.key : undefined
-  );
-  // A delete takes the post's windows with its body, so a deleted post is no hit once the
-  // delete commits. The mark is the backstop for a hit of one all the same, whose snippet is
-  // empty: the deleted line stands where the snippet would, as it does in the referenced-by
-  // list.
-  const deleted = postDeletion(result);
+  const { deleted, record, snippet } = useHitSnippet(result);
   let named: ReactNode;
   if (!itself) {
     named = (

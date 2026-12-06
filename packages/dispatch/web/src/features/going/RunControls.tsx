@@ -122,8 +122,19 @@ export function LevelControl(): ReactNode {
   );
 }
 
-/** The glyph of "Open over the page": the page, and the bar over it. */
-function OverThePageIcon(): ReactNode {
+/** A glyph of the page: its frame, and a filled block on it at `x` and `y`, `width` wide and
+ *  `height` tall, where the conversation stands on the page. */
+function PageGlyph({
+  height,
+  width,
+  x,
+  y,
+}: {
+  readonly height: number;
+  readonly width: number;
+  readonly x: number;
+  readonly y: number;
+}): ReactNode {
   return (
     <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 16 16">
       <rect
@@ -135,9 +146,14 @@ function OverThePageIcon(): ReactNode {
         x="1.5"
         y="2.5"
       />
-      <rect fill="currentColor" height="4" rx="0.75" width="7" x="4.5" y="5" />
+      <rect fill="currentColor" height={height} rx="0.75" width={width} x={x} y={y} />
     </svg>
   );
+}
+
+/** The glyph of "Open over the page": the page, and the bar over it. */
+function OverThePageIcon(): ReactNode {
+  return <PageGlyph height={4} width={7} x={4.5} y={5} />;
 }
 
 /** An icon button of the header: the move and Close, the same bordered square in the bar and in
@@ -185,20 +201,7 @@ function WidenIcon(): ReactNode {
 
 /** The glyph of "Dock at the side": the page, and a panel at its right. */
 function DockIcon(): ReactNode {
-  return (
-    <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 16 16">
-      <rect
-        height="11"
-        rx="1.5"
-        stroke="currentColor"
-        strokeWidth="1.25"
-        width="13"
-        x="1.5"
-        y="2.5"
-      />
-      <rect fill="currentColor" height="7" rx="0.75" width="3" x="9.5" y="4.5" />
-    </svg>
-  );
+  return <PageGlyph height={7} width={3} x={9.5} y={4.5} />;
 }
 
 /** How the panel at the side is sized, and the press that changes it: `wide` while it fills the

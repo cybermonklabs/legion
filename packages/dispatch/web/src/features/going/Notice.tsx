@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react";
+import { Fragment, type ReactNode, useEffect } from "react";
 import { Link } from "react-router-dom";
 
 import { apiErrorMessage, goingRunUndoRequest } from "../../api/client";
 import { goingConversationsQuery, goingPlanQuery } from "../../api/queries";
 import type { GoingUndoAnswer } from "../../api/types";
+import { createValueStore, useValueStore } from "../../lib/value-store";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -52,43 +53,26 @@ interface ShownNotice extends NoticeInput {
   readonly id: number;
 }
 
-let shown: ShownNotice | undefined;
+const onScreen = createValueStore<ShownNotice | undefined>(undefined);
 let shownCount = 0;
-const listeners = new Set<() => void>();
-
-function emit(): void {
-  for (const listener of listeners) {
-    listener();
-  }
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
-function readShown(): ShownNotice | undefined {
-  return shown;
-}
 
 /** Shows `input` at the bottom right of the page, in place of any notice already there. */
 export function showNotice(input: NoticeInput): void {
   shownCount += 1;
-  shown = { ...input, id: shownCount };
-  emit();
+  onScreen.set({ ...input, id: shownCount });
 }
 
 /** Lets the notice go: the one showing `id` where one is given, else whichever shows. */
 export function dropNotice(id?: number): void {
+  const shown = onScreen.read();
   if (shown !== undefined && (id === undefined || shown.id === id)) {
-    shown = undefined;
-    emit();
+    onScreen.set(undefined);
   }
 }
 
 /** The notice on the screen now, read by a component and drawn again on each change. */
 export function useNotice(): ShownNotice | undefined {
-  return useSyncExternalStore(subscribe, readShown, readShown);
+  return useValueStore(onScreen);
 }
 
 /** A notice's action: a small text button, as the bar's own buttons are, in the

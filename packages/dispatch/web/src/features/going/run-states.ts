@@ -65,6 +65,23 @@ export function runEnded(state: RunState): boolean {
   );
 }
 
+/** The next state of a run that works or waits on an event both take alike: a bound stops it,
+ *  its end ends it done, failed or stopped, and any other event leaves it in `state`. */
+function liveNext(state: "working" | "waiting", event: RunEvent): RunTransition {
+  switch (event) {
+    case "bound":
+      return { state: "stopped_bound" };
+    case "end_done":
+      return { state: "done" };
+    case "end_failed":
+      return { state: "failed" };
+    case "end_stopped":
+      return { state: "stopped_person" };
+    default:
+      return { state };
+  }
+}
+
 /**
  * The next state of a run in `state` on `event`. A working run stops at once on Stop or on Esc in
  * the empty box, and sends its stop; one that waits for its plan stops on Stop alone, since Esc
@@ -84,16 +101,8 @@ export function runNext(state: RunState, event: RunEvent): RunTransition {
         case "stop":
         case "esc":
           return { send: "stop", state: "stopped_person" };
-        case "bound":
-          return { state: "stopped_bound" };
-        case "end_done":
-          return { state: "done" };
-        case "end_failed":
-          return { state: "failed" };
-        case "end_stopped":
-          return { state: "stopped_person" };
         default:
-          return { state };
+          return liveNext(state, event);
       }
     case "waiting":
       switch (event) {
@@ -104,16 +113,8 @@ export function runNext(state: RunState, event: RunEvent): RunTransition {
           return { send: "approve", state: "working" };
         case "stop":
           return { send: "stop", state: "stopped_person" };
-        case "bound":
-          return { state: "stopped_bound" };
-        case "end_done":
-          return { state: "done" };
-        case "end_failed":
-          return { state: "failed" };
-        case "end_stopped":
-          return { state: "stopped_person" };
         default:
-          return { state };
+          return liveNext(state, event);
       }
     case "stopped_bound":
     case "stopped_person":

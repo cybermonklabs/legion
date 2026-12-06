@@ -1,9 +1,10 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import { goingConversationsQuery } from "../../api/queries";
 import type { GoingContextInput } from "../../api/types";
+import { createValueStore, useValueStore } from "../../lib/value-store";
 import { goingBounds } from "../going/going-store";
 import { showNotice } from "../going/Notice";
 import { STARTED_RUN, withRunFrame } from "../going/run-frames";
@@ -90,31 +91,14 @@ interface FilingStore {
   readonly filed: Filing | undefined;
 }
 
-let store: FilingStore = { filed: undefined, filing: undefined };
-const listeners = new Set<() => void>();
+const store = createValueStore<FilingStore>({ filed: undefined, filing: undefined });
 
 /** The open of the bar on the screen; undefined while the bar is closed. */
 let shownOpen: BarOpen | undefined;
 
-function set(next: FilingStore): void {
-  store = next;
-  for (const listener of listeners) {
-    listener();
-  }
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
-function readStore(): FilingStore {
-  return store;
-}
-
 /** The filing store, read by a component and drawn again on each change. */
 export function useFiling(): FilingStore {
-  return useSyncExternalStore(subscribe, readStore, readStore);
+  return useValueStore(store);
 }
 
 /**
@@ -130,8 +114,9 @@ export function useBarOpen(): BarOpen {
       if (shownOpen === open) {
         shownOpen = undefined;
       }
-      if (store.filing?.open === open && store.filing.state === "failed") {
-        set({ ...store, filing: undefined });
+      const now = store.read();
+      if (now.filing?.open === open && now.filing.state === "failed") {
+        store.set({ ...now, filing: undefined });
       }
     };
   }, [open]);
@@ -140,8 +125,9 @@ export function useBarOpen(): BarOpen {
 
 /** Lets the filing the bar shows go: a failure the person typed past. */
 export function dropFiling(): void {
-  if (store.filing !== undefined) {
-    set({ ...store, filing: undefined });
+  const now = store.read();
+  if (now.filing !== undefined) {
+    store.set({ ...now, filing: undefined });
   }
 }
 
@@ -221,22 +207,24 @@ export async function fileLineWords({
   readonly queryClient: QueryClient;
   readonly words: string;
 }): Promise<void> {
-  if (store.filing?.state === "filing" && store.filing.open === open) {
+  const out = store.read().filing;
+  if (out?.state === "filing" && out.open === open) {
     return;
   }
   const filing: Filing = { context, open, project, state: "filing", words };
-  set({ ...store, filing });
+  store.set({ ...store.read(), filing });
   // A filing that filed nothing says why in its open of the bar while that open is on the
   // screen, and in the notice once it is not; the store lets it go once no open draws it.
   const fail = (reason: string) => {
+    const now = store.read();
     if (shownOpen === open) {
-      if (store.filing === filing) {
-        set({ ...store, filing: { ...filing, reason, state: "failed" } });
+      if (now.filing === filing) {
+        store.set({ ...now, filing: { ...filing, reason, state: "failed" } });
       }
       return;
     }
-    if (store.filing === filing) {
-      set({ ...store, filing: undefined });
+    if (now.filing === filing) {
+      store.set({ ...now, filing: undefined });
     }
     showNotice({ ms: FILED_NOTICE_MS, text: `Not filed: ${reason}` });
   };
@@ -255,7 +243,8 @@ export async function fileLineWords({
     );
     const end = frames.end;
     if (end?.state === "done" && end.issue !== "") {
-      set({ filed: filing, filing: store.filing === filing ? undefined : store.filing });
+      const now = store.read();
+      store.set({ filed: filing, filing: now.filing === filing ? undefined : now.filing });
       // The notice names what was filed: the issue's key at once, and its title, which the run's
       // model wrote and its end does not carry, once the notice has read it.
       showNotice({
