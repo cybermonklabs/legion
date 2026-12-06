@@ -270,17 +270,21 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 			return nil, false, fmt.Errorf("keep the role prompt of %s: %w", c.Token, err)
 		}
 	}
+	// Read before the admission commits the claim row, so a failed read leaves no claim stored
+	// with no machine for it. A notification committed after this read reaches the machine in add
+	// (setInitialPriority).
+	var observation issueWakePriority
+	if s.readPriority != nil {
+		var err error
+		if observation, err = s.readPriority(ctx, c.Issue); err != nil {
+			return nil, false, err
+		}
+	}
 	bound, err := s.deps.Store.AdmitClaim(ctx, c)
 	if err != nil {
 		return nil, false, err
 	}
 	c = bound
-	var observation issueWakePriority
-	if s.readPriority != nil {
-		if observation, err = s.readPriority(ctx, c.Issue); err != nil {
-			return nil, false, err
-		}
-	}
 	m, err := s.newMachine(c, observation)
 	if err != nil {
 		return nil, false, err

@@ -5,9 +5,6 @@ package daemon
 // The independent ledger below checks GET /legion/v1/state and the daemon's JSON log;
 // it never calls a production pacer directly. With wakeJitter disabled, every estimate
 // must identify the exact release turn until a join, leave, mark or priority move.
-//
-// Read new metadata only through JSON maps. These files must also compile on frozen
-// main with the private jitter override and no class or kept-place implementation.
 
 import (
 	"context"

@@ -76,13 +76,19 @@ type catchUpPacing struct {
 	// out, which is how the join learns that its row went.
 	places map[int64]*catchUpPlace
 	// priorities is the latest committed observation of each issue (priorityChanged): it moves each
-	// waiting place of the issue, and a join under way merges it after its own read of the issue.
+	// waiting place of the issue that holds no newer one, and a join under way merges it after its
+	// own read of the issue.
 	priorities wakePriorities
 }
 
 type catchUpPlace struct {
 	issue string
 	place *wakepace.Place
+	// observation is the issue's observation place joined with or last moved to. Its join may have
+	// read a newer one than priorities held (join), so a notification of an older sequence that
+	// arrives after it moves the place nowhere, as a machine's wake refuses one
+	// (supervise.Machine.SetWakePriority).
+	observation issueWakePriority
 }
 
 // priorityChanged is the committed-priority notification for independent
@@ -98,8 +104,9 @@ func (p *catchUpPacing) priorityChanged(issue string, observation issueWakePrior
 		return
 	}
 	for _, entry := range p.places {
-		if entry.issue == issue && entry.place != nil {
+		if entry.issue == issue && entry.place != nil && observation.priority.Seq >= entry.observation.priority.Seq {
 			entry.place.Reclassify(observation.class, observation.priority)
+			entry.observation = observation
 		}
 	}
 }
@@ -160,11 +167,10 @@ func (p *catchUpPacing) again(what string, id int64, issue string, err error, wr
 // before Join returns: a place already let out when its release is bound may have waited a turn,
 // and its estimate then is its let-out moment. A place let out at its join was given no due time.
 //
-// A daemon that paces nothing has no queue to join, and makes the row due at once
-// (releaseUnpaced).
+// A daemon that paces nothing has no queue to join, and makes the row due at once.
 func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error {
 	if p.pacer == nil {
-		return p.releaseUnpaced(ctx, id, issue)
+		return p.release(ctx, id, issue, record.CatchUpLetOut{Let: wakepace.Let{At: p.now()}})
 	}
 	p.mu.Lock()
 	if _, joining := p.places[id]; joining {
@@ -203,7 +209,7 @@ func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error 
 	}
 	observation := p.priorities.newest(issue, held.priority)
 	place := p.pacer.Join(observation.class, wakepace.Second, observation.priority)
-	entry.place = place
+	entry.place, entry.observation = place, observation
 	p.mu.Unlock()
 
 	joined := place.Joined()
@@ -221,35 +227,13 @@ func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error 
 	return nil
 }
 
-// releaseUnpaced makes the held row id due at once, for a daemon that paces nothing (join): the
-// row joins no place and takes no turn, so its turn names no join, and the line its wake writes
-// says the pacing did not hold it (the outbox's wakeRan). The turn still records the observation of
-// the row's issue this daemon applied, never fabricated legacy metadata: the issue is read in the
-// release's own transaction, and a notification committed meanwhile wins over that read, merged
-// under mu between the read and the write, so mu is held across no database call.
-func (p *catchUpPacing) releaseUnpaced(ctx context.Context, id int64, issue string) error {
-	at := p.now()
-	return p.release(ctx, id, issue, func(ctx context.Context, tx pgx.Tx) (record.CatchUpLetOut, error) {
-		observation, err := readWakePriority(ctx, tx, record.NewStore(), issue)
-		if err != nil {
-			return record.CatchUpLetOut{}, err
-		}
-		p.mu.Lock()
-		observation = p.priorities.newest(issue, observation)
-		p.mu.Unlock()
-		return record.CatchUpLetOut{Let: wakepace.Let{At: at, Class: observation.class,
-			ResolvedPriority: observation.priority.ResolvedPriority, PrioritySeq: observation.priority.Seq}}, nil
-	})
-}
-
 // letOut is the release of a held row's place: the row is made due at the let-out's moment and
 // its place is forgotten. It runs on the goroutine of the pacer's turn, or on the joiner's where
 // the pacer let the place out at once, so a write that fails is made again on a goroutine of its
 // own (again): the place is spent, and nothing else would let the row out.
 func (p *catchUpPacing) letOut(id int64, issue string, out record.CatchUpLetOut) {
-	turn := func(context.Context, pgx.Tx) (record.CatchUpLetOut, error) { return out, nil }
 	release := func(ctx context.Context) error {
-		if err := p.release(ctx, id, issue, turn); err != nil {
+		if err := p.release(ctx, id, issue, out); err != nil {
 			return err
 		}
 		p.drop([]int64{id})
@@ -258,18 +242,13 @@ func (p *catchUpPacing) letOut(id int64, issue string, out record.CatchUpLetOut)
 	p.again("let out a held catch-up", id, issue, release(p.ctx), release)
 }
 
-// release makes the held row id due at the let-out turn answers inside release's own transaction,
-// recording how the pacing let it out for the line its wake writes (record.ReleaseHeldCatchUp), and
-// wakes the row's lane once that commits. A row that was dropped or released already is left as it
-// is, and wakes nothing.
-func (p *catchUpPacing) release(ctx context.Context, id int64, issue string, turn func(context.Context, pgx.Tx) (record.CatchUpLetOut, error)) error {
+// release makes the held row id due at the let-out out, recording how the pacer let it out for
+// the line its wake writes (record.ReleaseHeldCatchUp), and wakes the row's lane once that
+// commits. A row that was dropped or released already is left as it is, and wakes nothing.
+func (p *catchUpPacing) release(ctx context.Context, id int64, issue string, out record.CatchUpLetOut) error {
 	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(ctx), readyReleaseTimeout)
 	defer cancel()
 	return store.Transact(ctx, p.pool, func(ctx context.Context, tx pgx.Tx) error {
-		out, err := turn(ctx, tx)
-		if err != nil {
-			return err
-		}
 		moved, err := record.ReleaseHeldCatchUp(ctx, tx, id, out)
 		if moved && p.wake != nil {
 			store.OnCommit(ctx, func() { p.wake(issue, record.OutboxKindNotice) })

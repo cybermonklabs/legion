@@ -251,9 +251,9 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 // (supervise.Machine.JoinWakePlace, HoldWakePlace): the class is read and the place joined or
 // moved in one step of the claim's machine, and until that machine takes the place
 // (RequestSpawn.Place, RecordedDeath.Place), and across the sweeps that retry a refused release, a
-// committed change of the issue's priority moves the place as it moves the machine's own wake
-// (dispatch://INFRA-8237 R1). A kept place handed to another claim leaves the first claim's places
-// before it is held for the other, so only its new claim's observations move it. One the pacer let
+// committed change of the issue's priority moves the place as it moves the machine's own wake. A
+// kept place handed to another claim leaves the first claim's places before it is held for the
+// other, so only its new claim's observations move it. One the pacer let
 // out after the pool was sorted, with nothing bound to it, is a turn spent: the claim takes the next
 // place of the pool still waiting instead (handPlace), so a claim owed longer never goes behind one
 // owed less, and only claims the pool's waiting places run out for join afresh.

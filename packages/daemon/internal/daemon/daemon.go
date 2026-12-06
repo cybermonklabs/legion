@@ -609,7 +609,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	//
 	// Every paced wake waits in front of that limiter in one of the pacer's queues, on the machines'
 	// own clock (wakepace.NewPacer, plan.clock): a wake of a P0 issue takes three turns in four while
-	// wakes below P0 wait (dispatch://INFRA-8237), and inside each class a wake for a role with an
+	// wakes below P0 wait, and inside each class a wake for a role with an
 	// Envoy message waiting, or the relaunch of a role whose own process died, goes ahead of a
 	// restart's backlog (dispatch://INFRA-5682). The pacer draws each turn from the limiter, so the
 	// rate stays the daemon's one rate. wakeInterval is what one wake of the limiter costs, which
@@ -4045,8 +4045,9 @@ type projectRecords struct {
 	wake     func(issue string, kind record.OutboxKind)
 	live     func()
 	catchUps *catchUpPacing
-	// priorityChanged is told each issue PutIssue writes, once its transaction commits
-	// (workflowRuntime.priorityChanged); nil tells nothing.
+	// priorityChanged is told each issue PutIssue writes, once its transaction commits, and at once
+	// for a write outside a commit scope, as liveOnCommit asks (workflowRuntime.priorityChanged);
+	// nil tells nothing.
 	priorityChanged func(record.Issue)
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
@@ -4066,7 +4067,12 @@ func (s projectRecords) PutIssue(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	if s.priorityChanged != nil {
-		store.OnCommit(ctx, func() { s.priorityChanged(issue) })
+		notify := func() { s.priorityChanged(issue) }
+		if store.CommitScoped(ctx) {
+			store.OnCommit(ctx, notify)
+		} else {
+			notify()
+		}
 	}
 	s.liveOnCommit(ctx)
 	return nil

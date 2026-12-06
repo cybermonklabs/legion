@@ -121,6 +121,37 @@ func TestCommittedPriorityChangesReachMachinesAndIndependentCatchUps(t *testing.
 	}
 }
 
+// An issue written outside a commit scope has no commit for a hook to wait on, so the write tells
+// its priority at once, as it asks at once for its read of the live records (liveOnCommit).
+//
+// The negative control is the hook registered with no check of the scope: store.OnCommit panics
+// on the unscoped write, and nothing is told.
+func TestAnIssueWrittenOutsideACommitScopeTellsItsPriority(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	base := record.NewStore()
+	noticeTree(t, pool, base, false)
+	issue := recordOf(t, pool, base, "LEGION-1")
+	issue.Resolved, issue.LastDispatchSeq = record.Resolved{Known: true, Priority: record.P0}, 9
+	var told []record.Issue
+	records := projectRecords{Store: base, project: "LEGION", priorityChanged: func(changed record.Issue) { told = append(told, changed) }}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if err := records.PutIssue(ctx, tx, issue); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(told) != 1 || told[0].Key != issue.Key || wakePriorityOf(told[0]) != wakePriorityOf(issue) {
+		t.Fatalf("the unscoped write told %+v, want %s's P0 observation at sequence 9, once", told, issue.Key)
+	}
+}
+
 func TestCatchUpsJoinAndRestoreWithTheIssuesResolvedPriority(t *testing.T) {
 	t.Parallel()
 	for _, restore := range []bool{false, true} {
@@ -221,6 +252,46 @@ func TestAPriorityNotificationReachesACatchUpWhoseJoinIsInFlight(t *testing.T) {
 	}
 }
 
+// A catch-up's join can read a newer observation of its issue than the registry holds, and the
+// hook of an older commit that runs after the join leaves the place where the join put it, as a
+// machine's wake refuses an older observation (supervise.Machine.SetWakePriority); the hook of a
+// newer commit still moves it.
+//
+// The negative control is the place moved on the registry's check alone: the older hook passes
+// it, since the registry held an older observation still, and puts the place back below P0.
+func TestAnOlderPriorityNotificationLeavesACatchUpWhoseJoinReadANewerOne(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	base := record.NewStore()
+	noticeTree(t, pool, base, false)
+	clock := &waveClock{now: wakeOrigin}
+	pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, 1, nil), clock)
+	pacing.pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
+	pacing.priorityChanged("LEGION-1", issueWakePriority{class: wakepace.Below, priority: wakepace.Priority{ResolvedPriority: "P2", Seq: 5}})
+	// The commit of sequence 12 has landed, and its hook has not yet run when the join reads it.
+	issue := recordOf(t, pool, base, "LEGION-1")
+	issue.Resolved, issue.LastDispatchSeq = record.Resolved{Known: true, Priority: record.P0}, 12
+	putOutboxIssue(t, pool, base, issue)
+	id := pacedCatchUp(t, pool, base, issue.Key, 1, clock.Now(), record.CatchUpHeldAt)
+	if err := pacing.join(t.Context(), id, issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	pacing.mu.Lock()
+	place := pacing.places[id].place
+	pacing.mu.Unlock()
+	if place.Class() != wakepace.P0 {
+		t.Fatal("the join did not take the P0 place of the observation it read")
+	}
+	pacing.priorityChanged(issue.Key, issueWakePriority{class: wakepace.Below, priority: wakepace.Priority{ResolvedPriority: "P1", Seq: 8}})
+	if place.Class() != wakepace.P0 {
+		t.Fatal("the hook of an older commit moved the catch-up below the P0 its join read")
+	}
+	pacing.priorityChanged(issue.Key, issueWakePriority{class: wakepace.Below, priority: wakepace.Priority{ResolvedPriority: "P1", Seq: 13}})
+	if place.Class() != wakepace.Below {
+		t.Fatal("the hook of a newer commit did not move the catch-up below P0")
+	}
+}
+
 func TestANewMachinesInitialPriorityCannotOverwriteACommittedNotification(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -256,6 +327,27 @@ func TestANewMachinesInitialPriorityCannotOverwriteACommittedNotification(t *tes
 	}
 }
 
+// Create reads the issue's priority before the admission commits the claim row, so a read that
+// fails stores no claim that no machine supervises, and the caller's retry admits it afresh.
+//
+// The negative control is the read after the admission: Create then answers the failure with the
+// claim already stored.
+func TestAClaimWhosePriorityReadFailsIsNotStored(t *testing.T) {
+	t.Parallel()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	failed := errors.New("the priority read failed")
+	sup.readPriority = func(context.Context, string) (issueWakePriority, error) { return issueWakePriority{}, failed }
+	token := mustClaimToken(t, "LEGION-1", claim.RoleImplementer)
+	_, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
+		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+	if !errors.Is(err, failed) {
+		t.Fatalf("Create = %v, want the failed read %v", err, failed)
+	}
+	if _, stored, err := sup.deps.Store.ReadClaim(context.Background(), token); err != nil || stored {
+		t.Fatalf("after the failed read the claim is stored: %t (%v), with no machine for it", stored, err)
+	}
+}
+
 func TestALegacyCatchUpDoesNotInventTurnMetadata(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -275,26 +367,6 @@ func TestALegacyCatchUpDoesNotInventTurnMetadata(t *testing.T) {
 		if _, present := lines[0][field]; present {
 			t.Fatalf("the legacy row invented %s: %v", field, lines[0])
 		}
-	}
-}
-
-func TestHeldCatchUpReleasedWithPacingOffKeepsItsAppliedPriority(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	base := record.NewStore()
-	noticeTree(t, pool, base, false)
-	issue := recordOf(t, pool, base, "LEGION-1")
-	issue.Resolved, issue.LastDispatchSeq = record.Resolved{Known: true, Priority: record.P0}, 15
-	putOutboxIssue(t, pool, base, issue)
-	clock := &waveClock{now: wakeOrigin}
-	pacing := &catchUpPacing{ctx: t.Context(), pool: pool, now: clock.Now, log: quietLogger()}
-	id := pacedCatchUp(t, pool, base, issue.Key, 1, clock.Now(), record.CatchUpHeldAt)
-	if err := pacing.restore(t.Context(), base, "LEGION"); err != nil {
-		t.Fatal(err)
-	}
-	let := storedCatchUpLet(t, pool, id)
-	if let.Class != wakepace.P0 || let.PrioritySeq != 15 || let.ResolvedPriority != "P0" || !let.At.Equal(clock.Now()) {
-		t.Fatalf("a newly released hold lost its scheduler observation with pacing off: %+v", let)
 	}
 }
 

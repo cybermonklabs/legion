@@ -414,8 +414,8 @@ func pacingLegacyReleaseProof(t *testing.T) {
 	r.root(1, liveDispatchPriority{own: new(0), resolved: new(0)}, c)
 	storedAt, storedFrom := r.origin.Add(-20*time.Minute), r.origin.Add(-21*time.Minute)
 	row := pacedCatchUp(t, r.st.Pool(), r.records, issue, 1, storedFrom, storedAt)
-	// Seed exactly the old wire shape. Do not construct the new PacedTurns pointer or a Let:
-	// the same source must compile and decode on frozen main.
+	// Seed the row as the previous release wrote it: paced_at, paced_from and paced_turns, and no
+	// paced_let.
 	if _, err := r.st.Pool().Exec(context.Background(), `update outbox set payload = (payload - 'paced_let') ||
 		jsonb_build_object('paced_at', $2::text, 'paced_from', $3::text, 'paced_turns', 7) where id = $1`,
 		row, storedAt.Format(time.RFC3339Nano), storedFrom.Format(time.RFC3339Nano)); err != nil {
