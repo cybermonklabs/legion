@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
@@ -123,7 +124,8 @@ func (e *Engine) openChildren(ctx context.Context, tx pgx.Tx, children []dispatc
 }
 
 // storedWaitOf is the stored wait the issue's row holds (issues.close_wait), the zero wait where
-// none was stored.
+// none was stored. A read that does not count, as an earlier release stored it, is read in this
+// release's form as it decodes (record.WaitUnread).
 func storedWaitOf(issue record.Issue) (record.StoredWait, error) {
 	var stored record.StoredWait
 	if len(issue.CloseWait) == 0 {
@@ -220,9 +222,9 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		stored.NextChange = &change
 	}
 	if wait.Unread {
-		cause := unreadCause(issue, view)
-		item := record.WaitUnread{Cause: cause, Since: now}
-		if was := old.Unread; was != nil && was.Cause == cause {
+		item := unreadCause(issue, view)
+		item.Since = now
+		if was := old.Unread; was != nil && sameUnread(*was, item) {
 			item.Since = was.Since
 		}
 		stored.Unread = &item
@@ -260,32 +262,50 @@ func waitReason(defect record.Defect) record.WaitReason {
 		Since: defect.ReportedAt}
 }
 
-// unreadCause is why the newest read does not count: none since the entry, a failed one, one in
-// flight across the entry, an answer that does not decode, or checks whose bases name no merge
-// commit of the newest merge, with what Dispatch said of each where it said anything.
-func unreadCause(issue record.Issue, view closeView) string {
-	read := view.facts.Read
+// sameUnread says that the read item does not count as was did not, so item keeps was's since:
+// the same word with the same fields, or, where was is a wait an earlier release stored
+// (record.WaitUnread.EarlierCause), which kept no field of its own, the same word.
+func sameUnread(was, item record.WaitUnread) bool {
+	if was.EarlierCause != "" {
+		return was.Cause == item.Cause
+	}
+	return was.Cause == item.Cause && was.ReadError == item.ReadError && was.MergeCommit == item.MergeCommit &&
+		slices.Equal(was.Said, item.Said)
+}
+
+// unreadCause is why the newest read of view does not count, as UnreadOf gives it for the issue's
+// newest merge, with no since.
+func unreadCause(issue record.Issue, view closeView) record.WaitUnread {
+	return UnreadOf(view.facts.Read, view.facts.Entered, view.answer, issue.Merge.SHA)
+}
+
+// UnreadOf is why read, the newest read of an issue's checks, does not count, with no since: one
+// word (texts.UnreadNoRead and the others), and the far side's text in fields of its own, never
+// in the word. Entered is the issue's newest entry into verifying, answer the read's answer where
+// it decodes (nil otherwise), and merge the commit the newest merge made. The causes are, in this
+// order: no read since the entry; a failed read, with its error (ReadError); a read in flight
+// across the entry; an answer that does not decode; and checks whose bases name no merge commit
+// of the newest merge, with that commit (MergeCommit) and each check Dispatch said something of,
+// with its text (Said). The read's error and Dispatch's texts are kept as the daemon keeps a far
+// side's text (storetext.FarSideError).
+func UnreadOf(read *record.CheckRead, entered time.Time, answer *record.CheckReadAnswer, merge string) record.WaitUnread {
 	switch {
 	case read == nil:
-		return "no read of the checks since the merge"
+		return record.WaitUnread{Cause: texts.UnreadNoRead}
 	case read.Failure != "":
-		return "the read failed: " + read.Failure
-	case !read.ReadAt.After(view.facts.Entered):
-		return "the read began before the entry into verifying"
-	case view.answer == nil:
-		return "the read's answer does not decode"
+		return record.WaitUnread{Cause: texts.UnreadReadFailed, ReadError: storetext.FarSideError(read.Failure)}
+	case !read.ReadAt.After(entered):
+		return record.WaitUnread{Cause: texts.UnreadReadBeforeEntry}
+	case answer == nil:
+		return record.WaitUnread{Cause: texts.UnreadUndecodable}
 	}
-	var said []string
-	for _, check := range view.answer.Results.Checks {
+	unread := record.WaitUnread{Cause: texts.UnreadNoBasis, MergeCommit: merge}
+	for _, check := range answer.Results.Checks {
 		if check.ComparedNothing != "" {
-			said = append(said, fmt.Sprintf("%s: %s", check.BlockID, check.ComparedNothing))
+			unread.Said = append(unread.Said, record.WaitSaid{Check: check.BlockID, Text: storetext.FarSideError(check.ComparedNothing)})
 		}
 	}
-	cause := fmt.Sprintf("no basis of the read names the merge commit %s", issue.Merge.SHA)
-	if len(said) > 0 {
-		cause += ". Dispatch said:" + bulleted(said)
-	}
-	return cause
+	return unread
 }
 
 // askCloseRead queues the read of issue's checks (record.CloseRead) where none waits to run: one
@@ -1037,16 +1057,16 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 
 // CloseWaitStandingNotice is the close-wait-standing notice of issue (texts.CloseWaitStandingRecord):
 // each term of stored, the issue's stored wait, that holds its close, with its cause and since when
-// it stands (D11): the read that does not count, the checks changed without approval, each issue
-// beneath and each open child, each check without a pass, the production check where it holds the
-// close, each reason (its text by its author, reasonAuthor, cut at reasonsBound with the count of
-// the rest), and, where a reason waits, that the tree does not run (lingers). It answers false
-// where no term holds the close.
+// it stands (D11): the read that does not count (standingUnread), the checks changed without
+// approval, each issue beneath and each open child, each check without a pass, the production check
+// where it holds the close, each reason (its text by its author, reasonAuthor, cut at reasonsBound
+// with the count of the rest), and, where a reason waits, that the tree does not run (lingers). It
+// answers false where no term holds the close.
 func CloseWaitStandingNotice(issue string, stored record.StoredWait, lingers bool) (texts.CloseWaitStandingRecord, bool) {
 	notice := texts.CloseWaitStandingRecord{NoticeHead: texts.NoticeHead{Kind: texts.CloseWaitStanding, Issue: issue},
 		TreeLingers: lingers && len(stored.Defects) > 0}
 	if unread := stored.Unread; unread != nil {
-		notice.Unread = &texts.WaitUnread{Since: unread.Since.UTC(), Cause: unread.Cause}
+		notice.Unread = standingUnread(*unread)
 	}
 	if unapproved := stored.Unapproved; unapproved != nil {
 		notice.Unapproved = &texts.WaitUnapproved{Since: unapproved.Since.UTC(), Checks: unapproved.Checks}
@@ -1091,6 +1111,29 @@ func CloseWaitStandingNotice(issue string, stored record.StoredWait, lingers boo
 	held := notice.Unread != nil || notice.Unapproved != nil || len(notice.Beneath) > 0 || len(notice.OpenChildren) > 0 ||
 		len(notice.NoPass) > 0 || notice.Production != nil || len(notice.Reasons) > 0
 	return notice, held
+}
+
+// standingUnread is the read that does not count as close-wait-standing names it: its word, since
+// when, and the merge commit no basis named, and the far side's text, each in a field of its own
+// (farSideQuoted): the read's error, what Dispatch said of each check, and an earlier release's
+// sentence.
+func standingUnread(unread record.WaitUnread) *texts.WaitUnread {
+	named := &texts.WaitUnread{Since: unread.Since.UTC(), Cause: unread.Cause, ReadError: farSideQuoted(unread.ReadError),
+		MergeCommit: unread.MergeCommit, EarlierCause: farSideQuoted(unread.EarlierCause)}
+	for _, said := range unread.Said {
+		named.Said = append(named.Said, texts.UnreadSaid{Check: said.Check, Text: farSideQuoted(said.Text)})
+	}
+	return named
+}
+
+// farSideQuoted is a far side's text as a notice names it: bounded as the daemon keeps a far side's
+// text (storetext.FarSideError) and quoted (strconv.Quote), as the daemon's readError quotes a
+// failed workspace read's error, so no line of it can leave its field; "" where there is none.
+func farSideQuoted(text string) string {
+	if text == "" {
+		return ""
+	}
+	return strconv.Quote(storetext.FarSideError(text))
 }
 
 // standingIssues is each issue of a stored wait as close-wait-standing names it, nil for none.

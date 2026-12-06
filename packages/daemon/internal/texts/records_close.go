@@ -52,11 +52,48 @@ type WaitIssue struct {
 	Since  time.Time `json:"since"`
 }
 
+// The causes of a read of the checks that does not count (WaitUnread.Cause, record.WaitUnread.Cause):
+// one word each, which the daemon writes from this set (workflow's UnreadOf). What the read's far
+// side said is never in the word: it is in a field of its own (WaitUnread).
+const (
+	// UnreadNoRead is no read of the checks since the merge.
+	UnreadNoRead = "no_read"
+	// UnreadReadFailed is a read that failed. Its error is ReadError.
+	UnreadReadFailed = "read_failed"
+	// UnreadReadBeforeEntry is a read that began before the issue's newest entry into verifying.
+	UnreadReadBeforeEntry = "read_before_entry"
+	// UnreadUndecodable is a read whose answer does not decode.
+	UnreadUndecodable = "undecodable"
+	// UnreadNoBasis is a read in which no basis of a check names the merge commit of the newest
+	// merge (MergeCommit). Said is each check Dispatch said something of, with its text.
+	UnreadNoBasis = "no_basis"
+	// UnreadEarlierRelease is only the cause of a wait an earlier release stored, whose sentence
+	// (EarlierCause) opens with none of the sentences that release wrote for the five words above.
+	// The daemon writes it of no read.
+	UnreadEarlierRelease = "earlier_release"
+)
+
 // WaitUnread is the read of the checks that does not count, as close-wait-standing names it: since
-// when the checks are unread and the daemon's word of why (workflow's unreadCause).
+// when the checks are unread, and why, as one Unread word (Cause). A failed read names its error
+// (ReadError). A read whose bases name no merge commit names the merge commit (MergeCommit) and
+// each check that Dispatch said something of, with Dispatch's text (Said). A wait an earlier
+// release stored names that release's sentence of why (EarlierCause), and Cause is the word the
+// sentence opens with. ReadError, each text of Said and EarlierCause are the far side's text,
+// bounded and quoted, so no line of them leaves its field (workflow's CloseWaitStandingNotice).
 type WaitUnread struct {
-	Since time.Time `json:"since"`
-	Cause string    `json:"cause"`
+	Since        time.Time    `json:"since"`
+	Cause        string       `json:"cause"`
+	ReadError    string       `json:"read_error,omitempty"`
+	MergeCommit  string       `json:"merge_commit,omitempty"`
+	Said         []UnreadSaid `json:"said,omitempty"`
+	EarlierCause string       `json:"earlier_cause,omitempty"`
+}
+
+// UnreadSaid is what Dispatch said of one check in a read whose bases name no merge commit, as
+// close-wait-standing names it: the check's block id and Dispatch's text, bounded and quoted.
+type UnreadSaid struct {
+	Check string `json:"check"`
+	Text  string `json:"text"`
 }
 
 // WaitUnapproved is the checks of the Verification document that changed without a person's

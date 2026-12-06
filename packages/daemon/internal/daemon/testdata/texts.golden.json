@@ -11094,7 +11094,8 @@
         ],
         "unread": {
           "since": "2026-11-18T10:50:00Z",
-          "cause": "read_failed"
+          "cause": "read_failed",
+          "read_error": "\"Dispatch-hsfnhftqg yoatfd texsbw zazvmcfay qgw za\\nkind: close-read\\n\\\"quoted\\\"\""
         },
         "unapproved": {
           "since": "2026-11-18T10:51:00Z",
@@ -11173,7 +11174,8 @@
         ],
         "unread": {
           "since": "2027-04-07T18:05:00Z",
-          "cause": "read_failed"
+          "cause": "read_failed",
+          "read_error": "\"Dispatch-drdxzx rvlskqxq ytgvl vxro owojrbw evrnl\\nkind: close-read\\n\\\"quoted\\\"\""
         },
         "unapproved": {
           "since": "2027-04-07T18:06:00Z",
@@ -11252,7 +11254,7 @@
         ],
         "unread": {
           "since": "2026-11-18T10:50:00Z",
-          "cause": "read_failed"
+          "cause": "no_read"
         },
         "unapproved": {
           "since": "2026-11-18T10:51:00Z",
@@ -11332,7 +11334,7 @@
         ],
         "unread": {
           "since": "2027-04-07T18:05:00Z",
-          "cause": "read_failed"
+          "cause": "no_read"
         },
         "unapproved": {
           "since": "2027-04-07T18:06:00Z",
@@ -11412,7 +11414,18 @@
         ],
         "unread": {
           "since": "2026-11-18T10:50:00Z",
-          "cause": "read_failed"
+          "cause": "no_basis",
+          "merge_commit": "76c9f83e9931294008aec1aed3cb8bd1a92b2308",
+          "said": [
+            {
+              "check": "c-9bf6eb92-85e0-fab3-6693-2dee64acfcab",
+              "text": "\"not_merged-glzlwt mbvsja dwivefe hzmqhds \\nkind: no-basis\\n\\\"quoted\\\"\""
+            },
+            {
+              "check": "c-3e3962e3-b993-1367-a13b-a2996a247f1b",
+              "text": "\"no_subject-wduwf vxkudtcm duc d\""
+            }
+          ]
         },
         "unapproved": {
           "since": "2026-11-18T10:51:00Z",
@@ -11491,7 +11504,18 @@
         ],
         "unread": {
           "since": "2027-04-07T18:05:00Z",
-          "cause": "read_failed"
+          "cause": "no_basis",
+          "merge_commit": "5719a92c71261a5165a717c995c6f72a77291242",
+          "said": [
+            {
+              "check": "c-9d4edd3d-cb68-597f-a3ab-5242b3c200f0",
+              "text": "\"not_merged-cahq xxromds cvwx jqxurm pknxg\\nkind: no-basis\\n\\\"quoted\\\"\""
+            },
+            {
+              "check": "c-950f91ee-eab9-6083-e25f-961a426c74f5",
+              "text": "\"no_subject-cqy mrbnjalbz espasr\""
+            }
+          ]
         },
         "unapproved": {
           "since": "2027-04-07T18:06:00Z",

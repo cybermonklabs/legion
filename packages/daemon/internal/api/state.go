@@ -1231,8 +1231,8 @@ type CloseWaitUnapprovedView struct {
 	Since  time.Time `json:"since"`
 }
 
-// CloseWaitUnreadView says the newest read of the checks does not count, and why
-// (record.WaitUnread).
+// CloseWaitUnreadView says the newest read of the checks does not count, and why, in the sentence
+// close-wait.md writes of it (record.WaitUnread.Sentence).
 type CloseWaitUnreadView struct {
 	Cause string    `json:"cause"`
 	Since time.Time `json:"since"`

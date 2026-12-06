@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The tree the tests of a merged issue's close drive: the root LEGION-208, its child LEGION-209,
@@ -807,7 +808,7 @@ func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 	rig.ranOut(waitRoot, "close_read")
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	rig.stands(waitRoot, phase.Verifying, "testing")
-	if stored := rig.stored(waitRoot); stored.Unread == nil || !strings.Contains(stored.Unread.Cause, waitLaterMerge) {
+	if stored := rig.stored(waitRoot); stored.Unread == nil || stored.Unread.Cause != texts.UnreadNoBasis || stored.Unread.MergeCommit != waitLaterMerge {
 		t.Fatalf("the stored wait = %+v, want it unread for a read that names no basis of %s", stored, waitLaterMerge)
 	}
 	if rows := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(rows) != 1 || !rows[0].nextAt.After(rig.now) {

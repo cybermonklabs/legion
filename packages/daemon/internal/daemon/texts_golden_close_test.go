@@ -128,14 +128,32 @@ func (b *goldenBuild) closeKinds(r goldenRendering) {
 }
 
 // closeStanding adds the close-wait-standing samples, whose reasons are the tester's defect and the
-// person's request that the bound cuts (closeKinds).
+// person's request that the bound cuts (closeKinds). The read that does not count is built as the
+// workflow builds it (workflow.UnreadOf), a cause of each variant: a read whose bases name no merge
+// commit, with what Dispatch said of two checks, one of whose texts holds a new line and a quote
+// (open); a failed read, whose error holds both (closed); and no read since the merge (lingering).
+// The notice quotes the far side's texts, so their new lines and quotes stay inside their fields.
 func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reasons []record.Defect, check, commit string) {
 	defect, request := reasons[0], reasons[1]
 	cut, rest := texts.Bound(request.Text, texts.EachOfSeveral)
+	entered, readAt := r.at(78), r.at(79)
+	saidChecks := []string{"c-" + r.id("close/said-first"), "c-" + r.id("close/said-second")}
+	saidTexts := []string{"not_merged-" + r.words("close/said-first-text", 30) + "\nkind: no-basis\n\"quoted\"", "no_subject-" + r.words("close/said-second-text", 20)}
+	failure := "Dispatch-" + r.words("close/read-error", 40) + "\nkind: close-read\n\"quoted\""
+	answer := &record.CheckReadAnswer{Results: dispatch.IssueResults{Checks: []dispatch.CheckBlock{
+		{BlockID: saidChecks[0], ComparedNothing: saidTexts[0]}, {BlockID: check}, {BlockID: saidChecks[1], ComparedNothing: saidTexts[1]}}}}
+	unreads := map[string]record.WaitUnread{
+		"open":      workflow.UnreadOf(&record.CheckRead{ReadAt: readAt, Answer: []byte(`{}`)}, entered, answer, commit),
+		"closed":    workflow.UnreadOf(&record.CheckRead{ReadAt: readAt, Failure: failure}, entered, nil, commit),
+		"lingering": workflow.UnreadOf(nil, entered, nil, commit),
+	}
+	causes := map[string]string{"open": texts.UnreadNoBasis, "closed": texts.UnreadReadFailed, "lingering": texts.UnreadNoRead}
 	for _, variant := range []string{"open", "closed", "lingering"} {
 		next := r.at(83)
+		unread := unreads[variant]
+		unread.Since = r.at(80)
 		stored := record.StoredWait{
-			Unread:       &record.WaitUnread{Cause: "read_failed", Since: r.at(80)},
+			Unread:       &unread,
 			Unapproved:   &record.WaitUnapproved{Checks: []string{check}, Since: r.at(81)},
 			Beneath:      []record.WaitIssue{{Key: r.key(403), Status: "testing", Since: r.at(82)}},
 			OpenChildren: []record.WaitIssue{{Key: r.key(404), Status: "todo", Since: r.at(83)}},
@@ -144,7 +162,7 @@ func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reaso
 			Defects: []record.WaitReason{{ID: defect.ID, Kind: defect.Kind, Text: defect.Text, Check: check, Role: defect.Role, Since: defect.ReportedAt},
 				{ID: request.ID, Kind: request.Kind, Text: request.Text, Role: request.Role, Since: request.ReportedAt}},
 		}
-		want := goldenWant("issue", issue.Key, "unread.cause", "read_failed", "unread.since", r.at(80),
+		want := goldenWant("issue", issue.Key, "unread.cause", causes[variant], "unread.since", r.at(80),
 			"unapproved.checks[0]", check, "unapproved.since", r.at(81),
 			"beneath[0].key", r.key(403), "beneath[0].status", "testing", "beneath[0].since", r.at(82),
 			"open_children[0].key", r.key(404), "open_children[0].status", "todo", "open_children[0].since", r.at(83),
@@ -157,6 +175,16 @@ func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reaso
 			"reasons[1].text", cut, "reasons[1].text@whole", request.Text,
 			"words.reasons[1].text.by", record.RequesterPerson, "words.reasons[1].text.at", request.ReportedAt,
 			"words.reasons[1].text.rest", rest)
+		switch variant {
+		case "open":
+			want["unread.merge_commit"] = commit
+			for i := range saidChecks {
+				want["unread.said["+strconv.Itoa(i)+"].check"] = saidChecks[i]
+				want["unread.said["+strconv.Itoa(i)+"].text"] = strconv.Quote(saidTexts[i])
+			}
+		case "closed":
+			want["unread.read_error"] = strconv.Quote(failure)
+		}
 		if variant == "closed" {
 			stored.Production.State, stored.Production.Outcome, stored.Production.NextLookAt = "not_run", record.CheckNotRun, nil
 			want["production.outcome"] = "not_run"

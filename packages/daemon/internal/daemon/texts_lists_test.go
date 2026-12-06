@@ -413,6 +413,8 @@ var listRules = []listRule{
 	{kind: texts.CloseWaitStanding, path: "open_children", rule: listWhole},
 	{kind: texts.CloseWaitStanding, path: "no_pass", rule: listWhole},
 	{kind: texts.CloseWaitStanding, path: "reasons", rule: listWhole},
+	// Each check Dispatch said something of is a reason the read does not count, which the architect reads.
+	{kind: texts.CloseWaitStanding, path: "unread.said", rule: listWhole},
 	// Each reason the change carries is work its steps take.
 	{kind: texts.NextChange, path: "reasons", rule: listWhole},
 	// The reasons the change that reached the count carries, which the architect weighs to stop the

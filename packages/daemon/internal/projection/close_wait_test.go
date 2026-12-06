@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // withStoredWait is issue with wait as its stored wait (issues.close_wait).
@@ -126,6 +127,47 @@ func TestACloseWaitWithNilChecksMarshalsNoNull(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "null") {
 		t.Errorf("the close wait marshals %s, want no null at any key the contracts read", encoded)
+	}
+}
+
+// The state names why a read does not count in the sentence close-wait.md writes of it
+// (record.WaitUnread.Sentence), as it did when the stored wait kept that sentence in its cause: a
+// wait of this release, whose cause is one word with the read's error in a field of its own, reads
+// "the read failed: " and the error, and a wait an earlier release stored reads its sentence as it
+// is. Its `why` names the same sentence. Without Sentence, the state's cause of this release's
+// wait was the bare word.
+func TestTheStateNamesAnUnreadReadInTheSentenceOfCloseWaitMd(t *testing.T) {
+	since := projectedAt.Add(-time.Hour)
+	for _, tc := range []struct {
+		name     string
+		unread   record.WaitUnread
+		sentence string
+	}{
+		{"a wait of this release", record.WaitUnread{Cause: texts.UnreadReadFailed, ReadError: "502 Bad Gateway"}, "the read failed: 502 Bad Gateway"},
+		{"a wait an earlier release stored", record.WaitUnread{Cause: "the read failed: 502 Bad Gateway"}, "the read failed: 502 Bad Gateway"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := lineIssue("LEGION-830", "LEGION-830", "testing", phase.Verifying, "A")
+			issue.CloseWaitSince = &since
+			tc.unread.Since = since
+			issue = withStoredWait(t, issue, record.StoredWait{Entered: since, Unread: &tc.unread})
+			got, err := Project(context.Background(), Inputs{Store: projectionStore{issues: []record.Issue{issue}, lifecycles: []string{"LEGION-830"}},
+				Project: "LEGION", Now: projectedAt})
+			if err != nil {
+				t.Fatalf("Project: %v", err)
+			}
+			view := got.Issues["LEGION-830"]
+			if view.CloseWait == nil || view.CloseWait.Unread == nil {
+				t.Fatalf("LEGION-830's closeWait = %+v, want its unread read", view.CloseWait)
+			}
+			if got := *view.CloseWait.Unread; got != (api.CloseWaitUnreadView{Cause: tc.sentence, Since: since}) {
+				t.Fatalf("LEGION-830's closeWait.unread = %+v, want the cause %q", got, tc.sentence)
+			}
+			want := "It waits in verifying, and its close waits for a read of its checks that counts: " + tc.sentence + "."
+			if view.Why == nil || view.Why.Reason != want {
+				t.Errorf("LEGION-830's why = %+v, want %q", view.Why, want)
+			}
+		})
 	}
 }
 
