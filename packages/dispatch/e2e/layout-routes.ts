@@ -486,7 +486,7 @@ const reviewed: readonly LayoutRoute[] = reviewRoutes
  *  lists to the table. */
 export const layoutUnread: Readonly<Record<string, string>> = {
   credentials:
-    "It draws InboxPage, the same component as / (web/src/app.tsx), which the inbox route reads.",
+    "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts), which the inbox route reads.",
 };
 
 export const layoutRoutes: readonly LayoutRoute[] = [
