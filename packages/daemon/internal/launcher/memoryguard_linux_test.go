@@ -449,7 +449,7 @@ const (
 // within one interval, so no reading of a stay comes before the kill, every process is new to it,
 // and the largest of the new ends, on the sizes of the reading the kill is sent at, the one kill of
 // its decision, among processes of no warm-up set (warm_up=none first=yes), since the controller's
-// classifier marks none (INFRA-8249 R1). On the guard's injected clock the hour's line carries the
+// classifier marks none. On the guard's injected clock the hour's line carries the
 // hour's start and end, the reading's high and low and the time of the high, the counter's high
 // and low and the largest process, the agent; the next hour's line carries that hour's readings
 // alone.

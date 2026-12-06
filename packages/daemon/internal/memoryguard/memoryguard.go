@@ -3,7 +3,7 @@
 // band, else the one that grew the most since its stay's first kill, else the largest, a fork that
 // still runs its parent's program counted by what it holds over its parent, so that the kernel
 // does not end the whole sandbox instead (INFRA-3557, by the rules of INFRA-3531); before all of
-// them, a CodeGraph warm-up whose set holds the floor (INFRA-8249, below). Under gVisor the host
+// them, a CodeGraph warm-up whose set holds the floor (below). Under gVisor the host
 // kernel sees one sandbox and not its processes: a container that passes its limit loses every
 // process at once, which in an issue pod is every role's turn.
 //
@@ -87,7 +87,7 @@
 // the sizes it was chosen by came from and how much of its size its rank did not count (INFRA-3531
 // R3 of spec version 31; lines.go).
 //
-// Before every process the order ranks goes a CodeGraph warm-up's set (INFRA-8249 R1): in an issue
+// Before every process the order ranks goes a CodeGraph warm-up's set: in an issue
 // pod the classifier marks the warm-up a role's shim starts and every process under it as a set of
 // its own (Class.WarmUp). At each decision the order of ends ranks, the reading at the mark's
 // (endHeld), one on a reading's own assessment (act, but where the urgent rule chose the first in
@@ -104,7 +104,7 @@
 // next set. The guard hands its sink no report of the kill of a process of a set, whatever rule
 // ended it, and keeps each process's mark by pid and start time until it ends, so a process whose
 // warm-up has ended, which the classifier no longer places under it, ranks as any process and
-// still sends none (warmUps, INFRA-8249 R3). Every kill's line names the decision's largest set and
+// still sends none (warmUps). Every kill's line names the decision's largest set and
 // whether it is the decision's first kill (lines.go).
 //
 // So that it knows what grew when the reading reaches the mark, an armed guard reads those sizes
@@ -468,7 +468,7 @@ func SettingsOf(w shimwire.LauncherMemoryGuard) Settings {
 // ignores it.
 //
 // WarmUp is the pid of the CodeGraph warm-up whose set the process is of, the warm-up's own pid
-// for the warm-up itself, and 0 for a process of no warm-up set (INFRA-8249): the issue pod's
+// for the warm-up itself, and 0 for a process of no warm-up set: the issue pod's
 // classifier marks the warm-up a role's shim started and every process under it, from the tree of
 // each scan, so a process whose warm-up has ended is of no set at the next scan. At a decision the
 // order of ends ranks, the guard ends the largest set whose processes hold the floor between them
@@ -514,7 +514,7 @@ func (c Classifier) classes(t *Table) map[int]Class {
 // guard ended after it gave the rise up, at a reading 1% of the limit or more above the lowest
 // since the give-up, as the one that grew the most since it, by 1% of the limit or more
 // (endSinceStop); or ruleWarmUp for a process of the warm-up set a decision the order of ends ranks
-// ended first, in one batch (sendRanked, INFRA-8249 R1). Sizes is where the sizes it was chosen by
+// ended first, in one batch (sendRanked). Sizes is where the sizes it was chosen by
 // came from (sizesBand, sizesReread, sizesSearch or sizesReading), each ruleKernel and sizesKernel
 // for a process the guest kernel killed (INFRA-3531 R3 of spec version 31). LessParent is how much
 // of its size its rank did not count, as a fork that runs its parent's program
@@ -527,7 +527,7 @@ func (c Classifier) classes(t *Table) map[int]Class {
 // writes as `-`. WarmUp is the whole size of the largest warm-up set among the processes of the
 // decision that ended it, taken before that decision's first kill, or warmUpNone where none of them
 // is of a set (warmUpSet.field), the same for every kill of the decision; and First is firstYes for
-// the decision's first kill sent and firstNo for every other (INFRA-8249 R1). Both are "" for a
+// the decision's first kill sent and firstNo for every other. Both are "" for a
 // kill of the guest kernel, which no decision of the guard's chose and which the line writes as
 // `-`. The ended line carries the six (writeKill); the report on the wire carries none of them.
 type Kill struct {
@@ -649,7 +649,7 @@ type killedProc struct {
 // (reportKills): the process as the decision read it, the rule its line names, the guard's clock
 // at its send (Kill.At), and whether the process is of a warm-up set, by the classification the
 // decision read it by or by a mark the guard keeps of an earlier one (warmUps), taken at its send:
-// its line is written and no report of it goes to the sink (INFRA-8249 R3).
+// its line is written and no report of it goes to the sink.
 type sentKill struct {
 	target candidate
 	rule   string
@@ -1011,7 +1011,7 @@ type Guard struct {
 	// classification the guard decided on marked (assess, startedSince), kept until a table of
 	// every process shows the process ended (assess): one whose stat could not be read keeps its
 	// mark. A process whose warm-up has ended is of no set at the next classification, and the
-	// guard still sends no report of its kill (sentKill.warmUp, INFRA-8249 R3). The scans of every
+	// guard still sends no report of its kill (sentKill.warmUp). The scans of every
 	// process, on their own goroutines, keep none.
 	warmUps map[procKey]bool
 	// lastRead are the processes the guard may end that it read at the previous reading of the
@@ -1600,8 +1600,8 @@ func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64
 // the kills, each with the decision's sizes and its new_read, the read-on's reads among those it
 // counts (reportKills), and the wait after the kills holds every one of them.
 //
-// Each of its first kills, before the search or after it, is a decision the order ranks
-// (INFRA-8249 R1): where a warm-up set among the processes it decides on, the held ones at the
+// Each of its first kills, before the search or after it, is a decision the order ranks:
+// where a warm-up set among the processes it decides on, the held ones at the
 // sizes the reads at the mark leave them and, after the search, the ones it found, holds the floor,
 // the set ends in its place, all of it in one batch in the order of ends, the warm-up first
 // (sendRanked), and the kill before the search is sent where a held process grew as it is without
@@ -1662,7 +1662,7 @@ func (g *Guard) endHeld(now time.Time, s Settings, reading, limit uint64) bool {
 			// interval and past it while the reads at the mark read on (readOnNew).
 			inBudget := func() bool { return g.clock.Now().Before(half) || g.readOnNew(read, whole) }
 			// A process of a warm-up set's batch sent before the search is not read again; with no
-			// batch the reads take what they took before (INFRA-8249 R2).
+			// batch the reads take what they took before.
 			batch := sent && g.sent[0].rule == ruleWarmUp
 			take := func(c *candidate) bool { return inBudget() && !(batch && g.triedHere(c)) }
 			// The search reads one process at a time once half the interval has passed.
@@ -2486,7 +2486,7 @@ type readAgain struct {
 // their handles, which nothing asks again, once its reads are done or a panic has stopped them. It
 // answers whether it sent a kill, that history, and those keys (left).
 //
-// That first kill is a decision the order of ends ranks (INFRA-8249 R1): where the grower that
+// That first kill is a decision the order of ends ranks: where the grower that
 // makes it holds the floor with the rest, a warm-up set among the processes it is to read again,
 // those it has read again at those reads and the rest at the sizes the reading before read, that
 // holds the floor ends first, all of it in one batch in the order the reading before ranked them
@@ -2499,8 +2499,8 @@ type readAgain struct {
 // no set here (clearEndedSets). A kill of the decision before can end the warm-up of a set under
 // the floor while the reading before's classification still puts the rest in that set, and a
 // process of it that grew since that kill would otherwise make the set hold the floor and end its
-// flat siblings in a batch: today's order ranks them (INFRA-8249 R2), and each still sends no report
-// of its kill, by its mark (warmUps, INFRA-8249 R3). No warm-up is read again once the decision has
+// flat siblings in a batch: today's order ranks them, and each still sends no report
+// of its kill, by its mark (warmUps). No warm-up is read again once the decision has
 // begun to kill, so the batch's own kill of its warm-up does not break the batch.
 //
 // This is INFRA-3531 R1 of spec version 43 in the order verification version 36 states: "at an
@@ -2660,7 +2660,7 @@ func (g *Guard) stillRuns(p *Process) bool {
 // reading before read (lastRead), whose warm-up no longer runs: the reading before's table
 // (lastTable), whose classification put them in the set, does not list the warm-up's pid, or that
 // process has ended since, by its stat read now (stillRuns), or its pid names another process or
-// cannot be read. Such a process is of no set and today's order ranks it (INFRA-8249 R2), and its
+// cannot be read. Such a process is of no set and today's order ranks it, and its
 // kill still sends no report, by its mark (ofWarmUp, warmUps). It reads the stat of each set's
 // warm-up once, and none where no process of cs is of a set (endKnown).
 func (g *Guard) clearEndedSets(cs []candidate) {
@@ -2775,7 +2775,7 @@ func fell(atKill, reading, mark uint64) bool { return reading < atKill || readin
 // Above the floor it sends the first (sendFirst), whose line names the urgent rule where first is
 // not 0, since the order did not put it first, and then the rest (endRest). Where first is 0 the
 // order decides, and a warm-up set among a's processes that holds the floor goes before the order's
-// first, all of it in one batch (sendRanked, INFRA-8249 R1); where first is not 0 the urgent rule
+// first, all of it in one batch (sendRanked); where first is not 0 the urgent rule
 // chose it, and no set goes before it, though each process of a set that rule ends ends beside it.
 // Where it does not send the first, it sends none and keeps nothing, and the guard decides again at
 // the next reading. endHeld sends its kills as act does, its first before its search where a held
@@ -2916,7 +2916,7 @@ func (g *Guard) endAgent(now time.Time, s Settings, reading, limit uint64, a *as
 // rule chose where the guard would otherwise give the rise up (endAgent, endSinceStop), as act
 // sends its first (sendFirst), so the wait after a kill follows and the guard decides again at the
 // next reading: its line names rule with the reading's sizes and the largest warm-up set among a's
-// processes, which goes before no process here (INFRA-8249 R2), and its report the cause rule has
+// processes, which goes before no process here, and its report the cause rule has
 // (reportKills); the sizes as of the kill are kept (keepKillSizes); and a's processes are what the
 // next reading of the wait reads again first (lastRead). It answers whether it sent the kill:
 // where c has ended, its pid names another process or the kill fails (signalKill), it sends none
@@ -3063,8 +3063,7 @@ func (g *Guard) sendFirst(now time.Time, s Settings, reading uint64, first candi
 // warmUpSet is one CodeGraph warm-up set among the processes of a decision (candidate.warmUp):
 // leader, the pid of its warm-up, 0 where the decision holds none, and bytes, the sum of its
 // processes' whole sizes as the decision read them, as the floor counts them and not as the fork
-// discount ranks them (discountForks), so a fork of the warm-up counts what it reports (INFRA-8249
-// R1).
+// discount ranks them (discountForks), so a fork of the warm-up counts what it reports.
 type warmUpSet struct {
 	leader int
 	bytes  uint64
@@ -3111,7 +3110,7 @@ func (w warmUpSet) field() string {
 // sent one. set is the largest warm-up set among the decision's processes (largestWarmUp), taken
 // before its first kill, which the decision's lines name (sentWarmUp). Where set holds the floor,
 // it ends before every other process the order ranks, whatever their growth, their tier or their
-// size, all of it in one batch (sendWarmUp, INFRA-8249 R1): a warm-up is a cache fill, whose end
+// size, all of it in one batch (sendWarmUp): a warm-up is a cache fill, whose end
 // costs one build at a later start and no role's work, as the kernel's OOM killer ends first a
 // process whose oom_score_adj puts it first. Where none of the set's processes could be signalled,
 // it sends first, as where no set holds the floor, unless first is of the set and its kill failed
@@ -3163,7 +3162,7 @@ func (g *Guard) sendWarmUp(now time.Time, s Settings, reading uint64, leader int
 
 // ofWarmUp is whether c is of a warm-up set: by the classification the decision read it by
 // (candidate.warmUp), or by a mark the guard keeps of an earlier one (warmUps), as for a process
-// whose warm-up has ended and which the classifier no longer places under it (INFRA-8249 R3).
+// whose warm-up has ended and which the classifier no longer places under it.
 func (g *Guard) ofWarmUp(c *candidate) bool {
 	return c.warmUp != 0 || g.warmUps[procKey{pid: c.PID, start: c.StartTime}]
 }
@@ -3368,8 +3367,8 @@ func (g *Guard) triedHere(c *candidate) bool {
 // cause is the guard's own, shimwire.MemoryKillCauseGuard, but a role's agent's, ruleAgent's kill,
 // whose cause is shimwire.MemoryKillCauseGuardAgent, so the daemon tells that role its agent
 // stopped (endAgent). The kill of a process of a warm-up set (sentKill.warmUp) has its line and no
-// report, whatever rule ended it, so the daemon sends its role no note of an end it did not cause
-// (INFRA-8249 R3); the wire's frame is unchanged, and the kill of any other process of the
+// report, whatever rule ended it, so the daemon sends its role no note of an end it did not cause;
+// the wire's frame is unchanged, and the kill of any other process of the
 // decision reports as before.
 func (g *Guard) reportKills(reading, limit uint64, sizes, newRead string) {
 	shared := Kill{
@@ -3728,7 +3727,7 @@ func (a *assessment) leaveOut(key procKey) {
 // unread, so it has left /proc. A pid whose stat could not be read, unread and not listed, keeps
 // its mark, since nothing says its process has ended (as Guest.snapshot keeps what it knows of
 // one): a process of a set whose stat fails at one reading still sends no report of its kill once
-// a later one reads it (INFRA-8249 R3).
+// a later one reads it.
 func (g *Guard) assess(now time.Time, again readAgain) (assessment, error) {
 	t, err := Scan(g.proc)
 	if err != nil {

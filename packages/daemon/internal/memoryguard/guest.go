@@ -146,7 +146,7 @@ import (
 // rise, the kernel as its rule and its sizes (ruleKernel, sizesKernel: the kernel chose it, by
 // sizes of its own), no parent's size taken off (less_parent=0), no read at the mark (new_read=-),
 // and no warm-up set and no first kill (warm_up=- first=-), since no decision of the guard's chose
-// it and the watch ignores Class.WarmUp (INFRA-8249 R1), and a Kill to the sink with its role, ""
+// it and the watch ignores Class.WarmUp, and a Kill to the sink with its role, ""
 // for a process of no role, the watch's id and its own sequence from 1, as the guard's kills have
 // (writeKill), and Cause shimwire.MemoryKillCauseKernel, or shimwire.MemoryKillCauseKernelProtected
 // for a process the classifier protected: one of the processes that run the role's session, whose

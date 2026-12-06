@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// The tests of the CodeGraph warm-up's place in the guard's order of ends (INFRA-8249): at each
+// The tests of the CodeGraph warm-up's place in the guard's order of ends: at each
 // decision the order of ends ranks, the guard ends the largest warm-up set (Class.WarmUp) whose
 // whole sizes hold the floor before every other process, in one batch, each kill by rule=warm-up;
 // every ended line names the decision's largest set (warm_up) and whether it is the decision's
@@ -652,7 +652,7 @@ func TestMemoryGuardChoosesWarmUpSetsByTheirWholeSize(t *testing.T) {
 // the urgent share; the larger ends at the reading at the mark; a role's agent, whose role's
 // acknowledgement carries AgentKills, then grows by more than the floor over the wait, so the
 // reading never falls; at the reading the wait passes at, the give-up ends that agent by
-// rule=agent, and the second set gets no signal (INFRA-8249 R2: the give-up is unchanged).
+// rule=agent, and the second set gets no signal (the give-up is unchanged).
 func TestMemoryGuardGiveUpKeepsSecondWarmUpAndEndsGrownAgent(t *testing.T) {
 	requireGaveUpToTheAgent(t, giveUpBesideTwoSets(t))
 }

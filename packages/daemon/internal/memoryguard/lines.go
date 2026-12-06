@@ -56,7 +56,7 @@ import (
 // then, as the process it may end that grew the most since the give-up, by 1% of the limit or more
 // (ruleSinceStop), or the warm-up rule for a process of the CodeGraph warm-up set that a decision
 // the order of ends ranks ended first, in one batch, before every other process it ranks
-// (ruleWarmUp, INFRA-8249 R1), and sizes where the sizes the guard chose it by came from: the
+// (ruleWarmUp), and sizes where the sizes the guard chose it by came from: the
 // decision's for each kill of the reading, the reading's own for an agent's and for one of the
 // since-stop rule.
 // Its less_parent, after sizes, is how much of its size its rank did
@@ -92,7 +92,7 @@ import (
 // the guest kernel killed.
 //
 // Its warm_up and first, after new_read, name the decision the kill is of, which the line has no
-// field of its own for: its reading is a byte count, which two decisions can share (INFRA-8249 R1).
+// field of its own for: its reading is a byte count, which two decisions can share.
 // warm_up is the whole size, in bytes, of the largest CodeGraph warm-up set among the processes
 // the decision ranked or chose from, each process at the size that decision read it at and a killed
 // process that has not exited left out (leaveOut), taken before the decision's first kill, of
@@ -326,7 +326,7 @@ const (
 // ends ranks ended before every other process it ranks: the largest set among the decision's
 // processes whose whole sizes hold the floor between them, of equal sets the one whose warm-up has
 // the lower pid, ended in one batch, the warm-up first and the rest of the set in the decision's
-// order (sendRanked, INFRA-8249 R1). Every kill of that batch names it, the first's among them.
+// order (sendRanked). Every kill of that batch names it, the first's among them.
 const (
 	ruleGrew          = "grew"
 	ruleNew           = "new"
