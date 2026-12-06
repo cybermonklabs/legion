@@ -36,7 +36,8 @@ export interface MarksEditor {
  * Runs `run` against the editor `createProofEditor` builds - Milkdown's presets, the collab
  * binding with both undo managers, and every plugin of the stack - in happy-dom, configured as
  * Dispatch's margin configures it, over a Y.Doc seeded with `markdown` (parsed with
- * `options.blockSchema` when given); `options` adds to or overrides that configuration (an
+ * `options.blockSchema` when given), or over `options.ydoc` as its caller seeded it, which
+ * `markdown` is not written into; `options` adds to or overrides that configuration (an
  * `onMarkAction`, `access`, a `blockSchema`). The real stack matters:
  * plugins such as commonmark's hard-break mark cleaner append transactions after a mark write, and
  * only the whole stack shows what reaches each undo manager.
@@ -46,9 +47,11 @@ export async function withMarksEditor(
   run: (editor: MarksEditor) => void | Promise<void>,
   options: Partial<CreateProofEditorOptions> = {}
 ): Promise<void> {
-  const { parseMarkdown } = await createHeadlessProof({ blockSchema: options.blockSchema });
-  const ydoc = new Y.Doc();
-  prosemirrorToYXmlFragment(parseMarkdown(markdown), ydoc.getXmlFragment("prosemirror"));
+  const ydoc = options.ydoc ?? new Y.Doc();
+  if (options.ydoc === undefined) {
+    const { parseMarkdown } = await createHeadlessProof({ blockSchema: options.blockSchema });
+    prosemirrorToYXmlFragment(parseMarkdown(markdown), ydoc.getXmlFragment("prosemirror"));
+  }
   await withDomWindow(async (window) => {
     const root = window.document.body.appendChild(window.document.createElement("div"));
     const handle = await createProofEditor(root as unknown as HTMLElement, {

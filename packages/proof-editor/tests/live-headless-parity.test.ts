@@ -8,18 +8,29 @@
  *
  * A load is not an edit: prosemirror-tables' `fixTables`, which gives a table with a header row
  * alone a cell for each column of its empty body row, waits for the table's first edit after
- * `setMarkdown` and after `setDocumentJSON` (`src/table-editing.ts`). The next rows hold that it
- * waits and then runs, and that the wrapped `tableEditing` keeps a whole table node-selected as
- * the preset's own did. The last holds the writer: what the live editor writes is what the engine
- * writes, so a document it saves and loads again reads as the engine reads it.
+ * `setMarkdown`, after `setDocumentJSON` and after the third load, the live document's first
+ * sync, which `createProofEditor` builds a batch of blocks at a time from the Yjs document the
+ * server holds (`src/table-editing.ts`, `src/progressive-build.ts`). The next rows load the
+ * corpus's `table-header-only` fixture each of those three ways and hold that the load leaves the
+ * table as the engine reads it and writes it as the engine writes it, that the first sync writes
+ * nothing to the Yjs document, and that the repair then runs at the table's first edit; and that
+ * the wrapped `tableEditing` keeps a whole table node-selected as the preset's own did. The last
+ * holds the writer: what the live editor writes is what the engine writes, so a document it saves
+ * and loads again reads as the engine reads it.
  */
 
 import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { EditorState, NodeSelection, type Transaction } from "@milkdown/kit/prose/state";
+import {
+  EditorState,
+  NodeSelection,
+  TextSelection,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
 import { tableEditingKey } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import * as Y from "yjs";
 import { type DocumentReading, readDocument } from "../src/document-reading";
 import { blockIdsPluginKey } from "../src/editor/schema/block-ids-plugin";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
@@ -31,6 +42,8 @@ interface Fixture {
   name: string;
   markdown: string;
   reading: DocumentReading;
+  /** The parsed document as one Yjs update, base64: the room's state as the server holds it. */
+  yjs_update_v1_b64: string;
 }
 
 const fixtures: Fixture[] = JSON.parse(
@@ -101,8 +114,22 @@ test("live editor setMarkdown matches every pmdoc fixture table reading", async 
   ).toEqual([]);
 });
 
-/** A table with a header row alone, which reads as that row and one empty body row. */
-const HEADER_ONLY_TABLE = "| h1 | h2 |\n| :--- | ---: |\n";
+/** The corpus's table with a header row alone (`testdata/corpus/table-header-only.md`), which
+ *  every reader reads as that row and one empty body row. */
+function headerOnlyTable(): Fixture {
+  const entry = fixtures.find(({ name }) => name === "table-header-only");
+  if (entry === undefined) throw new Error("fixtures.json holds no table-header-only fixture");
+  return entry;
+}
+
+/** The rows a header-only table reads as until its first edit: its header row and a body row of
+ *  no cells. */
+const UNREPAIRED = ["table_header_row[table_header, table_header]", "table_row[]"];
+/** The rows it reads as once its first edit has repaired it: a cell for each column. */
+const REPAIRED = [
+  "table_header_row[table_header, table_header]",
+  "table_row[table_cell, table_cell]",
+];
 
 /** The first table of `doc`, and where it starts. */
 function firstTable(doc: ProseMirrorNode): { table: ProseMirrorNode; at: number } {
@@ -128,6 +155,11 @@ function rows(table: ProseMirrorNode): string[] {
   return read;
 }
 
+/** The lines of `markdown` that are a table row of empty cells alone, such as `|  |  |`. */
+function emptyCellRows(markdown: string): string[] {
+  return markdown.split("\n").filter((line) => /^\|(?:[ \t]*\|)+[ \t]*$/.test(line));
+}
+
 /** An ordinary edit of the table: an `x` typed after the `h1` of its first header cell. */
 function typeInTheFirstHeaderCell(view: EditorView): void {
   let afterHeader: number | undefined;
@@ -142,13 +174,15 @@ function typeInTheFirstHeaderCell(view: EditorView): void {
 }
 
 test("first edit inside a header-only table after setMarkdown repairs the empty body row", async () => {
+  const { markdown } = headerOnlyTable();
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
   await withMarksEditor(
     SENTINEL_INITIAL_TEXT,
     ({ handle, view }) => {
       const applied = spyOn(EditorState.prototype, "applyTransaction");
       let dispatched: { root: Transaction; transactions: readonly Transaction[] }[];
       try {
-        handle.setMarkdown(HEADER_ONLY_TABLE);
+        handle.setMarkdown(markdown);
         dispatched = applied.mock.calls.map(([root], index) => {
           const result = applied.mock.results[index];
           return { root, transactions: result?.type === "return" ? result.value.transactions : [] };
@@ -177,30 +211,29 @@ test("first edit inside a header-only table after setMarkdown repairs the empty 
       expect(
         rows(firstTable(view.state.doc).table),
         "the load repaired the table: its empty body row holds cells its Markdown does not"
-      ).toEqual(["table_header_row[table_header, table_header]", "table_row[]"]);
+      ).toEqual(UNREPAIRED);
+      expect(
+        handle.getMarkdown(),
+        "after setMarkdown the live editor writes the table otherwise than the engine writes its own reading"
+      ).toBe(engine.serializeMarkdown(engine.parseMarkdown(markdown)));
 
       typeInTheFirstHeaderCell(view);
 
       expect(
         rows(firstTable(view.state.doc).table),
         "the first edit of the table did not repair its empty body row"
-      ).toEqual([
-        "table_header_row[table_header, table_header]",
-        "table_row[table_cell, table_cell]",
-      ]);
+      ).toEqual(REPAIRED);
     },
     { access: "edit", blockSchema: serverBlockSchema }
   );
 });
 
 test("first edit inside a header-only table after setDocumentJSON repairs the empty body row", async () => {
+  const { markdown } = headerOnlyTable();
   // The tree another reader built of the same Markdown, as a host hands it over: the engine's.
-  const { parseMarkdown } = await createHeadlessProof({ blockSchema: serverBlockSchema });
-  const tree = parseMarkdown(HEADER_ONLY_TABLE);
-  expect(rows(firstTable(tree).table), "the engine's reading of the table").toEqual([
-    "table_header_row[table_header, table_header]",
-    "table_row[]",
-  ]);
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const tree = engine.parseMarkdown(markdown);
+  expect(rows(firstTable(tree).table), "the engine's reading of the table").toEqual(UNREPAIRED);
   await withMarksEditor(
     SENTINEL_INITIAL_TEXT,
     ({ handle, view }) => {
@@ -208,19 +241,68 @@ test("first edit inside a header-only table after setDocumentJSON repairs the em
       expect(
         rows(firstTable(view.state.doc).table),
         "the load repaired the table: its empty body row holds cells its tree does not"
-      ).toEqual(["table_header_row[table_header, table_header]", "table_row[]"]);
+      ).toEqual(UNREPAIRED);
+      expect(
+        handle.getMarkdown(),
+        "after setDocumentJSON the live editor writes the table otherwise than the engine writes its own reading"
+      ).toBe(engine.serializeMarkdown(engine.parseMarkdown(markdown)));
 
       typeInTheFirstHeaderCell(view);
 
       expect(
         rows(firstTable(view.state.doc).table),
         "the first edit of the table did not repair its empty body row"
-      ).toEqual([
-        "table_header_row[table_header, table_header]",
-        "table_row[table_cell, table_cell]",
-      ]);
+      ).toEqual(REPAIRED);
     },
     { access: "edit", blockSchema: serverBlockSchema }
+  );
+});
+
+test("the live document's first sync of a header-only table writes nothing, and the first edit inside it repairs the empty body row", async () => {
+  const { markdown, yjs_update_v1_b64 } = headerOnlyTable();
+  // The room's state as the server holds it, which `createProofEditor` builds into the editor a
+  // batch of blocks at a time: its construction, then `bind`.
+  const ydoc = new Y.Doc();
+  Y.applyUpdate(ydoc, Buffer.from(yjs_update_v1_b64, "base64"));
+  // Counted from before the editor exists, so a write of the build itself is counted too.
+  let updates = 0;
+  ydoc.on("update", () => {
+    updates += 1;
+  });
+  await withMarksEditor(
+    markdown,
+    ({ handle, view }) => {
+      expect(
+        rows(firstTable(view.state.doc).table),
+        "the first sync repaired the table: its empty body row holds cells the stored document does not"
+      ).toEqual(UNREPAIRED);
+      expect(
+        emptyCellRows(handle.getMarkdown()),
+        "after the first sync the live editor writes a body row of empty cells the stored document does not hold"
+      ).toEqual([]);
+      expect(updates, "the first sync wrote to the Yjs document").toBe(0);
+
+      // A transaction that only moves the caret. y-prosemirror's binding writes what the editor
+      // holds and the Yjs document does not at the first transaction after it adopts the build,
+      // so a table the build repaired reaches the room here, as a version no one wrote.
+      view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+      expect(
+        updates,
+        "the first transaction after the first sync, which only moved the caret, wrote to the Yjs document"
+      ).toBe(0);
+
+      typeInTheFirstHeaderCell(view);
+
+      expect(
+        rows(firstTable(view.state.doc).table),
+        "the first edit of the table did not repair its empty body row"
+      ).toEqual(REPAIRED);
+      expect(
+        updates,
+        "the first edit never reached the Yjs document, so the count reads a document the editor does not write"
+      ).toBeGreaterThan(0);
+    },
+    { access: "edit", blockSchema: serverBlockSchema, ydoc }
   );
 });
 
