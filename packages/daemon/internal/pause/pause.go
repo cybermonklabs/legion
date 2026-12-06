@@ -502,14 +502,23 @@ func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (boo
 }
 
 // StopRow is the `pause_stop` row of one claim the pause asks to stop (decision 4): a supervise row
-// naming the pause, the claim's role, tree and generation, and a reason the stopped claim's log
+// naming the pause, the claim it acts on where that is not its role's own token
+// (record.SuperviseClaimNamed), the role, tree and generation, and a reason the stopped claim's log
 // line carries, keyed as StopKey keys it. The pause's transaction builds its rows with it, and so
 // do the daemon's catch-up after a pause and its boot's pass while paused
 // (store.Store.AskPauseStops, AskLivePauseStops), so every stop of a pause is one row of one
 // shape. A row keyed by the project names the claim's issue in its payload
 // (record.SuperviseRequest.Issue), which the executor reads its claim from.
 func StopRow(pause store.Pause, stop store.PauseStopClaim) (store.PauseRow, error) {
-	request := record.SuperviseRequest{Op: "pause_stop", Tree: stop.Tree, Role: stop.Role,
+	project, err := claim.ProjectToken(pause.Project)
+	if err != nil {
+		return store.PauseRow{}, err
+	}
+	named, err := record.SuperviseClaimNamed(project, stop.Issue, stop.Role, stop.Claim)
+	if err != nil {
+		return store.PauseRow{}, err
+	}
+	request := record.SuperviseRequest{Op: "pause_stop", Tree: stop.Tree, Role: stop.Role, Claim: named,
 		Generation: stop.Generation, Pause: pause.ID,
 		Reason: fmt.Sprintf("project %s is paused (pause %d): %s", pause.Project, pause.ID, pause.Reason)}
 	key := StopKey(pause, stop.Issue)

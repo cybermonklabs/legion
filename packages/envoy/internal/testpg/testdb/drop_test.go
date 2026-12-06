@@ -61,9 +61,14 @@ func TestDropDropsADatabaseAClientReconnectsToBetweenItsStatements(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminExec(t, admin, server.Host, "create database "+name+" strategy file_copy")
-	t.Cleanup(func() { adminExec(t, admin, server.Host, "drop database if exists "+name+" with (force)") })
-	adminExec(t, admin, server.Host, WithoutJIT(name))
+	setup, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		t.Fatalf("connect to the test server at %s: %v", server.Host, err)
+	}
+	t.Cleanup(func() { setup.Close(context.Background()) })
+	adminExec(t, setup, server.Host, "create database "+name+" strategy file_copy")
+	t.Cleanup(func() { adminExec(t, setup, server.Host, "drop database if exists "+name+" with (force)") })
+	adminExec(t, setup, server.Host, WithoutJIT(name))
 
 	tracer := &reconnectAfterTerminate{databaseURL: DatabaseURL(*server, name)}
 	config, err := pgx.ParseConfig(admin)

@@ -269,10 +269,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide decideFunc) (
 	if settings.replica != nil {
 		rs = *settings.replica
 	}
-	clk := deps.Clock
-	if clk == nil {
-		clk = clock.Real()
-	}
+	clk := deps.clock()
 	account, err := config.ParseNATSAccount(settings.Account)
 	if err != nil {
 		return nil, err
@@ -368,8 +365,11 @@ func start(_ context.Context, settings Settings, deps Deps, decide decideFunc) (
 // nats.go's list while the hub's timeout on it runs, and each given its whole budget late once
 // delivered.
 //
-// The request's budget counts from here, and it is one clock: the deadline set here bounds both
-// the wait for a decision slot and the decision itself (decideWithin reads it). Every Add to wait
+// The request's budget counts from here, and it is one clock, Deps.Clock: the deadline set here
+// bounds both the wait for a decision slot and the decision itself (decideWithin reads it, beside
+// the context, since a context a clocktest.Fake made keeps its deadline to itself). received is
+// read on that clock too, and so is the moment hubGaveUp and the metrics compare it with, so a
+// test that moves its fake moves the time a request has waited. Every Add to wait
 // happens on this goroutine, before the subscription's closed handler runs on it as it ends
 // (delivered), and Close waits for that handler before it waits on wait, for drainBound at most,
 // which a callback that takes microseconds never comes near: so every Add happens before its Wait.
@@ -545,11 +545,10 @@ type answerer struct {
 type settle func(req Request) (Decision, *Refusal)
 
 // decideWithin settles a request under ctx, which carries its budget from when it reached the
-// subscription (deliver), so the time it waited for a decision slot is spent from it: a request
-// left less than minimumDecision of it is refused naming the wait, without asking the broker
-// anything, and one whose decision ran past it is refused naming the answer. deadline is that
-// budget's end on the replica's clock, read here rather than from ctx, since a deadline context of
-// a clocktest fake reports no deadline of its own (Deps.Clock).
+// subscription (deliver) and ends at deadline on Deps.Clock, so the time it waited for a decision
+// slot is spent from it: a request left less than minimumDecision of it is refused naming the wait,
+// without asking the broker anything, and one whose decision ran past it is refused naming the
+// answer.
 func (a *answerer) decideWithin(ctx context.Context, deadline time.Time) settle {
 	return func(req Request) (Decision, *Refusal) {
 		if deadline.Sub(a.clock.Now()) < minimumDecision {

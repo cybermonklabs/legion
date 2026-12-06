@@ -22,8 +22,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // DatabaseOn creates a database of this test's own on the server adminURL names, drops it when the
@@ -34,11 +36,9 @@ import (
 // in hex (NewDatabaseName): it is random because every test of every package sharing one server
 // takes a name there.
 //
-// The create, the `alter database … set jit = off` after it (WithoutJIT, since a copy keeps none
-// of its template's settings), and the cleanup (Drop) all run on adminURL itself. A caller passes
-// the URL its own statements run on, and that URL and the result differ only in the database they
-// select and the pairs set adds. Each operation opens a connection of its own, so no pool outlives
-// the test.
+// The create and alter use one direct connection; the drop in cleanup opens another (Drop).
+// Both close after use, so neither can keep a temporary admin database or login open.
+// A harness whose admin database and login outlive the tests can use AdminPool.DatabaseOn.
 //
 // A failure names the server's host and the database, never adminURL: a DSN carries a credential,
 // and a test here prints none (docs/solutions/testing/a-proof-script-never-prints-a-dsn-a-userinfo-scrubber-leaks-the-query-and-keyword-password-forms-INFRA-229.md).
@@ -46,8 +46,13 @@ import (
 // neither.
 // Every connect to adminURL here, and to the URL it returns, waits until the test binary's deadline
 // less testwait.Margin (WithConnectDeadline), whatever connect_timeout adminURL names. The
-// cleanup's connect and drop end where DropContext's context ends instead.
+// cleanup's drop ends where DropContext's context ends.
 func DatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) string {
+	t.Helper()
+	return databaseOn(t, nil, adminURL, template, prefix, set...)
+}
+
+func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix string, set ...string) string {
 	t.Helper()
 	adminURL = WithConnectDeadline(t, adminURL)
 	server, err := url.Parse(adminURL)
@@ -67,22 +72,21 @@ func DatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) 
 	if template != "" {
 		from = " template " + pgx.Identifier{template}.Sanitize()
 	}
+	conn := acquireAdmin(t, pool, adminURL, server.Host, name)
+	defer conn.release()
 	// A copy of the source's files: created the default way, through the write-ahead log, an empty
 	// database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
-	adminExec(t, adminURL, server.Host, "create database "+name+from+" strategy file_copy")
+	adminExec(t, conn.Conn, server.Host, "create database "+name+from+" strategy file_copy")
 	t.Cleanup(func() {
 		ctx, cancel := DropContext(t)
 		defer cancel()
-		conn, err := pgx.Connect(ctx, adminURL)
-		if err != nil {
-			t.Fatalf("connect to the Postgres server at %s to drop database %q: %v", server.Host, name, err)
-		}
-		defer conn.Close(ctx)
-		if err := Drop(ctx, conn, name); err != nil {
+		conn := acquireAdmin(t, pool, adminURL, server.Host, name)
+		defer conn.release()
+		if err := Drop(ctx, conn.Conn, name); err != nil {
 			t.Fatalf("drop the test database on %s: %v", server.Host, err)
 		}
 	})
-	adminExec(t, adminURL, server.Host, WithoutJIT(name))
+	adminExec(t, conn.Conn, server.Host, WithoutJIT(name))
 	return DatabaseURL(*server, name, set...)
 }
 
@@ -377,18 +381,106 @@ func TimeoutUntil(end time.Time) time.Duration {
 	return time.Duration(max(1, int64(time.Until(end)/time.Second))) * time.Second
 }
 
-// adminExec runs one statement over a connection of its own to adminURL, failing t: neither
-// create database nor drop database may run inside a transaction or against the database it
-// names. host is that server's host, printed in place of adminURL, which carries a credential.
-func adminExec(t testing.TB, adminURL, host, statement string) {
+// AdminPool holds connections for a harness's create, alter and drop statements.
+// The caller owns the pool and must keep the admin database and login alive while it is in use,
+// including during test cleanup.
+type AdminPool struct {
+	url  string
+	pool *pgxpool.Pool
+}
+
+// DatabaseOn works like DatabaseOn, but acquires connections from p instead of opening its own.
+func (p *AdminPool) DatabaseOn(t testing.TB, template, prefix string, set ...string) string {
+	t.Helper()
+	return databaseOn(t, p.pool, p.url, template, prefix, set...)
+}
+
+// Close closes the admin pool after every database it made has been dropped.
+func (p *AdminPool) Close() { p.pool.Close() }
+
+// OpenAdminPool opens a pool of up to four connections to adminURL.
+func OpenAdminPool(adminURL string) (*AdminPool, error) {
+	server, err := url.Parse(adminURL)
+	if err != nil {
+		return nil, fmt.Errorf("the admin URL does not parse")
+	}
+	// Leave the dialer unbounded until BeforeConnect sets the timeout for the whole
+	// connection attempt. Otherwise ParseConfig can shorten the dial via PGCONNECT_TIMEOUT.
+	server.RawQuery = strings.Join(append(otherPairs(server.RawQuery, "connect_timeout"), "connect_timeout=0"), "&")
+	config, err := pgxpool.ParseConfig(server.String())
+	if err != nil {
+		return nil, fmt.Errorf("the admin connection settings are invalid")
+	}
+	config.MaxConns = 4
+	config.MinConns, config.MinIdleConns = 0, 0
+	config.BeforeConnect = func(ctx context.Context, conn *pgx.ConnConfig) error {
+		// pgxpool may keep opening a connection after Acquire returns. Pass the end as a
+		// context value so the constructor can read it even after cancellation is detached.
+		conn.ConnectTimeout = NoDeadlineConnectTimeout
+		if end, ok := ctx.Value(adminConnectEndKey{}).(time.Time); ok {
+			conn.ConnectTimeout = TimeoutUntil(end)
+		}
+		return nil
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		return nil, err
+	}
+	return &AdminPool{url: adminURL, pool: pool}, nil
+}
+
+type adminConnectEndKey struct{}
+
+type adminConn struct {
+	*pgx.Conn
+	pooled *pgxpool.Conn
+}
+
+func (c adminConn) release() {
+	if c.pooled != nil {
+		c.pooled.Release()
+	} else {
+		c.Close(context.Background())
+	}
+}
+
+func acquireAdmin(t testing.TB, pool *pgxpool.Pool, adminURL, host, name string) adminConn {
 	t.Helper()
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, adminURL)
-	if err != nil {
-		t.Fatalf("connect to the Postgres server at %s: %v", host, err)
+	timeout := NoDeadlineConnectTimeout
+	end, bounded := ConnectEnd(t)
+	if bounded {
+		timeout = TimeoutUntil(end)
 	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, statement); err != nil {
+	if pool != nil {
+		if bounded {
+			ctx = context.WithValue(ctx, adminConnectEndKey{}, end)
+		}
+		wait, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		conn, err := pool.Acquire(wait)
+		if err != nil {
+			t.Fatalf("acquire an admin connection for database %s: %v", name, pgdsn.ConnectError("admin URL", adminURL, err))
+		}
+		return adminConn{Conn: conn.Conn(), pooled: conn}
+	}
+	config, err := pgx.ParseConfig(adminURL)
+	if err != nil {
+		t.Fatalf("invalid admin connection settings for the Postgres server at %s for database %s", host, name)
+	}
+	config.ConnectTimeout = timeout
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("get an admin connection for database %s: %v", name, pgdsn.ConnectError("admin URL", adminURL, err))
+	}
+	return adminConn{Conn: conn}
+}
+
+// Neither create database nor drop database may run inside a transaction or against the database
+// it names. Use the host in errors instead of the URL, which carries a credential.
+func adminExec(t testing.TB, conn *pgx.Conn, host, statement string) {
+	t.Helper()
+	if _, err := conn.Exec(context.Background(), statement); err != nil {
 		t.Fatalf("%s on %s: %v", statement, host, err)
 	}
 }
