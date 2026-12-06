@@ -74,10 +74,15 @@ function sameScope(view: ListView, scope: ListScope): boolean {
   );
 }
 
-/** One frame of a list view, as the tab took it. `at` is when the row heard it (`Date.now()`, a
- *  little after the page did), and `body` is what the view holds once it is applied: a snapshot's
- *  body, or the body before with the delta applied by the page's own `applyDelta`. An error frame
- *  leaves the body as it was. */
+/** One frame of a list view, as the row heard it on the page's socket to Dispatch (its
+ *  `framereceived`). `at` is when the row heard it (`Date.now()`), which is not when the page
+ *  applied it: on a routed socket (`page.routeWebSocket`, as `gateListFrames` routes it) that
+ *  socket is the route's own connection to Dispatch, so the row hears a frame as Dispatch sends
+ *  it, and the page takes it only once the route hands it on - for a frame the gate keeps, at its
+ *  release. A heard frame is no proof that the page applied it; the page's own report
+ *  (`reportedListViews`) is. `body` is what the view holds once the frame is applied here: a
+ *  snapshot's body, or the body before with the delta applied by the page's own `applyDelta`. An
+ *  error frame leaves the body as it was. */
 export interface ListFrame {
   readonly kind: ListKind;
   readonly view: ListView;
@@ -86,17 +91,19 @@ export interface ListFrame {
   readonly body: DeliveryLiveBody | undefined;
 }
 
-/** Every frame of a list kind a page's live sockets took from the moment `listFrames` was called,
- *  in order, across every socket the page opened. */
+/** Every frame of a list kind the page's sockets to Dispatch received from the moment
+ *  `listFrames` was called, in the order they received them, across every socket the page
+ *  opened: what Dispatch sent, not what the page has applied. */
 export interface ListFrames {
   /** What the page's live sockets did (`watchLiveSockets`). */
   readonly sockets: LiveSockets;
   /** The real event log beside the list views, used to observe an ownerless write or a passed horizon. */
   readonly events: readonly LiveEventFrame[];
-  /** The frames of `kind`, in the order the page took them. */
+  /** The frames of `kind`, in the order the page's sockets to Dispatch received them. */
   of(kind: ListKind, scope?: ListScope): readonly ListFrame[];
-  /** The body `kind`'s view holds now: its snapshot with every later delta applied; undefined
-   *  before its snapshot. */
+  /** The body the frames of `kind` received so far leave: its snapshot with every later delta
+   *  applied here; undefined before its snapshot. Behind a route that keeps frames, the page may
+   *  not hold it yet. */
   body(kind: ListKind, scope?: ListScope): DeliveryLiveBody | undefined;
   /** Each failure to apply a delta as the page applies it, by its message: a delta before its
    *  view's snapshot, or one `applyDelta` throws on. */
@@ -108,10 +115,11 @@ interface ListBodyState {
   readonly revs: DeliveryLiveResume["revs"];
 }
 
-/** Records each frame of a list kind the page's live sockets take from now on: call it before the
- *  page opens its socket. A frame is a list kind's by its `sub`, which the page's subscribe frame
- *  named with the view's kind. A resume starts from the historical applied body with the same
- *  seq and full revisions, even when its scope changed or a late frame advanced the old sub. */
+/** Records each frame of a list kind the page's sockets to Dispatch receive from now on, which is
+ *  not the page's applying it (`ListFrame`): call it before the page opens its socket. A frame is
+ *  a list kind's by its `sub`, which the page's subscribe frame named with the view's kind. A
+ *  resume starts from the historical applied body with the same seq and full revisions, even when
+ *  its scope changed or a late frame advanced the old sub. */
 export function listFrames(page: Page, onFrame?: (frame: ListFrame) => void): ListFrames {
   const sockets = watchLiveSockets(page);
   const frames: ListFrame[] = [];
@@ -424,6 +432,11 @@ export interface ListFrameGate {
   release(count?: number): void;
   /** How many frames are kept back now. */
   held(): number;
+  /** The `sub` and `seq` of each frame kept back now, the oldest first; a frame with no `seq`
+   *  (an error) names none. `listFrames` hears each frame on the page's socket to Dispatch, which
+   *  the route opens, so it records a kept frame before the page takes it: a row names the frame
+   *  it holds by these, not by when `listFrames` heard it. */
+  heldFrames(): readonly { readonly sub: string; readonly seq: string | undefined }[];
   /** Each subscribe frame the page sent for the kind, in order, across its sockets. */
   readonly subscribes: readonly { readonly sub: string; readonly resumed: boolean }[];
 }
@@ -437,7 +450,12 @@ export async function gateListFrames(
   { holding = false }: { holding?: boolean } = {}
 ): Promise<ListFrameGate> {
   let keeping = holding;
-  const kept: { route: WebSocketRoute; message: string | Buffer }[] = [];
+  const kept: {
+    route: WebSocketRoute;
+    message: string | Buffer;
+    sub: string;
+    seq: string | undefined;
+  }[] = [];
   const subscribes: { sub: string; resumed: boolean }[] = [];
   const subs = new Set<string>();
   await page.routeWebSocket(isLiveSocketUrl, (route) => {
@@ -473,7 +491,14 @@ export async function gateListFrames(
       const sub =
         typeof frame === "object" && frame !== null && "sub" in frame ? frame.sub : undefined;
       if (typeof sub === "string" && subs.has(sub) && (keeping || kept.length > 0)) {
-        kept.push({ message, route });
+        const seq =
+          typeof frame === "object" &&
+          frame !== null &&
+          "seq" in frame &&
+          typeof frame.seq === "string"
+            ? frame.seq
+            : undefined;
+        kept.push({ message, route, seq, sub });
         return;
       }
       route.send(message);
@@ -481,6 +506,7 @@ export async function gateListFrames(
   });
   return {
     held: () => kept.length,
+    heldFrames: () => kept.map(({ seq, sub }) => ({ seq, sub })),
     hold: () => {
       keeping = true;
     },

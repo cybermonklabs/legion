@@ -19,7 +19,14 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
-import { gateListFrames, type ListFrameGate, listFrames, untilFrame } from "./list-views";
+import {
+  byDeadline,
+  gateListFrames,
+  type ListFrameGate,
+  listFrames,
+  reportedListViews,
+  untilFrame,
+} from "./list-views";
 import { issueReferenceName } from "./reference-surfaces";
 import { type APIResponse, expect, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
@@ -171,10 +178,29 @@ test("inbox: an issue closed while the Inbox read is in flight drops its ask fro
     // reading pane, which draws the selected row's card (INFRA-575).
     await expect(inboxRow(page, staying.id)).toBeVisible();
 
-    // The view's new-ask answer is composed, then kept back while its issue closes.
+    // The view's new-ask answer is composed, then kept back while its issue closes. `listFrames`
+    // hears each frame when Dispatch sends it, before the gate keeps it (`heldFrames`), so the
+    // held answer is named by its sub and seq, never by when it was heard.
     gate.hold();
     const ask = await createAsk(closing.key, { question: "An ask whose issue closes" }, bob);
-    await expect.poll(() => gate?.held() ?? 0).toBeGreaterThan(0);
+    // The sub and seq of the first frame whose body holds the new ask, the answer that brings it,
+    // while the gate holds that very frame.
+    const heldAnswer = () => {
+      for (const taken of frames.of("inbox")) {
+        if (taken.frame.type === "error" || taken.body === undefined || !("asks" in taken.body))
+          continue;
+        if (!taken.body.asks.some((row) => row.id === ask.id)) continue;
+        const { seq, sub } = taken.frame;
+        const kept = gate?.heldFrames().some((held) => held.sub === sub && held.seq === seq);
+        return kept ? { seq: Number(seq), sub } : undefined;
+      }
+      return undefined;
+    };
+    await expect
+      .poll(heldAnswer, { message: "the gate holds the answer that brings the new ask" })
+      .toBeDefined();
+    const added = heldAnswer();
+    if (added === undefined) throw new Error("the gate let the answer that brings the ask go");
     const projectsRead = page.waitForRequest(
       (request) => new URL(request.url()).pathname === "/api/v1/projects"
     );
@@ -183,26 +209,33 @@ test("inbox: an issue closed while the Inbox read is in flight drops its ask fro
     // A close refreshes the sidebar's project list: the page has handled the close's event.
     await projectsRead;
     gate.release();
-    // The held answer brings the ask, and only a frame after it takes the ask out: a frame that
-    // never held the ask proves no removal.
-    const added = await untilFrame(
-      frames,
-      "inbox",
-      "the held answer lands with the new ask",
-      closed,
-      5_000,
-      (body) => "asks" in body && body.asks.some((row) => row.id === ask.id)
-    );
-    await untilFrame(
+    // Only a later frame of that subscription takes the ask out: a higher seq, which Dispatch
+    // sends once the close is written, so it is heard after `closed`. A frame that never held the
+    // ask proves no removal.
+    const removed = await untilFrame(
       frames,
       "inbox",
       "the close removes the ask after the held answer lands",
       closed,
       5_000,
-      (body, frame) =>
-        frames.of("inbox").indexOf(frame) > frames.of("inbox").indexOf(added) &&
+      (body, taken) =>
+        taken.frame.type !== "error" &&
+        taken.frame.sub === added.sub &&
+        Number(taken.frame.seq) > added.seq &&
         "asks" in body &&
         !body.asks.some((row) => row.id === ask.id)
+    );
+    if (removed.frame.type === "error") throw new Error(removed.frame.message);
+    const removal = Number(removed.frame.seq);
+    // The page takes the view's frames from the gate alone, in the order Dispatch sent them, and
+    // a list view's seq counts its subscription's frames: a page that reports the removal's seq
+    // applied the held answer before it.
+    await byDeadline(
+      "the page applies the held answer, then the removal",
+      closed,
+      5_000,
+      () => reportedListViews(page),
+      (views) => (views.inbox?.seq ?? 0) >= removal
     );
     const remaining = { timeout: Math.max(1, 5_000 - (Date.now() - closed)) };
     await expect(page.locator(`[data-inbox-row="${ask.id}"]`)).toHaveCount(0, remaining);
