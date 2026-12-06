@@ -21,7 +21,15 @@ import {
 } from "./api";
 import type { FakePendingRequest } from "./fake-broker";
 import { brokerMoment, setPendingCredentialRequests } from "./fake-broker-helpers";
-import { atLeastOne, byDeadline, type ListFrames, listFrames, quietFor } from "./list-views";
+import {
+  agentsBody,
+  atLeastOne,
+  byDeadline,
+  type ListFrames,
+  listFrames,
+  quietFor,
+  reportedListViews,
+} from "./list-views";
 import { connect, isLiveSocketUrl, watchFrameTexts } from "./live-socket-watch";
 import { tmuxPlace } from "./machines";
 import { type BrowserContext, expect, test } from "./test";
@@ -317,9 +325,49 @@ test.describe("access: run 2, with no pairs", () => {
       for (const scope of Object.values(scopes))
         assertAgents(agents(reader.frames, scope), [], false);
       const page = await r.newPage();
+      await page.clock.install();
+      // The issue page's own list frames, from its load: its chip reads T's state from the page's
+      // scoped view of the chunk that names T.
+      const pageFrames = listFrames(page);
+      const opened = Date.now();
       await page.goto(`/issues/${setup.a.key}/conversation`);
       const chip = page.getByTestId("issue-claim");
       await expect(chip).toBeVisible();
+      // Every build reads T as unknown before that view answers, so first wait for the page's
+      // own answer naming T. The socket reports a frame's seq after handing it to the projection;
+      // the queued query notifications are drained below before the chip is judged.
+      const landed = await byDeadline(
+        "UNKNOWN: the issue page must apply its scoped agents view's answer naming T",
+        opened,
+        LOAD_MS,
+        async () => {
+          const taken = pageFrames
+            .of("agents")
+            .filter(
+              ({ view }) =>
+                "query" in view && new URLSearchParams(view.query).getAll("id").includes(T)
+            )
+            .at(-1);
+          if (taken === undefined || taken.frame.type === "error" || !("query" in taken.view))
+            throw new Error("the issue page holds no answer of a scoped view naming T");
+          const name = `agents ${taken.view.query}${taken.view.seen === true ? " seen" : ""}`;
+          return {
+            body: agentsBody(taken.body),
+            report: (await reportedListViews(page))[name],
+            seq: Number(taken.frame.seq),
+          };
+        },
+        ({ report, seq }) => report?.seq === seq
+      );
+      // Step 5 on the page's own view: it withheld a session and lists none, and the page's body
+      // and the read it projects that body into hold what it lists.
+      expect(landed.body.complete, "complete, of the issue page's view naming T").toBe(false);
+      expect(ids(landed.body), "the sessions the issue page's view naming T lists").toEqual([]);
+      expect(landed.report, "what the page reports of its view naming T").toMatchObject({
+        projected: landed.body.agents.length,
+        rows: landed.body.agents.length,
+      });
+      await page.clock.runFor(1);
       await expect(agentIn(chip, T)).toHaveAttribute("data-agent-state", "unknown");
       await expect(
         agentIn(chip, T).getByRole("img", { name: "Running state unknown", exact: true })

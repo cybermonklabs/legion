@@ -490,7 +490,11 @@ test("web: hiding releases every list view after 15 seconds and showing resumes 
         .filter((frame) => frame.type === "unsubscribe" && subscriptions.has(frame.sub))
     ).toEqual([]);
     await page.clock.fastForward(6_000);
-    await byDeadline(
+    // A tab that keeps its views while hidden breaks both claims of step 3: it sends no
+    // unsubscribe after the grace, and frames of its views reach it while hidden. The first is its
+    // own reported check (`expect.soft`), which fails the row without ending it, so the row still
+    // makes the moving write below and watches for the frames such a tab takes.
+    const release = await byDeadline(
       "each list view unsubscribes after its hidden grace",
       Date.now(),
       INBOX_MS,
@@ -499,7 +503,11 @@ test("web: hiding releases every list view after 15 seconds and showing resumes 
           .slice(sent)
           .filter((frame) => frame.type === "unsubscribe" && subscriptions.has(frame.sub)).length,
       (count) => count === subscriptions.size
+    ).then(
+      () => "released",
+      (error: unknown) => String(error)
     );
+    expect.soft(release, "each list view unsubscribes after its hidden grace").toBe("released");
     const hidden = ["agents", "credential_requests", "inbox"].map(
       (kind) => frames.of(kind as "agents" | "credential_requests" | "inbox").length
     );

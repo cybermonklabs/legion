@@ -227,11 +227,14 @@ async function readerReads(
 }
 
 /** Waits, after a write begun at `wrote`, for the frame that brings the tab's inbox view to equal
- *  a fresh `route` read, and for the page to report that frame's seq as applied. A routed socket's
- *  raw frame event can precede delivery to the page, so the recorded body alone is not enough.
- *  The route is read only once the latest frame is one the predicate can take - a frame, not an
- *  error, heard since `wrote` and applied by the page - so a wait for the view's next read costs
- *  no route read per poll. */
+ *  a fresh `route` read, and for the page to have applied that frame: it reports that frame's
+ *  seq, and its body and the Inbox read it projects that body into hold as many rows as the view.
+ *  A routed socket's raw frame event can precede delivery to the page, so the recorded body alone
+ *  is not enough; and a page that lost a delta and applied a later one reports the later seq with
+ *  rows missing, so the seq alone is not enough either. The rows are those the recorded body
+ *  holds, which a bounded view cuts, not the route's. The route is read only once the latest
+ *  frame is one the predicate can take - a frame, not an error, heard since `wrote` and applied
+ *  by the page - so a wait for the view's next read costs no route read per poll. */
 async function untilViewIsRoute(
   reader: ReaderTab,
   what: string,
@@ -247,16 +250,26 @@ async function untilViewIsRoute(
     async () => {
       const applied = (await reportedListViews(reader.page)).inbox;
       const last = reader.frames.of("inbox").at(-1);
+      const body = last?.body;
+      const held = body !== undefined && "asks" in body ? body.asks.length : undefined;
       const current =
         last !== undefined &&
         last.frame.type !== "error" &&
         applied?.seq === Number(last.frame.seq) &&
         last.at >= wrote &&
         last.at - wrote <= INBOX_DELAY_MS;
-      return { current, last, read: current ? await route() : undefined };
+      // What the page reports and the rows the view holds lead what a failure prints, which it
+      // cuts at 600 characters.
+      return { applied, held, current, last, read: current ? await route() : undefined };
     },
-    ({ current, last, read }) =>
-      current && last !== undefined && read !== undefined && rows(inboxBody(last.body), read)
+    ({ applied, held, current, last, read }) =>
+      current &&
+      last !== undefined &&
+      read !== undefined &&
+      rows(inboxBody(last.body), read) &&
+      applied !== undefined &&
+      applied.rows === held &&
+      applied.projected === held
   );
   if (last === undefined) throw new Error(`${what}: no frame`);
   return last;
@@ -1646,7 +1659,10 @@ for (const mode of ["scoped", "all", "seen"] as const) {
             scoped ??
               new URLSearchParams(sessions.map((session) => ["id", session.session_id])).toString()
           );
-          return { answer, full, rows, report: (await reportedListViews(reader.page))[reportKey] };
+          const report = (await reportedListViews(reader.page))[reportKey];
+          // The counts lead what a failure prints, which it cuts at 600 characters: the rows the
+          // page holds and projects against the route's.
+          return { report, routeRows: rows.length, answer, full, rows };
         },
         ({ answer, full, rows, report }) =>
           isDeepStrictEqual(answer.agents, rows) &&
