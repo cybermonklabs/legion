@@ -190,13 +190,21 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
 
 const countedIssue = "RCNT-1";
 
-/** The statements that write an issue nothing references, and then delete the raw mark its insert
- *  left (backlink_marks), as the reset's own last delete does. */
+/** The statements that write an issue nothing references, and then empty the backlink count's
+ *  tables again, in the reset's own order (`tables`, e2e/seed.ts), the raw mark of the insert last:
+ *  the server may have registered its definition again while the reset was still settling its
+ *  other parts, and these deletes take that back. */
 const countedIssueStatements = [
   "insert into projects (key, name, default_assignee) values ('RCNT', 'The counted issue', 'alice')",
   `insert into issues (key, project_key, number, title, status, priority, created_by, rank)
     values ('${countedIssue}', 'RCNT', 1, 'The count a reset leaves to the worker', 'todo', 1,
             '{"kind":"system","id":"e2e-seed"}', 'U')`,
+  "delete from backlink_mark_takes",
+  "delete from backlink_issue_marks",
+  "delete from backlink_count_claims",
+  "delete from issue_backlink_counts",
+  "delete from backlink_count_reports",
+  "delete from backlink_count_definitions",
   "delete from backlink_marks",
 ];
 
@@ -206,14 +214,17 @@ const countedIssueStatements = [
 // later. A row that needs an issue's stored count waits for it with `untilCountSettled`
 // (e2e/live-socket-watch.ts), and a count is stored only under a registered definition, so that
 // wait has to cover the registration. This row calls it at once after a reset, on an issue it
-// writes in one statement with the raw mark of its insert deleted: until the server registers,
-// the count work reads 0 (`COUNT_WORK_SQL`: no mark, no issue mark and no definition to fill), so
-// only the helper's `stored` check holds it. The row reads the stored count and the definitions at
-// once after the helper returns. A helper that returned before the registration finds no count
-// stored and no definition, and fails at both. The variant the row catches, its negative control,
-// is `untilCountSettled` with its `stored` check taken out, polling `COUNT_WORK_SQL` alone until it
-// reads 0: that helper returns at its first poll, before the registration, unless the identity
-// timer's tick falls in the few milliseconds between the reset's delete and that poll.
+// writes with the backlink count's tables emptied again in the same call: the reset settles its
+// other parts after its delete, and in one of three runs of Job infra-6776-resetctl-96xvf the
+// server had registered its definition again before the helper's first poll. Until the server
+// registers, the count work reads 0 (`COUNT_WORK_SQL`: no mark, no issue mark and no definition to
+// fill), so only the helper's `stored` check holds it. The row reads the stored count and the
+// definitions at once after the helper returns. A helper that returned before the registration
+// finds no count stored and no definition, and fails at both. The variant the row catches, its
+// negative control, is `untilCountSettled` with its `stored` check taken out, polling
+// `COUNT_WORK_SQL` alone until it reads 0: that helper returns at its first poll, before the
+// registration, unless the identity timer's tick falls in the few milliseconds between these
+// deletes and that poll.
 test("untilCountSettled called at once after a reset returns only once the issue has a stored count", async () => {
   await resetDatabase();
   await sql(...countedIssueStatements);
