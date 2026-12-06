@@ -32,10 +32,10 @@ const deletedDecisionsHeading = "## Keep the store"
 
 // deletedSubjectKind is which document of the fixture a route of deletedDocumentAnswers is driven
 // against: the issue's document and the project's document, which DELETE /api/v1/artifacts/{id}
-// deletes, and the issue's decisions.md, which plays a role and so is no document the delete
-// takes, whose mark the test writes itself to drive the routes that read an issue's decisions.
+// deletes, and the issue's decisions.md, to drive the routes that read an issue's decisions.
 // decisions.md is seeded below the routes, as a release before this one stored it, since an issue
-// takes no new decisions document (409 DECISIONS_ARE_NODES).
+// takes no new decisions document (409 DECISIONS_ARE_NODES), and the test writes its deleted mark
+// in its row, as a delete writes it.
 type deletedSubjectKind int
 
 const (
@@ -199,8 +199,8 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 }
 
 // deleteSubjects deletes the issue's and the project's documents as alice, and marks the issue's
-// decisions.md deleted by alice in its row, as a delete marks a document, since the delete
-// refuses a document that plays a role.
+// decisions.md deleted by alice in its row, as a delete marks a document, since the fixture also
+// stores that document below the routes.
 func (f *deletedFixture) deleteSubjects(t *testing.T) {
 	t.Helper()
 	removedDocument(t, f.handler, f.issueDoc.artifact.ID)
@@ -636,7 +636,7 @@ func answerOf(response *httptest.ResponseRecorder) deletedReadAnswer {
 // document, when, and the restore; each answerLive route answers as it did for the live
 // document, its status and every id it named; each answerListed route leaves the document out,
 // where it listed it before. The routes that read an issue's decisions are driven against its
-// decisions.md marked deleted, since the delete refuses a document that plays a role, the /api/v2
+// decisions.md marked deleted in its row, the /api/v2
 // Keep at the heading that opens its section; a deleted ordinary document's typed decision is
 // TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions'. A read by filename is refused as one
 // by slug is. The ask transitions are sent to the document's block

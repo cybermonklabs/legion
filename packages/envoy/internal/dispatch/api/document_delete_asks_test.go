@@ -38,6 +38,17 @@ func documentOf(title string, blocks ...string) string {
 	return "# " + title + "\n\n" + strings.Join(blocks, "\n")
 }
 
+// specVersionCount is how many versions the document artifactID has.
+func specVersionCount(t *testing.T, database *store.Store, artifactID string) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(context.Background(),
+		`select count(*) from artifact_versions where artifact_id = $1`, artifactID).Scan(&count); err != nil {
+		t.Fatalf("count the versions of %s: %v", artifactID, err)
+	}
+	return count
+}
+
 // answerPostgres answers the ask askID with Postgres as alice, its first answer, and fails the
 // test where it is not answered.
 func answerPostgres(t *testing.T, handler http.Handler, askID string) {
