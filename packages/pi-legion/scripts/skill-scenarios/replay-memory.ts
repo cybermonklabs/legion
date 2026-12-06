@@ -610,9 +610,11 @@ export class RunMemory {
    *  bytes, with `summary`, the one Dispatch stores with it or null where it stores none, listed as
    *  Dispatch lists a version it writes (model.Version; docs/mutation.go versionInsert,
    *  api/artifacts.go queueFileVersion): `named` where it stores a summary, its `size`, the bytes
-   *  it stores (a text's markdown, a file's bytes), and a file's type, sha256 and token
-   *  (model.FileVersionToken). A document's version carries no token, as Dispatch gives none
-   *  (model.StateFileTokens): a document's token is its live text's, which `doc.token` holds. */
+   *  it stores (a text's markdown, a file's bytes), and a file's type and sha256, and its token
+   *  (model.FileVersionToken) only where the served `model.Version` declares one
+   *  (`this.#parser.build.declares.fileVersionTokens`). A document's version carries no token, as
+   *  Dispatch gives none (model.StateFileTokens): a document's token is its live text's, which
+   *  `doc.token` holds. */
   writeVersion(
     doc: HeldDocument,
     actor: Json,

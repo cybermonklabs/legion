@@ -412,7 +412,8 @@ test("parserDeclarations reads each name from the api package's own Go files, ea
 });
 
 // Each planted statement is code in the control and only a comment in the other fixtures.
-// Strings stay intact, including a raw SQL string that contains Go comment delimiters.
+// Strings stay intact: a raw SQL string whose text opens with Go comment delimiters still holds
+// its statement, which a read that took the delimiters for a comment would blank.
 test("declaration choices ignore statements in line and block comments, but keep code", () => {
   for (const name of Object.keys(DECLARATIONS) as (keyof typeof DECLARATIONS)[]) {
     const statement = DECLARATIONS[name];
@@ -429,10 +430,8 @@ test("declaration choices ignore statements in line and block comments, but keep
       expect(parserDeclarations(apiModule(comment))[name]).toBeFalse();
     }
   }
-  expect(
-    parserDeclarations(apiModule(`${DECLARATIONS.roleFileConversion} + \` // /* \``))
-      .roleFileConversion
-  ).toBeTrue();
+  const delimited = DECLARATIONS.roleFileConversion.replace("`update", "`// /* update");
+  expect(parserDeclarations(apiModule(delimited)).roleFileConversion).toBeTrue();
 });
 
 // The model.Version field, not another struct, a comment or a test's declaration, chooses whether

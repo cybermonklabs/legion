@@ -67,8 +67,8 @@ const REPLAY_VARIABLES = {
  * set, the run's arm and family, the turn's start, the commit the case is rebuilt at, what the
  * rebuild names of the replay's Dispatch parser (scored-runs-contracts.ts ParserBuilt: the commit
  * it was built from, the form of its glue, the form of its docs glue and what that commit's api
- * package declares, ParserDeclarations), and the one fact the rebuilt case changed, null for a
- * case that changed none. */
+ * and model packages declare, ParserDeclarations), and the one fact the rebuilt case changed, null
+ * for a case that changed none. */
 function caseRecord(
   kase: OwnerCase,
   bundle: StagedCase,

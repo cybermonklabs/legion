@@ -2,9 +2,9 @@
  * Dispatch's model as the Dispatch replay stand-in (replay-memory.ts, replay-writes.ts,
  * comment-routes.ts, approval-request.ts) reads it from the capture and gives it in its answers: a
  * member a model always gives (`modelString`, `modelInteger`), an issue's progress with the run's
- * filings counted (`progressWith`), a document's slug (`artifactSlug`), the role its slug names
- * (`ROLE_SLUGS`), the issue member naming each role's document (`ROLE_MEMBERS`), and the members of
- * model.Issue (`ISSUE_MEMBERS`).
+ * filings counted (`progressWith`), a document's slug (`artifactSlug`), the part an issue's
+ * document plays, its role or the role its slug names (`rolePlayed`), the issue member naming each
+ * role's document (`ROLE_MEMBERS`), and the members of model.Issue (`ISSUE_MEMBERS`).
  */
 import { issueFields } from "@legion/contracts";
 import { isJson, type Json, text } from "./replay-values";
@@ -72,7 +72,7 @@ export function artifactSlug(name: string): string {
 
 /** model.RoleDocumentSlugs: the role of an issue's document by its slug. It has no prototype, so
  *  a slug such as `constructor` names no role. */
-export const ROLE_SLUGS: Readonly<Record<string, string>> = Object.assign(Object.create(null), {
+const ROLE_SLUGS: Readonly<Record<string, string>> = Object.assign(Object.create(null), {
   "plan-md": "plan",
   "verification-md": "verification",
   "decisions-md": "decisions",

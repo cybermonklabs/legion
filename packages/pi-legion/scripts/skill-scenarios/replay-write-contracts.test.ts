@@ -843,6 +843,12 @@ function roleFile(role: "plan" | "verification") {
   };
 }
 
+/** The versions `memory`'s read of artifact `id` lists, as the run's reads serve it. */
+function versionsRead(memory: RunMemory, id: unknown) {
+  const read = memory.read(`/api/v1/artifacts/${id}`, new URLSearchParams());
+  return JSON.parse(String(read?.body)).versions;
+}
+
 // Catches: a Markdown upload over a held file at a role's slug refused where the parser declares
 // Dispatch's conversion (storeArtifact), or converted where it does not; or a conversion that
 // leaves out what Dispatch sets: the artifact's kind `doc`, its role, its next version beside the
@@ -877,8 +883,7 @@ for (const role of ["plan", "verification"] as const) {
       expect(isJson(answer.body.artifact) && answer.body.artifact.versions).toEqual(file.versions);
       const text = writes.memory.read(`/api/v1/artifacts/${file.id}/text`, new URLSearchParams());
       expect(JSON.parse(String(text?.body)).markdown).toContain("The uploaded rule.");
-      const read = writes.memory.read(`/api/v1/artifacts/${file.id}`, new URLSearchParams());
-      const versions = JSON.parse(String(read?.body)).versions;
+      const versions = versionsRead(writes.memory, file.id);
       expect(versions).toHaveLength(2);
       expect(versions[0]).toMatchObject({ number: 1, mime: "application/octet-stream" });
       expect(versions.map((version: Json) => version.token)).toEqual([undefined, undefined]);
@@ -1040,14 +1045,14 @@ for (const kind of ["file", "image"] as const) {
         );
         const input = upload(true, name, undefined, kind);
         if (!(input instanceof FormData)) throw new Error("the fixture is not multipart");
-        input.set(
-          "precondition",
-          JSON.stringify(
-            state === "malformed"
-              ? { blocks: [{ id: "fixture", token: "fixture" }] }
-              : { document: state === "matching" ? held.versions[0]?.token : "stale" }
-          )
-        );
+        const preconditions: Record<typeof state, Json> = {
+          new: { document: "stale" },
+          matching: { document: held.versions[0]?.token },
+          stale: { document: "stale" },
+          malformed: { blocks: [{ id: "fixture", token: "fixture" }] },
+          role: { document: "stale" },
+        };
+        input.set("precondition", JSON.stringify(preconditions[state]));
         const answer = await send(writes, "POST", `${issuePath}/artifacts`, input);
         if (refuses) {
           const refused = writes.memory.parser().filePrecondition();
@@ -1059,15 +1064,14 @@ for (const kind of ["file", "image"] as const) {
           expect("approvalPaths" in answer.outcome).toBeFalse();
           expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
         } else {
-          expect([answer.status, answer.body.code]).toEqual(
-            state === "matching"
-              ? [201, undefined]
-              : state === "role"
-                ? [400, "ARTIFACT_ROLE_NAME"]
-                : state === "malformed"
-                  ? [400, "INVALID_PRECONDITION"]
-                  : [409, "PRECONDITION_FAILED"]
-          );
+          const answers: Record<typeof state, [number, string | undefined]> = {
+            new: [409, "PRECONDITION_FAILED"],
+            matching: [201, undefined],
+            stale: [409, "PRECONDITION_FAILED"],
+            malformed: [400, "INVALID_PRECONDITION"],
+            role: [400, "ARTIFACT_ROLE_NAME"],
+          };
+          expect([answer.status, answer.body.code]).toEqual(answers[state]);
         }
       }
     });
@@ -1104,11 +1108,7 @@ for (const kind of ["doc", "file", "image"] as const) {
       first.body.version,
     ]);
     expect(second.body.version).toMatchObject({ number: 2 });
-    const read = writes.memory.read(
-      `/api/v1/artifacts/${first.body.artifact.id}`,
-      new URLSearchParams()
-    );
-    expect(JSON.parse(String(read?.body)).versions).toEqual([
+    expect(versionsRead(writes.memory, first.body.artifact.id)).toEqual([
       first.body.version,
       second.body.version,
     ]);
@@ -1146,11 +1146,7 @@ for (const kind of ["doc", "file", "image"] as const) {
         throw new Error("the fixture made no version");
       expect("token" in answer.body.version).toBe(tokens && kind !== "doc");
       expect(answer.body.artifact.versions).toEqual([answer.body.version]);
-      const read = writes.memory.read(
-        `/api/v1/artifacts/${answer.body.artifact.id}`,
-        new URLSearchParams()
-      );
-      expect(JSON.parse(String(read?.body)).versions).toEqual([answer.body.version]);
+      expect(versionsRead(writes.memory, answer.body.artifact.id)).toEqual([answer.body.version]);
     }
   });
 }

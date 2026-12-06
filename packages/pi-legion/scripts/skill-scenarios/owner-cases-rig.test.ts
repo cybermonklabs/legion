@@ -768,11 +768,11 @@ describe("owner-cases-run.ts", () => {
       ].join("\n")
     );
     /** A run of the launcher on the case's bundle, its world's fields `world` over the case's,
-     *  with `parser` as SKILL_SCENARIOS_DISPATCH_BLOCKS: by default the tests' parser named as
+     *  with `program` as SKILL_SCENARIOS_DISPATCH_BLOCKS: by default the tests' parser named as
      *  built from the case's commit, the one the run asks for. */
     const launch = (
       world: Record<string, unknown>,
-      parser = parserProgramFor(fresh("parser"), origin.commit)
+      program = parserProgramFor(fresh("parser"), origin.commit)
     ) => {
       const R = fresh("run");
       const scratch = fresh("tmp");
@@ -803,7 +803,7 @@ describe("owner-cases-run.ts", () => {
         {
           TMPDIR: scratch,
           SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
-          SKILL_SCENARIOS_DISPATCH_BLOCKS: parser,
+          SKILL_SCENARIOS_DISPATCH_BLOCKS: program,
         }
       );
       return { result, R, scratch, bundle, observed };

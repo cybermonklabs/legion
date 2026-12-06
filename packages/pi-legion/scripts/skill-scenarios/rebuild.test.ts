@@ -2660,8 +2660,10 @@ test("a run whose world names the commit Dispatch served builds its parser at th
         },
       }
     );
-    const { parser } = JSON.parse(await readFile(path.join(run, "rebuilt-from.json"), "utf8"));
-    return { checkouts, parses, launched, parser };
+    const { parser: parserCommit } = JSON.parse(
+      await readFile(path.join(run, "rebuilt-from.json"), "utf8")
+    );
+    return { checkouts, parses, launched, parserCommit };
   };
 
   const named = await runOf({ served });
@@ -2674,7 +2676,7 @@ test("a run whose world names the commit Dispatch served builds its parser at th
   expect(servedCheckout).not.toBe(own);
   expect(named.parses).toEqual([{ directory: servedCheckout, commit: served }]);
   expect(named.launched).toEqual([{ cwd: own, othersLeft: false }]);
-  expect(named.parser).toBe(served);
+  expect(named.parserCommit).toBe(served);
 
   for (const world of [{ served: planningKase.commit }, {}]) {
     const control = await runOf(world);
@@ -2696,7 +2698,6 @@ test("a run whose world names the commit Dispatch served builds its parser at th
 test("a run refuses a parser built from another commit than the one it asks for, naming both, before the owner starts", async () => {
   const { staged } = await stageDocuments(planningKase);
   if (staged === undefined) throw new Error("the stage staged no case");
-  const repository = parser;
   const runWith = async (world: Record<string, unknown>, parse: CaseParser) => {
     let launched = false;
     const bundle = { ...staged, world: { ...staged.world, writes: "answered", ...world } };
@@ -2719,9 +2720,9 @@ test("a run refuses a parser built from another commit than the one it asks for,
     [{}, staged.commit, "the case's own"],
     [{ served }, served, "the one production Dispatch served at the case's time, world.served"],
   ] as const) {
-    expect(staged.commit).not.toBe(repository.commit);
-    expect(await runWith(world, () => repository)).toEqual({
-      outcome: `the replay's Dispatch parser ${repository.binary} was built from ${repository.commit}, not from ${asked}, the commit the run asked for (${which}): a run takes no other commit's parser`,
+    expect(staged.commit).not.toBe(parser.commit);
+    expect(await runWith(world, () => parser)).toEqual({
+      outcome: `the replay's Dispatch parser ${parser.binary} was built from ${parser.commit}, not from ${asked}, the commit the run asked for (${which}): a run takes no other commit's parser`,
       launched: false,
     });
     expect(await runWith(world, (_checkout, commit) => parserFor(commit))).toEqual({
@@ -2861,15 +2862,15 @@ test.skipIf(!holdsWithoutRenderingsCases)(
     const [{ served }] = WITHOUT_RENDERINGS_CASES;
     const at = path.join(fresh(), "checkout");
     await fromRepository(served, at);
-    const parser = keptParsers(KEPT_PARSERS)(at, served);
-    expect(parser.docsGlue).toBe("SeedText's and ReplaceText's steps");
+    const servedParser = keptParsers(KEPT_PARSERS)(at, served);
+    expect(servedParser.docsGlue).toBe("SeedText's and ReplaceText's steps");
     const sent = await readFile(INFRA5573_CALL_25, "utf8");
     const sentLines = sent.split("\n");
     expect(sentLines[17]?.length).toBe(137);
 
     // The schema read a run at this commit holds where its bundle stages none (runStagedCase).
-    const schema = blockSchemaRead(parser.embeddedSchema());
-    const stored = parser.under(stagedBlockSchema([schema]).staged).replace(undefined, sent);
+    const schema = blockSchemaRead(servedParser.embeddedSchema());
+    const stored = servedParser.under(stagedBlockSchema([schema]).staged).replace(undefined, sent);
     if (isRefusal(stored)) throw new Error(`the replacement is refused: ${stored.body.error}`);
     expect(firstDifferingLine(sent, stored.markdown)).toBe(18);
     expect(stored.markdown.split("\n")[17]?.slice(0, 138)).toBe(`${sentLines[17]} `);
@@ -2880,7 +2881,7 @@ test.skipIf(!holdsWithoutRenderingsCases)(
       withheld: [],
       at: answeredKase.at,
       session: "ses-owner",
-      writes: new ReplayWrites([schema], { at: answeredKase.at }, parser),
+      writes: new ReplayWrites([schema], { at: answeredKase.at }, servedParser),
       onFault: (fault) => {
         throw new Error(`the stand-in faulted on ${fault.method} ${fault.path}: ${fault.fault}`);
       },

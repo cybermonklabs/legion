@@ -159,9 +159,9 @@ export const ROLE_NAME_GLUE_SOURCES = {
   undeclared: "dispatch-blocks-api-without-role-name.go",
 } as const;
 
-/** The role-name glue's form (ROLE_NAME_GLUE_SOURCES) that `declares`, what a module's api package
- *  declares (parserDeclarations), chooses: the one that calls Dispatch's refusal where it declares
- *  `fileUnderRoleNameRefusal`, else the one that refuses nothing. */
+/** The role-name glue's form (ROLE_NAME_GLUE_SOURCES) that `declares`, what a module's api and
+ *  model packages declare (parserDeclarations), chooses: the one that calls Dispatch's refusal
+ *  where it declares `fileUnderRoleNameRefusal`, else the one that refuses nothing. */
 export function roleNameGlue(
   declares: ParserDeclarations
 ): (typeof ROLE_NAME_GLUE_SOURCES)[keyof typeof ROLE_NAME_GLUE_SOURCES] {
@@ -349,15 +349,24 @@ export class ParserFailed extends Error {}
  * rig error, as a build that fails is, never a form chosen otherwise.
  */
 export function glueForm(module: string, commit: string): ParserGlue {
-  const api = path.join(module, "internal", "dispatch", "api");
-  const declared = goSources(api).flatMap((source) => source.match(HANDLER_ERROR) ?? []);
+  return glueOf(module, commit, goSources(apiPackage(module)));
+}
+
+/** The api package of `module`, a checkout's envoy module. */
+function apiPackage(module: string): string {
+  return path.join(module, "internal", "dispatch", "api");
+}
+
+/** glueForm of `module` at `commit`, whose api package's code (goSources) is `api`. */
+function glueOf(module: string, commit: string, api: readonly string[]): ParserGlue {
+  const declared = api.flatMap((source) => source.match(HANDLER_ERROR) ?? []);
   const forms = parserGlue.options.filter((form) =>
     declared.some((line) => GLUE_SOURCES[form].declaration.test(line))
   );
   const [form] = forms;
   if (form === undefined || forms.length > 1) {
     throw new Error(
-      `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its glue (${parserGlue.options.join(", ")}) calls writeHandlerError as ${api} declares it: ${declared.length === 0 ? "it declares none" : declared.join("; ")}`
+      `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its glue (${parserGlue.options.join(", ")}) calls writeHandlerError as ${apiPackage(module)} declares it: ${declared.length === 0 ? "it declares none" : declared.join("; ")}`
     );
   }
   return form;
@@ -423,7 +432,8 @@ export function docsGlueForm(module: string, commit: string): ParserDocsGlue {
 const ROLE_FILE_CONVERSION = /update artifacts set kind = 'doc', role = /;
 
 /** uploadArtifactFor's refusal of a precondition on an upload stored as a file, before it checks
- *  the token's shape. The branch has no function of its own, so read its code, not a commit list. */
+ *  the token's shape. The branch has no function of its own, so a read of the api package finds it
+ *  by its code, as it finds ROLE_FILE_CONVERSION's statement. */
 const FILE_PRECONDITION_REFUSAL =
   /if\s+kind\s*!=\s*"doc"\s*\{\s*\w+\.writeHandlerError\([^;{}]*&docs\.ErrInvalidPrecondition\s*\{/;
 
@@ -435,16 +445,20 @@ const FILE_PRECONDITION_REFUSAL =
  *  file or image upload naming a precondition (FILE_PRECONDITION_REFUSAL). The model package's
  *  Version fields decide whether file versions carry tokens. */
 export function parserDeclarations(module: string): ParserDeclarations {
-  const sources = goSources(path.join(module, "internal", "dispatch", "api"));
+  return declarationsOf(module, goSources(apiPackage(module)));
+}
+
+/** parserDeclarations of `module`, whose api package's code (goSources) is `api`. */
+function declarationsOf(module: string, api: readonly string[]): ParserDeclarations {
   const version =
     goSources(path.join(module, "internal", "dispatch", "model"))
       .join("\n")
       .match(/^type Version struct \{([\s\S]*?)^\}/m)?.[1] ?? "";
   return {
-    fileUnderRoleNameRefusal: declaresFunction(sources, "fileUnderRoleNameRefusal"),
-    specWriter: declaresFunction(sources, "refuseSpecWriter"),
-    roleFileConversion: sources.some((source) => ROLE_FILE_CONVERSION.test(source)),
-    filePreconditionRefusal: sources.some((source) => FILE_PRECONDITION_REFUSAL.test(source)),
+    fileUnderRoleNameRefusal: declaresFunction(api, "fileUnderRoleNameRefusal"),
+    specWriter: declaresFunction(api, "refuseSpecWriter"),
+    roleFileConversion: api.some((source) => ROLE_FILE_CONVERSION.test(source)),
+    filePreconditionRefusal: api.some((source) => FILE_PRECONDITION_REFUSAL.test(source)),
     fileVersionTokens: /^\s*Token\s+\*string\s+`json:"token,omitempty"`/m.test(version),
   };
 }
@@ -468,9 +482,10 @@ export function buildDispatchBlocks(
   commit: string,
   binary: string
 ): DispatchBlocks {
-  const glue = glueForm(module, commit);
+  const api = goSources(apiPackage(module));
+  const glue = glueOf(module, commit, api);
   const docsGlue = docsGlueForm(module, commit);
-  const declares = parserDeclarations(module);
+  const declares = declarationsOf(module, api);
   const replace = Object.fromEntries([
     ...SOURCES.map(([placed, source]) => [
       path.join(module, placed),
