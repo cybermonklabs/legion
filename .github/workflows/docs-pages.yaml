@@ -53,6 +53,7 @@ on:
       - '.github/scripts/install-frozen-bun.sh'
       - '.github/scripts/postgres-service-settings.sh'
       - '.github/scripts/repo-paths.sh'
+      - '.github/scripts/url-fetch.sh'
       - '.github/workflows/ci.yaml'
       - '.github/workflows/docs-pages.yaml'
       - '.github/workflows/docs-site.yaml'
