@@ -111,7 +111,7 @@ func (p *pass) resolveNamed(ctx context.Context, runs []mergegroupcancel.Run) ([
 	for _, run := range runs {
 		have[run.ID] = true
 	}
-	for _, run := range slices.Clone(runs) {
+	for _, run := range runs {
 		if run.Event != "workflow_dispatch" {
 			continue
 		}
@@ -136,13 +136,14 @@ func (p *pass) resolveNamed(ctx context.Context, runs []mergegroupcancel.Run) ([
 }
 
 // removed works a destroyed event. Reason merged keeps every run with no request. Every other
-// reason, absent and unknown ones too, reads the removed branch and its base: while the branch
-// still names the destroyed head it reads again refEvery after the start of each read, and keeps
-// the runs once refBound has passed; the first read whose branch no longer names that head is the
-// first snapshot, and the second is taken snapshotGap after it. Both are persisted. The runs of
-// the destroyed head on the branch, both events and every page, with each run a replacement names
-// that they leave out, each unfinished head compared once with the base, and both snapshots go to
-// mergegroupcancel.DecideRemoval, which cancels nothing where a snapshot read no base.
+// reason, absent and unknown ones too, reads the removed branch: while it still names the
+// destroyed head it reads again refEvery after the start of each read, and keeps the runs once
+// refBound has passed; the first read whose branch no longer names that head, with the base read
+// right after it, is the first snapshot, and the second, the branch and its base, is taken
+// snapshotGap after it. Both are persisted. The runs of the destroyed head on the branch, both
+// events and every page, with each run a replacement names that they leave out, each unfinished
+// head compared once with the base, and both snapshots go to mergegroupcancel.DecideRemoval, which
+// cancels nothing where a snapshot read no base.
 func (p *pass) removed(ctx context.Context) result {
 	if p.ev.Reason == "merged" {
 		return result{outcome: OutcomeKept, why: "the destroyed group merged, so its runs tested the tree that landed and no run is read or cancelled"}
@@ -157,7 +158,7 @@ func (p *pass) removed(ctx context.Context) result {
 		if err := p.readToken(ctx); err != nil {
 			return p.failed(err, r)
 		}
-		read, err := p.readRefs(ctx, branch, base)
+		read, err := p.readBranch(ctx, branch)
 		if err != nil {
 			return p.failed(err, r)
 		}
@@ -170,6 +171,9 @@ func (p *pass) removed(ctx context.Context) result {
 			r.next, r.why = read.At.Add(refEvery), "the branch still names the destroyed head"
 			return r
 		}
+		if read.Base, err = p.readBase(ctx, base); err != nil {
+			return p.failed(err, r)
+		}
 		r.first = &read
 		r.next, r.why = read.At.Add(snapshotGap), "the first snapshot no longer names the destroyed head; the second follows ten seconds after it"
 		return r
@@ -179,16 +183,16 @@ func (p *pass) removed(ctx context.Context) result {
 			r.next, r.why = due, "the second snapshot is not due yet"
 			return r
 		}
-		if err := p.readToken(ctx); err != nil {
-			return p.failed(err, r)
-		}
+	}
+	if err := p.readToken(ctx); err != nil {
+		return p.failed(err, r)
+	}
+	if r.second == nil {
 		read, err := p.readRefs(ctx, branch, base)
 		if err != nil {
 			return p.failed(err, r)
 		}
 		r.second = &read
-	} else if err := p.readToken(ctx); err != nil {
-		return p.failed(err, r)
 	}
 	var runs []mergegroupcancel.Run
 	for _, event := range []string{"merge_group", "workflow_dispatch"} {
@@ -341,9 +345,9 @@ func (p *pass) act(ctx context.Context, decision mergegroupcancel.Decision, r re
 			return p.failed(err, r)
 		}
 		recorded := p.recordAnswer(ctx, id, status)
-		accepted := err == nil && (status == 202 || status == 409)
+		accepted := err == nil && acceptedStatus(status)
 		p.log.Info("dispatch: merge group cancel force-cancel", "run_id", id, "status", known(status, status != 0), "accepted", accepted, "error", errText(err))
-		r.answers = append(r.answers, fmt.Sprintf("%d=%s", id, statusText(status)))
+		r.answers = append(r.answers, fmt.Sprintf("%d=%v", id, known(status, status != 0)))
 		if !recorded {
 			return p.lapse(r, fmt.Sprintf("the answer to the force-cancel of run %d could not be recorded", id))
 		}
@@ -407,12 +411,12 @@ func (p *pass) writeToken(ctx context.Context) error {
 	return p.takeToken(ctx, "actions: write", p.w.GitHub.WriteToken)
 }
 
-func (p *pass) takeToken(ctx context.Context, permissions string, take func(context.Context, string, string) (string, time.Time, error)) error {
+func (p *pass) takeToken(ctx context.Context, permissions string, take func(context.Context, string, string) (time.Time, error)) error {
 	attemptCtx, cancel, err := p.request(ctx, "token")
 	if err != nil {
 		return err
 	}
-	_, expires, err := take(attemptCtx, p.owner, p.name)
+	expires, err := take(attemptCtx, p.owner, p.name)
 	cancel()
 	if err != nil {
 		if ended := p.ended(); ended != nil {
@@ -496,13 +500,6 @@ func (p *pass) logDecision(decision mergegroupcancel.Decision) {
 				"run_created_at", v.Run.CreatedAt, "verdict", verdict, "why", v.Reason, "unknown", decision.Unknown)
 		}
 	}
-}
-
-func statusText(status int) string {
-	if status == 0 {
-		return "unknown"
-	}
-	return strconv.Itoa(status)
 }
 
 func errText(err error) string {

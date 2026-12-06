@@ -44,10 +44,7 @@ func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permiss
 	if c == nil {
 		return "", time.Time{}, ErrNoAppKey
 	}
-	id, err := c.repositories.get(ctx, owner+"/"+repo, installationLookupCalls, func(ctx context.Context) (int64, error) {
-		installation, err := c.installation(ctx, owner, repo)
-		return installation.ID, err
-	})
+	id, err := c.installationID(ctx, owner, repo)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -68,7 +65,7 @@ func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permiss
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	body, status, header, err := c.Read(ctx, reader, repoPath(owner, repo))
+	body, status, header, err := c.Read(ctx, reader, RepoPath(owner, repo))
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -79,27 +76,28 @@ func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permiss
 	if err := json.Unmarshal(body, &intended); err != nil || intended.ID <= 0 || !strings.EqualFold(intended.FullName, owner+"/"+repo) {
 		return "", time.Time{}, errors.New("GitHub did not confirm the configured repository's identity")
 	}
-	asked := map[string]string{permission: access}
-	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, map[string]any{"repository_ids": [1]int64{intended.ID}, "permissions": asked}, asked, intended)
+	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, map[string]any{"repository_ids": [1]int64{intended.ID}}, map[string]string{permission: access}, intended)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	return minted.token, minted.expires, nil
 }
 
-// mintScoped posts payload, a mint of installation id's token for one repository, under the App's
-// JWT, and proves GitHub's answer before it hands the token out: a live token holding exactly
-// asked, with GitHub's implicit metadata: read beside it and nothing else, a selection other than
-// all of the installation's repositories, and that one repository, intended. An answer that lists
-// the token's repositories is read for it; one that omits the list has the token read its own,
-// bounded to two rows, under the installation's scope. intended's ID of zero matches by name alone,
-// for a mint that named the repository by its name and so read no ID. repository is the
+// mintScoped posts a mint of installation id's token for one repository, which selector names,
+// asking for asked (it adds "permissions": asked to selector), under the App's JWT, and proves
+// GitHub's answer before it hands the token out: a live token holding exactly asked, with
+// GitHub's implicit metadata: read beside it and nothing else, a selection other than all of the
+// installation's repositories, and that one repository, intended. An answer that lists the
+// token's repositories is read for it; one that omits the list has the token read its own,
+// bounded to two rows, under the installation's scope. intended's ID of zero matches by name
+// alone, for a mint that named the repository by its name and so read no ID. repository is the
 // "owner/repo" the installation was resolved for: a mint GitHub refuses forgets that and the
 // installation's grant, so the next mint reads both again. A token is registered with its
 // installation (rememberTokenLocked) before its first use, the read of its repositories where the
 // answer lists none, and forgotten again when that proof fails.
-func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository string, payload any, asked map[string]string, intended scopedRepository) (scopedToken, error) {
-	encoded, err := json.Marshal(payload)
+func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository string, selector map[string]any, asked map[string]string, intended scopedRepository) (scopedToken, error) {
+	selector["permissions"] = asked
+	encoded, err := json.Marshal(selector)
 	if err != nil {
 		return scopedToken{}, err
 	}
@@ -126,13 +124,12 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return scopedToken{}, fmt.Errorf("decode repository token: %w", ShownErr(err))
 	}
-	if answer.Token == "" || !answer.Expires.After(c.now()) {
-		return scopedToken{}, fmt.Errorf("repository token answer lacks a live token with %s", permissionList(asked))
-	}
+	live := answer.Token != "" && answer.Expires.After(c.now())
 	for permission, access := range asked {
-		if answer.Permissions[permission] != access {
-			return scopedToken{}, fmt.Errorf("repository token answer lacks a live token with %s", permissionList(asked))
-		}
+		live = live && answer.Permissions[permission] == access
+	}
+	if !live {
+		return scopedToken{}, fmt.Errorf("repository token answer lacks a live token with %s", permissionList(asked))
 	}
 	for name, granted := range answer.Permissions {
 		if asked[name] != granted && (name != "metadata" || granted != "read") {
@@ -150,21 +147,22 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 		c.rememberTokenLocked(answer.Token, id, answer.Expires)
 		c.mu.Unlock()
 	}
+	forget := func() {
+		c.mu.Lock()
+		delete(c.installationOf, answer.Token)
+		c.mu.Unlock()
+	}
 	if repositories == nil {
 		// The repository check itself must count under the token's installation.
 		remember()
 		repositories, err = c.scopedTokenRepositories(ctx, id, answer.Token)
 		if err != nil {
-			c.mu.Lock()
-			delete(c.installationOf, answer.Token)
-			c.mu.Unlock()
+			forget()
 			return scopedToken{}, err
 		}
 	}
 	if len(repositories) != 1 || intended.ID != 0 && repositories[0].ID != intended.ID || !strings.EqualFold(repositories[0].FullName, intended.FullName) {
-		c.mu.Lock()
-		delete(c.installationOf, answer.Token)
-		c.mu.Unlock()
+		forget()
 		return scopedToken{}, errors.New("GitHub did not confirm that the token covers only the configured repository")
 	}
 	if answer.Repositories != nil {

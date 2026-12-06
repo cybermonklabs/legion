@@ -708,6 +708,15 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 	return installation, nil
 }
 
+// installationID is the ID of the installation covering owner/repo, from the repository cache
+// (repositories) or, past it, an installation lookup.
+func (c *Client) installationID(ctx context.Context, owner, repo string) (int64, error) {
+	return c.repositories.get(ctx, owner+"/"+repo, installationLookupCalls, func(ctx context.Context) (int64, error) {
+		installation, err := c.installation(ctx, owner, repo)
+		return installation.ID, err
+	})
+}
+
 // installationPayload is GitHub's one object shape for an installation, shared by
 // GET /repos/{owner}/{repo}/installation (installation()) and GET /app/installations
 // (ListInstallations): identical except that only the list form's answer needs Account, since a
@@ -893,10 +902,7 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 		return "", false, ErrNoAppKey
 	}
 	name := owner + "/" + repo
-	installationID, err := c.repositories.get(ctx, name, installationLookupCalls, func(ctx context.Context) (int64, error) {
-		installation, err := c.installation(ctx, owner, repo)
-		return installation.ID, err
-	})
+	installationID, err := c.installationID(ctx, owner, repo)
 	if err != nil {
 		return "", false, err
 	}

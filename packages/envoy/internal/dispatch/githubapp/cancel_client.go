@@ -57,6 +57,11 @@ type cancelTokenKey struct {
 	set        cancelTokenSet
 }
 
+// cancelKey is the cache key of owner/repo's token of set.
+func cancelKey(owner, repo string, set cancelTokenSet) cancelTokenKey {
+	return cancelTokenKey{repository: strings.ToLower(owner + "/" + repo), set: set}
+}
+
 // cancelToken is a verified scoped token and the installation it was minted for.
 type cancelToken struct {
 	scopedToken
@@ -97,21 +102,23 @@ func NewCancelClient(app *auth.AppConfig, base string, options ...Option) (*Canc
 	return &CancelClient{client: client, tokens: map[cancelTokenKey]cancelToken{}}, nil
 }
 
-// ReadToken is the cancel's read token for owner/repo and GitHub's expiry for it: Actions read and
-// Contents read on that repository alone, which read its workflows' runs, one run, a branch's ref
-// and a compare (token). An installation whose grant lacks either read mints nothing, and is
-// ErrNoActionsRead or ErrNoContentsRead.
-func (c *CancelClient) ReadToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
+// ReadToken takes the cancel's read token for owner/repo and answers GitHub's expiry for it:
+// Actions read and Contents read on that repository alone, which read its workflows' runs, one
+// run, a branch's ref and a compare (token). The token itself stays in the client. An
+// installation whose grant lacks either read mints nothing, and is ErrNoActionsRead or
+// ErrNoContentsRead.
+func (c *CancelClient) ReadToken(ctx context.Context, owner, repo string) (time.Time, error) {
 	token, err := c.token(ctx, owner, repo, cancelReads)
-	return token.token, token.expires, err
+	return token.expires, err
 }
 
-// WriteToken is the cancel's write token for owner/repo and GitHub's expiry for it: Actions write
-// on that repository alone, which force-cancels its runs (token). An installation whose grant
-// lacks Actions write mints nothing, and is an *ActionsGrantError.
-func (c *CancelClient) WriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
+// WriteToken takes the cancel's write token for owner/repo and answers GitHub's expiry for it:
+// Actions write on that repository alone, which force-cancels its runs (token). The token itself
+// stays in the client. An installation whose grant lacks Actions write mints nothing, and is an
+// *ActionsGrantError.
+func (c *CancelClient) WriteToken(ctx context.Context, owner, repo string) (time.Time, error) {
 	token, err := c.token(ctx, owner, repo, cancelWrites)
-	return token.token, token.expires, err
+	return token.expires, err
 }
 
 // ForceCancel force-cancels run runID of owner/repo (POST
@@ -128,7 +135,7 @@ func (c *CancelClient) ForceCancel(ctx context.Context, owner, repo string, runI
 	if err != nil {
 		return 0, err
 	}
-	target := c.client.base + repoPath(owner, repo) + "/actions/runs/" + strconv.FormatInt(runID, 10) + "/force-cancel"
+	target := c.client.base + RepoPath(owner, repo) + "/actions/runs/" + strconv.FormatInt(runID, 10) + "/force-cancel"
 	body, status, header, err := c.client.request(ctx, InstallationScope(token.installation), http.MethodPost, target, "Bearer "+token.token, mediaTypeJSON, "", nil, responseLimit)
 	if err != nil {
 		return status, err
@@ -173,7 +180,7 @@ func (c *CancelClient) Read(ctx context.Context, owner, repo, path, etag string)
 // repository's path. The query is not judged.
 func cancelReadPath(owner, repo, path string) error {
 	route, _, _ := strings.Cut(path, "?")
-	rest, ok := strings.CutPrefix(route, repoPath(owner, repo)+"/")
+	rest, ok := strings.CutPrefix(route, RepoPath(owner, repo)+"/")
 	for _, segment := range strings.Split(rest, "/") {
 		decoded, err := url.PathUnescape(segment)
 		ok = ok && err == nil && decoded != "" && decoded != "." && decoded != ".."
@@ -193,7 +200,7 @@ func (c *CancelClient) token(ctx context.Context, owner, repo string, set cancel
 	if c == nil {
 		return cancelToken{}, ErrNoAppKey
 	}
-	key := cancelTokenKey{repository: strings.ToLower(owner + "/" + repo), set: set}
+	key := cancelKey(owner, repo, set)
 	c.mu.Lock()
 	cached, ok := c.tokens[key]
 	c.mu.Unlock()
@@ -218,11 +225,7 @@ func (c *CancelClient) token(ctx context.Context, owner, repo string, set cancel
 // alone.
 func (c *CancelClient) mint(ctx context.Context, owner, repo string, set cancelTokenSet) (cancelToken, error) {
 	client := c.client
-	name := owner + "/" + repo
-	id, err := client.repositories.get(ctx, name, installationLookupCalls, func(ctx context.Context) (int64, error) {
-		installation, err := client.installation(ctx, owner, repo)
-		return installation.ID, err
-	})
+	id, err := client.installationID(ctx, owner, repo)
 	if err != nil {
 		return cancelToken{}, err
 	}
@@ -243,8 +246,8 @@ func (c *CancelClient) mint(ctx context.Context, owner, repo string, set cancelT
 	case set == cancelReads && !readable("contents"):
 		return cancelToken{}, fmt.Errorf("installation %d: %w", id, ErrNoContentsRead)
 	}
-	asked := set.permissions()
-	minted, err := client.mintScoped(ctx, id, jwt, name, map[string]any{"repositories": [1]string{repo}, "permissions": asked}, asked, scopedRepository{FullName: name})
+	name := owner + "/" + repo
+	minted, err := client.mintScoped(ctx, id, jwt, name, map[string]any{"repositories": [1]string{repo}}, set.permissions(), scopedRepository{FullName: name})
 	if err != nil {
 		return cancelToken{}, err
 	}
@@ -260,7 +263,7 @@ func (c *CancelClient) refused(owner, repo string, set cancelTokenSet, used canc
 	if status != http.StatusUnauthorized && (status != http.StatusForbidden || limited) {
 		return
 	}
-	key := cancelTokenKey{repository: strings.ToLower(owner + "/" + repo), set: set}
+	key := cancelKey(owner, repo, set)
 	c.mu.Lock()
 	if c.tokens[key].token == used.token {
 		delete(c.tokens, key)

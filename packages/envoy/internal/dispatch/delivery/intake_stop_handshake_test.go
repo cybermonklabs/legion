@@ -639,7 +639,7 @@ func startBufferedDrainRow(t *testing.T) (*stopRow, func()) {
 		default:
 		}
 		<-hold
-		return intakeKey(msg, nil, nil)
+		return intakeKeyWithoutWindow(msg)
 	}, func(*intakeDelivery, intakeMessage) {}, true)
 	row.publishPullRequestSeven(t)
 	select {

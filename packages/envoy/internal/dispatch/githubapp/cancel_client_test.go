@@ -195,7 +195,10 @@ func (f *cancelGitHub) issuer(token string) string {
 		Iss string `json:"iss"`
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil || json.Unmarshal(decoded, &claims) != nil || claims.Iss == "" {
+	if err == nil {
+		err = json.Unmarshal(decoded, &claims)
+	}
+	if err != nil || claims.Iss == "" {
 		f.t.Errorf("a JWT names no issuer: %v", err)
 	}
 	return claims.Iss
@@ -247,9 +250,9 @@ func setHeaders(w http.ResponseWriter, headers map[string]string) {
 // exactly their permission set, and with no installation-wide token minted first. GitHub's answer
 // is proved before a token is used: another repository, every repository, a permission past the
 // request or short of it, and an expired token are each refused, and a refused token is neither
-// handed out, nor registered, nor cached. An answer that omits the repository list is read under
-// the new token, bounded to two rows. A grant short of a set mints nothing, and a grant without
-// Actions write sends no force-cancel.
+// registered nor cached. An answer that omits the repository list is read under the new token,
+// bounded to two rows. A grant short of a set mints nothing, and a grant without Actions write
+// sends no force-cancel.
 func TestCancelTokensAreRepositoryScoped(t *testing.T) {
 	t.Parallel()
 	const (
@@ -259,17 +262,17 @@ func TestCancelTokensAreRepositoryScoped(t *testing.T) {
 		mint      = "POST /app/installations/88/access_tokens jwt " + cancelTestClientID
 		list      = "GET /installation/repositories?per_page=2 ghs_88_read_1"
 	)
-	readToken := func(ctx context.Context, cancel *CancelClient) (string, error) {
-		token, _, err := cancel.ReadToken(ctx, "acme", "web")
-		return token, err
+	readToken := func(ctx context.Context, cancel *CancelClient) error {
+		_, err := cancel.ReadToken(ctx, "acme", "web")
+		return err
 	}
-	writeToken := func(ctx context.Context, cancel *CancelClient) (string, error) {
-		token, _, err := cancel.WriteToken(ctx, "acme", "web")
-		return token, err
+	writeToken := func(ctx context.Context, cancel *CancelClient) error {
+		_, err := cancel.WriteToken(ctx, "acme", "web")
+		return err
 	}
-	forceCancel := func(ctx context.Context, cancel *CancelClient) (string, error) {
+	forceCancel := func(ctx context.Context, cancel *CancelClient) error {
 		_, err := cancel.ForceCancel(ctx, "acme", "web", 5)
-		return "", err
+		return err
 	}
 	set := func(field string, value any) func(map[string]any) {
 		return func(answer map[string]any) { answer[field] = value }
@@ -279,9 +282,9 @@ func TestCancelTokensAreRepositoryScoped(t *testing.T) {
 		grant  map[string]string
 		answer func(map[string]any)
 		list   string
-		call   func(context.Context, *CancelClient) (string, error)
-		// token is the token handed out, empty for a refusal; refusal is the error a refused
-		// row's errors.Is finds, nil where any error will do.
+		call   func(context.Context, *CancelClient) error
+		// token is the token minted and registered, empty for a refusal; refusal is the error a
+		// refused row's errors.Is finds, nil where any error will do.
 		token   string
 		refusal error
 		// minted is the refused token a row's answer named, which must not be registered.
@@ -352,14 +355,14 @@ func TestCancelTokensAreRepositoryScoped(t *testing.T) {
 				}
 			})
 			cancel := fake.cancelClient(t)
-			token, err := row.call(t.Context(), cancel)
+			err := row.call(t.Context(), cancel)
 			if row.token != "" {
-				if err != nil || token != row.token || cancel.client.TokenScope(token) != InstallationScope(cancelTestInstallation) {
-					t.Fatalf("token %q, scope %q, err %v; want %s under installation %d", token, cancel.client.TokenScope(token), err, row.token, cancelTestInstallation)
+				if err != nil || cancel.client.TokenScope(row.token) != InstallationScope(cancelTestInstallation) {
+					t.Fatalf("err %v, scope of %s %q; want it registered under installation %d", err, row.token, cancel.client.TokenScope(row.token), cancelTestInstallation)
 				}
 			} else {
-				if err == nil || token != "" || row.refusal != nil && !errors.Is(err, row.refusal) {
-					t.Fatalf("token %q, err %v; want a refusal (%v)", token, err, row.refusal)
+				if err == nil || row.refusal != nil && !errors.Is(err, row.refusal) {
+					t.Fatalf("err %v; want a refusal (%v)", err, row.refusal)
 				}
 				if row.minted != "" && cancel.client.TokenScope(row.minted) != "" {
 					t.Errorf("the refused token %s is registered under %s", row.minted, cancel.client.TokenScope(row.minted))
@@ -380,7 +383,7 @@ func TestCancelTokensAreRepositoryScoped(t *testing.T) {
 			// A refused answer is not kept: the next call mints again.
 			if row.minted != "" {
 				sent := len(fake.sent())
-				_, _ = row.call(t.Context(), cancel)
+				_ = row.call(t.Context(), cancel)
 				if again := fake.since(sent); !slices.Contains(again, mint) {
 					t.Errorf("after a refused answer the next call sent %q, want a mint again", again)
 				}
@@ -420,18 +423,19 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 		}
 	}
 
-	read, expires, err := cancel.ReadToken(ctx, "acme", "web")
-	if err != nil || read != "ghs_88_read_1" || !expires.Equal(clock.Now().Add(time.Hour)) {
-		t.Fatalf("read token %q expiring %v, %v; want ghs_88_read_1 an hour on", read, expires, err)
+	expires, err := cancel.ReadToken(ctx, "acme", "web")
+	if err != nil || !expires.Equal(clock.Now().Add(time.Hour)) {
+		t.Fatalf("the read token expires %v, %v; want an hour on", expires, err)
 	}
+	requireSent(t, 0, lookup, mint)
 	sent := len(fake.sent())
-	if again, _, err := cancel.ReadToken(ctx, "acme", "web"); err != nil || again != read {
-		t.Fatalf("the read token again: %q, %v; want %q", again, err, read)
+	if again, err := cancel.ReadToken(ctx, "acme", "web"); err != nil || !again.Equal(expires) {
+		t.Fatalf("the read token again expires %v, %v; want the cached one's %v", again, err, expires)
 	}
 	if _, status, _, err := cancel.Read(ctx, "acme", "web", "/repos/acme/web/actions/runs/5", ""); err != nil || status != http.StatusOK {
 		t.Fatalf("read of run 5: %d, %v", status, err)
 	}
-	requireSent(t, sent, "GET /repos/acme/web/actions/runs/5 "+read)
+	requireSent(t, sent, "GET /repos/acme/web/actions/runs/5 ghs_88_read_1")
 
 	// The write token is cached apart from the read token, and minted with no new lookup.
 	sent = len(fake.sent())
@@ -443,13 +447,13 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	// Until tokenExpirySlack before GitHub's expiry the token serves; from then it is minted again.
 	clock.advance(time.Hour - tokenExpirySlack - time.Second)
 	sent = len(fake.sent())
-	if again, _, err := cancel.ReadToken(ctx, "acme", "web"); err != nil || again != read {
-		t.Fatalf("the read token a second before its slack: %q, %v; want %q", again, err, read)
+	if again, err := cancel.ReadToken(ctx, "acme", "web"); err != nil || !again.Equal(expires) {
+		t.Fatalf("the read token a second before its slack expires %v, %v; want the cached one's %v", again, err, expires)
 	}
 	requireSent(t, sent)
 	clock.advance(time.Second)
-	if fresh, _, err := cancel.ReadToken(ctx, "acme", "web"); err != nil || fresh != "ghs_88_read_3" {
-		t.Fatalf("the read token at its slack: %q, %v; want a new token, ghs_88_read_3", fresh, err)
+	if fresh, err := cancel.ReadToken(ctx, "acme", "web"); err != nil || !fresh.Equal(clock.Now().Add(time.Hour)) {
+		t.Fatalf("the read token at its slack expires %v, %v; want a new token's, an hour on", fresh, err)
 	}
 	requireSent(t, sent, lookup, mint)
 
@@ -564,7 +568,7 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	githubapptest.HoldLimits(t, database, stagedAhead, AppScope)
 	_, err = primary.Token(ctx, primaryTestInstallation)
 	requireHeld(t, err, "the primary App's mint inside the primary App's limit")
-	if _, _, err := cancel.ReadToken(ctx, "acme", "web"); err != nil {
+	if _, err := cancel.ReadToken(ctx, "acme", "web"); err != nil {
 		t.Fatalf("the cancel App's read token inside the primary App's limit: %v", err)
 	}
 	if got := signed(cancelTestClientID); got != 2 {
@@ -580,7 +584,7 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	fake.change(func(f *cancelGitHub) {
 		f.limited[cancelTestClientID+" POST /app/installations/88/access_tokens"] = true
 	})
-	_, _, err = cancel.WriteToken(ctx, "acme", "web")
+	_, err = cancel.WriteToken(ctx, "acme", "web")
 	if limited, ok := AsRateLimit(err); !ok || limited.Held || limited.Status != http.StatusForbidden {
 		t.Fatalf("the cancel App's limited mint: %v; want GitHub's own 403 as a *RateLimitError", err)
 	}
@@ -593,7 +597,7 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	fake.change(func(f *cancelGitHub) { f.limited = map[string]bool{} })
 	githubapptest.HoldLimits(t, database, stagedAhead, AppIDScope(cancelTestAppID))
 	requests := len(fake.sent())
-	_, _, err = cancel.WriteToken(ctx, "acme", "web")
+	_, err = cancel.WriteToken(ctx, "acme", "web")
 	requireHeld(t, err, "the cancel App's mint inside its own limit")
 	if got := len(fake.sent()); got != requests {
 		t.Fatalf("GitHub got %d requests inside the cancel App's limit, want none", got-requests)
@@ -688,9 +692,12 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 			t.Fatalf("read %s: %v", read.path, err)
 		}
 	}
-	for run, want := range map[int64]int{5: http.StatusAccepted, 6: http.StatusConflict} {
-		if status, err := cancel.ForceCancel(ctx, "acme", "web", run); err != nil || status != want {
-			t.Fatalf("force-cancel of run %d: %d, %v; want %d", run, status, err, want)
+	for _, cancelled := range []struct {
+		run  int64
+		want int
+	}{{5, http.StatusAccepted}, {6, http.StatusConflict}} {
+		if status, err := cancel.ForceCancel(ctx, "acme", "web", cancelled.run); err != nil || status != cancelled.want {
+			t.Fatalf("force-cancel of run %d: %d, %v; want %d", cancelled.run, status, err, cancelled.want)
 		}
 	}
 	// A path outside the repository is refused before anything is sent.
@@ -711,20 +718,11 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 		{Method: "GET", PathTemplate: "/repos/{owner}/{repo}/git/ref/heads/{branch}", Installation: cancelTestInstallation, Answer: 200, AppID: app},
 		{Method: "GET", PathTemplate: "/repos/{owner}/{repo}/compare/{range}", Installation: cancelTestInstallation, Answer: 200, AppID: app, Rate: rate(4997)},
 		{Method: "POST", PathTemplate: "/app/installations/{installation}/access_tokens", Installation: cancelTestInstallation, Answer: 201, AppID: app, Rate: jwtRate},
-	}
-	forceCancels := []RequestAnswer{
 		{Method: "POST", PathTemplate: "/repos/{owner}/{repo}/actions/runs/{id}/force-cancel", Installation: cancelTestInstallation, Answer: 202, AppID: app, Rate: rate(4996)},
 		{Method: "POST", PathTemplate: "/repos/{owner}/{repo}/actions/runs/{id}/force-cancel", Installation: cancelTestInstallation, Answer: 409, AppID: app, Rate: rate(4995)},
 	}
-	if len(observed) != len(want)+len(forceCancels) {
-		t.Fatalf("observed %d attempts, want %d: %+v", len(observed), len(want)+len(forceCancels), observed)
-	}
-	if !reflect.DeepEqual(observed[:len(want)], want) {
-		t.Errorf("observed %+v, want %+v", observed[:len(want)], want)
-	}
-	// The map's two force-cancels run in either order.
-	if got := observed[len(want):]; !slices.Contains(got, forceCancels[0]) || !slices.Contains(got, forceCancels[1]) {
-		t.Errorf("observed force-cancels %+v, want %+v", got, forceCancels)
+	if !reflect.DeepEqual(observed, want) {
+		t.Errorf("observed %+v, want %+v", observed, want)
 	}
 
 	fake.mu.Lock()

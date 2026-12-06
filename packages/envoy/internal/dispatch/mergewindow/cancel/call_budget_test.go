@@ -11,11 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-// The census the hourly projections rest on (dispatch://INFRA-7879, check c-api-budget): the replay
-// window 2026-12-03T17:00Z-2026-12-04T17:00Z held 149 merge-group runs of ci.yaml, 17 of them in
-// its busiest UTC hour, so ten times that hour is 170 groups an hour; the cancel App's
-// installation answered an x-ratelimit-limit of 15,000 an hour on its core resource on
-// 2026-12-06, and the deployment's threshold is 80% of it.
+// The census the hourly projections rest on (dispatch://INFRA-7879): the replay window
+// 2026-12-03T17:00Z-2026-12-04T17:00Z held 149 merge-group runs of ci.yaml, 17 of them in its
+// busiest UTC hour, so ten times that hour is 170 groups an hour; the cancel App's installation
+// answered an x-ratelimit-limit of 15,000 an hour on its core resource on 2026-12-06, and the
+// deployment's threshold is 80% of it.
 const (
 	groupsAnHour  = 170
 	hourThreshold = 12000
@@ -271,13 +271,13 @@ func TestEverySharedCaseCountsCancelRequests(t *testing.T) {
 	}
 }
 
-// budgetBoundaries are the boundaries of an event's calls past the shared table (task t-proof,
-// check c-api-budget): the asking run found on the last read and absent through three minutes,
-// its listing answered 304, paged listings, the 1,000-result split, the size refusal, every read
-// tried as often as the worker permits, the removal's wait to 60 s, a cold, a warm and an expired
-// token, a missing grant and an unknown attempt's recovery. Each holds the attempts of its one
-// event, by delivery GUID, and those answered 304, to the constants it names. A row that names a
-// TestMergeGroupCancelCases row runs that row, whose own checks hold the path it counts.
+// budgetBoundaries are the boundaries of an event's calls past the shared table: the asking run
+// found on the last read and absent through three minutes, its listing answered 304, paged
+// listings, the 1,000-result split, the size refusal, every read tried as often as the worker
+// permits, the removal's wait to 60 s, a cold, a warm and an expired token, a missing grant and an
+// unknown attempt's recovery. Each holds the attempts of its one event, by delivery GUID, and
+// those answered 304, to the constants it names. A row that names a TestMergeGroupCancelCases row
+// runs that row, whose own checks hold the path it counts.
 var budgetBoundaries = []struct {
 	name, mode, event string
 	attempts          int
@@ -358,7 +358,7 @@ var budgetBoundaries = []struct {
 		r.requirePosts(1101, 1102)
 		r.requireOutcome(id, "guid-a", cancel.OutcomeCancelled)
 	}},
-	{"removal-wait-to-60s", "removal", "guid-a", 35, 0, func(t *testing.T, r *rig) {
+	{"removal-wait-to-60s", "removal", "guid-a", 23, 0, func(t *testing.T, r *rig) {
 		// The branch names the destroyed head at every read through 55 s and is gone at 60 s, the
 		// last read the 60 s bound allows: the first snapshot, then the second at 70 s.
 		a := r.removal(2101)
@@ -368,7 +368,7 @@ var budgetBoundaries = []struct {
 		r.requirePosts(a.ID)
 		r.requireOutcome(id, "guid-a", cancel.OutcomeCancelled)
 	}},
-	{"removal-kept-at-60s", "removal", "guid-a", 28, 0, traceRow("branch-stays-through-60s")},
+	{"removal-kept-at-60s", "removal", "guid-a", 15, 0, traceRow("branch-stays-through-60s")},
 	{"token-cold", "started", "guid-b", 15, 0, func(t *testing.T, r *rig) {
 		a, b := r.olderAndAsking(3001, 3002)
 		id := r.record(startedOf("guid-b", b))
@@ -420,10 +420,7 @@ func tokenRow(life time.Duration) func(t *testing.T, r *rig) {
 // traceRow is the run of TestMergeGroupCancelCases's row name.
 func traceRow(name string) func(t *testing.T, r *rig) {
 	return func(t *testing.T, r *rig) {
-		for _, rows := range [][]struct {
-			name string
-			run  func(t *testing.T, r *rig)
-		}{startedRows, removalRows, lifeRows} {
+		for _, rows := range traceRows {
 			for _, row := range rows {
 				if row.name == name {
 					row.run(t, r)

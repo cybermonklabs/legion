@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -118,7 +119,7 @@ var settings = []setting{
 	{Name: "DISPATCH_MERGE_WINDOW_WORKER_URL", Required: "when DISPATCH_MERGE_WINDOW_REPOS is set",
 		Description: "Base URL of the merge window's conflict worker (`cmd/merge-window`), an absolute http(s) URL. Required when DISPATCH_MERGE_WINDOW_REPOS names a repository. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 	{Name: "DISPATCH_MERGE_GROUP_CANCELS", Required: "no",
-		Description: "Comma-separated `owner/name/workflow file` entries, such as `acme/widgets/ci.yaml`, naming the workflows whose merge-group runs the merge-group cancel acts on, with the cancel App of the `DISPATCH_CANCEL_APP_*` settings; empty turns the cancel off, and no cancel App client is built. Each repository is lowercased and checked as a `DISPATCH_MERGE_WINDOW_REPOS` entry is, each workflow is a file name ending `.yaml` or `.yml`, and a repeated entry is taken once. It is apart from the merge window: either runs without the other. Requires NATS and the three cancel App settings; an invalid entry, DISPATCH_NATS_DISABLED=1 or a cancel App setting left unset refuses startup."},
+		Description: "Comma-separated `owner/name/workflow file` entries, such as `acme/widgets/ci.yaml`, naming the workflows whose merge-group runs the merge-group cancel acts on, with the cancel App of the `DISPATCH_CANCEL_APP_*` settings; empty turns the cancel off, and no cancel App client is built. Each repository is lowercased and checked as a `DISPATCH_MERGE_WINDOW_REPOS` entry is, each workflow is a file name ending `.yaml` or `.yml`, and a repeated entry is taken once. It is apart from the merge window: either runs without the other. Requires NATS, the three cancel App settings, and the primary GitHub App's key (the intake that records the events needs it); an invalid entry, DISPATCH_NATS_DISABLED=1 or a cancel App setting left unset refuses startup, and without the primary App's key the cancel stays off and its boot line says why."},
 	{Name: "DISPATCH_CLOSE_PULL_REQUESTS", Default: "no pull request is closed", Required: "no",
 		Description: "Set to `on` to close attributed pull requests of done issues, issues in backlog for at least 1 hour, and priority issues with no running Legion tree or live or unresponsive session claim after more than 7 days without a GitHub update. Each delivery reconcile pass reads at most 20 pull requests afresh and records at most 5 closes. The GitHub App installation needs `pull_requests: write`; when the close step finds the grant missing, it logs it each pass, makes no write in that repository, and does not fail the pass. Leave unset in test, development and load-run Dispatch so a process with real App credentials and its own store does not close real pull requests. Any set value other than `on` refuses startup."},
 	{Name: "ENVOY_URL", Default: "`" + defaultEnvoyURL + "`", Required: "no",
@@ -475,25 +476,18 @@ func mergeWindowWorkerURL(env settingValues, repos []string) (string, error) {
 	return httpURLSetting("DISPATCH_MERGE_WINDOW_WORKER_URL", "the merge window's conflict worker", raw)
 }
 
-// mergeGroupCancel is one entry of DISPATCH_MERGE_GROUP_CANCELS: a repository, `owner/name`
-// lowercased, and the file name of the workflow whose merge-group runs the merge-group cancel acts
-// on, as written.
-type mergeGroupCancel struct {
-	Repo, Workflow string
-}
-
 // workflowFile is a workflow's file name as GitHub's Actions API names a workflow by it: a name
 // with no directory, ending .yaml or .yml, and starting with neither `.` nor `-`.
 var workflowFile = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,250}\.ya?ml$`)
 
-// mergeGroupCancels is DISPATCH_MERGE_GROUP_CANCELS as the boot takes it: each
-// `owner/name/workflow file` entry trimmed, its repository lowercased and held to the rule a
+// mergeGroupCancels is DISPATCH_MERGE_GROUP_CANCELS as the boot takes it (mergecancel.Entry):
+// each `owner/name/workflow file` entry trimmed, its repository lowercased and held to the rule a
 // DISPATCH_MERGE_WINDOW_REPOS entry is (conflicts.CheckRepo), its workflow a file name ending
 // .yaml or .yml, each entry once, in the order given, and none when the value is empty. It is
 // read apart from the merge window's list: either runs without the other. A list beside
 // DISPATCH_NATS_DISABLED=1 refuses the start, since the merge_group events it acts on come
 // through NATS.
-func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergeGroupCancel, error) {
+func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entry, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_GROUP_CANCELS"))
 	if raw == "" {
 		return nil, nil
@@ -501,8 +495,8 @@ func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergeGroupCancel
 	if natsDisabled {
 		return nil, errors.New("DISPATCH_MERGE_GROUP_CANCELS requires NATS; unset DISPATCH_NATS_DISABLED")
 	}
-	var cancels []mergeGroupCancel
-	seen := map[mergeGroupCancel]bool{}
+	var cancels []mergecancel.Entry
+	seen := map[mergecancel.Entry]bool{}
 	for _, value := range strings.Split(raw, ",") {
 		entry := strings.TrimSpace(value)
 		owner, rest, _ := strings.Cut(entry, "/")
@@ -517,10 +511,10 @@ func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergeGroupCancel
 		if !workflowFile.MatchString(workflow) {
 			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: workflow %q of entry %q: must be a workflow's file name ending .yaml or .yml, with no directory", workflow, entry)
 		}
-		cancel := mergeGroupCancel{Repo: repo, Workflow: workflow}
-		if !seen[cancel] {
-			cancels = append(cancels, cancel)
-			seen[cancel] = true
+		parsed := mergecancel.Entry{Repo: repo, Workflow: workflow}
+		if !seen[parsed] {
+			cancels = append(cancels, parsed)
+			seen[parsed] = true
 		}
 	}
 	return cancels, nil
@@ -535,7 +529,7 @@ var cancelAppSettings = []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANC
 // DISPATCH_APP_PEM_B64's is (auth.AppKey), a refusal naming the variable and never the value, and
 // the ID must be a positive decimal number: it names the scope the shared rate limits hold the
 // App's own calls under (githubapp.AppIDScope).
-func cancelApp(env settingValues, cancels []mergeGroupCancel) (*auth.AppConfig, error) {
+func cancelApp(env settingValues, cancels []mergecancel.Entry) (*auth.AppConfig, error) {
 	var unset []string
 	for _, name := range cancelAppSettings {
 		if strings.TrimSpace(env.get(name)) == "" {

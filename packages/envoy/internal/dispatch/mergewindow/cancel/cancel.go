@@ -23,6 +23,7 @@ package cancel
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -224,8 +225,14 @@ type Call struct {
 	AnsweredAt time.Time
 }
 
-// Accepted reports whether GitHub accepted the force-cancel: answered 202, or 409 for a run it
-// had already finished or was cancelling. An accepted call is never asked again (RecordAttempt).
+// Accepted reports whether GitHub accepted the force-cancel (acceptedStatus). An accepted call is
+// never asked again (RecordAttempt).
 func (c Call) Accepted() bool {
-	return c.State == CallAnswered && (c.Status == 202 || c.Status == 409)
+	return c.State == CallAnswered && acceptedStatus(c.Status)
+}
+
+// acceptedStatus reports whether a force-cancel's answer is GitHub's acceptance: 202, or 409 for a
+// run it had already finished or was cancelling.
+func acceptedStatus(status int) bool {
+	return status == http.StatusAccepted || status == http.StatusConflict
 }

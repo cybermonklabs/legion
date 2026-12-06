@@ -32,7 +32,7 @@ func openPool(t *testing.T) (*store.Pool, context.Context) {
 // delivery is a checks_requested delivery of acme/widgets' ci.yaml whose delivery GUID is guid.
 func delivery(guid string) cancel.Delivery {
 	return cancel.Delivery{
-		Key: "github." + guid, GUID: guid, Repo: "acme/widgets", Workflow: "ci.yaml", Action: cancel.ChecksRequested,
+		Key: "github." + guid, GUID: guid, Repo: testRepo, Workflow: testWorkflow, Action: cancel.ChecksRequested,
 		HeadRef: cancel.QueueRefPrefix + "main/pr-7-" + guid, HeadSHA: "head-" + guid, BaseRef: "refs/heads/main",
 		BaseSHA: "base-" + guid, IssuedAt: t0.Add(-time.Second),
 	}
@@ -109,7 +109,7 @@ func decision(t *testing.T, pool *store.Pool, id int64) string {
 // calls is the call rows of acme/widgets' runs among runs, every time in UTC.
 func calls(t *testing.T, pool *store.Pool, runs ...int64) []cancel.Call {
 	t.Helper()
-	rows, err := cancel.ReadCalls(t.Context(), pool, "acme/widgets", runs)
+	rows, err := cancel.ReadCalls(t.Context(), pool, testRepo, runs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *test
 	marker("guid-marker-2")
 	notices = append(notices, notified())
 
-	wantNotices := []string{"acme/widgets", "acme/gadgets", "acme/widgets", "acme/widgets", "acme/widgets", "acme/widgets", "acme/gadgets"}
+	wantNotices := []string{testRepo, "acme/gadgets", testRepo, testRepo, testRepo, testRepo, "acme/gadgets"}
 	if !slices.Equal(notices, wantNotices) {
 		t.Fatalf("the notifications = %q, want %q: one for each insert and reopen, none for a delivery left as it stands", notices, wantNotices)
 	}
@@ -442,7 +442,7 @@ func TestAReleaseNotifiesTheChannelWithTheEventsRepository(t *testing.T) {
 		}
 	}
 	record(t, pool, delivery("guid-a"), at(0))
-	if got := notified(); got != "acme/widgets" {
+	if got := notified(); got != testRepo {
 		t.Fatalf("the delivery's notification = %q, want acme/widgets", got)
 	}
 	held := claim(t, pool, at(0))
@@ -458,7 +458,7 @@ func TestAReleaseNotifiesTheChannelWithTheEventsRepository(t *testing.T) {
 	if err := cancel.Release(ctx, pool, held.ID, held.Owner); err != nil {
 		t.Fatalf("the owner's release: %v", err)
 	}
-	if got := notified(); got != "acme/widgets" {
+	if got := notified(); got != testRepo {
 		t.Fatalf("the release's notification = %q, want the event's repository, acme/widgets", got)
 	}
 	marker("guid-marker-2")
@@ -488,11 +488,11 @@ func TestAnAcceptedForceCancelIsNeverAskedAgain(t *testing.T) {
 			record(t, pool, delivery("guid-a"), at(0))
 			owner := claim(t, pool, at(0))
 			call, recorded, err := cancel.RecordAttempt(ctx, pool, owner.ID, owner.Owner, 100, at(1))
-			wantCall := cancel.Call{Repo: "acme/widgets", RunID: 100, GUID: "guid-a", State: cancel.CallAttempting, Owner: owner.Owner, AttemptedAt: at(1)}
+			wantCall := cancel.Call{Repo: testRepo, RunID: 100, GUID: "guid-a", State: cancel.CallAttempting, Owner: owner.Owner, AttemptedAt: at(1)}
 			if err != nil || !recorded || call != wantCall {
 				t.Fatalf("the first attempt = %+v, %t, %v; want %+v recorded", call, recorded, err, wantCall)
 			}
-			if answered, err := cancel.RecordAnswer(ctx, pool, "acme/widgets", 100, owner.Owner, status, at(2)); err != nil || !answered {
+			if answered, err := cancel.RecordAnswer(ctx, pool, testRepo, 100, owner.Owner, status, at(2)); err != nil || !answered {
 				t.Fatalf("record the answer %d: %t, %v", status, answered, err)
 			}
 			refused := func(who string, id int64, token string, now time.Time) {
@@ -511,7 +511,7 @@ func TestAnAcceptedForceCancelIsNeverAskedAgain(t *testing.T) {
 				t.Fatalf("the claim at 60 s took %s, want guid-a", takeover.GUID)
 			}
 			refused("the pass that took the event over", takeover.ID, takeover.Owner, at(61))
-			wantRow := cancel.Call{Repo: "acme/widgets", RunID: 100, GUID: "guid-a", State: cancel.CallAnswered, Owner: owner.Owner,
+			wantRow := cancel.Call{Repo: testRepo, RunID: 100, GUID: "guid-a", State: cancel.CallAnswered, Owner: owner.Owner,
 				AttemptedAt: at(1), Status: status, AnsweredAt: at(2)}
 			if rows := calls(t, pool, 100); !slices.Equal(rows, []cancel.Call{wantRow}) {
 				t.Fatalf("the call rows = %+v, want %+v", rows, wantRow)
@@ -535,13 +535,13 @@ func TestAnAcceptedForceCancelIsNeverAskedAgain(t *testing.T) {
 		if _, recorded := attempt(at(1)); !recorded {
 			t.Fatal("the first attempt was refused")
 		}
-		if answered, err := cancel.RecordAnswer(ctx, pool, "acme/widgets", 100, owner.Owner, 500, at(2)); err != nil || !answered {
+		if answered, err := cancel.RecordAnswer(ctx, pool, testRepo, 100, owner.Owner, 500, at(2)); err != nil || !answered {
 			t.Fatalf("record a 500: %t, %v", answered, err)
 		}
 		if _, recorded := attempt(at(3)); !recorded {
 			t.Fatal("a call answered 500 was not asked again")
 		}
-		if answered, err := cancel.RecordAnswer(ctx, pool, "acme/widgets", 100, owner.Owner, 0, at(4)); err != nil || !answered {
+		if answered, err := cancel.RecordAnswer(ctx, pool, testRepo, 100, owner.Owner, 0, at(4)); err != nil || !answered {
 			t.Fatalf("record no answer: %t, %v", answered, err)
 		}
 		if rows := calls(t, pool, 100); len(rows) != 1 || rows[0].State != cancel.CallUnknown || rows[0].Status != 0 || rows[0].AnsweredAt != at(4) {
@@ -580,7 +580,7 @@ func TestATakeoverMarksThePriorAttemptUnknown(t *testing.T) {
 	record(t, pool, other, at(0))
 	first := claim(t, pool, at(0))
 	live, ok, err := cancel.Claim(ctx, pool, at(1), at(1000), at(1000))
-	if err != nil || !ok || first.Workflow != "ci.yaml" || live.Workflow != "merge.yml" {
+	if err != nil || !ok || first.Workflow != testWorkflow || live.Workflow != "merge.yml" {
 		t.Fatalf("the claims took %+v and %+v (%t, %v), want the delivery's two events", first, live, ok, err)
 	}
 	for _, run := range []int64{7, 8} {
@@ -588,7 +588,7 @@ func TestATakeoverMarksThePriorAttemptUnknown(t *testing.T) {
 			t.Fatalf("attempt run %d: %t, %v", run, recorded, err)
 		}
 	}
-	if answered, err := cancel.RecordAnswer(ctx, pool, "acme/widgets", 8, first.Owner, 202, at(3)); err != nil || !answered {
+	if answered, err := cancel.RecordAnswer(ctx, pool, testRepo, 8, first.Owner, 202, at(3)); err != nil || !answered {
 		t.Fatalf("answer run 8: %t, %v", answered, err)
 	}
 	if _, recorded, err := cancel.RecordAttempt(ctx, pool, live.ID, live.Owner, 9, at(3)); err != nil || !recorded {
@@ -603,7 +603,7 @@ func TestATakeoverMarksThePriorAttemptUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantMarked := cancel.Call{Repo: "acme/widgets", RunID: 7, GUID: "guid-a", State: cancel.CallUnknown, Owner: first.Owner, AttemptedAt: at(2)}
+	wantMarked := cancel.Call{Repo: testRepo, RunID: 7, GUID: "guid-a", State: cancel.CallUnknown, Owner: first.Owner, AttemptedAt: at(2)}
 	if len(marked) != 1 || marked[0].RunID != 7 || marked[0].State != cancel.CallUnknown || marked[0].Owner != first.Owner || !marked[0].AttemptedAt.Equal(at(2)) {
 		t.Fatalf("the calls marked unknown = %+v, want %+v alone", marked, wantMarked)
 	}
@@ -618,10 +618,10 @@ func TestATakeoverMarksThePriorAttemptUnknown(t *testing.T) {
 	if _, recorded, err := cancel.RecordAttempt(ctx, pool, second.ID, second.Owner, 7, at(61)); err != nil || !recorded {
 		t.Fatalf("the new pass's attempt of the unknown call: %t, %v", recorded, err)
 	}
-	if answered, err := cancel.RecordAnswer(ctx, pool, "acme/widgets", 7, first.Owner, 202, at(62)); err != nil || answered {
+	if answered, err := cancel.RecordAnswer(ctx, pool, testRepo, 7, first.Owner, 202, at(62)); err != nil || answered {
 		t.Fatalf("the old pass's late answer = %t, %v; want it refused, since the new pass has asked since", answered, err)
 	}
-	if answered, err := cancel.RecordAnswer(ctx, pool, "acme/widgets", 7, second.Owner, 409, at(62)); err != nil || !answered {
+	if answered, err := cancel.RecordAnswer(ctx, pool, testRepo, 7, second.Owner, 409, at(62)); err != nil || !answered {
 		t.Fatalf("the new pass's answer: %t, %v", answered, err)
 	}
 }
@@ -723,8 +723,8 @@ func TestPurgeKeepsACallARetainedEventNames(t *testing.T) {
 	now := t0.Add(100 * time.Hour)
 	ago := func(d time.Duration) time.Time { return now.Add(-d) }
 	// step records guid at receivedAt, has a pass claim it at claimAt and attempt run, answer it
-	// status (none for 0), and decide outcome (none for ""), and answers the claim.
-	step := func(guid string, receivedAt, claimAt time.Time, run int64, status int, outcome cancel.Outcome) cancel.Claimed {
+	// status (none for 0), and decide outcome (none for "").
+	step := func(guid string, receivedAt, claimAt time.Time, run int64, status int, outcome cancel.Outcome) {
 		t.Helper()
 		record(t, pool, delivery(guid), receivedAt)
 		owner := claim(t, pool, claimAt)
@@ -735,7 +735,7 @@ func TestPurgeKeepsACallARetainedEventNames(t *testing.T) {
 			t.Fatalf("attempt run %d: %t, %v", run, recorded, err)
 		}
 		if status != 0 {
-			if answered, err := cancel.RecordAnswer(ctx, pool, "acme/widgets", run, owner.Owner, status, claimAt.Add(2*time.Second)); err != nil || !answered {
+			if answered, err := cancel.RecordAnswer(ctx, pool, testRepo, run, owner.Owner, status, claimAt.Add(2*time.Second)); err != nil || !answered {
 				t.Fatalf("answer run %d: %t, %v", run, answered, err)
 			}
 		}
@@ -744,7 +744,6 @@ func TestPurgeKeepsACallARetainedEventNames(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return owner
 	}
 	step("guid-old", ago(73*time.Hour), ago(73*time.Hour), 1, 202, cancel.OutcomeKept)
 	step("guid-recent-call", ago(73*time.Hour), ago(2*time.Hour), 4, 202, cancel.OutcomeKept)

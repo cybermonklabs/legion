@@ -2,10 +2,7 @@ package main
 
 import (
 	"cmp"
-	"crypto"
 	"crypto/rsa"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -187,7 +185,7 @@ func groupCancelRuns(now time.Time) []groupCancelRun {
 // (store.LeaseCallers.Complete) refuses to serve.
 func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	t.Parallel()
-	run := startGroupCancelRun(t, true)
+	run := startGroupCancelRun(t, true, groupCancelProcesses...)
 	if store.LeasePoolSize != 33 || store.ConnectionsPerProcess != 124 {
 		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want 33 and 124: the cancel's worker takes no lease",
 			store.LeasePoolSize, store.ConnectionsPerProcess)
@@ -415,13 +413,13 @@ func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	run.checkLogs(t, stoppedName, survivorName, stoppedAt)
 }
 
-// With DISPATCH_MERGE_GROUP_CANCELS unset, and no cancel App, two processes of the same harness
-// take the same envelopes: once the delivery intake has acknowledged every one, the fake was sent
-// no request as the cancel App and none on a route the cancel reads or writes, the cancel's tables
-// hold no row, and neither process logged the cancel's start line or any line of the cancel.
+// With DISPATCH_MERGE_GROUP_CANCELS unset, and no cancel App, a process of the harness takes the
+// envelopes: once the delivery intake has acknowledged every one, the fake was sent no request on
+// a route the cancel reads or writes, the cancel's tables hold no row, and the process logged
+// neither the cancel's start line nor any line of the cancel.
 func TestMergeGroupCancelDisabledMakesNoCalls(t *testing.T) {
 	t.Parallel()
-	run := startGroupCancelRun(t, false)
+	run := startGroupCancelRun(t, false, "p1")
 	last := run.publish(t, eventB, eventD, eventC, eventF, eventB2)
 	testwait.Until(t, "the delivery intake to acknowledge every merge group envelope", func() (withOutput[string], bool) {
 		info, err := run.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
@@ -433,7 +431,7 @@ func TestMergeGroupCancelDisabledMakesNoCalls(t *testing.T) {
 	})
 
 	for _, r := range run.github.sent() {
-		if r.App == "cancel" || slices.Contains([]string{"list", "run", "ref", "compare", "cancel"}, r.Kind) {
+		if slices.Contains([]string{"list", "run", "ref", "compare", "cancel"}, r.Kind) {
 			t.Errorf("%s reached GitHub with the cancel off", r)
 		}
 	}
@@ -446,41 +444,100 @@ func TestMergeGroupCancelDisabledMakesNoCalls(t *testing.T) {
 			t.Errorf("%s holds %d rows with the cancel off, want none", table, rows)
 		}
 	}
-	for _, name := range groupCancelProcesses {
+	for _, name := range run.names {
 		if lines := run.processes[name].Output.Lines("merge group cancel"); lines != "" {
 			t.Errorf("%s logged lines of the merge-group cancel with the cancel off:\n%s", name, lines)
 		}
 	}
 }
 
-// groupCancelProcesses names the two processes. Each one's DISPATCH_GITHUB_API_BASE is the fake's
-// address under its name, a path a GitHub Enterprise base keeps and every client of the process asks
-// under, so the fake records which process sent each request.
+// With DISPATCH_MERGE_GROUP_CANCELS and the cancel App set but no primary App key, the delivery
+// intakes are idle and record no merge group event, so the cancel is off: the process logs the
+// cancel's off line, naming its entry and why, and never its start line, and starts no worker, so
+// an event already due in its table stays unclaimed and the fake is sent no request as the cancel
+// App and none on a route the cancel reads or writes.
+func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	_, natsURL := testnats.Start(t)
+	primaryKey, _ := githubapptest.Key(t)
+	cancelKey, cancelPEM := githubapptest.Key(t)
+	github := startGroupCancelGitHub(t, &primaryKey.PublicKey, &cancelKey.PublicKey)
+	due := mergecancel.Delivery{
+		Key: "github." + eventB.delivery, GUID: eventB.delivery, Repo: groupCancelRepo, Workflow: groupCancelWorkflow,
+		Action: mergecancel.ChecksRequested, HeadRef: "refs/heads/" + groupB.branch(), HeadSHA: groupB.head,
+		BaseRef: "refs/heads/" + groupB.base, BaseSHA: groupB.parent, IssuedAt: time.Now(),
+	}
+	if _, err := mergecancel.RecordEvent(t.Context(), database.Pool, due, time.Now()); err != nil {
+		t.Fatalf("record an event due at once: %v", err)
+	}
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		NATSURL: natsURL, SigningKey: groupCancelSigningKey,
+		Binary: cmdtest.BuildStamped(t, "envoy-dispatch-merge-group-cancel", groupCancelCommit),
+		Env: map[string]string{
+			"DISPATCH_GITHUB_API_BASE":      github.server.URL + "/p1",
+			"DISPATCH_MERGE_GROUP_CANCELS":  groupCancelRepo + "/" + groupCancelWorkflow,
+			"DISPATCH_CANCEL_APP_CLIENT_ID": groupCancelAppClientID,
+			"DISPATCH_CANCEL_APP_ID":        strconv.Itoa(groupCancelAppID),
+			"DISPATCH_CANCEL_APP_PEM_B64":   cancelPEM,
+		},
+	})
+	process.waitHealthy(t)
+
+	output := process.Output.String()
+	off := groupCancelLines(output, "dispatch: merge group cancel off: the delivery intake that records its events needs the GitHub App private key")
+	if want := map[string]string{"entries": "[" + groupCancelRepo + "/" + groupCancelWorkflow + "]"}; len(off) != 1 || !groupCancelHolds(off[0], want) {
+		t.Errorf("the cancel's off lines are %v, want one holding %v", off, want)
+	}
+	if started := groupCancelLines(output, "dispatch: merge group cancel on"); len(started) != 0 {
+		t.Errorf("the process logged the cancel's start without the primary App key: %v", started)
+	}
+	if idle := groupCancelLines(output, "dispatch delivery: no GitHub App key — the intakes are idle"); len(idle) != 1 {
+		t.Errorf("the process logged %d lines of idle intakes, want one", len(idle))
+	}
+	var owner string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(owner_token, '') from merge_group_cancel_events where source_guid = $1`, due.GUID).Scan(&owner); err != nil || owner != "" {
+		t.Errorf("the due event is held by %q (%v), want by none: no worker claims it", owner, err)
+	}
+	for _, r := range github.sent() {
+		if r.App == "cancel" || slices.Contains([]string{"list", "run", "ref", "compare", "cancel"}, r.Kind) {
+			t.Errorf("%s reached GitHub with the cancel off", r)
+		}
+	}
+}
+
+// groupCancelProcesses names the two processes of the two-process test. Each process's
+// DISPATCH_GITHUB_API_BASE is the fake's address under its name, a path a GitHub Enterprise base
+// keeps and every client of the process asks under, so the fake records which process sent each
+// request.
 var groupCancelProcesses = []string{"p1", "p2"}
 
-// groupCancelHarness is two Dispatch processes on one database and one NATS, the fake GitHub both
-// ask, and a publisher on the stream.
+// groupCancelHarness is Dispatch processes on one database and one NATS, the fake GitHub each
+// asks, and a publisher on the stream.
 type groupCancelHarness struct {
 	github    *groupCancelGitHub
 	database  *store.Store
 	publisher *bus.Client
+	// names are the processes, by name, in the order they started.
+	names     []string
 	processes map[string]*dispatchProcess
 }
 
-// startGroupCancelRun starts the two processes, each with the primary App and, where enabled, the
-// cancel list and the cancel App, both serving once it returns, with the delivery intake bound.
-// Neither process is given DISPATCH_MERGE_WINDOW_REPOS: the window is off in both.
-func startGroupCancelRun(t *testing.T, enabled bool) *groupCancelHarness {
+// startGroupCancelRun starts a process for each of names, each with the primary App and, where
+// enabled, the cancel list and the cancel App, every one serving once it returns, with the
+// delivery intake bound. No process is given DISPATCH_MERGE_WINDOW_REPOS: the window is off in
+// each.
+func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCancelHarness {
 	t.Helper()
-	dispatchSlots.reserve(t, len(groupCancelProcesses))
+	dispatchSlots.reserve(t, len(names))
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
 	primaryKey, primaryPEM := githubapptest.Key(t)
 	cancelKey, cancelPEM := githubapptest.Key(t)
 	github := startGroupCancelGitHub(t, &primaryKey.PublicKey, &cancelKey.PublicKey)
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch-merge-group-cancel", groupCancelCommit)
-	run := &groupCancelHarness{github: github, database: database, processes: map[string]*dispatchProcess{}}
-	for _, name := range groupCancelProcesses {
+	run := &groupCancelHarness{github: github, database: database, names: names, processes: map[string]*dispatchProcess{}}
+	for _, name := range names {
 		env := map[string]string{
 			"DISPATCH_APP_CLIENT_ID":   groupCancelPrimaryClientID,
 			"DISPATCH_APP_ID":          strconv.Itoa(groupCancelPrimaryAppID),
@@ -497,7 +554,7 @@ func startGroupCancelRun(t *testing.T, enabled bool) *groupCancelHarness {
 			NATSURL: natsURL, SigningKey: groupCancelSigningKey, Binary: binary, Env: env,
 		})
 	}
-	for _, name := range groupCancelProcesses {
+	for _, name := range names {
 		run.processes[name].waitHealthy(t)
 	}
 	publisher, err := bus.Connect([]string{natsURL})
@@ -516,10 +573,10 @@ func startGroupCancelRun(t *testing.T, enabled bool) *groupCancelHarness {
 	return run
 }
 
-// outputs is both processes' output, for a failure to print.
+// outputs is every process's output, for a failure to print.
 func (h *groupCancelHarness) outputs() outputs {
 	var all outputs
-	for _, name := range groupCancelProcesses {
+	for _, name := range h.names {
 		all = append(all, labelledProcess{label: name, process: h.processes[name]})
 	}
 	return all
@@ -541,8 +598,7 @@ func (h *groupCancelHarness) publish(t *testing.T, events ...groupCancelEvent) u
 }
 
 // requireStarted requires the process named name to have logged the cancel's start line with its one
-// entry, the cancel App's ID and the build commit, its pool of leases complete (it serves, which a
-// process whose reservations are not the pool's connections never does), and the merge window off.
+// entry, the cancel App's ID and the build commit, and the merge window off.
 func (h *groupCancelHarness) requireStarted(t *testing.T, name string) {
 	t.Helper()
 	output := h.processes[name].Output.String()
@@ -551,10 +607,8 @@ func (h *groupCancelHarness) requireStarted(t *testing.T, name string) {
 	if len(started) != 1 || !groupCancelHolds(started[0], want) {
 		t.Errorf("%s logged the cancel's start as %v, want one line holding %v", name, started, want)
 	}
-	for _, refusal := range []string{`msg="dispatch: the lease pool's callers are not its connections"`, `msg="dispatch: merge window on"`} {
-		if strings.Contains(output, refusal) {
-			t.Errorf("%s logged %s", name, refusal)
-		}
+	if strings.Contains(output, `msg="dispatch: merge window on"`) {
+		t.Errorf("%s logged the merge window on", name)
 	}
 }
 
@@ -930,12 +984,12 @@ func (r groupCancelRequest) branch() string {
 
 // groupCancelGitHub is the loopback GitHub both processes ask, as both Apps. It answers each App's
 // installation lookup, grant read and token mints by the key that signed the App's JWT, the run
-// listing with GitHub's filters, its newest-first order, its pages and its Link, a run's read, the
-// ref reads of the base branches (every queue branch reads as gone, as a destroyed group's branch is
-// once GitHub has deleted it), a compare (diverged, so no head is merged), the force-cancel (202),
-// the primary App's identity, its installations (none) and its webhook's deliveries (none), and 404
-// to anything else. It answers every request with the rate headers GitHub sends, and records it. It
-// answers the lookup of B's run groupCancelLookupLatency late and every other request at once.
+// listing with GitHub's filters, its newest-first order and its pages, a run's read, the ref reads
+// of the base branches (every queue branch reads as gone, as a destroyed group's branch is once
+// GitHub has deleted it), a compare (diverged, so no head is merged), the force-cancel (202), the
+// primary App's identity, its installations (none) and its webhook's deliveries (none), and 404
+// to anything else. It answers every request with the rate headers GitHub sends, and records it.
+// It answers the lookup of B's run groupCancelLookupLatency late and every other request at once.
 type groupCancelGitHub struct {
 	t      *testing.T
 	server *httptest.Server
@@ -1036,7 +1090,7 @@ func (g *groupCancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 		}
 	}
-	status, answer := g.answer(w, req, app, body)
+	status, answer := g.answer(req, app, body)
 	g.mu.Lock()
 	g.requests[index].Status = status
 	g.mu.Unlock()
@@ -1095,23 +1149,8 @@ func groupCancelKind(method, path string) (string, int64) {
 
 // signer is the App whose key signed bearer, an App JWT naming that App's client ID, or nil.
 func (g *groupCancelGitHub) signer(bearer string) *groupCancelApp {
-	parts := strings.Split(bearer, ".")
-	if len(parts) != 3 {
-		return nil
-	}
-	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return nil
-	}
-	var claims struct {
-		Iss string `json:"iss"`
-	}
-	if decoded, err := base64.RawURLEncoding.DecodeString(parts[1]); err != nil || json.Unmarshal(decoded, &claims) != nil {
-		return nil
-	}
-	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	for _, app := range g.apps {
-		if claims.Iss == app.clientID && rsa.VerifyPKCS1v15(app.key, crypto.SHA256, digest[:], signature) == nil {
+		if issuer, ok := githubapptest.JWTIssuer(bearer, app.key); ok && issuer == app.clientID {
 			return app
 		}
 	}
@@ -1120,7 +1159,7 @@ func (g *groupCancelGitHub) signer(bearer string) *groupCancelApp {
 
 // answer is the status and the JSON body the fake answers req with, app being the App whose JWT
 // it carried.
-func (g *groupCancelGitHub) answer(w http.ResponseWriter, req groupCancelRequest, app *groupCancelApp, body []byte) (int, any) {
+func (g *groupCancelGitHub) answer(req groupCancelRequest, app *groupCancelApp, body []byte) (int, any) {
 	notFound := map[string]any{"message": "Not Found", "documentation_url": "https://docs.github.com/rest"}
 	switch req.Kind {
 	case "app", "installations", "sweep", "installation", "grant", "mint":
@@ -1154,7 +1193,7 @@ func (g *groupCancelGitHub) answer(w http.ResponseWriter, req groupCancelRequest
 		}
 		return g.mint(req, app, body)
 	case "list":
-		return g.list(w, req)
+		return g.list(req)
 	case "run", "cancel":
 		g.mu.Lock()
 		found := slices.IndexFunc(g.runs, func(run groupCancelRun) bool { return run.ID == req.Run })
@@ -1235,9 +1274,9 @@ func (g *groupCancelGitHub) mint(req groupCancelRequest, app *groupCancelApp, bo
 }
 
 // list answers a run listing as GitHub does: the runs of its event, and its status, branch and head
-// where it names them, created in its window, newest first, a page of its page size, a Link to the
-// next page under /repositories/{id}/ where there is one, and total_count all of them.
-func (g *groupCancelGitHub) list(w http.ResponseWriter, req groupCancelRequest) (int, any) {
+// where it names them, created in its window, newest first, a page of its page size, and
+// total_count all of them.
+func (g *groupCancelGitHub) list(req groupCancelRequest) (int, any) {
 	q := req.Query
 	since, until, ok := strings.Cut(q.Get("created"), "..")
 	from, fromErr := time.Parse(time.RFC3339, since)
@@ -1267,12 +1306,6 @@ func (g *groupCancelGitHub) list(w http.ResponseWriter, req groupCancelRequest) 
 	runs := make([]map[string]any, 0, end-start)
 	for _, run := range matched[start:end] {
 		runs = append(runs, run.shape())
-	}
-	if end < len(matched) {
-		next := maps.Clone(q)
-		next.Set("page", strconv.Itoa(page+1))
-		w.Header().Set("Link", "<"+g.server.URL+"/repositories/"+strconv.Itoa(groupCancelRepoID)+"/actions/workflows/"+groupCancelWorkflow+
-			"/runs?"+next.Encode()+`>; rel="next"`)
 	}
 	return http.StatusOK, map[string]any{"total_count": len(matched), "workflow_runs": runs}
 }

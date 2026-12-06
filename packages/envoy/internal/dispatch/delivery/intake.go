@@ -660,28 +660,15 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
 		return
 	case errors.Is(err, ErrHeadNotStored):
-		delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
-		if spent {
-			in.tuning.log.Error("dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, or the read-through a recorded result makes, writes one",
-				"subject", msg.Subject, "deliveries", delivered, "error", err)
-			return
-		}
-		in.tuning.log.Warn("dispatch delivery: a pull request's head row was not stored; handing the envelope back",
-			"subject", msg.Subject, "delivery", delivered, "deliveries_allowed", in.tuning.headWriteMaxDeliveries,
-			"redeliver_after", headWriteRedeliverAfter, "error", err)
-		notStored = true
+		notStored = in.notStoredHandBack(msg, err,
+			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, or the read-through a recorded result makes, writes one",
+			"dispatch delivery: a pull request's head row was not stored; handing the envelope back")
 		return
 	case errors.Is(err, errMergeGroupNotRecorded):
-		delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
-		if spent {
-			in.tuning.log.Error("dispatch delivery: a merge group event could not be recorded for the merge-group cancel in the deliveries allowed; acknowledging the envelope, whose group the cancel does not act on",
-				"subject", msg.Subject, "delivery_guid", envelope.SourceEventID, "deliveries", delivered, "error", err)
-			return
-		}
-		in.tuning.log.Warn("dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back",
-			"subject", msg.Subject, "delivery_guid", envelope.SourceEventID, "delivery", delivered,
-			"deliveries_allowed", in.tuning.headWriteMaxDeliveries, "redeliver_after", headWriteRedeliverAfter, "error", err)
-		notStored = true
+		notStored = in.notStoredHandBack(msg, err,
+			"dispatch delivery: a merge group event could not be recorded for the merge-group cancel in the deliveries allowed; acknowledging the envelope, whose group the cancel does not act on",
+			"dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back",
+			"delivery_guid", envelope.SourceEventID)
 		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
@@ -692,6 +679,22 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	if err := RecordEventAt(ctx, in.pool); err != nil {
 		in.tuning.log.Error("dispatch delivery: record event freshness", "error", err)
 	}
+}
+
+// notStoredHandBack reports whether deliver hands msg back, an envelope whose write failed with
+// err (ErrHeadNotStored, errMergeGroupNotRecorded): false once it has spent the deliveries allowed
+// (headWriteMaxDeliveries), logged at ERROR as spent, and true before, logged at WARN as
+// handBack. fields follow the subject in both lines.
+func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack string, fields ...any) bool {
+	delivered, done := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
+	attrs := append([]any{"subject", msg.Subject}, fields...)
+	if done {
+		in.tuning.log.Error(spent, append(attrs, "deliveries", delivered, "error", err)...)
+		return false
+	}
+	in.tuning.log.Warn(handBack, append(attrs, "delivery", delivered, "deliveries_allowed", in.tuning.headWriteMaxDeliveries,
+		"redeliver_after", headWriteRedeliverAfter, "error", err)...)
+	return true
 }
 
 // headWriteRedeliverAfter is how long NATS waits before handing back an envelope whose pull

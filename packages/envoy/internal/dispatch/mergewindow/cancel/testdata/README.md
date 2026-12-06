@@ -2,7 +2,7 @@
 
 Each file is GitHub's own answer, read with a token on 2026-12-06 and then trimmed to the fields the worker reads and a few beside them.
 The repository is renamed `acme/widgets`, the actor `acme-queue[bot]` and the commit message neutral; no token, header of a request or private name is kept.
-`worker_test.go`'s fake GitHub answers every read from these shapes, changing only the ids, branches, heads, statuses and times a row needs.
+`fake_github_test.go`'s fake GitHub answers every read from these shapes, changing only the fields a row needs.
 
 | File | Read | Status | sha256 of the answer before it was trimmed |
 | --- | --- | --- | --- |
@@ -20,5 +20,5 @@ What the answers' headers held, which the fake writes back:
 - Every answer carries `X-RateLimit-Limit: 15000`, `X-RateLimit-Remaining`, `X-RateLimit-Used`, `X-RateLimit-Reset` and `X-RateLimit-Resource: core`.
 
 Both captured compares answered `status: behind` with `ahead_by: 0`: `main` was behind the group's head, which `main` did not contain.
-The base contains a head when the compare of that head with the base's tip answers `identical` or `ahead`, as CI's removal act reads it, so the fake answers `ahead` for a merged head and `behind` or GitHub's documented `diverged`, with `ahead_by` above zero, for an unmerged one, in this shape.
+The base contains a head when the compare of that head with the base's tip answers `identical` or `ahead`, as CI's removal act reads it, so the fake answers `ahead` for a merged head and GitHub's documented `diverged`, with `ahead_by` above zero, for an unmerged one, in this shape.
 A 202 to a force-cancel has no body, and the 409 GitHub answers for a completed run is `{"message":"Cannot cancel a workflow run that is completed."}`.

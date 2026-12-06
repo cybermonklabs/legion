@@ -181,7 +181,7 @@ type bootConfig struct {
 	// MergeGroupCancels is DISPATCH_MERGE_GROUP_CANCELS, the repositories and workflow files the
 	// merge-group cancel acts on (mergeGroupCancels); empty turns the cancel off, and builds no
 	// cancel App client (mergeGroupCancelClient). It is apart from MergeWindowRepos.
-	MergeGroupCancels []mergeGroupCancel
+	MergeGroupCancels []mergecancel.Entry
 	// CancelApp is the merge-group cancel's own App, the DISPATCH_CANCEL_APP_* settings
 	// (cancelApp): set whenever MergeGroupCancels names an entry, and nil where no such setting is.
 	CancelApp      *auth.AppConfig
@@ -840,10 +840,11 @@ func main() {
 		os.Exit(1)
 	}
 	// The process's one count of its own calls to GitHub, by installation, counter and caller
-	// kind, which the two GitHub clients of the process that call with an installation token
+	// kind, which the three GitHub clients of the process that call with an installation token
 	// count on, and the rate reading reports (runRateReading): the API's, which the architecture
-	// importer and the delivery intakes and reconcile share, and the CI reconcile's. The webhook
-	// redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no
+	// importer and the delivery intakes and reconcile share, the CI reconcile's, and the merge-group
+	// cancel App's (mergeGroupCancelClient), whose installation the reading lists no line of. The
+	// webhook redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no
 	// installation, so it counts on nothing.
 	gitHubCalls := githubrate.NewCounter()
 
@@ -1286,9 +1287,10 @@ func main() {
 	}
 	// The merge-group cancel's worker wakes on each event the delivery intake records, or opens
 	// again, for it (mergecancel.Channel), and at each due time its passes return; registered only
-	// where DISPATCH_MERGE_GROUP_CANCELS names an entry, the one case the worker runs.
+	// where DISPATCH_MERGE_GROUP_CANCELS names an entry and the App's key is present, the one case
+	// the worker runs.
 	var mergeGroupCancelWake <-chan struct{}
-	if len(boot.MergeGroupCancels) > 0 {
+	if len(boot.MergeGroupCancels) > 0 && appCtx.GitHub() != nil {
 		mergeGroupCancelWake = listenerHub.Wake(mergecancel.Channel)
 	}
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
@@ -1588,22 +1590,24 @@ func main() {
 	// the process's one count of its calls to GitHub. No reader of the API's client is handed it:
 	// the cancel worker is its one reader. The worker is a woken loop with no lease, whose durable
 	// claim on each event is the one exclusion between processes (mergecancel.Worker), so it
-	// reserves nothing of the lease pool.
+	// reserves nothing of the lease pool. It runs only beside the App's key: without it the
+	// delivery intakes, which record the events it works, are idle (delivery.StartIntakes).
 	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: build the merge-group cancel App client", "error", err)
 		os.Exit(1)
 	}
-	mergeGroupCancels := make([]mergecancel.Entry, len(boot.MergeGroupCancels))
 	shownCancels := make([]string, len(boot.MergeGroupCancels))
 	for i, entry := range boot.MergeGroupCancels {
-		mergeGroupCancels[i] = mergecancel.Entry(entry)
 		shownCancels[i] = entry.Repo + "/" + entry.Workflow
 	}
-	if mergeGroupCancel != nil {
+	switch {
+	case mergeGroupCancel != nil && appCtx.GitHub() == nil:
+		slog.Info("dispatch: merge group cancel off: the delivery intake that records its events needs the GitHub App private key", "entries", shownCancels)
+	case mergeGroupCancel != nil:
 		slog.Info("dispatch: merge group cancel on", "entries", shownCancels, "app_id", boot.CancelApp.ID,
 			"commit", buildCommit, "build", buildversion.String())
-		go (&mergecancel.Worker{DB: database.Pool, GitHub: mergeGroupCancel, Entries: mergeGroupCancels, Wake: mergeGroupCancelWake}).Run(ctx)
+		go (&mergecancel.Worker{DB: database.Pool, GitHub: mergeGroupCancel, Entries: boot.MergeGroupCancels, Wake: mergeGroupCancelWake}).Run(ctx)
 	}
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
@@ -1673,7 +1677,7 @@ func main() {
 		// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 		// lists, apart from the merge window's list, before it acknowledges the message, for the
 		// merge-group cancel (mergecancel.RecordEvent).
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, mergeGroupCancels)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)

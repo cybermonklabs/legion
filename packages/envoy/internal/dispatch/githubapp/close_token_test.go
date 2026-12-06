@@ -246,11 +246,11 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		call   func(context.Context, *CancelClient) error
 	}{
 		{"ReadToken", cancelRead, func(ctx context.Context, c *CancelClient) error {
-			_, _, err := c.ReadToken(ctx, "acme", "web")
+			_, err := c.ReadToken(ctx, "acme", "web")
 			return err
 		}},
 		{"WriteToken", cancelWrite, func(ctx context.Context, c *CancelClient) error {
-			_, _, err := c.WriteToken(ctx, "acme", "web")
+			_, err := c.WriteToken(ctx, "acme", "web")
 			return err
 		}},
 		{"Read", cancelRead, func(ctx context.Context, c *CancelClient) error {
@@ -279,13 +279,12 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}
 	}
 	// No method of the cancel client mints nothing: each reaches GitHub with a token.
-	cancelNonMinters := map[string]bool{}
 	cancelMintNames := make(map[string]bool, len(cancelMinting))
 	for _, row := range cancelMinting {
 		cancelMintNames[row.name] = true
 	}
 	for method := range reflect.TypeFor[*CancelClient]().Methods() {
-		if cancelMintNames[method.Name] == cancelNonMinters[method.Name] {
+		if !cancelMintNames[method.Name] {
 			t.Errorf("classify exported method CancelClient.%s exactly once in the token inventory", method.Name)
 		}
 	}

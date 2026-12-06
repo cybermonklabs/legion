@@ -119,7 +119,7 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	}
 	// The three dots are the comparison's own syntax and travel unescaped; each side is escaped
 	// on its own so a `/` in a branch name travels as %2F.
-	path := repoPath(owner, repo) +
+	path := RepoPath(owner, repo) +
 		"/compare/" + url.PathEscape(branch) + "..." + url.PathEscape(sha) + "?per_page=1&page=2"
 	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
 	if err != nil {
@@ -164,7 +164,7 @@ func (c *Client) HasCommit(ctx context.Context, token, owner, repo, sha string) 
 	if c == nil {
 		return false, ErrNoAppKey
 	}
-	target := c.base + repoPath(owner, repo) + "/commits/" + url.PathEscape(sha)
+	target := c.base + RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha)
 	body, status, header, err := c.request(ctx, c.TokenScope(token), http.MethodGet, target, "Bearer "+token, mediaTypeSHA, "", nil, responseLimit)
 	if err != nil {
 		return false, err
@@ -207,7 +207,7 @@ func (c *Client) DefaultBranch(ctx context.Context, token, owner, repo string) (
 	if c == nil {
 		return "", ErrNoAppKey
 	}
-	path := repoPath(owner, repo)
+	path := RepoPath(owner, repo)
 	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
 	if err != nil {
 		return "", err
@@ -224,8 +224,8 @@ func (c *Client) DefaultBranch(ctx context.Context, token, owner, repo string) (
 	return repository.DefaultBranch, nil
 }
 
-// repoPath is the API path of owner/repo, each part escaped as CommitOnBranch escapes its own.
-func repoPath(owner, repo string) string {
+// RepoPath is the API path of owner/repo, each part escaped as CommitOnBranch escapes its own.
+func RepoPath(owner, repo string) string {
 	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
 }
 
@@ -258,7 +258,7 @@ func (c *Client) CommitCheckRuns(ctx context.Context, token, owner, repo, sha st
 		return ObjectPage{}, ErrNoAppKey
 	}
 	repoFull := owner + "/" + repo
-	path := repoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
+	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
 		"/check-runs?filter=all&per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
 	return c.readObjectPage(ctx, token, path, repoFull, etag, func(body []byte) ([]map[string]any, error) {
 		var answer struct {
@@ -278,7 +278,7 @@ func (c *Client) CommitCheckSuites(ctx context.Context, token, owner, repo, sha 
 		return ObjectPage{}, ErrNoAppKey
 	}
 	repoFull := owner + "/" + repo
-	path := repoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
+	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
 		"/check-suites?per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
 	return c.readObjectPage(ctx, token, path, repoFull, etag, func(body []byte) ([]map[string]any, error) {
 		var answer struct {
@@ -303,7 +303,7 @@ func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha str
 		return ObjectPage{}, ErrNoAppKey
 	}
 	repoFull := owner + "/" + repo
-	path := repoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
+	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
 		"/status?per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
 	return c.readObjectPage(ctx, token, path, repoFull, etag, func(body []byte) ([]map[string]any, error) {
 		var answer struct {

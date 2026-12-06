@@ -15,8 +15,9 @@ body: |-
   event makes at most 16 attempts and one `destroyed` event at most 12, and the server README's
   "Merge-group cancel" gives the boundaries past the table, the hourly projections and the
   enable and rollback order. It needs the listener build that publishes a destroyed group's
-  `reason`. An empty list turns it off, and CI's own acts stay the fallback whether it is on or
-  off.
+  `reason`. An empty list turns it off, as does a missing primary App key (`DISPATCH_APP_PEM_B64`),
+  which leaves the intake that records its events idle and logs `dispatch: merge group cancel off`;
+  CI's own acts stay the fallback whether it is on or off.
 time: 2026-12-06T07:38:30Z
 custom:
     Issue: INFRA-7879

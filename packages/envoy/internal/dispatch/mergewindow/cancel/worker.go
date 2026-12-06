@@ -17,9 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The worker's bounds (dispatch://INFRA-7879, task t-service-dispatch). Every wait is a due time a
-// pass persists (Persist), measured from the event's receipt or from the start of the read before
-// it, never a tick.
+// The worker's bounds (dispatch://INFRA-7879). Every wait is a due time a pass persists (Persist),
+// measured from the event's receipt or from the start of the read before it, never a tick.
 const (
 	// askingEvery is how long after the start of a read that did not list the asking run the next
 	// read is due, and askingBound how long after the receipt the last read may start: reads at 0,
@@ -286,7 +285,7 @@ type result struct {
 	// passed, is a takeover whose MarkUnknown marks that row unknown.
 	lapse bool
 	// first and second are the event's snapshots, persisted where the event does not hold them
-	// yet; last is a read the pass made that is no snapshot, kept for the outcome line.
+	// yet; last is a read of the branch alone that is no snapshot, kept for the outcome line.
 	first, second, last *RefSnapshot
 	asking              *runSeen
 	answers             []string
@@ -371,14 +370,7 @@ func (p *pass) finish(ctx context.Context, r result) {
 	defer cancel()
 	now := p.clock.Now()
 	persist := func(next time.Time) error {
-		first, second := r.first, r.second
-		if p.ev.First != nil {
-			first = nil
-		}
-		if p.ev.Second != nil {
-			second = nil
-		}
-		return Persist(ctx, p.w.DB, p.ev.ID, p.token, Progress{NextDueAt: next, First: first, Second: second})
+		return Persist(ctx, p.w.DB, p.ev.ID, p.token, Progress{NextDueAt: next, First: r.first, Second: r.second})
 	}
 	var err error
 	switch {

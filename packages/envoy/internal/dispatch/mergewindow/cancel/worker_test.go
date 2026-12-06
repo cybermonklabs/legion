@@ -5,7 +5,11 @@ package cancel_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -42,7 +46,13 @@ const (
 	outcomeLine  = "dispatch: merge group cancel outcome"
 	requestLine  = "dispatch: merge group cancel request"
 	scopeLine    = "dispatch: merge group cancel token scope"
+	waitsLine    = "dispatch: merge group cancel waits"
 )
+
+// appKey is the cancel App's one key every rig signs with, generated once per test binary on
+// first use: each rig has a fake GitHub of its own, so no row needs a key of its own, and
+// rsa.PrivateKey signs safely from many goroutines.
+var appKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
 // rig is one row's world: a database of its own, a fake GitHub, the fake clock every worker reads
 // and the log every worker writes, one JSON object a line.
@@ -59,11 +69,15 @@ type rig struct {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	db := storetest.Open(t)
-	key, pem := githubapptest.Key(t)
+	key, err := appKey()
+	if err != nil {
+		t.Fatalf("generate the App key: %v", err)
+	}
 	clock := clocktest.New(t0)
 	return &rig{
 		t: t, db: db, clock: clock, gh: startFakeGitHub(t, clock, &key.PublicKey), logs: &logtest.Buffer{},
-		pem: pem, limits: ratelimit.New(db.Pool),
+		pem:    string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
+		limits: ratelimit.New(db.Pool),
 	}
 }
 
@@ -356,12 +370,18 @@ func (r *rig) removal(id int64) *fakeRun {
 	return a
 }
 
-// startedRows are the rows of a checks_requested event, removalRows of a destroyed one, and
-// lifeRows of the worker's claims, calls and reads.
-var startedRows = []struct {
+// traceCase is one row of TestMergeGroupCancelCases: its name and its run on a rig of its own.
+type traceCase struct {
 	name string
 	run  func(t *testing.T, r *rig)
-}{
+}
+
+// traceRows are every row of TestMergeGroupCancelCases: startedRows are the rows of a
+// checks_requested event, removalRows of a destroyed one, and lifeRows of the worker's claims,
+// calls and reads.
+var traceRows = [][]traceCase{startedRows, removalRows, lifeRows}
+
+var startedRows = []traceCase{
 	{"asking-ref-and-head", func(t *testing.T, r *rig) {
 		a := groupRun(101, 7, 1, 101, ago(10))
 		d := groupRun(102, 7, 2, 102, ago(7)) // the asking group's branch at another head
@@ -509,7 +529,7 @@ var startedRows = []struct {
 			t.Fatalf("force-cancels at %v by passes at %v, want one at 30s by the third pass", got, passes)
 		}
 		r.requirePosts(701)
-		if waits := r.lines("dispatch: merge group cancel waits", "guid-b"); len(waits) != 2 {
+		if waits := r.lines(waitsLine, "guid-b"); len(waits) != 2 {
 			t.Fatalf("waits lines %v, want two, each naming the next read 15 s on", waits)
 		}
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
@@ -573,10 +593,7 @@ var startedRows = []struct {
 	}},
 }
 
-var removalRows = []struct {
-	name string
-	run  func(t *testing.T, r *rig)
-}{
+var removalRows = []traceCase{
 	{"removed-head-and-replacements", func(t *testing.T, r *rig) {
 		a := r.removal(1101)
 		done := &fakeRun{ID: 1103, HeadBranch: a.HeadBranch, HeadSHA: a.HeadSHA, Status: "completed", CreatedAt: ago(9)}
@@ -830,10 +847,7 @@ func (r *rig) olderAndAsking(older, asking int64) (*fakeRun, *fakeRun) {
 	return a, b
 }
 
-var lifeRows = []struct {
-	name string
-	run  func(t *testing.T, r *rig)
-}{
+var lifeRows = []traceCase{
 	{"all-pages-read", func(t *testing.T, r *rig) {
 		for i := range 23 {
 			run := groupRun(int64(2000+i), 100+i, 1, 2000+i, t0.Add(-30*time.Minute+time.Duration(i)*time.Minute))
@@ -1495,7 +1509,7 @@ func (r *rig) requireReleased(id int64, guid string) cancel.Event {
 	if lines := r.lines(outcomeLine, guid); len(lines) != 0 {
 		r.t.Fatalf("the outcome lines of %s are %v, want none from a pass whose process stopped", guid, lines)
 	}
-	if _, ok := logtest.LineWhere(r.lines("dispatch: merge group cancel waits", guid), func(line map[string]any) bool {
+	if _, ok := logtest.LineWhere(r.lines(waitsLine, guid), func(line map[string]any) bool {
 		why, _ := line["why"].(string)
 		return strings.Contains(why, "the process is stopping")
 	}); !ok {
@@ -1564,7 +1578,7 @@ func (r *rig) requireLapsed(id int64, guid, worker string, expiry time.Time) can
 	if lines := r.logs.Lines("the claim is left to lapse"); !strings.Contains(lines, `"worker":"`+worker+`"`) || !strings.Contains(lines, guid) {
 		r.t.Fatalf("no line of worker %s leaving its claim on %s to lapse:\n%s", worker, guid, r.logs.String())
 	}
-	if waits := r.lines("dispatch: merge group cancel waits", guid); len(waits) != 0 {
+	if waits := r.lines(waitsLine, guid); len(waits) != 0 {
 		r.t.Fatalf("lines %v of %s released, want the claim left to lapse", waits, guid)
 	}
 	return *held
@@ -1808,17 +1822,13 @@ func runSharedCase(t *testing.T, r *rig, tc sharedCase) {
 	r.outcome("guid-shared")
 }
 
-// TestMergeGroupCancelCases holds the claiming cancel worker to the trace's rows (plan.md,
-// "Requirement-to-case trace" and "Timing and ownership state table") and to every case of the
-// shared table, each on a database of its own, a fake GitHub that records every request with its
-// identity, and the fake clock. Each row reads the actual requests and the worker's decision,
-// outcome and request lines.
+// TestMergeGroupCancelCases holds the claiming cancel worker to the trace's rows (traceRows) and to
+// every case of the shared table, each on a database of its own, a fake GitHub that records every
+// request with its identity, and the fake clock. Each row reads the actual requests and the
+// worker's decision, outcome and request lines.
 func TestMergeGroupCancelCases(t *testing.T) {
 	t.Parallel()
-	for _, rows := range [][]struct {
-		name string
-		run  func(t *testing.T, r *rig)
-	}{startedRows, removalRows, lifeRows} {
+	for _, rows := range traceRows {
 		for _, row := range rows {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()

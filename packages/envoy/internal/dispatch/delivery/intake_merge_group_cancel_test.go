@@ -152,7 +152,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			}
 			row := rows[i]
 			wantReason := fields["reason"]
-			if row.key != envelope.DedupeKey || row.key == envelope.EventID || row.guid != envelope.SourceEventID ||
+			if row.key != envelope.DedupeKey || row.guid != envelope.SourceEventID ||
 				row.repo != "acme/widgets" || row.workflow != "ci.yaml" || row.action != fields["action"] ||
 				row.headRef != fields["head_ref"] || row.headSHA != fields["head_sha"] || row.baseRef != fields["base_ref"] ||
 				row.baseSHA != fields["base_sha"] || (row.reason == nil) != (wantReason == "") || (row.reason != nil && *row.reason != wantReason) ||

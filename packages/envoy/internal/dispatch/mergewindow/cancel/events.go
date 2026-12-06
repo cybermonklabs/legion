@@ -21,14 +21,10 @@ var eventColumnNames = []string{
 	"owner_token", "claim_expires_at", "request_deadline", "decided_at", "outcome",
 }
 
-// eventColumns is eventColumnNames as a select list, and claimedColumns the same of the row Claim's
-// update names e.
-var (
-	eventColumns   = strings.Join(eventColumnNames, ", ")
-	claimedColumns = "e." + strings.Join(eventColumnNames, ", e.")
-)
+// claimedColumns is eventColumnNames as the select list of the row Claim's update names e.
+var claimedColumns = "e." + strings.Join(eventColumnNames, ", e.")
 
-// scanEvent reads one row of eventColumns, then extra.
+// scanEvent reads one row of eventColumnNames, then extra.
 func scanEvent(row pgx.Row, extra ...any) (Event, error) {
 	var (
 		e                                 Event
@@ -135,21 +131,6 @@ func RecordEvent(ctx context.Context, db DB, d Delivery, receivedAt time.Time) (
 		return 0, fmt.Errorf("record the merge group event of delivery %s for %s (%s): %w", d.GUID, d.Repo, d.Workflow, err)
 	}
 	return recorded, nil
-}
-
-// DueEvents answers every open event due at now (next_due_at at or before it), held by a pass or
-// not, in the order they fell due.
-func DueEvents(ctx context.Context, db DB, now time.Time) ([]Event, error) {
-	rows, err := db.Query(ctx, `select `+eventColumns+` from merge_group_cancel_events
-		where decided_at is null and next_due_at <= $1 order by next_due_at, id`, now)
-	if err != nil {
-		return nil, fmt.Errorf("read the due merge group events: %w", err)
-	}
-	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Event, error) { return scanEvent(row) })
-	if err != nil {
-		return nil, fmt.Errorf("read the due merge group events: %w", err)
-	}
-	return events, nil
 }
 
 // NextDue answers the earliest time an open event can be claimed: its next_due_at, or, for an

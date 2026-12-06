@@ -2,10 +2,7 @@ package cancel_test
 
 import (
 	"cmp"
-	"crypto"
 	"crypto/rsa"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -35,7 +33,7 @@ const (
 	// workerHeader names the worker a request came from: each worker's HTTP client sets it, so the
 	// fake attributes every request, a token mint among them, to the worker that sent it.
 	workerHeader = "X-Test-Worker"
-	repoAPI      = "/repos/acme/widgets"
+	repoAPI      = "/repos/" + testRepo
 	// oversized is the answer a fault gives for a listing page past the client's 1 MiB limit.
 	oversized = -1
 )
@@ -97,9 +95,7 @@ type fakeGitHub struct {
 	clock  *clocktest.Fake
 	public *rsa.PublicKey
 	server *httptest.Server
-	// listed, read, ref, missing and compared are testdata's shapes.
-	listed, read, ref, compared map[string]any
-	missing                     []byte
+	fixtureShapes
 
 	mu sync.Mutex
 	// runs are the workflow's runs.
@@ -138,10 +134,46 @@ type fakeGitHub struct {
 // baseSHA is main's commit wherever a row names no other.
 var baseSHA = strings.Repeat("ba5e", 10)
 
+// fixtureShapes are testdata's shapes: listed, read, ref and compared each answer's, and missing
+// the 404 of a branch that is gone.
+type fixtureShapes struct {
+	listed, read, ref, compared map[string]any
+	missing                     []byte
+}
+
+// testdataShapes reads and decodes testdata's shapes once per test binary: every fake answers with
+// a copy of them (shape, readRef, compare), and none changes them.
+var testdataShapes = sync.OnceValues(func() (fixtureShapes, error) {
+	var shapes fixtureShapes
+	var page struct {
+		WorkflowRuns []map[string]any `json:"workflow_runs"`
+	}
+	for name, into := range map[string]any{"runs-page.json": &page, "run.json": &shapes.read, "ref.json": &shapes.ref, "compare.json": &shapes.compared} {
+		data, err := os.ReadFile("testdata/" + name)
+		if err != nil {
+			return fixtureShapes{}, err
+		}
+		if err := json.Unmarshal(data, into); err != nil {
+			return fixtureShapes{}, fmt.Errorf("decode testdata/%s: %w", name, err)
+		}
+	}
+	if len(page.WorkflowRuns) != 1 {
+		return fixtureShapes{}, fmt.Errorf("testdata/runs-page.json holds %d runs, want the one run each listed run is shaped as", len(page.WorkflowRuns))
+	}
+	shapes.listed = page.WorkflowRuns[0]
+	var err error
+	shapes.missing, err = os.ReadFile("testdata/ref-missing.json")
+	return shapes, err
+})
+
 func startFakeGitHub(t *testing.T, clock *clocktest.Fake, public *rsa.PublicKey) *fakeGitHub {
 	t.Helper()
+	shapes, err := testdataShapes()
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := &fakeGitHub{
-		t: t, clock: clock, public: public,
+		t: t, clock: clock, public: public, fixtureShapes: shapes,
 		grant:    map[string]string{"actions": "write", "contents": "read", "metadata": "read"},
 		refs:     map[string]func(time.Time) string{},
 		merged:   map[string]bool{},
@@ -150,35 +182,9 @@ func startFakeGitHub(t *testing.T, clock *clocktest.Fake, public *rsa.PublicKey)
 		attempts: map[string]int{},
 		closing:  make(chan struct{}),
 	}
-	var page struct {
-		WorkflowRuns []map[string]any `json:"workflow_runs"`
-	}
-	readFixture(t, "runs-page.json", &page)
-	if len(page.WorkflowRuns) != 1 {
-		t.Fatalf("testdata/runs-page.json holds %d runs, want the one run each listed run is shaped as", len(page.WorkflowRuns))
-	}
-	f.listed = page.WorkflowRuns[0]
-	readFixture(t, "run.json", &f.read)
-	readFixture(t, "ref.json", &f.ref)
-	readFixture(t, "compare.json", &f.compared)
-	var err error
-	if f.missing, err = os.ReadFile("testdata/ref-missing.json"); err != nil {
-		t.Fatal(err)
-	}
 	f.server = githubtest.Serve(t, githubtest.Spec{Handle: f.serve})
 	t.Cleanup(func() { close(f.closing) })
 	return f
-}
-
-func readFixture(t *testing.T, name string, into any) {
-	t.Helper()
-	data, err := os.ReadFile("testdata/" + name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(data, into); err != nil {
-		t.Fatalf("decode testdata/%s: %v", name, err)
-	}
 }
 
 // add adds runs to the workflow.
@@ -253,7 +259,6 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 		case <-f.closing:
 		}
-		f.setStatus(req, 0)
 		return
 	}
 	f.setRateHeaders(w)
@@ -328,7 +333,11 @@ func (f *fakeGitHub) authLocked(r *http.Request) string {
 	case !ok:
 		return "none"
 	case strings.Count(bearer, ".") == 2:
-		if issuer := f.issuer(bearer); issuer != testClientID {
+		issuer, verified := githubapptest.JWTIssuer(bearer, f.public)
+		switch {
+		case !verified:
+			return "a JWT the cancel App's key did not sign"
+		case issuer != testClientID:
 			return "jwt of " + issuer
 		}
 		return "jwt"
@@ -349,24 +358,6 @@ func (f *fakeGitHub) checkAuth(req request) {
 	if want != "" && req.Auth != want {
 		f.t.Errorf("%s carried %s, want %s", req, req.Auth, want)
 	}
-}
-
-// issuer is the iss of token, a JWT, after its signature verifies against the cancel App's key.
-func (f *fakeGitHub) issuer(token string) string {
-	parts := strings.Split(token, ".")
-	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
-	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if err != nil || rsa.VerifyPKCS1v15(f.public, crypto.SHA256, digest[:], signature) != nil {
-		return "a key that is not the cancel App's"
-	}
-	var claims struct {
-		Iss string `json:"iss"`
-	}
-	decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil || json.Unmarshal(decoded, &claims) != nil {
-		return "no issuer"
-	}
-	return claims.Iss
 }
 
 func (f *fakeGitHub) setStatus(req *request, status int) {

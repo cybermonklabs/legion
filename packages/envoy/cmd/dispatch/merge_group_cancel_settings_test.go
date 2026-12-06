@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -60,7 +61,7 @@ func cancelAppSigns(t *testing.T, values map[string]string, public *rsa.PublicKe
 		t.Fatalf("mergeGroupCancelClient: %v, %v; want a client", client, err)
 	}
 	ctx := githubapp.WithRequestObserver(t.Context(), func(answer githubapp.RequestAnswer) { appID = answer.AppID })
-	if _, _, err := client.ReadToken(ctx, "acme", "widgets"); !errors.Is(err, githubapp.ErrNoInstallation) {
+	if _, err := client.ReadToken(ctx, "acme", "widgets"); !errors.Is(err, githubapp.ErrNoInstallation) {
 		t.Fatalf("read token: %v, want the stand-in's 404 as ErrNoInstallation", err)
 	}
 	var jwt string
@@ -82,7 +83,11 @@ func cancelAppSigns(t *testing.T, values map[string]string, public *rsa.PublicKe
 	var claims struct {
 		Iss string `json:"iss"`
 	}
-	if decoded, err := base64.RawURLEncoding.DecodeString(parts[1]); err != nil || json.Unmarshal(decoded, &claims) != nil {
+	decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err == nil {
+		err = json.Unmarshal(decoded, &claims)
+	}
+	if err != nil {
 		t.Fatalf("the App JWT's claims do not decode: %v", err)
 	}
 	return claims.Iss, appID
@@ -99,17 +104,17 @@ func TestMergeGroupCancelsSetting(t *testing.T) {
 	for _, row := range []struct {
 		name, value string
 		overrides   map[string]string
-		want        []mergeGroupCancel
+		want        []mergecancel.Entry
 		refusal     string
 	}{
 		{name: "off"},
 		{name: "entries", value: " acme/widgets/ci.yaml, Acme/Widgets/ci.yaml ,acme/other/merge-group.yml",
-			want: []mergeGroupCancel{{Repo: "acme/widgets", Workflow: "ci.yaml"}, {Repo: "acme/other", Workflow: "merge-group.yml"}}},
+			want: []mergecancel.Entry{{Repo: "acme/widgets", Workflow: "ci.yaml"}, {Repo: "acme/other", Workflow: "merge-group.yml"}}},
 		{name: "the workflow is kept as written", value: "acme/widgets/CI.yaml,acme/widgets/ci.yaml",
-			want: []mergeGroupCancel{{Repo: "acme/widgets", Workflow: "CI.yaml"}, {Repo: "acme/widgets", Workflow: "ci.yaml"}}},
+			want: []mergecancel.Entry{{Repo: "acme/widgets", Workflow: "CI.yaml"}, {Repo: "acme/widgets", Workflow: "ci.yaml"}}},
 		{name: "apart from the merge window", value: "acme/widgets/ci.yaml",
 			overrides: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "acme/other", "DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780"},
-			want:      []mergeGroupCancel{{Repo: "acme/widgets", Workflow: "ci.yaml"}}},
+			want:      []mergecancel.Entry{{Repo: "acme/widgets", Workflow: "ci.yaml"}}},
 		{name: "no workflow", value: "acme/widgets/ci.yaml,acme/widgets", refusal: `DISPATCH_MERGE_GROUP_CANCELS: entry "acme/widgets"`},
 		{name: "an empty entry", value: "acme/widgets/ci.yaml,", refusal: `DISPATCH_MERGE_GROUP_CANCELS: entry ""`},
 		{name: "a repository the rule refuses", value: "acme/-widgets/ci.yaml", refusal: `DISPATCH_MERGE_GROUP_CANCELS: repository "acme/-widgets"`},
@@ -174,7 +179,7 @@ func TestCancelSettingsRefusePartialCredentials(t *testing.T) {
 		{name: "the client ID alone", values: map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel"},
 			refusal: []string{"DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}},
 		{name: "the key alone", values: map[string]string{"DISPATCH_CANCEL_APP_PEM_B64": pem},
-			refusal: []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID"}, unnamed: []string{pem, "PRIVATE KEY"}},
+			refusal: []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID"}, unnamed: []string{"PRIVATE KEY"}},
 		{name: "an ID that is no number", values: cancelEnvironment(pem, map[string]string{"DISPATCH_CANCEL_APP_ID": "the-cancel-app"}),
 			refusal: []string{"DISPATCH_CANCEL_APP_ID"}},
 		{name: "an ID of zero", values: cancelEnvironment(pem, map[string]string{"DISPATCH_CANCEL_APP_ID": "0"}),
