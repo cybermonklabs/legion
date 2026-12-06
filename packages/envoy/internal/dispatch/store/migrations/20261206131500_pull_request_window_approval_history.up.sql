@@ -1,3 +1,5 @@
+-- 20261206131500_pull_request_window_approval_history.up.sql — the merge window's approval history.
+--
 -- Preserve historical writer approvals separately from each reviewer's latest opinion.
 -- approval_history is a complete read of the independent-read evidence and first approval.
 -- approval_history_at equals updated_at only while that read remains current. An older

@@ -102,18 +102,15 @@ func normalizedLogin(login string) string {
 	return strings.TrimSuffix(strings.ToLower(login), "[bot]")
 }
 
-// approvalRefusal names the first merge whose actors do not permit this source approval.
+// approvalRefusal names merge m where its actors do not permit this source approval.
 // A missing account link is a settled refusal, not a failed read that a later pass can answer.
-func approvalRefusal(merges []ConflictMerge, approval Approval) string {
-	reviewer := normalizedLogin(approval.Reviewer)
-	for _, m := range merges {
-		short := m.Commit[:min(7, len(m.Commit))]
-		if m.Unlinked {
-			return fmt.Sprintf("merge %s resolved a conflict, and GitHub links its author or committer to no account", short)
-		}
-		if reviewer == normalizedLogin(m.Author) || reviewer == normalizedLogin(m.Committer) {
-			return fmt.Sprintf("approved at %s by %s, who made merge %s, which resolved a conflict", approval.Commit[:min(7, len(approval.Commit))], approval.Reviewer, short)
-		}
+func approvalRefusal(m conflictMerge, approval Approval) string {
+	short := m.Commit[:min(7, len(m.Commit))]
+	if m.Unlinked {
+		return fmt.Sprintf("merge %s resolved a conflict, and GitHub links its author or committer to no account", short)
+	}
+	if reviewer := normalizedLogin(approval.Reviewer); reviewer == normalizedLogin(m.Author) || reviewer == normalizedLogin(m.Committer) {
+		return fmt.Sprintf("approved at %s by %s, who made merge %s, which resolved a conflict", approval.Commit[:min(7, len(approval.Commit))], approval.Reviewer, short)
 	}
 	return ""
 }

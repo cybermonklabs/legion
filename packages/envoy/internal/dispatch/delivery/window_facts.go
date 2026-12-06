@@ -435,10 +435,8 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 				return false, err
 			}
 		}
-		if action == "submitted" || action == "dismissed" {
-			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, e.repo); err != nil {
-				return false, err
-			}
+		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, e.repo); err != nil {
+			return false, err
 		}
 		return true, nil
 	})

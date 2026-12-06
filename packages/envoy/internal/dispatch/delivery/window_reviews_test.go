@@ -297,13 +297,14 @@ func TestADismissalDuringTheWritersOnlyReadStands(t *testing.T) {
 // Historical approvals record independent reads, not standing readiness. A complete import
 // retains the first approved boundary, reconstructs dismissed origins and proves writer access.
 // An incomplete history leaves #7's reviews unread. Where every read of #7 would meet it again (an
-// omitted authority, no history, a history past windowReviewPages), the repository's read goes on:
-// #8, later in the same search page, is read and the complete read is recorded. A refused query of
-// the dismissal events fails the read. Negative control: a refusal that fails the whole read
-// returns its error, reads no #8 and records no complete read.
+// omitted authority, no history, a history past windowReviewPages, or a page cursor of its
+// opinions that does not advance), the repository's read goes on: #8, later in the same search
+// page, is read and the complete read is recorded. A refused query of the dismissal events fails
+// the read. Negative control: a refusal that fails the whole read returns its error, reads no #8
+// and records no complete read.
 func TestWindowApprovalHistory(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"full history", "comment replies do not exhaust approval history", "second page", "first approval dismissed", "dismissed request was not an approval", "later changes requested", "nonwriter first approval", "missing authority", "missing history", "history exceeds bound", "dismissal read refused", "older writer invalidates history", "first boundary survives missing old review"} {
+	for _, mode := range []string{"full history", "comment replies do not exhaust approval history", "second page", "first approval dismissed", "dismissed request was not an approval", "later changes requested", "nonwriter first approval", "missing authority", "missing history", "history exceeds bound", "opinions cursor does not advance", "dismissal read refused", "older writer invalidates history", "first boundary survives missing old review"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -365,6 +366,10 @@ func TestWindowApprovalHistory(t *testing.T) {
 			case "history exceeds bound":
 				pull["reviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "history-0"}, "nodes": history}
 				fake.endlessHistory, refused = true, true
+			case "opinions cursor does not advance":
+				// A next page with no end cursor: nextWindowCursor refuses it before any query.
+				pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": true}, "nodes": []any{head}}
+				refused = true
 			}
 			if _, explicit := pull["reviews"]; !explicit {
 				pull["reviews"] = map[string]any{"pageInfo": page, "nodes": history}
@@ -377,10 +382,10 @@ func TestWindowApprovalHistory(t *testing.T) {
 			err := r.Pass(t.Context())
 			if refused {
 				if failed := mode == "dismissal read refused"; (err != nil) != failed {
-					t.Fatalf("the pass with #7's history refused returned %v, want an error %t", err, failed)
+					t.Fatalf("the pass with #7's %s returned %v, want an error %t", mode, err, failed)
 				}
 				if !windowReviewsUnread(t, r, "acme/widgets", 7) {
-					t.Fatalf("incomplete history was accepted: err=%v", err)
+					t.Fatalf("#7's reviews after %s are not unread: err=%v", mode, err)
 				}
 				if mode == "history exceeds bound" && fake.historyPages != windowReviewPages-1 {
 					t.Fatalf("read %d further history pages, want %d", fake.historyPages, windowReviewPages-1)
@@ -389,7 +394,7 @@ func TestWindowApprovalHistory(t *testing.T) {
 					return
 				}
 				if got, want := windowReviewLines(t, r), []string{"#8 alice APPROVED"}; !slices.Equal(got, want) {
-					t.Fatalf("ReadWindow's reviews after #7's history was refused = %q, want %q: #8 is later in the same search page", got, want)
+					t.Fatalf("ReadWindow's reviews after %s on #7 = %q, want %q: #8 is later in the same search page", mode, got, want)
 				}
 				var recorded int
 				if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_repositories where repo = 'acme/widgets'`).Scan(&recorded); err != nil || recorded != 1 {

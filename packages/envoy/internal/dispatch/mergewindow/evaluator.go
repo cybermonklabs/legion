@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const (
@@ -84,7 +84,10 @@ type Evaluator struct {
 	fetchTokens      map[string]repositoryToken
 	checkTokens      map[string]repositoryToken
 	permissionLogged map[string]bool
-	work             map[string]*workerMemo
+	// olderWorkerLogged is whether this pass logged a conflict worker of an older release (carry):
+	// pass forgets it at its start, so the warning is written once a pass.
+	olderWorkerLogged bool
+	work              map[string]*workerMemo
 }
 
 func (e *Evaluator) clock() clock.Clock {
@@ -151,10 +154,12 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		}
 	}
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
-	olderWorker := false
+	e.mu.Lock()
+	e.olderWorkerLogged = false
+	e.mu.Unlock()
 	var publications []*publication
 	for k, repo := range e.Repos {
-		p, due := e.repository(ctx, lease, repo, k, e.clock().Now(), &reads, &olderWorker)
+		p, due := e.repository(ctx, lease, repo, k, e.clock().Now(), &reads)
 		if p != nil {
 			publications = append(publications, p)
 		}
@@ -216,8 +221,7 @@ func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (S
 // repository judges one repository at now and posts its new runs (publish). It answers the
 // repository's publication, whose patches and end come after every repository's creates, or, where
 // the pass ended before its posts, nil and when the next pass is due (the zero time for none).
-// olderWorker is the pass's mark that a conflict worker of an older release was logged (carry).
-func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo string, order int, now time.Time, reads *publicationReadBudget, olderWorker *bool) (p *publication, due time.Time) {
+func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo string, order int, now time.Time, reads *publicationReadBudget) (p *publication, due time.Time) {
 	log := e.log().With("repository", repo)
 	s, err := e.snapshot(ctx, repo, now)
 	if err != nil {
@@ -315,7 +319,7 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 			log.Warn("dispatch: merge window: mint the worker's contents-read token", "error", err)
 		}
 	}
-	carried := e.carry(workerCtx, repo, fetch, &s, &cost, olderWorker)
+	carried := e.carry(workerCtx, repo, fetch, &s, &cost)
 	w := newWindow(s)
 	answers, asked := e.ask(workerCtx, repo, fetch, w, &cost)
 	cancel()
@@ -420,7 +424,7 @@ func needsCarry(p PullRequest) bool {
 // approval's suffix to Head. Complete ranges prove which merges a historical reviewer saw;
 // the suffix's cleanliness separately decides whether a standing approval can carry.
 func approvalPairs(p PullRequest, base string) []conflicts.ForwardMergePair {
-	if !needsCarry(p) || p.ApprovalReads == nil || p.FirstApproved == "" {
+	if p.ApprovalReads == nil || p.FirstApproved == "" {
 		return nil
 	}
 	var pairs []conflicts.ForwardMergePair
@@ -447,7 +451,7 @@ func approvalPairs(p PullRequest, base string) []conflicts.ForwardMergePair {
 // every new input. It clones the loader's approval slices before applying derived Proof fields.
 // An older worker that omits conflict merges supplies no proof. With no base the
 // worker is asked nothing and the pass is complete, as before the first repository read.
-func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, cost *passCost, olderWorker *bool) bool {
+func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, cost *passCost) bool {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	var pairs []conflicts.ForwardMergePair
 	for i := range s.PullRequests {
@@ -456,9 +460,6 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 			continue
 		}
 		p.Approvals = slices.Clone(p.Approvals)
-		for k := range p.Approvals {
-			p.Approvals[k].Proof = Readiness{}
-		}
 		for _, pair := range approvalPairs(*p, s.BaseSHA) {
 			if !slices.Contains(pairs, pair) {
 				pairs = append(pairs, pair)
@@ -466,7 +467,8 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 		}
 	}
 	if len(pairs) == 0 {
-		// A known base conflict needs no proof and must not evict immutable range answers.
+		// With no worker range to ask, the pass proves from history alone and leaves the memo's
+		// range answers in place.
 		for i := range s.PullRequests {
 			if needsCarry(s.PullRequests[i]) {
 				merges, exact := approvalMerges(s.PullRequests[i], s.BaseSHA, nil)
@@ -496,10 +498,13 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 				continue
 			}
 			if a.ConflictMerges == nil {
-				if !*olderWorker {
-					*olderWorker = true
+				e.mu.Lock()
+				logged := e.olderWorkerLogged
+				e.olderWorkerLogged = true
+				e.mu.Unlock()
+				if !logged {
 					e.log().Warn("dispatch: merge window: an older conflict worker omits approval proof; approval carry is unread",
-						"repository", repo, "worker", e.Worker.URL())
+						"repository", repo, "worker", redact.URL(e.Worker.URL()))
 				}
 				continue
 			}
@@ -516,13 +521,13 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 	maps.DeleteFunc(memo.carries, func(pair conflicts.ForwardMergePair, _ conflicts.ForwardMergeAnswer) bool { return !heads[pair.To] })
 	maps.Copy(memo.carries, carried)
 	mergesByPull := make([][]string, len(s.PullRequests))
-	readByPull := make([]bool, len(s.PullRequests))
+	exactByPull := make([]bool, len(s.PullRequests))
 	var commits []string
 	for i, p := range s.PullRequests {
 		if !needsCarry(p) {
 			continue
 		}
-		mergesByPull[i], readByPull[i] = approvalMerges(p, s.BaseSHA, carried)
+		mergesByPull[i], exactByPull[i] = approvalMerges(p, s.BaseSHA, carried)
 		for _, sha := range mergesByPull[i] {
 			if !slices.Contains(commits, sha) {
 				commits = append(commits, sha)
@@ -534,7 +539,7 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 	for i := range s.PullRequests {
 		p := &s.PullRequests[i]
 		if needsCarry(*p) {
-			proveApprovals(p, mergesByPull[i], readByPull[i], carried, accounts)
+			proveApprovals(p, mergesByPull[i], exactByPull[i], carried, accounts)
 		}
 	}
 	return complete && (cost.carryFailed == 0 || s.BaseSHA == "")
@@ -564,11 +569,11 @@ func approvalMerges(p PullRequest, base string, answers map[conflicts.ForwardMer
 // proveApprovals keeps readiness eligibility separate from independent resolution reads.
 // A stale historical approval can read any merge its commit contains, even when that reviewer
 // made another merge. No ordering or whole-approval-validity gate can discard that read.
-func proveApprovals(p *PullRequest, merges []string, exact bool, answers map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer, accounts map[string]ConflictMerge) {
-	unread := Readiness{Unread: fmt.Sprintf("the approval carry of #%d", p.Number)}
+func proveApprovals(p *PullRequest, merges []string, exact bool, answers map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer, accounts map[string]conflictMerge) {
+	unread := carryUnread(p.Number)
 	coverage := unread
 	if exact || merges != nil {
-		coverage = approvalCoverage(*p, merges, answers, accounts, unread)
+		coverage = approvalCoverage(*p, merges, answers, accounts)
 		if !exact && !coverage.Ready {
 			coverage = unread
 		}
@@ -590,20 +595,25 @@ func proveApprovals(p *PullRequest, merges []string, exact bool, answers map[con
 	}
 }
 
+// carryUnread is the readiness of an approval of pull request number whose carry was not read.
+func carryUnread(number int) Readiness {
+	return Readiness{Unread: fmt.Sprintf("the approval carry of #%d", number)}
+}
+
 // approvalCoverage requires one independent, linked reviewer of each required merge. An unread
 // candidate matters only when it could supply a missing read; a known maker never supplies one.
-func approvalCoverage(p PullRequest, merges []string, answers map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer, accounts map[string]ConflictMerge, unread Readiness) Readiness {
-	coverage := Readiness{Ready: true}
+func approvalCoverage(p PullRequest, merges []string, answers map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer, accounts map[string]conflictMerge) Readiness {
+	unread := false
 	for _, sha := range merges {
 		merge, ok := accounts[sha]
 		if !ok {
-			coverage = unread
+			unread = true
 			continue
 		}
 		var reason string
 		read, missing := false, false
 		for _, a := range p.ApprovalReads {
-			if refused := approvalRefusal([]ConflictMerge{merge}, a); refused != "" {
+			if refused := approvalRefusal(merge, a); refused != "" {
 				if reason == "" {
 					reason = refused
 				}
@@ -627,7 +637,7 @@ func approvalCoverage(p PullRequest, merges []string, answers map[conflicts.Forw
 			continue
 		}
 		if missing {
-			coverage = unread
+			unread = true
 			continue
 		}
 		if reason == "" {
@@ -635,14 +645,17 @@ func approvalCoverage(p PullRequest, merges []string, answers map[conflicts.Forw
 		}
 		return Readiness{Reason: reason}
 	}
-	return coverage
+	if unread {
+		return carryUnread(p.Number)
+	}
+	return Readiness{Ready: true}
 }
 
 // conflictMergeAccounts reads current links at most 50 commits per query. Git objects are
 // immutable, but GitHub's account associations are not. Unchanged completed inputs are skipped
-// before this function runs; a refused query uses the pass's existing retry backoff.
-func (e *Evaluator) conflictMergeAccounts(ctx context.Context, repo, token string, commits []string) (map[string]ConflictMerge, bool) {
-	accounts := make(map[string]ConflictMerge, len(commits))
+// before this function runs; a refused query waits for the pass's retry backoff.
+func (e *Evaluator) conflictMergeAccounts(ctx context.Context, repo, token string, commits []string) (map[string]conflictMerge, bool) {
+	accounts := make(map[string]conflictMerge, len(commits))
 	if len(commits) > 0 && token == "" {
 		return accounts, false
 	}
@@ -656,7 +669,7 @@ func (e *Evaluator) conflictMergeAccounts(ctx context.Context, repo, token strin
 			variables[fmt.Sprintf("oid%d", i)] = sha
 		}
 		query := "query($owner:String!,$name:String!" + declarations.String() + "){repository(owner:$owner,name:$name){" + objects.String() + "}}"
-		body, status, _, err := e.GitHub.GraphQL(ctx, token, query, variables)
+		body, status, header, err := e.GitHub.GraphQL(ctx, token, query, variables)
 		type actor struct {
 			User *struct{ Login string }
 		}
@@ -666,8 +679,8 @@ func (e *Evaluator) conflictMergeAccounts(ctx context.Context, repo, token strin
 			}
 			Errors []json.RawMessage
 		}
-		if err == nil && status != http.StatusOK {
-			err = fmt.Errorf("GitHub answered HTTP %d", status)
+		if err == nil {
+			err = githubapp.CheckResponse(status, header, body)
 		}
 		if err == nil {
 			err = json.Unmarshal(body, &response)
@@ -685,12 +698,12 @@ func (e *Evaluator) conflictMergeAccounts(ctx context.Context, repo, token strin
 				e.log().Warn("dispatch: merge window: GitHub omitted conflict-merge accounts", "repository", repo, "merge", sha)
 				continue
 			}
-			merge := ConflictMerge{Commit: sha, Unlinked: commit.Author == nil || commit.Author.User == nil || commit.Committer == nil || commit.Committer.User == nil}
+			merge := conflictMerge{Commit: sha, Unlinked: commit.Author == nil || commit.Author.User == nil || commit.Committer == nil || commit.Committer.User == nil}
 			if commit.Author != nil && commit.Author.User != nil {
-				merge.Author = normalizedLogin(commit.Author.User.Login)
+				merge.Author = commit.Author.User.Login
 			}
 			if commit.Committer != nil && commit.Committer.User != nil {
-				merge.Committer = normalizedLogin(commit.Committer.User.Login)
+				merge.Committer = commit.Committer.User.Login
 			}
 			accounts[sha] = merge
 		}

@@ -758,11 +758,12 @@ func (h *Harness) Reconcile() {
 }
 
 // refresh does what the reconcile's runner (delivery.WindowReconcile.Run) does on a wake of
-// delivery.MergeWindowRefreshChannel, which a queue move and a submitted approval notify: one
-// WindowReconcile.Refresh, which reads what those events left due, the merge queue's and the
-// writers' reviews of each approval no such read has answered, and nothing else. It is the
-// harness's one call of the reconcile's refresh, which the runner makes under its lease; the
-// harness runs no runner, so its events drive it here.
+// delivery.MergeWindowRefreshChannel, which a queue move, a submitted approval or request for
+// changes and a dismissal notify: one WindowReconcile.Refresh, which reads what those events left
+// due, the merge queue and the writers' reviews of each pull request that holds an approval no
+// such read has answered, or an approval and an approval history an event overtook, and nothing
+// else. It is the harness's one call of the reconcile's refresh, which the runner makes under its
+// lease; the harness runs no runner, so its events drive it here.
 func (h *Harness) refresh() {
 	h.t.Helper()
 	if err := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context()); err != nil {
@@ -1060,12 +1061,8 @@ func (p Pull) node(query string) map[string]any {
 			"nodes": project(p.Approvals, strings.Contains(query, "writersOnly:true"), false)}
 	}
 	if strings.Contains(query, "reviews(first:") {
-		history := p.History
-		if history == nil {
-			history = p.Approvals
-		}
 		_, selection, _ := strings.Cut(strings.Join(strings.Fields(query), ""), "reviews(first:")
-		nodes := project(history, false, strings.Contains(selection, "authorCanPushToRepository"))
+		nodes := project(p.history(), false, strings.Contains(selection, "authorCanPushToRepository"))
 		args, _, _ := strings.Cut(selection, ")")
 		if _, states, filtered := strings.Cut(args, "states:["); filtered {
 			states, _, _ = strings.Cut(states, "]")
@@ -1102,6 +1099,15 @@ func (p Pull) node(query string) map[string]any {
 // write to Repo, the only approval GitHub counts.
 func (p Pull) approved() bool {
 	return slices.ContainsFunc(p.Approvals, func(a Review) bool { return a.WriteAccess && !a.Dismissed && (a.State == "" || a.State == "APPROVED") })
+}
+
+// history is p's approval history as the fake GitHub answers it: History, or Approvals where
+// History is nil.
+func (p Pull) history() []Review {
+	if p.History == nil {
+		return p.Approvals
+	}
+	return p.History
 }
 
 // queueGroupHead is the head of the merge group the fake's queue reports for a pull request queued
@@ -1206,12 +1212,8 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(body.Query, "timelineItems("):
 		number, _ := body.Variables["number"].(float64)
 		p := g.pulls[int(number)]
-		history := p.History
-		if history == nil {
-			history = p.Approvals
-		}
 		nodes := []any{}
-		for _, review := range history {
+		for _, review := range p.history() {
 			if !review.Dismissed {
 				continue
 			}

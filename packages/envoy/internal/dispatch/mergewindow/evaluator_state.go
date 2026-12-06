@@ -139,8 +139,11 @@ func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cac
 	return value, nil
 }
 
-// A memo keeps only the current pass's needed answers. Successful answers survive unrelated
-// wakes; errors other than the deterministic stale-stack result are retried with pass backoff.
+// A memo holds one repository's worker answers at one base, at which an answer never changes.
+// answers keeps only the conflict answers the last pass that asked the worker needed (ask);
+// carries keeps every forward-merge answer whose pair's To is still the head of a pull request of
+// the snapshot (carry). Successful answers survive unrelated wakes; errors other than the
+// deterministic stale-stack result are retried with pass backoff.
 type workerMemo struct {
 	base    string
 	carries map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer

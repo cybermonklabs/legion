@@ -9,11 +9,6 @@ body: |-
 
     When completed attribution names no issue, the window can use the issue whose external link
     names the pull request. Attribution still wins, and an owed link read remains unread.
-
-    A new child whose parent is in the same project follows that parent's lowest-ranked open
-    descendant in the project, walking through done descendants to find open issues below them.
-    With none open, placement follows the parent. Creation preserves every existing rank and
-    manual board move.
 time: 2026-12-06T14:58:15Z
 custom:
     Issue: merge-window-review-evidence

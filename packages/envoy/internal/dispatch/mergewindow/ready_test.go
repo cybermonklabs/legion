@@ -19,7 +19,7 @@ func TestReadyPullRequest(t *testing.T) {
 	approved := PullRequest{Number: 7, Head: head, FactsHead: head, BaseRef: "main", ChecksHead: head, Approvals: []Approval{{Reviewer: "alice", Commit: head, Proof: Readiness{Ready: true}}}}
 	const merge = "1234567890abcdef"
 	madeBy := func(p *PullRequest, author, committer string, unlinked bool) {
-		reason := approvalRefusal([]ConflictMerge{{Commit: merge, Author: author, Committer: committer, Unlinked: unlinked}}, p.Approvals[0])
+		reason := approvalRefusal(conflictMerge{Commit: merge, Author: author, Committer: committer, Unlinked: unlinked}, p.Approvals[0])
 		p.Approvals[0].Proof = Readiness{Ready: reason == "", Reason: reason}
 	}
 	rows := []struct {
