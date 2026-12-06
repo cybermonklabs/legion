@@ -3,65 +3,22 @@
 package mergegroupcancel_test
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/mergegroupcancel"
+	"github.com/sjawhar/envoy/mergegroupcancel/mergegroupcanceltest"
 )
 
-type tableCase struct {
-	Name   string `json:"name"`
-	Mode   string `json:"mode"`
-	Asking struct {
-		ID         int64  `json:"id"`
-		HeadBranch string `json:"headBranch"`
-		HeadSha    string `json:"headSha"`
-	} `json:"asking"`
-	Removed struct {
-		Ref     string `json:"ref"`
-		HeadSha string `json:"headSha"`
-		Reason  string `json:"reason"`
-	} `json:"removed"`
-	Runs []struct {
-		ID           int64     `json:"databaseId"`
-		Event        string    `json:"event"`
-		HeadBranch   string    `json:"headBranch"`
-		HeadSha      string    `json:"headSha"`
-		Status       string    `json:"status"`
-		CreatedAt    time.Time `json:"createdAt"`
-		DisplayTitle string    `json:"displayTitle"`
-		Actor        string    `json:"actor"`
-	} `json:"runs"`
-	Reads   []string `json:"reads"`
-	Merged  []string `json:"merged"`
-	Unknown bool     `json:"unknown"`
-	Cancels []int64  `json:"cancels"`
-}
-
-func readSharedTable(t *testing.T) []tableCase {
+func readSharedTable(t *testing.T) []mergegroupcanceltest.Case {
 	t.Helper()
-	data, err := os.ReadFile("../../../.github/merge-group-cancels.cases.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var table struct {
-		Cases []tableCase `json:"cases"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&table); err != nil {
-		t.Fatal(err)
-	}
-	return table.Cases
+	return mergegroupcanceltest.ReadCases(t, "../../../.github/merge-group-cancels.cases.json")
 }
 
-func sharedTableModes(cases []tableCase) error {
+func sharedTableModes(cases []mergegroupcanceltest.Case) error {
 	names := make(map[string]bool, len(cases))
 	var started, removal bool
 	for _, tc := range cases {
@@ -93,14 +50,14 @@ func TestTheSharedTableHasBothModes(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name  string
-		cases []tableCase
+		cases []mergegroupcanceltest.Case
 		want  string
 	}{
 		{"empty", nil, "no case of the started mode"},
-		{"no started", []tableCase{{Name: "removal: only", Mode: "removal"}}, "no case of the started mode"},
-		{"no removal", []tableCase{{Name: "started: only", Mode: "started"}}, "no case of the removal mode"},
-		{"duplicate name", []tableCase{{Name: "same", Mode: "started"}, {Name: "same", Mode: "removal"}}, "two cases of one name"},
-		{"unknown mode", []tableCase{{Name: "typo", Mode: "removed"}}, "unknown mode"},
+		{"no started", []mergegroupcanceltest.Case{{Name: "removal: only", Mode: "removal"}}, "no case of the started mode"},
+		{"no removal", []mergegroupcanceltest.Case{{Name: "started: only", Mode: "started"}}, "no case of the removal mode"},
+		{"duplicate name", []mergegroupcanceltest.Case{{Name: "same", Mode: "started"}, {Name: "same", Mode: "removal"}}, "two cases of one name"},
+		{"unknown mode", []mergegroupcanceltest.Case{{Name: "typo", Mode: "removed"}}, "unknown mode"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := sharedTableModes(tc.cases)
@@ -142,7 +99,7 @@ func TestEveryCaseOfTheSharedTable(t *testing.T) {
 				var reads [2]mergegroupcancel.Read
 				for i, lines := range tc.Reads {
 					var err error
-					reads[i], err = mergegroupcancel.ParseRead(removed.Ref, lines)
+					reads[i], err = mergegroupcanceltest.ParseRead(removed.Ref, lines)
 					if err != nil {
 						t.Fatalf("read %d: %v", i+1, err)
 					}
@@ -267,11 +224,11 @@ func TestParseReadUsesExactRefsAndTheFirstMatchingTip(t *testing.T) {
 		"later\trefs/heads/" + branch + "\n" +
 		"\tbase\t\trefs/heads/release/next\t\n" +
 		"later\trefs/heads/release/next"
-	got, err := mergegroupcancel.ParseRead(branch, lines)
+	got, err := mergegroupcanceltest.ParseRead(branch, lines)
 	if err != nil || got != (mergegroupcancel.Read{BranchTip: "head", BaseTip: "base"}) {
 		t.Fatalf("ParseRead = %+v, %v; want first exact branch and nested-base tips", got, err)
 	}
-	if _, err := mergegroupcancel.ParseRead("feature/not-a-queue-branch", lines); err == nil {
+	if _, err := mergegroupcanceltest.ParseRead("feature/not-a-queue-branch", lines); err == nil {
 		t.Fatal("ParseRead accepted a non-queue branch")
 	}
 }

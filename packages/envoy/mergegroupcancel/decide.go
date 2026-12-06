@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -79,35 +78,6 @@ var (
 	// jq's \z rejects it.
 	replacementTitle = regexp.MustCompile(`^CI replacement: run ([0-9]+), work [a-z0-9_-]+, attempt [12], head ([0-9a-f]{40})$`)
 )
-
-// ParseRead reads git ls-remote's <sha>\t<ref> lines for removedRef and its base,
-// using the first line naming each exact refs/heads/ ref, as the bash decision
-// does. A missing ref leaves its tip empty. A non-queue removedRef is an error.
-func ParseRead(removedRef, lines string) (Read, error) {
-	branch := queueBranch.FindStringSubmatch(removedRef)
-	if branch == nil {
-		return Read{}, fmt.Errorf("not a gh-readonly-queue/<base>/pr-<n>-<parent sha> branch: %q", removedRef)
-	}
-	removedName, baseName := "refs/heads/"+removedRef, "refs/heads/"+branch[1]
-	var read Read
-	var branchFound, baseFound bool
-	for line := range strings.SplitSeq(lines, "\n") {
-		// IFS=TAB read -r sha ref discards outer tabs and collapses those
-		// between the two fields, but does not strip spaces from either.
-		sha, ref, ok := strings.Cut(strings.Trim(line, "\t"), "\t")
-		if !ok {
-			continue
-		}
-		ref = strings.TrimLeft(ref, "\t")
-		switch {
-		case ref == removedName && !branchFound:
-			read.BranchTip, branchFound = sha, true
-		case ref == baseName && !baseFound:
-			read.BaseTip, baseFound = sha, true
-		}
-	}
-	return read, nil
-}
 
 // DecideStarted cancels unfinished groups of the asking pull request created
 // strictly before the asking run, including valid replacements. The comparison

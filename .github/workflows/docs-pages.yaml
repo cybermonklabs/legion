@@ -318,7 +318,7 @@ on:
       - 'packages/envoy/legiontasks/**'
       - 'packages/envoy/listenerwire/**'
       - 'packages/envoy/listenfd/**'
-      - 'packages/envoy/mergegroupcancel/**'
+      - 'packages/envoy/mergegroupcancel/*'
       - 'packages/envoy/migrationid/**'
       - 'packages/envoy/natsconn/**'
       - 'packages/envoy/natscred/**'
