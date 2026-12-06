@@ -698,7 +698,7 @@ func rewordAsAnEarlierRelease(t *testing.T, service *Service, document string, a
 		t.Fatalf("index the reworded question: %v", err)
 	}
 	if _, err := service.events.Append(ctx, tx, documentAskEvent(owner, document, "ask.edited", SettlementActor,
-		model.NewAskEditEventPayload(ask, previous, SettlementActor, changes))); err != nil {
+		model.NewAskEditEventPayload(ask, previous, SettlementActor, changes, document))); err != nil {
 		t.Fatalf("append the rewording's ask.edited: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1472,7 +1472,7 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		if err := service.events.QueueAppend(b, documentAskEvent(
-			owner, original, eventType, alice, model.NewAskEventPayload(source, model.ReferenceChanges{}),
+			owner, original, eventType, alice, model.NewAskEventPayload(source, model.ReferenceChanges{}, original),
 		), func(model.Event) {}); err != nil {
 			return err
 		}

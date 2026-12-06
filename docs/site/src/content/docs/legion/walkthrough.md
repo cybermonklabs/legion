@@ -64,8 +64,11 @@ links the pull request.
 On the default steps, when the reviewer approves, the architect reads the evidence (the tester's
 handoff, each check of the issue with its latest result, the approval of the head) and accepts the
 change: it posts a comment on the issue, then signs off with the `legion` tool's `sign_off`, which
-moves the issue to `retro`, since the acceptance is the last of the default steps. A change that
-falls short goes back to an earlier step of its task instead. Retro runs next.
+starts the merger and the retro together, since the acceptance is the last of the default steps,
+and sets the issue's status to `retro`. A change that falls short goes back to an earlier step of
+its task instead. The implementer's retro runs beside the merge: it moves no work back and holds
+neither the merge nor the close. An issue whose run started before the retro moved beside the merge
+keeps the retro before the merge.
 
 ## 7. The merge
 

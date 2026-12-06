@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  `GET /api/v1/references/questions` answers a read by a whole id with a sealed `ETag`, and a read
+  that sends it back in `If-None-Match`, alone or among at most 8 entity tags compared weakly,
+  answers `304 Not Modified` with no body from one statement, until a write of something the map
+  is made of: its document, a document its copies are read from, the owner's reply chains, primary
+  spec, copies, removals or node visibility, or the project's access. The tag (`"qm3.…"`) is an
+  AES-256-GCM seal under a key derived from `DISPATCH_SIGNING_KEY`: it opens only for the reader,
+  the source, the build and the `Dispatch-Trees` variant it was sealed for, and keeps opening
+  through a key rotation. A read by an id prefix, a read of `kind=artifact` by a whole id of a
+  document that is not stored or that the reader may not see (it answers `[]` as a document
+  declaring none does), a map holding a copy whose source only its opening line names or whose
+  source ask is missing or on no document, a comment whose reply chain reads another owner's
+  comment or ask, and a refusal carry no `ETag`. An `ask`, `comment` or `message` source whose
+  document the reader may not see answers `404 NOT_FOUND` with no `ETag`.
+  `GET /api/v2/asks?source=` and `GET /api/v1/agents/{session_id}/answers` take no validator.
+  Migration `20261203165018_question_map_revisions` adds the kept revisions the `304` reads: four
+  tables with no foreign key, moved by 23 row triggers on the ten tables a map reads, whose bumps
+  wait on no lock and read and write at most 17 rows each. It reads and rewrites no stored row, and
+  its census answers `0`; the release before neither reads nor writes the tables, and its writes
+  move the revisions all the same, since the triggers are the database's.
+time: 2026-12-03T22:04:05Z
+custom:
+    Issue: question-map-not-modified

@@ -25,9 +25,11 @@
 -- git ls-tree --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
 -- release's tag, lists the migrations it holds, to compare with the versions the store recorded
 -- (select version from schema_version order by version desc). A rollback runs the way back of
--- each migration above 20261201223437_done_by_checks that the store recorded and that release does
--- not hold, newest first, then block A of 20261201223437_done_by_checks for each project, and its
--- block B only where that release does not hold 20261201223437 either. This way back deletes only
+-- each migration that the store recorded and that release does not hold, newest first, whatever
+-- its version (such as 20261201090000_run_retro_beside_merge, below 20261201223437_done_by_checks),
+-- and at the place of 20261201223437_done_by_checks in that order block A of that migration for
+-- each project, and its block B only where that release does not hold 20261201223437 either. This
+-- way back deletes only
 -- this migration's schema_version row, so the roll forward applies this file again: a cleared
 -- snapshot is not restored, and that loses nothing, because the release before reads a stacked
 -- merge as the issue's merge, and that read is the fault this change removes. Each statement runs

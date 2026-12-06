@@ -59,7 +59,7 @@ func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *
 
 	assertHeldForChildren(t, pool, spParent, "while "+spChild+" is open in Dispatch")
 	want := []record.Notice{{Kind: texts.RetroHeld, Issue: spParent, Role: claim.RoleImplementer, Phase: phase.Retro, Hold: "SIGNOFF_CHILD_OPEN",
-		WaitingFor: []string{spChild + " (backlog)"}, StatusNotTakenYet: record.StatusNotTakenYet, EndChildRule: record.EndChildRule}}
+		Before: texts.RetroBeforeRetro, WaitingFor: []string{spChild + " (backlog)"}, StatusNotTakenYet: record.StatusNotTakenYet, EndChildRule: record.EndChildRule}}
 	if got := gateNotices(t, pool, spParent, "retro-held"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the retro-held notices after two passes = %+v, want %+v", got, want)
 	}

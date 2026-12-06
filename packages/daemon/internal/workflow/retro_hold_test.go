@@ -26,7 +26,7 @@ const heldParentChild = "LEGION-209"
 // reason ("A parent is accepted only once no issue beneath it is still in the workflow and not in
 // verifying. ...", and what starts the retro) is the architect's prompt's.
 var heldParentNotice = record.Notice{Kind: texts.RetroHeld, Issue: "LEGION-208", Role: claim.RoleImplementer, Phase: phase.Retro,
-	Hold: signOffChildInWorkflow, WaitingFor: []string{heldParentChild}, StatusNotTakenYet: record.StatusNotTakenYet, EndChildRule: record.EndChildRule}
+	Before: texts.RetroBeforeRetro, Hold: signOffChildInWorkflow, WaitingFor: []string{heldParentChild}, StatusNotTakenYet: record.StatusNotTakenYet, EndChildRule: record.EndChildRule}
 
 // approveReview settles LEGION-208's review round as approved (approvesReviewOf).
 func approveReview(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
@@ -105,6 +105,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 		}
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 		return pool, engine, logged
@@ -281,6 +282,7 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	walksTodaysLine(t, pool, root.Key, root.Generation)
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	approveReview(t, pool, engine)
 	move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
@@ -308,7 +310,7 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 		t.Fatalf("LEGION-208 after its child's leave stands in %s with hold %+v, want held for %s", held.Phase, held.Hold, heldParentNeverReleased)
 	}
 	open := record.Notice{Kind: texts.RetroHeld, Issue: root.Key, Role: claim.RoleImplementer, Phase: phase.Retro, Hold: signOffChildOpen,
-		WaitingFor: []string{heldParentNeverReleased + " (backlog)"}, MovedBack: true, StatusNotTakenYet: record.StatusNotTakenYet, EndChildRule: record.EndChildRule}
+		Before: texts.RetroBeforeRetro, WaitingFor: []string{heldParentNeverReleased + " (backlog)"}, MovedBack: true, StatusNotTakenYet: record.StatusNotTakenYet, EndChildRule: record.EndChildRule}
 	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath, open}) {
 		t.Fatalf("the retro-held notices after the child's leave = %+v, want %+v", got, []record.Notice{beneath, open})
 	}
@@ -333,6 +335,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "acceptance:owner", "reviewer")
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
 		reportsHandoff(t, pool, engine, root.Key, claim.RoleImplementer, 3)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
@@ -384,6 +387,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "acceptance:owner", "reviewer")
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
 		reportsHandoff(t, pool, engine, root.Key, claim.RoleImplementer, 3)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
@@ -411,6 +415,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "acceptance:owner")
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		approveReview(t, pool, engine)
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
@@ -481,6 +486,33 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 	}
 }
 
+// checkerParent is LEGION-208 walking `implementer checker`, after the checker's pass, with
+// heldParentChild in implementing beneath it where child is true, on today's line where todaysLine
+// is true (walksTodaysLine) and else on the line of the retro beside the merge. The deployment
+// defines the checker: a plan of a role the deployment does not define stops its task at that step
+// (stopLostRole).
+func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine) {
+	t.Helper()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
+		t.Fatalf("store the type of the checker: %v", err)
+	}
+	if child {
+		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+	}
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	if todaysLine {
+		walksTodaysLine(t, pool, root.Key, root.Generation)
+	}
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "All clear.")
+	return pool, engine
+}
+
 // A parent whose task's last step is a role the deployment defines, `implementer checker`, passes
 // that step while an issue beneath it is in the workflow, so Legion holds it before its retro. The
 // child's leave starts the retro with the task the pass into the retro would have started it with,
@@ -489,28 +521,7 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 // child, whose pass moves it into its retro at once.
 func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 	t.Parallel()
-	// parent is LEGION-208 walking `implementer checker`, after the checker's pass, with
-	// heldParentChild in implementing beneath it where child is true.
-	parent := func(t *testing.T, child bool) (*pgxpool.Pool, *Engine) {
-		t.Helper()
-		pool := migratedPool(t)
-		engine := deploymentEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
-		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
-			t.Fatalf("store the type of the checker: %v", err)
-		}
-		if child {
-			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-		}
-		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-		stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
-		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
-		stepVerdict(t, pool, engine, root.Key, "checker", "pass", "All clear.")
-		return pool, engine
-	}
-	// The task names the checker's report as fields, with its summary in a block of its own by that
-	// role (task's report_step, report_role, report_verdict and report_summary).
+	// The task gives the checker's report as fields and its summary in its own block.
 	says := []string{"report_step: 2", "report_role: checker", "report_verdict: pass", "All clear."}
 	saysReport := func(task string) bool {
 		for _, line := range says {
@@ -521,14 +532,14 @@ func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 		return true
 	}
 
-	pool, engine := parent(t, false)
+	pool, engine := checkerParent(t, false, true)
 	assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 	control := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro)
 	if len(control) != 1 || !saysReport(control[0].Task) {
 		t.Fatalf("the control's retro starts = %+v, want one whose task says %q", control, says)
 	}
 
-	pool, engine = parent(t, true)
+	pool, engine = checkerParent(t, true, true)
 	if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) {
 		t.Fatalf("LEGION-208 after the checker's pass stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
 	}
@@ -540,5 +551,65 @@ func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 	}
 	if starts[0].Task != control[0].Task {
 		t.Fatalf("the held retro's task = %q, want the task the pass into the retro starts it with: %q", starts[0].Task, control[0].Task)
+	}
+}
+
+// On the line of the retro beside the merge, the same parent, `implementer checker`, passes the
+// checker's step while an issue beneath it is in the workflow, so Legion holds it before its merge
+// and its retro, from merging for its children, and starts neither. The child's leave moves it into
+// merging (StartHeldRetro, through startMove) and starts its merger with the task the pass of the
+// last step would have started it with, which names the checker's report by its step and role,
+// ` Step 2 (checker) reported: pass.` and its summary, read from the checker's row at step 2, and
+// gives the implementer the retro beside it as a task of no phase (RetroRun) with the task the
+// pass gives it (retroBesideMergeTask): the task's steps, the checker last, and no step's report,
+// which the retro reads from Dispatch (standingPart). The control is the same parent with no
+// child, whose pass moves it into merging at once and starts both.
+func TestAHeldMergeNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
+	t.Parallel()
+	// started is the merger's one start of LEGION-208 and the implementer's one start of its retro,
+	// failing the test unless the merger's task names the checker's report and the retro's names
+	// the task's steps and no report.
+	started := func(t *testing.T, pool *pgxpool.Pool, which string) (merger, retro record.SuperviseRequest) {
+		t.Helper()
+		supervises := supervisesSince(t, pool, "LEGION-208", 0)
+		mergers, retros := phaseStartsOf(supervises, phase.Merging), retroStartsOf(supervises)
+		if len(mergers) != 1 || mergers[0].Role != claim.RoleMerger {
+			t.Fatalf("%s: starts of merge = %+v, want the merger's one", which, mergers)
+		}
+		read := readTaskOf(t, mergers[0].Task)
+		if read.fields["report_step"] != "2" || read.fields["report_role"] != "checker" || read.fields["report_verdict"] != "pass" ||
+			!strings.Contains(mergers[0].Task, "All clear.") {
+			t.Fatalf("%s: merger task = %q, want checker's step 2 pass and summary All clear.", which, mergers[0].Task)
+		}
+		if len(retros) != 1 || retros[0].Role != claim.RoleImplementer || retros[0].RetroRun != 1 {
+			t.Fatalf("%s: retro starts = %+v, want implementer's one of run 1", which, retros)
+		}
+		read = readTaskOf(t, retros[0].Task)
+		if read.fields["task"] != "a" || stoodIn(read).steps != "steps[2]: implementer,checker" ||
+			read.fields["retro"] != texts.RetroBesideMerge || read.fields["report_step"] != "" || len(stoodIn(read).reported) != 0 {
+			t.Fatalf("%s: retro task = %q, want task a, steps implementer checker, beside_merge and no report", which, retros[0].Task)
+		}
+		return mergers[0], retros[0]
+	}
+
+	pool, engine := checkerParent(t, false, false)
+	assertWalksAt(t, pool, engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+	controlMerger, controlRetro := started(t, pool, "the control")
+
+	pool, engine = checkerParent(t, true, false)
+	if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) || held.Hold.From != phase.Merging {
+		t.Fatalf("LEGION-208 after the checker's pass stands in %s with hold %+v, want held from merging for its children", held.Phase, held.Hold)
+	}
+	if supervises := supervisesSince(t, pool, "LEGION-208", 0); len(phaseStartsOf(supervises, phase.Merging)) != 0 || len(retroStartsOf(supervises)) != 0 {
+		t.Fatalf("the hold wrote the supervise rows %+v, want no start of the merger and none of the retro", supervises)
+	}
+	childLeavesDone(t, pool, engine)
+	assertWalksAt(t, pool, engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+	merger, retro := started(t, pool, "the held parent's release")
+	if merger.Task != controlMerger.Task {
+		t.Fatalf("the held merger's task = %q, want the task the pass into merging starts it with: %q", merger.Task, controlMerger.Task)
+	}
+	if retro.Task != controlRetro.Task {
+		t.Fatalf("the held parent's retro's task = %q, want the task the pass into merging gives it: %q", retro.Task, controlRetro.Task)
 	}
 }

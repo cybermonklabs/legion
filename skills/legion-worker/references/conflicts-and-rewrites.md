@@ -48,7 +48,7 @@ The issue stands in `merging`.
 A check the base requires has no green result on the head, since GitHub runs no check on a conflicting head.
 The base requires a pull request to be current with it.
 The daemon could not read the base's rules.
-Where every step of the task has run, in `retro` or in `accepting` with no step of its task after it, the conflict waits for the merger.
+Where every step of the task has run, in `accepting` with no step of its task after it, or in `retro` on a run that started before this release, which keeps the retro before the merge, the conflict waits for the merger.
 
 - Before `merging` the implementer gets a merge-forward message on its role topic, and in `merging` the merger does.
   Merge the base forward in `$LEGION_WORKSPACE`, the one workspace every role of the issue but the reviewer shares, as *Reintegrating the base* says, and push the issue branch, with no handoff and no completion for the merge.

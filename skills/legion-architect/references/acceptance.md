@@ -6,7 +6,7 @@ Where it says to ask a person, a child's own architect sends the question to the
 ## Retro's result
 
 Retro's output is in `skill://legion-retro`, steps 3 to 5.
-When it reports it cannot compute, read or write the pull request body, it is still in its phase:
+When it reports it cannot compute, read or write the pull request body, it has not completed:
 answer it on its role topic from the deployment instructions, or open a `dispatch ask` naming the missing instruction.
 
 ## Accepting
@@ -63,7 +63,7 @@ If the pull request merged before its last round, move nothing back. Once the ch
 
 ## After your sign-off
 
-The steps after your acceptance in the task run, then retro, then the merger merges the last step's head under the repository's rules; you start none of it.
+The task's steps after your acceptance run, then the merger merges the last step's head under the repository's rules, the retro beside it (before it on a run from before this release) moving no work back; you start none of it.
 A person's request after your sign-off is a requirement of this issue: the role that holds the phase makes the `request_backward_move`.
 When the merger reports:
 
@@ -88,12 +88,12 @@ When the merger reports:
 A head that conflicts with its base keeps its issue's phase.
 Until the task's last step has run, the daemon asks the implementer to merge the base forward only when the next step needs a mergeable head (*The daemon's ask* in `skill://legion-worker/references/conflicts-and-rewrites.md`).
 A conflict it does not act on yet is recorded: the task's steps go on at that head, and a reviewer step's approval of it ends its review round.
-Once every step has run, in `retro` or in `accepting` with no step after yours, the conflict waits, so accept the head as any other; once the issue enters `merging` the daemon asks the merger to merge the base forward,
+Once only your step is left, in `accepting`, the conflict waits: accept the head as any other; once the issue enters `merging` the daemon asks the merger to merge the base forward,
 and a check the base's newer code breaks is the merger's to fix in that merge too.
 When it asks, the daemon tells you once by `checks-red`, naming the phase the issue stays in, the role asked, the head, the base and why; in `implementing` no notice comes.
 You start nothing for the merge.
 
-A forward merge after the reviewer's approval asks no new review: in `accepting`, read the head it left and sign it off with no wait for a new approval, and the merger merges that head once the checks the repository requires pass.
+A forward merge after the reviewer's approval asks no new review: in `accepting`, read the head it left and sign it off, and the merger merges that head once the checks the repository requires pass.
 A reviewer step after yours reviews the new head when it runs.
 
 ## A review thread GitHub will not resolve

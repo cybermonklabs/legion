@@ -399,7 +399,7 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 	}
 	firstChildren := ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open})
 	awaiting := awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open})
-	retro := retroHeldNotice(cwParent, held, false)
+	retro := retroHeldNotice(cwParent, held, false, phase.Retro)
 	keys := func(children []texts.OpenChildFacts) []string {
 		var named []string
 		for _, child := range children {
@@ -542,7 +542,8 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 // The counts of a held move run as they run today (R10): a move back counts the implementer's pass
 // and its pair, while no hook of the deployment fires, since no role of the parent has a phase to
 // hear it; the same move with no child open fires the hook. A request for changes counts its
-// round, and the cap's message names the parent as waiting on its children.
+// round, and the cap's message names the parent as waiting on its children and the agents it
+// prompted, each of whom gets the cap's prompt.
 func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 	t.Parallel()
 	hooked := New(record.NewStore(), Config{
@@ -594,7 +595,8 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 			t.Fatalf("rounds = %d, want the request for changes counted", implementer.Rounds)
 		}
 		posted := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. " + cwParent +
-			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)."
+			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)." +
+			capPromptedOnDefault
 		if bodies := messageBodies(t, pool); len(bodies) != 1 || bodies[0] != posted {
 			t.Fatalf("messages = %q, want the cap's %q", bodies, posted)
 		}
@@ -602,6 +604,7 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 			told[0].ConflictRounds == nil || *told[0].ConflictRounds != 0 || len(told[0].Children) != 1 || told[0].Children[0].Key != cwChild || told[0].Children[0].Status != "todo" {
 			t.Fatalf("pr-blocked notices = %+v, want one at cap 3, 3 counted and no conflict round, naming the open child %s (todo)", told, cwChild)
 		}
+		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, defaultCapPrompt(t, cwParent), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer))
 		if held := storedIssue(t, pool, cwParent).ChildrenWait; held == nil || !strings.Contains(held.Reason, "a review asked for changes, while these Dispatch children") ||
 			strings.Contains(held.Reason, "rename the widget") {
 			t.Fatalf("the held start = %+v, want its reason to name the review and hold none of its words", held)

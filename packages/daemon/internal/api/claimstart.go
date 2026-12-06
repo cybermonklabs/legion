@@ -135,7 +135,7 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	if !works {
 		return 0, "", nil, false
 	}
-	working := recorded.WorkingPhase()
+	working := record.StandsAt(*recorded)
 	if heldOfRole {
 		working = held.From
 	}
@@ -176,8 +176,8 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	return http.StatusAccepted, "", nil, true
 }
 
-// worksPhase says whether role works a step of recorded at the phase it works
-// (record.Issue.WorkingPhase), by the workflow's rule (record.WorksAt): a running step of the
+// worksPhase says whether role works a step of recorded at the phase it stands at
+// (record.StandsAt), by the workflow's rule (record.WorksAt): a running step of the
 // role stands there, held or not (record.Issue.RunsAt), or the issue is held there for its stopped
 // task and the step the stop ended is the role's (record.Store.StoppedStep). The stop's step is
 // read in a short read-only transaction of its own, and only for an issue held for its stopped
@@ -187,7 +187,7 @@ func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role cl
 	if recorded == nil {
 		return false, nil
 	}
-	if recorded.RunsAt(recorded.WorkingPhase(), role) {
+	if recorded.RunsAt(record.StandsAt(*recorded), role) {
 		return true, nil
 	}
 	if !record.HeldFor(*recorded, record.HoldTaskStopped) {
@@ -196,7 +196,7 @@ func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role cl
 	var works bool
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		works, err = record.WorksAt(ctx, s.records, tx, *recorded, recorded.WorkingPhase(), role)
+		works, err = record.WorksAt(ctx, s.records, tx, *recorded, record.StandsAt(*recorded), role)
 		return err
 	})
 	return works, err

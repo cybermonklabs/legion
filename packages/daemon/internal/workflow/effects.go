@@ -869,7 +869,7 @@ func placeWords(place record.TaskPlace) string {
 // startStandingStep starts the step s's copy stands in on s's walk (standingStep), under the agent
 // that step names (startNamedStep), and nothing where it stands in no step: the start of a step no
 // phase worker's start begins, accepting's (start) and a merge GitHub has already made
-// (transition).
+// (startMove).
 func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 	step, ok := standingStep(s.walk, s.issue)
 	if !ok {
@@ -1872,12 +1872,11 @@ type StuckRound struct {
 // RestartedByTodo or RestartedByPlan), and for a later version of the owner's plan that version
 // (PlanVersion) and the stopped tasks it changed (StoppedTasks).
 //
-// A merger started in merging at the head a merge forward left (mergedForwardHead) is told the
-// base that merge brought forward (merged_forward) and that head (landed); what the merger does
-// with that head is its prompt's (go/merger.md). The merger's task is built at retro's completion,
-// the one move into merging, and at the retry of a held merging (retryPhase); each reads the pull
-// request in its own transaction, so pr says what
-// the record holds.
+// A merger started in merging at the head a merge forward left (mergedForwardHead) is told
+// the base (merged_forward) and head (landed); its prompt gives its steps. The merger's task
+// is built at the move into merging (retro's completion or the last step's pass beside the
+// retro), at the release of a parent held before its merge and retro (StartHeldRetro), and
+// at the retry of held merging (retryPhase). Each reads pr in its transaction.
 //
 // The retro of an issue whose own pull request merged before its retro sends its findings as the
 // retro after a close does (retroAfterCloseTask, R2 of dispatch://INFRA-5602): its work is on the base
@@ -2199,7 +2198,7 @@ func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 // HeldNotice is the notice of issue's hold as its architect answers one, with a retry or an
-// escalation: the phase the hold came from, the role that works it, and the hold's reason word. The
+// escalation: the phase it stands at (record.StandsAt), the role that works it, and the hold's reason word. The
 // role is the one the hold keeps at that phase (heldStepRole: the issue's running step held there,
 // the first in task id order; where its hold is its stopped task's, the step the stop ended, read in
 // tx on s from the plan rows, since a stopped task's step is no running step; and where no step
@@ -2210,7 +2209,7 @@ func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.I
 func HeldNotice(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (texts.HeldRecord, error) {
 	role, err := heldStepRole(ctx, s, tx, issue)
 	return texts.HeldRecord{NoticeHead: texts.NoticeHead{Kind: texts.Held, Issue: issue.Key}, Role: role,
-		Phase: issue.Hold.From, Hold: texts.HoldCarried, Reason: string(issue.Hold.Reason)}, err
+		Phase: record.StandsAt(issue), Hold: texts.HoldCarried, Reason: string(issue.Hold.Reason)}, err
 }
 
 // ChildReenteredNotice is the notice the architect above a re-entered child is told, whichever path

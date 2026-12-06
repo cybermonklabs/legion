@@ -16,7 +16,7 @@ A part must not need your task. A part must not need a part of a different task.
 
 A part can need a task of the top level only when the need does not change the merge of that task. The need does not change the merge when that task says `merges="true"`, or when a different task already needs that task. A task of the top level that no task needs merges by itself. Your need would stop that merge. The owner of the issue decides which task merges.
 
-Add, change or remove a part only when your task is at its parts or is stopped. Do not add, change or remove a part when your task is reported, at its retro, at its merge, or done. The daemon does not take a change at those times. `read_record` shows the state of your task.
+Add, change or remove a part only when your task is at its parts or is stopped. Do not add, change or remove a part when your task is reported, at its merge or its retro (which a run that started before this release keeps before the merge), or done. The daemon does not take a change at those times. `read_record` shows the state of your task.
 
 The text above gives the architect of a tree these operations. They are not yours:
 

@@ -243,6 +243,10 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			PullRequest: "sjawhar/legion#42", Prompt: "Read the reviewer's thread before you write anything."},
 		HookPrompt{Hook: "slow-review", Role: claim.RoleReviewer, From: phase.Accepting, To: phase.Reviewing,
 			Count: 2, Counts: map[string]int{"accepting-reviewing": 2}, Prompt: "Say what the round missed."},
+		CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", Issue: "LEGION-208", Task: "default", Cap: 3, Counted: 3,
+			Agents: []texts.CapPromptAgent{{Role: claim.RoleReviewer, Topic: "notifications.role.legion-legion-legion-208-reviewer"}}},
+		// A cap prompt an earlier release queued.
+		CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", Body: "Task default of LEGION-208 reached review_round_cap=3."},
 		UpdateAsk{Role: claim.RoleTester, Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Images: []string{"3f6a0b2c9d1e"},
 			Settings: []string{"LEGION_MODEL", "LEGION_TOKEN"}, EndsAt: now.Add(time.Hour)},
 		// A round over a drift that breaks the pod, whose ask promises no keep.
@@ -485,7 +489,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	every := []OutboxKind{OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch,
-		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk,
+		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
@@ -540,6 +544,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindSupervise:  "op start",
 		OutboxKindNotice:     "every row",
 		OutboxKindHookPrompt: "every row",
+		// The review round cap's prompt goes to one agent of a task and wakes a released one, as a
+		// hook prompt does.
+		OutboxKindCapPrompt: "every row",
 		// A phase-ended message goes to one role of the issue and wakes a released one, as a hook
 		// prompt does (dispatch://INFRA-3320).
 		OutboxKindPhaseEnded:        "every row",
@@ -862,6 +869,10 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a hook prompt that counted nothing", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Prompt: "Read the thread."}, reason: "its count is one or more"},
 		{name: "a hook prompt counting backward", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Count: -1, Prompt: "Read the thread."}, reason: "its count is one or more"},
 		{name: "a hook prompt with no words", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Count: 1}, reason: "carries the hook's own words"},
+		{name: "a cap prompt to an architect", payload: CapPrompt{Role: claim.RoleArchitect, Claim: "legion-legion-legion-208-architect", Body: "Agree on one list."}, reason: "never to an architect"},
+		{name: "a cap prompt to the claim of another issue", payload: CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-209-reviewer", Body: "Agree on one list."}, reason: "names the claim of an agent of LEGION-208"},
+		{name: "a cap prompt to no claim", payload: CapPrompt{Role: claim.RoleReviewer, Body: "Agree on one list."}, reason: "names the claim of an agent of LEGION-208"},
+		{name: "a cap prompt with neither facts nor earlier words", payload: CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer"}, reason: "carries its issue, task, cap, counted rounds and agents"},
 		{name: "an update ask to no role", payload: UpdateAsk{Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "Push your work."}, reason: `"" is no role`},
 		{name: "an update ask to the controller", payload: UpdateAsk{Role: claim.RoleController, Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "Push your work."}, reason: `"controller" is no role`},
 		{name: "an update ask with no round", payload: UpdateAsk{Role: claim.RoleImplementer, Pod: "9d3f0c7a", Text: "Push your work."}, reason: "names the round it asks for"},
@@ -1947,12 +1958,19 @@ func TestAnOutboxRowOfAKindOffTheListIsRefused(t *testing.T) {
 func TestARowAnOlderDaemonQueuedStillDecodes(t *testing.T) {
 	at := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	kept := &KeptDecisions{Decisions: []DecisionMark{{Ref: "dispatch://LEGION-208/ask/a1", At: at, Issue: "LEGION-208", Decision: DecisionAskAnswered, Actor: "user:alice"}}}
+	const retroHeld = "LEGION-208 passed its last step, and Legion holds it before its merge and its retro while these issues beneath it are still in the workflow: LEGION-209."
 	for _, tc := range []struct {
 		name    string
 		kind    OutboxKind
 		payload string
 		want    OutboxPayload
 	}{
+		{"a retro-held notice with no before field", OutboxKindNotice,
+			fmt.Sprintf(`{"kind":"retro-held","role":"implementer","phase":"retro","reason":%q}`, retroHeld),
+			Notice{Kind: texts.RetroHeld, Role: claim.RoleImplementer, Phase: phase.Retro, Reason: retroHeld}},
+		{"a cap prompt with its earlier body alone", OutboxKindCapPrompt,
+			`{"role":"reviewer","claim":"legion-legion-legion-208-reviewer","body":"Task default of LEGION-208 reached review_round_cap=3."}`,
+			CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", Body: "Task default of LEGION-208 reached review_round_cap=3."}},
 		{"a phase-finished notice of a move back", OutboxKindNotice,
 			`{"kind":"phase-finished","role":"tester","phase":"testing","reason":"moved back to implementing by the tester: the suite fails against main at c0de"}`,
 			Notice{Kind: texts.PhaseFinished, Role: claim.RoleTester, Phase: phase.Testing, Reason: "moved back to implementing by the tester: the suite fails against main at c0de"}},

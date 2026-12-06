@@ -161,7 +161,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		// beside the board's move: the issues the retro waits for. The architect's rules for
 		// ending a child stay in the architect's retro-held notice, which this text is not.
 		why := root.Key + " waits before its retro while these issues beneath it are still in the workflow: " + heldBeneath + ". " + retroHeldStarts
-		if notice := retroHeldNotice(root.Key, heldBy(signOffChildInWorkflow, []string{heldBeneath}), false); notice.EndChildRule != record.EndChildRule || notice.StatusNotTakenYet != record.StatusNotTakenYet ||
+		if notice := retroHeldNotice(root.Key, heldBy(signOffChildInWorkflow, []string{heldBeneath}), false, phase.Retro); notice.EndChildRule != record.EndChildRule || notice.StatusNotTakenYet != record.StatusNotTakenYet ||
 			strings.Contains(why, record.EndChildRule) || strings.Contains(why, record.StatusNotTakenYet) {
 			t.Fatalf("the architect's retro-held notice = %+v, want it carrying the rules for ending a child and the sentence on a status not taken yet, which the person's text %q does not", notice, why)
 		}
@@ -418,6 +418,7 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 				stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+				walksTodaysLine(t, pool, root.Key, root.Generation)
 				move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 				approveReview(t, pool, engine)
 				held := issueOf(t, pool, engine, root.Key)

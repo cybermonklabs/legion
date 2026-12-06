@@ -121,8 +121,9 @@ func wantOwnersText(t *testing.T, who string, read readTask, text string) {
 // task composes, the task's text in the task_text block. In this walk, the reviewer's two round
 // sentences follow that block, and the reviewer of the task `implementer reviewer` reads the
 // implementer's report. The retro and the merger, which run no step, are told the task and its
-// steps, and read the runs of the steps from Dispatch. The retro is told the task's text last too,
-// as a step is, and the merger is told none.
+// steps, and read the runs from Dispatch. The review's approval starts merger and retro
+// together, the latter as a task of no phase. The retro holds the task's text last too,
+// as a step does, and the merger is told none.
 func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -171,12 +172,11 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	retro := readTaskOf(t, lastStart(t, pool, root.Key, claim.RoleImplementer))
 	wantStood(t, "retro", retro, ofTask)
-	if retro.fields["phase"] != string(phase.Retro) {
-		t.Fatalf("the retro's task names %v, want retro", retro.fields)
+	if retro.fields["phase"] != string(phase.Retro) || retro.fields["retro"] != texts.RetroBesideMerge {
+		t.Fatalf("the retro's task names %v, want retro beside the merge", retro.fields)
 	}
 	wantOwnersText(t, "retro", retro, text)
 
-	move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 	merger := readTaskOf(t, lastStart(t, pool, root.Key, claim.RoleMerger))
 	wantStood(t, "merger", merger, ofTask)
 	if merger.fields["phase"] != string(phase.Merging) || len(merger.blocks) != 0 {

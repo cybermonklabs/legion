@@ -101,8 +101,8 @@ const (
 // written on the held issue, or a later version of the owner's plan), and, for a plan, that
 // version (PlanVersion) and the stopped tasks it changed (StoppedTasks). An issue whose spec is a
 // view on an ancestor's requirement blocks names that ancestor (ViewOf). A retro of an issue whose
-// pull request merged, and the retro after an issue's close (Closed), name the role topic of the
-// tree root's architect, where a requirement the retro finds unmet goes (FindingsTo). The return
+// pull request merged, and each retro of no phase (Retro), name the role topic of the tree
+// root's architect, where a requirement the retro finds unmet goes (FindingsTo). The return
 // of an issue out of awaiting_children, where it waited on open children, names the start the
 // wait held (HeldStart) and why it was held (HeldReason: the daemon's own sentence of the cause
 // and the open children, with no word of any author's), and gives the words behind that cause, a
@@ -133,7 +133,8 @@ type PhaseAssignmentRecord struct {
 	Phase  phase.Phase `json:"phase"`
 	ViewOf string      `json:"view_of,omitempty"`
 	Standing
-	Closed               bool              `json:"closed,omitempty"`
+	Retro                string            `json:"retro,omitempty"`
+	Closer               string            `json:"closer,omitempty"`
 	FindingsTo           string            `json:"findings_to,omitempty"`
 	HandoffPhase         string            `json:"handoff_phase,omitempty"`
 	HandoffVersion       int               `json:"handoff_version,omitempty"`
@@ -175,6 +176,18 @@ type PhaseAssignmentRecord struct {
 	ReportSummary        *Words            `json:"report_summary"`
 	TaskText             *Words            `json:"task_text"`
 }
+
+// Retro is the case of a retro of no phase (PhaseAssignmentRecord.Retro). Closer names who
+// can close an issue whose pull request merged into another issue's branch, and is set only
+// for RetroMergedIntoBranch. The worker prompt gives each case's steps.
+const (
+	RetroAfterClose              = "after_close"
+	RetroBesideMerge             = "beside_merge"
+	RetroMergedBeforeMerge       = "merged_before_merge"
+	RetroMergedIntoBranch        = "merged_into_branch"
+	RetroCloserPerson            = "person"
+	RetroCloserPersonOrArchitect = "person_or_architect"
+)
 
 // ChangeReason is one reason of a next change, or one defect a return carried, as a phase
 // assignment names it (PhaseAssignmentRecord.CarriedDefects, ChangeReasons): its id, its kind (a

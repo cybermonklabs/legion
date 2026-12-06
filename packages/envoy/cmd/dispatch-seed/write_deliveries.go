@@ -550,16 +550,23 @@ func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEve
 // Replies row on its thread read after the write (events.ThreadLogins): model.AskAnsweredEventPayload
 // for an answer, with no answer replaced, and model.AskEventPayload for a decline.
 func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) (any, error) {
-	var project, slug, name *string
+	var project, slug, name, scope *string
 	var primary *bool
+	// The ask's scope beside its row (refs.AskScopeColumn), the question map document its event
+	// names, as the routes read it with the row the transition holds (api's readAskForTransition).
 	ask, err := docs.ScanAsk(tx.QueryRow(ctx, `
-		select `+docs.AskColumns+`, aa.project_key, aa.slug, aa.name, aa.is_primary
+		select `+docs.AskColumns+`, aa.project_key, aa.slug, aa.name, aa.is_primary, `+refs.AskScopeColumn("a", "sp")+`::text
 		from asks a
 		left join artifacts aa on aa.id = `+store.CastableUUID(`a.anchor->>'artifact_id'`)+`
+		`+refs.AskScopeJoin("a", "sp")+`
 		where a.id = $1
-	`, id), &project, &slug, &name, &primary)
+	`, id), &project, &slug, &name, &primary, &scope)
 	if err != nil {
 		return nil, fmt.Errorf("read ask %s: %w", id, err)
+	}
+	scopeArtifactID := ""
+	if scope != nil {
+		scopeArtifactID = *scope
 	}
 	if ask.State != "open" {
 		return nil, fmt.Errorf("ask %s is %s, and a delivery answers or declines an open ask", id, ask.State)
@@ -592,7 +599,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 		if err := indexAskParts(ctx, tx, ask, refs.AskPartsAt(ask)); err != nil {
 			return nil, err
 		}
-		payload := model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{})}
+		payload := model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, scopeArtifactID)}
 		if payload.ThreadLogins, err = events.ThreadLogins(ctx, tx, id); err != nil {
 			return nil, err
 		}
@@ -610,7 +617,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 			return nil, fmt.Errorf("decline ask %s: %w", id, err)
 		}
 		ask.State, ask.Resolution = "resolved", &resolution
-		payload := model.NewAskEventPayload(ask, model.ReferenceChanges{})
+		payload := model.NewAskEventPayload(ask, model.ReferenceChanges{}, scopeArtifactID)
 		if payload.ThreadLogins, err = events.ThreadLogins(ctx, tx, id); err != nil {
 			return nil, err
 		}

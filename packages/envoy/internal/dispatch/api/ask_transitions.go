@@ -624,7 +624,7 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, actor model.Actor, transition askTransition) (model.Ask, []*model.Event, error) {
 	// What the transition states on the ask's node waits for its event, queued below.
 	var held graphstore.Uncaused
-	ask, err := s.transitionAskTx(ctx, tx, ledger, id, transition, &held)
+	ask, scope, err := s.transitionAskTx(ctx, tx, ledger, id, transition, &held)
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
@@ -641,7 +641,7 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
-	base := model.NewAskEventPayload(ask, changes)
+	base := model.NewAskEventPayload(ask, changes, scope)
 	payload := any(base)
 	if transition.Payload != nil {
 		payload = transition.Payload(base)
@@ -674,39 +674,42 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 }
 
 // transitionAskTx reads an open ask under its owner's lock and applies a transition inside the
-// caller's transaction, leaving in held what it states on the ask's node; it appends no event.
-func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, error) {
+// caller's transaction, leaving in held what it states on the ask's node; it appends no event. It
+// answers the ask's scope at the write beside it (readAskForTransition), which the transition's
+// event names.
+func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, string, error) {
 	unlockedAsk, err := s.loadAsk(ctx, tx, id)
 	if err != nil {
-		return model.Ask{}, err
+		return model.Ask{}, "", err
 	}
 	if err := s.requireOpenOwner(ctx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
-		return model.Ask{}, err
+		return model.Ask{}, "", err
 	}
-	ask, err := s.readAskForTransition(ctx, tx, id)
+	ask, scope, err := s.readAskForTransition(ctx, tx, id)
 	if err != nil {
-		return model.Ask{}, err
+		return model.Ask{}, "", err
 	}
 	switch ask.State {
 	case "open":
 		if transition.ReplacesAnswer != nil {
-			return model.Ask{}, errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
+			return model.Ask{}, "", errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
 		}
 	case "answered":
 		switch {
 		case transition.EventType != "ask.answered":
-			return model.Ask{}, errorf(apicode.AskAnswered, "ask is already answered")
+			return model.Ask{}, "", errorf(apicode.AskAnswered, "ask is already answered")
 		case transition.ReplacesAnswer == nil:
 			// A first answer to an ask someone answered first.
-			return model.Ask{}, errorf(apicode.AskClosed, "ask is already answered")
+			return model.Ask{}, "", errorf(apicode.AskClosed, "ask is already answered")
 		}
 		// A change to the current answer, which Apply checks is the answer the human reviewed.
 	case "resolved":
-		return model.Ask{}, errorf(apicode.AskResolved, "ask is already resolved")
+		return model.Ask{}, "", errorf(apicode.AskResolved, "ask is already resolved")
 	default:
-		return model.Ask{}, errorf(apicode.AskStateInvalid, "ask has an invalid state")
+		return model.Ask{}, "", errorf(apicode.AskStateInvalid, "ask has an invalid state")
 	}
-	return transition.Apply(ctx, tx, ledger, ask, held)
+	applied, err := transition.Apply(ctx, tx, ledger, ask, held)
+	return applied, scope, err
 }
 func selectedOptions(options []model.AskOption, selected []string) bool {
 	labels := make(map[string]struct{}, len(options))

@@ -98,7 +98,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	ask, err := s.readAskForTransition(r.Context(), tx, askID)
+	ask, scope, err := s.readAskForTransition(r.Context(), tx, askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -150,7 +150,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	ask.AskedOfBy = &handedOnBy
 	ask.AskedOfAt = &handedOnAt
 
-	payload := model.NewAskEventPayload(ask, model.ReferenceChanges{})
+	payload := model.NewAskEventPayload(ask, model.ReferenceChanges{}, scope)
 	// The two people the hand-on moved, as an assignee move names them (api/issue_patch.go):
 	// the Inbox lists an open ask under the person it waits on, so this write takes it out of
 	// one person's list and puts it into the other's, and no other reader's rows move. That is

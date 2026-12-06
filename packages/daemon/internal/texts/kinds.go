@@ -113,6 +113,7 @@ const (
 	ApprovedRoundStuck    Kind = "approved-round-stuck"
 	MemoryKill            Kind = "memory-kill"
 	HookPrompt            Kind = "hook-prompt"
+	CapPrompt             Kind = "cap-prompt"
 	UpdateAsk             Kind = "update-ask"
 	MergeQueueRemoval     Kind = "merge-queue-removal"
 	MergeForwardAsk       Kind = "merge-forward-ask"
@@ -223,6 +224,7 @@ var list = []Entry{
 	{Kind: ApprovedRoundStuck, Form: RoleMessage, Record: ApprovedRoundStuckRecord{}, Readers: toReviewer},
 	{Kind: MemoryKill, Form: RoleMessage, Record: MemoryKillRecord{}, Readers: toPodRoles},
 	{Kind: HookPrompt, Form: RoleMessage, Record: HookPromptRecord{}, Readers: toPhaseWorkers},
+	{Kind: CapPrompt, Form: RoleMessage, Record: CapPromptRecord{}, Readers: toTaskAgents},
 	{Kind: UpdateAsk, Form: RoleMessage, Record: UpdateAskRecord{}, Readers: toPodRoles},
 	{Kind: MergeQueueRemoval, Form: RoleMessage, Record: MergeQueueRemovalRecord{}, Readers: toMerger},
 	{Kind: MergeForwardAsk, Form: RoleMessage, Record: MergeForwardAskRecord{}, Readers: toMergeForwardAskers},

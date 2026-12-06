@@ -160,7 +160,7 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 4 || conflicts != 1 {
 		t.Fatalf("rounds = %d of which %d conflict rounds, want 4 and the same 1: the round at the merged head is counted", rounds, conflicts)
 	}
-	want := "Issue reached review_round_cap=3: 3 rounds counted, 1 conflict rounds not counted."
+	want := "Issue reached review_round_cap=3: 3 rounds counted, 1 conflict rounds not counted." + capPromptedOnDefault
 	messages, blocked := capPosts(t, pool)
 	if len(messages) != 1 || messages[0] != want || blocked != 1 {
 		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message %q and one notice", messages, blocked, want)

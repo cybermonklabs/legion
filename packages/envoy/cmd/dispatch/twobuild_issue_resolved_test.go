@@ -149,7 +149,7 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	requireIssueResolvedEqualTheWalk(t, builds, fmt.Sprintf("the previous build makes %d issues under %s and %s", seeded, c, d))
 
 	// The fill, over issues the table holds nothing of, while the previous build writes.
-	emptyForTheFill(t, builds, "issue_resolved", "issue_resolved_fill", graphcensus.CensusIssueResolved)
+	emptyForTheFill(t, builds, "issue_resolved", []string{"issue_resolved_fill"}, graphcensus.CensusIssueResolved)
 	fillWhilePreviousWrites(t, builds, previous, []sourceWrite{
 		patchIssue(a, map[string]any{"priority": 1}),
 		moveUnder(d, c),
@@ -158,7 +158,7 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 		moveUnder(d, ""),
 		patchIssue(b, map[string]any{"components": map[string]any{"mode": "inherit"}}),
 		patchIssue(a, map[string]any{"priority": 2}),
-	}, older, olderID, "issue_resolved_fill", issueResolvedFillDone)
+	}, older, olderID, []string{"issue_resolved_fill"}, issueResolvedFillDone)
 	requireIssueResolvedEqualTheWalk(t, builds, "the fill, while the previous build wrote")
 	for _, path := range []string{listing, paged} {
 		if read := readStoredAndWalked(t, resolved, walking, path, "the fill"); read.stored != read.walked {

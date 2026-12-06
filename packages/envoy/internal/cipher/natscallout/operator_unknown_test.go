@@ -114,6 +114,8 @@ func tE3Rows(t *testing.T, now time.Time, a *session) []tE3Row {
 		{"measure", serviceRequest("measure-token"), Decision{Name: "measure/" + measureAccount, Grant: natsgrant.Measure(), Expires: now.Add(time.Hour)}, ""},
 		{"jsread", serviceRequest("jsread-token"), Decision{Name: "jsread/" + jsreadAccount, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour)}, ""},
 		{"stepdown", stepDownRequest("stepdown-token"), Decision{Name: "stepdown/" + stepdownAccount, Grant: natsgrant.StepDown(), Expires: now.Add(time.Hour)}, ""},
+		{"ossv-find", serviceRequest("ossv-find-token"), Decision{Name: "ossv-find/" + ossvFindAccount, Grant: natsgrant.OSSVFind(), Expires: now.Add(time.Hour)}, ""},
+		{"ossv-find-consumers", serviceRequest("ossv-find-consumers-token"), Decision{Name: "ossv-find-consumers/" + ossvFindConsumersAccount, Grant: natsgrant.OSSVFindConsumers(), Expires: now.Add(time.Hour)}, ""},
 		{"no credential", Request{UserNkey: "UUSER", ServerID: "NSERVER"}, Decision{}, labelNoCredential},
 		{"an unlisted service", serviceRequest("unlisted-token"), Decision{}, labelServiceNotListed},
 		{"a two-hour token", serviceRequest("two-hours-token"), Decision{}, labelTokenTooLong},
@@ -124,15 +126,17 @@ func tE3Rows(t *testing.T, now time.Time, a *session) []tE3Row {
 // tE3Deps are the decision tests' broker answers, for the services tE3Rows names.
 func tE3Deps(now time.Time, a *session) Deps {
 	return Deps{Introspect: introspector(a), ServiceToken: serviceTokens(map[string]platformToken{
-		"dispatch-token":  {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
-		"listener-token":  {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
-		"daemon-token":    {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},
-		"measure-token":   {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
-		"jsread-token":    {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
-		"stepdown-token":  {account: stepdownAccount, issued: now, expiry: now.Add(time.Hour)},
-		"unlisted-token":  {account: "system:serviceaccount:example-ns:stranger", issued: now, expiry: now.Add(time.Hour)},
-		"two-hours-token": {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Hour)},
-		"held-token":      {account: "system:serviceaccount:example-ns:held-daemon", issued: now, expiry: now.Add(time.Hour)},
+		"dispatch-token":            {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
+		"listener-token":            {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"daemon-token":              {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},
+		"measure-token":             {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
+		"jsread-token":              {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
+		"stepdown-token":            {account: stepdownAccount, issued: now, expiry: now.Add(time.Hour)},
+		"ossv-find-token":           {account: ossvFindAccount, issued: now, expiry: now.Add(time.Hour)},
+		"ossv-find-consumers-token": {account: ossvFindConsumersAccount, issued: now, expiry: now.Add(time.Hour)},
+		"unlisted-token":            {account: "system:serviceaccount:example-ns:stranger", issued: now, expiry: now.Add(time.Hour)},
+		"two-hours-token":           {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Hour)},
+		"held-token":                {account: "system:serviceaccount:example-ns:held-daemon", issued: now, expiry: now.Add(time.Hour)},
 	})}
 }
 

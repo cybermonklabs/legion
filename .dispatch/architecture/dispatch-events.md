@@ -29,6 +29,12 @@ it carries broker-produced events onward and is the client of the listener's con
 Each session answer, a registry read (`Session`, `SessionIncludingStopped`) or a row of the list (`Sessions`), decodes as `listenerwire.SessionInfo`, and a role lookup's answer as `listenerwire.RoleHolder`.
 Unless its caller hands it an HTTP client (`WithHTTPClient`), the client builds its own transport (`listenerTransport`): Go's default transport, keeping 32 idle connections to the listener (`listenerIdleConnections`) rather than Go's default of 2 per host, since one comment request makes up to 11 listener lookups at once.
 
+Every `ask.*` payload a write appends names `scope_artifact_id`, the document whose question map the event changes: the ask's scope at the write, as refs reads it for no reader, the document its block is on, else the one its anchor names, else the one that owns it, else its issue's primary spec.
+It rides `model.AskEventPayload` (and so `model.AskAnsweredEventPayload`, which embeds it), `model.AskEditEventPayload` and `model.AskFollowerEventPayload`, each with `omitempty`, and each writer passes it in: read with the ask's row its write already reads (`refs.AskScopeColumn` over `refs.AskScopeJoin`), taken from the fields of an ask the write has only queued or read without it (`refs.AskScopeOf`), or, for a settlement's event of a block ask, the document of the block it settles.
+It is one id, the ask's own document, not every document whose map holds a copy of the ask, and a stored payload keeps the scope of its write after the ask moves or its document is removed.
+Readers take it as optional: an event written before the field, or by a process of the release before during a rollout, holds none, and neither does an event of an ask on no document (an issue's ask whose issue holds no spec, which only raw SQL makes).
+`model.Ask`, `/api/v1`'s ask answer, never carries it.
+
 `Stream[T]` is the in-process fan-out: `Subscribe(buffer)` gives each subscriber a channel of the size it chooses, and a subscriber whose channel is full is dropped and its channel closed rather than waited for.
 `Broker` fans this process's committed events out to the outbox through one, and the API's event stream relay publishes every committed event, with its encoded frame, through another.
 The relay's is the process's one reader of the event log for live readers:

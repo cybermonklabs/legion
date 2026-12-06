@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -1048,7 +1049,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	})
 
 	// The request for changes that reaches the cap counts its round as today, and the cap's
-	// message and pr-blocked notice name the parent as waiting on its children.
+	// message and pr-blocked notice name the parent as waiting on its children. The same
+	// move prompts the task's implementation, testing and review agents on their role topics.
 	t.Run("a request for changes at review_round_cap tells the architect the parent waits on its children", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1065,7 +1067,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if rounds := spPhaseRow(t, pool, spParent, claim.RoleImplementer).Rounds; rounds != pwRoundCap {
 			t.Fatalf("rounds = %d, want %d: the request for changes counts its round", rounds, pwRoundCap)
 		}
-		posted := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo).",
+		posted := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo)."+
+			" Legion prompted the implementer, the tester and the reviewer to agree on one list of every finding still open,"+
+			" which the implementer records on the issue and closes with one final patch.",
 			pwRoundCap, pwRoundCap, spParent, spChild)
 		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != posted {
 			t.Fatalf("messages = %+v, want the cap's %q", posts, posted)
@@ -1076,9 +1080,28 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("pr-blocked notices = %+v, want one at cap %d, %d counted and no conflict round, naming the open child %s (todo)",
 				capped, pwRoundCap, pwRoundCap, spChild)
 		}
+		roles := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
+		writers := []claim.Role{claim.RoleImplementer}
+		if !slices.Equal(capped[0].Prompted, roles) || !slices.Equal(capped[0].Writers, writers) {
+			t.Fatalf("pr-blocked names prompted %v and writers %v, want %v and %v", capped[0].Prompted, capped[0].Writers, roles, writers)
+		}
 		kinds := map[record.NoticeKind]int{texts.AwaitingChildren: 1, texts.PRBlocked: 1}
 		if got := pwNoticeKinds(t, pool, spParent); !maps.Equal(got, kinds) {
 			t.Fatalf("notices by kind = %v, want %v", got, kinds)
+		}
+		// Each claim gets the same complete cap facts, addressed to its own role and token.
+		told := pwPayloads[record.CapPrompt](t, pool, spParent)
+		facts := record.CapPrompt{Issue: spParent, Task: "default", Cap: pwRoundCap, Counted: pwRoundCap,
+			Agents: make([]texts.CapPromptAgent, len(roles)), Writers: writers}
+		want := make([]record.CapPrompt, len(roles))
+		for i, role := range roles {
+			token := pwRoleToken(t, spParent, role)
+			facts.Agents[i] = texts.CapPromptAgent{Role: role, Topic: notify.RoleTopicPrefix + string(token)}
+			want[i] = facts
+			want[i].Role, want[i].Claim = role, token
+		}
+		if !reflect.DeepEqual(told, want) {
+			t.Fatalf("cap prompts = %+v, want the same complete facts for each recipient: %+v", told, want)
 		}
 	})
 

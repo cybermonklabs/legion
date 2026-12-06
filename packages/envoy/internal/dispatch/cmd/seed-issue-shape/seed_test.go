@@ -616,7 +616,7 @@ func appendAskOpenings(ctx context.Context, tx pgx.Tx, issueKey, what, statement
 			IssueKey: &issue, Type: "ask.opened", Actor: actor,
 			Payload: model.NewAskEventPayload(model.Ask{
 				ID: ask.ID, IssueKey: &issue, Author: actor, Question: ask.Question, State: "open",
-			}, model.ReferenceChanges{}),
+			}, model.ReferenceChanges{}, ""),
 		}); err != nil {
 			return fmt.Errorf("append the opening of ask %s: %w", ask.ID, err)
 		}

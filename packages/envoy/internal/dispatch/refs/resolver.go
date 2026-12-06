@@ -219,12 +219,12 @@ func (r *Reader) Questions() (map[string]text.Ref, error) {
 	if document == "" {
 		return nil, nil
 	}
-	questions, err := questionMap(r.ctx, r.q, nil, document)
+	questions, err := questionMap(r.ctx, r.q, nil, document, defaultQuestionBlocksCache)
 	if err != nil {
 		r.failed("read the question blocks a text's `#id` names", err)
 		return nil, nil
 	}
-	source.questions = questions
+	source.questions = questions.Questions
 	return source.questions, nil
 }
 
@@ -235,7 +235,8 @@ func (r *Reader) scope() (string, error) {
 	if pending := r.source.pending; pending != nil {
 		return pending.Scope(r.ctx, r.q)
 	}
-	return scopeOf(r.ctx, r.q, nil, r.kind, r.id)
+	scope, err := scopeOf(r.ctx, r.q, nil, r.kind, r.id)
+	return scope.Document, err
 }
 
 // Items is the whole id of each short id the text writes, resolved within the owner the reference

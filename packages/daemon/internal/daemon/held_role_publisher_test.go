@@ -60,8 +60,8 @@ func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *
 // prompt publishes nothing, kept or not, and its row waits for a session to hold the role as it
 // waits on the listener's own no-holder answer (publishKeptToRole). To a claim holding its own
 // session, it is published with keep as before (R9). One hook prompt to each claim stands in for
-// the kept rows, since a hook prompt and a phase-ended message are the two kinds publishKeptToRole
-// publishes, and one stands in for both.
+// every kept row, since every kind reaches the gate (publishKept) the same way, through
+// publishKeptToRole.
 //
 // The control (the pull request records the run): publishKeptToRole calling the publisher's
 // PublishKept directly, as #4088 wrote it, publishes the row to the claim whose session another

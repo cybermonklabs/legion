@@ -187,8 +187,9 @@ state, again and again with waits of one, two, four and eight minutes and then t
 answers a state, the head moves or the pull request is no longer open, each
 read logged with its wait; a minute after a read found the head conflicting with its base, to
 read it once more before it acts on the conflict; and once after GitHub reports the pull request
-out of the merge queue. For an issue in `merging` or held from it, a push to its base and the
-daemon's start each ask for a single merge-state read, with no ladder or follow-up on `unknown`.
+out of the merge queue. For an issue in `merging`, or held from it but not for its children, a
+push to its base and the daemon's start each ask for a single merge-state read, with no ladder or
+follow-up on `unknown`.
 Nothing else runs on a timer but the rate reading below, and it reads one
 issue's own pull request rather than a listing of every open one. A read that finds the head
 conflicting also reads the base branch's rules, its rulesets and its classic branch protection,
@@ -211,8 +212,9 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   daemon does not record open is applied as its opened webhook would be. This holds only for the
   repository itself, not a fork, and is a reopen when the record holds the same pull request. The
   workflow records it in whatever phase the issue is. An implementing issue whose implementer
-  completed moves on to its task's next step, or toward its retro where that step is the task's
-  last.
+  completed moves on to its task's next step, or to its merge and its retro where that step is the
+  task's last (toward its retro, before its merge, on a run from before the retro moved beside the
+  merge).
 
 - **A close or a merge.** These reads apply neither. If the merge webhook never arrives, only
   the read after GitHub reports the pull request out of the merge queue can apply the merge.
@@ -910,8 +912,9 @@ What each part is for:
   comes before its tester step), or the word `any`, which is also what a hook that leaves the
   key out takes. A pair that no line makes as a move back is refused, since the hook would never
   fire: a move from `planning`, `implementing`, `testing`, `reviewing` or `accepting` into `retro`
-  or `merging`, or from `retro` into `merging`, since the retro and the merge end every line
-  (`merging-retro` is a move back and is taken), and a move from `implementing` to `testing`,
+  or `merging`, or from `retro` into `merging`, since the merge ends every line, with the retro
+  just before it on a run from before the retro moved beside the merge (`merging-retro` is a move
+  back and is taken), and a move from `implementing` to `testing`,
   `reviewing` or `accepting`, whose steps come after the implementer's.
   So is a move into or out of `step`, the phase a role the deployment defines runs as
   (`step-implementing`), which no task of this release makes:

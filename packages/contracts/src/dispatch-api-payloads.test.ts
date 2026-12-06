@@ -4,8 +4,13 @@ import path from "node:path";
 import { z } from "zod";
 import {
   AskAnsweredEventPayloadSchema,
+  AskEditEventPayloadSchema,
+  AskEventPayloadSchema,
+  AskFollowerEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
+  WrittenAskEditEventPayloadSchema,
+  WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
 } from "./dispatch-api";
 
@@ -361,6 +366,96 @@ describe("a client already deployed reads an answered event that names its parti
     });
     expect(read.data).not.toHaveProperty("named_targets");
     expect(read.data).toEqual(DeployedAskEventPayloadSchema.parse(unnamed));
+  });
+});
+
+describe("an ask event reads the same with and without the document of its question map", () => {
+  // `scope_artifact_id` is on every `ask.*` payload a build that has the field writes, and on none
+  // an earlier build wrote: each reader, the written schemas and the bus readers alike, reads a
+  // payload with it and keeps it, and reads one without it as it read it before.
+  const scope = "0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10";
+  const opened = {
+    id: "ask-1",
+    issue_key: "DSP-1",
+    artifact_id: null,
+    block_id: null,
+    author: { kind: "session", id: "session-asker" },
+    kind: "question",
+    question: "Should we ship?",
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    multiple: false,
+    urgency: "med",
+    anchor: null,
+    state: "open",
+    answer: null,
+    opened_event_id: 12,
+    created_at: "2026-11-29T09:00:00Z",
+    asked_of: null,
+    asked_of_by: null,
+    asked_of_at: null,
+    edited_at: null,
+    thread_logins: ["alice"],
+  };
+  const answered = {
+    ...opened,
+    state: "answered",
+    answer: { user: "alice", selected: ["Ship"], text: "Ship it.", at: "2026-11-29T10:00:00Z" },
+  };
+  const edited = {
+    ...opened,
+    edited_at: "2026-11-29T09:30:00Z",
+    previous: { question: "Ship?", options: [{ label: "Ship" }], multiple: false, urgency: "med" },
+    edited_by: { kind: "session", id: "session-asker" },
+  };
+  const follower = {
+    ask_id: "ask-1",
+    session_id: "session-follower",
+    by: { kind: "user", id: "alice" },
+  };
+  const readers = [
+    { name: "ask.opened's bus reading", schema: AskEventPayloadSchema, payload: opened },
+    {
+      name: "ask.answered's written schema",
+      schema: AskAnsweredEventPayloadSchema,
+      payload: answered,
+    },
+    { name: "ask.answered's bus reading", schema: AskEventPayloadSchema, payload: answered },
+    {
+      name: "ask.edited's written schema",
+      schema: WrittenAskEditEventPayloadSchema,
+      payload: edited,
+    },
+    { name: "ask.edited's bus reading", schema: AskEditEventPayloadSchema, payload: edited },
+    {
+      name: "ask.follower_added's written schema",
+      schema: WrittenAskFollowerEventPayloadSchema,
+      payload: follower,
+    },
+    {
+      name: "ask.follower_added's bus reading",
+      schema: AskFollowerEventPayloadSchema,
+      payload: follower,
+    },
+  ] as const;
+
+  for (const reader of readers) {
+    test(`${reader.name} keeps scope_artifact_id and reads a payload without it as before`, () => {
+      const scoped = reader.schema.safeParse({ ...reader.payload, scope_artifact_id: scope });
+      expect(scoped.error).toBeUndefined();
+      expect(scoped.data).toMatchObject({ scope_artifact_id: scope });
+      const unscoped = reader.schema.safeParse(reader.payload);
+      expect(unscoped.error).toBeUndefined();
+      expect(unscoped.data).not.toHaveProperty("scope_artifact_id");
+      const { scope_artifact_id: _, ...rest } = scoped.data as Record<string, unknown>;
+      expect(rest).toEqual(unscoped.data as Record<string, unknown>);
+    });
+  }
+
+  test("the reader of a client built before scope_artifact_id parses a payload with it as one without", () => {
+    const read = DeployedAskEventPayloadSchema.safeParse({ ...answered, scope_artifact_id: scope });
+    expect(read.error).toBeUndefined();
+    expect(read.data).not.toHaveProperty("scope_artifact_id");
+    expect(read.data).toEqual(DeployedAskEventPayloadSchema.parse(answered));
   });
 });
 

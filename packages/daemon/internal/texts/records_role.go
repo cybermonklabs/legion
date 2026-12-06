@@ -553,3 +553,23 @@ type ConflictNoticeRecord struct {
 // MergeForwardNone is what a conflict notice's merge_forward says (ConflictNoticeRecord): no merge
 // forward request is open for the head.
 const MergeForwardNone = "none"
+
+// CapPromptRecord is the review round cap's prompt to each agent of a task (workflow's
+// recordRound). It names the issue, the task, the cap and the counted rounds, each prompted
+// agent's role and Envoy topic in step order, and the roles among them of implementation
+// steps (Writers). A deployment's own roles of these types are included. The readers' prompts
+// give the steps for agreeing one list of open findings and closing it with one final patch.
+type CapPromptRecord struct {
+	RoleHead
+	Task    string           `json:"task"`
+	Cap     int              `json:"cap"`
+	Counted int              `json:"counted"`
+	Agents  []CapPromptAgent `json:"agents"`
+	Writers []claim.Role     `json:"writers"`
+}
+
+// CapPromptAgent is one agent the cap prompted, at the role topic of its step's claim.
+type CapPromptAgent struct {
+	Role  claim.Role `json:"role"`
+	Topic string     `json:"topic"`
+}

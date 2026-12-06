@@ -19,8 +19,8 @@ Name them in the day's report and take nothing for them.
 | `dispatch_blocker` | A `blocked_by` issue is not `done` | Each blocker `done`, or the link taken off |
 | `children_first` | An open child under it | The last open child leaving the workflow |
 | `accepted_ancestor` | The daemon has accepted the head an ancestor's last step passed | That ancestor standing in neither `retro` nor `merging` (a `held` ancestor stands in the phase it was held from) |
-| `children_before_retro` | A parent whose task's last step is not `acceptance:owner` is held before retro while an issue beneath it is in the workflow and not in `verifying`, a root still in the workflow rests on its approval, or a Dispatch child of it is open | The last `heldBy` issue leaves the workflow or, for an issue beneath it, waits in `verifying`; then Legion starts retro |
+| `children_before_retro` | A parent whose task's last step is not `acceptance:owner` is held before its merge and retro while an issue beneath it is in the workflow and not in `verifying`, a root still in the workflow rests on its approval, or a Dispatch child of it is open | The last `heldBy` issue leaves the workflow or, for an issue beneath it, waits in `verifying`; then it goes on |
 | `task_stopped` | A task is stopped and no step of it runs | A later `register_plan` version that changes the task, a root's `todo`, or a child's restart (`backlog`, then `rerun_child`) starts its first step, and an issue whose experiment's group runs the project's default steps takes no later version |
 | `close_waits` | Its pull request merged and its close waits, in `verifying` on no slot: for a check of its goal, its production check, a reported defect, an open next change, or an issue beneath it | The close itself, once that wait ends |
-| `at_work` | In `accepting`, `retro` or `merging`, not `held`, on no slot | Its own sign-off, retro and merge |
+| `at_work` | In `accepting`, `retro` or `merging`, not `held`, on no slot | Its sign-off, merge and retro |
 | `unclassified` | None of the above | Nothing of yours: name it with its `phase` and `status` |

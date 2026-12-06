@@ -49,6 +49,7 @@ var (
 	toMergeForwardAskers     = []claim.Role{claim.RoleImplementer, claim.RoleMerger}
 	toHoldingWorkers         = []claim.Role{claim.RolePlanner, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
 	toCheckRoles             = []claim.Role{claim.RoleImplementer, claim.RoleTester}
+	toTaskAgents             = []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 	toPhaseWorkers           = []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
 	toHeldPhaseWorkers       = []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 	toPodRoles               = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}

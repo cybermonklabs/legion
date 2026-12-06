@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -531,9 +532,9 @@ const sourceQuestionsCacheControl = "private, max-age=60"
 const sourceQuestionsVary = "Cookie"
 
 // getReferenceQuestions answers the question map a `#id` in one source's text resolves against:
-// refs.ScopeOf for the document that text belongs to, then refs.QuestionMap for that document's
-// question blocks. The page that renders a text reads it once for the whole text, as the
-// indexing resolver does, rather than once per `#id`.
+// the document that text belongs to, then that document's question blocks (readQuestionMapWithTag).
+// The page that renders a text reads it once for the whole text, as the indexing resolver does,
+// rather than once per `#id`.
 //
 // ?id= takes a whole uuid or an id written short, resolved among every source of its kind, as
 // the routes that take an id in their path do (resolveIDPrefixes): one match is read, a prefix
@@ -541,9 +542,14 @@ const sourceQuestionsVary = "Cookie"
 // whose text belongs to no document, which is also the answer for a direct message and for any
 // source that is on no document. The id arrives in the query string, which the prefix layer
 // does not touch: that layer rewrites path values alone, so a prefix is resolved here. A whole
-// uuid written in one of uuid.Parse's other spellings is canonicalized by the read itself
-// (refs.ScopeOf, canonicalUUID), which is the one place it is canonicalized, so this route
-// hands on what it was given and `urn:uuid:<uuid>` answers as the canonical id answers.
+// uuid written in one of uuid.Parse's other spellings is read as its canonical id, so
+// `urn:uuid:<uuid>` answers as the canonical id answers.
+//
+// A 200 read by a whole id carries a sealed ETag (question_map_etag.go) unless the map is of a
+// document the reader may not see or no row holds, holds a copy whose source only its opening line
+// names, or the read met a row in a shape no route writes (questionMapTag), and a read whose
+// If-None-Match holds a tag whose revisions all stand answers 304 from one statement over the
+// question-map revision tables.
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
@@ -562,9 +568,41 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "id is required"))
 		return
 	}
-	answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
+	trees := wantsDisplayTrees(r)
+	var canonicalID string
+	if !text.IsIDPrefix(id) {
+		if parsed, parseErr := uuid.Parse(id); parseErr == nil {
+			canonicalID = parsed.String()
+		}
+	}
+	// aad binds a whole-id read's tags, the one it checks and the one it seals: nil for a read by a
+	// prefix, or where the seal has no key.
+	var aad []byte
+	if canonicalID != "" && s.questionMapSeal.ready() {
+		aad = s.questionMapAAD(trees, kind, canonicalID, who)
+		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
+		if checkErr != nil {
+			s.writeHandlerError(w, r, checkErr)
+			return
+		}
+		if notModified {
+			w.Header().Set("ETag", matchedETag)
+			if kind != "artifact" {
+				w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
+				w.Header().Add("Vary", sourceQuestionsVary)
+			}
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	answer, tagState, ok := s.readQuestionMapWithTag(w, r, who, kind, id, human)
 	if !ok {
 		return
+	}
+	if tagState != nil && aad != nil {
+		if etag, sealErr := s.questionMapSeal.seal(aad, *tagState); sealErr == nil {
+			w.Header().Set("ETag", etag)
+		}
 	}
 	if kind != "artifact" {
 		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
@@ -575,39 +613,43 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 
 // readQuestionMap is the question map of the source kind and id name, as getReferenceQuestions
 // describes it: the id resolved where it is written short, the document the source's text belongs
-// to, and that document's question blocks by block id. GET /api/v1/references/questions and the
-// source filter of GET /api/v2/asks (listAsksV2) both read it, once each has read kind and id off
-// its own query. It writes a refusal itself and answers false.
+// to, and that document's question blocks by block id. The source filter of GET /api/v2/asks
+// (listAsksV2) reads it once it has read kind and id off its own query; it answers no validator.
+// It writes a refusal itself and answers false.
 func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
-	if text.IsIDPrefix(id) {
+	answer, _, ok := s.readQuestionMapWithTag(w, r, who, kind, id, human)
+	return answer, ok
+}
+
+// readQuestionMapWithTag is readQuestionMap with the state a 200's ETag seals (questionMapTag):
+// nil for a read by an id prefix and for a map that carries no tag.
+func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, *questionMapTagState, bool) {
+	ctx := r.Context()
+	isPrefix := text.IsIDPrefix(id)
+	if isPrefix {
 		// A prefix nothing carries is left as written, and the read below answers this route's
 		// own 404 for a source whose text belongs to no document.
-		whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
 		if err != nil {
 			s.writeIDPrefixError(w, r, err)
-			return referenceQuestions{}, false
+			return referenceQuestions{}, nil, false
 		}
 		if whole != "" {
 			id = whole
 		}
 	}
-	document, err := refs.ScopeOf(r.Context(), s.deps.Store.Pool, who, kind, id)
+	scope, mapMeta, err := s.readSourceQuestionMap(ctx, who, kind, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return referenceQuestions{}, false
+		return referenceQuestions{}, nil, false
 	}
-	if document == "" {
+	if scope.Document == "" {
 		s.writeHandlerError(w, r, errorf(apicode.NotFound,
 			"the text of %s %s belongs to no document", kind, id))
-		return referenceQuestions{}, false
+		return referenceQuestions{}, nil, false
 	}
-	questions, err := refs.QuestionMap(r.Context(), s.deps.Store.Pool, who, document)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return referenceQuestions{}, false
-	}
-	answer := referenceQuestions{Document: document, Questions: make([]referenceQuestion, 0, len(questions))}
-	for blockID, ask := range questions {
+	answer := referenceQuestions{Document: scope.Document, Questions: make([]referenceQuestion, 0, len(mapMeta.Questions))}
+	for blockID, ask := range mapMeta.Questions {
 		answer.Questions = append(answer.Questions, referenceQuestion{
 			BlockID: blockID, Ask: ask.ID, Reference: refs.AskRef(ask),
 		})
@@ -615,7 +657,95 @@ func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who mod
 	slices.SortFunc(answer.Questions, func(left, right referenceQuestion) int {
 		return strings.Compare(left.BlockID, right.BlockID)
 	})
-	return answer, true
+	if isPrefix {
+		return answer, nil, true
+	}
+	return answer, questionMapTag(kind, scope, mapMeta), true
+}
+
+// readSourceQuestionMap reads the scope of the source kind and id name (refs.ScopeOf) and the
+// question map of its document (refs.QuestionMap, then refs.QuestionMapCopies where the map holds
+// a copy), every statement a tag's revisions and the body are read from in one snapshot. Its
+// scope's Document is "" only for an ask, comment or message source whose text belongs to no
+// document the caller may see (refs.ScopeOf), and for a kind=artifact id that is no whole uuid; a
+// whole-uuid kind=artifact keeps its own id as Document even when the document is missing or hidden
+// from the caller, and questionMapTag then returns nil so it answers 200 with [] and no ETag.
+//
+// A document is its own scope, and its map's own statement is sent on the pool alone: a map that
+// holds no copy is read in that one statement, with no transaction. A map that holds one is read
+// again, both statements in one read-only repeatable-read transaction, since the copy's ask is
+// read in a statement of its own. Any other source reads its scope and its map, and their copies,
+// in one such transaction.
+func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
+	hooks := s.questionMapHooks
+	var scope refs.ScopeMeta
+	if kind == "artifact" {
+		parsed, err := uuid.Parse(id)
+		if err != nil {
+			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, nil
+		}
+		scope.Document = parsed.String()
+		mapMeta, err := refs.QuestionMap(ctx, s.deps.Store.Pool, who, scope.Document, s.questionBlocksCache)
+		if err != nil || !mapMeta.HasPendingCopies() {
+			return scope, mapMeta, err
+		}
+		if hooks != nil && hooks.beforeCopySnapshot != nil {
+			hooks.beforeCopySnapshot()
+		}
+	}
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if kind != "artifact" {
+		if scope, err = refs.ScopeOf(ctx, tx, who, kind, id); err != nil || scope.Document == "" {
+			return scope, refs.QuestionMapMeta{}, err
+		}
+		if hooks != nil && hooks.afterScope != nil {
+			hooks.afterScope()
+		}
+	}
+	mapMeta, err := refs.QuestionMap(ctx, tx, who, scope.Document, s.questionBlocksCache)
+	if err != nil {
+		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+	}
+	if mapMeta.HasPendingCopies() {
+		if hooks != nil && hooks.beforeCopy != nil {
+			hooks.beforeCopy()
+		}
+		if mapMeta, err = refs.QuestionMapCopies(ctx, tx, who, mapMeta); err != nil {
+			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+		}
+	}
+	return scope, mapMeta, tx.Commit(ctx)
+}
+
+// questionMapTag is the state the ETag of a 200 seals for the map mapMeta of scope's document,
+// read for the source of kind kind, or nil for a map that carries none: the map of a document the
+// reader may not see, read as kind artifact, answers as one no row holds does, so neither carries
+// a validator (a source of another kind on such a document answers 404 before it is read here);
+// nor does a map holding a copy whose source only its opening line names or whose source ask the
+// read found on no document or not at all, nor one a comment's walk to it left its own owner for.
+// The owner whose revision the tag holds is the document's own for a document version, else the
+// source's.
+func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) *questionMapTagState {
+	if !mapMeta.Stored || !mapMeta.Visible || scope.CrossedOwner || mapMeta.NoTagOpeningLineOnly || mapMeta.NoTagUnbackedCopy {
+		return nil
+	}
+	state := &questionMapTagState{
+		DocID:      scope.Document,
+		DocRev:     mapMeta.DocumentRev,
+		ProjectKey: mapMeta.ProjectKey,
+		ProjectRev: mapMeta.ProjectRev,
+		CopyDocs:   copySourceDocsToTag(mapMeta.CopySourceDocs),
+	}
+	if kind == "artifact" {
+		state.OwnerIssueKey, state.OwnerArtifactID, state.OwnerRev = mapMeta.OwnerIssueKey, mapMeta.OwnerArtifactID, mapMeta.OwnerRev
+	} else {
+		state.OwnerIssueKey, state.OwnerArtifactID, state.OwnerRev = scope.OwnerIssueKey, scope.OwnerArtifactID, scope.OwnerRev
+	}
+	return state
 }
 
 // sinceHorizon is the horizon a since read caps at: H once an observation taken after the call is

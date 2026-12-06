@@ -258,7 +258,7 @@ func requireReadCorpusJITOff(t *testing.T, database *store.Store, what string) {
 // planner sizes every plan from, the collation its keys are compared under, the spread of events
 // per issue, how many rows 20261125144002's fill wrote, the issues whose events do not rise in
 // created_at with seq or whose last_seq is not their newest seq, the stored membership beside the
-// walk, and the database's size.
+// walk, the rows whose stored fields are not their issue's, and the database's size.
 type readCorpusCensus struct {
 	issues, livePriorities, gonePriorities, advancing, stating, relations, deepest, parked int
 	walkRows, pairs, largestPriority, smallestPriority                                     int
@@ -270,8 +270,8 @@ type readCorpusCensus struct {
 	collation                                                                              string
 	filled                                                                                 int
 	unordered, lastSeqOff                                                                  int
-	stored, storedDiffering                                                                int
-	storedFilled                                                                           bool
+	stored, storedDiffering, fieldsDiffering                                               int
+	storedFilled, fieldsFilled                                                             bool
 	databaseBytes                                                                          int64
 	took                                                                                   time.Duration
 }
@@ -283,7 +283,8 @@ func (c readCorpusCensus) String() string {
 		"%d events, per issue median %d, mean %.2f, at most %d; "+
 		"issues %d heap pages and %d TOAST pages, %.0f bytes a row (pg_column_size), keys compared under %s; "+
 		"the fill wrote the newest-event pair of %d issues; %d issues whose events do not rise in created_at with seq, "+
-		"%d whose last_seq is not their newest seq; priority_members holds %d pairs of live priorities, %d differing from the walk's, its fill done %t; "+
+		"%d whose last_seq is not their newest seq; priority_members holds %d pairs of live priorities, %d differing from the walk's, its fill done %t, "+
+		"%d rows whose stored fields are not their issue's, the fill of its fields done %t; "+
 		"the database %.2f GiB (pg_database_size); written in %s",
 		c.issues, c.livePriorities, c.gonePriorities, c.advancing, c.stating, c.relations,
 		c.walkRows, c.deepest, c.pairs, c.largestPriority, c.smallestPriority,
@@ -291,6 +292,7 @@ func (c readCorpusCensus) String() string {
 		c.events, c.eventsMedian, c.eventsMean, c.eventsMost,
 		c.heapPages, c.toastPages, c.rowBytes, c.collation, c.filled,
 		c.unordered, c.lastSeqOff, c.stored, c.storedDiffering, c.storedFilled,
+		c.fieldsDiffering, c.fieldsFilled,
 		float64(c.databaseBytes)/(1<<30), c.took.Round(time.Second))
 }
 
@@ -298,9 +300,10 @@ func (c readCorpusCensus) String() string {
 // production's shape is a reading of another corpus. Every count is held exactly but four: the
 // three widths are held as floors, for the reason their constants give, and the most events an
 // issue holds as a ceiling. The stored membership is held to the walk's pairs with no pair, and
-// no pair's `own`, differing, and its fill to done, so the read reads it. The total events, the
-// collation the keys are compared under and the database's size are read and printed (String) and
-// held to nothing.
+// no pair's `own`, differing, and its fill to done, so the read reads it, and the fields each row
+// stores to its issue's with no row differing, and their fill to done, so the read reads them. The
+// total events, the collation the keys are compared under and the database's size are read and
+// printed (String) and held to nothing.
 func (c readCorpusCensus) hold(t *testing.T) {
 	t.Helper()
 	faults := []string{}
@@ -329,6 +332,7 @@ func (c readCorpusCensus) hold(t *testing.T) {
 		{"issues whose last_seq is not their newest seq", c.lastSeqOff, 0},
 		{"pairs of a live priority priority_members holds", c.stored, readCorpusPairs},
 		{"pairs priority_members holds otherwise than the walk", c.storedDiffering, 0},
+		{"rows of priority_members whose stored fields are not their issue's", c.fieldsDiffering, 0},
 	} {
 		if count.got != count.want {
 			faults = append(faults, fmt.Sprintf("%d %s, want %d", count.got, count.what, count.want))
@@ -351,6 +355,9 @@ func (c readCorpusCensus) hold(t *testing.T) {
 	}
 	if !c.storedFilled {
 		faults = append(faults, "the fill of priority_members not done, want done, so the read reads the stored membership")
+	}
+	if !c.fieldsFilled {
+		faults = append(faults, "the fill of the fields of priority_members not done, want done, so the read reads the stored fields")
 	}
 	if len(faults) > 0 {
 		t.Fatalf("the corpus holds %s: it is not production's shape", strings.Join(faults, "; "))
@@ -432,6 +439,8 @@ select (select count(*) from issues),
        (select count(*) from ((select * from walked except select * from kept)
                               union all (select * from kept except select * from walked)) differing),
        (select done from priority_members_fill),
+       (` + priorityMembersFieldsDifferingCount + `),
+       (select done from priority_members_fields_fill),
        pg_database_size(current_database())`
 
 func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
@@ -442,7 +451,8 @@ func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
 		&c.walkRows, &c.pairs, &c.largestPriority, &c.smallestPriority, &c.parked, &c.unplaced, &c.backlogSeeds,
 		&c.events, &c.eventsMedian, &c.eventsMean, &c.eventsMost,
 		&c.heapPages, &c.toastPages, &c.rowBytes, &c.collation,
-		&c.unordered, &c.lastSeqOff, &c.stored, &c.storedDiffering, &c.storedFilled, &c.databaseBytes); err != nil {
+		&c.unordered, &c.lastSeqOff, &c.stored, &c.storedDiffering, &c.storedFilled,
+		&c.fieldsDiffering, &c.fieldsFilled, &c.databaseBytes); err != nil {
 		t.Fatalf("read the corpus's counts: %v", err)
 	}
 	return c

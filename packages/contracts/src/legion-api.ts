@@ -1572,9 +1572,10 @@ const legionCapabilityState = z.object({
  * names are typed, the rest ride as the daemon writes them, so a new legion.yaml key is no
  * contract change. `max_fix_attempts` was typed here until contract 59 removed the key.
  * `review_round_cap` moves nothing: after that many counted review rounds (the daemon's
- * `recordRound` counts them, less the conflict rounds), the daemon posts a message on the issue
- * and sends the architect a `pr-blocked` notice, once for each value the cap holds; the work goes
- * on, and the architect decides what to do. */
+ * `recordRound` counts them, less the conflict rounds), the daemon posts a message on the issue,
+ * sends the architect a `pr-blocked` notice and prompts each agent of the task's implementation,
+ * testing and review steps on its role topic to agree on one list of the open findings, once for
+ * each value the cap holds; the work goes on, and the architect decides what to do. */
 const legionSettings = z.looseObject({
   review_round_cap: z.number().int().positive().optional(),
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
@@ -3002,10 +3003,14 @@ export function legionPlanRatingLoneField(
  * one, whatever its verdict). Which step the task then runs is the workflow's to decide. The
  * report of the retro after a close is a completion of a `done` issue with that rating and the
  * summary alone: no verdict (`RETRO_VERDICT_UNEXPECTED`), no commit (`RETRO_COMMIT_UNEXPECTED`),
- * no handoff record, no `wakeAt` and no `returnTo`. The daemon takes it from the retro's own
- * agent while that retro is open (`RETRO_AGENT_MISMATCH`, `RETRO_NOT_OPEN`), and answers a
- * completion of a `done` issue that names no check with `checkOpenedAt` from a session working
- * no retro after its close `CHECK_LOOK_NOT_SERVED`. */
+ * no handoff record, no `wakeAt` and no `returnTo`. The report of the retro beside the merge
+ * (entry 20261201105125 (retro-beside-merge)) is the same completion of the implementer while its
+ * issue stands in `merging` or is held from it, and a `commit`, `handoffId` and `handoffVersion`
+ * in it, which a plugin of the release before sends, are taken and ignored. The daemon takes each
+ * from the retro's own agent while that retro is open
+ * (`RETRO_AGENT_MISMATCH`, `RETRO_NOT_OPEN`), and answers a completion of a `done` issue that
+ * names no check with `checkOpenedAt` from a session working no retro after its close
+ * `CHECK_LOOK_NOT_SERVED`. */
 export const LegionHandoffCompleteRequest = z
   .strictObject({
     grantId: nonEmptyString,

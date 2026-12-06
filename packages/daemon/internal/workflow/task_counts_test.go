@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -31,10 +32,8 @@ func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	}
 	testsFail(t, pool, engine, root.Key, 2)
 
-	if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || blocked[0].Task != "a" ||
-		blocked[0].Cap != 3 || blocked[0].Counted != 3 || blocked[0].ConflictRounds == nil || *blocked[0].ConflictRounds != 0 {
-		t.Fatalf("the pr-blocked notices = %+v, want one for task a at cap 3 (3 counted, 0 conflict rounds)", blocked)
-	}
+	assertCapNotice(t, pool, root.Key, "a", 0,
+		[]claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, []claim.Role{claim.RoleImplementer})
 	prompts := hookPrompts(t, pool)
 	if roles := []string{"implementer", "tester", "reviewer"}; !sameStrings(promptRoles(prompts), roles) {
 		t.Fatalf("the hook prompted %v at the 5th return, want %v: a plan of one task prompts each role the hook names, as before", promptRoles(prompts), roles)
@@ -63,13 +62,19 @@ func TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt(t *testing.T
 		reviewerRequestsChanges(t, pool, engine, round, headOne)
 	}
 
-	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted."
-	if blocked := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(blocked) != 1 || blocked[0].Task != "" ||
-		blocked[0].Cap != 3 || blocked[0].Counted != 3 || blocked[0].ConflictRounds == nil || *blocked[0].ConflictRounds != 0 {
-		t.Fatalf("the pr-blocked notices = %+v, want one with no task at cap 3 (3 counted, 0 conflict rounds)", blocked)
-	}
-	if messages, _ := capPosts(t, pool); !sameStrings(messages, []string{want}) {
+	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
+		" Legion prompted the implementer, the tester and the reviewer to agree on one list of every finding still open," +
+		" which the implementer records on the issue and closes with one final patch."
+	assertCapNotice(t, pool, "LEGION-208", "", 0,
+		[]claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, []claim.Role{claim.RoleImplementer})
+	messages, _ := capPosts(t, pool)
+	if !sameStrings(messages, []string{want}) {
 		t.Fatalf("the cap's messages = %q, want the one message %q", messages, want)
+	}
+	for _, text := range messages {
+		if strings.Contains(text, "task") {
+			t.Fatalf("the cap's text %q names a task, want none: the issue has no plan rows", text)
+		}
 	}
 	prompts := hookPrompts(t, pool)
 	if len(prompts) != 3 {
@@ -126,7 +131,10 @@ func TestTheIssuesMessagesOfATasksCountsNameTheTask(t *testing.T) {
 		taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
 	}
 
-	capped := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Task: a."
+	// The cap prompts the agents of task a and says so, and the message ends naming the task.
+	capped := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
+		" Legion prompted the implementer and the reviewer of task a to agree on one list of every finding still open," +
+		" which the implementer records on the issue and closes with one final patch. Task: a."
 	if messages, _ := capPosts(t, pool); !sameStrings(messages, []string{capped}) {
 		t.Fatalf("the cap's messages on %s = %q, want the one message %q, naming task a", root.Key, messages, capped)
 	}

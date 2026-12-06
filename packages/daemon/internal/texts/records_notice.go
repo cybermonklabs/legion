@@ -258,6 +258,8 @@ type PRBlockedRecord struct {
 	Counted        int              `json:"counted"`
 	ConflictRounds int              `json:"conflict_rounds"`
 	Children       []OpenChildFacts `json:"children,omitempty"`
+	Prompted       []claim.Role     `json:"prompted,omitempty"`
+	Writers        []claim.Role     `json:"writers,omitempty"`
 }
 
 // PRMergedRecord is the notice that an issue's pull request merged outside merging (workflow's
@@ -966,29 +968,33 @@ type PlanVersionFacts struct {
 	EarlierGivers []string `json:"earlier_givers,omitempty"`
 }
 
-// RetroHeldRecord is the notice that the issue, a parent whose task's last step is not the owner's
-// acceptance, passed its last step and is held before its retro while issues beneath it are still
-// in the workflow, or while roots resting on its approval or open children of it hold it
-// (workflow's retroHeldNotice, record.HoldForChildren): the retro and the implementer whose work
-// the hold keeps (Phase, Role), what holds it (Hold, the code of the hold: an issue beneath it,
-// a root resting on its approval, or an open child), each issue the retro waits for
-// (WaitingFor), whether the parent came back to its retro by a move back (MovedBack), and, where
-// the hold is over issues beneath it or open children, the two texts dispatch://INFRA-3178's R6
-// has such a notice say, word for word as an earlier release's notice gave them, which R8 of
-// dispatch://INFRA-3686 keeps: record.StatusNotTakenYet (StatusNotTakenYet) and the eight things
-// of record.EndChildRule (EndChildRule); a hold over a resting root carries neither. What the
-// notice means for the architect is its prompt's (go/architect-common.md). The daemon starts the
-// retro by itself when the last of them leaves the workflow (workflow's releaseHeldParents).
+// RetroHeldRecord is the notice that a parent whose task's last step is not the owner's
+// acceptance passed its last step and is held before its retro, or its merge and its retro,
+// while issues beneath it, roots resting on its approval or open children hold it
+// (workflow's retroHeldNotice). Before names what the hold is before: RetroBeforeRetro or
+// RetroBeforeMergeAndRetro, by the phase the hold is from. The other facts name the retro and
+// the implementer whose work the hold keeps (Phase, Role), the hold's code (Hold), each issue
+// it waits for (WaitingFor), and whether a move back entered the hold (MovedBack). A hold over
+// issues beneath it or open children carries record.StatusNotTakenYet and record.EndChildRule
+// word for word; a resting root carries neither. The architect's prompt says what the notice
+// means and when Legion starts the held work.
 type RetroHeldRecord struct {
 	NoticeHead
 	Role              claim.Role  `json:"role,omitempty"`
 	Phase             phase.Phase `json:"phase,omitempty"`
+	Before            string      `json:"before"`
 	Hold              string      `json:"hold,omitempty"`
 	WaitingFor        []string    `json:"waiting_for"`
 	MovedBack         bool        `json:"moved_back,omitempty"`
 	StatusNotTakenYet string      `json:"status_not_taken_yet,omitempty"`
 	EndChildRule      string      `json:"end_child_rule,omitempty"`
 }
+
+// What a retro-held notice's hold is before (RetroHeldRecord.Before).
+const (
+	RetroBeforeRetro         = "retro"
+	RetroBeforeMergeAndRetro = "merge_and_retro"
+)
 
 // ProviderErrorsRecord is the notice that a role ended turns in a row in a provider error
 // (supervise's tellOfProviderErrors): the role, the count of those turns, the model, the HTTP

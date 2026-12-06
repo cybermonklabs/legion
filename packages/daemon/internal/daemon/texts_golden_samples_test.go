@@ -443,9 +443,9 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 		issue := record.Issue{Key: r.key(26), Title: hostile[6], Phase: phase.Retro}
 		topic := "notifications.role." + string(r.token(b.t, issue.Key, claim.RoleArchitect))
 		closed := workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, pr(90+r.n, "retro-closed"), workflow.PhaseMove{})
-		closed.Closed, closed.FindingsTo = true, topic
+		closed.Retro, closed.FindingsTo = texts.RetroAfterClose, topic
 		b.task(r, "retro-after-close", claim.RoleImplementer, issue.Key, closed,
-			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "closed", true, "findings_to", topic,
+			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "retro", texts.RetroAfterClose, "findings_to", topic,
 				"pull_request", texts.PullRequestRef(r.repo, 90+r.n)))
 	}
 	// A retry of a review round that nothing ends, in each of its causes.

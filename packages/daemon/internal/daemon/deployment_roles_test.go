@@ -254,7 +254,7 @@ func newEarlierReleaseRig(t *testing.T) *earlierReleaseRig {
 	created, spec := r.approvedIssue(title)
 	status := workflow.PhaseStatus(phase.Testing)
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-	r.issues = append(r.issues, walkIssue{key: created.Key, number: int(number)})
+	r.issues = append(r.issues, walkIssue{key: created.Key, number: int(number), retroBefore: true})
 	r.on(created.Key)
 	r.github.open("legion/"+r.key, r.number)
 	sessions := r.seedEarlierReleaseIssue(title, status, created.Rank, created.LastSeq, spec)

@@ -397,6 +397,105 @@ func TestStepDownPublishesOnlyTheNotificationLeaderStepDowns(t *testing.T) {
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 
+// The OSS Verify find-index runner's grant is exactly the list its kind's specification writes,
+// entry for entry and in order: for its one durable, ossv-find-builder, the durable's info, its
+// pull and its acknowledgements, and a subscribe of its own inbox prefix alone, with no deny list.
+// So an entry added to either list or dropped from it, another durable's entry, _INBOX.> in its
+// subscribe, or a consumer create in its publish fails here. OSSVFindDurable is ossv-find-builder.
+func TestOSSVFindIsExactly(t *testing.T) {
+	require.Equal(t, "ossv-find-builder", natsgrant.OSSVFindDurable)
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-builder.>",
+		},
+		Subscribe: []string{"_INBOX_ossv_find.>"},
+	}, natsgrant.OSSVFind(), "OSSVFind()")
+}
+
+// The grant of the Job that makes the OSS Verify find-index runner's durable is exactly the list
+// its kind's specification writes, entry for entry and in order: for the one durable,
+// ossv-find-builder, the durable's create, the subject with no filter token that a create of more
+// than one filter subject takes and that also updates the durable, and its info, and a subscribe
+// of its own inbox prefix alone, with no deny list. So an entry added to either list or dropped
+// from it, another durable's entry, _INBOX.> in its subscribe, or a pull, an acknowledgement or a
+// consumer delete in its publish fails here.
+func TestOSSVFindConsumersIsExactly(t *testing.T) {
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder",
+		},
+		Subscribe: []string{"_INBOX_ossv_find_consumers.>"},
+	}, natsgrant.OSSVFindConsumers(), "OSSVFindConsumers()")
+}
+
+// The OSS Verify find-index runner sets its inbox prefix to OSSVFindInbox (nats.CustomInboxPrefix),
+// and its grant admits replies under that prefix alone. Each row is a subscription a client makes:
+// the runner's request mux, the prefix, a nuid and * (nats.go's createNewRequestAndSend), and a
+// pull's inbox, the prefix and a nuid (nats.go's NewInbox, which jetstream's Fetch subscribes), are
+// admitted; the inbox of the Job that makes its durable, whose prefix begins with the runner's
+// characters and is another token, nats.go's default inbox, where other clients' replies arrive,
+// the JetStream reader's inbox, a token under the reply root and a session's delivery channel are
+// refused. The control is Daemon(), which subscribes nats.go's default inbox, so the helper admits
+// that row for it.
+func TestOSSVFindSubscribesOnlyItsOwnInbox(t *testing.T) {
+	require.Equal(t, "_INBOX_ossv_find", natsgrant.OSSVFindInbox)
+	rows := []struct {
+		name, subscription string
+		admitted           bool
+	}{
+		{"the runner's own inbox", "_INBOX_ossv_find.Fq3kZ.*", true},
+		{"the runner's pull inbox", "_INBOX_ossv_find.Fq3kZ", true},
+		{"the inbox of the Job that makes its durable", "_INBOX_ossv_find_consumers.Fq3kZ.*", false},
+		{"nats.go's inbox, where other clients' replies arrive", "_INBOX.Fq3kZ.*", false},
+		{"the JetStream reader's inbox", "_INBOX_legion_jsread.x.*", false},
+		{"a token under the reply root", "_INBOX_envoy.x.*", false},
+		{"a session's delivery channel", "notifications.envoy.deliver.ses_a", false},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			require.Equal(t, row.admitted, subscribes(t, natsgrant.OSSVFind(), row.subscription),
+				"OSSVFind() admits a subscription to %q", row.subscription)
+		})
+	}
+	t.Run("control: a grant of nats.go's inbox admits its row", func(t *testing.T) {
+		require.True(t, subscribes(t, natsgrant.Daemon(), "_INBOX.Fq3kZ.*"))
+	})
+}
+
+// The Job that makes the OSS Verify find-index runner's durable sets its inbox prefix to
+// OSSVFindConsumersInbox (nats.CustomInboxPrefix), and its grant admits replies under that prefix
+// alone. Each row is a subscription a client makes: the Job's request mux, the prefix, a nuid and
+// * (nats.go's createNewRequestAndSend), is admitted; the runner's inbox, nats.go's default inbox,
+// where other clients' replies arrive, the JetStream reader's inbox, a token under the reply root
+// and a session's delivery channel are refused. The control is Daemon(), which subscribes nats.go's
+// default inbox, so the helper admits that row for it.
+func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
+	require.Equal(t, "_INBOX_ossv_find_consumers", natsgrant.OSSVFindConsumersInbox)
+	rows := []struct {
+		name, subscription string
+		admitted           bool
+	}{
+		{"the Job's own inbox", "_INBOX_ossv_find_consumers.Fq3kZ.*", true},
+		{"the runner's inbox", "_INBOX_ossv_find.Fq3kZ.*", false},
+		{"nats.go's inbox, where other clients' replies arrive", "_INBOX.Fq3kZ.*", false},
+		{"the JetStream reader's inbox", "_INBOX_legion_jsread.x.*", false},
+		{"a token under the reply root", "_INBOX_envoy.x.*", false},
+		{"a session's delivery channel", "notifications.envoy.deliver.ses_a", false},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			require.Equal(t, row.admitted, subscribes(t, natsgrant.OSSVFindConsumers(), row.subscription),
+				"OSSVFindConsumers() admits a subscription to %q", row.subscription)
+		})
+	}
+	t.Run("control: a grant of nats.go's inbox admits its row", func(t *testing.T) {
+		require.True(t, subscribes(t, natsgrant.Daemon(), "_INBOX.Fq3kZ.*"))
+	})
+}
+
 // Every reply inbox a grant of this package subscribes sits under one token, ReplyRoot, which a
 // render that puts JetStream in an account of its own exports to the clients' account as
 // ReplyRoot+".>": a push or ordered consumer's deliveries and a stream's republish reach a client
@@ -406,12 +505,14 @@ func TestStepDownPublishesOnlyTheNotificationLeaderStepDowns(t *testing.T) {
 // moved, and the inboxes it still subscribes outside the root while its client moves
 // (transitional), each named: nats.go's _INBOX.> for the listener's kinds, Dispatch and the daemon,
 // the edge listener's own machine's prefix, the measurement job's prefix before its move,
-// the JetStream reader's prefix (JSReadInbox) and the leader step-down service's prefix
-// (StepDownInbox). For each row, every reply inbox of the grant is under the root or one the row
-// names; each one the row names is one the grant subscribes and one the root's export does not
-// reach; and a prefix under the root is reached by the root's export and admitted by the grant. So
-// a kind that subscribes any other inbox outside the root fails, naming it. The control is the edge
-// row's grant checked without its listing, which names the edge's prefix.
+// the JetStream reader's prefix (JSReadInbox), the leader step-down service's prefix
+// (StepDownInbox), the OSS Verify find-index runner's prefix (OSSVFindInbox) and the prefix of the
+// Job that makes its durable (OSSVFindConsumersInbox). For each row, every reply inbox of the
+// grant is under the root or one the row names; each one the row names is one the grant subscribes
+// and one the root's export does not reach; and a prefix under the root is reached by the root's
+// export and admitted by the grant. So a kind that subscribes any other inbox outside the root
+// fails, naming it. The control is the edge row's grant checked without its listing, which names
+// the edge's prefix.
 func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy", natsgrant.ReplyRoot)
 	export := natsgrant.ReplyRoot + ".>"
@@ -444,6 +545,15 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		// The service only sends requests, and a request's reply comes back through the service
 		// import's response mapping, which needs no export (ReplyRoot).
 		{"stepdown", natsgrant.StepDown(), "", []string{"_INBOX_envoy_stepdown.>"}},
+		// The OSS Verify find-index runner's prefix is the one the deployment's runner connects
+		// with, outside the root. The runner only sends requests, its pulls among them, and a
+		// request's reply comes back through the service import's response mapping, which needs no
+		// export (ReplyRoot).
+		{"ossv-find", natsgrant.OSSVFind(), "", []string{"_INBOX_ossv_find.>"}},
+		// The prefix of the Job that makes the runner's durable is the one the deployment's Job
+		// connects with, outside the root. The Job only sends requests, and a request's reply comes
+		// back through the service import's response mapping, which needs no export (ReplyRoot).
+		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
 		// The edge listener's own machine's prefix shares the root's characters but not its token,
 		// so a render with JetStream in an account of its own exports it once per edge machine
 		// until the edge listener moves under the root.
@@ -845,16 +955,18 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	grants := map[string]natsgrant.Permissions{
-		"SessionPattern()":   natsgrant.SessionPattern(),
-		"Session(ses_a)":     session,
-		"Daemon()":           natsgrant.Daemon(),
-		"Measure()":          natsgrant.Measure(),
-		"JSRead()":           natsgrant.JSRead(),
-		"StepDown()":         natsgrant.StepDown(),
-		"HoldProbe()":        natsgrant.HoldProbe(),
-		"Operator(released)": natsgrant.Operator(natsgrant.OperatorPhaseReleased),
-		"Operator(prepare)":  natsgrant.Operator(natsgrant.OperatorPhasePrepare),
-		"Operator(held)":     natsgrant.Operator(natsgrant.OperatorPhaseHeld),
+		"SessionPattern()":    natsgrant.SessionPattern(),
+		"Session(ses_a)":      session,
+		"Daemon()":            natsgrant.Daemon(),
+		"Measure()":           natsgrant.Measure(),
+		"JSRead()":            natsgrant.JSRead(),
+		"StepDown()":          natsgrant.StepDown(),
+		"OSSVFind()":          natsgrant.OSSVFind(),
+		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
+		"HoldProbe()":         natsgrant.HoldProbe(),
+		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
+		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
+		"Operator(held)":      natsgrant.Operator(natsgrant.OperatorPhaseHeld),
 	}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		grants["Listener("+id+")"] = natsgrant.Listener(id)

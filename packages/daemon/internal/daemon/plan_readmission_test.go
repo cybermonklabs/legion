@@ -180,7 +180,7 @@ func stepRoles(steps []record.PlanStep) string {
 // waitLingerEnded waits for the record to hold the end of the linger of the walk's issue at
 // generation as applied (intake.LingerExpired): the outbox applies it once the linger's time has
 // passed, and it closes the tree.
-func (r *ownerStepsRig) waitLingerEnded(generation uint64) {
+func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
 	r.t.Helper()
 	event := fmt.Sprintf("linger:%s:%d", r.key, generation)
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the end of the linger of "+r.key, func() bool {
@@ -195,13 +195,13 @@ func (r *ownerStepsRig) waitLingerEnded(generation uint64) {
 
 // todoAgain is a person setting the walk's issue todo in Dispatch, and the event Dispatch relays for
 // that write (personMoves). The daemon's consumer reads it as it reads any issue event.
-func (r *ownerStepsRig) todoAgain() {
+func (r *stepRecordsRig) todoAgain() {
 	r.t.Helper()
 	r.personMoves("todo", "issue.updated")
 }
 
 // waitStands waits for issue to stand in want at generation.
-func (r *ownerStepsRig) waitStands(issue string, generation uint64, want phase.Phase) {
+func (r *stepRecordsRig) waitStands(issue string, generation uint64, want phase.Phase) {
 	r.t.Helper()
 	var last api.Issue
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {

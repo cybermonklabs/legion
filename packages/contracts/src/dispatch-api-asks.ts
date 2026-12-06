@@ -262,6 +262,18 @@ export const AskFollowerSchema = z
   .strictObject({ session_id: z.string(), since: z.string() })
   .readonly();
 
+/** `scope_artifact_id` is the document whose question map the event changes: the ask's scope at
+ *  the write, the document its block is on, else the one its anchor names, else the one that owns
+ *  it, else its issue's spec. It is one id, the ask's own document, not every map that holds a
+ *  copy of the ask. Every `ask.*` event that a build with this field writes holds it, and so does
+ *  every `/api/v2` ask answer; an event written before it, or during a rollout by a process of the
+ *  release before, holds none, and neither does an event of an ask on no document (an issue's ask
+ *  whose issue holds no spec), so every reader takes it as optional.
+ *  `/api/v1`'s ask answers never carry it. */
+export const askScopeFields = {
+  scope_artifact_id: z.string().optional(),
+};
+
 /** Every `ask.*` event payload is the ask row, flat, plus what the write moved in the reference
  *  graph. `restored` is true on the `ask.opened` or `ask.answered` settlement appends when an edit
  *  restores a decision block it retracted: the ask returns to the state it had, and no one answered
@@ -276,6 +288,7 @@ export const askEventPayloadFields = {
   ...referenceChangesFields,
   ...threadLoginsFields,
   restored: z.boolean().optional(),
+  ...askScopeFields,
 };
 
 export const WrittenAskEventPayloadSchema = z.strictObject(askEventPayloadFields).readonly();
@@ -418,6 +431,9 @@ const inboundAskEventPayloadFields = {
   asked_of_by: askFields.asked_of_by.optional(),
   asked_of_at: askFields.asked_of_at.optional(),
   thread_logins: threadLoginsFields.thread_logins,
+  // The document whose question map the event changes (askScopeFields): a frame written before
+  // the field, or by a process of the release before during a rollout, carries none.
+  scope_artifact_id: askScopeFields.scope_artifact_id,
 };
 
 export const AskEventPayloadSchema = z.intersection(
@@ -447,12 +463,14 @@ export const AskEditEventPayloadSchema = z.object({
 export const AskEditedEventPayloadSchema = AskEditEventPayloadSchema;
 
 // AskFollowerEventPayload is the wire payload of ask.follower_added and
-// ask.follower_removed: which session joined or left which ask, and who did it. The
-// removed event also reaches the removed session's own topic directly.
+// ask.follower_removed: which session joined or left which ask, and who did it, and the ask's
+// question map document (askScopeFields). The removed event also reaches the removed session's
+// own topic directly.
 export const askFollowerEventPayloadFields = {
   ask_id: z.string(),
   session_id: z.string(),
   by: ActorSchema,
+  ...askScopeFields,
 };
 
 export const WrittenAskFollowerEventPayloadSchema = z
@@ -465,4 +483,5 @@ export const AskFollowerEventPayloadSchema = z.object({
   ask_id: askFollowerEventPayloadFields.ask_id.optional(),
   session_id: askFollowerEventPayloadFields.session_id.optional(),
   by: InboundBySchema.optional(),
+  scope_artifact_id: askScopeFields.scope_artifact_id,
 });

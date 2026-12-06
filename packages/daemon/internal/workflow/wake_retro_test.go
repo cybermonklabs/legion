@@ -52,7 +52,7 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 			lingering(t, r.pool, "LEGION-208")
 			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "daemon", "session-architect")
 
-			mark := r.mark(t)
+			mark := lastOutboxID(t, r.pool)
 			token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
 			r.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: r.clock.now, Report: "report-1"})
 			var starts []record.SuperviseRequest
@@ -121,7 +121,7 @@ func TestARetroWakeStandsForTheHourAfterTheTreesLastRetroEnded(t *testing.T) {
 			}
 
 			r.at(tc.after)
-			mark := r.mark(t)
+			mark := lastOutboxID(t, r.pool)
 			token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
 			r.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: r.clock.now, Report: "report-late"})
 			var wakes []record.SuperviseRequest
