@@ -163,7 +163,7 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 	{file: "internal/workflow/merge_forward.go", fn: "askAgain"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "P4",
 		test: "TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest"},
 	{file: "internal/workflow/merge_forward.go", fn: "MergeForwardOwed"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "P4",
-		test: "TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest"},
+		test: "TestTheTakeOfATaskOfAnotherRoleReadsTheMergeOwedOnItsOwnPullRequest"},
 	{file: "internal/workflow/merge_forward.go", fn: "recordAskEnd"}: {reads: []string{"TaskPullRequests"}, class: itsNumber, part: "P2",
 		test: "TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow"},
 	{file: "internal/workflow/merge_forward.go", fn: "Engine.owedAskClause"}: {reads: []string{"PullRequestOfTask"}, class: itsAgent, part: "P4",
