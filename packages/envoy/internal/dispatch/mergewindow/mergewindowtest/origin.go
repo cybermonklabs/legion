@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// Origin is the merge window's fixed test commit graph, served with partial-clone support, and
+// Origin is the commit graph testdata/origin.sh builds, served with partial-clone support, and
 // the environment of the git commands the fixture runs on it.
 type Origin struct {
 	root, home string

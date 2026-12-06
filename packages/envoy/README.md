@@ -175,10 +175,8 @@ questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request
 the layer below it in a stack, adds a conflict to another pull request's head, by the method at
 `MethodVersion`; `POST /v1/forward-merges` asks whether a head's new commits only merge the base
 in, each one a merge whose other parents the base holds; `GET /livez` answers while it serves.
-The method is a port of a shell script, and the worker's tests hold it to that script's verdicts
-in `internal/dispatch/mergewindow/testdata/script_verdicts.json`, each naming the script and the
-commit it ran at. Commit `b092495b8a64` holds the script, the CI job that ran it and the generator
-of those verdicts, `internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh`. A request
+`TestConflictWorkerMatchesTheScript` holds the method to the fixed verdicts in
+`internal/dispatch/mergewindow/testdata/script_verdicts.json`. A request
 carries at most 64 questions or pairs, and the Go client sends any number of forward-merge pairs
 64 at a time; a repository that is not `<owner>/<name>` in GitHub's characters, or a commit that
 is not a full 40-digit SHA, is refused `400` before any git runs.

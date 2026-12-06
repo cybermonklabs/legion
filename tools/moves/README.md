@@ -255,7 +255,7 @@ The merge window's ranking is separate: it holds by delivery rank, which `packag
 
 6. **The others carry** over M after it merges, with M's map read from `main` (below), a pull request labelled `priority` later included.
 
-One race is left: a P approved after M's last check can be overtaken, since the merge window judges text conflicts alone and holds no pull request already in the merge queue.
+One race is left: a P approved after M's last check can be overtaken, since the merge window holds M only for a ready P of higher delivery rank, judges text conflicts alone, and holds no pull request already in the merge queue.
 M lands first and P carries over M with a review of its carried head; P's merge-group run builds P on `main` with M and fails until it does, so nothing broken reaches `main`.
 
 ## Carry a branch across the moves

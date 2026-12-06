@@ -26,8 +26,8 @@ type scriptVerdict struct {
 // TestConflictWorkerMatchesTheScript holds the worker to the answers of the shell script whose
 // method it ports, on that script's own test cases. The expectations are the script's, never
 // computed by the port: testdata/script_verdicts.json is a fixed record, and each row's About
-// names the script and the commit its generator ran at. Commit b092495b8a64 holds the script, the
-// CI job that ran it and that generator, testdata/gen-script-verdicts.sh.
+// names the script and the commit its generator ran at. Commit b092495b8a64 holds the script and
+// that generator, testdata/gen-script-verdicts.sh.
 //
 // Not parallel: its subtest "runs nothing from the pull request's tree" sets HOME and
 // GIT_CONFIG_GLOBAL for the whole process, as a worker's own environment would carry them.
