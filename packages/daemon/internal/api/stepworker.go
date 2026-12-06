@@ -41,8 +41,7 @@ func (s *server) workerToken(ctx context.Context, issue string, role claim.Role,
 					return "", err
 				}
 			}
-			byTask := record.ClaimsByTask(stored)
-			if byTask {
+			if record.ClaimsByTask(stored) {
 				if task == "" {
 					matches := 0
 					for _, step := range recorded.Running {
@@ -80,7 +79,7 @@ func (s *server) workerToken(ctx context.Context, issue string, role claim.Role,
 					merging, merges := stored.MergingTask()
 					steps := stored.Steps[task]
 					row, at, found := record.RoleRowAt(rows, role, task, planned.Place, steps, merges && task == merging, record.StandsAt(*recorded))
-					return record.StepWorkerAt(s.project, issue, role, row, found, at, steps, byTask)
+					return record.StepWorkerAt(s.project, issue, role, row, found, at, steps)
 				}
 			}
 			return record.WorkerClaim(s.project, issue, role, rows)

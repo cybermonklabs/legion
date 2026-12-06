@@ -240,16 +240,17 @@ A task that needs no task names `implementer` among its steps. A task that needs
 leave it out where no step of it is of the type implementation: its `tester`, `reviewer` and
 `acceptance:owner` steps then read the pull request that Legion opens for that task, which holds
 the work of the tasks it needs.
-Any other step may carry a key after its role, as in `implementer:a tester reviewer`, which in this
-release names the agent of its step. This release refuses a key whose steps in one task are of two
-or more roles (`PLAN_REFUSED`, with a reason that ends
-`This release of Legion does not carry it out yet.`).
+Any other step may carry a key after its role, as in `planner:a implementer:a tester reviewer`,
+which names the agent of its step: the steps of one key run as one agent, in one claim and one
+session, each in the role of its own step, with that role's prompt and GitHub App, and a step with
+no key gets an agent of its own.
 A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
 To a `tester` or `reviewer` step that reads the work of a task, the owner gives a key that no step
-of the type implementation in that task holds, since an agent passes no work that it wrote. This
-release stores each key and the name of its agent. In a plan of several tasks it runs each step on
-the claim of the agent its plan names. In a plan of one task a step runs on its stored name where
-that name belongs to its role, including a numbered name, and otherwise on its role's own claim.
+of the type implementation in that task holds, since an agent attests no work that it wrote. This
+release stores each key and the name of its agent, and runs each step on the claim of the agent its
+plan names, in a plan of one task as in a plan of several. When a keyed agent loses its session,
+its step starts a fresh session on the same claim, and the owner is told that each later step of
+that agent runs in the fresh session.
 A key keeps the name it held in an earlier version, any other agent takes the name of its first
 step's role, and an agent whose role's name another agent of the version took or a key held takes
 that name with a number, as `implementer-2`, so the names do not depend on the order a plan lists

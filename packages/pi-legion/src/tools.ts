@@ -988,17 +988,16 @@ export function createLegionTool(deps: {
         "acceptance:owner`, with `implementer` before each `tester`, `reviewer` or `acceptance:owner` step, and in it where the task " +
         "needs no task: a task that needs other tasks may leave it out where no step of it is of the type implementation, and its " +
         "steps then read the pull request Legion opens for that task; a step may " +
-        "carry a key after its role, as in `implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting " +
+        "carry a key after its role, as in `planner:a implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting " +
         "with a letter, at most 32 bytes: acceptance carries `owner` and no other, and any other role any key but `owner` or none. " +
-        "In this release a key names the agent of its step, and this release refuses a key whose steps in one task are of two or more roles " +
-        "(PLAN_REFUSED, with a reason that ends `This release of Legion does not carry it out yet.`). " +
+        "The steps of one key run as one agent, in one claim and one session, each in the role of its own step, and a step with no " +
+        "key gets an agent of its own. " +
         "A `tester` or `reviewer` step that reads the work of a task gets a key that no step of the type implementation in that task " +
-        "holds, since an agent passes no work that it wrote. This release stores " +
+        "holds, since an agent attests no work that it wrote. This release stores " +
         "each key and the name of its agent, a key keeping the name it held, any other agent taking the name of its first step's role, " +
         "and an agent whose role's name another agent of the version took or a key held " +
-        "taking that name with a number, as `implementer-2`. In a plan of several tasks it runs each step on the claim of the agent " +
-        "its plan names. In a plan of one task a step runs on its stored name where that name belongs to its role, including a " +
-        "numbered name, and otherwise on its role's own claim. A task that names none runs the project's default steps. " +
+        "taking that name with a number, as `implementer-2`, and runs each step on the claim of the agent its plan names, in a plan " +
+        "of one task as in a plan of several. A task that names none runs the project's default steps. " +
         "A task's `needs` names each task it needs, each as a reference " +
         "to that task's block (dispatch://<KEY>/artifact/plan-md#b-<id>): the task starts once those tasks are done, from their " +
         "joined work, and tasks that need nothing of each other run at one time. Exactly one task is needed by no task, and " +

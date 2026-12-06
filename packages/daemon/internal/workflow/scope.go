@@ -361,8 +361,8 @@ func scopeOfClaimOn(issue record.Issue, stored *record.StoredPlan, role claim.Ro
 }
 
 // scopeOfRole is the scope of the task whose step a fact of role's claim named is of
-// (intake.ClaimFailed, intake.RestartPhase). It first reads the running step of that claim
-// (StepOfClaimAgent), including a keyed claim's step of another role in a plan of several tasks.
+// (intake.ClaimFailed, intake.RestartPhase, intake.SessionLost). It first reads the running step of
+// that claim (StepOfClaimAgent), a keyed claim's step of another role included, in any plan.
 // A held or stopped task whose step of role belongs to that claim is the fallback where claims
 // go by task: a stopped step is no running step. Otherwise it reads the first running step of
 // role, then its first held or stopped task, then the task standing where the issue stands.
@@ -373,7 +373,7 @@ func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil || stored == nil {
 		return noPlanScope(issue), err
 	}
-	if step, ok := issue.StepOfClaimAgent(factAgent(role, named)); ok && (step.Role == role || record.ClaimsByTask(stored)) {
+	if step, ok := issue.StepOfClaimAgent(factAgent(role, named)); ok {
 		return scopeOrStanding(issue, stored, step.Task)
 	}
 	if record.ClaimsByTask(stored) {

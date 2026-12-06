@@ -357,8 +357,7 @@ type PlanStep struct {
 	AgentKey   string
 	// Agent is the plan's name of the step's agent, which NameAgents gives (AgentName applies
 	// plan.StoredAgentName to it). The name the claim that runs the step ends in is RunsAsAgent,
-	// which reads this stored name in a plan of several tasks, and in a plan of one task only where
-	// it is a name of the step's own role.
+	// which reads this stored name whatever role it was given for.
 	Agent claim.Agent
 }
 
@@ -378,34 +377,34 @@ func (s PlanStep) AgentName() claim.Agent {
 }
 
 // RunsAsAgent is the name whose claim runs this planned step, as RunningStep describes the two
-// names. The owner's step has none. With byTask (ClaimsByTask), every other step uses its stored
-// name (AgentName), whatever role that name belongs to. Otherwise it uses the stored name only
-// when claim.AgentOfRole says it belongs to the step's role. A missing name falls back to the
-// role's own name in either case. PlaceAgents and PlaceClaim share this rule.
-func (s PlanStep) RunsAsAgent(byTask bool) claim.Agent {
+// names. The owner's step has none. Every other step runs on the claim of its stored name
+// (AgentName), whatever role that name was given for, so the steps of one key run on one claim
+// across roles in a plan of one task as in a plan of several. A step that stores no name, as a row
+// written before the names does, falls back to its role's own name. PlaceAgents and PlaceClaim
+// share this rule.
+func (s PlanStep) RunsAsAgent() claim.Agent {
 	if s.PlanAgent().Owner() {
 		return ""
 	}
-	role := claim.Role(s.Role)
-	if agent := s.AgentName(); agent != "" && (byTask || claim.AgentOfRole(agent, role)) {
+	if agent := s.AgentName(); agent != "" {
 		return agent
 	}
-	return claim.RoleAgentName(role)
+	return claim.RoleAgentName(claim.Role(s.Role))
 }
 
 // PlaceClaim is the claim that runs a place of issue's task in project (a claim.ProjectToken).
-// step and planned are StepOfPlace's result; byTask is ClaimsByTask of the run's plan. A named
-// claimAgent from PlaceAgents gives that agent's token. Otherwise the place uses role's own token:
-// the owner's acceptance, the merge and places of a run with no plan rows.
+// step and planned are StepOfPlace's result. A named claimAgent from PlaceAgents gives that
+// agent's token. Otherwise the place uses role's own token: the owner's acceptance, the merge and
+// places of a run with no plan rows.
 //
 // A retro without an implementation step belongs to the owner (OwnersRetro). Its callers resolve
 // the owner's claim before this lookup (StepWorkerAt and the workflow's stepRunsOn). A retro with
 // an implementation step uses that step. Entries and starts use this rule, so the worker before
 // the entry (StepWorkerAt) and the claim the entry records agree.
-func PlaceClaim(project, issue string, role claim.Role, step PlanStep, planned, byTask bool) (claim.Token, error) {
+func PlaceClaim(project, issue string, role claim.Role, step PlanStep, planned bool) (claim.Token, error) {
 	if planned {
 		// PlaceAgents reads the phase of the place only where no plan step works it.
-		if _, agent := PlaceAgents(step, planned, byTask, ""); agent != "" {
+		if _, agent := PlaceAgents(step, planned, ""); agent != "" {
 			return claim.AgentToken(project, issue, agent)
 		}
 	}
@@ -694,13 +693,14 @@ func StepAt(steps []PlanStep, place TaskPlace) (PlanStep, bool) {
 	return steps[place.Position-1], true
 }
 
-// ClaimsByTask says whether stored, the plan of an issue's run, holds several tasks: the one rule
-// of whether each step of the run but the owner's runs on the claim of the name the plan stores
-// for its agent (PlanStep.RunsAsAgent, PlaceClaim), since two tasks can each stand at a step of one
-// role at once, each worked by its own agent; a plan of one task, and a run with no plan rows
-// (nil), run a step of a keyed agent of another role on that role's own claim. The read of an
-// issue's running steps states the same count in SQL (pods.ClaimsByTaskSQL, pods.RunningRow.ByTask),
-// and the issue's record holds it (Issue.ClaimsByTask).
+// ClaimsByTask says whether stored, the plan of an issue's run, holds several tasks, so that the
+// readers of a step's task read it by task: two tasks can each stand at a step of one role at once,
+// each worked by its own agent on a pull request of its own, so the task of a claim's start, of a
+// pull request and of a reviewer's round is the task's own, where a plan of one task, and a run with
+// no plan rows (nil), read the issue's. It decides no claim: every step but the owner's runs on the
+// claim of the name the plan stores for its agent in any plan (PlanStep.RunsAsAgent, PlaceClaim).
+// The read of an issue's running steps states the same count in SQL (pods.ClaimsByTaskSQL,
+// pods.RunningRow.ByTask), and the issue's record holds it (Issue.ClaimsByTask).
 func ClaimsByTask(stored *StoredPlan) bool { return stored != nil && len(stored.Tasks) > 1 }
 
 // StepOfPlace is the plan step whose agent works place of a task whose steps by place from 1 are

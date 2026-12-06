@@ -462,7 +462,7 @@ func TestAStepWithNoKeyTakesANameWhereItsPlacesRowHoldsNone(t *testing.T) {
 				t.Fatalf("the names = %q, want %q", agentNames(got), tc.want)
 			}
 			for _, step := range got {
-				if _, err := PlaceClaim("legion", "LEGION-209", claim.Role(step.Role), step, true, false); err != nil {
+				if _, err := PlaceClaim("legion", "LEGION-209", claim.Role(step.Role), step, true); err != nil {
 					t.Errorf("step %d, %s, has no claim token: %v", step.Position, step.Role, err)
 				}
 			}
@@ -630,52 +630,48 @@ func TestTheOwnersEarlierRowsNameNoAgent(t *testing.T) {
 	}
 }
 
-// A single task keeps role-owned and numbered claims, but a keyed cross-role step uses its role's
-// own claim. Several tasks use every non-owner step's stored name instead.
-// Control: ignoring byTask gives a keyed cross-role step the same claim in both modes.
+// Every planned step but the owner's runs on the claim of its stored name, whatever role that name
+// was given for, in a plan of one task as in a plan of several: a role-owned, a numbered and a keyed
+// cross-role step each take their name's token, the owner's step the architect's, and a step that
+// stores no name its role's own. A stored name outside the agent grammar names no claim, so
+// PlaceClaim refuses it. Control: the rule a plan of one task read before, which gave a stored name
+// of another role the step's own role's token, fails the cross-role rows.
 func TestThePlaceClaimOfAPlannedStepIsTheTokenOfTheNameItsClaimRunsOn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name             string
-		role             claim.Role
-		step             PlanStep
-		single, multiple claim.Token
+		name string
+		role claim.Role
+		step PlanStep
+		want claim.Token
 	}{
 		{"role-owned", claim.RoleImplementer, PlanStep{Task: "t", Position: 1, Role: "implementer", AgentKey: "a", Agent: "implementer"},
-			"legion-legion-legion-209-implementer", "legion-legion-legion-209-implementer"},
+			"legion-legion-legion-209-implementer"},
 		{"keyed cross-role", claim.RoleTester, PlanStep{Task: "t", Position: 2, Role: "tester", AgentKey: "a", Agent: "implementer"},
-			"legion-legion-legion-209-tester", "legion-legion-legion-209-implementer"},
+			"legion-legion-legion-209-implementer"},
 		{"numbered", claim.RoleImplementer, PlanStep{Task: "t", Position: 3, Role: "implementer", Agent: "implementer-2"},
-			"legion-legion-legion-209-implementer-2", "legion-legion-legion-209-implementer-2"},
+			"legion-legion-legion-209-implementer-2"},
 		{"reviewer", claim.RoleReviewer, PlanStep{Task: "t", Position: 4, Role: "reviewer", Agent: "reviewer"},
-			"legion-legion-legion-209-reviewer", "legion-legion-legion-209-reviewer"},
+			"legion-legion-legion-209-reviewer"},
 		{"owner", claim.RoleArchitect, PlanStep{Task: "t", Position: 5, Role: "acceptance", AgentKey: "owner"},
-			"legion-legion-legion-209-architect", "legion-legion-legion-209-architect"},
+			"legion-legion-legion-209-architect"},
 		{"unnamed legacy", claim.RoleTester, PlanStep{Task: "t", Position: 6, Role: "tester"},
-			"legion-legion-legion-209-tester", "legion-legion-legion-209-tester"},
+			"legion-legion-legion-209-tester"},
 		{"another role's numbered name", claim.RoleTester, PlanStep{Task: "t", Position: 7, Role: "tester", Agent: "implementer-2"},
-			"legion-legion-legion-209-tester", "legion-legion-legion-209-implementer-2"},
+			"legion-legion-legion-209-implementer-2"},
 		{"key r's tester", claim.RoleTester, PlanStep{Task: "t", Position: 8, Role: "tester", AgentKey: "r", Agent: "tester"},
-			"legion-legion-legion-209-tester", "legion-legion-legion-209-tester"},
+			"legion-legion-legion-209-tester"},
 		{"key r's reviewer named tester", claim.RoleReviewer, PlanStep{Task: "t", Position: 9, Role: "reviewer", AgentKey: "r", Agent: "tester"},
-			"legion-legion-legion-209-reviewer", "legion-legion-legion-209-tester"},
+			"legion-legion-legion-209-tester"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, byTask := range []bool{false, true} {
-				want := tc.single
-				if byTask {
-					want = tc.multiple
-				}
-				got, err := PlaceClaim("legion", "LEGION-209", tc.role, tc.step, true, byTask)
-				if err != nil || got != want {
-					t.Errorf("PlaceClaim(step %d, byTask %t) = %q, %v; want %q", tc.step.Position, byTask, got, err, want)
-				}
+			got, err := PlaceClaim("legion", "LEGION-209", tc.role, tc.step, true)
+			if err != nil || got != tc.want {
+				t.Errorf("PlaceClaim(step %d) = %q, %v; want %q", tc.step.Position, got, err, tc.want)
 			}
 		})
 	}
-	// An invalid stored name is of no role in single-task mode, so the role's own token is valid.
-	if got, err := PlaceClaim("legion", "LEGION-209", claim.RoleImplementer, PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "Implementer"}, true, false); err != nil || got != "legion-legion-legion-209-implementer" {
-		t.Errorf("PlaceClaim of a step named outside the agent grammar = %q, %v; want the role's own token", got, err)
+	if got, err := PlaceClaim("legion", "LEGION-209", claim.RoleImplementer, PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "Implementer"}, true); err == nil || got != "" {
+		t.Errorf("PlaceClaim of a step named outside the agent grammar = %q, %v; want no token and an error", got, err)
 	}
 }
 
@@ -747,46 +743,42 @@ func TestANameTheLastingRecordHoldsForAKeyIsKeptForThatKey(t *testing.T) {
 	}
 }
 
-// PlaceAgents keeps the plan identity separate from the claim identity in both task-count modes.
-// Control: always reading AgentName for the claim fails the single-task cross-role rows; always
-// reading the role fails the numbered rows and the multi-task cross-role rows.
+// PlaceAgents keeps the plan identity (agent) separate from the claim identity (claimAgent): a
+// planned step's claim is its stored name whatever role the name was given for, the owner's step's
+// none, a step that stores no name its role's own, and a place no plan step works the role of its
+// phase. Control: always reading AgentName for the claim fails the unnamed legacy row; always
+// reading the role fails the numbered and the cross-role rows.
 func TestPlaceAgentsNamesTheClaimThatRunsTheStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                    string
-		step                    PlanStep
-		planned                 bool
-		at                      phase.Phase
-		agent, single, multiple claim.Agent
+		name          string
+		step          PlanStep
+		planned       bool
+		at            phase.Phase
+		agent, claims claim.Agent
 	}{
-		{"role-owned", PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "implementer"}, true, phase.Implementing, "implementer", "implementer", "implementer"},
-		{"reviewer", PlanStep{Task: "t", Position: 2, Role: "reviewer", Agent: "reviewer"}, true, phase.Reviewing, "reviewer", "reviewer", "reviewer"},
-		{"numbered", PlanStep{Task: "t", Position: 3, Role: "implementer", Agent: "implementer-2"}, true, phase.Implementing, "implementer-2", "implementer-2", "implementer-2"},
-		{"keyed cross-role", PlanStep{Task: "t", Position: 4, Role: "tester", AgentKey: "a", Agent: "implementer"}, true, phase.Testing, "implementer", "tester", "implementer"},
-		{"another role's numbered name", PlanStep{Task: "t", Position: 5, Role: "tester", Agent: "implementer-2"}, true, phase.Testing, "implementer-2", "tester", "implementer-2"},
-		{"owner", PlanStep{Task: "t", Position: 6, Role: "acceptance", AgentKey: "owner"}, true, phase.Accepting, "", "", ""},
-		{"unnamed legacy", PlanStep{Task: "t", Position: 7, Role: "implementer"}, true, phase.Implementing, "", "implementer", "implementer"},
-		{"key r's reviewer named tester", PlanStep{Task: "t", Position: 8, Role: "reviewer", AgentKey: "r", Agent: "tester"}, true, phase.Reviewing, "tester", "reviewer", "tester"},
-		{"merge", PlanStep{}, false, phase.Merging, "merger", "merger", "merger"},
-		{"unplanned acceptance", PlanStep{}, false, phase.Accepting, "architect", "architect", "architect"},
-		{"unplanned implementation", PlanStep{}, false, phase.Implementing, "implementer", "implementer", "implementer"},
+		{"role-owned", PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "implementer"}, true, phase.Implementing, "implementer", "implementer"},
+		{"reviewer", PlanStep{Task: "t", Position: 2, Role: "reviewer", Agent: "reviewer"}, true, phase.Reviewing, "reviewer", "reviewer"},
+		{"numbered", PlanStep{Task: "t", Position: 3, Role: "implementer", Agent: "implementer-2"}, true, phase.Implementing, "implementer-2", "implementer-2"},
+		{"keyed cross-role", PlanStep{Task: "t", Position: 4, Role: "tester", AgentKey: "a", Agent: "implementer"}, true, phase.Testing, "implementer", "implementer"},
+		{"another role's numbered name", PlanStep{Task: "t", Position: 5, Role: "tester", Agent: "implementer-2"}, true, phase.Testing, "implementer-2", "implementer-2"},
+		{"owner", PlanStep{Task: "t", Position: 6, Role: "acceptance", AgentKey: "owner"}, true, phase.Accepting, "", ""},
+		{"unnamed legacy", PlanStep{Task: "t", Position: 7, Role: "implementer"}, true, phase.Implementing, "", "implementer"},
+		{"key r's reviewer named tester", PlanStep{Task: "t", Position: 8, Role: "reviewer", AgentKey: "r", Agent: "tester"}, true, phase.Reviewing, "tester", "tester"},
+		{"merge", PlanStep{}, false, phase.Merging, "merger", "merger"},
+		{"unplanned acceptance", PlanStep{}, false, phase.Accepting, "architect", "architect"},
+		{"unplanned implementation", PlanStep{}, false, phase.Implementing, "implementer", "implementer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, byTask := range []bool{false, true} {
-				want := tc.single
-				if byTask {
-					want = tc.multiple
-				}
-				agent, claimAgent := PlaceAgents(tc.step, tc.planned, byTask, tc.at)
-				if agent != tc.agent || claimAgent != want {
-					t.Errorf("PlaceAgents(byTask %t) = (%q, %q), want (%q, %q)", byTask, agent, claimAgent, tc.agent, want)
-				}
-				if got := PlaceAgent(tc.step, tc.planned, tc.at); got != agent {
-					t.Errorf("PlaceAgent = %q, want PlaceAgents' plan identity %q", got, agent)
-				}
-				if tc.planned && tc.step.RunsAsAgent(byTask) != claimAgent {
-					t.Errorf("RunsAsAgent(byTask %t) = %q, want %q", byTask, tc.step.RunsAsAgent(byTask), claimAgent)
-				}
+			agent, claimAgent := PlaceAgents(tc.step, tc.planned, tc.at)
+			if agent != tc.agent || claimAgent != tc.claims {
+				t.Errorf("PlaceAgents = (%q, %q), want (%q, %q)", agent, claimAgent, tc.agent, tc.claims)
+			}
+			if got := PlaceAgent(tc.step, tc.planned, tc.at); got != agent {
+				t.Errorf("PlaceAgent = %q, want PlaceAgents' plan identity %q", got, agent)
+			}
+			if tc.planned && tc.step.RunsAsAgent() != claimAgent {
+				t.Errorf("RunsAsAgent = %q, want %q", tc.step.RunsAsAgent(), claimAgent)
 			}
 		})
 	}
@@ -944,21 +936,17 @@ func TestEachSecondAgentOfARoleRunsInItsNamesClaim(t *testing.T) {
 	}
 	for i, step := range named {
 		t.Run(step.Task, func(t *testing.T) {
-			byTask := ClaimsByTask(stored)
-			if !byTask {
-				t.Fatal("three tasks must use per-task claims")
-			}
-			got, err := PlaceClaim(project, key, claim.RoleImplementer, step, true, byTask)
+			got, err := PlaceClaim(project, key, claim.RoleImplementer, step, true)
 			if err != nil || got != want[i] {
 				t.Fatalf("PlaceClaim = %q, %v; want %q", got, err, want[i])
 			}
-			agent, claimAgent := PlaceAgents(step, true, byTask, phase.Implementing)
-			if _, name, _ := got.Cut(); name != agent || name != claimAgent || name != step.RunsAsAgent(byTask) {
-				t.Errorf("claim %q has name %q; PlaceAgents = (%q, %q), RunsAsAgent = %q", got, name, agent, claimAgent, step.RunsAsAgent(byTask))
+			agent, claimAgent := PlaceAgents(step, true, phase.Implementing)
+			if _, name, _ := got.Cut(); name != agent || name != claimAgent || name != step.RunsAsAgent() {
+				t.Errorf("claim %q has name %q; PlaceAgents = (%q, %q), RunsAsAgent = %q", got, name, agent, claimAgent, step.RunsAsAgent())
 			}
 			at := TaskPlace{Kind: PlaceStep, Position: step.Position}
 			row, found := StepRowOf(nil, claim.RoleImplementer, step.Task, at.Position)
-			worker, err := StepWorkerAt(project, key, claim.RoleImplementer, row, found, at, stored.Steps[step.Task], byTask)
+			worker, err := StepWorkerAt(project, key, claim.RoleImplementer, row, found, at, stored.Steps[step.Task])
 			if err != nil || worker != got {
 				t.Errorf("StepWorkerAt = %q, %v; want PlaceClaim's %q", worker, err, got)
 			}

@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  `register_plan` takes a key other than `owner` whose steps in one task name two or more roles, as
+  `planner:a implementer:a tester reviewer`, which Legion refused before with `PLAN_REFUSED`
+  (contract entry 20261206233948, key-roles). The steps of one key run as one agent, in one claim
+  and one session, in a plan of one task as in a plan of several: every step but the owner's runs
+  on the claim of the name the plan stores for its agent (`record.PlanStep.RunsAsAgent`), and a
+  start of a step of another role gives the claim that role's prompt and App on the same session,
+  with the re-role and the credential wait the release before added. A return to a keyed step
+  resumes that claim's session, and a step with no key keeps an agent of its own. The idle
+  release's phase reminder and the report of stranded claims read the worker of a step by its
+  claim alone, whatever role the claim holds before its step's start. The notice of a keyed
+  agent's lost or forgotten session names the agent and its step, and says `Each later step of
+  that agent runs in the fresh session.`, on the first step of the key too; a step with no key
+  gets no such sentence. The architect's embedded prompt (`go/architect-common.md`) teaches
+  `planner:a implementer:a tester reviewer`, and still gives a tester or reviewer that reads a
+  task's work a key no step of the type implementation holds.
+time: 2026-12-06T23:41:12Z
+custom:
+    Issue: INFRA-4112

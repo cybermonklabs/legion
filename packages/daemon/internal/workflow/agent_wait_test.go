@@ -446,7 +446,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 
 	t.Run("k's completion moves m", func(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
-		// On this multi-task plan k's stored name is also its claim name (RunsAsAgent(true)).
+		// k's stored name is its claim name (record.PlanStep.RunsAsAgent).
 		completed := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
 			Claim: agentClaim(t, root.Key, "k"), Summary: "done", Commit: "head", HandoffRecord: "k-m", HandoffVersion: 1}
 
@@ -459,15 +459,16 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 }
 
 // The boot's owner of the step of a plan of one task is the claim that step's phases row names:
-// task m, `implementer:k`, runs at its implementer's step, whose start went to the implementer's
-// own claim (record.PlanStep.RunsAsAgent(false)). Of the implementer's own claim and k's, both
-// suspended, the boot's resume names the implementer's own, once, at implementing. Its twin of
-// several tasks is TestAStepThatWaitsIsNoRunningStep, whose boot names k's claim.
+// task m, `implementer:k`, runs at its implementer's step, whose start went to k's claim
+// (record.PlanStep.RunsAsAgent), as it does in a plan of several tasks. Of the implementer's own
+// claim and k's, both suspended, the boot's resume names k's, once, at implementing. Its twin of
+// several tasks is TestAStepThatWaitsIsNoRunningStep, whose boot names k's claim too.
 //
-// The fault it catches is a plan of one task read by the agent its plan names (its control:
-// OpenStepWorkers taking its token from Step.Agent instead of ScopeWorker, under which the
-// boot names k, whose claim no start of the step went to).
-func TestTheBootsOwnerOfAPlanOfOneTaskIsTheRolesClaim(t *testing.T) {
+// The fault it catches is a plan of one task read by its role's own claim, the rule a plan of one
+// task read before (its control: OpenStepWorkers taking its token from claim.NewToken of the step's
+// role instead of ScopeWorker, under which the boot names the implementer's own claim, which no
+// start of the step went to).
+func TestTheBootsOwnerOfAPlanOfOneTaskIsTheClaimItsStepRunsOn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine, _ := waitEngine()
@@ -475,11 +476,11 @@ func TestTheBootsOwnerOfAPlanOfOneTaskIsTheRolesClaim(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation, keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskWaiting})
 	firstStep(t, pool, engine, root.Key)
-	own := seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
-	seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "k")
+	seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
+	keyed := seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "k")
 
-	if owners := bootOwners(t, pool, engine); len(owners) != 1 || owners[0].token != own || owners[0].scope.issue.Phase != phase.Implementing {
-		t.Fatalf("the boot's owners of %s = %+v, want the implementer's own claim once, at implementing: the role's row of a plan of one task", root.Key, owners)
+	if owners := bootOwners(t, pool, engine); len(owners) != 1 || owners[0].token != keyed || owners[0].scope.issue.Phase != phase.Implementing {
+		t.Fatalf("the boot's owners of %s = %+v, want k's claim once, at implementing: the claim its step's row names", root.Key, owners)
 	}
 }
 

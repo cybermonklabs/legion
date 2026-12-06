@@ -395,7 +395,7 @@ func TestTheWorkerOfAStepBeforeItsRowStandsIsTheClaimItsEntryWillName(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := StepWorkerAt(project, issue, claim.RoleImplementer, tc.row, tc.found, tc.at, steps, false)
+			got, err := StepWorkerAt(project, issue, claim.RoleImplementer, tc.row, tc.found, tc.at, steps)
 			if err != nil || got != tc.want {
 				t.Fatalf("StepWorkerAt(%+v, found %d, at %+v) = %q, %v; want %q, the claim the step's entry will name", tc.row, tc.found, tc.at, got, err, tc.want)
 			}

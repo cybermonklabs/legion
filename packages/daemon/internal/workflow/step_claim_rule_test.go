@@ -78,7 +78,7 @@ func claimRuleReads(t *testing.T, issue record.Issue, stored *record.StoredPlan,
 	return reads
 }
 
-// Where claims go by task (a plan of several tasks), every reader of the claim a step runs on
+// In a plan of several tasks as in a plan of one, every reader of the claim a step runs on
 // answers one token for each step (claimRuleReads): the claim before entry (stepRunsOn); the
 // worker the start names (ScopeWorker); the worker of a running step outside the workflow
 // (record.StepWorkerOfRunning); and the claim named by agentOf (record.PlaceAgents).
@@ -87,16 +87,16 @@ func claimRuleReads(t *testing.T, issue record.Issue, stored *record.StoredPlan,
 // came last: a's implementer runs on the implementer's own claim, b's implementer-2 and c's impl-x
 // on their names' claims, c's retro on impl-x's, the step of its last implementation, b's
 // acceptance on the issue's own architect's and c's tester, which the plan's write gave no name, on
-// the tester's own. Where claims do not go by task, task c alone, no answer is the claim of the
-// step's agent: c's impl-x step runs on the implementer's own claim (stepRunsOn). Both worker
-// readers ignore b's unrelated row and use c's missing-row claim. A matching c row remains
+// the tester's own. In a plan of task c alone, c's impl-x step runs on impl-x's claim too. Both
+// worker readers ignore b's unrelated row and use c's missing-row claim. A matching c row remains
 // authoritative for the worker readers.
 //
-// The fault it catches is a multi-task key using its role's own claim rather than its stored
-// name's claim. Control: remove `byTask ||` from PlanStep.RunsAsAgent's stored-name condition;
-// stepRunsOn then answers the implementer's own claim for c's impl-x step and c's retro.
-// For one task, let RoleRowAt or StepWorkerOfRunning read PhaseRowOf instead of StepRowOf:
-// the unrelated b row then supplies implementer-2 instead of c's own missing-row claim.
+// The fault it catches is a key using its role's own claim rather than its stored name's claim.
+// Control: let PlanStep.RunsAsAgent give a stored name that is no name of the step's role the
+// role's own name, the rule a plan of one task read before; stepRunsOn then answers the
+// implementer's own claim for c's impl-x step and c's retro. For one task, let RoleRowAt or
+// StepWorkerOfRunning read PhaseRowOf instead of StepRowOf: the unrelated b row then supplies
+// implementer-2 instead of c's own missing-row claim.
 func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: claimRuleKey, Project: "legion", Phase: phase.Implementing, Generation: 1}
@@ -142,10 +142,10 @@ func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 		}
 		reads := claimRuleReads(t, issue, one, walks[0], stepPlace(1), steps["c"][0], rows)
 		for reader, want := range map[string]claim.Token{
-			"stepRunsOn":                 agentClaim(t, issue.Key, "implementer"),
-			"ScopeWorker":                agentClaim(t, issue.Key, "implementer"),
-			"record.StepWorkerOfRunning": agentClaim(t, issue.Key, "implementer"),
-			"agentOf":                    agentClaim(t, issue.Key, "implementer"),
+			"stepRunsOn":                 agentClaim(t, issue.Key, "impl-x"),
+			"ScopeWorker":                agentClaim(t, issue.Key, "impl-x"),
+			"record.StepWorkerOfRunning": agentClaim(t, issue.Key, "impl-x"),
+			"agentOf":                    agentClaim(t, issue.Key, "impl-x"),
 		} {
 			if reads[reader] != want {
 				t.Errorf("%s of c's impl-x step on a plan of one task = %s, want %s: an unrelated task's row cannot supply this planned step's worker",
@@ -162,10 +162,10 @@ func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 		ownRows := append([]record.PhaseRow{own}, rows...)
 		reads := claimRuleReads(t, issue, one, walk, stepPlace(1), steps["c"][0], ownRows)
 		for reader, want := range map[string]claim.Token{
-			"stepRunsOn":                 agentClaim(t, issue.Key, "implementer"),
+			"stepRunsOn":                 agentClaim(t, issue.Key, "impl-x"),
 			"ScopeWorker":                own.Claim,
 			"record.StepWorkerOfRunning": own.Claim,
-			"agentOf":                    agentClaim(t, issue.Key, "implementer"),
+			"agentOf":                    agentClaim(t, issue.Key, "impl-x"),
 		} {
 			if got := reads[reader]; got != want {
 				t.Errorf("%s of c's impl-x step with its own row = %s, want %s", reader, got, want)

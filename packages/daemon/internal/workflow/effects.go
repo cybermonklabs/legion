@@ -800,14 +800,14 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 
 // stepAgents holds the two names that reserve a step's worker: the claim name (RunsAsAgent)
 // and the plan name (Agent). Either name keeps another task from starting on that worker.
-// In a plan of several tasks the names agree, except where a historical step has no name.
+// The names agree, except where a historical step has no name.
 type stepAgents struct{ claim, planned claim.Agent }
 
 // stepAgentsAt reads both names through PlaceAgents. No agent reserves an unstored walk,
 // a merge, or a step of the key owner.
 func stepAgentsAt(w Walk) (stepAgents, bool) {
 	step, ok := w.stepAt(w.Place)
-	planned, claimAgent := record.PlaceAgents(step, ok, w.ClaimsByTask, w.placePhase())
+	planned, claimAgent := record.PlaceAgents(step, ok, w.placePhase())
 	agents := stepAgents{claim: claimAgent, planned: planned}
 	return agents, ok && agents.claim != ""
 }

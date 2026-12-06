@@ -976,7 +976,7 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 // its work. The returned role is the claim's own (store.ReleasedClaim.Role).
 func checkClaim(view pods.IdleView, live []store.ReleasedClaim) store.ReleasedClaim {
 	for _, step := range workflow.IdleOpenSteps(view) {
-		worker, _, err := workflow.IdleStepWorker(view, step)
+		worker, err := workflow.IdleStepWorker(view, step)
 		if err != nil {
 			continue
 		}

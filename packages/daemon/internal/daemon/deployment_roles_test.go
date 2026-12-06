@@ -1,12 +1,18 @@
-// An issue that the release before this one left mid-walk goes on under this release.
+// The whole daemon walks each issue of a project through its own steps when the settings define a
+// role of the deployment's own, and an issue that the release before this one left mid-walk goes on
+// under this release.
 //
-// The test boots the whole daemon (startDaemonWithin) over the package's broker, the real store,
+// Each test boots the whole daemon (startDaemonWithin) over the package's broker, the real store,
 // the real outbox and the real Dispatch of this package's tests (startScratchDispatchOn), and walks
-// the issue through the transports production has, as the step records' walks do (stepRecordsRig,
-// step_records_test.go): each role's agent works over the worker stream and the daemon's routes,
-// and the review and the merge reach the daemon as GitHub's envelopes on the stream. What is stood
-// in for lies outside the walk: GitHub's REST API (stepRecordsGitHub), and the panes, which the
-// fake runtime launches and the test plays.
+// each issue through the transports production has, as the step records' walks do (stepRecordsRig,
+// step_records_test.go): the owner of an issue, the architect of its tree, gives its plan with
+// register_plan before its gate opens, each role's agent works over the worker stream and the
+// daemon's routes, and the review and the merge reach the daemon as GitHub's envelopes on the
+// stream. The settings' roles are checker, of the type testing, with a prompt file of its own and
+// the model checker-model, and prober, of the same type, which names no model (deploymentRoles).
+// What is stood in for lies outside the walk: GitHub's REST API (stepRecordsGitHub), and the
+// panes, which the fake runtime launches and the test plays, each answering with the model its
+// launch's spec named.
 package daemon
 
 import (
@@ -28,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -69,6 +76,190 @@ func deploymentRoles(t *testing.T) []config.Role {
 	return []config.Role{
 		{Name: deploymentChecker, Type: "testing", PromptFile: write("checker.md", deploymentCheckerPrompt), Model: deploymentCheckerModel, GitHubApp: config.RoleAppReview},
 		{Name: deploymentProber, Type: "testing", PromptFile: write("prober.md", "You are the prober of this deployment: probe the change and report pass or fail."), GitHubApp: config.RoleAppReview},
+	}
+}
+
+// Each issue of one project walks its own steps. The settings define checker (type testing, a
+// prompt file, the model checker-model). Issue A gives no plan and walks the default steps. Issue B
+// gives `implementer checker`: it launches the implementer, then the checker, and no planner and no
+// tester; the checker's spawn spec names checker-model and the prompt file's text; its task names
+// B, holds the task's text and ` Step 1 (implementer) reported:`; after its pass Legion runs the
+// retro, which rates the plan, and merges; the read of B's steps names step 2 checker, type
+// testing, model checker-model, and the retro with its rating and reason. Issue C gives
+// `implementer reviewer tester`: the reviewer runs before the tester.
+//
+// Controls: (1) a role with no model (prober) has its step record name the model its agent
+// answered with for a launch that named none; (2) an issue given B's plan whose plan rows are
+// deleted before its gate opens starts a planner, and the walk's assertion fails on it; (3) with
+// checker taken out of the settings, register_plan of B's plan is refused naming checker.
+func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
+	t.Parallel()
+	roles := deploymentRoles(t)
+	r := newDeploymentRolesRig(t, roles, 6)
+	byDefault, checked, reordered, unmodelled, rowsDeleted, refused := r.issues[0].key, r.issues[1].key, r.issues[2].key,
+		r.issues[3].key, r.issues[4].key, r.issues[5].key
+
+	r.on(byDefault)
+	r.openGate(phase.Planning)
+	r.walkSteps(ownerStepsDefault)
+	waitDeploymentSteps(r.stepRecordsRig, "default", false, []deploymentStepWant{
+		{kind: "step", step: 1, role: "planner", typ: "planning", model: stepRecordsModel},
+		{kind: "step", step: 2, role: "implementer", typ: "implementation", model: stepRecordsModel},
+		{kind: "step", step: 3, role: "tester", typ: "testing", model: stepRecordsModel},
+		{kind: "step", step: 4, role: "reviewer", typ: "review", model: stepRecordsModel},
+		{kind: "retro", role: "implementer"},
+		{kind: "merge", role: "merger"},
+	})
+
+	r.on(checked)
+	r.givePlan("implementer", "checker")
+	if err := r.walkImplementerChecker(); err != nil {
+		t.Fatal(err)
+	}
+	waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
+		{kind: "step", step: 1, role: "implementer", typ: "implementation", model: stepRecordsModel},
+		{kind: "step", step: 2, role: "checker", typ: "testing", model: deploymentCheckerModel},
+		{kind: "retro", role: "implementer"},
+		{kind: "merge", role: "merger"},
+	})
+
+	r.on(reordered)
+	r.givePlan("implementer", "reviewer", "tester")
+	r.openGate(phase.Implementing)
+	r.github.open("legion/"+r.key, r.number)
+	r.work(claim.RoleImplementer, "implement", implementCompletion, phase.Reviewing)
+	r.review("APPROVED", phase.Testing)
+	r.work(claim.RoleTester, "test", testCompletion, r.lastStepInto())
+	r.retro()
+	r.merge()
+	waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
+		{kind: "step", step: 1, role: "implementer", typ: "implementation", model: stepRecordsModel},
+		{kind: "step", step: 2, role: "reviewer", typ: "review", model: stepRecordsModel},
+		{kind: "step", step: 3, role: "tester", typ: "testing", model: stepRecordsModel},
+		{kind: "retro", role: "implementer"},
+		{kind: "merge", role: "merger"},
+	})
+
+	t.Run("control 1: a role with no model", func(t *testing.T) {
+		r.on(unmodelled)
+		r.givePlan("implementer", "prober")
+		r.openGate(phase.Implementing)
+		r.github.open("legion/"+r.key, r.number)
+		r.work(claim.RoleImplementer, "implement", implementCompletion, phase.Step)
+		prober := r.worker(deploymentProber)
+		if model := lastLaunch(r.t, r.rt, prober.token).Model; model != "" {
+			t.Fatalf("the prober's spawn spec names the model %q, want none: the settings give prober none", model)
+		}
+		prober.take()
+		r.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
+		r.retro()
+		r.merge()
+		waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
+			{kind: "step", step: 1, role: "implementer", typ: "implementation", model: stepRecordsModel},
+			{kind: "step", step: 2, role: "prober", typ: "testing", model: stepRecordsModel},
+			{kind: "retro", role: "implementer"},
+			{kind: "merge", role: "merger"},
+		})
+	})
+
+	t.Run("control 2: the plan rows deleted before the gate opens", func(t *testing.T) {
+		r.on(rowsDeleted)
+		r.givePlan("implementer", "checker")
+		r.deletePlanRows()
+		err := r.walkImplementerChecker()
+		if want := rowsDeleted + "'s gate opened and its first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("the walk's assertion on %s, whose plan rows were deleted before its gate opened, says %v; want it to say %q", rowsDeleted, err, want)
+		}
+		// The planner's start is the outbox's, which runs after the move to planning commits.
+		r.awaitLaunch(r.token(claim.RolePlanner))
+	})
+
+	t.Run("control 3: checker taken out of the settings", func(t *testing.T) {
+		withoutChecker := slices.DeleteFunc(slices.Clone(roles), func(role config.Role) bool { return role.Name == deploymentChecker })
+		r.restartWithRoles(withoutChecker, rowsDeleted, refused)
+		r.on(refused)
+		status, body := r.registerPlan(r.document("plan.md", planOf("implementer", "checker")), 1)
+		if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, string(deploymentChecker)) {
+			t.Fatalf("register_plan of `implementer checker` with checker out of the settings = %d %s, want 409 PLAN_REFUSED naming checker", status, body)
+		}
+	})
+}
+
+// deploymentRolesRig is the owner's rig (ownerStepsRig) over issues of a project whose settings
+// define the deployment's roles.
+type deploymentRolesRig struct {
+	*ownerStepsRig
+}
+
+// newDeploymentRolesRig is the owner's rig over issues issues, each at admitted with no design gate,
+// booted with the settings' roles, roles, and each tree's architect registered.
+func newDeploymentRolesRig(t *testing.T, roles []config.Role, issues int) *deploymentRolesRig {
+	t.Helper()
+	proof := newLiveProofOn(t, workflowNATS(t))
+	proof.cfg.Roles = roles
+	r := &deploymentRolesRig{seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), issues, config.Project{}, newStepRecordsGitHub(t))}
+	r.boot()
+	r.registerArchitects()
+	return r
+}
+
+// walkImplementerChecker is the walk of the plan `implementer checker` on the walk's issue: its
+// gate opens at implementing, the implementer works its step, the checker launches with the model
+// and the prompt the settings give it, its task names the issue, the task's text and the
+// implementer's report, and its pass runs the retro and the merge; no planner and no tester is
+// launched. The error names the first thing that does not hold.
+func (r *deploymentRolesRig) walkImplementerChecker() error {
+	r.t.Helper()
+	if first := r.firstStep(); first != phase.Implementing {
+		return fmt.Errorf("%s's gate opened and its first step is %s, want implementing, the first step of its plan", r.key, first)
+	}
+	r.github.open("legion/"+r.key, r.number)
+	r.work(claim.RoleImplementer, "implement", implementCompletion, phase.Step)
+	checker := r.worker(deploymentChecker)
+	spec := lastLaunch(r.t, r.rt, checker.token)
+	if spec.Model != deploymentCheckerModel {
+		return fmt.Errorf("the checker's spawn spec names the model %q, want %s", spec.Model, deploymentCheckerModel)
+	}
+	prompt, err := runtime.ComposePrompt(spec.Prompt)
+	if err != nil {
+		return fmt.Errorf("compose the checker's launch prompt: %w", err)
+	}
+	if !strings.Contains(prompt, deploymentCheckerPrompt) {
+		return fmt.Errorf("the checker's launch prompt lacks its prompt file's text %q:\n%s", deploymentCheckerPrompt, prompt)
+	}
+	task := checker.take().Message
+	for _, want := range []string{r.key, "Make the change the issue asks for.", " Step 1 (implementer) reported:"} {
+		if !strings.Contains(task, want) {
+			return fmt.Errorf("the checker's task lacks %q:\n%s", want, task)
+		}
+	}
+	r.finish(checker, "", api.HandoffCompleteRequest{Summary: "every check holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
+	r.retro()
+	r.merge()
+	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleTester} {
+		if launches := r.launchesOfRole(role); len(launches) != 0 {
+			return fmt.Errorf("%s's %s was launched %v on the plan `implementer checker`, want never", r.key, role, launches)
+		}
+	}
+	return nil
+}
+
+// restartWithRoles stops the daemon and boots it again on the same store, the same Dispatch and the
+// same ports, with the settings defining roles. The pane of each claim of the issues live names
+// outlives the daemon, as a tmux pane does, and its shim connects to the new daemon with the boot
+// token it has held since its launch; every other claimant is forgotten, its issue done.
+func (r *deploymentRolesRig) restartWithRoles(roles []config.Role, live ...string) {
+	r.t.Helper()
+	r.d.stop()
+	rebindHeldPorts(r.t, &r.cfg)
+	r.cfg.Roles = roles
+	r.boot()
+	for token, c := range r.claims {
+		if !slices.Contains(live, c.issue) {
+			delete(r.claims, token)
+			continue
+		}
+		c.reconnect()
 	}
 }
 

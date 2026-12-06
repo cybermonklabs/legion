@@ -20,11 +20,9 @@ Your role prompt says what `stop_task` does, what holds a stopped task and what 
 - A later version may add tasks, and change or remove a task that waits or is stopped.
   A version that removes a task another of its tasks still needs is refused, since that need names no task.
 
-- A later version keeps the key rules of `skill://legion-architect/references/plan-task-fields.md`: as in `implementer:a tester reviewer`, a key in this release names the agent of its step, and this release refuses a key whose steps in one task are of two or more roles (`PLAN_REFUSED`, with a reason that ends `This release of Legion does not carry it out yet.`).
+- A later version keeps the key rules of `skill://legion-architect/references/plan-task-fields.md`: as in `planner:a implementer:a tester reviewer`, the steps of one key run as one agent, in one claim and one session, each in the role of its own step.
   A tester or reviewer step that reads the work of a task gets a key that no implementation step of that task holds.
-  This release stores each key and the name of its agent.
-  In a plan of several tasks it runs each step on the claim of the agent its plan names.
-  In a plan of one task a step runs on its stored name where that name belongs to its role, including a numbered name, and otherwise on its role's own claim.
+  This release stores each key and the name of its agent, and runs each step on the claim of the agent its plan names, in a plan of one task as in a plan of several.
 
 - A key keeps the name it held in an earlier version, and any other agent takes the name of its first step's role.
   An agent whose role's name another agent of the version took or a key held takes that name with a number, as `implementer-2`, so a name a key held stays that key's: over `implementer tester:a reviewer`, the version `implementer:a tester reviewer` keeps `tester` for key `a` and names its fresh tester `tester-2`.

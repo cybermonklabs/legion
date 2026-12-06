@@ -94,9 +94,9 @@ type Walk struct {
 	// from, its document and its number, which the run's plan node names (planNode); zero where
 	// the run has no plan rows.
 	Version record.PlanVersion
-	// ClaimsByTask says whether claims go by task in the run (record.ClaimsByTask of its plan:
-	// more than one task). PlaceAgents uses it to select the step's claim name independently
-	// of its plan name (agentOf, stepAgentsAt). False where the run has no plan rows.
+	// ClaimsByTask says whether the run's readers go by task (record.ClaimsByTask of its plan: more
+	// than one task): the review round of a task's own reviewer row (stepRunRow, readyWorkerTask).
+	// It decides no claim. False where the run has no plan rows.
 	ClaimsByTask bool
 }
 
@@ -198,11 +198,16 @@ func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 	return record.PlaceOn(w.Line, p)
 }
 
-// keyedAgent reports whether a keyed step runs on the named agent's claim, by the same
-// RunsAsAgent rule PlaceClaim reads, for this walk's task count.
+// keyedAgent says whether agent, the name a claim of w's issue ends in (claim.Token.Cut), is the
+// agent of a key, whose later steps run in its claim and its session. It reads the plan alone: a
+// step of the task whose agent has that name (record.PlanStep.AgentName) carries a key, on any
+// step of that agent, the first among them included, whose role is the agent's name
+// (record.NameAgents). The key owner's steps are the issue's own architect's (record.OwnerClaim)
+// and name no agent of the plan, so "" is no keyed agent. A run with no plan rows walks todaysSteps,
+// whose one key is the owner's, so no claim of it is a keyed agent's.
 func (w Walk) keyedAgent(agent claim.Agent) bool {
-	return w.Stored && slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
-		return step.AgentKey != "" && step.AgentName() == agent && step.RunsAsAgent(w.ClaimsByTask) == agent
+	return w.Stored && agent != "" && slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
+		return step.AgentKey != "" && step.AgentName() == agent
 	})
 }
 

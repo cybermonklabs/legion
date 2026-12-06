@@ -411,7 +411,7 @@ func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T
 	ctx := context.Background()
 	records := NewStore()
 	retro, merge := TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge}
-	atRetro := []RunningStep{{Task: "a", Place: retro, Role: claim.RoleImplementer, Phase: phase.Retro, Agent: "builder", RunsAsAgent: "implementer"}}
+	atRetro := []RunningStep{{Task: "a", Place: retro, Role: claim.RoleImplementer, Phase: phase.Retro, Agent: "builder", RunsAsAgent: "builder"}}
 	atMerge := []RunningStep{{Task: "a", Place: merge, Role: claim.RoleMerger, Phase: phase.Merging, Agent: "merger", RunsAsAgent: "merger"}}
 	standings := []struct {
 		name    string
@@ -488,30 +488,35 @@ func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T
 	})
 }
 
-// A single-task keyed step keeps its plan identity while its claim uses the step's role.
-// Several tasks instead use the stored name for the claim too.
-// Control: StepOfClaimAgent comparing Agent instead of RunsAsAgent fails the single-task case.
+// A running step's claim is found by the name of the claim that runs it (RunsAsAgent), not by its
+// plan name (Agent): a keyed step of another role runs on its stored name's claim in a plan of one
+// task as in a plan of several, and a step whose row stores no name runs on its role's own claim
+// while its plan name is none. Control: StepOfClaimAgent comparing Agent instead of RunsAsAgent
+// fails the unnamed row; the rule a plan of one task read before, which ran a keyed step of another
+// role on that role's own claim, fails the keyed rows in one task.
 func TestAClaimLookupUsesTheRunningStepsClaimNameNotItsPlanName(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		byTask     bool
-		claimAgent claim.Agent
+		name              string
+		byTask            bool
+		key               string
+		agent, claimAgent claim.Agent
 	}{
-		{"one task", false, "tester"},
-		{"several tasks", true, "implementer"},
+		{"a keyed step of another role, in one task", false, "k", "implementer", "implementer"},
+		{"a keyed step of another role, in several tasks", true, "k", "implementer", "implementer"},
+		{"a step whose row stores no name", false, "", "", "tester"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			issue := Issue{Key: "LEGION-208", Phase: phase.Testing}
 			issue.Running = RunningOf(issue, true, []pods.RunningRow{{
-				Task: "a", Kind: PlaceStep, Position: 2, Role: "tester", Key: "k", Agent: "implementer", At: 2, ByTask: tc.byTask,
+				Task: "a", Kind: PlaceStep, Position: 2, Role: "tester", Key: tc.key, Agent: string(tc.agent), At: 2, ByTask: tc.byTask,
 			}})
 			if len(issue.Running) != 1 {
 				t.Fatalf("RunningOf = %+v, want one step", issue.Running)
 			}
 			step := issue.Running[0]
-			if step.Agent != "implementer" || step.RunsAsAgent != tc.claimAgent {
-				t.Fatalf("the running step = %+v, want plan name implementer and claim name %s", step, tc.claimAgent)
+			if step.Agent != tc.agent || step.RunsAsAgent != tc.claimAgent {
+				t.Fatalf("the running step = %+v, want plan name %q and claim name %s", step, tc.agent, tc.claimAgent)
 			}
 			for _, agent := range []claim.Agent{"implementer", "tester", ""} {
 				got, found := issue.StepOfClaimAgent(agent)

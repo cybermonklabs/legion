@@ -150,13 +150,14 @@ func (r *adoptionRig) moveBack(fact intake.BackwardMove) *intake.Refusal {
 
 const crossRoleIssue = "LEGION-2611"
 
-// A keyed agent that works a step of another role runs that step on the role's own claim, not on
-// its own name's claim. Key a's agent, named
-// implementer by the implementer step of `implementer:a tester:a reviewer`, works the tester step
-// too; when that step is entered, its start reaches the tester's own claim `…-tester`, and never
-// key a's `…-implementer`. The control, the wide rule: a start that ran a step on its stored
-// agent's claim would reach `…-implementer`, abandoning the tester's claim for key a's.
-func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
+// A keyed agent that works a step of another role runs that step on its own name's claim, in a plan
+// of one task as in a plan of several. Key a's agent, named implementer by the implementer step of
+// `implementer:a tester:a reviewer`, works the tester step too; when that step is entered, its
+// start reaches key a's `…-implementer`, the claim that holds key a's session, and never the
+// tester's own claim `…-tester`. The control, the rule a plan of one task read before: a start
+// that ran a keyed step of another role on that role's own claim would reach `…-tester`, which
+// starts a fresh agent and leaves key a's session behind.
+func TestAKeyedAgentOfAnotherRoleStartsOnItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	r := newAdoptionRig(t)
 	keyA := r.token(crossRoleIssue, claim.RoleImplementer) // key a holds the name implementer
@@ -213,11 +214,11 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 		t.Fatalf("start the promoted tester: %v", err)
 	}
 
-	if !outboxReaches(r.t, r.pool, crossRoleIssue, "start", tester) {
-		t.Fatalf("key a's tester step's start does not reach the tester's own claim %s: a keyed agent of another role runs on its role's own claim, not on key a's implementer claim", tester)
+	if !outboxReaches(r.t, r.pool, crossRoleIssue, "start", keyA) {
+		t.Fatalf("key a's tester step's start does not reach key a's claim %s: a keyed agent of another role runs on its own claim", keyA)
 	}
-	if outboxReaches(r.t, r.pool, crossRoleIssue, "start", keyA) {
-		t.Fatalf("key a's tester step's start reaches key a's implementer claim %s, want the tester's own: the wide rule", keyA)
+	if outboxReaches(r.t, r.pool, crossRoleIssue, "start", tester) {
+		t.Fatalf("key a's tester step's start reaches the tester's own claim %s, want key a's %s: the rule a plan of one task read before", tester, keyA)
 	}
 }
 

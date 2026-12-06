@@ -195,7 +195,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// task's scope and row (OpenStepWorkers), one per claim, never per role.
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting",
-		"TestAStepThatWaitsIsNoRunningStep", "TestTheBootsOwnerOfAPlanOfOneTaskIsTheRolesClaim",
+		"TestAStepThatWaitsIsNoRunningStep", "TestTheBootsOwnerOfAPlanOfOneTaskIsTheClaimItsStepRunsOn",
 		"TestTheBootResumesEachTasksSuspendedClaimOfOneRole"}},
 	// The suspended runs of the stored claims of the roles of the open steps, which the boot reads
 	// before the rows and the plan its owners are named from.

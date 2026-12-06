@@ -48,7 +48,8 @@ func seedSessionPlan(t *testing.T, pool *pgxpool.Pool, issue string, words ...st
 // that id, is told as forgotten, with that reason, and nothing says it was lost
 // (dispatch://INFRA-4108 R3): the notice's kind is part of what the architect hears, since the
 // outbox publishes each notice as `<kind> on <issue>`.
-// The report names the keyed agent when the tester's role token runs its keyed step.
+// The report names the keyed agent when the tester's role token runs its keyed step, and says that
+// each later step of that agent runs in the fresh session; a claim of no key says nothing of one.
 func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	t.Parallel()
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd3"
@@ -79,8 +80,9 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 				"ses-abc",
 				"The agent tester of LEGION-209, on its tester step, lost the session it recorded",
 				"It is running a fresh agent",
+				"Each later step of that agent runs in the fresh session.",
 			},
-			denies: []string{"The tester of", "Each later step"},
+			denies: []string{"The tester of"},
 		},
 		{
 			name:  "gone of a keyed implementer in retro",
@@ -93,8 +95,9 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 				"ses-abc",
 				"The agent implementer of LEGION-209 lost the session it recorded",
 				"It is running a fresh agent",
+				"Each later step of that agent runs in the fresh session.",
 			},
-			denies: []string{"step", "The implementer of"},
+			denies: []string{", on its", "The implementer of"},
 		},
 		{
 			name: "not-resumed-by-id",
@@ -123,8 +126,9 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 				"The agent tester of LEGION-209, on its tester step, forgot the session it recorded",
 				"The daemon deleted nothing of that session",
 				"The agent tester is running a fresh agent",
+				"Each later step of that agent runs in the fresh session.",
 			},
-			denies: []string{"lost", "The tester of", "Each later step"},
+			denies: []string{"lost", "The tester of"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -168,15 +172,15 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	}
 }
 
-// A keyed agent of a plan of several tasks runs on its own claim, since claims go by task, and the
+// A keyed agent of a plan of several tasks runs on its own claim, as it does in any plan, and the
 // notice of that claim's lost session names the agent and its step, as the notice of a keyed agent
 // named for its role does on a plan of one task (TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone):
 // of aWaitsWhileMWorks, task m runs its implementer step of key k on k's claim, which loses its
 // session, and the issue is told that the agent k, on its implementer step, lost it.
 //
 // The fault it catches is a lost session read as a keyed agent's only where the agent is named for
-// its role (its control: Walk.keyedAgent passing false to step.RunsAsAgent instead of
-// w.ClaimsByTask, under which the issue is told that the implementer lost it).
+// its role (its control: Walk.keyedAgent comparing agent with claim.RoleAgentName of each step's
+// role in place of its stored name, under which the issue is told that the implementer lost it).
 func TestALostSessionOfAKeyedAgentOfSeveralTasksNamesThatAgent(t *testing.T) {
 	t.Parallel()
 	pool, engine, root := aWaitsWhileMWorks(t)

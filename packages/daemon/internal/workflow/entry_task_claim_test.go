@@ -16,8 +16,8 @@ import (
 // needs, start their implementer steps at once, on the claims of k and of j, whose sessions are
 // ses-k and ses-j. The implementer's phases row of m's step names k's claim and the row of n's step
 // names j's (record.PhaseRow.Claim), and the record of each agent's design news, which its entry
-// writes (baselineTold), is kept for the session of its own claim. A plan of one task records its
-// role's own claim, as before (TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim).
+// writes (baselineTold), is kept for the session of its own claim. A plan of one task records the
+// claim of its agent too (TestOneKeyOnTwoRolesKeepsItsNewsOnTheRecordOfItsOneClaim).
 //
 // The fault it catches is an entry that records its role's own claim for a step whose start names
 // its agent's (its control: entryClaim reading stepRunsOn with a no-plan walk, so that every

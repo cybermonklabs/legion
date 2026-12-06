@@ -16,7 +16,7 @@ import (
 // numberedStepIssue seeds LEGION-208 standing at the implementer's step of a plan `implementer
 // tester reviewer` whose step 1 a numbered agent of the role, `implementer-2`, works (its plan step
 // is named for that agent), and answers the issue and the numbered agent's claim token. The step's
-// own claim (record.PlaceClaim, claim.AgentOfRole) is the numbered agent's, `…-implementer-2`, which
+// own claim (record.PlaceClaim) is the numbered agent's, `…-implementer-2`, which
 // differs from the role's own token `…-implementer`.
 func numberedStepIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, claim.Token) {
 	t.Helper()

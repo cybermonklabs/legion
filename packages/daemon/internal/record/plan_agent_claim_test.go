@@ -9,54 +9,56 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// A running step without its own row resolves the claim its entry will record, in both task-count
-// modes. The row of another task or place, and a cleared row's claim, must not supply its worker.
-// Controls: ignoring RunsAsAgent fails numbered and keyed rows; reading Agent fails single-task
-// cross-role and unnamed rows; treating an empty name as the implementer fails owner retros.
+// A running step without its own row resolves the claim its entry will record, the same claim in a
+// plan of one task and in a plan of two. The row of another task or place, and a cleared row's
+// claim, must not supply its worker. Controls: ignoring RunsAsAgent fails numbered and keyed rows;
+// reading Agent fails unnamed rows; reading the role's own claim for a stored name of another role,
+// the rule a plan of one task read before, fails the keyed rows in one task; treating an empty name
+// as the implementer fails owner retros.
 func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 	t.Parallel()
 	const project, key = "legion", "LEGION-208"
 	for _, tc := range []struct {
-		name             string
-		row              pods.RunningRow
-		steps            []PlanStep
-		single, multiple claim.Agent
+		name  string
+		row   pods.RunningRow
+		steps []PlanStep
+		want  claim.Agent
 	}{
 		{
-			name:   "role-owned",
-			row:    pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "implementer", Agent: "implementer", At: 1},
-			steps:  []PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}},
-			single: "implementer", multiple: "implementer",
+			name:  "role-owned",
+			row:   pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "implementer", Agent: "implementer", At: 1},
+			steps: []PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}},
+			want:  "implementer",
 		},
 		{
-			name:   "numbered",
-			row:    pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "implementer", Agent: "implementer-2", At: 1},
-			steps:  []PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"}},
-			single: "implementer-2", multiple: "implementer-2",
+			name:  "numbered",
+			row:   pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "implementer", Agent: "implementer-2", At: 1},
+			steps: []PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"}},
+			want:  "implementer-2",
 		},
 		{
-			name:   "keyed name outside the role",
-			row:    pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "implementer", Key: "b", Agent: "impl-b", At: 1},
-			steps:  []PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "b", Agent: "impl-b"}},
-			single: "implementer", multiple: "impl-b",
+			name:  "keyed name outside the role",
+			row:   pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "implementer", Key: "b", Agent: "impl-b", At: 1},
+			steps: []PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "b", Agent: "impl-b"}},
+			want:  "impl-b",
 		},
 		{
-			name:   "keyed cross-role numbered name",
-			row:    pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "tester", Key: "a", Agent: "implementer-2", At: 1},
-			steps:  []PlanStep{{Task: "b", Position: 1, Role: "tester", Type: "testing", AgentKey: "a", Agent: "implementer-2"}},
-			single: "tester", multiple: "implementer-2",
+			name:  "keyed cross-role numbered name",
+			row:   pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "tester", Key: "a", Agent: "implementer-2", At: 1},
+			steps: []PlanStep{{Task: "b", Position: 1, Role: "tester", Type: "testing", AgentKey: "a", Agent: "implementer-2"}},
+			want:  "implementer-2",
 		},
 		{
-			name:   "unnamed legacy",
-			row:    pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "tester", At: 1},
-			steps:  []PlanStep{{Task: "b", Position: 1, Role: "tester", Type: "testing"}},
-			single: "tester", multiple: "tester",
+			name:  "unnamed legacy",
+			row:   pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "tester", At: 1},
+			steps: []PlanStep{{Task: "b", Position: 1, Role: "tester", Type: "testing"}},
+			want:  "tester",
 		},
 		{
-			name:   "owner acceptance",
-			row:    pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "acceptance", Key: "owner", At: 1},
-			steps:  []PlanStep{{Task: "b", Position: 1, Role: "acceptance", AgentKey: "owner"}},
-			single: "architect", multiple: "architect",
+			name:  "owner acceptance",
+			row:   pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "acceptance", Key: "owner", At: 1},
+			steps: []PlanStep{{Task: "b", Position: 1, Role: "acceptance", AgentKey: "owner"}},
+			want:  "architect",
 		},
 		{
 			name: "retro of the last implementation step",
@@ -67,25 +69,25 @@ func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 				{Task: "b", Position: 3, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
 				{Task: "b", Position: 4, Role: "tester", Type: "testing", Agent: "tester"},
 			},
-			single: "implementer-2", multiple: "implementer-2",
+			want: "implementer-2",
 		},
 		{
-			name:   "retro of a keyed implementation step",
-			row:    pods.RunningRow{Task: "b", Kind: PlaceRetro, Role: "implementer", Key: "b", Agent: "impl-b", At: 1},
-			steps:  []PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "b", Agent: "impl-b"}},
-			single: "implementer", multiple: "impl-b",
+			name:  "retro of a keyed implementation step",
+			row:   pods.RunningRow{Task: "b", Kind: PlaceRetro, Role: "implementer", Key: "b", Agent: "impl-b", At: 1},
+			steps: []PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "b", Agent: "impl-b"}},
+			want:  "impl-b",
 		},
 		{
-			name:   "owner retro without implementation",
-			row:    pods.RunningRow{Task: "b", Kind: PlaceRetro},
-			steps:  []PlanStep{{Task: "b", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"}},
-			single: "architect", multiple: "architect",
+			name:  "owner retro without implementation",
+			row:   pods.RunningRow{Task: "b", Kind: PlaceRetro},
+			steps: []PlanStep{{Task: "b", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"}},
+			want:  "architect",
 		},
 		{
-			name:   "merge ignores the carried implementation step",
-			row:    pods.RunningRow{Task: "b", Kind: PlaceMerge, Role: "implementer", Key: "b", Agent: "impl-b", At: 1},
-			steps:  []PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "b", Agent: "impl-b"}},
-			single: "merger", multiple: "merger",
+			name:  "merge ignores the carried implementation step",
+			row:   pods.RunningRow{Task: "b", Kind: PlaceMerge, Role: "implementer", Key: "b", Agent: "impl-b", At: 1},
+			steps: []PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "b", Agent: "impl-b"}},
+			want:  "merger",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,22 +97,17 @@ func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 					if count == 2 {
 						stored.Tasks = append([]PlanTask{{Task: "a"}}, stored.Tasks...)
 					}
-					byTask := ClaimsByTask(stored)
 					row := tc.row
-					row.ByTask = byTask
+					row.ByTask = ClaimsByTask(stored)
 					running := stepOfRow(row)
-					wantName := tc.single
-					if byTask {
-						wantName = tc.multiple
-					}
-					want := claim.Token("legion-legion-legion-208-" + string(wantName))
+					want := claim.Token("legion-legion-legion-208-" + string(tc.want))
 					plannedStep, planned := StepOfPlace(tc.steps, running.Place)
 					entryRole := running.Role
 					// Entry writers resolve this owner guard before PlaceClaim, as StepWorkerAt does.
 					if running.Place.Kind == PlaceRetro && OwnersRetro(tc.steps) {
 						entryRole = claim.RoleArchitect
 					}
-					entry, err := PlaceClaim(project, key, entryRole, plannedStep, planned, byTask)
+					entry, err := PlaceClaim(project, key, entryRole, plannedStep, planned)
 					if err != nil || entry != want {
 						t.Fatalf("PlaceClaim = %q, %v; want %q", entry, err, want)
 					}
@@ -129,7 +126,7 @@ func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 							if found == RowOfTheStep {
 								t.Fatal("fixture unexpectedly has the step's own row")
 							}
-							worker, err := StepWorkerAt(project, key, running.Role, ownRow, found, running.Place, tc.steps, byTask)
+							worker, err := StepWorkerAt(project, key, running.Role, ownRow, found, running.Place, tc.steps)
 							if err != nil || worker != want {
 								t.Errorf("StepWorkerAt = %q, %v; want entry's claim %q", worker, err, want)
 							}
@@ -188,7 +185,7 @@ func TestStepWorkerOfRunningKeepsItsOwnRowsClaim(t *testing.T) {
 						if found != RowOfTheStep {
 							t.Fatalf("StepRowOf found %d, want the step's own row", found)
 						}
-						worker, err := StepWorkerAt(project, key, running.Role, ownRow, found, running.Place, tc.steps, byTask)
+						worker, err := StepWorkerAt(project, key, running.Role, ownRow, found, running.Place, tc.steps)
 						if err != nil || worker != held.want {
 							t.Errorf("StepWorkerAt = %q, %v; want %q", worker, err, held.want)
 						}
@@ -221,7 +218,7 @@ func TestStepWorkerOfRunningKeepsTheRecordedWorkerWithoutPlanRows(t *testing.T) 
 			step := running[0]
 			own := claim.Token("legion-legion-legion-208-" + string(phase.RoleFor(at)))
 			numbered := claim.Token(string(own) + "-2")
-			entry, err := PlaceClaim(project, key, step.Role, PlanStep{}, false, false)
+			entry, err := PlaceClaim(project, key, step.Role, PlanStep{}, false)
 			if err != nil || entry != own {
 				t.Fatalf("PlaceClaim before an unplanned entry = %q, %v; want the role's own %q", entry, err, own)
 			}
@@ -245,7 +242,7 @@ func TestStepWorkerOfRunningKeepsTheRecordedWorkerWithoutPlanRows(t *testing.T) 
 					if found != RowNow {
 						t.Fatalf("RoleRowAt without plan rows found %d, want RowNow", found)
 					}
-					worker, err := StepWorkerAt(project, key, step.Role, row, found, place, nil, false)
+					worker, err := StepWorkerAt(project, key, step.Role, row, found, place, nil)
 					if err != nil || worker != tc.want {
 						t.Errorf("StepWorkerAt = %q, %v; want %q", worker, err, tc.want)
 					}
@@ -269,12 +266,12 @@ func TestStepWorkerOfRunningRefusesAnIssueThatNamesNoClaim(t *testing.T) {
 		if got, err := StepWorkerOfRunning("legion", "not-a-key", running, nil); err == nil || got != "" {
 			t.Errorf("StepWorkerOfRunning(byTask %t) = %q, %v; want no token and an error", byTask, got, err)
 		}
-		if got, err := PlaceClaim("legion", "not-a-key", running.Role, step, true, byTask); err == nil || got != "" {
-			t.Errorf("PlaceClaim(byTask %t) = %q, %v; want no token and an error", byTask, got, err)
+		if got, err := PlaceClaim("legion", "not-a-key", running.Role, step, true); err == nil || got != "" {
+			t.Errorf("PlaceClaim = %q, %v; want no token and an error", got, err)
 		}
 		row, found := StepRowOf(nil, running.Role, running.Task, running.Place.Position)
-		if got, err := StepWorkerAt("legion", "not-a-key", running.Role, row, found, running.Place, []PlanStep{step}, byTask); err == nil || got != "" {
-			t.Errorf("StepWorkerAt(byTask %t) = %q, %v; want no token and an error", byTask, got, err)
+		if got, err := StepWorkerAt("legion", "not-a-key", running.Role, row, found, running.Place, []PlanStep{step}); err == nil || got != "" {
+			t.Errorf("StepWorkerAt = %q, %v; want no token and an error", got, err)
 		}
 	}
 }

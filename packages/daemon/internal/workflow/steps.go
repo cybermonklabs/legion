@@ -507,12 +507,12 @@ func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 		return ""
 	}
 	step, planned := stepOf(w, place)
-	_, claimAgent := record.PlaceAgents(step, planned, w.ClaimsByTask, record.PhaseAt(w.Line, place, record.TaskRunning))
+	_, claimAgent := record.PlaceAgents(step, planned, record.PhaseAt(w.Line, place, record.TaskRunning))
 	return claimAgent
 }
 
 // stepRunsOn is the claim that works place on w: the owner's claim for an owner's retro,
-// otherwise PlaceClaim over the step at that place and the complete plan's task-count rule.
+// otherwise PlaceClaim over the step at that place.
 // Both the entry and the start read it, so an entry never names a sibling task's worker.
 func stepRunsOn(issue record.Issue, w Walk, place record.TaskPlace, role claim.Role) (claim.Token, error) {
 	if place.Kind == record.PlaceRetro && ownersRetro(w) {
@@ -523,7 +523,7 @@ func stepRunsOn(issue record.Issue, w Walk, place record.TaskPlace, role claim.R
 		return "", err
 	}
 	step, planned := stepOf(w, place)
-	return record.PlaceClaim(project, issue.Key, role, step, planned, w.ClaimsByTask)
+	return record.PlaceClaim(project, issue.Key, role, step, planned)
 }
 
 // entryClaim is the claim and claim-agent name of the step role enters, read at the task's

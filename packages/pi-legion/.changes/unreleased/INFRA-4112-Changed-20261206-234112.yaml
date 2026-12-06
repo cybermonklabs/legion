@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The `legion` tool's `register_plan` description and the `legion-architect` skill's plan
+  references teach one key across roles (`planner:a implementer:a tester reviewer`): the steps of
+  one key run as one agent, in one claim and one session, each in its own step's role, and a step
+  with no key gets an agent of its own. They no longer say that a key on two roles is refused, and
+  they keep the rule that a tester or reviewer that reads a task's work gets a key no step of the
+  type implementation holds.
+time: 2026-12-06T23:41:12Z
+custom:
+    Issue: INFRA-4112

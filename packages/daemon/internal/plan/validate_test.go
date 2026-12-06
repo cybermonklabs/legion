@@ -279,12 +279,12 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 	}
 }
 
-// A step can name its agent by a key, so a plan whose key is on one role is taken. A key other
-// than owner whose steps name two or more roles is refused in this release. The key owner stays
-// the owner's alone, and the owner alone does the accepting step: the key owner on a role but
-// acceptance, and any other key on acceptance, are refused, each with the sentence of a step this
-// release does not carry out, since Legion would otherwise run the step in another agent than the
-// plan names.
+// A step can name its agent by a key, so a plan whose key is on one role or on several is taken. The
+// key owner stays the owner's alone, and the owner alone does the accepting step: the key owner on a
+// role but acceptance, and any other key on acceptance, are refused, each with the sentence of a
+// step this release does not carry out, since Legion would otherwise run the step in another agent
+// than the plan names. A key that names acceptance beside another role is refused for its acceptance
+// step alone.
 func TestAKeyOtherThanOwnerIsTaken(t *testing.T) {
 	t.Parallel()
 	if got := Supported(oneTask("t", "implementer:a tester reviewer"), builtin); len(got) != 0 {
@@ -293,10 +293,7 @@ func TestAKeyOtherThanOwnerIsTaken(t *testing.T) {
 	if got := Supported(oneTask("t", "implementer:owner reviewer"), builtin); len(got) != 1 || got[0].Reason != "step 1 of task t names the key owner."+yet {
 		t.Fatalf("Supported = %v, want the key owner refused", got)
 	}
-	wantAcceptance := []Refusal{
-		{Task: "t", Reason: "step 2 of task t names the key a." + yet},
-		{Task: "t", Reason: "task t runs the key a on the roles implementer and acceptance, at steps 1 and 2." + yet},
-	}
+	wantAcceptance := []Refusal{{Task: "t", Reason: "step 2 of task t names the key a." + yet}}
 	if got := Supported(oneTask("t", "implementer:a acceptance:a"), builtin); !reflect.DeepEqual(got, wantAcceptance) {
 		t.Fatalf("Supported =\n%+v\nwant\n%+v", got, wantAcceptance)
 	}
@@ -399,48 +396,24 @@ func TestSupportedTakesStepsInAnyOrder(t *testing.T) {
 	}
 }
 
-// Supported refuses each key other than owner whose steps in one task name two or more roles,
-// once per key in the order of its first step, while a key on one step and acceptance:owner are
-// taken.
-func TestSupportedRefusesAKeyOnTwoRoles(t *testing.T) {
+// Supported and Validate take a key other than owner whose steps in one task name two or more
+// roles: the key names one agent (AgentOf), which works each of its steps in that step's role. Two
+// keys of one task each take several roles, and a key on one step and acceptance:owner are taken as
+// before. The fault: a key on two roles refused, so an owner cannot keep one agent across the
+// implementer's and the tester's steps.
+func TestAKeyOnSeveralRolesIsTaken(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		steps string
-		want  []Refusal
-	}{
-		{
-			name:  "implementer and tester share a key",
-			steps: "implementer:a tester:a reviewer",
-			want:  []Refusal{{Task: "a", Reason: "task a runs the key a on the roles implementer and tester, at steps 1 and 2." + yet}},
-		},
-		{
-			name:  "tester and reviewer share a key",
-			steps: "implementer tester:b reviewer:b",
-			want:  []Refusal{{Task: "a", Reason: "task a runs the key b on the roles tester and reviewer, at steps 2 and 3." + yet}},
-		},
-		{
-			name:  "two keys on two roles, in first-step order",
-			steps: "planner:p implementer:k tester:p reviewer:k",
-			want: []Refusal{
-				{Task: "a", Reason: "task a runs the key p on the roles planner and tester, at steps 1 and 3." + yet},
-				{Task: "a", Reason: "task a runs the key k on the roles implementer and reviewer, at steps 2 and 4." + yet},
-			},
-		},
-		{
-			name:  "a key on one step",
-			steps: "implementer:a tester reviewer",
-		},
-		{
-			name:  "acceptance:owner",
-			steps: "implementer tester reviewer acceptance:owner",
-		},
+	for _, steps := range []string{
+		"implementer:a tester:a reviewer",
+		"implementer tester:b reviewer:b",
+		"implementer:a tester:a reviewer:a",
+		"planner:p implementer:k tester:p reviewer:k",
+		"implementer:a tester reviewer",
+		"implementer tester reviewer acceptance:owner",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := Supported(oneTask("a", tc.steps), builtin); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("Supported(%q) =\n%+v\nwant\n%+v", tc.steps, got, tc.want)
-			}
-		})
+		if got := Refusals(oneTask("a", steps), builtin); len(got) != 0 {
+			t.Fatalf("Refusals(%q) = %+v, want none", steps, got)
+		}
 	}
 }
 

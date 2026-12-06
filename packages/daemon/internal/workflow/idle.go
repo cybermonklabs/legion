@@ -873,15 +873,13 @@ func IdleOpenSteps(view pods.IdleView) []record.RunningStep {
 // IdleStepWorker is the claim of the worker of step, one of IdleOpenSteps of view, by the one rule
 // of the worker of a running step (record.StepWorkerOfRunning) over the issue's phases rows the
 // view reads (pods.IdleView.Phases, idlePhaseRows): the claim step's own row names where it
-// stands, and otherwise the claim step runs as (record.RunningStep.RunsAsAgent: on a plan of
-// several tasks the agent the plan names for step, whatever its name; the owner's for its step and
-// its retro). byAgent is whether the plan holds several tasks (pods.RunningRow.ByTask), where the
-// agent of a step can hold a claim of another role than the step's. The idle release's reminder
-// hold (idlePhaseOpen) and the workspace check's claim (internal/daemon's checkClaim) read it
-// alike.
-func IdleStepWorker(view pods.IdleView, step record.RunningStep) (claim.Token, bool, error) {
-	worker, err := record.StepWorkerOfRunning(view.Project, view.Issue, step, idlePhaseRows(view))
-	return worker, idleClaimsByTask(view), err
+// stands, and otherwise the claim step runs as (record.RunningStep.RunsAsAgent: the agent the plan
+// names for step, whatever its name and in a plan of one task or several, which can hold a claim
+// of another role than the step's; the owner's for its step and its retro). The idle release's
+// reminder hold (idlePhaseOpen) and the workspace check's claim (internal/daemon's checkClaim) read
+// it alike.
+func IdleStepWorker(view pods.IdleView, step record.RunningStep) (claim.Token, error) {
+	return record.StepWorkerOfRunning(view.Project, view.Issue, step, idlePhaseRows(view))
 }
 
 // idlePhaseRows is the issue's phases rows as the view reads them (pods.IdleView.Phases), each
@@ -895,21 +893,15 @@ func idlePhaseRows(view pods.IdleView) []record.PhaseRow {
 	return rows
 }
 
-// idleClaimsByTask is whether the plan of the view's run holds several tasks, as its running rows
-// say (pods.RunningRow.ByTask, which every row of one run holds alike, record.IssueStanding).
-func idleClaimsByTask(view pods.IdleView) bool {
-	return len(view.Running) > 0 && view.Running[0].ByTask
-}
-
 // idlePhaseOpen is whether the claim is the worker of one of open (IdleOpenSteps), serving the
 // current generation as the owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
 // supervise.Claim.ServingAt): the one shape of claim whose phase reminder holds a pod. The worker
-// of each open step is IdleStepWorker's, over the view's rows read once; where the plan holds one
-// task or none, only a claim of the step's role is its worker. A reminder due on another claim of
-// that role holds no pod. A retro after a close arms the reminder too (api's owedBy owes "the retro
-// after the close of <KEY>"), but its issue is done, so it has no step that takes work
-// (OpenStepsOf) and its reminder holds no pod: its agent is released once its turn ends, for a
-// message to its role to wake it.
+// of each open step is IdleStepWorker's, over the view's rows read once, whatever role the claim
+// holds now: a keyed agent's claim works a step of another role, and takes that role only at its
+// step's start. A reminder due on another claim of the step's role holds no pod. A retro after a
+// close arms the reminder too (api's owedBy owes "the retro after the close of <KEY>"), but its
+// issue is done, so it has no step that takes work (OpenStepsOf) and its reminder holds no pod: its
+// agent is released once its turn ends, for a message to its role to wake it.
 func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, c pods.IdleClaim) bool {
 	return idlePhaseOpenOn(view, open, idlePhaseRows(view), c)
 }
@@ -920,10 +912,9 @@ func idlePhaseOpenOn(view pods.IdleView, open []record.RunningStep, rows []recor
 	if c.ServingGeneration != view.Generation || len(open) == 0 {
 		return false
 	}
-	byAgent := idleClaimsByTask(view)
 	for _, step := range open {
 		worker, err := record.StepWorkerOfRunning(view.Project, view.Issue, step, rows)
-		if err == nil && (byAgent || step.Role == c.Role) && worker == c.Token {
+		if err == nil && worker == c.Token {
 			return true
 		}
 	}
