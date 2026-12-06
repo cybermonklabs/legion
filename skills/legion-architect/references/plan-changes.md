@@ -30,11 +30,12 @@ Follow them there. This reference does not repeat them.
   On an issue whose experiment's group runs the project's default steps, Legion takes no later version (`PLAN_NOT_TAKEN`).
   To run such a child under your own issue again, restart it (`backlog`, then `rerun_child`): it starts the default steps at their first step.
 
-- **`retro-held`:** a parent's task passed its last step, which is not your `acceptance:owner` step, while issues beneath it are still in the workflow and not in `verifying`.
-  Legion holds it before its merge and its retro, so that it merges after them, and starts the merger and the retro together when the last one leaves the workflow or waits in `verifying`.
-  A run that started before this release keeps the retro before the merge: Legion holds it before its retro alone, and the end of the hold starts that retro.
-  Run each issue it names to done, or end it by your own status write in Dispatch, by the same rules.
-  `retry_or_escalate` refuses that hold, a retry and an escalation alike: while issues beneath it are in the workflow and not in `verifying`, `409 HELD_FOR_CHILDREN` names each of them; with none left, the answer says that its tree lingers or that its root waits in the admission line.
+- **`retro-held`:** a parent whose task's last step is not `acceptance:owner` is held after that step passes, or after a merger moves it back out of `merging`.
+  The hold names, in order, issues beneath it still in the workflow and not in `verifying`, roots that rest on its approval still in the workflow, or open Dispatch children.
+  Legion holds it before its merge and its retro, starting both together once no hold remains and its tree runs.
+  A run that started before this release keeps the retro before the merge: Legion holds it before its retro alone.
+  Run each issue it names to done, or end it by your own status write in Dispatch under your prompt's rules; a resting root's own architect or a person moves it.
+  `retry_or_escalate` refuses the hold, a retry and an escalation alike: `409 HELD_FOR_CHILDREN` names the first hold and its issues, or, with none left, says the root has left the workflow or waits in the admission line.
   A `todo` on the root leaves it held.
 
 - **`plan-not-taken`:** Legion did not take a plan at the issue's first step, in one of two cases.

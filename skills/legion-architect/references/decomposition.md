@@ -1,6 +1,6 @@
 # Decomposing a tree
 
-Read this before you read a child's handoff, create or adopt children, review a child's spec, split work across repositories, record a wait on other work, or attach architecture components.
+Read this before you read a child's handoff, create or adopt children, review a child's spec, split work across repositories, record a wait on other work, set a parent link, or attach architecture components.
 
 ## Reading the tree
 
@@ -53,7 +53,7 @@ Read the child again (`dispatch read --issue <KEY>`) and call `release_children`
 - Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox.
 
 - As a child's own architect, in the turn you file its children, send one `envoy_publish` to the agent that holds its plan: its planner where its task names one, else its implementer, at `notifications.role.<token>` (the token is below).
-  The message names each child you filed, with its key and repository, and says that the plan now covers only this issue's own part and the join with those children's work.
+  The message names each child you filed, with its key and repository, and says that this issue now carries no code of its own.
   Send it even when you also stop the task or give a later plan: that agent keeps its session and what it read of the whole issue.
 
 - Every child names the running system its criteria are proven on (the command, service or page its implementer proves them on and a tester step drives) and the repository skill that drives it;
@@ -104,10 +104,7 @@ When an issue must wait on a sibling, set its `blocked_by` list as `skill://disp
 A blocker's close is its Dispatch issue reaching `done`, not a merge or a deploy: pick a blocker whose close is the fact the issue needs.
 Legion starts the issue once its blockers close.
 
-## A root with no code of its own
-
-When every change lands through children, the root's implementer opens its pull request on an empty commit.
-Plan no code for the root, and create no child only to give it a commit.
+An issue with children, a root with no code of its own, class roots and parent links: `skill://legion-architect/references/parent.md`.
 
 ## Architecture components
 

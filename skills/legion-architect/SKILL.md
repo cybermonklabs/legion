@@ -39,13 +39,14 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
    A child: as `skill://legion-architect/references/decomposition.md`, "Creating children", says.
 
 4. Decompose, adopt, split across repositories or record a wait on other work as `skill://legion-architect/references/decomposition.md` says.
+   Before filing children or setting a parent link, read `skill://legion-architect/references/parent.md`.
 
 5. Before you write or give an issue's plan, read `skill://legion-architect/references/plan.md`:
    a root's plan comes before `register_gate`, a child's before `release_children`, and an issue with none runs the default steps.
    Before you stop a task or change a plan Legion runs, read `skill://legion-architect/references/plan-changes.md`.
 
 6. File every child before `dispatch request-approval` (or `register_gate` where your line gates no step):
-   the gate's opening starts the root's own first phase, and a later child runs beside it.
+   the gate's opening starts the root's first phase; a later open child holds it.
 
 - Mark each requirement as a `requirement` block and write `verification.md` beside the spec:
   one `check` block per thing to prove, with `serves`, `surface` (`browser`, `cli` or `api`), `run`, `when` (`before_merge`, `after_merge` or `default_branch`) and `negative_control`.
@@ -74,8 +75,8 @@ A parent's own first phase waits while Dispatch shows an open child under it (`c
 
 ## 4. Integration verification
 
-- Prove every criterion of your issue in its own pull request, from the evidence its task's steps give (`skill://legion-architect/references/acceptance.md`, "Accepting"), never in a child; never downgrade one.
-  A parent signs off only after its last round (`skill://legion-architect/references/acceptance.md`, "The last round").
+- Prove every criterion from the evidence its task's steps give; never downgrade one.
+  Read `skill://legion-architect/references/acceptance.md`, "Accepting", and, before accepting a parent, "A parent's head".
 
 - While the work is built, a role runs the application from the issue's branch and uses it as its user would:
   a passing check does not show that a person can do their job with it.
@@ -85,11 +86,7 @@ A parent's own first phase waits while Dispatch shows an open child under it (`c
 
 ## 5. Retro
 
-Your `sign_off`, where your acceptance is the last step, else that step's pass, starts the merger and the retro together, or holds a parent before both.
-Never message the implementer to start retro.
-The retro moves no work back, holds neither merge nor close, and waits for no answer.
-A run started before this release keeps its retro before the merge.
-A retro that cannot write the body: `skill://legion-architect/references/acceptance.md`, "Retro's result".
+Read `skill://legion-architect/references/acceptance.md#retros-result` when the task's last step passes or retro reports a result.
 
 ## 6. Acceptance and the merge
 

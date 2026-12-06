@@ -5,6 +5,11 @@ Where it says to ask a person, a child's own architect sends the question to the
 
 ## Retro's result
 
+Your `sign_off`, where your acceptance is the last step, else that step's pass, starts the merger and the retro together, or holds a parent before both.
+Never message the implementer to start retro.
+The retro moves no work back, holds neither merge nor close, and waits for no answer.
+A run started before this release keeps its retro before the merge.
+
 Retro's output is in `skill://legion-retro`, steps 3 to 5.
 When it reports it cannot compute, read or write the pull request body, it has not completed:
 answer it on its role topic from the deployment instructions, or open a `dispatch ask` naming the missing instruction.
@@ -14,13 +19,20 @@ answer it on its role topic from the deployment instructions, or open a `dispatc
 Only a task whose steps name `acceptance:owner` enters `accepting`.
 Read, against the goal, every check and every requirement (a view's as `skill://legion-architect/references/view.md` says):
 
-1. where a tester step comes before yours, the tester's handoff: `dispatch handoff-read --issue <issue> --phase test`;
+1. where a tester step comes before yours, the tester's handoff: `dispatch handoff-read --issue <issue> --phase test`; otherwise the implementer's evidence;
 
 2. `dispatch results --issue <issue>`: whether a pass stands for each `before_merge` check at the head the step before yours passed;
 
 3. where a reviewer step comes before yours, the reviewer's approval of the head its Legion footer names, never its `commit_id` (`skill://legion-worker/references/merge-gate.md`), and each claim of its prose, against the code at that head;
 
 4. `gh pr view <n> -R <owner>/<repo> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
+
+Accept only when every requirement has a serving check with a current latest result of `pass`, in this issue's Verification document or that of an issue under it on the `child_of` chain.
+Read coverage and results as "Reading requirement coverage" in `skill://legion-architect/references/acceptance-steps.md` says.
+Count a check of an issue under it only once that issue is `done`, at its final head (`after_merge` results after the merge); until then, hold acceptance.
+A view that is another tree's root still proves parts of the parent's requirements with its own checks: count only the parts its `Delivers:` line names.
+Count a requirement delivered in parts only when those parts make the whole; name any undelivered part as unmet.
+In the acceptance comment, name every requirement and each part with the issue and check that proved it.
 
 - Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch.
   A `base-merged` notice tells you of that merge; your prompt gives the whole rule.
@@ -30,58 +42,35 @@ Read, against the goal, every check and every requirement (a view's as `skill://
 
 - A `catch-up` naming an issue waiting for your acceptance, or its `owner-step`, is its wake: the `phase-finished` may never have reached you.
 
-- `SIGNOFF_CHILD_IN_WORKFLOW` names each issue beneath in the workflow, `verifying` aside: run each to done, then sign off.
+- `SIGNOFF_CHILD_IN_WORKFLOW` names each issue beneath in the workflow, `verifying` aside: run each to done, and sign off again yourself only where this issue's pull request has merged.
+  Otherwise the daemon holds the parent and brings it back itself.
 
 - A finding ask holds the acceptance: one a worker sent you, or one `dispatch read` lists under `Open asks:` whose question opens `Finding from ` or `Clear defect from `.
   Follow it (`dispatch follow --ask <id>`) and publish its reference to the controller topic.
   Accept only once it is resolved, or carries the controller's reply (`Filed dispatch://` or `Not filed:`):
   a closed issue hides its open questions from the controller.
 
-- No `after_merge` result is asked here; the production check records it after the merge.
+- No `after_merge` result of this issue is asked here; the production check records it after the merge.
 
-## The last round
+## A parent's head
 
-A parent has a last round only where its task names `acceptance:owner`.
-Sign it off only on a head at which its checks pass.
-Each check needs a pass at that head; one in another repository needs a pass standing since the close of each child it needs, at a commit on the branch that issue's pull request merged into or on its default branch;
+Accept a parent on its own head, which need not carry its children's merges.
+Each check a role runs needs a pass at that head whose observed line names a base commit that carries every child merge that check needs.
+Read `ci_check` and `after_merge` checks as for any issue; a check in another repository needs a pass standing since the close of each child it needs, at a commit on the branch that issue's pull request merged into or on its default branch;
 a `default_branch` check needs the default branch.
 A criterion proven on a deployed system is proven after that child's deploy, as the repository's deploy skill says.
 A child's result proves no check of the parent: a child carrying part of a parent's requirement proves it with a check of its own whose `serves` names it.
 Nothing builds on the parent's merge, which comes last.
-Until those children close, leave it in `accepting`.
-Then start the last round: `request_backward_move` to `testing`, or to `implementing` where no tester step comes before your acceptance, its reason naming the children that closed and the checks of the parent that need their code.
-The tester sizes that round like any other; with no tester step before your acceptance, the implementer's evidence for those checks at its head is the round.
-The last round merges the base only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it, and the implementer merges the base on that trigger.
+Send the tester no message and move nothing back for a child's merge, move out of the workflow, final close or a conflict during the wait.
+For a pass naming an older base commit or none, use `request_backward_move` to `testing`, naming the children whose merges that base lacks; ask for no forward merge.
+With no tester step before acceptance, move it to `implementing` instead, with a reason telling the implementer to run those checks on the head merged with the base tip in a checkout of its own, push that merge nowhere, and record the results at the head with that base commit.
 
-A child's merge while the parent waits needs no move of its own:
-the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).
-If the pull request merged before its last round, move nothing back. Once the children close:
-
-1. Run each check with no `ci_check` on the default branch and record each result, yourself or by a subagent you dispatch; `wait` for a subagent's report.
-2. Read each `ci_check` result in `dispatch results`.
-3. Post the results in the acceptance comment, then `sign_off`.
+If the parent's pull request merged before its children's, move nothing back.
+Once the children close, follow "A parent that merged first" in `skill://legion-architect/references/acceptance-steps.md`.
 
 ## After your sign-off
 
-The task's steps after your acceptance run, then the merger merges the last step's head under the repository's rules, the retro beside it (before it on a run from before this release) moving no work back; you start none of it.
-A person's request after your sign-off is a requirement of this issue: the role that holds the phase makes the `request_backward_move`.
-When the merger reports:
-
-- the issue moved back with `request_backward_move`: you start nothing;
-
-- a merge GitHub refuses for a repository setting or an App permission:
-  open a `dispatch ask` naming the pull request, the head and GitHub's refusal, and never bypass a rule;
-
-- a required approving review that no reviewer step gave: open a `dispatch ask` naming the base rule.
-  Do not wait for a reviewer phase the task does not have;
-
-- a required check that fails on the base too:
-  the change does not fail it, so send nothing back; the merger holds the merge with a `WAITING` line naming the check.
-  The base's fix is yours to track and to tell the merger of, as "A check that fails on the base" in acceptance-steps.md says.
-
-- a squash into a base other than the default branch:
-  tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
-  Past `implementing`, the daemon asks for that merge itself (*A conflicting head*, below).
+Read `skill://legion-architect/references/acceptance-steps.md#after-your-sign-off` when the steps after your acceptance run or the merger reports.
 
 ## A conflicting head
 
