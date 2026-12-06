@@ -69,6 +69,8 @@ jobs:
           test ! -s "$NATIVE_APT_LOG"
           # Remove only the two tools this test just installed in its own container.
           dpkg --remove zsh tmux
+          # Recheck the filesystem, not paths cached by the version commands above.
+          hash -r
           if command -v zsh || command -v tmux; then exit 1; fi
           : > "$NATIVE_DPKG_LOG"
           arch=$(dpkg --print-architecture)
