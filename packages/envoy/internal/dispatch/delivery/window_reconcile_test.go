@@ -862,6 +862,70 @@ func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 	}
 }
 
+// Every row keeps group-7, the built entry's live group older than an hour, and young, recorded
+// within the hour, open.
+//
+// Five negative controls must fail: blocking pruning for every headless entry fails both
+// positive rows. Exempting only QUEUED fails the UNMERGEABLE positive row. Exempting every state
+// except AWAITING_CHECKS, MERGEABLE and LOCKED, while retaining the pull-request gate, fails the
+// unknown-state row. Exempting UNMERGEABLE with an unread pull request fails the unread-UNMERGEABLE
+// row. Removing the SQL head exclusion destroys group-7 and fails the positive rows.
+func TestTheQueueReadPrunesGroupsPastQueuedEntries(t *testing.T) {
+	t.Parallel()
+	checksRequested := func(head string) string {
+		return fmt.Sprintf(`{"kind":"merge_group","action":"checks_requested","repo":"acme/widgets","head_sha":%q,"head_ref":"queue","base_sha":"base"}`, head)
+	}
+	entry := func(group any, number int, head, state string, position int) map[string]any {
+		pull := any(nil)
+		if number != 0 {
+			pull = map[string]any{"number": number, "headRefOid": head}
+		}
+		return map[string]any{"headCommit": group, "pullRequest": pull, "state": state, "position": position}
+	}
+	for _, row := range []struct {
+		name   string
+		second any // the queue's second entry, behind #7's built one
+		want   []string
+	}{
+		{"a QUEUED entry whose pull request the read names", entry(nil, 8, "head-8", "QUEUED", 2), []string{"group-7", "young"}},
+		{"an UNMERGEABLE entry whose pull request the read names", entry(nil, 8, "head-8", "UNMERGEABLE", 2), []string{"group-7", "young"}},
+		{"an AWAITING_CHECKS entry with no head commit", entry(nil, 8, "head-8", "AWAITING_CHECKS", 2), []string{"group-7", "stale", "young"}},
+		{"an unknown-state entry with no head commit", entry(nil, 8, "head-8", "A_STATE_GITHUB_ADDS_LATER", 2), []string{"group-7", "stale", "young"}},
+		{"a QUEUED entry the read could not read", entry(nil, 0, "", "QUEUED", 2), []string{"group-7", "stale", "young"}},
+		{"an UNMERGEABLE entry the read could not read", entry(nil, 0, "", "UNMERGEABLE", 2), []string{"group-7", "stale", "young"}},
+		{"a null entry", nil, []string{"group-7", "stale", "young"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
+			for _, head := range []string{"stale", "group-7", "young"} {
+				if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, checksRequested(head)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := r.pool.Exec(t.Context(), `
+				update merge_window_merge_groups set received_at = now() - interval '2 hours' where head_sha <> 'young'`); err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			fake.pulls = append(fake.pulls, windowTestPull(8, "main"))
+			fake.queue = []any{entry(map[string]any{"oid": "group-7"}, 7, "head-7", "AWAITING_CHECKS", 1), row.second}
+			fake.mu.Unlock()
+			if err := r.Pass(t.Context()); err != nil {
+				t.Fatalf("Pass: %v", err)
+			}
+			read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+			if err != nil {
+				t.Fatalf("ReadWindow: %v", err)
+			}
+			if !slices.Equal(read.MergeGroups, row.want) {
+				t.Fatalf("the open merge groups after the queue read = %v, want %v", read.MergeGroups, row.want)
+			}
+		})
+	}
+}
+
 // A pull request whose opinionated reviews run past windowReviewPages pages is not read to their
 // end: its reviews are marked unread after that many pages, and the pass reads the rest of the
 // repository. #7's review event came before the pass, so #7 has the facts row the pass marks.
@@ -891,8 +955,9 @@ func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	}
 }
 
-// windowCapture is one of testdata/window_*.json, an answer of GitHub's that TestWindowReconcileLive
-// captured from cybermonklabs/legion: the request's variables, and GitHub's response.
+// windowCapture is one of testdata/window_*.json, an answer of GitHub's captured from
+// cybermonklabs/legion, by TestWindowReconcileLive or, for the queue (window_queue.json), by hand
+// through `gh api graphql --input -`: the request's variables, and GitHub's response.
 func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "window_"+kind+".json"))
@@ -911,12 +976,14 @@ func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) 
 	return capture.Request.Variables, capture.Response
 }
 
-// The reconcile reads GitHub's own answers as TestWindowReconcileLive captured them from
-// cybermonklabs/legion (testdata/window_*.json): its merge queue, the first page of its approval
-// search, served as the last, a direct read of a merged pull request, and its branch rules. Each
-// searched pull request is recorded at its head with each of its opinionated reviews, each queue
-// entry is queued and its head a merge group, the rules give ci-ok, pr-title and the CodeQL tool,
-// and the merged pull request leaves the retained set.
+// The reconcile reads GitHub's own answers as they were captured from cybermonklabs/legion
+// (testdata/window_*.json), the queue by hand through `gh api graphql --input -` and the rest by
+// TestWindowReconcileLive: its merge queue, the first page of its approval search, served as the
+// last, a direct read of a merged pull request, and its branch rules. Each searched pull request
+// is recorded at its head with each of its opinionated reviews, each queue entry is queued, its
+// head commit, where GitHub builds it a merge group, a merge group, and the queue is recorded
+// whole, each entry with its place and its state; the rules give ci-ok, pr-title and the CodeQL
+// tool, and the merged pull request leaves the retained set.
 func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -959,7 +1026,9 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 							Head struct {
 								OID string `json:"oid"`
 							} `json:"headCommit"`
-							Pull struct {
+							Position int    `json:"position"`
+							State    string `json:"state"`
+							Pull     struct {
 								Number int `json:"number"`
 							} `json:"pullRequest"`
 						} `json:"nodes"`
@@ -1060,13 +1129,21 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		if err := pool.QueryRow(ctx, `
 			select coalesce((select queued from pull_request_window_facts where repo = 'cybermonklabs/legion' and number = $1), false),
 				exists (select 1 from merge_window_merge_groups where repo = 'cybermonklabs/legion' and head_sha = $2)`,
-			entry.Pull.Number, entry.Head.OID).Scan(&isQueued, &isGroup); err != nil || !isQueued || !isGroup {
-			t.Fatalf("the queue entry #%d at %s: queued %t, a merge group %t (%v); want both", entry.Pull.Number, entry.Head.OID, isQueued, isGroup, err)
+			entry.Pull.Number, entry.Head.OID).Scan(&isQueued, &isGroup); err != nil || !isQueued || isGroup != (entry.Head.OID != "") {
+			t.Fatalf("the queue entry #%d at %q: queued %t, a merge group %t (%v); want queued, and a merge group where it has a head commit", entry.Pull.Number, entry.Head.OID, isQueued, isGroup, err)
 		}
 	}
-	read, err := ReadWindow(ctx, pool, "cybermonklabs/legion")
-	if err != nil || read.Repository == nil || !slices.Equal(read.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
-		t.Fatalf("the repository = %+v, %v; want the required CodeQL, ci-ok and pr-title", read.Repository, err)
+	recorded, err := ReadWindow(ctx, pool, "cybermonklabs/legion")
+	if err != nil || len(recorded.Queue) != len(queued.Data.Repository.Queue.Entries.Nodes) {
+		t.Fatalf("the recorded queue = %+v, %v; want the %d captured entries", recorded.Queue, err, len(queued.Data.Repository.Queue.Entries.Nodes))
+	}
+	for k, entry := range queued.Data.Repository.Queue.Entries.Nodes {
+		if got := recorded.Queue[k]; got.Number != entry.Pull.Number || got.Position != entry.Position || got.State != entry.State || got.Group != entry.Head.OID {
+			t.Fatalf("recorded entry %d = %+v, want #%d at position %d, %s, head commit %q", k, got, entry.Pull.Number, entry.Position, entry.State, entry.Head.OID)
+		}
+	}
+	if recorded.Repository == nil || !slices.Equal(recorded.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
+		t.Fatalf("the repository = %+v; want the required CodeQL, ci-ok and pr-title", recorded.Repository)
 	}
 	var left int
 	if err := pool.QueryRow(ctx, `select count(*) from pull_request_reviews where repo = 'cybermonklabs/legion' and number = $1`, merged).Scan(&left); err != nil || left != 0 {
