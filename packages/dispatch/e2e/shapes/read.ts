@@ -8,18 +8,27 @@
  *  (`/api/v2/projects/{key}/issues`) and `query` the query with each value that names a row
  *  written as its name (`after={id}&limit=1000`, `limit=1&parent={key}`), so no recorded read
  *  holds a project key, an issue key or an event id. A non-2xx answer throws with the pattern, the
- *  query and the status. */
+ *  query and the status.
+ *
+ *  Each route it reads is the GET its `operationId` names in the committed OpenAPI document of
+ *  `/api/v2` (`packages/contracts/schemas/dispatch-openapi-v2.json`, which
+ *  `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites` of
+ *  `packages/envoy/internal/dispatch/api/openapi_test.go` holds to the server's route table), read
+ *  when this module loads. */
+
+import { readFileSync } from "node:fs";
+import type { BlockAttributeValue } from "@legion/contracts/dispatch-api-v2";
 
 /** A query value that names a row: an id or a key, sent as itself and recorded as `{id}` or
- *  `{key}`. */
-export interface Named {
+ *  `{key}`. It is the contract's name and value pair (`BlockAttributeValue`), its name narrowed to
+ *  the two names a row goes by and its value the text sent. */
+export interface Named extends Readonly<Pick<BlockAttributeValue, "name" | "value">> {
   readonly name: "id" | "key";
-  readonly value: string | number;
 }
 
 /** A query value that names a row by its id (`after`, `before`). */
 export function idValue(value: number): Named {
-  return { name: "id", value };
+  return { name: "id", value: String(value) };
 }
 
 /** A query value that names a row by its key (`parent`). */
@@ -115,23 +124,52 @@ export const LIST_PAGE = 200;
 export const ARTIFACT_PAGE = 20;
 export const EVENT_PAGE = 1_000;
 
-/** Each route the census and `shapes:verify` read, by the pattern its reads record, each pattern
- *  written here alone. A `{key}` of a pattern is filled from the request's `params`. */
+/** The committed OpenAPI document of `/api/v2`, read at a path resolved from this module, as
+ *  `e2e/tab-work/reads.ts` reads it: `@legion/contracts` exports no schema, and the composite
+ *  program of `e2e/tsconfig.json` refuses a JSON import of a file it does not list (TS6307), and
+ *  it lists files under `e2e/` alone. */
+const CONTRACT = new URL("../../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url);
+
+/** The contract's `paths`: each route's pattern, with its operations by their method. */
+const contractPaths: unknown = member(JSON.parse(readFileSync(CONTRACT, "utf8")), "paths");
+
+/** The pattern of the GET route `operationId` names in the contract, the path its document holds
+ *  the operation under (`getApiV2ProjectsByKeyIssues`, `/api/v2/projects/{key}/issues`). An
+ *  `operationId` the document does not hold throws, naming it, and so does an operation that is
+ *  not a GET. */
+export function routePattern(operationId: string): string {
+  for (const [pattern, operations] of Object.entries(contractPaths ?? {})) {
+    for (const [method, operation] of Object.entries(operations ?? {})) {
+      if (member(operation, "operationId") !== operationId) continue;
+      if (method !== "get") {
+        throw new Error(
+          `the operation ${operationId} of dispatch-openapi-v2.json is ` +
+            `${method.toUpperCase()} ${pattern}, and the census sends GET alone`
+        );
+      }
+      return pattern;
+    }
+  }
+  throw new Error(`dispatch-openapi-v2.json holds no operation ${operationId}`);
+}
+
+/** Each route the census and `shapes:verify` read, by its `operationId` in the contract, as the
+ *  pattern its reads record. A `{key}` of a pattern is filled from the request's `params`. */
 export const ROUTES = {
-  agents: "/api/v2/agents",
-  asks: "/api/v2/asks",
-  deploys: "/api/v2/deploys",
-  events: "/api/v2/events",
-  issues: "/api/v2/issues",
-  issueArtifacts: "/api/v2/issues/{key}/artifacts",
-  issueAsks: "/api/v2/issues/{key}/asks",
-  issueChecks: "/api/v2/issues/{key}/checks",
-  issueComments: "/api/v2/issues/{key}/comments",
-  issueDecisions: "/api/v2/issues/{key}/decisions",
-  issueMessages: "/api/v2/issues/{key}/messages",
-  priorities: "/api/v2/priorities",
-  projects: "/api/v2/projects",
-  projectIssues: "/api/v2/projects/{key}/issues",
+  agents: routePattern("getApiV2Agents"),
+  asks: routePattern("getApiV2Asks"),
+  deploys: routePattern("getApiV2Deploys"),
+  events: routePattern("getApiV2Events"),
+  issues: routePattern("getApiV2Issues"),
+  issueArtifacts: routePattern("getApiV2IssuesByKeyArtifacts"),
+  issueAsks: routePattern("getApiV2IssuesByKeyAsks"),
+  issueChecks: routePattern("getApiV2IssuesByKeyChecks"),
+  issueComments: routePattern("getApiV2IssuesByKeyComments"),
+  issueDecisions: routePattern("getApiV2IssuesByKeyDecisions"),
+  issueMessages: routePattern("getApiV2IssuesByKeyMessages"),
+  priorities: routePattern("getApiV2Priorities"),
+  projects: routePattern("getApiV2Projects"),
+  projectIssues: routePattern("getApiV2ProjectsByKeyIssues"),
 } as const;
 
 /** `value[name]` where `value` is an object, else undefined. */

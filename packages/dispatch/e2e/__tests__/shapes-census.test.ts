@@ -1,7 +1,8 @@
 /** The census of production (`e2e/shapes/census.ts`, dispatch://INFRA-7740/spec R1) and the file it
  *  writes, `e2e/shapes/census.json`, which `e2e/shapes.ts` reads.
  *
- *  The rows that read the committed file hold what R1 says the file holds. The other rows run the
+ *  The rows that read the committed file hold what R1 says the file holds, and three rows hold the
+ *  routes of `shapes/read.ts` to the committed OpenAPI document of `/api/v2`. The other rows run the
  *  census against a `Bun.serve` stand-in that answers each read from an answer captured from
  *  production (`fixtures/shapes-census/`, whose README names the command that captured each file
  *  and the jq filter that reduced it) and records each request it was sent. The stand-in's event
@@ -25,7 +26,7 @@ import {
   takeCensus,
   validateCensus,
 } from "../shapes/census";
-import { dispatchReader } from "../shapes/read";
+import { dispatchReader, ROUTES, routePattern } from "../shapes/read";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -615,6 +616,38 @@ test("the census sends GET alone, through one request function", async () => {
   } finally {
     standIn.stop();
   }
+});
+
+test("each route is the GET its operationId names in the contract, as its reads record it", () => {
+  expect(ROUTES).toEqual({
+    agents: "/api/v2/agents",
+    asks: "/api/v2/asks",
+    deploys: "/api/v2/deploys",
+    events: "/api/v2/events",
+    issues: "/api/v2/issues",
+    issueArtifacts: "/api/v2/issues/{key}/artifacts",
+    issueAsks: "/api/v2/issues/{key}/asks",
+    issueChecks: "/api/v2/issues/{key}/checks",
+    issueComments: "/api/v2/issues/{key}/comments",
+    issueDecisions: "/api/v2/issues/{key}/decisions",
+    issueMessages: "/api/v2/issues/{key}/messages",
+    priorities: "/api/v2/priorities",
+    projects: "/api/v2/projects",
+    projectIssues: "/api/v2/projects/{key}/issues",
+  });
+});
+
+test("an operationId the contract does not hold is refused by name", () => {
+  expect(() => routePattern("getApiV2Nowhere")).toThrow(
+    "dispatch-openapi-v2.json holds no operation getApiV2Nowhere"
+  );
+});
+
+test("an operation that is not a GET is refused by its operationId", () => {
+  expect(() => routePattern("postApiV2Issues")).toThrow(
+    "the operation postApiV2Issues of dispatch-openapi-v2.json is POST /api/v2/issues, and the " +
+      "census sends GET alone"
+  );
 });
 
 /** Each kind of the census of the stand-in, with the count worked out by hand from the fixtures. */
