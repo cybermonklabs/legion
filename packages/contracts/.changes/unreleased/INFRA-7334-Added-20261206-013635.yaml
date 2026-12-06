@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The live socket's contract names two list views, `credential_requests` (`CredentialRequestsLiveView`)
+  and `inbox` (`InboxLiveView`), each naming its kind and nothing else and resumed with a
+  `DeliveryLiveResume`. Their frames are the delivery views' snapshot and delta, whose body is a
+  `CredentialRequestsLiveBody` (`pending`, as `GET /api/v1/credential-requests` answers it, `total`
+  and `broker`: `answered`, `unavailable` or `none`) or an `InboxLiveBody` (`asks`, as
+  `GET /api/v1/inbox` answers them, and `total`). `DeliveryLiveList` gains `pending`, whose rows are
+  keyed by `record_id`, and `asks`, keyed by `id`; `fixtures/live` holds each view's snapshot, delta
+  and the snapshot a page subscribing afterwards gets, as the server's diff writes them
+  (dispatch://INFRA-7334).
+time: 2026-12-06T01:36:35Z
+custom:
+  Issue: INFRA-7334

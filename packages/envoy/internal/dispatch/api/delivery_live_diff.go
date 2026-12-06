@@ -3,31 +3,34 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 // deliveryLiveEncoded is one computed body, encoded once: the body as the GET route writes it, and
 // each list item, map entry, count and whole field with its revision, so every subscriber of the
 // view diffs against the one encoding. revs is every revision the body holds: a snapshot sends it,
-// and a subscriber sent a delta against it holds it afterwards. It is shared by every subscriber
-// of the view and never mutated.
+// and a subscriber sent a delta against it holds it afterwards. classes are the field classes it
+// was encoded by, which diffDeliveryBody diffs it by. It is shared by every subscriber of the view
+// and never mutated.
 type deliveryLiveEncoded struct {
-	kind   string
-	body   json.RawMessage
-	items  map[string][]deliveryLiveItem
-	maps   map[string]map[string]deliveryLiveValue
-	counts map[string]map[string]map[string]int
-	fields map[string]deliveryLiveValue
-	revs   DeliveryLiveRevs
+	classes deliveryLiveClasses
+	body    json.RawMessage
+	items   map[string][]deliveryLiveItem
+	maps    map[string]map[string]deliveryLiveValue
+	counts  map[string]map[string]map[string]int
+	fields  map[string]deliveryLiveValue
+	revs    DeliveryLiveRevs
 }
 
-// deliveryLiveItem is one list item: its id (a string id as it is, a numeric one in decimal), its
-// encoding and its revision.
+// deliveryLiveItem is one list item: its id (deliveryLiveItemID: a string id as it is, a numeric
+// one in decimal), its encoding and its revision.
 type deliveryLiveItem struct {
 	id  string
 	raw json.RawMessage
@@ -63,9 +66,10 @@ type deliveryLiveEntry struct {
 	raw json.RawMessage
 }
 
-// encodeDeliveryBody encodes body, a view of kind's GET body, by its kind's field classes. It
-// refuses a list item without an id, and two items of one list with the same id, since either
-// would leave a page holding something no delta can reach. A body that encodes a map of its own
+// encodeDeliveryBody encodes body, a view of kind's body, by classes, the kind's field classes: a
+// delivery view's spec.classes(), or a list view kind's entry of listLiveKinds. It refuses a list
+// item without its id field, and two items of one list with the same id, since either would leave
+// a page holding something no delta can reach. A body that encodes a map of its own
 // (deliveryLiveMapReviser: a Legion board's issues entries, each encoded and revised from the
 // typed values the board built it of) is written from those entries and the rest of the body
 // (composeDeliveryBody), and the map's revisions, which must name every entry it holds and no
@@ -75,12 +79,8 @@ type deliveryLiveEntry struct {
 // from its own time of the call to leave the encode stage. The revisions are timed where they are
 // made, entry by entry, since each entry's encoding is read just before its revision in the same
 // loop, and a map the body revises as one call.
-func encodeDeliveryBody(kind string, body any) (deliveryLiveEncoded, time.Duration, error) {
+func encodeDeliveryBody(kind string, classes deliveryLiveClasses, body any) (deliveryLiveEncoded, time.Duration, error) {
 	var revising time.Duration
-	classes, ok := deliveryLiveKinds[kind]
-	if !ok {
-		return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: unknown view kind %q", kind)
-	}
 	var raw json.RawMessage
 	var top map[string]json.RawMessage
 	var own string
@@ -112,12 +112,12 @@ func encodeDeliveryBody(kind string, body any) (deliveryLiveEncoded, time.Durati
 		return value, nil
 	}
 	encoded := deliveryLiveEncoded{
-		kind:   kind,
-		body:   raw,
-		items:  make(map[string][]deliveryLiveItem, len(classes.lists)),
-		maps:   make(map[string]map[string]deliveryLiveValue, len(classes.maps)),
-		counts: make(map[string]map[string]map[string]int, len(classes.counts)),
-		fields: make(map[string]deliveryLiveValue, len(classes.whole)+len(classes.withChanges)),
+		classes: classes,
+		body:    raw,
+		items:   make(map[string][]deliveryLiveItem, len(classes.lists)),
+		maps:    make(map[string]map[string]deliveryLiveValue, len(classes.maps)),
+		counts:  make(map[string]map[string]map[string]int, len(classes.counts)),
+		fields:  make(map[string]deliveryLiveValue, len(classes.whole)+len(classes.withChanges)),
 		revs: DeliveryLiveRevs{
 			Items:  make(map[string]map[string]string, len(classes.lists)),
 			Maps:   make(map[string]map[string]string, len(classes.maps)),
@@ -135,15 +135,16 @@ func encodeDeliveryBody(kind string, body any) (deliveryLiveEncoded, time.Durati
 		if err := json.Unmarshal(value, &items); err != nil {
 			return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: read %s.%s: %w", kind, list, err)
 		}
+		idField := classes.idField(list)
 		encodedItems := make([]deliveryLiveItem, 0, len(items))
 		revs := make(map[string]string, len(items))
 		for _, item := range items {
-			id, err := deliveryLiveItemID(item)
+			id, err := deliveryLiveItemID(item, idField)
 			if err != nil {
 				return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: %s.%s: %w", kind, list, err)
 			}
 			if _, duplicate := revs[id]; duplicate {
-				return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: %s.%s holds id %q twice", kind, list, id)
+				return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: %s.%s holds %s %q twice", kind, list, idField, id)
 			}
 			started := time.Now()
 			rev := deliveryLiveRevision(item)
@@ -315,27 +316,66 @@ func composeDeliveryBody(name string, entries []deliveryLiveEntry, rest any) (js
 	return body, top, nil
 }
 
-// deliveryLiveItemID is a list item's "id": a string as it is, a number in its JSON form.
-func deliveryLiveItemID(item json.RawMessage) (string, error) {
-	var keyed struct {
-		ID json.RawMessage `json:"id"`
+// deliveryLiveItemID is a list item's id, its member field (deliveryLiveClasses.idField): a string
+// as it is, a number in its JSON form. An item with no such member, or a null one, has none. The
+// item is read only as far as that member, each member before it skipped as bytes and never
+// decoded, since an encode reads every item of every list it holds. A member's name is compared
+// as the bytes the encoder writes it in: encoding/json writes no escape in a name of ASCII
+// letters and underscores, which every id field is.
+func deliveryLiveItemID(item json.RawMessage, field string) (string, error) {
+	scanner, held := deliveryLiveItemScanners.Get().(*eventPayloadScanner)
+	if !held {
+		scanner = &eventPayloadScanner{}
+		scanner.decoder = jsontext.NewDecoder(&scanner.reader)
 	}
-	if err := json.Unmarshal(item, &keyed); err != nil {
+	defer deliveryLiveItemScanners.Put(scanner)
+	scanner.reader.Reset(item)
+	scanner.decoder.Reset(&scanner.reader)
+	if scanner.decoder.PeekKind() != '{' {
+		return "", errors.New("an item is not an object")
+	}
+	if _, err := scanner.decoder.ReadToken(); err != nil {
 		return "", err
 	}
-	switch {
-	case len(keyed.ID) == 0 || string(keyed.ID) == "null":
-		return "", errors.New("an item has no id")
-	case keyed.ID[0] == '"':
-		var id string
-		if err := json.Unmarshal(keyed.ID, &id); err != nil {
+	for scanner.decoder.PeekKind() == '"' {
+		name, err := scanner.decoder.ReadValue()
+		if err != nil {
 			return "", err
 		}
-		return id, nil
-	default:
-		return string(keyed.ID), nil
+		if len(name) != len(field)+2 || string(name[1:len(name)-1]) != field {
+			if err := scanner.decoder.SkipValue(); err != nil {
+				return "", err
+			}
+			continue
+		}
+		id, err := scanner.decoder.ReadValue()
+		if err != nil {
+			return "", err
+		}
+		switch id.Kind() {
+		case 'n':
+			return "", fmt.Errorf("an item has no %s", field)
+		case '"':
+			var text string
+			if err := json.Unmarshal(id, &text); err != nil {
+				return "", err
+			}
+			return text, nil
+		default:
+			return string(id), nil
+		}
 	}
+	// The object's end, or the error that stopped the members short of it.
+	if _, err := scanner.decoder.ReadToken(); err != nil {
+		return "", err
+	}
+	return "", fmt.Errorf("an item has no %s", field)
 }
+
+// deliveryLiveItemScanners holds the scanners deliveryLiveItemID reads items with between reads,
+// as eventPayloadScanners holds the event feed's: each would otherwise allocate a buffer the size
+// of the item it read.
+var deliveryLiveItemScanners sync.Pool
 
 // deliveryLiveCountRevision is a count's revision: its JSON encoding's.
 func deliveryLiveCountRevision(count int) string {
@@ -383,7 +423,7 @@ var deliveryLiveNull = json.RawMessage("null")
 // ChangedAt are the caller's.
 // After a delta is sent, the subscriber holds next.revs.
 func diffDeliveryBody(next deliveryLiveEncoded, held DeliveryLiveRevs) (DeliveryLiveDelta, bool) {
-	classes := deliveryLiveKinds[next.kind]
+	classes := next.classes
 	delta := DeliveryLiveDelta{
 		Type:   "delta",
 		Set:    map[string]json.RawMessage{},

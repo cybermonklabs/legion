@@ -1,8 +1,16 @@
 import { expect, test } from "bun:test";
+import type { CredentialRequestsLiveBody, InboxLiveBody } from "@legion/contracts";
 import after from "../../../../../../contracts/fixtures/live/after.json";
+import credentialRequestsAfter from "../../../../../../contracts/fixtures/live/credential_requests_after.json";
+import credentialRequestsDelta from "../../../../../../contracts/fixtures/live/credential_requests_delta.json";
+import credentialRequestsSnapshot from "../../../../../../contracts/fixtures/live/credential_requests_snapshot.json";
 import delta from "../../../../../../contracts/fixtures/live/delta.json";
+import inboxAfter from "../../../../../../contracts/fixtures/live/inbox_after.json";
+import inboxDelta from "../../../../../../contracts/fixtures/live/inbox_delta.json";
+import inboxSnapshot from "../../../../../../contracts/fixtures/live/inbox_snapshot.json";
 import snapshot from "../../../../../../contracts/fixtures/live/snapshot.json";
 import type {
+  CredentialPendingRow,
   DeliveryLiveDelta,
   DeliveryLiveRevs,
   DeliveryLiveSnapshot,
@@ -10,8 +18,9 @@ import type {
   DeliveryRun,
   DeliverySessionGroup,
   DeliveryTimelineWithMeasures,
+  InboxRow,
 } from "../../../api/types";
-import { applyDelta, applyRevs } from "./applyDelta";
+import { applyDelta, applyRevs, KEYS, ORDERS } from "./applyDelta";
 
 function pr(number: number, mergedAt: string, title = `feat: change ${number}`): DeliveryPR {
   return {
@@ -153,6 +162,215 @@ test("a list with no order is refused by name", () => {
   expect(() => applyDelta(body, unknownList)).toThrow("unknown_list");
 });
 
+test("every list of ORDERS has a key, and every key an order", () => {
+  expect(Object.keys(KEYS).sort()).toEqual(Object.keys(ORDERS).sort());
+});
+
+test("a list with no key is refused by name", () => {
+  // A list a newer server sends that this page has no key for, as an agents view's would be.
+  const unknownList = {
+    ...noChange,
+    items: { agents: { upsert: [{ session_id: "s-1" }], remove: [] } },
+  } as unknown as DeliveryLiveDelta;
+  expect(() => applyDelta(body, unknownList)).toThrow("agents has no client key");
+});
+
+/** A credential request of the reader's: a secret request asked at requestedAt, in state, or with
+ *  no state, which a broker from before states sends and a reader takes as pending. It has no id. */
+function request(
+  recordId: string,
+  requestedAt: string,
+  state?: "pending" | "expired"
+): CredentialPendingRow {
+  return {
+    dispatch_scopes: null,
+    identifiers: ["GITHUB_TOKEN"],
+    kind: "agent_secret",
+    reason: "",
+    record_id: recordId,
+    requested_at: requestedAt,
+    session: { enrollment: null, request: null },
+    ...(state === undefined ? {} : { state }),
+  };
+}
+
+function credentials(pending: CredentialPendingRow[] | null): CredentialRequestsLiveBody {
+  return { pending, total: pending?.length ?? 0, broker: pending === null ? "none" : "answered" };
+}
+
+/** An open ask of the Inbox, with the fields its order reads; the rest of a row plays no part in a
+ *  merge, so the row is cut to these. */
+function ask(
+  id: string,
+  resolvedPriority: number | null,
+  waitingOn: "human" | "agent",
+  createdAt: string,
+  lastReplyAt: string | null = null
+): InboxRow {
+  const row = {
+    id,
+    resolved_priority: resolvedPriority,
+    waiting_on: waitingOn,
+    created_at: createdAt,
+    last_reply:
+      lastReplyAt === null
+        ? null
+        : { author: { id: "alice@example.com", kind: "user" }, created_at: lastReplyAt },
+  };
+  return row as unknown as InboxRow;
+}
+
+function inbox(asks: InboxRow[]): InboxLiveBody {
+  return { asks, total: asks.length };
+}
+
+/** The rows a list ends up in once rows are upserted into an empty one, in the order the page
+ *  sorts them, by each row's key. */
+function mergedPending(rows: CredentialPendingRow[]): string[] {
+  const next = applyDelta(credentials([]), {
+    ...noChange,
+    items: { pending: { upsert: rows, remove: [] } },
+  });
+  return (next.pending ?? []).map((row) => row.record_id);
+}
+
+function mergedAsks(rows: InboxRow[]): string[] {
+  const next = applyDelta(inbox([]), {
+    ...noChange,
+    items: { asks: { upsert: rows, remove: [] } },
+  });
+  return next.asks.map((row) => row.id);
+}
+
+test("a pending list merges by record_id", () => {
+  // A credential request has no id: each row is held, replaced and removed by its record_id.
+  const held = credentials([
+    request("r-a", "2026-10-04T00:00:00Z", "pending"),
+    request("r-b", "2026-10-03T23:00:00Z", "pending"),
+    request("r-c", "2026-10-03T22:00:00Z", "pending"),
+  ]);
+  const next = applyDelta(held, {
+    ...noChange,
+    items: {
+      pending: {
+        upsert: [request("r-b", "2026-10-03T23:00:00Z", "expired")],
+        remove: ["r-c"],
+      },
+    },
+  });
+  expect((next.pending ?? []).map((row) => [row.record_id, row.state])).toEqual([
+    ["r-a", "pending"],
+    ["r-b", "expired"],
+  ]);
+  expect((next.pending ?? [])[0]).toBe((held.pending ?? [])[0]);
+});
+
+test("a pending list the body holds as null takes the rows a delta upserts", () => {
+  // A broker configured since the page's snapshot, which said none.
+  const next = applyDelta(credentials(null), {
+    ...noChange,
+    items: { pending: { upsert: [request("r-a", "2026-10-04T00:00:00Z")], remove: [] } },
+  });
+  expect((next.pending ?? []).map((row) => row.record_id)).toEqual(["r-a"]);
+});
+
+test("an asks list merges by id", () => {
+  const held = inbox([
+    ask("a-3", 0, "human", "2026-10-03T21:00:00Z"),
+    ask("a-2", 1, "human", "2026-10-03T19:00:00Z"),
+    ask("a-1", 2, "human", "2026-10-03T18:00:00Z"),
+  ]);
+  const next = applyDelta(held, {
+    ...noChange,
+    items: {
+      asks: {
+        upsert: [ask("a-1", 2, "human", "2026-10-03T18:00:00Z", "2026-10-04T00:10:00Z")],
+        remove: ["a-3"],
+      },
+    },
+  });
+  expect(next.asks.map((row) => [row.id, row.last_reply?.created_at ?? null])).toEqual([
+    ["a-2", null],
+    ["a-1", "2026-10-04T00:10:00Z"],
+  ]);
+  expect(next.asks[0]).toBe(held.asks[1]);
+});
+
+// One row for each key of the pending order: the rows tie on every key before it, and every key
+// after it would put them the other way round.
+test("a pending or stateless request comes before an expired one", () => {
+  expect(
+    mergedPending([
+      request("r-a", "2026-10-04T00:30:00Z", "expired"),
+      request("r-c", "2026-10-04T00:00:00Z"),
+      request("r-b", "2026-10-04T00:00:00Z", "pending"),
+    ])
+  ).toEqual(["r-b", "r-c", "r-a"]);
+});
+
+test("requests of one state come newest first, by the instant they were asked", () => {
+  expect(
+    mergedPending([
+      request("r-a", "2026-10-04T00:00:00Z", "expired"),
+      // A fraction the server writes with fewer digits sorts by its instant, not its text.
+      request("r-b", "2026-10-04T00:00:00.5Z", "expired"),
+    ])
+  ).toEqual(["r-b", "r-a"]);
+});
+
+test("requests asked at one instant come by record_id, ascending", () => {
+  expect(
+    mergedPending([
+      request("r-b", "2026-10-04T00:00:00Z", "pending"),
+      request("r-a", "2026-10-04T00:00:00.000Z", "pending"),
+    ])
+  ).toEqual(["r-a", "r-b"]);
+});
+
+// One row for each key of the Inbox's order (listInbox's `order by`), as above.
+test("asks come by resolved priority, ascending, with no priority last", () => {
+  expect(
+    mergedAsks([
+      ask("a-9", null, "human", "2026-10-04T01:00:00Z"),
+      ask("a-8", 2, "human", "2026-10-04T00:30:00Z"),
+      ask("a-1", 0, "agent", "2026-10-03T00:00:00Z"),
+    ])
+  ).toEqual(["a-1", "a-8", "a-9"]);
+});
+
+test("asks of one priority come with a person's turn before an agent's", () => {
+  expect(
+    mergedAsks([
+      ask("a-9", 1, "agent", "2026-10-04T01:00:00Z"),
+      ask("a-1", 1, "human", "2026-10-03T00:00:00Z"),
+    ])
+  ).toEqual(["a-1", "a-9"]);
+});
+
+test("asks of one priority and turn come newest first, by their last reply or else their asking", () => {
+  expect(
+    mergedAsks([
+      ask("a-9", 1, "human", "2026-10-04T00:00:00Z"),
+      ask("a-1", 1, "human", "2026-10-03T00:00:00Z", "2026-10-04T00:00:00.5Z"),
+    ])
+  ).toEqual(["a-1", "a-9"]);
+});
+
+test("asks that tie on every other key come by id, descending", () => {
+  expect(
+    mergedAsks([
+      ask("5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c", 1, "human", "2026-10-04T00:00:00Z"),
+      ask(
+        "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d",
+        1,
+        "human",
+        "2026-10-03T00:00:00Z",
+        "2026-10-04T00:00:00Z"
+      ),
+    ])
+  ).toEqual(["7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d", "5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c"]);
+});
+
 test("a map entry is set, and a null entry is deleted", () => {
   const next = applyDelta(body, {
     ...noChange,
@@ -248,4 +466,19 @@ test("the server's delta applied to its snapshot is the snapshot a page subscrib
   const { freshness: _next, ...expected } = next.body as DeliveryTimelineWithMeasures;
   expect(applied).toEqual(expected);
   expect(applyRevs(held.revs, change.revs)).toEqual(next.revs);
+});
+
+test("the pending and asks fixtures, with the delta applied, equal the after body", () => {
+  // The list views' frames Dispatch's own diff writes: a credential request that expired, two
+  // asked, one dismissed and the count moved; an ask with a new reply, one asked, one answered.
+  for (const [snapshotFrame, deltaFrame, afterFrame] of [
+    [credentialRequestsSnapshot, credentialRequestsDelta, credentialRequestsAfter],
+    [inboxSnapshot, inboxDelta, inboxAfter],
+  ]) {
+    const held = snapshotFrame as unknown as DeliveryLiveSnapshot;
+    const next = afterFrame as unknown as DeliveryLiveSnapshot;
+    const change = deltaFrame as unknown as DeliveryLiveDelta;
+    expect(applyDelta(held.body, change)).toEqual(next.body);
+    expect(applyRevs(held.revs, change.revs)).toEqual(next.revs);
+  }
 });

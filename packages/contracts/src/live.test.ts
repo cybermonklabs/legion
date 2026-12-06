@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import after from "../fixtures/live/after.json";
 import agent from "../fixtures/live/agent.json";
+import credentialRequestsAfter from "../fixtures/live/credential_requests_after.json";
+import credentialRequestsDelta from "../fixtures/live/credential_requests_delta.json";
+import credentialRequestsSnapshot from "../fixtures/live/credential_requests_snapshot.json";
 import delta from "../fixtures/live/delta.json";
 import ended from "../fixtures/live/ended.json";
 import error from "../fixtures/live/error.json";
@@ -8,6 +11,9 @@ import event from "../fixtures/live/event.json";
 import eventsStart from "../fixtures/live/events_start.json";
 import freshness from "../fixtures/live/freshness.json";
 import heartbeat from "../fixtures/live/heartbeat.json";
+import inboxAfter from "../fixtures/live/inbox_after.json";
+import inboxDelta from "../fixtures/live/inbox_delta.json";
+import inboxSnapshot from "../fixtures/live/inbox_snapshot.json";
 import legionDelta from "../fixtures/live/legion_delta.json";
 import legionSnapshot from "../fixtures/live/legion_snapshot.json";
 import snapshot from "../fixtures/live/snapshot.json";
@@ -18,6 +24,8 @@ import unsubscribe from "../fixtures/live/unsubscribe.json";
 import { AGENT_STREAM_PROTOCOL, type AgentStreamResponder } from "./agent-stream";
 import {
   type AgentLiveView,
+  type CredentialRequestsLiveBody,
+  type CredentialRequestsLiveView,
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   type DeliveryLiveCounts,
   type DeliveryLiveDelta,
@@ -35,6 +43,8 @@ import {
   type DispatchEvent,
   type EventsLiveResume,
   type EventsLiveView,
+  type InboxLiveBody,
+  type InboxLiveView,
   type LegionBoardFacts,
   type LegionBoardResponse,
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
@@ -111,6 +121,8 @@ const VIEW_KINDS = allOf<LiveView["kind"]>()([
   "legion_issue",
   "events",
   "agent",
+  "credential_requests",
+  "inbox",
 ]);
 const DELIVERY_RESUME_KEYS = allOf<keyof DeliveryLiveResume>()(["seq", "revs"]);
 const EVENTS_RESUME_KEYS = allOf<keyof EventsLiveResume>()(["since"]);
@@ -162,7 +174,54 @@ const ITEM_CHANGE_KEYS = allOf<keyof DeliveryLiveItemChanges<DeliveryLiveList>>(
   "upsert",
   "remove",
 ]);
-const LISTS = allOf<DeliveryLiveList>()(["prs", "runs", "session_groups"]);
+const LISTS = allOf<DeliveryLiveList>()(["prs", "runs", "session_groups", "pending", "asks"]);
+/** The lists a timeline body holds. */
+const TIMELINE_LISTS = allOf<Extract<DeliveryLiveList, keyof DeliveryTimelineWithMeasures>>()([
+  "prs",
+  "runs",
+  "session_groups",
+]);
+const CREDENTIAL_REQUESTS_KEYS = allOf<keyof CredentialRequestsLiveBody>()([
+  "pending",
+  "total",
+  "broker",
+]);
+/** A credential_requests view's fields sent whole: every field but its list. */
+const CREDENTIAL_REQUESTS_WHOLE = allOf<
+  Exclude<keyof CredentialRequestsLiveBody, DeliveryLiveList>
+>()(["total", "broker"]);
+const BROKER_ANSWERS = allOf<CredentialRequestsLiveBody["broker"]>()([
+  "answered",
+  "unavailable",
+  "none",
+]);
+const INBOX_KEYS = allOf<keyof InboxLiveBody>()(["asks", "total"]);
+/** An inbox view's fields sent whole: every field but its list. */
+const INBOX_WHOLE = allOf<Exclude<keyof InboxLiveBody, DeliveryLiveList>>()(["total"]);
+/** Each list view's fixtures, with its body's keys, its one list and the field that list is keyed
+ *  by, and its fields sent whole. */
+const LIST_VIEWS = [
+  {
+    kind: "credential_requests",
+    keys: CREDENTIAL_REQUESTS_KEYS,
+    list: "pending",
+    id: "record_id",
+    whole: CREDENTIAL_REQUESTS_WHOLE,
+    snapshot: credentialRequestsSnapshot,
+    delta: credentialRequestsDelta,
+    after: credentialRequestsAfter,
+  },
+  {
+    kind: "inbox",
+    keys: INBOX_KEYS,
+    list: "asks",
+    id: "id",
+    whole: INBOX_WHOLE,
+    snapshot: inboxSnapshot,
+    delta: inboxDelta,
+    after: inboxAfter,
+  },
+] as const;
 /** The maps a timeline body holds, and the one a Legion board's does. */
 const TIMELINE_MAPS = allOf<Extract<DeliveryLiveMap, keyof DeliveryTimelineWithMeasures>>()([
   "issue_titles",
@@ -230,10 +289,10 @@ test("a snapshot frame is the timeline's GET body with a revision for every key 
     expect(frame.seq).toMatch(/^\d+$/);
     expect(keysOf(frame.body)).toEqual(sorted(TIMELINE_KEYS));
     expect(keysOf(frame.revs)).toEqual(sorted(REVS_KEYS));
-    expect(keysOf(frame.revs.items)).toEqual(sorted(LISTS));
+    expect(keysOf(frame.revs.items)).toEqual(sorted(TIMELINE_LISTS));
     expect(keysOf(frame.revs.maps)).toEqual(sorted(TIMELINE_MAPS));
     expect(keysOf(frame.revs.counts)).toEqual(sorted(COUNTS));
-    for (const list of LISTS) {
+    for (const list of TIMELINE_LISTS) {
       const ids = frame.body[list].map((item: { id: string | number }) => String(item.id));
       expect(sorted(ids)).toEqual(keysOf(frame.revs.items[list]));
     }
@@ -260,7 +319,7 @@ test("a delta frame carries lists by id, maps by key, counts two levels deep, an
   expect(delta.type).toBe("delta");
   expect(delta.seq).toMatch(/^\d+$/);
   for (const [list, changes] of Object.entries(delta.items)) {
-    expect(LISTS).toContain(list as DeliveryLiveList);
+    expect(TIMELINE_LISTS).toContain(list as (typeof TIMELINE_LISTS)[number]);
     expect(keysOf(changes)).toEqual(sorted(ITEM_CHANGE_KEYS));
   }
   for (const map of Object.keys(delta.maps)) {
@@ -359,6 +418,105 @@ test("a legion view's delta sends an issues entry whole when its stored row move
   for (const revision of leaves(legionDelta.revs.fields, 1)) expect(revision).toMatch(REVISION);
 });
 
+/** The rows a frame's JSON object holds under member, a body's list or a list's upserts, read by
+ *  member name: each list view keys its rows by a field of its own. */
+function rowsOf(object: unknown, member: string): readonly Record<string, unknown>[] {
+  return (
+    (object as Record<string, readonly Record<string, unknown>[] | null> | undefined)?.[member] ??
+    []
+  );
+}
+
+test("every list the contract names is a timeline list or a list view's one list", () => {
+  expect(sorted([...TIMELINE_LISTS, ...LIST_VIEWS.map((view) => view.list)])).toEqual(
+    sorted(LISTS)
+  );
+});
+
+test("a list view's snapshot is its body with a revision for every row, by the row's id field, and for each field sent whole", () => {
+  for (const view of LIST_VIEWS) {
+    for (const raw of [view.snapshot, view.after]) {
+      const frame = raw as unknown as DeliveryLiveSnapshot;
+      expect(keysOf(frame)).toEqual(sorted(SNAPSHOT_KEYS));
+      expect(frame.type).toBe("snapshot");
+      // A list view counts its own subscription's frames and reads no change log.
+      expect(frame.seq).toBe("1");
+      expect(frame.changed_at).toBeNull();
+      expect(keysOf(frame.body)).toEqual(sorted(view.keys));
+      expect(keysOf(frame.revs)).toEqual(sorted(REVS_KEYS));
+      expect(keysOf(frame.revs.items)).toEqual([view.list]);
+      expect(frame.revs.maps).toEqual({});
+      expect(frame.revs.counts).toEqual({});
+      expect(keysOf(frame.revs.fields)).toEqual(sorted(view.whole));
+      const rows = rowsOf(frame.body, view.list);
+      expect(sorted(rows.map((row) => String(row[view.id])))).toEqual(
+        keysOf(frame.revs.items[view.list] ?? {})
+      );
+      // Every row of the fixture is within the view's bound, so the count is the rows'.
+      expect((frame.body as { readonly total: number }).total).toBe(rows.length);
+      for (const revision of [...leaves(frame.revs.items, 2), ...leaves(frame.revs.fields, 1)]) {
+        expect(revision).toMatch(REVISION);
+      }
+    }
+  }
+  for (const frame of [credentialRequestsSnapshot, credentialRequestsAfter]) {
+    expect(BROKER_ANSWERS).toContain(frame.body.broker as CredentialRequestsLiveBody["broker"]);
+  }
+});
+
+test("a list view's delta sends each row that came or moved whole, in its body's order, the ids that left, and the fields that moved", () => {
+  for (const view of LIST_VIEWS) {
+    const frame = view.delta as unknown as DeliveryLiveDelta;
+    expect(keysOf(frame)).toEqual(sorted(DELTA_KEYS));
+    expect(frame.type).toBe("delta");
+    expect(frame.seq).toBe("2");
+    expect(frame.changed_at).toBeNull();
+    expect(keysOf(frame.items)).toEqual([view.list]);
+    expect(frame.maps).toEqual({});
+    expect(frame.counts).toEqual({});
+    for (const field of Object.keys(frame.set)) {
+      expect(view.whole).toContain(field as (typeof view.whole)[number]);
+    }
+    const changes = frame.items[view.list];
+    expect(keysOf(changes ?? {})).toEqual(sorted(ITEM_CHANGE_KEYS));
+    const upserted = rowsOf(changes, "upsert").map((row) => String(row[view.id]));
+    const removed = changes?.remove ?? [];
+    const after = rowsOf((view.after as unknown as DeliveryLiveSnapshot).body, view.list).map(
+      (row) => String(row[view.id])
+    );
+    expect(upserted).toEqual(after.filter((id) => upserted.includes(id)));
+    for (const id of removed) expect(after).not.toContain(id);
+    const revs = frame.revs.items?.[view.list] ?? {};
+    expect(keysOf(revs)).toEqual(sorted([...upserted, ...removed]));
+    for (const id of removed) expect(revs[id]).toBeNull();
+    for (const id of upserted) expect(revs[id]).toMatch(REVISION);
+    expect(keysOf(frame.revs.fields ?? {})).toEqual(keysOf(frame.set));
+  }
+  // The fixtures' changes: a credential request expired and moved after the pending ones, two
+  // were asked, an expired one was dismissed, and the count moved; on the Inbox an ask took a new
+  // reply, which puts it first, a question was asked, and an answered ask left.
+  expect(credentialRequestsDelta.items.pending.upsert.map((row) => row.record_id)).toEqual([
+    "e1d9c6b3-7a4f-4d2e-9b8c-5f3a1e7d2c84",
+    "c4e7b2a9-8f1d-4c3b-a6e5-2d8f4b7c1e63",
+    "5c8e1a7d-2b4f-4e6a-8d1c-3f9b2a7e5d10",
+  ]);
+  expect(credentialRequestsDelta.items.pending.upsert.map((row) => row.state)).toEqual([
+    "pending",
+    "pending",
+    "expired",
+  ]);
+  expect(credentialRequestsDelta.items.pending.remove).toEqual([
+    "9a3d5f7b-6e2c-4a8d-b1f4-7c6e8d2a9b35",
+  ]);
+  expect(credentialRequestsDelta.set).toEqual({ total: 4 });
+  expect(inboxDelta.items.asks.upsert.map((row) => row.id)).toEqual([
+    "3e4f5a6b-7c8d-4e9f-8a1b-2c3d4e5f6a7b",
+    "5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c",
+  ]);
+  expect(inboxDelta.items.asks.remove).toEqual(["1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"]);
+  expect(inboxDelta.set).toEqual({});
+});
+
 test("an error frame names its code and its message", () => {
   expect(keysOf(error)).toEqual(sorted(SERVER_FRAME_KEYS.error));
   expect(error).toEqual({
@@ -443,6 +601,9 @@ test("the page's frames carry every key of their types, and the socket reads eac
   ]);
   const eventsViewKeys = allOf<keyof EventsLiveView>()(["kind"]);
   const agentViewKeys = allOf<keyof AgentLiveView>()(["kind", "session_id"]);
+  // A list view names its kind and nothing else.
+  expect(allOf<keyof CredentialRequestsLiveView>()(["kind"])).toEqual(["kind"]);
+  expect(allOf<keyof InboxLiveView>()(["kind"])).toEqual(["kind"]);
   const subscribeKeys = sorted(CLIENT_FRAME_KEYS.subscribe);
 
   expect(keysOf(subscribeTimeline)).toEqual(subscribeKeys);

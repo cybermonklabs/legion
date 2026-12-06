@@ -297,12 +297,17 @@ func (r viewReads) refusal(err error) (code, message string, refused bool) {
 // a project: the shared gate (parseDeliveryLiveView) refuses one on every kind that reads no
 // project's daemon (the timeline, measures and pipeline) before that kind's parse runs. An
 // existing kind's parse ignores an `issue` member of any type, as it always did, and only
-// legion_issue's reads one.
+// legion_issue's reads one. A list view kind's entry (listLiveKinds) declares only how its body
+// is sent, which is all encodeDeliveryBody and diffDeliveryBody read of it.
 type deliveryLiveClasses struct {
 	// body is the response struct the matching GET route writes.
 	body reflect.Type
-	// lists are sent item by item, each item by its "id" field.
+	// lists are sent item by item, each item by its id field (idField).
 	lists []string
+	// ids names the id field of each list whose items are keyed by a field other than "id": a
+	// credential request's record_id. Every list it does not name is keyed by "id", as each
+	// delivery kind's is.
+	ids map[string]string
 	// maps are sent entry by entry, by key, an entry whole when its revision changes: its
 	// encoding's, or the body's own for a map the body revises itself (deliveryLiveMapReviser).
 	maps []string
@@ -438,6 +443,14 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 // since parseDeliveryLiveView refuses every other one.
 func (spec deliveryLiveSpec) classes() deliveryLiveClasses {
 	return deliveryLiveKinds[spec.kind]
+}
+
+// idField is the field the items of list are keyed by: its entry in ids, else "id".
+func (c deliveryLiveClasses) idField(list string) string {
+	if field, named := c.ids[list]; named {
+		return field
+	}
+	return "id"
 }
 
 // deliveryLiveRevision is a value's revision: the 64-bit FNV-1a of its encoding, as 16 lowercase

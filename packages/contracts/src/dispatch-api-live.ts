@@ -1,8 +1,10 @@
 import type { AgentStreamResponder } from "./agent-stream";
 import type {
+  CredentialPendingRow,
   DeliveryMeasuresResponse,
   DeliveryPipelineResponse,
   DeliveryTimelineWithMeasures,
+  InboxRow,
   LegionBoardResponse,
   LegionIssueResponse,
 } from "./dispatch-api.generated";
@@ -33,8 +35,51 @@ export type DeliveryLiveView =
   | { readonly kind: "legion"; readonly project: string }
   | { readonly kind: "legion_issue"; readonly issue: string };
 
-/** The timeline's lists sent item by item, by id. */
-export type DeliveryLiveList = "prs" | "runs" | "session_groups";
+/** The reader's own credential requests, as `GET /api/v1/credential-requests` answers them. The
+ *  view names its kind and nothing else: the reader is the socket's. It is answered in a delivery
+ *  view's frames, whose body is a `CredentialRequestsLiveBody`, and resumed with a
+ *  `DeliveryLiveResume`. */
+export interface CredentialRequestsLiveView {
+  readonly kind: "credential_requests";
+}
+/** The Inbox, as `GET /api/v1/inbox` answers it to the socket's reader. The view names its kind and
+ *  nothing else. It is answered in a delivery view's frames, whose body is an `InboxLiveBody`, and
+ *  resumed with a `DeliveryLiveResume`. */
+export interface InboxLiveView {
+  readonly kind: "inbox";
+}
+
+/** A `credential_requests` view's body: the reader's own requests as
+ *  `GET /api/v1/credential-requests` answers them, pending rows (a row with no `state` is one)
+ *  before expired ones, each newest first, then by `record_id`; `total`, the count of every row,
+ *  those past the view's bound included; and `broker`, what the broker answered: `answered`,
+ *  `unavailable` when its last read failed and `pending` holds the rows of the read before, or
+ *  `none` for a Dispatch with no broker, whose `pending` is null. */
+export interface CredentialRequestsLiveBody {
+  readonly pending: CredentialPendingRow[] | null;
+  readonly total: number;
+  readonly broker: "answered" | "unavailable" | "none";
+}
+/** An `inbox` view's body: the Inbox's first rows, as `GET /api/v1/inbox` answers them and in its
+ *  order, up to the view's bound, and `total`, the count of every row, those past the bound
+ *  included. */
+export interface InboxLiveBody {
+  readonly asks: InboxRow[];
+  readonly total: number;
+}
+
+/** The body field each list is sent out of, by the list's name: the timeline's three lists, a
+ *  `credential_requests` view's `pending` and an `inbox` view's `asks`. */
+interface DeliveryLiveListFields {
+  readonly prs: DeliveryTimelineWithMeasures["prs"];
+  readonly runs: DeliveryTimelineWithMeasures["runs"];
+  readonly session_groups: DeliveryTimelineWithMeasures["session_groups"];
+  readonly pending: CredentialRequestsLiveBody["pending"];
+  readonly asks: InboxLiveBody["asks"];
+}
+/** The lists sent item by item, each item by its id field: `pending` by `record_id`, and every
+ *  other list by `id`. */
+export type DeliveryLiveList = keyof DeliveryLiveListFields;
 /** The body field each map is sent out of, by the map's name: the timeline's four maps, and a
  *  Legion board's `issues`, the stored facts of each issue it carries. */
 interface DeliveryLiveMapFields {
@@ -75,8 +120,8 @@ export interface DeliveryLiveRevChanges {
   readonly fields?: Readonly<Record<string, string>>;
 }
 
-/** A delivery view's resume: the page's last applied change and what it holds; Dispatch answers
- *  the delta. */
+/** A delivery or list view's resume: the page's last applied change and what it holds; Dispatch
+ *  answers the delta. */
 export interface DeliveryLiveResume {
   readonly seq: string;
   readonly revs: DeliveryLiveRevs;
@@ -92,7 +137,12 @@ export interface AgentLiveView {
   /** The session's id, a UUID. */
   readonly session_id: string;
 }
-export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView;
+export type LiveView =
+  | DeliveryLiveView
+  | CredentialRequestsLiveView
+  | InboxLiveView
+  | EventsLiveView
+  | AgentLiveView;
 
 /** An events view's resume: the decimal id of the last event the page applied. */
 export interface EventsLiveResume {
@@ -108,11 +158,12 @@ interface LiveSubscribeTo<V extends LiveView, R> {
   readonly resume?: R;
 }
 /** Starts the subscription `sub` names. Its resume is its view's kind's: a `DeliveryLiveResume`
- *  for a delivery view, an `EventsLiveResume` for the events view, and none for an agent view,
- *  which starts from the session's replay. Dispatch refuses any other pairing with an
+ *  for a delivery or list view, an `EventsLiveResume` for the events view, and none for an agent
+ *  view, which starts from the session's replay. Dispatch refuses any other pairing with an
  *  `INVALID_FRAME` error frame, so the type admits none. */
 export type LiveSubscribe =
   | LiveSubscribeTo<DeliveryLiveView, DeliveryLiveResume>
+  | LiveSubscribeTo<CredentialRequestsLiveView | InboxLiveView, DeliveryLiveResume>
   | LiveSubscribeTo<EventsLiveView, EventsLiveResume>
   | LiveSubscribeTo<AgentLiveView, never>;
 export interface LiveUnsubscribe {
@@ -122,20 +173,24 @@ export interface LiveUnsubscribe {
 export type LiveClientFrame = LiveSubscribe | LiveUnsubscribe;
 
 /** The body a delivery-hub snapshot or delta carries, by the view's kind: the matching GET
- *  route's body, byte for byte. */
+ *  route's body, byte for byte; or a list view's body. */
 export type DeliveryLiveBody =
   | DeliveryTimelineWithMeasures
   | DeliveryMeasuresResponse
   | DeliveryPipelineResponse
   | LegionBoardResponse
-  | LegionIssueResponse;
+  | LegionIssueResponse
+  | CredentialRequestsLiveBody
+  | InboxLiveBody;
 
 export interface DeliveryLiveSnapshot {
   readonly type: "snapshot";
   readonly sub: string;
-  /** The change log position this answer reflects; a decimal string, since it is a bigint. */
+  /** The change log position this answer reflects, a decimal string, since it is a bigint; for a
+   *  list view, the count of its subscription's frames, 1 at a snapshot. */
   readonly seq: string;
-  /** When the newest change it reflects was recorded; null when the log is empty. */
+  /** When the newest change it reflects was recorded; null when the log is empty, and for a list
+   *  view, which reads no change log. */
   readonly changed_at: string | null;
   /** Exactly the matching GET route's body for the resolved window. */
   readonly body: DeliveryLiveBody;
@@ -143,7 +198,7 @@ export interface DeliveryLiveSnapshot {
 }
 /** One list's changes: its items that are new or changed, whole, and the ids of those that left. */
 export interface DeliveryLiveItemChanges<L extends DeliveryLiveList> {
-  readonly upsert: NonNullable<DeliveryTimelineWithMeasures[L]>;
+  readonly upsert: NonNullable<DeliveryLiveListFields[L]>;
   readonly remove: readonly string[];
 }
 export interface DeliveryLiveDelta {

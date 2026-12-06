@@ -1,54 +1,85 @@
-// Applies a delivery view's `delta` frame from GET /ws/live (LEGION-690) to the body the page
-// holds, and its revision changes to the revisions the page holds. Pure: no React, no cache.
+// Applies a delivery or list view's `delta` frame from GET /ws/live (LEGION-690) to the body the
+// page holds, and its revision changes to the revisions the page holds. Pure: no React, no cache.
 // Dispatch sends only what moved, so every field, list item, map entry and count the delta does
 // not name stays the very object it was, and a delta that names nothing returns the body itself,
 // which re-renders nothing.
 import type {
+  CredentialPendingRow,
   DeliveryLiveBody,
   DeliveryLiveDelta,
+  DeliveryLiveList,
   DeliveryLiveRevChanges,
   DeliveryLiveRevs,
   DeliveryPR,
   DeliveryRun,
   DeliverySessionGroup,
+  InboxRow,
 } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 
-type Item = { readonly id: string | number };
+/** The key Dispatch holds each live list's rows by (`deliveryLiveClasses.idField`), which a
+ *  delta's removes and revisions name: a credential request by its `record_id`, since it has no
+ *  id, and every other row by its `id`, a number in decimal. */
+export const KEYS = {
+  prs: (pr: DeliveryPR) => pr.id,
+  runs: (run: DeliveryRun) => String(run.id),
+  session_groups: (group: DeliverySessionGroup) => group.id,
+  pending: (request: CredentialPendingRow) => request.record_id,
+  asks: (ask: InboxRow) => ask.id,
+} as const satisfies { readonly [L in DeliveryLiveList]: (row: never) => string };
 
-/** The order Dispatch lists each live list in, ties broken by id so a merge of upserts always
- *  lands in one order: pull requests by merge time (`ListPullRequestsInWindow`), runs by their head
+/** The order Dispatch lists each live list in, ties broken by its key so a merge of upserts always
+ *  lands in one order: pull requests by merge time (`ListPullRequestsInWindow`; a window pull
+ *  request always has one, and null sorts last should one ever arrive), runs by their head
  *  commit's time, then id (`deliveryTimelineCompute`'s sort of `runs`), session groups by name,
- *  case aside (`ListSessionGroups`, `order by lower(g.name), g.id`). */
-const ORDERS = {
+ *  case aside (`ListSessionGroups`, `order by lower(g.name), g.id`); credential requests pending
+ *  (or with no state, which a broker from before states sends) before expired, each newest first,
+ *  then by record id; and the Inbox's asks as `listInbox` orders them: by resolved priority with
+ *  none last, a person's turn before an agent's (`waiting_on desc`), the newest of the last
+ *  reply's moment, else the ask's own, first, then by id descending, an ask's id being a uuid,
+ *  whose text order is its byte order. */
+export const ORDERS = {
   prs: (a: DeliveryPR, b: DeliveryPR) =>
-    compareNullableTimestamps(a.merged_at, b.merged_at) || compareText(a.id, b.id),
+    nullsLast(a.merged_at, b.merged_at, compareTimestamps) || compareText(a.id, b.id),
   runs: (a: DeliveryRun, b: DeliveryRun) => compareTimestamps(a.head_at, b.head_at) || a.id - b.id,
   session_groups: (a: DeliverySessionGroup, b: DeliverySessionGroup) =>
     compareText(a.name.toLowerCase(), b.name.toLowerCase()) || compareText(a.id, b.id),
-} as const;
+  pending: (a: CredentialPendingRow, b: CredentialPendingRow) =>
+    Number(a.state === "expired") - Number(b.state === "expired") ||
+    compareTimestamps(b.requested_at, a.requested_at) ||
+    compareText(a.record_id, b.record_id),
+  asks: (a: InboxRow, b: InboxRow) =>
+    nullsLast(a.resolved_priority, b.resolved_priority, (x, y) => x - y) ||
+    compareText(b.waiting_on ?? "", a.waiting_on ?? "") ||
+    compareTimestamps(
+      b.last_reply?.created_at ?? b.created_at,
+      a.last_reply?.created_at ?? a.created_at
+    ) ||
+    compareText(b.id, a.id),
+} as const satisfies { readonly [L in DeliveryLiveList]: (a: never, b: never) => number };
 
 function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** A window pull request always has a merge time; null sorts last, should one ever arrive. */
-function compareNullableTimestamps(a: string | null, b: string | null): number {
+/** `compare` with null after every value, as Postgres's `nulls last`. */
+function nullsLast<T>(a: T | null, b: T | null, compare: (a: T, b: T) => number): number {
   if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
-  return compareTimestamps(a, b);
+  return compare(a, b);
 }
 
-/** `items` with `upsert` merged in by id and `remove` dropped, re-sorted by `order`. */
-function mergeList<T extends Item>(
+/** `items` with `upsert` merged in and `remove` dropped, each row by `key`, re-sorted by `order`. */
+function mergeList<T>(
   items: readonly T[],
   upsert: readonly T[],
   remove: readonly string[],
+  key: (item: T) => string,
   order: (a: T, b: T) => number
 ): T[] {
-  const byId = new Map(items.map((item) => [String(item.id), item]));
-  for (const id of remove) byId.delete(id);
-  for (const item of upsert) byId.set(String(item.id), item);
-  return [...byId.values()].sort(order);
+  const byKey = new Map(items.map((item) => [key(item), item]));
+  for (const id of remove) byKey.delete(id);
+  for (const item of upsert) byKey.set(key(item), item);
+  return [...byKey.values()].sort(order);
 }
 
 /** `entries` with each key set to its change's value, or deleted when the change is null. */
@@ -76,9 +107,11 @@ function mergeNestedEntries<V>(
   return next;
 }
 
-/** `body` with `delta` applied: its lists' upserts merged in by id and removes dropped, each list
- *  in Dispatch's order; its maps' and counts' entries set, or deleted where null; and its `set`
- *  fields replaced whole. An empty delta returns `body` itself. */
+/** `body` with `delta` applied: its lists' upserts merged in and removes dropped, by each list's
+ *  key, each list in Dispatch's order; its maps' and counts' entries set, or deleted where null;
+ *  and its `set` fields replaced whole. A list the body holds as null (a credential_requests
+ *  view's `pending` with no broker) takes its upserts as a list. An empty delta returns `body`
+ *  itself. */
 export function applyDelta<B extends DeliveryLiveBody>(body: B, delta: DeliveryLiveDelta): B {
   const lists = Object.entries(delta.items);
   const maps = Object.entries(delta.maps);
@@ -92,14 +125,19 @@ export function applyDelta<B extends DeliveryLiveBody>(body: B, delta: DeliveryL
   const next: Record<string, unknown> = { ...held };
   for (const [list, changes] of lists) {
     if (changes === undefined) continue;
+    const key = Object.hasOwn(KEYS, list)
+      ? (KEYS[list as DeliveryLiveList] as (row: object) => string)
+      : undefined;
+    if (key === undefined) throw new Error(`Delivery live list ${list} has no client key`);
     const order = Object.hasOwn(ORDERS, list)
-      ? (ORDERS[list as keyof typeof ORDERS] as (a: Item, b: Item) => number)
+      ? (ORDERS[list as DeliveryLiveList] as (a: object, b: object) => number)
       : undefined;
     if (order === undefined) throw new Error(`Delivery live list ${list} has no client order`);
     next[list] = mergeList(
-      held[list] as readonly Item[],
-      changes.upsert as readonly Item[],
+      (held[list] as readonly object[] | null) ?? [],
+      changes.upsert as readonly object[],
       changes.remove,
+      key,
       order
     );
   }

@@ -23,7 +23,7 @@ func revisedEntry(t *testing.T, key string, row legionfacts.Row, at time.Time) (
 	if !revised {
 		t.Fatal("the board gives no revision of its issues entries")
 	}
-	encoded, _, err := encodeDeliveryBody(legionBoardView, body)
+	encoded, _, err := encodeDeliveryBody(legionBoardView, deliveryLiveKinds[legionBoardView], body)
 	if err != nil {
 		t.Fatalf("encode the board: %v", err)
 	}
@@ -226,7 +226,7 @@ func BenchmarkEncodeALegionBoardOfInfrasSize(b *testing.B) {
 	body := legionBoardCompute(&legionBoardPopulation{project: "INFRA", facts: infraSizedLegionRows(now)}, now)
 	var revising time.Duration
 	for b.Loop() {
-		encoded, took, err := encodeDeliveryBody(legionBoardView, body)
+		encoded, took, err := encodeDeliveryBody(legionBoardView, deliveryLiveKinds[legionBoardView], body)
 		if err != nil {
 			b.Fatalf("encode the board: %v", err)
 		}

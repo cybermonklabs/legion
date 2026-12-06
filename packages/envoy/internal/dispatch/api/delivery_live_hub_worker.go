@@ -313,7 +313,7 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		return read, err
 	}
 	started = time.Now()
-	read.body, read.times.revision, err = encodeDeliveryBody(spec.kind, body)
+	read.body, read.times.revision, err = encodeDeliveryBody(spec.kind, classes, body)
 	read.times.encode = time.Since(started) - read.times.revision
 	return read, err
 }
@@ -476,7 +476,7 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	}
 	times.compute = time.Since(computing)
 	encoding := time.Now()
-	encoded, revision, err := encodeDeliveryBody(spec.kind, body)
+	encoded, revision, err := encodeDeliveryBody(spec.kind, spec.classes(), body)
 	times.encode, times.revision = time.Since(encoding)-revision, revision
 
 	h.mu.Lock()
