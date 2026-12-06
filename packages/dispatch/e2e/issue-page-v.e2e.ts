@@ -1,3 +1,5 @@
+/** @stack real the rows record and withdraw results and file a child through the server, and the
+ *  view draws its coverage and results reads */
 import AxeBuilder from "@axe-core/playwright";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";

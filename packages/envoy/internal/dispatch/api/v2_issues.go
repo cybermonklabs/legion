@@ -103,9 +103,10 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // checkResultRefusals are the refusals a result's record and its dry run both answer before the
-// record writes (readResultRequest, checkResultInput.refusal), with more, the route's own, after them,
-// and those of a document the document service could not serve, since both read the check's
-// attributes out of the live document (resolveCheck, checkBlockAttributes).
+// record writes (readResultRequest, checkResultInput.refusal, refuseMissingNegativeControl), with
+// more, the route's own, after them, and those of a document the document service could not serve,
+// since both read the check's attributes out of the live document (resolveCheck,
+// checkBlockAttributes).
 func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(documentRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, gitHubReadFailedRefusal, resultInputInvalidRefusal,
@@ -114,6 +115,7 @@ func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
 		{Condition: apicode.ResultCommitUnheld, Code: apicode.ResultCommitUnknown},
+		{Condition: apicode.ResultPassWithoutNegativeControl, Code: apicode.NegativeControlRequired},
 	}...), more...)
 }
 
@@ -671,15 +673,8 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
 	inSQL := routeStatus == ""
-	listQuery := listIssuesV2Query
-	switch {
-	case filters.Pinned && inSQL:
-		listQuery = listPinnedIssuesV2PageQuery
-	case filters.Pinned:
-		listQuery = listPinnedIssuesV2Query
-	case inSQL:
-		listQuery = listIssuesV2PageQuery
-	}
+	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
 	}

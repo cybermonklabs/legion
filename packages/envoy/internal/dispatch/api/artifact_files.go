@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"log/slog"
@@ -180,17 +181,34 @@ const (
 // `-v<number>` once a newer version arrives, which the year-long cache would hide. `private`
 // either way, since the route is authenticated and no shared cache may hold them. A version that
 // stores Markdown is not served here (serveArtifactVersion).
+//
+// On /api/v1 the answer's ETag is the stored hash, bare, and the route reads no If-None-Match so
+// /api/v1's answers do not change. On /api/v2 it is the entity-tag of the stored hash and filename
+// (versionETag), or of the hash of the row's own bytes where the row records none, and a reader
+// whose If-None-Match names it is answered 304 before the store is asked for the object
+// (versionNotModified).
 func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, download bool, content []byte, contentType, sha *string, size *int64) {
+	cacheControl := versionCacheControl
+	if download {
+		cacheControl = downloadCacheControl
+	}
+	etag, tagged := deref(sha), sha != nil
+	if requestAPIVersion(r) == apiV2 && (sha != nil || content != nil) {
+		stored := etag
+		if sha == nil {
+			stored = files.SHA256(content)
+		}
+		etag, tagged = versionETag(stored, filename), true
+		if versionNotModified(w, r, etag, cacheControl) {
+			return
+		}
+	}
 	headers := func(length int64) {
 		w.Header().Set("Content-Type", cmp.Or(deref(contentType), "application/octet-stream"))
-		if sha != nil {
-			w.Header().Set("ETag", *sha)
+		if tagged {
+			w.Header().Set("ETag", etag)
 		}
-		if download {
-			w.Header().Set("Cache-Control", downloadCacheControl)
-		} else {
-			w.Header().Set("Cache-Control", versionCacheControl)
-		}
+		w.Header().Set("Cache-Control", cacheControl)
 		w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 		w.WriteHeader(http.StatusOK)
@@ -244,6 +262,39 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		slog.Error("dispatch: stream a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
 		panic(http.ErrAbortHandler)
 	}
+}
+
+// versionETag is the entity-tag of the bytes GET /api/v2/artifacts/{id}/versions/{number} sends
+// for a file, an image or a document's Markdown download: the hex SHA-256 of stored, a newline and
+// filename, in double quotes. stored is a file version's SHA-256 in hex, or the Markdown itself.
+// The file name is in the tag because the answer carries it: Content-Disposition names filename
+// (attachmentDisposition), and a rename, or a newer version that gives an older one its
+// -v<number> (versionFilename), changes it, so a reader who holds the bytes under the old name is
+// sent them again under the new one, not a 304. The quotes make it an entity-tag (RFC 9110
+// §8.8.3), which is what If-None-Match names (§13.1.2): a bare hash matches nothing there
+// (ifNoneMatchMatches).
+func versionETag(stored, filename string) string {
+	hash := sha256.New()
+	_, _ = io.WriteString(hash, stored)
+	_, _ = io.WriteString(hash, "\n")
+	_, _ = io.WriteString(hash, filename)
+	var sum [sha256.Size]byte
+	return quotedTag(hash.Sum(sum[:0]))
+}
+
+// versionNotModified answers a /api/v2 version read whose If-None-Match names tag 304 with no
+// body, under that ETag and cacheControl, the Cache-Control its 200 carries (RFC 9110 §15.4.5), and
+// reports whether it did. It sets no header where the field does not match, so an answer that
+// fails after it, such as a file store that does not answer, carries no validator of bytes it did
+// not send.
+func versionNotModified(w http.ResponseWriter, r *http.Request, tag, cacheControl string) bool {
+	if !ifNoneMatchMatches(r.Header.Values("If-None-Match"), tag) {
+		return false
+	}
+	w.Header().Set("ETag", tag)
+	w.Header().Set("Cache-Control", cacheControl)
+	w.WriteHeader(http.StatusNotModified)
+	return true
 }
 
 // versionFilename is the name a version saves under, before safeFilename makes it safe for the

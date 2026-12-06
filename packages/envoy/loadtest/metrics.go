@@ -13,17 +13,27 @@ import (
 	"strings"
 )
 
-// Both the 5 s sampler and the replay bracket keep Dispatch's series from GET /metrics.
-// summarizeMetrics reduces the in-window samples to the Pools and admission table.
+// Dispatch's own /metrics, which the server serves on its API port (GET /metrics). The 5 s
+// sampler and the replay's bracket (readReplayMetrics) scrape it and keep every series whose name
+// starts with one of metricsPrefixes and no other: the
+// dispatch_* series and the created spec's index lag histogram in its sample (sample.Metrics), and
+// the advisory-lock timers of the first and the latest in-window scrape alone (lockScrapes). A
+// scrape it does not answer is a failed read. summarizeMetrics reduces the in-window samples to
+// the Pools and admission table, and summarizeAdvisoryLocks the lock timers to the Advisory locks
+// table.
 
+// advisoryLockPrefix names the two histograms Dispatch's advisory-lock registry times each lock
+// by (envoy_dispatch_advisory_lock_wait_seconds and _hold_seconds, labelled by the lock's row).
+// createdSpecIndexLagPrefix names the histogram of the time from an issue create's spec index debt
+// to its reconciliation's commit (docs' createdSpecIndexLag): its _bucket, _sum and _count series.
 const (
-	dispatchRegistryMetricsPrefix = "envoy_dispatch_"
-	lockRegistryHoldMetric        = dispatchRegistryMetricsPrefix + "advisory_lock_hold_seconds"
-	lockRegistryNameLabel         = "lock"
+	advisoryLockPrefix        = "envoy_dispatch_advisory_lock_"
+	lockRegistryHoldMetric    = advisoryLockPrefix + "hold_seconds"
+	lockRegistryNameLabel     = "lock"
+	createdSpecIndexLagPrefix = "envoy_dispatch_created_spec_index_lag_seconds"
 )
 
-// Dispatch's registry also exports series before the lock registry has observed its first hold.
-var metricsPrefixes = []string{"dispatch_", dispatchRegistryMetricsPrefix}
+var metricsPrefixes = []string{"dispatch_", advisoryLockPrefix, createdSpecIndexLagPrefix}
 
 func metricKey(name string, labels map[string]string) string {
 	if len(labels) == 0 {
@@ -44,7 +54,9 @@ func metricKey(name string, labels map[string]string) string {
 
 var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
-func parseMetrics(r io.Reader, prefixes []string) (map[string]float64, error) {
+// parseMetrics reads a Prometheus text exposition and keeps each series whose name starts with
+// one of prefixes, by its metricKey.
+func parseMetrics(r io.Reader, prefixes ...string) (map[string]float64, error) {
 	out := map[string]float64{}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
@@ -154,8 +166,9 @@ func splitMetricKey(key string) (string, map[string]string) {
 	return name, labels
 }
 
-// scrapeMetrics GETs base/metrics and keeps Dispatch's series. A failed GET, an invalid response
-// or a response with no Dispatch series is an error.
+// scrapeMetrics GETs base/metrics and keeps the series of metricsPrefixes; an error when the GET
+// fails, answers other than 200, does not parse or holds none of those series (a Dispatch build
+// without the endpoint, or a URL that is not Dispatch's).
 func scrapeMetrics(base string) (map[string]float64, error) {
 	url := base + "/metrics"
 	body, err := getOK(context.Background(), shortClient, url)
@@ -163,12 +176,12 @@ func scrapeMetrics(base string) (map[string]float64, error) {
 		return nil, err
 	}
 	defer body.Close()
-	m, err := parseMetrics(body, metricsPrefixes)
+	m, err := parseMetrics(body, metricsPrefixes...)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", redactURL(url), err)
 	}
 	if len(m) == 0 {
-		return nil, fmt.Errorf("GET %s: no Dispatch metrics series", redactURL(url))
+		return nil, fmt.Errorf("GET %s: no series of %s*", redactURL(url), strings.Join(metricsPrefixes, "* or "))
 	}
 	return m, nil
 }
@@ -229,6 +242,10 @@ func sortBuckets(buckets []histBucket) {
 	slices.SortFunc(buckets, func(a, b histBucket) int { return cmp.Compare(a.le, b.le) })
 }
 
+// histogramPct is the upper bound of the bucket that holds the p-th percentile of the histogram's
+// observations, by the nearest rank: the smallest bucket that holds at least ceil(p% of n) of
+// them. So in a window of fewer than 100 observations the 99th percentile is the slowest one's
+// bucket, never a faster one's.
 func histogramPct(buckets []histBucket, p float64) (float64, bool) {
 	bs := slices.Clone(buckets)
 	sortBuckets(bs)
@@ -243,7 +260,7 @@ func histogramPctSorted(bs []histBucket, p float64) (float64, bool) {
 	if total <= 0 {
 		return 0, false
 	}
-	rank := math.Floor(p/100*(total-1)) + 1
+	rank := max(math.Ceil(p/100*total), 1)
 	for _, b := range bs {
 		if b.count >= rank {
 			return b.le, true
@@ -292,20 +309,26 @@ type poolMetrics struct {
 	Checkouts *float64 `json:"checkouts"`
 }
 
-func summarizeMetrics(ss []sample, answered int) metricsSummary {
-	var out metricsSummary
-	var ok []sample
+// inWindowScrapes is the in-window samples whose scrape of /metrics worked, in order, and how many
+// in-window samples had a scrape that failed.
+func inWindowScrapes(ss []sample) (ok []sample, skipped int) {
 	for _, s := range ss {
 		if !s.InWindow {
 			continue
 		}
 		if slices.Contains(s.FailedReads, readMetrics) || s.Metrics == nil {
-			out.Skipped++
+			skipped++
 			continue
 		}
-		out.Scraped++
 		ok = append(ok, s)
 	}
+	return ok, skipped
+}
+
+func summarizeMetrics(ss []sample, answered int) metricsSummary {
+	var out metricsSummary
+	ok, skipped := inWindowScrapes(ss)
+	out.Scraped, out.Skipped = len(ok), skipped
 	if len(ok) == 0 {
 		return out
 	}

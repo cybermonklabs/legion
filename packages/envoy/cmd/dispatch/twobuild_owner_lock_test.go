@@ -89,8 +89,8 @@ const (
 )
 
 // ownerLockStatement matches a statement of a build at this tree's protocol that takes an owner
-// lock: a read phase's call of public.owner_lock, or a write phase's pg_advisory_xact_lock (store's
-// ownersLock and ownerLock).
+// lock: a read phase's call of public.owner_lock, or a write phase's pg_advisory_xact_lock
+// (the statements of advisorystore.OwnerLocks and advisorystore.OwnerWrite).
 var ownerLockStatement = regexp.MustCompile(`pg_advisory_xact_lock|public\.owner_lock\(`)
 
 // startNamed starts a process of the previous build (previous) or of this tree, its connections

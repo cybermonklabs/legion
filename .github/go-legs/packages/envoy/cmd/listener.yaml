@@ -349,7 +349,6 @@
   - TestIdempotencyKey_BackwardsCompat  # 0.0 s
   - TestIdempotencyKey_Send  # 0.4 s
   - TestInterestSubscribeLeavesAControllerEveryPrivateSubjectButItsOwnLane  # 0.3 s
-  - TestInterestSubscribeStoresOnlyTheAgentSubjectWhenEveryTopicIsUncaptured  # 0.3 s
   - TestInterestSubscribeStoresOnlyTopicsThatCannotReachAnotherSessionsInbox  # 0.3 s
   - TestInterestSubscribeStoresTheControllerLaneOfTheRoleTheSessionHolds  # 0.3 s
   - TestIsControlTopic  # 0.0 s
@@ -840,7 +839,6 @@
   - TestHubListenerStartupProbePassesOnlyOnceV1Serves  # 0.4 s
   - TestIdempotencyKey_Publish  # 0.0 s
   - TestInterestSubscribeCleansAStoredRowOfTopicsReachingPrivateStreamSubjects  # 0.3 s
-  - TestInterestSubscribeDropsAnUncapturedTopicAndStoresTheRest  # 0.4 s
   - TestInterestSubscribeLeavesOutEveryPrivateStreamSubject  # 0.3 s
   - TestInterestSubscribeWarnsAboutAnUncapturedTopicAndAPrivateOneTogether  # 0.3 s
   - TestLegionAgentRoutesAnswerAnAbsence  # 0.1 s
@@ -949,7 +947,6 @@
   - TestSessionsHandler_ReportsSelfSubscribedSession  # 0.3 s
   - TestSpentProofsRefuseAProofTheBucketAlreadyHolds  # 0.0 s
   - TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck  # 1.1 s
-  - TestSubscribeHandlerDropsAnUncapturedNotificationTopicByName  # 0.4 s
   - TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne  # 0.5 s
   - TestSubscribeHandlerStoresAndListsThePluginAndItsVersion  # 0.3 s
   - TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot  # 0.6 s

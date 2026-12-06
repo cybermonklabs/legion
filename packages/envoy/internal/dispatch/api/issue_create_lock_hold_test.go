@@ -123,7 +123,7 @@ func TestACreateStoresTheTaskCountItPreparedBeforeItsLocks(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		answered <- response
 	}()
-	storetest.WaitForStatementBehind(t, database, holder, store.OwnerLockStatement)
+	storetest.WaitForStatementBehind(t, database, holder, storetest.OwnerLockStatement)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the project owner lock: %v", err)
 	}

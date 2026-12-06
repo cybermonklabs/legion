@@ -1,0 +1,431 @@
+package metrics
+
+import (
+	"encoding/json"
+	"maps"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+// pgTextArrayLiteral formats values as a PostgreSQL text[] literal for EXECUTE in GenericPlan.
+func pgTextArrayLiteral(values []string) string {
+	escaped := make([]string, len(values))
+	for i, v := range values {
+		escaped[i] = `"` + strings.ReplaceAll(strings.ReplaceAll(v, `\`, `\\`), `"`, `\"`) + `"`
+	}
+	return "'{" + strings.Join(escaped, ",") + "}'::text[]"
+}
+
+// rowsReadByTable returns, for each relation scanned in plan, the total rows read across every scan
+// node naming that relation: Rows*Loops + RowsRemovedByFilter*Loops + RowsRemovedByIndexRecheck*Loops.
+func rowsReadByTable(t testing.TB, plan json.RawMessage) (answerRows int64, byTable map[string]int64) {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	if len(nodes) == 0 {
+		t.Fatalf("empty plan: %s", plan)
+	}
+	answerRows = int64(math.Round(nodes[0].Rows * nodes[0].Loops))
+	byTable = map[string]int64{}
+	for _, node := range nodes {
+		if node.Relation == "" {
+			continue
+		}
+		read := int64(math.Round(
+			node.Rows*node.Loops +
+				node.RowsRemovedByFilter*node.Loops +
+				node.RowsRemovedByIndexRecheck*node.Loops,
+		))
+		byTable[node.Relation] += read
+	}
+	return answerRows, byTable
+}
+
+// checkBoundedRead holds one analyzed plan to R1's three bounds: no scan without an index
+// condition, rows read per scanned table equal to the answer's rows, and no scan of events for
+// statements moved to issue_sessions. Failures are reported through Errorf so RequireControlFails
+// can test the same check against main's statements.
+func checkBoundedRead(t testing.TB, name, mode string, plan json.RawMessage, forbidEvents bool) map[string]int64 {
+	t.Helper()
+	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+		t.Errorf("%s (%s): scans without an index condition: %v\n%s", name, mode, unkeyed, explaintest.Outline(t, plan))
+	}
+	answerRows, byTable := rowsReadByTable(t, plan)
+	if len(byTable) == 0 {
+		t.Errorf("%s (%s): plan scanned no relation\n%s", name, mode, explaintest.Outline(t, plan))
+	}
+	if forbidEvents && byTable["events"] > 0 {
+		t.Errorf("%s (%s): read %d rows of events, want 0 (moved to issue_sessions)\n%s",
+			name, mode, byTable["events"], explaintest.Outline(t, plan))
+	}
+	for _, table := range slices.Sorted(maps.Keys(byTable)) {
+		if byTable[table] != answerRows {
+			t.Errorf("%s (%s): read %d rows of %s, want %d (the answer's rows)\n%s",
+				name, mode, byTable[table], table, answerRows, explaintest.Outline(t, plan))
+		}
+	}
+	return byTable
+}
+
+// TestEachFactsReadReadsItsTablesThroughAnIndex (R1, ca-plan): over a baseline of 500 unrelated
+// issues × 10 sessions (5,000 issue_sessions rows) and 10,000 events (including 1,000 ask-turn and
+// 1,000 status-mark events) beside a measured tree, each of the four rewritten statements traced
+// from a narrow metrics.ReadIssues:
+//
+//   - runs under both the planner's default choice with values (AnalyzedPlanUnder, settings = nil)
+//     and its generic plan (AnalyzedGenericPlan, no extra settings) with no ScansWithoutIndexCond;
+//   - reads rows equal to its answer's rows table by table (the sum of Rows*Loops,
+//     RowsRemovedByFilter*Loops and RowsRemovedByIndexRecheck*Loops of each scan), with
+//     readSessionIssues and readRoleEvents reading no row of events;
+//   - reads the exact same rows of each table when a sibling issue of the tree grows from 10 events
+//     to 10,010 (5,000 person comments and 5,000 repeated comments of a session already on it).
+//
+// Control: main's four frozen statements (testdata/main-6fe28d84/) on the same fixture, in a
+// rolled-back transaction that first drops the two new partial indexes, read 10,000 more rows of
+// events and fail this test's check.
+func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
+	ctx := t.Context()
+	database := storetest.Open(t)
+	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
+	baseAt := now.Add(-48 * time.Hour)
+
+	exec := func(what, sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+
+	// Baseline unrelated data: 500 issues × 10 sessions (5,000 issue_sessions rows) and 10,000
+	// events (including 1,000 ask-turn and 1,000 status-mark events).
+	exec("seed OTHER project", `insert into projects (key, name, default_assignee) values ('OTHER', 'OTHER', 'alice')`)
+	exec("seed 500 OTHER issues", `
+		insert into issues (key, project_key, number, title, status, rank, last_seq, created_by, created_at)
+		select 'OTHER-' || g, 'OTHER', g, 'Baseline ' || g, 'in_progress', lpad(g::text, 5, '0'), 20,
+			'{"kind":"user","id":"alice"}'::jsonb, $1::timestamptz + (g * interval '1 minute')
+		from generate_series(1, 500) as g`, baseAt)
+	exec("seed 10,000 OTHER events", `
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select
+			'OTHER-' || i,
+			s,
+			case
+				when s = 1 then 'issue.created'
+				when s = 2 then 'issue.updated'
+				when s = 3 then 'ask.opened'
+				when s = 4 then 'ask.answered'
+				else 'comment.created'
+			end,
+			case
+				when s <= 10 then jsonb_build_object('kind', 'session', 'id', 's-other-' || i || '-' || s)
+				else '{"kind":"user","id":"alice"}'::jsonb
+			end,
+			case
+				when s = 1 then '{"status":"triage"}'::jsonb
+				when s = 2 then '{"status":"in_progress"}'::jsonb
+				when s in (3, 4) then jsonb_build_object('id', 'other-ask-' || i)
+				else '{}'::jsonb
+			end,
+			false,
+			$1::timestamptz + ((i * 20 + s) * interval '1 second')
+		from generate_series(1, 500) as i, generate_series(1, 20) as s`, baseAt)
+
+	// Measured tree in project MEAS: root MEAS-1, target child MEAS-2, sibling child MEAS-3 (which
+	// starts with 10 events and grows to 10,010).
+	exec("seed MEAS project", `insert into projects (key, name, default_assignee) values ('MEAS', 'MEAS', 'alice')`)
+	exec("seed MEAS issues", `
+		insert into issues (key, project_key, number, title, status, rank, parent_key, last_seq, created_by, created_at) values
+			('MEAS-1', 'MEAS', 1, 'Root', 'in_progress', 'a', null, 4, '{"kind":"user","id":"alice"}'::jsonb, $1),
+			('MEAS-2', 'MEAS', 2, 'Target', 'in_progress', 'b', 'MEAS-1', 6, '{"kind":"user","id":"alice"}'::jsonb, $1 + interval '1 minute'),
+			('MEAS-3', 'MEAS', 3, 'Sibling', 'in_progress', 'c', 'MEAS-1', 10, '{"kind":"user","id":"alice"}'::jsonb, $1 + interval '2 minutes')`,
+		baseAt)
+
+	exec("seed MEAS-1 and MEAS-2 events", `
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
+			('MEAS-1', 1, 'issue.created', '{"kind":"user","id":"alice"}'::jsonb, '{"status":"triage"}'::jsonb, false, $1),
+			('MEAS-1', 2, 'comment.created', '{"kind":"session","id":"s-meas-1-arch","origin":{"session_title":"Legion architect · MEAS-1"}}'::jsonb, '{}'::jsonb, false, $1 + interval '1 minute'),
+			('MEAS-1', 3, 'issue.updated', '{"kind":"session","id":"s-meas-1-arch"}'::jsonb, '{"status":"in_progress"}'::jsonb, false, $1 + interval '2 minutes'),
+			('MEAS-1', 4, 'comment.created', '{"kind":"session","id":"s-meas-1-plan","origin":{"session_title":"Legion planner · MEAS-1"}}'::jsonb, '{}'::jsonb, false, $1 + interval '3 minutes'),
+			('MEAS-2', 1, 'issue.created', '{"kind":"session","id":"s-meas-1-arch"}'::jsonb, '{"status":"triage","parent":"MEAS-1"}'::jsonb, false, $1 + interval '4 minutes'),
+			('MEAS-2', 2, 'comment.created', '{"kind":"session","id":"s-meas-2-impl","origin":{"session_title":"Legion implementer · MEAS-2"}}'::jsonb, '{}'::jsonb, false, $1 + interval '5 minutes'),
+			('MEAS-2', 3, 'issue.updated', '{"kind":"session","id":"s-meas-2-impl"}'::jsonb, '{"status":"in_progress"}'::jsonb, false, $1 + interval '6 minutes'),
+			('MEAS-2', 4, 'ask.opened', '{"kind":"session","id":"s-meas-2-impl"}'::jsonb, '{"id":"meas-ask-1"}'::jsonb, false, $1 + interval '7 minutes'),
+			('MEAS-2', 5, 'ask.answered', '{"kind":"user","id":"alice"}'::jsonb, '{"id":"meas-ask-1"}'::jsonb, false, $1 + interval '8 minutes'),
+			('MEAS-2', 6, 'comment.created', '{"kind":"session","id":"s-meas-2-rev","origin":{"session_title":"Legion reviewer · MEAS-2"}}'::jsonb, '{}'::jsonb, false, $1 + interval '9 minutes')`,
+		baseAt)
+
+	// Sibling MEAS-3 starts with 10 events: 1 status mark, 1 session event by s-meas-3-impl, and 8
+	// person comments.
+	exec("seed MEAS-3 initial 10 events", `
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select
+			'MEAS-3',
+			s,
+			case when s = 1 then 'issue.created' else 'comment.created' end,
+			case
+				when s = 2 then '{"kind":"session","id":"s-meas-3-impl","origin":{"session_title":"Legion implementer · MEAS-3"}}'::jsonb
+				else '{"kind":"user","id":"alice"}'::jsonb
+			end,
+			case when s = 1 then '{"status":"triage"}'::jsonb else '{}'::jsonb end,
+			false,
+			$1::timestamptz + ((20 + s) * interval '1 minute')
+		from generate_series(1, 10) as s`, baseAt)
+
+	// Verify baseline counts.
+	var eventCount, pairCount, askCount, statusCount int64
+	if err := database.Pool.QueryRow(ctx, `select count(*) from events`).Scan(&eventCount); err != nil {
+		t.Fatalf("count events: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issue_sessions`).Scan(&pairCount); err != nil {
+		t.Fatalf("count issue_sessions: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select count(*) from events where type = any($1)`, askTurnEventTypes).Scan(&askCount); err != nil {
+		t.Fatalf("count ask turns: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select count(*) from events where type like 'issue.%' and payload->>'status' is not null`).Scan(&statusCount); err != nil {
+		t.Fatalf("count status marks: %v", err)
+	}
+	if pairCount < 5000 || eventCount < 10000 || askCount < 1000 || statusCount < 1000 {
+		t.Fatalf("baseline too small: events=%d issue_sessions=%d ask_turns=%d status_marks=%d",
+			eventCount, pairCount, askCount, statusCount)
+	}
+	exec("analyze baseline", `analyze events, issue_sessions`)
+
+	// Trace one narrow ReadIssues and locate all four new statements by their normalized SQL.
+	tracer := &metricsStatementTracer{}
+	tracedPool := storetest.Traced(t, database.Pool, tracer, nil)
+	if _, err := ReadIssues(ctx, tracedPool, "MEAS", []string{"MEAS-2"}, nil, now); err != nil {
+		t.Fatalf("ReadIssues: %v", err)
+	}
+
+	type readSpec struct {
+		name         string
+		headSQL      string
+		mainFile     string
+		forbidEvents bool
+		hasTypesArg  bool
+		traced       tracedStatement
+		keys         []string
+	}
+	specs := []readSpec{
+		{name: "readSessionIssues", headSQL: headReadSessionIssuesSQL, mainFile: "read_session_issues.sql", forbidEvents: true},
+		{name: "readRoleEvents", headSQL: headReadRoleEventsSQL, mainFile: "read_role_events.sql", forbidEvents: true},
+		{name: "readAskTurns", headSQL: headReadAskTurnsSQL, mainFile: "read_ask_turns.sql", hasTypesArg: true},
+		{name: "readStatusMarks", headSQL: headReadStatusMarksSQL, mainFile: "read_status_marks.sql"},
+	}
+	for i := range specs {
+		specs[i].traced = tracer.find(t, "ReadIssues", specs[i].headSQL)
+		if len(specs[i].traced.args) != 1 {
+			t.Fatalf("%s: expected 1 argument, got %d", specs[i].name, len(specs[i].traced.args))
+		}
+		keys, ok := specs[i].traced.args[0].([]string)
+		if !ok {
+			t.Fatalf("%s: argument $1 is %T, want []string", specs[i].name, specs[i].traced.args[0])
+		}
+		if !slices.Contains(keys, "MEAS-3") {
+			t.Fatalf("%s: traced keys %v do not include sibling MEAS-3", specs[i].name, keys)
+		}
+		specs[i].keys = keys
+	}
+
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire connection for generic plans: %v", err)
+	}
+	defer conn.Release()
+
+	explainHead := func(spec readSpec, runTag string) (custom, generic json.RawMessage) {
+		t.Helper()
+		custom = explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, spec.traced.sql, nil, spec.traced.args...)
+		generic = explaintest.AnalyzedGenericPlan(
+			t, ctx, conn,
+			"head_"+spec.name+"_"+runTag,
+			spec.traced.sql,
+			[]string{"text[]"},
+			[]string{pgTextArrayLiteral(spec.keys)},
+		)
+		return custom, generic
+	}
+
+	explainMain := func(spec readSpec, mainSQL, runTag string) (custom, generic json.RawMessage) {
+		t.Helper()
+		runOnMainSchema(t, ctx, database.Pool, func(tx pgx.Tx) {
+			args := slices.Clone(spec.traced.args)
+			params := []string{"text[]"}
+			literals := []string{pgTextArrayLiteral(spec.keys)}
+			if spec.hasTypesArg {
+				args = append(args, askTurnEventTypes)
+				params = append(params, "text[]")
+				literals = append(literals, pgTextArrayLiteral(askTurnEventTypes))
+			}
+			custom = explaintest.AnalyzedPlanUnder(t, ctx, tx, mainSQL, nil, args...)
+			generic = explaintest.AnalyzedGenericPlan(t, ctx, tx, "main_"+spec.name+"_"+runTag, mainSQL, params, literals)
+		})
+		return custom, generic
+	}
+
+	// Run 1: sibling MEAS-3 holds 10 events.
+	type modeTables struct {
+		custom  map[string]int64
+		generic map[string]int64
+	}
+	headRun1 := map[string]modeTables{}
+	mainRun1Events := map[string][2]int64{}
+	mainSQLs := map[string]string{}
+
+	for _, spec := range specs {
+		mainSQLs[spec.name] = readMainStatement(t, spec.mainFile)
+
+		customPlan, genericPlan := explainHead(spec, "run1")
+		headRun1[spec.name] = modeTables{
+			custom:  checkBoundedRead(t, spec.name+" (run 1)", "custom", customPlan, spec.forbidEvents),
+			generic: checkBoundedRead(t, spec.name+" (run 1)", "generic", genericPlan, spec.forbidEvents),
+		}
+
+		mainCustom, mainGeneric := explainMain(spec, mainSQLs[spec.name], "run1")
+		_, mcTables := rowsReadByTable(t, mainCustom)
+		_, mgTables := rowsReadByTable(t, mainGeneric)
+		mainRun1Events[spec.name] = [2]int64{mcTables["events"], mgTables["events"]}
+	}
+
+	// Grow sibling MEAS-3 from 10 events to 10,010: 5,000 person comments and 5,000 repeated
+	// comments by s-meas-3-impl (later than its first event, so no new pair and no answer row).
+	exec("add 10,000 non-answer events on sibling MEAS-3", `
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select
+			'MEAS-3',
+			10 + g,
+			'comment.created',
+			case
+				when g <= 5000 then '{"kind":"user","id":"alice"}'::jsonb
+				else '{"kind":"session","id":"s-meas-3-impl"}'::jsonb
+			end,
+			'{}'::jsonb,
+			false,
+			$1::timestamptz + interval '30 minutes' + (g * interval '1 second')
+		from generate_series(1, 10000) as g`, baseAt)
+	exec("advance MEAS-3 last_seq", `update issues set last_seq = 10010 where key = 'MEAS-3'`)
+	exec("analyze after sibling growth", `analyze events, issue_sessions`)
+
+	// Run 2: sibling MEAS-3 holds 10,010 events. Every new statement must still pass its single-run
+	// bounds and read the exact same rows of every table as in run 1.
+	for _, spec := range specs {
+		customPlan, genericPlan := explainHead(spec, "run2")
+		gotCustom := checkBoundedRead(t, spec.name+" (run 2)", "custom", customPlan, spec.forbidEvents)
+		gotGeneric := checkBoundedRead(t, spec.name+" (run 2)", "generic", genericPlan, spec.forbidEvents)
+
+		if !maps.Equal(gotCustom, headRun1[spec.name].custom) {
+			t.Errorf("%s (custom): rows read grew from %v to %v after adding 10,000 sibling events",
+				spec.name, headRun1[spec.name].custom, gotCustom)
+		}
+		if !maps.Equal(gotGeneric, headRun1[spec.name].generic) {
+			t.Errorf("%s (generic): rows read grew from %v to %v after adding 10,000 sibling events",
+				spec.name, headRun1[spec.name].generic, gotGeneric)
+		}
+		t.Logf("%s: rows read stayed %v (custom) and %v (generic) across +10,000 sibling events",
+			spec.name, gotCustom, gotGeneric)
+
+		// Control: main's frozen text on main's schema reads 10,000 more rows of events and fails
+		// our bounded-read check.
+		mainCustom, mainGeneric := explainMain(spec, mainSQLs[spec.name], "run2")
+		for idx, planMode := range []struct {
+			label string
+			plan  json.RawMessage
+		}{
+			{"custom", mainCustom},
+			{"generic", mainGeneric},
+		} {
+			_, run2Tables := rowsReadByTable(t, planMode.plan)
+			delta := run2Tables["events"] - mainRun1Events[spec.name][idx]
+			// With 10,010 sibling events added to a 10,020-row baseline, main's generic plan reads
+			// 10,000 more rows via events' issue index, and its custom plan may even switch to a
+			// Seq Scan over all 20,020 rows; either grows by at least 10,000 rows of events.
+			if delta < 10000 {
+				t.Errorf("control main %s (%s): events rows read grew by %d (from %d to %d), want at least 10000",
+					spec.name, planMode.label, delta, mainRun1Events[spec.name][idx], run2Tables["events"])
+			}
+			explaintest.RequireControlFails(
+				t,
+				"main "+spec.name+" ("+planMode.label+")",
+				"main's frozen statement on main's schema",
+				"a bounded read from one that scans all 10,000 non-answer sibling events",
+				planMode.plan,
+				func(tb testing.TB) {
+					got := checkBoundedRead(tb, "main "+spec.name, planMode.label, planMode.plan, spec.forbidEvents)
+					if got["events"] != mainRun1Events[spec.name][idx] {
+						tb.Errorf("main %s (%s): events rows read grew from %d to %d",
+							spec.name, planMode.label, mainRun1Events[spec.name][idx], got["events"])
+					}
+				},
+			)
+		}
+	}
+}
+
+// TestTheAskTurnIndexNamesTheTypesTheReadReads (R1, ca-plan): the partial index
+// events_issue_ask_turns' `where type in (...)` predicate names the exact same event types, in the
+// same order, as askTurnEventTypes.
+func TestTheAskTurnIndexNamesTheTypesTheReadReads(t *testing.T) {
+	path, text := indexMigration(t, "events_issue_ask_turns")
+	types := typesIn(text)
+	if types == nil {
+		t.Fatalf("%s holds no `where type in (...)`:\n%s", path, text)
+	}
+	if !slices.Equal(types, askTurnEventTypes) {
+		t.Errorf("events_issue_ask_turns indexes %v, want askTurnEventTypes %v", types, askTurnEventTypes)
+	}
+	// Negative control: the migration's text with one type renamed must parse to a list that
+	// differs from askTurnEventTypes.
+	renamed := strings.ReplaceAll(text, "'ask.opened'", "'ask.other'")
+	if renamed == text {
+		t.Fatalf("%s names no 'ask.opened' for the control to rename", path)
+	}
+	if perturbed := typesIn(renamed); slices.Equal(perturbed, askTurnEventTypes) {
+		t.Errorf("control: %s with 'ask.opened' renamed 'ask.other' parses to %v, the same as askTurnEventTypes", path, perturbed)
+	}
+}
+
+// indexMigration is the path and text of the one migration that creates index.
+func indexMigration(t *testing.T, index string) (path, text string) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("..", "..", "store", "migrations", "*_"+index+".up.sql"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the migrations of %s: %v, %v; want one file", index, files, err)
+	}
+	content, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files[0], string(content)
+}
+
+// typesIn are the types named in the `where type in (...)` predicate of a migration's text, outside
+// its comments and in its order, and none where it holds no such predicate (same parser as
+// asof/indexes_test.go).
+func typesIn(text string) []string {
+	var statement []string
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
+			statement = append(statement, line)
+		}
+	}
+	predicate := regexp.MustCompile(`(?s)\bwhere\s+type\s+in\s+\(([^)]*)\)`).FindStringSubmatch(strings.Join(statement, "\n"))
+	if predicate == nil {
+		return nil
+	}
+	var types []string
+	for _, literal := range regexp.MustCompile(`'([^']*)'`).FindAllStringSubmatch(predicate[1], -1) {
+		types = append(types, literal[1])
+	}
+	return types
+}

@@ -1201,7 +1201,7 @@ func mentionFrameEvent(created model.Event, stored model.Comment) model.Event {
 //
 // The event names its owner's project as every reader of the log reads it (eventSelect, and the
 // outbox's readBatchSQL): the issue's or the document's, the value the append read from the same
-// row (events.Broker's lockEventOwner), which no route changes afterwards (project_scope.go). The
+// row (store.QueueOwnerRow), which no route changes afterwards (project_scope.go). The
 // event row cannot hold it, since its project_key names a project's own event alone
 // (events_one_owner, migration 0027). Each caller builds a mention's frame from this event (a
 // retry, the delivery sweep, a keyed repeat), as the comment's create builds its first one from the

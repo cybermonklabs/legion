@@ -68,7 +68,7 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 // batch (QueueAppend). The caller must call Publish only after tx commits.
 //
 // The transaction holds its transaction id before the insert draws e's id from events_id_seq:
-// lockEventOwner takes it with pg_current_xact_id in the statement that locks the owner row,
+// store.QueueOwnerRow takes it with pg_current_xact_id in the statement that locks the owner row,
 // queued before the insert, or in a statement of its own for an ownerless event. That is the
 // writer invariant the safe horizon's proof rests on (horizon.go): a transaction that drew an id
 // g holds an xid below that of any observer that saw a later id commit.
@@ -160,7 +160,7 @@ const ownerClosedAtJSON = `coalesce((
 				'null'::jsonb)`
 
 // QueueAppend queues e's append on a write phase's batch: its owner's lock and row
-// (lockEventOwner), which take the transaction's id, and the insert, which takes the next sequence
+// (store.QueueOwnerRow), which take the transaction's id, and the insert, which takes the next sequence
 // from the owner row as it stands when the insert runs and advances the row's last_seq (and an
 // issue's updated_at) to the row it inserted, in the same statement. An ask.opened event's payload
 // then records the event's own id (opened_event_id) through the id sequence's currval, the id the
@@ -257,10 +257,13 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		storedPayload = `jsonb_set(` + storedPayload + `, '{closed_at}', ` + ownerClosedAtJSON + `)`
 		storedClosedAt = `(payload->>'closed_at')::timestamptz`
 	}
+	// A withdrawal is for Dispatch readers only. It must not appear owed to an older
+	// outbox lease holder during a roll, so settle it in the insert without a destination.
 	batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify)
-			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
+			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
+				case when $4 = 'message.withdrawn' then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
@@ -402,6 +405,8 @@ func agentEventSessionID(e model.Event) (string, error) {
 		target = payload.Target
 	case model.MessageAcceptedEventPayload:
 		target = payload.Target
+	case model.MessageWithdrawnEventPayload:
+		target = payload.Target
 	case model.UserAgentStateEventPayload:
 		target = "session:" + payload.SessionID
 	}
@@ -442,7 +447,7 @@ func lockEventOwner(batch *store.WriteBatch, event *model.Event, newIssueProject
 // activity (skills/dispatch/SKILL.md), and a reader that skipped every non-notifying frame saw
 // none of it.
 func Quiet(e model.Event) bool {
-	if e.Type == "message.delivery" || e.Type == "comment.delivery" {
+	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
 		return true
 	}
 	if e.Type == "message.created" || e.Type == "message.answered" {

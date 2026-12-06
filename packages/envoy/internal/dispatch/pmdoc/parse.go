@@ -99,6 +99,15 @@ func ParseRendering(markdown string) (*Node, error) {
 	return parseStamped(markdown, readBackBudget())
 }
 
+// ParseRenderingWithBlockIDs is ParseRendering with mint, rather than the package-level generator
+// (SetBlockIDGenerator), minting the id of every block the rendering leaves without one, so a
+// reader whose ids come from the rendering itself (docs.VersionRenderingBlocks) stamps a read-back
+// from it without installing it for the whole process. mint must not be nil, and it must keep
+// returning ids that are new and not empty, as ParseWithBlockIDs' mint must.
+func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
+	return parseStampedAt(markdown, fromStart, readBackBudget(), mint)
+}
+
 // ParseWithSourceStarts parses markdown as Parse does and also answers, for each of the tree's
 // top-level children, the byte offset in markdown where the goldmark block it was converted from
 // starts (startOf): a paragraph's first line, and every other block's recorded position, so a

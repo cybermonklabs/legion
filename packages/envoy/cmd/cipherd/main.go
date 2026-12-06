@@ -835,7 +835,8 @@ func main() {
 			// The local stack's settings for the proxy, every one of them refused on a
 			// production start (refuseAirlockTestSettingsInProduction): where a name is, the
 			// addresses it may dial anyway, the roots it trusts upstream, the two negative
-			// controls, and the stand-in token authority the azure exchange is held to.
+			// controls, the stand-in token authority for the azure exchange, and the GitHub
+			// API host for the App's JSON Web Token.
 			Resolve:        airlockTestResolver(cfg.AirlockTestResolve),
 			Dial:           proxyTestDial(cfg.ProxyTestDialPorts),
 			UpstreamRoots:  airlockTestUpstreamRoots,
@@ -843,6 +844,7 @@ func main() {
 			KeepValues:     cfg.AirlockTestKeepValues,
 			NoKind:         cfg.AirlockTestNoKind,
 			AzureAuthority: cfg.AirlockTestAzureAuthority,
+			GitHubAPIHost:  cfg.AirlockTestGitHubAPIHost,
 		})
 		airlockProxy.Store(proxyServer)
 	}
@@ -1159,7 +1161,7 @@ func publicURLPortZero(publicURL string) bool {
 }
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the ten BROKER_AIRLOCK_TEST_* ones, the result grant's one, the lease's one, the proxy chain's
+// the eleven BROKER_AIRLOCK_TEST_* ones, the result grant's one, the lease's one, the proxy chain's
 // three and the judge's one, unless the store is a development store and so this is a local run,
 // as the port-0 refusal above does and for the same reason: each points the broker at a stand-in,
 // lets it dial an address no production proxy may dial, shortens a grant below what production
@@ -1187,6 +1189,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_AIRLOCK_TEST_KEEP_VALUES", cfg.AirlockTestKeepValues},
 		{"BROKER_AIRLOCK_TEST_NO_KIND", cfg.AirlockTestNoKind},
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", cfg.AirlockTestAzureAuthority != ""},
+		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", cfg.AirlockTestGitHubAPIHost != ""},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", cfg.ResultGrantTestSeconds != 0},
 		{"BROKER_LEASE_TEST_SECONDS", cfg.LeaseTestSeconds != 0},
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},
@@ -1467,9 +1470,12 @@ func edgeListen(cfg config.Config) func() (net.Listener, error) {
 // version alone gives no reason to mint again, and anyone may ask for a reread. A reread whose
 // context ended during its value read alone (policy.ErrValueUnchecked) has merged the tags it
 // read, which this pod now serves, so it is a reread that ran: it answers nil, and the next load
-// reads the value again. Any other error is a reread that did not run, which the listener logs:
-// it moved no type secret's value version, so it drops none of a type secret's names, and it
-// drops a stored value's as every reread of one does.
+// reads the value again. A reread of an access word's name whose App it merged and whose own read
+// of the word's name then failed (policy.ErrWordNameUnread) is a reread that ran as well: the
+// App's value version may have moved, so it drops the names Moved lists, the App's names and the
+// word's name, before it answers the error, which the listener logs. Any other error is a reread
+// that did not run, which the listener logs: it moved no type secret's value version, so it drops
+// none of a type secret's names, and it drops a stored value's as every reread of one does.
 func peerReread(current *policy.Current, dropAirlockName func(string)) func(context.Context, string) error {
 	return func(ctx context.Context, name string) error {
 		lk, err := current.RefreshOne(ctx, name)
@@ -1650,15 +1656,16 @@ func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) *g
 
 // policyLoader is the loader of the broker's policy: the namespace secretStore holds under
 // BROKER_SECRETS_PREFIX, the registered services, the service-account bindings, the profiles file,
-// the store-read counter on registry, and groupReader, which the loader's Current stamps on every
-// set it makes live and names each full load's groups to.
+// the store-read counter on registry, groupReader, which the loader's Current stamps on every set
+// it makes live and names each full load's groups to, and whether the uppercase names are off
+// (BROKER_UPPERCASE_NAMES).
 func policyLoader(cfg config.Config, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader record.Directory) policy.Loader {
 	// The policy serves each profile by its name, checked against its source at every publish,
 	// and folds each profile's digest into its version, so an edit of a profile's entry ends that
 	// name's grants. With no profiles file it serves no profile and refuses every github-app
 	// secret, whose tokens a profile alone scopes.
 	return policy.Loader{Store: secretStore, Prefix: cfg.Secrets.Prefix(), Services: serviceNames(cfg), ServiceAccounts: cfg.ServiceAccountSecrets, Profiles: profiles,
-		StoreReads: policy.NewStoreReads(registry), Groups: groupReader}
+		StoreReads: policy.NewStoreReads(registry), Groups: groupReader, UppercaseNamesOff: cfg.UppercaseNamesOff}
 }
 
 // firstGroupReadsWait bounds how long the first policy load waits for the group reads it started

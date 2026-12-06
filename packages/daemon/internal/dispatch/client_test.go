@@ -64,6 +64,34 @@ func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 	}
 }
 
+// A parent's children are read with the parent alone and no project, so Dispatch answers them in
+// every project, and each summary is decoded as the project listing decodes one.
+func TestListChildrenAsksForTheParentInEveryProject(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
+			t.Fatalf("request = %s %s, want GET /api/v1/issues", r.Method, r.URL.Path)
+		}
+		if got := r.URL.Query(); got.Get("parent") != "LEGION-1" || got.Has("project") {
+			t.Fatalf("query = %q, want parent LEGION-1 and no project", r.URL.RawQuery)
+		}
+		assertBearer(t, r)
+		writeJSON(t, w, []map[string]any{
+			{"key": "LEGION-2", "title": "Own child", "status": "todo", "rank": "a", "parent": "LEGION-1", "labels": []string{"legion"}},
+			{"key": "OTHR-5", "title": "Child of another project", "status": "in_progress", "rank": "b", "parent": "LEGION-1", "last_seq": 7},
+		})
+	}))
+	defer server.Close()
+
+	children, err := New(server.URL, BearerTransport(dispatchToken, nil)).ListChildren(context.Background(), "LEGION-1")
+	if err != nil {
+		t.Fatalf("list children: %v", err)
+	}
+	if len(children) != 2 || children[0].Key != "LEGION-2" || !children[0].HandedOver || children[1].Key != "OTHR-5" ||
+		children[1].Status != "in_progress" || children[1].Parent == nil || *children[1].Parent != "LEGION-1" || children[1].LastSeq != 7 {
+		t.Fatalf("children = %#v, want LEGION-2 handed over and OTHR-5 in_progress under LEGION-1 at 7, in Dispatch's order", children)
+	}
+}
+
 // ParkedLabelled asks Dispatch's listing for the project's issues that carry the legion label in
 // backlog or icebox, filtered by Dispatch, and reads each row with its primary document: the
 // fields a person's approval decides by, read with no issue's detail.
@@ -559,6 +587,105 @@ func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 	}
 }
 
+// SetAcceptanceStatus is SetStatusAt with refuse_open_foreign_children set, fenced on the sequence
+// of the caller's read (expected_sequence), and SetStatusAt sends no such field. Dispatch's 409
+// FOREIGN_CHILD_OPEN comes back as an *Error naming each open child of another project, which
+// ForeignChildrenOpen reads; another refusal's issues list, of a shape of its own, is not read as
+// children and leaves its code and message standing.
+func TestSetAcceptanceStatusAsksForTheOpenChildCheckAndReadsItsRefusal(t *testing.T) {
+	var refuse, foreignShape bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Dispatch's keyed layer names the request's key back on every answer to a keyed write.
+		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
+		var body map[string]json.RawMessage
+		decodeJSON(t, r, &body)
+		field, sent := body["refuse_open_foreign_children"]
+		sequence := body["expected_sequence"]
+		switch {
+		case string(body["status"]) == `"testing"`:
+			if sent || string(sequence) != "11" {
+				t.Fatalf("SetStatusAt sent refuse_open_foreign_children %s and expected_sequence %s, want no such field at expected_sequence 11", field, sequence)
+			}
+		case string(field) != "true" || string(body["status"]) != `"retro"` || string(sequence) != "12":
+			t.Fatalf("acceptance write = %v, want status retro with refuse_open_foreign_children true at expected_sequence 12", body)
+		}
+		switch {
+		case refuse:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":"FOREIGN_CHILD_OPEN","error":"LEGION-4 has an open child of another project","issues":[{"key":"OTHR-5","project":"OTHR","status":"triage"}]}`))
+		case foreignShape:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":"ISSUE_DUPLICATE","error":"a near duplicate","issues":"LEGION-9"}`))
+		default:
+			writeJSON(t, w, map[string]any{"key": "LEGION-4", "status": "retro", "last_seq": 13})
+		}
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+
+	if _, err := client.SetStatusAt(context.Background(), Issue{Key: "LEGION-4", LastSeq: 11}, "testing"); err != nil {
+		t.Fatalf("set status: %v", err)
+	}
+	read := AcceptanceWrite{Key: "accept-1", Issue: "LEGION-4", Status: "retro", Sequence: 12}
+	written, err := client.SetAcceptanceStatus(context.Background(), read)
+	if err != nil || written.Status != "retro" || written.LastSeq != 13 {
+		t.Fatalf("acceptance write = %#v, %v; want retro at sequence 13", written, err)
+	}
+	refuse = true
+	_, err = client.SetAcceptanceStatus(context.Background(), read)
+	children, open := ForeignChildrenOpen(err)
+	if !open || len(children) != 1 || children[0] != (ForeignChild{Key: "OTHR-5", Project: "OTHR", Status: "triage"}) {
+		t.Fatalf("the refused acceptance write = %v, children %#v, want FOREIGN_CHILD_OPEN naming OTHR-5 (OTHR, triage)", err, children)
+	}
+	refuse, foreignShape = false, true
+	_, err = client.SetAcceptanceStatus(context.Background(), read)
+	var refusal *Error
+	if _, open := ForeignChildrenOpen(err); open || !errors.As(err, &refusal) || refusal.Code != "ISSUE_DUPLICATE" || refusal.Message != "a near duplicate" || len(refusal.Issues) != 0 {
+		t.Fatalf("another refusal carrying an issues list = %#v, want ISSUE_DUPLICATE with its message and no children", err)
+	}
+}
+
+// With Dispatch's parent status rule on (R24), a flagged done is refused 409
+// PARENT_STATUS_CONFLICT before the open-child check, naming every issue that holds the rule:
+// each child that is not done, in any project, an iceboxed child of another project among them,
+// and the parent where it holds the rule too, each with its relation. The client reads its child
+// entries as the children that hold the close (ForeignChildrenOpen), each with the project of its
+// key, and leaves the parent out. A refusal that names no child, only a parent, holds no child and
+// is no open-child refusal: its code and message stand.
+func TestAnAcceptanceWriteRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *testing.T) {
+	var body string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	read := AcceptanceWrite{Key: "close-1", Issue: "LEGION-4", Status: "done", Sequence: 12}
+
+	body = `{"code":"PARENT_STATUS_CONFLICT","error":"this change would leave a parent's status out of line with its children's.","issues":[` +
+		`{"key":"OTHR-5","title":"Tidal gauge","status":"icebox","relation":"child"},` +
+		`{"key":"LEGION-6","title":"Ledger","status":"in_progress","relation":"child"},` +
+		`{"key":"OTHR-1","title":"Billing","status":"backlog","relation":"parent"}]}`
+	_, err := client.SetAcceptanceStatus(context.Background(), read)
+	children, open := ForeignChildrenOpen(err)
+	if want := []ForeignChild{{Key: "OTHR-5", Project: "OTHR", Status: "icebox"}, {Key: "LEGION-6", Project: "LEGION", Status: "in_progress"}}; !open || !slices.Equal(children, want) {
+		t.Fatalf("the acceptance write the parent status rule refused = %v, children %#v (open %v), want %#v", err, children, open, want)
+	}
+
+	body = `{"code":"PARENT_STATUS_CONFLICT","error":"this change would leave a parent's status out of line with its children's.","issues":[` +
+		`{"key":"OTHR-1","title":"Billing","status":"backlog","relation":"parent"}]}`
+	read.Status = "retro"
+	_, err = client.SetAcceptanceStatus(context.Background(), read)
+	var refusal *Error
+	if _, open := ForeignChildrenOpen(err); open || !errors.As(err, &refusal) || refusal.Code != ParentStatusConflict || len(refusal.Issues) != 0 {
+		t.Fatalf("a parent status refusal naming its parent alone = %#v, want PARENT_STATUS_CONFLICT with no children", err)
+	}
+}
+
 // A claim release is a DELETE on the issue's claim, under the daemon's own session. It sends a
 // body carrying that actor and nothing else: Dispatch's route decodes the request, so a release
 // with no JSON body would be refused before it reached the claim. A claim this caller may not
@@ -929,6 +1056,74 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
 	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "CAP_EXCEEDED" {
 		t.Fatalf("a refused upload = %v, want Dispatch's permanent CAP_EXCEEDED refusal", err)
+	}
+}
+
+// The read of a document's token answers the whole-document token and the version, and a document
+// the issue does not hold is ErrDocumentNotFound around Dispatch's own refusal. An upload over a
+// token names it as the precondition, and one with no token names none. A token the document moved
+// past is refused 409 PRECONDITION_FAILED: the answer is a StaleDocument carrying the token that
+// stands, which PermanentRefusal still reads as Dispatch's coded refusal.
+func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *testing.T) {
+	const standing = "sha256:b"
+	var preconditions []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-5/artifacts/close-wait-md/text":
+			writeJSONStatus(t, w, http.StatusOK, map[string]any{"markdown": "# Waits\n", "token": standing, "version": 4})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/artifacts/close-wait-md/text":
+			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": ArtifactNotFound, "error": `document "close-wait-md" not found by slug`})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/issues/LEGION-5/artifacts":
+			var body struct {
+				Name         string `json:"name"`
+				Precondition *struct {
+					Document string `json:"document"`
+				} `json:"precondition"`
+			}
+			decodeJSON(t, r, &body)
+			named := ""
+			if body.Precondition != nil {
+				named = body.Precondition.Document
+			}
+			preconditions = append(preconditions, named)
+			if named != "" && named != standing {
+				writeJSONStatus(t, w, http.StatusConflict, map[string]any{"code": "PRECONDITION_FAILED", "error": "document precondition failed",
+					"current": map[string]any{"document": standing, "blocks": []any{}, "version": 4}, "mismatches": []any{}})
+				return
+			}
+			writeJSONStatus(t, w, http.StatusCreated, map[string]any{"artifact": map[string]any{"slug": "close-wait-md", "name": body.Name}, "version": map[string]any{"number": 5}})
+		default:
+			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	ctx := context.Background()
+
+	read, err := client.ArtifactToken(ctx, "LEGION-5", "close-wait-md")
+	if err != nil || read != (DocumentToken{Token: standing, Version: 4}) {
+		t.Fatalf("token read = %+v, %v; want the token and version Dispatch answered", read, err)
+	}
+	if read, err := client.ArtifactToken(ctx, "LEGION-6", "close-wait-md"); !errors.Is(err, ErrDocumentNotFound) || !Missing(err) {
+		t.Fatalf("token read of a document never written = %+v, %v; want ErrDocumentNotFound around Dispatch's 404", read, err)
+	}
+	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", ""); err != nil || slug != "close-wait-md" {
+		t.Fatalf("an upload naming no token = %q, %v; want the slug", slug, err)
+	}
+	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", standing); err != nil || slug != "close-wait-md" {
+		t.Fatalf("an upload over the standing token = %q, %v; want the slug", slug, err)
+	}
+	_, err = client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", "sha256:a")
+	var stale *StaleDocument
+	if !errors.As(err, &stale) || stale.Current != standing {
+		t.Fatalf("an upload over a token the document moved past = %v, want a StaleDocument naming %s", err, standing)
+	}
+	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "PRECONDITION_FAILED" {
+		t.Fatalf("the stale upload's refusal = %v, want Dispatch's coded 409", err)
+	}
+	if want := []string{"", standing, "sha256:a"}; !slices.Equal(preconditions, want) {
+		t.Fatalf("the uploads named %q, want %q", preconditions, want)
 	}
 }
 
@@ -1567,6 +1762,14 @@ func clientWrites() []clientWrite {
 			body: `{"status":"in_progress","expected_sequence":12,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
+			method: "SetAcceptanceStatus", route: "PATCH /api/v1/issues/OTHER-7",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				_, err := client.SetAcceptanceStatus(ctx, AcceptanceWrite{Key: "accept-7", Issue: "OTHER-7", Status: "retro", Sequence: 12})
+				return err
+			},
+			body: `{"status":"retro","expected_sequence":12,"refuse_open_foreign_children":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
+		{
 			method: "ReleaseClaim", route: "DELETE /api/v1/issues/OTHER-7/claim",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.ReleaseClaim(ctx, "OTHER-7")
@@ -1655,6 +1858,15 @@ func clientWrites() []clientWrite {
 			body:   `{"name":"rescue-pod-9d3f0c7a","content":"# The full list\n","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 			answer: `{"artifact":{"id":"artifact-3","slug":"rescue-pod-9d3f0c7a"}}`,
 		},
+		{
+			method: "UploadArtifactOver", route: "POST /api/v1/issues/OTHER-7/artifacts",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				_, err := client.UploadArtifactOver(ctx, "OTHER-7", "close-wait.md", "# Waits\n", "sha256:standing")
+				return err
+			},
+			body:   `{"name":"close-wait.md","content":"# Waits\n","actor":{"kind":"session","id":"legion-daemon:OTHER"},"precondition":{"document":"sha256:standing"}}`,
+			answer: `{"artifact":{"slug":"close-wait-md"}}`,
+		},
 	}
 }
 
@@ -1700,6 +1912,10 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 						if answer == "" {
 							answer = "{}"
 						}
+						// Dispatch's keyed layer names a keyed request's key back.
+						if key := r.Header.Get(IdempotencyKeyHeader); key != "" {
+							w.Header().Set(IdempotencyKeyHeader, key)
+						}
 						w.Header().Set("Content-Type", "application/json")
 						_, _ = io.WriteString(w, answer)
 					}))
@@ -1725,9 +1941,9 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // *HTTPClient is a row of that table or one of the reads below, which send no actor, and each name
 // the two lists hold is a method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
-	reads := []string{"ListIssues", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt", "WebhookAppInstalled", "Artifacts",
-		"Ask", "Reviews", "DocumentVersion", "EventsAfter", "MessageBodiesSince", "Approval", "ApprovedVersionBefore",
-		"ArtifactChanges", "PlanDocument", "Handoff", "Whoami"}
+	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
+		"WebhookAppInstalled", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "MessageBodiesSince",
+		"Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami"}
 	listed := map[string]string{}
 	for _, read := range reads {
 		listed[read] = "the list of reads"

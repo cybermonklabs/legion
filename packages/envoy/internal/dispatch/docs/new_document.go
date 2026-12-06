@@ -304,6 +304,13 @@ func CreateDocument(ctx context.Context, documents API, row NewArtifact, markdow
 	if err != nil {
 		return model.Artifact{}, WrittenText{}, err
 	}
+	// No other transaction can hold the room of the document this transaction creates, nor the
+	// owner lock of one that no issue owns: the lock-order recorder takes their takes as classes of
+	// their own.
+	ctx = advisorystore.CreatedRoom(ctx, artifact.ID)
+	if row.IssueKey == nil {
+		ctx = advisorystore.CreatedOwner(ctx, store.ArtifactOwner(artifact.ID).LockKey())
+	}
 	written, err := WriteDocumentText(withVersionedSeed(ctx), documents, artifact.ID, markdown, row.CreatedBy, nil, true, nil)
 	if err != nil {
 		return model.Artifact{}, WrittenText{}, err
@@ -338,10 +345,12 @@ func isVersionedSeed(ctx context.Context) bool {
 // none should); any ask block, with an id or without, which the reconciliation indexes, repairs
 // or flags (reconcileAskBlocks); and any check block carrying `ci_check`, which it holds to the
 // four rules (reconcileCICheckBlocks), though the seed's own refusal has held it to them already
-// (refuseCICheckBlocks). The rest of a settlement writes nothing for such a seed: the version is
-// the caller's, at the seed's head, so no content follows it (contentChangedSinceVersion); the
-// parse took out every anchor mark (asUploaded), so the sweep finds none (sweepUnrecordedMarks);
-// and a new document has no ask row, pending author or check result to reconcile.
+// (refuseCICheckBlocks). A check block carrying `ci_repo` carries `ci_check` too, or the seed
+// refuses it (refuseCICheckText), so this counts each check block a settlement holds to the rules
+// of `ci_repo`. The rest of a settlement writes nothing for such a seed: the version is the
+// caller's, at the seed's head, so no content follows it (contentChangedSinceVersion); the parse
+// took out every anchor mark (asUploaded), so the sweep finds none (sweepUnrecordedMarks); and a
+// new document has no ask row, pending author or check result to reconcile.
 func seedOwesSettlement(seed PreparedSeed) bool {
 	return len(seed.checks) > 0 || pmdoc.BlockIDRepairCount(seed.rendered.tree) > 0 || pmdoc.HoldsAskBlock(seed.rendered.tree)
 }

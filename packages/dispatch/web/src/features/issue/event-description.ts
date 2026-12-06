@@ -217,6 +217,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return deliveryReceipt("Message", event.payload);
     case "message.accepted":
       return "Message taken as the session's own turn";
+    case "message.withdrawn":
+      return "Message withdrawn from the session's queue";
     case "ask.opened":
       return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":

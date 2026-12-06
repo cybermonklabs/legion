@@ -179,17 +179,22 @@ func writeRoleClaimUnreadable(w http.ResponseWriter, role string, err error) int
 
 // liveSessionEntry is sessionID's record and the state that record puts its session in, for a
 // decision that turns on whether that session is still answering: a soft claim, the reapers, a
-// session lookup, a session-addressed send and an agent delivery. accept is the caller's rule
-// about that state, and read the caller's read of the session bucket.
+// session lookup, a session-addressed send, an agent delivery, a pass of a handover record and
+// the Legion hand-off. accept is the caller's rule about that state, and read the caller's read
+// of the session bucket.
 //
 // A caller that may act on a session which merely stopped answering passes notGone: the send
 // route, whose message is stored for such a session; the agent delivery path; both reapers
-// (sessionMayBeLive); and GET /v1/registry/<id> asked with include=unresponsive. The two that
-// may act only on a session answering now pass sessionIsLive: that same lookup asked without
-// include, and a soft claim weighing the holder it found (roleSupersessionVerdict). A
+// (sessionMayBeLive); the Legion hand-off's read of the agent's session
+// (legionHandoff.handOffToLegion); and GET /v1/registry/<id> asked with include=unresponsive. The
+// three that may act only on a session answering now pass sessionIsLive: that same lookup asked
+// without include, a soft claim weighing the holder it found (roleSupersessionVerdict), and a
+// pass of a handover record weighing the session the claimant replaced (sessionLiveNow). A
 // role-holder resolution reads its holder through a roles.SessionLookup of this file
 // (roleHolderSessions, cachedThenLeaderHolderSessions, leaderHolderSessions) instead, which asks
 // the same reads in the order its freshness needs and leaves the judgement to internal/roles.
+// The claim route's read of its claimant turns on no state, so it does not read through here: it
+// takes the claimant's record in any state while the bucket would still hold it (roleSetHandler).
 //
 // The cache answers when it holds a record accept takes (session.SessionRegistry.Lookup, which
 // judges the record's own age and never its membership of the cache); otherwise the session is
@@ -203,10 +208,10 @@ func writeRoleClaimUnreadable(w http.ResponseWriter, role string, err error) int
 // caught up with.
 //
 // read is session.SessionRegistry.RefreshFromLeader for a caller that takes something away from
-// the session on a miss, and Refresh, a direct get, for one that only answers or waits on it. On a
-// replicated bucket a copy that has not applied a registration made a moment ago answers that the
-// session has no record, and a caller that acts on that miss would act on a live session as if it
-// were gone.
+// the session on a miss, and Refresh, a direct get, for one that only answers or waits on it. On
+// a replicated bucket a copy that has not applied a registration made a moment ago answers that
+// the session has no record, and a caller that acts on that miss would act on a live session as
+// if it were gone.
 //
 // nats.ErrKeyNotFound is the answer for a session the bucket holds no record of and for one whose
 // record accept refuses, and the state returned with it says which: session.Gone for the first,
@@ -245,16 +250,16 @@ func liveSessionEntry(
 // (session.SessionRegistry.RefreshFromLeader) and from nowhere else, for the decisions that must
 // not be made on a cached entry or a copy's because they turn on the entry's client instance id: a
 // soft claim naming a predecessor, which reads that predecessor's id to decide whether the role
-// passes to the claimant (POST /v1/roles/set), and the registration view of GET
-// /v1/registry/<session_id> (writeSessionRegistration), whose caller names that id in the delete
-// that follows. It asks the cache nothing, not even as a first answer the way liveSessionEntry
-// does, because the cache follows the bucket through a watcher and so trails it: the entry it
-// still holds can carry an instance id that session has since replaced, or no id at all where the
-// bucket has one, and a stale entry would then decide who keeps a role - handing it to a client
-// instance the predecessor no longer belongs to, which is the whole point of reading the id. A
-// direct get trails the leader the same way on a replicated bucket: a copy that has not applied
-// the predecessor's registration answers that it has no record, and the soft claim would take a
-// live predecessor's role out of the instance that still runs it.
+// passes to the claimant (POST /v1/roles/set, roleSupersessionVerdict), and the registration view
+// of GET /v1/registry/<session_id> (writeSessionRegistration), whose caller names that id in the
+// delete that follows. It asks the cache nothing, not even as a first answer the way
+// liveSessionEntry does, because the cache follows the bucket through a watcher and so trails it:
+// the entry it still holds can carry an instance id that session has since replaced, or no id at
+// all where the bucket has one, and a stale entry would then decide who keeps a role - handing it
+// to a client instance the predecessor no longer belongs to, which is the whole point of reading
+// the id. A direct get trails the leader the same way on a replicated bucket: a copy that has not
+// applied the predecessor's registration answers that it has no record, and the soft claim would
+// take a live predecessor's role out of the instance that still runs it.
 //
 // A role's holder is read through it too where a resolution's miss is acted on and no later read
 // takes it back (resolveRoleHolderFromLeaders).
@@ -354,13 +359,14 @@ const (
 // as that claim's own record says (store.Registry.RenewRoleClaims). So, once the claim's renewal
 // is older than the window, three states of this listener refuse the claim, each with an error
 // that names it, nothing claimed and nothing written. None of the three makes a bucket call. The
-// first answers roleHolderUnread, which the route answers as the bus-unavailable 503, as every
-// route answers a role claim view that cannot be served, and on which a relaunched Legion pane
-// stops after envoy-client's two attempts, as on main; the other
-// two are the grant guard's own and answer roleGrantGuarded, which the route answers as it
-// answers roleHeldByAnotherProcess, with the 409 naming the claimant's own session id as the
-// holder, and with an error under grantGuardPrefix, since the bus answered every read they rest
-// on. The claimant waits that 409 out as it waits out a standing claim of another process
+// first answers roleHolderUnread, which the route answers as the bus-unavailable 503, as the
+// session routes (GET /v1/sessions, GET /v1/registry/<session_id>) answer a role claim view that
+// cannot be served, and on which a relaunched Legion pane's claim boot makes the claim again after
+// a growing wait (claimRoleAgainOnBusy, packages/pi-shared/src/legion-claim-core.ts); the other
+// two are the grant guard's own and answer roleGrantGuarded, which the route answers as it answers
+// roleHeldByAnotherProcess, with the 409 naming the claimant's own session id as the holder, and
+// with an error under grantGuardPrefix, since the bus answered every read they rest on. The
+// claimant waits that 409 out as it waits out a standing claim of another process
 // (writeGrantGuardRefusal, which says why it is no 503).
 //
 //   - The role claim view cannot be served (store.Registry.RoleViewErr): there is no watcher, its
@@ -507,9 +513,9 @@ func sessionIsLive(state session.State) bool { return state == session.Live }
 // (clock.WithShownTimeout, in liveSessionEntry, bucketSessionEntry and each read of its own), so a
 // test that asserts the bound moves a clocktest.Fake past it rather than waiting it out:
 //   - a route's on listenerDeps.clock: the session routes' reads (sessionEntryHandler,
-//     writeSessionRegistration), the claim route's (roleSetHandler, claimRefreshProjects,
-//     roleSupersessionVerdict), the role lookup's (roleGetHandler) and a role send's resolutions
-//     and confirmations (roleSend, resolveRoleHolderFromLeaders);
+//     writeSessionRegistration), the claim route's (roleSetHandler's read of its claimant on a
+//     cache miss, roleSupersessionVerdict), the role lookup's (roleGetHandler) and a role send's
+//     resolutions and confirmations (roleSend, resolveRoleHolderFromLeaders);
 //   - the delivery paths' on listenerDeliveryHandlerConfig.clock: the role lane's resolution
 //     (roleLaneClaims, roleHolderSessions), a kept-lane handover's resolution and claim read
 //     (cachedThenLeaderHolderSessions, readRoleClaimHolder) and the takeover passes' session read

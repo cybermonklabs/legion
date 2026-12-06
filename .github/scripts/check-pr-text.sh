@@ -217,9 +217,6 @@ page_defs='def is_page: type == "object" and (.nodes | type) == "array"
   and (.totalCount | type) == "number" and (.totalCount | floor) == .totalCount
   and (.pageInfo.hasNextPage | type) == "boolean"
   and (.pageInfo.hasNextPage == false or (.pageInfo.endCursor | type) == "string");'
-# The read so far, $reads: for each list, its nodes, its total, whether more follow and the cursor
-# they follow from, or the page whose answer was no page of it (`broken`), after which it is asked
-# for no more. A round's answer is folded into it for each list the round asked for ($asked).
 # shellcheck disable=SC2016 # $asked, $answer, $list and $page are jq's variables, not the shell's
 fold_round="$page_defs"'
 def fold($list; $page):
@@ -239,11 +236,6 @@ def fold($list; $page):
 live="$work/live.json"
 reads="$work/reads.json"
 echo '{}' > "$reads"
-# read_lists <list>...: reads the named lists (full, PrText's flag for the pull request's own
-# fields, among them) in rounds of PrText, folding each answer into $reads, each list from its first
-# page: what $reads held of it is dropped first. While a page says more follow, the next round asks
-# again for those lists alone, each from its own cursor. The answer of the round that asks for full,
-# which only the run's first call does, is the pull request as it is now ($live).
 read_lists() {
   local asked variables
   asked=$(jq -nc '{full: false, commits: false, history: false, comments: false, reviews: false,
@@ -291,8 +283,6 @@ read_again() {
   echo "check-pr-text: GitHub's GraphQL API reports $2, so they are read again in $seconds s"
   sleep "$seconds"
 }
-# whole <list> <name>: refuses, naming <name>, a list GitHub answered no page of, and reads again
-# one whose pages add up to other than its total (READ AGAIN), refusing it when they still do.
 whole() {
   local list=$1 name=$2 broken listed total attempt=1
   while :; do
@@ -419,10 +409,6 @@ if ! jq -e "$page_defs"' all(.threads.nodes[]; (.comments | is_page) and (.id | 
     "comments, so they cannot all be checked" >&2
   exit 1
 fi
-# A thread is long when its first page of comments says more follow or adds up to other than
-# their total: its comments are read on by its id, and read again from their first page while
-# they still add up to other than their total (READ AGAIN). A thread's comments reach
-# review-comment-nodes once its read is whole, so a read again leaves none of an earlier read's.
 long_defs='def long: .pageInfo.hasNextPage or (.nodes | length) != .totalCount;'
 jq -c "$long_defs"' .threads.nodes[].comments | select(long | not) | .nodes[]' "$reads" \
   > "$work/review-comment-nodes"
@@ -432,7 +418,6 @@ jq -r "$long_defs"' .threads.nodes | to_entries[] | .key as $i | .value.id as $i
   | @tsv' "$reads" > "$work/long-threads"
 # The rows come on fd 3, so no command inside the loop can take them as its stdin.
 while IFS=$'\t' read -r -u 3 thread thread_id listed total more cursor; do
-  # The thread's comments of the read under way, from its first page that THE READ answered.
   jq -c --argjson thread "$thread" '.threads.nodes[$thread - 1].comments.nodes[]' "$reads" \
     > "$work/thread-nodes"
   attempt=1
@@ -462,8 +447,6 @@ while IFS=$'\t' read -r -u 3 thread thread_id listed total more cursor; do
 done 3< "$work/long-threads"
 jq -s 'sort_by(.fullDatabaseId // "" | tostring | [length, .])' "$work/review-comment-nodes" \
   > "$work/review-comment-nodes.json"
-# Each kind a hit is reported under, beside its nodes; the scan and the report below take the
-# kinds from here.
 lists=(
   comment "$work/comment-nodes"
   review "$work/review-nodes"
@@ -723,10 +706,6 @@ BEGIN {
   }
 }
 AWK
-  # stage_rest <pages> <stage> <label>: stages each file GitHub listed in <pages> (one JSON object
-  # a page, each with its .files), in one read of the pages. Fails at the first file that adds
-  # lines GitHub returned no patch for, or when the pages do not read as that, setting `reason` to
-  # name it within <label>.
   stage_rest() {
     local pages=$1 stage=$2 label=$3 i=0 file_status additions has_patch name old patch
     if ! jq -s -j '[.[].files[]][] | .status, "\u0000", (.additions | tostring), "\u0000",
@@ -821,24 +800,16 @@ AWK
     fi
     echo "$i" > "$stage/count"
   }
-  # unread <reason>: neither GitHub nor git holds the whole diff, so the lines it adds cannot all
-  # be read: UNKNOWN, and refused.
   unread() {
     echo "::error::UNKNOWN: $1, and git could not read it either ($(head -n 1 "$work/git-error")), so" \
       "the lines it adds cannot all be read; it is refused, not passed" >&2
     key_status=2
   }
-  # carry_stages <stage>...: carry.awk over those stages as one pool (THE DIFF READING above), which
-  # writes each entry's added lines, carried words blanked, to <stage>/<i>.added.
   carry_stages() {
     local stage
     for stage in "$@"; do printf '%s\t%s\n' "$stage" "$(< "$stage/count")"; done > "$work/stages"
     LC_ALL=C awk -v stages="$work/stages" -f "$work/carry.awk"
   }
-  # place_stage <stage> <part>: each staged entry's added lines under <part>/<path>: in $keyed when
-  # the path is new text (an added file, or a renamed or copied one whose path holds a word its old
-  # path does not carry), and in $lines_only otherwise. A removed file adds nothing; its removed
-  # lines still carry.
   place_stage() {
     local stage=$1 part=$2 count i file_status name old dest
     count=$(< "$stage/count")
@@ -962,10 +933,6 @@ AWK
       place_stage "$stage" net
     fi
   fi
-  # Two runs of rule 6: one over the title, body, items, commit messages and the files the
-  # new commits (or the net diff) add, or rename to a path with a word its old path lacks, whose
-  # paths are new text too; one over the lines they add to files they only change, whose paths are
-  # not.
   for run in keyed lines_only; do
     dir=${!run}
     [ "$run" = lines_only ] && [ -z "$(ls -A "$dir")" ] && continue

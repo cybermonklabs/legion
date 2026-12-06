@@ -22,24 +22,35 @@ dispatch_http_refused_total{class="read",reason="queue_full"} 1.5e1
 dispatch_doc_writer_queued 0
 dispatch_label_escapes{path="a\"b\\c\nd"} 1
 envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"} 2
+envoy_dispatch_advisory_lock_wait_seconds_bucket{lock="issue-rank",le="+Inf"} 4
+envoy_dispatch_created_spec_index_lag_seconds_bucket{le="0.05"} 2
+envoy_dispatch_created_spec_index_lag_seconds_bucket{le="+Inf"} 3
+envoy_dispatch_created_spec_index_lag_seconds_sum 0.375
+envoy_dispatch_created_spec_index_lag_seconds_count 3
+envoy_dispatch_http_requests_total 9
 go_goroutines 42
 process_cpu_seconds_total 1.25
 `
 
 func TestParseMetricsKeepsTheDispatchSeries(t *testing.T) {
-	m, err := parseMetrics(strings.NewReader(metricsText), metricsPrefixes)
+	m, err := parseMetrics(strings.NewReader(metricsText), metricsPrefixes...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]float64{
-		`dispatch_db_pool_waiting{pool="requests"}`:                                  3,
-		`dispatch_db_pool_waiting{pool="rooms"}`:                                     0,
-		`dispatch_db_pool_acquire_seconds_bucket{le="0.001",pool="requests"}`:        10,
-		`dispatch_db_pool_acquire_seconds_bucket{le="+Inf",pool="requests"}`:         12,
-		`dispatch_http_refused_total{class="read",reason="queue_full"}`:              15,
-		`dispatch_doc_writer_queued`:                                                 0,
-		`dispatch_label_escapes{path="a\"b\\c\nd"}`:                                  1,
-		`envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"}`: 2,
+		`dispatch_db_pool_waiting{pool="requests"}`:                                     3,
+		`dispatch_db_pool_waiting{pool="rooms"}`:                                        0,
+		`dispatch_db_pool_acquire_seconds_bucket{le="0.001",pool="requests"}`:           10,
+		`dispatch_db_pool_acquire_seconds_bucket{le="+Inf",pool="requests"}`:            12,
+		`dispatch_http_refused_total{class="read",reason="queue_full"}`:                 15,
+		`dispatch_doc_writer_queued`:                                                    0,
+		`dispatch_label_escapes{path="a\"b\\c\nd"}`:                                     1,
+		`envoy_dispatch_advisory_lock_wait_seconds_bucket{le="+Inf",lock="issue-rank"}`: 4,
+		`envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"}`:    2,
+		`envoy_dispatch_created_spec_index_lag_seconds_bucket{le="0.05"}`:               2,
+		`envoy_dispatch_created_spec_index_lag_seconds_bucket{le="+Inf"}`:               3,
+		`envoy_dispatch_created_spec_index_lag_seconds_sum`:                             0.375,
+		`envoy_dispatch_created_spec_index_lag_seconds_count`:                           3,
 	}
 	if len(m) != len(want) {
 		t.Fatalf("parsed %d series %v, want %d", len(m), m, len(want))
@@ -60,7 +71,7 @@ func TestParseMetricsKeepsTheDispatchSeries(t *testing.T) {
 		"dispatch_x one\n",
 		"dispatch_x 1 2 3\n",
 	} {
-		if _, err := parseMetrics(strings.NewReader(bad), metricsPrefixes); err == nil {
+		if _, err := parseMetrics(strings.NewReader(bad), metricsPrefixes...); err == nil {
 			t.Errorf("%q parsed without an error", bad)
 		}
 	}
@@ -71,15 +82,37 @@ func TestScrapeMetricsFailsWithoutTheEndpoint(t *testing.T) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/ok/"):
 			fmt.Fprint(w, metricsText)
+		case strings.HasPrefix(r.URL.Path, "/locks/"):
+			fmt.Fprint(w, "envoy_dispatch_advisory_lock_hold_seconds_count{lock=\"issue-rank\"} 2\n")
 		case strings.HasPrefix(r.URL.Path, "/other/"):
-			fmt.Fprint(w, "go_goroutines 3\n")
+			fmt.Fprint(w, "go_goroutines 3\nenvoy_dispatch_http_requests_total 9\n")
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
-	if m, err := scrapeMetrics(srv.URL + "/ok"); err != nil || m[`dispatch_doc_writer_queued`] != 0 || m[`envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"}`] != 2 || len(m) != 8 {
+	m, err := scrapeMetrics(srv.URL + "/ok")
+	if err != nil || m[`dispatch_doc_writer_queued`] != 0 || m[`envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"}`] != 2 || len(m) != 13 {
 		t.Fatalf("scrapeMetrics = %v, %v", m, err)
+	}
+	// The created spec's index lag histogram is kept whole, and no other envoy_dispatch_* series.
+	for key, want := range map[string]float64{
+		`envoy_dispatch_created_spec_index_lag_seconds_bucket{le="0.05"}`: 2,
+		`envoy_dispatch_created_spec_index_lag_seconds_bucket{le="+Inf"}`: 3,
+		`envoy_dispatch_created_spec_index_lag_seconds_sum`:               0.375,
+		`envoy_dispatch_created_spec_index_lag_seconds_count`:             3,
+	} {
+		if got, ok := m[key]; !ok || got != want {
+			t.Errorf("scrapeMetrics kept %s = %v (present %t), want %v", key, got, ok, want)
+		}
+	}
+	if _, kept := m[`envoy_dispatch_http_requests_total`]; kept {
+		t.Errorf("scrapeMetrics kept envoy_dispatch_http_requests_total, which no reader of the scrape reads")
+	}
+	// A Dispatch that serves only the lock timers is answered: its scrape holds series the
+	// summary reads.
+	if m, err := scrapeMetrics(srv.URL + "/locks"); err != nil || m[`envoy_dispatch_advisory_lock_hold_seconds_count{lock="issue-rank"}`] != 2 {
+		t.Fatalf("scrapeMetrics of the lock timers alone = %v, %v", m, err)
 	}
 	for _, base := range []string{srv.URL + "/missing", srv.URL + "/other", "http://127.0.0.1:1"} {
 		if _, err := scrapeMetrics(base); err == nil {
@@ -128,7 +161,7 @@ envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/issue"} 1000
 envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/issue",le="+Inf"} 1000
 envoy_dispatch_advisory_lock_hold_seconds_sum{lock="owner-lock/issue"} 42
 `
-	before, err := parseMetrics(strings.NewReader(beforeText), metricsPrefixes)
+	before, err := parseMetrics(strings.NewReader(beforeText), metricsPrefixes...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +178,7 @@ envoy_dispatch_advisory_lock_hold_seconds_sum{lock="owner-lock/issue"} 42
 		{"negative count refused", 20, 49, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			after, err := parseMetrics(strings.NewReader(fmt.Sprintf(afterText, tc.after20, tc.afterTotal, tc.afterTotal)), metricsPrefixes)
+			after, err := parseMetrics(strings.NewReader(fmt.Sprintf(afterText, tc.after20, tc.afterTotal, tc.afterTotal)), metricsPrefixes...)
 			if err != nil {
 				t.Fatal(err)
 			}

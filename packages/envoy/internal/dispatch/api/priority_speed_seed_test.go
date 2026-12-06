@@ -224,30 +224,42 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	}
 }
 
-// fillPriorityMembers runs the fill of priority_members over database (store.FillPriorityMembers),
-// as a deployment's boot runs it once this release has migrated the store, and stops the test
-// unless the fill then reads done. The rows a corpus wrote by COPY fired the triggers that keep the
-// table, so the fill recomputes the rows they wrote and records itself done, and a server over the
-// corpus then reads the stored membership (priorityMembersFilled), as a filled deployment's does.
+// bootFill answers a helper that runs the fill whose progress row is table's over a database, fill
+// and done being the store's pass and its record's read, as a deployment's boot runs it once this
+// release has migrated the store, and stops the test unless the fill then reads done. The rows a
+// corpus wrote by COPY fired the triggers that keep the projection, so the fill recomputes the rows
+// they wrote and records itself done, and a server over the corpus then reads the projection, as a
+// filled deployment's does.
 //
 // Every corpus it fills was written after the migrations, with the triggers in place, so no write
 // can have missed them, and the fill's wait for write transactions older than migration_xid guards
 // nothing here. That wait counts the write transactions of every database on the server, and other
 // tests write theirs on it at the same time, some as one long transaction, so the record's
 // migration_xid is set below every transaction id first, which ends the wait at its first read.
-func fillPriorityMembers(t testing.TB, database *store.Store) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `update priority_members_fill set migration_xid = '0'::xid8`); err != nil {
-		t.Fatalf("set the fill's migration_xid below every transaction: %v", err)
-	}
-	if _, err := database.FillPriorityMembers(ctx); err != nil {
-		t.Fatalf("fill priority_members: %v", err)
-	}
-	if done, err := database.PriorityMembersFillDone(ctx); err != nil || !done {
-		t.Fatalf("after the fill, priority_members_fill reads done = %t (%v), want done", done, err)
+func bootFill(table string, fill func(*store.Store, context.Context) (int64, error), done func(*store.Store, context.Context) (bool, error)) func(testing.TB, *store.Store) {
+	return func(t testing.TB, database *store.Store) {
+		t.Helper()
+		ctx := context.Background()
+		if _, err := database.Pool.Exec(ctx, `update `+table+` set migration_xid = '0'::xid8`); err != nil {
+			t.Fatalf("set %s's migration_xid below every transaction: %v", table, err)
+		}
+		if _, err := fill(database, ctx); err != nil {
+			t.Fatalf("run the fill of %s: %v", table, err)
+		}
+		if finished, err := done(database, ctx); err != nil || !finished {
+			t.Fatalf("after the fill, %s reads done = %t (%v), want done", table, finished, err)
+		}
 	}
 }
+
+// fillPriorityMembers runs the fill of priority_members (store.FillPriorityMembers), after which a
+// server reads the stored membership (priorityMembersFilled), and fillIssueResolved the fill of
+// issue_resolved (store.FillIssueResolved), after which a listing that names an `advances` key
+// reads each row's resolved values from the table (issueResolvedFilled).
+var (
+	fillPriorityMembers = bootFill("priority_members_fill", (*store.Store).FillPriorityMembers, (*store.Store).PriorityMembersFillDone)
+	fillIssueResolved   = bootFill("issue_resolved_fill", (*store.Store).FillIssueResolved, (*store.Store).IssueResolvedFillDone)
+)
 
 // requirePriorityMembersRead stops the test unless s reads the fill of priority_members done
 // where want is set, so its reads take the stored membership, and not done where it is not, so

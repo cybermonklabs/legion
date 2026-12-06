@@ -1223,7 +1223,7 @@ export function NodeEdges({
   return (
     <>
       {node.alsoUnder.map((chip) => (
-        <Chip
+        <NodeReference
           chip={chip}
           issue={issue}
           key={`also:${chip.ref}`}
@@ -1232,7 +1232,13 @@ export function NodeEdges({
         />
       ))}
       {node.chips.map((chip) => (
-        <Chip chip={chip} issue={issue} key={chip.ref} label={chip.label} tabStops={tabStops} />
+        <NodeReference
+          chip={chip}
+          issue={issue}
+          key={chip.ref}
+          label={chip.label}
+          tabStops={tabStops}
+        />
       ))}
       {node.gaps.map((gap) => (
         <span data-gap="" data-gap-kind={gap} key={gap} {...pageChrome}>
@@ -1281,7 +1287,7 @@ export function NodeEdges({
  * edited by its citation cut to the chip's length, then ` · edited` (`EditedMark`), drawn after
  * the cut, so no cut takes the mark.
  */
-function Chip({
+function NodeReference({
   chip,
   issue,
   label,

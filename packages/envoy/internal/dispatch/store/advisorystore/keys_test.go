@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,26 +30,35 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal("invalid advisory test database configuration")
 	}
-	config.ConnConfig.Tracer = Tracer()
+	TracePool(config)
 	pool, err := pgxpool.NewWithConfig(t.Context(), config)
 	must(t, err)
 	t.Cleanup(pool.Close)
 	if migrate {
-		// The priority membership migration attaches its deferred triggers to the issues table.
-		_, err := pool.Exec(t.Context(), `create table issues (parent_key text)`)
-		must(t, err)
 		for _, name := range []string{
 			"0093_delivery_session_groups", "0100_delivery_changes", "0104_delivery_session_groups_changes",
 			"0135_server_processes", "0136_dashboard_assets", "20261115100924_server_processes_owner_lock_protocol",
 			"20261115200014_owner_lock_legacy_gate", "20261121130000_session_owners",
 			"20261130115613_dashboard_builds_last_live", "20261202073945_owner_lock_gate_retired",
-			"20261203101732_priority_members",
+			// priority_members_lock is installed below without its triggers.
 		} {
 			p, err := os.ReadFile("../migrations/" + name + ".up.sql")
 			must(t, err)
 			if _, err := pool.Exec(t.Context(), string(p)); err != nil {
 				t.Fatalf("apply %s: %v", name, err)
 			}
+		}
+		// The priority_members lock is a function of a migration whose triggers need the whole
+		// schema, so only the function, in the migration's own text, is installed here.
+		const name = "20261203101732_priority_members"
+		p, err := os.ReadFile("../migrations/" + name + ".up.sql")
+		must(t, err)
+		function := regexp.MustCompile(`(?s)create or replace function priority_members_lock\(\).*?end \$\$;`).Find(p)
+		if function == nil {
+			t.Fatalf("%s defines no priority_members_lock", name)
+		}
+		if _, err := pool.Exec(t.Context(), string(function)); err != nil {
+			t.Fatalf("install %s's priority_members_lock: %v", name, err)
 		}
 	}
 	return pool
@@ -122,7 +132,7 @@ func readFixture(t *testing.T) map[fixtureKey]fixture {
 
 const tieSessionFixtureSQL = `
 		with locked as (
-			` + SessionOwnerSharedFragment + `
+			` + sessionOwnerSharedFragment + `
 		), written as (
 			insert into session_owners (session_id, login)
 			select $1, $2 from locked
@@ -140,7 +150,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &OwnerIssue, &OwnerArtifact, &OwnerProject:
 		kind := strings.TrimPrefix(row.Name, "owner-lock/")
 		key := kind + ":" + in[kind]
-		if statement.SQL == OwnerWriteLock {
+		if statement.sql == ownerWriteLock {
 			return OwnerWrite(key)
 		}
 		return OwnerLocks(mode, []string{key})
@@ -192,7 +202,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DutyLease:
 		return LockDutyLease(in["lease"])
 	case &SearchCoverageCounts:
-		return LockSearchCoverageCounts().Embed(`set local statement_timeout = '5s'; ` + SearchCoverageCountsSQL)
+		return LockSearchCoverageCounts().Embed(`set local statement_timeout = '5s'; ` + searchCoverageCountsSQL)
 	case &FilesBackfill:
 		return LockFilesBackfill()
 	case &PriorityRank:
@@ -214,12 +224,14 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
-		if statement.SQL == pullRequestLinkReadsSQL {
+		if statement.sql == pullRequestLinkReadsSQL {
 			return LockPullRequestLinkReads(in["repo"], []int64{int64(number)})
 		}
 		return LockPullRequestLinkRead(in["repo"], number)
 	case &MergeWindowPostBudget:
 		return LockMergeWindowPostBudget(in["installation"])
+	case &PriorityMembers:
+		return LockPriorityMembers()
 	}
 	t.Fatalf("no fixture take for %s", row.Name)
 	return Take{}
@@ -262,11 +274,11 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 				t.Errorf("%+v: fixture capture commit %q, row capture commit %q (empty means the original base)", key, want.capturedAt, row.KeyCapturedAt)
 			}
 			name := key.row + "/" + key.mode + "/" + key.scope
-			if statement.SQL == OwnerWriteLock {
+			if statement.sql == ownerWriteLock {
 				name += "/write"
-			} else if row == &DeliveryChangeLog && statement.SQL == "" {
+			} else if row == &DeliveryChangeLog && statement.sql == "" {
 				name += "/trigger-function"
-			} else if statement.SQL == pullRequestLinkReadsSQL {
+			} else if statement.sql == pullRequestLinkReadsSQL {
 				name += "/park"
 			}
 			t.Run(name, func(t *testing.T) { checkBaseTake(t, pool, row, statement, want) })
@@ -304,7 +316,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	}
 	var take Take
 	switch {
-	case row == &DeliveryChangeLog && statement.SQL == "":
+	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)
 	case row == &PriorityMembers:
@@ -356,7 +368,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	if !slices.Equal(got, []lockSnapshot{want.lock}) {
 		t.Errorf("locks: %+v, want %+v", got, want.lock)
 	}
-	if statement.Scope == Session && row.UnlockSQL != "" {
+	if statement.Scope == Session && row.unlockSQL != "" {
 		freed, err := take.Unlock().Try(ctx, conn)
 		must(t, err)
 		if !freed {

@@ -331,25 +331,28 @@ select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0) \g /dev/null
 select 'search-items', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
--- 0983ec2c6 internal/dispatch/delivery/pull_request_heads.go and window_reconcile.go
+-- 7481eb71 internal/dispatch/delivery/pull_request_heads.go:311
+prepare fixture_link_read as
+select pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)) from (values ($2::bigint)) pr(number);
 begin;
-select pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower('Example/ACME') || '#' || number::text, 0))
-from (values (20::bigint)) pr(number) \g /dev/null
-\echo '# captured at 0983ec2c6 (internal/dispatch/delivery/pull_request_heads.go)'
-select 'pull-request-link-read', 'exclusive', 'transaction', 'repo=Example/ACME;number=20', * from fixture_advisory_locks;
+execute fixture_link_read(:'repo', 7) \g /dev/null
+\echo '# captured at 7481eb71 (internal/dispatch/delivery/pull_request_heads.go:311)'
+select 'pull-request-link-read', 'exclusive', 'transaction', 'repo=' || :'repo' || ';number=7', * from fixture_advisory_locks;
 rollback;
 
--- 0983ec2c6 internal/dispatch/mergewindow/evaluator_state.go
+-- 7481eb71 internal/dispatch/mergewindow/evaluator_state.go:76
+prepare fixture_post_budget as select pg_advisory_xact_lock($1,hashtext($2));
+\set installation 4711
 begin;
-select pg_advisory_xact_lock(0x4d575254,hashtext('installation-42')) \g /dev/null
-\echo '# captured at 0983ec2c6 (internal/dispatch/mergewindow/evaluator_state.go)'
-select 'merge-window-post-budget', 'exclusive', 'transaction', 'installation=installation-42', * from fixture_advisory_locks;
+execute fixture_post_budget(1297568340, :'installation') \g /dev/null
+\echo '# captured at 7481eb71 (internal/dispatch/mergewindow/evaluator_state.go:76)'
+select 'merge-window-post-budget', 'exclusive', 'transaction', 'installation=' || :'installation', * from fixture_advisory_locks;
 rollback;
-
--- 3dbd603c internal/dispatch/store/migrations/20261203101732_priority_members.up.sql
+-- 3dbd603c internal/dispatch/store/migrations/20261203101732_priority_members.up.sql:76-79, the
+-- body of priority_members_lock, which store/priority_members_fill.go and the recompute call
 begin;
-select public.priority_members_lock() \g /dev/null
-\echo '# captured at 3dbd603c (internal/dispatch/store/migrations/20261203101732_priority_members.up.sql)'
+select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-priority-members'), 0) \g /dev/null
+\echo '# captured at 3dbd603c (internal/dispatch/store/migrations/20261203101732_priority_members.up.sql:78)'
 select 'priority-members', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 \endif

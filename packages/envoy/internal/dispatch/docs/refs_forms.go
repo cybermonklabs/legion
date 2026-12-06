@@ -270,7 +270,8 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 // drainFormsDocument drains one `artifact` row of refs_forms_owed, source, by indexing the
 // document itself, at document's latest version (latestDocumentVersion), through the index the
 // block index writes a document with (indexOwedDocument, indexRenderedVersion): its own mentions,
-// the mentions its blocks hold and the excerpt each shows, read with this build's grammar.
+// the mentions its blocks hold and the excerpt each shows, read with this build's grammar and
+// recorded by the record rule (refs.RecordExcerpts).
 //
 // The row is settled by this drain only through its own index of the document, in that index's
 // transaction (indexOwedDocument's settle), and only while it holds the enqueued_at it was listed

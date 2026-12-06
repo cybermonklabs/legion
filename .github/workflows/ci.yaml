@@ -13,8 +13,10 @@ on:
       # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
       migration-base:
         description: >-
-          The commit main pointed at before the push this run tests. A run on main must name it;
-          a run on another branch that names none compares with the branch's merge base with main.
+          The commit main pointed at before the push this run tests. A run on main must name it.
+          With none, a run on another branch compares envoy-go-build's migrations and
+          text-checks' move registry with the branch's merge base with main, and the clone gate
+          of dispatch-ui compares the head's clone baseline with the head's own.
         type: string
         required: false
       every-job:
@@ -28,6 +30,16 @@ on:
           the previous build. release-envoy-listener.yaml names the release before each one it tags.
         type: string
         required: false
+      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      round-trips:
+        description: >-
+          Envoy Postgres timing. default adds no control or delay and is used on pull requests,
+          merge groups and the daily run. plain adds a control outside the alone job.
+          delay-0.5ms and delay-1ms also add delay. sample-alone adds the same control as plain
+          and enables the sampler in the alone job.
+        type: choice
+        options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
+        default: default
   workflow_call:
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
@@ -134,6 +146,7 @@ jobs:
       envoy_go_claim_model: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_claim_model')) && steps.filter.outputs.envoy_go_claim_model || 'false' }}
       envoy_go_race_docs: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_docs')) && steps.filter.outputs.envoy_go_race_docs || 'false' }}
       dispatch_memory: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_memory')) && steps.filter.outputs.dispatch_memory || 'false' }}
+      dispatch_lock_order: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.dispatch_lock_order }}
       dispatch_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_multiprocess')) && steps.filter.outputs.dispatch_multiprocess || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-job-builds-the-previous-release-and-runs-both-halves-against
       dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_two_builds')) && steps.filter.outputs.dispatch_two_builds || 'false' }}
@@ -687,6 +700,7 @@ jobs:
     uses: ./.github/workflows/ci-job-envoy-go.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      round-trips: ${{ inputs.round-trips }}
 
   # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
   envoy-infra-go:
@@ -788,6 +802,22 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-dispatch-memory.yaml
     with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: dispatch-memory
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci.md#the-lock-order-job-records-what-the-concurrent-write-tests-take
+  dispatch-lock-order:
+    needs: changes
+    if: needs.changes.outputs.dispatch_lock_order == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-dispatch-memory.yaml
+    with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: dispatch-lock-order
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-dispatch-servers-two-process-tests
@@ -1122,6 +1152,7 @@ jobs:
       - envoy-go-claim-model
       - envoy-go-race-docs
       - dispatch-memory
+      - dispatch-lock-order
       - dispatch-multiprocess
       - dispatch-two-builds
       - listener-server-change

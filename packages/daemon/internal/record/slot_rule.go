@@ -97,7 +97,8 @@ func (r SlotRule) OrMain() SlotRule {
 // implementing, testing, reviewing, and step, where a role of the deployment works; and held,
 // which is reached here only where the record names no earlier phase for the hold (StandsAt).
 // Every other phase holds none: accepting, retro and merging (in the default steps, the phases
-// after the review); done, which has finished; and awaiting_children, a parent waiting on its
+// after the review); verifying, where a merged issue's close waits for its checks and for the
+// issues beneath it; done, which has finished; and awaiting_children, a parent waiting on its
 // open children, which work under slots of their own. A step after accepting whose phase keeps a
 // slot waits for one again (workflow.StartOrOwe).
 //

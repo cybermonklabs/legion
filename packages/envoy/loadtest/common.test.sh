@@ -497,14 +497,14 @@ ports_for() {
   shift
   env -u LOADTEST_PG_PORT -u LOADTEST_PROXY_PORT -u LOADTEST_PROXY_STATS_PORT -u LOADTEST_NATS_PORT \
     -u LOADTEST_NATS_MONITOR_PORT -u LOADTEST_LISTENER_PORT -u LOADTEST_DISPATCH_PORT \
-    -u LOADTEST_PPROF_PORT -u LOADTEST_METRICS_PORT -u LOADTEST_ENVOY_PROXY_PORT "$@" \
+    -u LOADTEST_PPROF_PORT -u LOADTEST_ENVOY_PROXY_PORT "$@" \
     bash -c 'source "$1"; stack_ports "$2"' ports "$helper" "$root"
 }
 
 # case_stack_ports: the stack's default ports follow LOADTEST_ROOT, so two Legion roles of one pod,
 # each on its own root, almost always start a stack each with no port variable set: each root's path
 # picks one of the 200 blocks of ports, and no two ports of one block or of two different blocks
-# meet. Two roots whose paths pick one block (about 1 pair in 200) hold the same 10 ports; the two
+# meet. Two roots whose paths pick one block (about 1 pair in 200) hold the same 9 ports; the two
 # roots below do not.
 case_stack_ports() {
   out=""
@@ -516,10 +516,10 @@ case_stack_ports() {
   [ "$one" != "$two" ] || { out="$one" fail "(i) two roots got the same ports"; return; }
   overlap=$(comm -12 <(awk '{print $2}' <<<"$one" | sort) <(awk '{print $2}' <<<"$two" | sort))
   [ -z "$overlap" ] || { out="$one"$'\n'"$two" fail "(i) two roots share the ports $(tr '\n' ' ' <<<"$overlap")"; return; }
-  [ "$(wc -l <<<"$one")" = 10 ] || { out="$one" fail "(i) a root's ports are not the 10 stack.json keys"; return; }
+  [ "$(wc -l <<<"$one")" = 9 ] || { out="$one" fail "(i) a root's ports are not the 9 stack.json keys"; return; }
 
-  # Every port of every block, against every other: all inside 1024-65535, none twice. The 2,000
-  # ports (10 keys of each of the 200 blocks) are written in one shell, default_port's own output
+  # Every port of every block, against every other: all inside 1024-65535, none twice. The 1,800
+  # ports (9 keys of each of the 200 blocks) are written in one shell, default_port's own output
   # rather than a command substitution of it (a process per port, which is all this check used to
   # cost), and read back by one awk.
   local report
@@ -562,7 +562,7 @@ check_ports_for() {
   rc=0
   out=$(env -u LOADTEST_PG_PORT -u LOADTEST_PROXY_PORT -u LOADTEST_PROXY_STATS_PORT -u LOADTEST_NATS_PORT \
     -u LOADTEST_NATS_MONITOR_PORT -u LOADTEST_LISTENER_PORT -u LOADTEST_DISPATCH_PORT \
-    -u LOADTEST_PPROF_PORT -u LOADTEST_METRICS_PORT -u LOADTEST_ENVOY_PROXY_PORT "$@" \
+    -u LOADTEST_PPROF_PORT -u LOADTEST_ENVOY_PROXY_PORT "$@" \
     bash -c 'source "$1"; check_ephemeral_ports "$(stack_ports "$2")"' ports "$helper" "$root" 2>&1) || rc=$?
 }
 
@@ -1098,7 +1098,7 @@ case_ports_below_ephemeral_range() {
   [[ $out == *"1500-65535"* && $out == *"2000 ports"* ]] || { fail "(t) the refusal does not name the range and the ports the stack needs"; return; }
   out=$(ports_for "$root" LOADTEST_PORT_RANGE_FILE="$(range_file 1500 65535)" LOADTEST_PG_PORT=1100 \
     LOADTEST_PROXY_PORT=1101 LOADTEST_PROXY_STATS_PORT=1102 LOADTEST_NATS_PORT=1103 LOADTEST_NATS_MONITOR_PORT=1104 \
-    LOADTEST_LISTENER_PORT=1105 LOADTEST_DISPATCH_PORT=1106 LOADTEST_PPROF_PORT=1107 LOADTEST_METRICS_PORT=1108 \
+    LOADTEST_LISTENER_PORT=1105 LOADTEST_DISPATCH_PORT=1106 LOADTEST_PPROF_PORT=1107 \
     LOADTEST_ENVOY_PROXY_PORT=1109 2>&1) ||
     { fail "(t) every port variable set, a range from 1500 still refused the stack"; return; }
   out=""

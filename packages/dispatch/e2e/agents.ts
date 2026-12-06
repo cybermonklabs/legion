@@ -83,16 +83,12 @@ export function listedSession(sessionID: string, title: string): FakeSession {
 
 /** One unread reply of the session `sessionID` to the reader, which is what keeps a row for a
  *  session that has since left the registry. */
-export async function seedUnreadReply(sessionID: string): Promise<void> {
+export async function seedUnreadReply(sessionID: string, body = "Done and gone."): Promise<void> {
   const asked = await createAgentMessage(sessionID, {
     body: "How far along?",
     delivery: "aside",
   });
-  await replyToMessageDelivery(
-    asked.id,
-    { attempt: 1, body: "Done and gone." },
-    { id: sessionID, kind: "session" }
-  );
+  await replyToMessageDelivery(asked.id, { attempt: 1, body }, { id: sessionID, kind: "session" });
 }
 
 /** How the fake listener answers a send to a seeded session until a reseed: `200` takes it. `404`

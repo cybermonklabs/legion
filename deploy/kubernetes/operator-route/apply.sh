@@ -89,8 +89,6 @@ trap 'rm -rf "$work"' EXIT
 "${kube[@]}" create configmap "$name" \
   --from-file=models.yml="$models" --from-file=overlay.yml="$overlay" \
   --dry-run=client -o yaml >"$work/configmap.yaml"
-# Each managedFields entry as its manager, a tab, then the keys it holds under data. A ConfigMap not
-# there yet gives nothing.
 # shellcheck disable=SC2016  # Go template variables, not shell expansions
 holders='{{range .metadata.managedFields}}{{.manager}}{{"\t"}}{{range $key, $_ := index .fieldsV1 "f:data"}}{{$key}} {{end}}{{"\n"}}{{end}}'
 held=$("${kube[@]}" get configmap "$name" --ignore-not-found --show-managed-fields -o go-template="$holders") ||

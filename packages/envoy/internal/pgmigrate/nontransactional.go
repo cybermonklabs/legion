@@ -2,58 +2,65 @@ package pgmigrate
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
-	pgparser "github.com/wasilibs/go-pgquery/parser"
 )
 
 type indexStatement struct {
-	Idxname     string `json:"idxname"`
-	Concurrent  bool   `json:"concurrent"`
-	IfNotExists bool   `json:"if_not_exists"`
-	Unique      bool   `json:"unique"`
+	Idxname     string
+	Concurrent  bool
+	IfNotExists bool
+	Unique      bool
 	Relation    struct {
-		Relname    string `json:"relname"`
-		Schemaname string `json:"schemaname"`
-	} `json:"relation"`
+		Relname    string
+		Schemaname string
+	}
 }
 
 // concurrentIndex accepts exactly one idempotent, non-unique concurrent index build. A UNIQUE
 // build validates existing rows and must not receive this mode's census size exception. Keeping
 // this mode idempotent makes a successful statement safe to repeat if recording its version
 // fails: unlike a transactional migration, the statement and version cannot commit atomically.
-func concurrentIndex(sql string) (index indexStatement, err error) {
-	defer func() {
-		if recover() != nil {
-			err = errors.New("cannot parse non-transactional migration")
-		}
-	}()
-	tree, err := pgparser.ParseToJSON(sql)
+func concurrentIndex(sql string) (indexStatement, error) {
+	tree, err := parseTree(sql)
 	if err != nil {
-		return index, fmt.Errorf("parse non-transactional migration: %w", err)
+		return indexStatement{}, concurrentIndexParseError(err)
 	}
-	var parsed struct {
-		Stmts []struct {
-			Stmt map[string]json.RawMessage `json:"stmt"`
-		} `json:"stmts"`
+	// An unreadable tree gives nil statements, which concurrentIndexOf refuses.
+	statements, _ := statementsOf(sql, tree)
+	return concurrentIndexOf(statements)
+}
+
+func concurrentIndexParseError(err error) error {
+	if errors.Is(err, errParserPanicked) {
+		return errors.New("cannot parse non-transactional migration")
 	}
-	if err := json.Unmarshal([]byte(tree), &parsed); err != nil {
-		return index, err
-	}
-	if len(parsed.Stmts) != 1 || len(parsed.Stmts[0].Stmt) != 1 {
+	return fmt.Errorf("parse non-transactional migration: %w", err)
+}
+
+// concurrentIndexOf reads the one CREATE INDEX CONCURRENTLY IF NOT EXISTS of a non-transactional
+// migration from its already-parsed statements, which the census parsed once for the whole
+// migration. It refuses, in this order: a count other than one; a statement that is not an
+// IndexStmt; a UNIQUE index, refused before the flags, keeping the fields read; and a build without
+// CONCURRENTLY, without IF NOT EXISTS, or with no index name or no table name.
+func concurrentIndexOf(statements []statement) (indexStatement, error) {
+	var index indexStatement
+	if len(statements) != 1 {
 		return index, errors.New("non-transactional migration must contain exactly one CREATE INDEX CONCURRENTLY IF NOT EXISTS statement")
 	}
-	body, ok := parsed.Stmts[0].Stmt["IndexStmt"]
-	if !ok {
+	build := statements[0].tree.GetIndexStmt()
+	if build == nil {
 		return index, errors.New("non-transactional migration must be CREATE INDEX CONCURRENTLY IF NOT EXISTS")
 	}
-	if err := json.Unmarshal(body, &index); err != nil {
-		return index, err
-	}
+	index.Idxname = build.GetIdxname()
+	index.Concurrent = build.GetConcurrent()
+	index.IfNotExists = build.GetIfNotExists()
+	index.Unique = build.GetUnique()
+	index.Relation.Relname = build.GetRelation().GetRelname()
+	index.Relation.Schemaname = build.GetRelation().GetSchemaname()
 	if index.Unique {
 		return index, errors.New("non-transactional migration must create a non-unique index; UNIQUE builds cannot bypass the census size limit")
 	}

@@ -201,7 +201,10 @@ func TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRe
 				if written == "" {
 					t.Fatalf("legion gh %q ran no visibility read of %s with the real gh", args, tc.slug)
 				}
-				return strings.Split(strings.TrimSuffix(written, "\n"), "\n")
+				// Relay directories are private to each call; the routed environment is the
+				// shared contract, not those unique socket paths.
+				entries := strings.Split(strings.TrimSuffix(written, "\n"), "\n")
+				return slices.DeleteFunc(entries, func(entry string) bool { return strings.HasPrefix(entry, "GH_CONFIG_DIR=") })
 			}
 			guardedCall := readBy(env, "gh ran\n", "api", "repos/"+tc.slug, "--jq", ".full_name")
 			shared := map[string]string{leakguard.VisibilityReadVar: tc.slug}
@@ -231,7 +234,7 @@ func TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRe
 				}
 			}
 			for _, want := range []string{
-				"GH_CONFIG_DIR=" + ghconfig.Dir(root, tc.owner), "GH_PATH=" + filepath.Join(wrappers, "gh"),
+				"LEGION_GH_ROUTED_DIR=" + ghconfig.Dir(root, tc.owner), "GH_PATH=" + filepath.Join(wrappers, "gh"),
 				leakguard.RunByRealGhVar + "=" + stub, "GH_PAGER=cat",
 				"NO_COLOR=1", "CLICOLOR_FORCE=0", "GIT_TERMINAL_PROMPT=0",
 			} {

@@ -19,7 +19,8 @@ import (
 )
 
 func TestTheReplayScrapesMetricsBeforeItsFirstActionAndAfterItsLast(t *testing.T) {
-	const counter = "envoy_dispatch_replay_actions_total"
+	// The created spec's index lag histogram's count, a series the scrape keeps (metricsPrefixes).
+	const counter = "envoy_dispatch_created_spec_index_lag_seconds_count"
 	const actions = 2
 	for _, tc := range []struct {
 		name       string

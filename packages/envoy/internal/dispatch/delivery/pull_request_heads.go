@@ -633,6 +633,11 @@ const insertHeadForAttribution = `
 		event_at, checked_at, attribution_rule)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (repo, number) do nothing`
 
+// The head write and the park use the same transaction advisory lock even when no head or
+// owed row exists (advisorystore.PullRequestLinkRead: the lowercased repository and number,
+// hashed in a namespace reserved for this lock, as the deploy lock hashes a repository). Read in
+// a statement after taking it.
+
 // A head in either state lets the window settle an owed read.
 const linkReadHeadState = `h.state in ('open', 'merged')`
 
@@ -767,6 +772,12 @@ type AttributedHead struct {
 	AttributionRule int
 	// NewestMerged is selected by SQL with newestMergeFirst, not a second Go ordering rule.
 	NewestMerged bool
+	// NewestMergedInRepo is NewestMerged among the rows of the row's own repository alone, the
+	// repository's name compared without case: the same SQL merge order (newestMergeFirst), taken
+	// in each repository apart, and not a second Go ordering rule. The results read of a check
+	// that names the repository its CI runs in (`ci_repo`) reads it, so the merged pull request
+	// that merged last there is told from the one that merged last in the whole issue.
+	NewestMergedInRepo bool
 }
 
 // MergeTime is one merged pull request row as a read that orders merged pull requests by when
@@ -1282,7 +1293,9 @@ func (a HeadAnswers) args() []any {
 // issue does not resolve to, which is what the name says.
 var headsAttributedQuery = `
 	select repo, number, head_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
-		(not is_open and row_number() over (partition by is_open order by ` + newestMergeFirst + `) = 1) as newest_merged from (
+		(not is_open and row_number() over (partition by is_open order by ` + newestMergeFirst + `) = 1) as newest_merged,
+		(not is_open and row_number() over (partition by is_open, lower(repo) order by ` + newestMergeFirst + `) = 1)
+			as newest_merged_in_repo from (
 		select distinct on (number, head_sha, checked_at, event_at)
 			repo, number, head_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
 		from (
@@ -1336,7 +1349,7 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q refs.Queryer, issu
 	for rows.Next() {
 		var head AttributedHead
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.NewestMerged); err != nil {
+			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.NewestMerged, &head.NewestMergedInRepo); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)

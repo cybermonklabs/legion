@@ -44,7 +44,6 @@ cat "$work/pull-request.answer"
 GH
 chmod +x "$work/bin/gh"
 
-# merge_group_event <head_ref>: the payload Actions writes for a queued group.
 merge_group_event() {
   jq -n --arg ref "$1" --arg sha "$group_head" '{merge_group: {head_ref: $ref, head_sha: $sha}}' \
     > "$work/event.json"

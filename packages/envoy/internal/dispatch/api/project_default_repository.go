@@ -100,7 +100,7 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 // read, under the name renamedRepo gives it.
 func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string) (model.Project, *model.Event, error) {
 	// The project's owner lock before its row's update, as every projects writer takes them
-	// (createIssue, writeProjectGatedSteps, lockEventOwner): taking the row first and the lock at
+	// (createIssue, writeProjectGatedSteps, store.QueueOwnerRow): taking the row first and the lock at
 	// the append below would wait, holding the row, on an issue create that holds the lock in its
 	// read phase and waits for the row to number the issue. The lock assigns no transaction id;
 	// the update is the first statement that writes.

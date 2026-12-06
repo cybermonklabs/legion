@@ -158,7 +158,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack")
-# The package's npm name and the checkout's version, as the packed manifest carries them.
 packed=$(tar xzOf "$tarball" package/package.json)
 name=$(jq -r .name <<<"$packed")
 version=$(jq -r .version <<<"$packed")

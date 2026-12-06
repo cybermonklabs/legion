@@ -211,21 +211,20 @@ const (
 // no assertion, so nothing but the minter's own JWT header ever sees it.
 const standInGitHubAppID = "123456"
 
-// writeGitHubAppKey makes this run's stand-in GitHub App key and writes it as PEM, answering
-// the path. The App JWT the github-app minter signs needs a real RSA key, and the key has to
-// come from somewhere: it comes from here, beside the AWS pair, so the local stack's fake
-// secret store is filled from this one report and no script generates a key of its own.
-func writeGitHubAppKey(dir string) (string, error) {
+// writeGitHubAppKey writes this run's stand-in GitHub App key as PEM and returns the path and
+// the public key. The local stack's secret store loads the PEM and the stand verifies the JWT
+// the broker signs with that key.
+func writeGitHubAppKey(dir string) (string, *rsa.PublicKey, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		return "", fmt.Errorf("generate the stand-in GitHub App key: %w", err)
+		return "", nil, fmt.Errorf("generate the stand-in GitHub App key: %w", err)
 	}
 	path := filepath.Join(dir, "github-app.pem")
 	encoded := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 	if err := os.WriteFile(path, encoded, 0o600); err != nil {
-		return "", fmt.Errorf("write the stand-in GitHub App key: %w", err)
+		return "", nil, fmt.Errorf("write the stand-in GitHub App key: %w", err)
 	}
-	return path, nil
+	return path, &key.PublicKey, nil
 }
 
 // The two issues the dispatch stand holds: one being worked and one that is over, so a check
@@ -552,7 +551,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 			service.Close()
 		}
 	}()
-	appKeyFile, err := writeGitHubAppKey(dir)
+	appKeyFile, appKey, err := writeGitHubAppKey(dir)
 	if err != nil {
 		fmt.Fprintf(stderr, "dev-airlock-stands: %v\n", err)
 		return 1
@@ -603,6 +602,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	// minted at the plain one is spent at the TLS one.
 	github := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
 		Installations: o.installations, Permissions: o.permissions, DistinctTokens: true,
+		AppKey: appKey,
 	})
 	services[standGitHub].AnswerWith(github.Answer)
 	services[standGitHubTLS].AnswerWith(github.Answer)

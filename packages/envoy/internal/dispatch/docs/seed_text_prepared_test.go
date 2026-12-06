@@ -35,7 +35,7 @@ func TestSeedTextChecksThePreparedPointersAndChecksAlone(t *testing.T) {
 		{"pointer list emptied", pointerText, func(seed *PreparedSeed) { seed.introducedPointers = nil }, nil, 0},
 		{"missing pointer target", pointerText, nil, pmdoc.ErrBlockPointer, 1},
 		{"check list emptied", checkText, func(seed *PreparedSeed) { seed.checks = nil }, nil, 0},
-		{"recorded check result", checkText, nil, &ErrInvalidCICheck{BlockID: "c1", CICheck: "go-test", Rule: ciCheckRuleRecorded}, 1},
+		{"recorded check result", checkText, nil, &ErrInvalidCICheck{BlockID: "c1", Attribute: "ci_check", Value: "go-test", Rule: ciCheckRuleRecorded}, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seed := mustPrepareSeed(t, row.markdown)

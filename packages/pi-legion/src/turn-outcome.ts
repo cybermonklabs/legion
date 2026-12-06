@@ -47,7 +47,7 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * carries the class too, and the daemon reads it there not at all: that prompt's result judges it.
  *
  * Which turns a prompt ran is read the way the host decides which run a `prompt_result` reports
- * (`RpcPromptResults`, `packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts:164-169` at the
+ * (`RpcPromptResults`, `packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts:234-239` at the
  * pinned tag): a prompt the daemon sent arrives as `input` with `source: "rpc"` — the daemon is
  * this pane's one RPC client — and its result reports the first run that starts after it, up to
  * the first end the host does not go on from itself (`turnGoesOn`, the host's own "yielded"),

@@ -1,0 +1,186 @@
+/** The `scripts` census group (`web/scripts/census/groups/scripts.ts`), run over repositories this
+ *  file writes. It must credit a `bun run` invocation in a placed shell script that starts at the
+ *  repository root and runs `cd` into its package before calling `bun run <name>`, as
+ *  `e2e/tools/forced-bounded-diagnostic.sh` does for `test:harness`, and it must return on a
+ *  command whose words hold a form feed, a vertical tab, a no-break space or a byte-order mark.
+ *  Run by the census runner over this repository, it must give each file of the runner's
+ *  `groups/` the runner as a place, which the runner's loader line gives.
+ */
+
+import { expect, test } from "bun:test";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { hostTool } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+
+import { rowLimit, runBounded } from "./bounded-subprocess";
+
+const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
+const groupFile = fileURLToPath(
+  new URL("../../web/scripts/census/groups/scripts.ts", import.meta.url)
+);
+const runnerFile = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
+const groupsDirectory = fileURLToPath(new URL("../../web/scripts/census/groups", import.meta.url));
+const scratch = temporaryDirectories("census-scripts");
+// The programs themselves, never a mise shim, which fails under the rows' own homes: git for the
+// fixtures and, first on the children's PATH, for the group's own `git ls-files`, and this Bun.
+const hostGit = hostTool("git");
+if (hostGit === null) throw new Error("census-scripts.test.ts needs git on this host's PATH");
+const git: string = hostGit;
+const bun = process.execPath;
+
+/** The environment of every child a row starts: a home of the row's own with no git configuration
+ *  in it (`versionControlEnvironment`), no Bun transpiler cache written into that home
+ *  (`bunCacheOff`), and this process's `PATH` behind git's own directory. Call it from a row, so
+ *  `scratch` removes the home after that row. */
+function rowEnvironment(): Record<string, string> {
+  return {
+    ...versionControlEnvironment(scratch("home")),
+    ...bunCacheOff,
+    PATH: [dirname(git), process.env.PATH ?? ""].join(delimiter),
+  };
+}
+
+/** A git repository in a directory of the row's own that holds `files`, each of them added. It
+ *  waits for two short children, run with `env`: `git init` and `git add -A`. */
+async function fixtureRepository(
+  files: Record<string, string>,
+  env: Record<string, string>
+): Promise<string> {
+  const repo = scratch();
+  for (const [relative, content] of Object.entries(files)) {
+    const target = join(repo, relative);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  }
+  for (const argv of [
+    [git, "init", "-q"],
+    [git, "add", "-A"],
+  ]) {
+    const { code, named, stderr } = await runBounded({
+      argv,
+      bound: "short",
+      cwd: repo,
+      env,
+      from: import.meta.url,
+    });
+    expect(code, `${named} exited ${code}:\n${stderr}`).toBe(0);
+  }
+  return repo;
+}
+
+/** The hits and the counts of the group over `repo`, run in a child of the row's own with `env`.
+ *  The child takes no git setting of this process and no global or system git configuration. A
+ *  lexer that does not move on throws at once, so the child exits non-zero and the row fails with
+ *  its stderr, which names where the lexer stopped. The child's bound is the backstop for any
+ *  other hang: a loop in this process could not be stopped. It waits for one short child. */
+async function groupRun(
+  repo: string,
+  env: Record<string, string>
+): Promise<{ hits: unknown[]; counts: Record<string, number> }> {
+  const script =
+    `import group from ${JSON.stringify(groupFile)};` +
+    `const result = await group.run(${JSON.stringify(repo)});` +
+    "console.log(JSON.stringify({ hits: result.hits, counts: result.counts }));";
+  const { code, named, stderr, stdout } = await runBounded({
+    argv: [bun, "--eval", script],
+    bound: "short",
+    cwd: dispatchPackage,
+    env,
+    from: import.meta.url,
+  });
+  expect(code, `${named} exited ${code}:\n${stderr}`).toBe(0);
+  return JSON.parse(stdout.trimEnd().split("\n").at(-1) ?? "");
+}
+
+test(
+  "a root-invoked shell script that cds into its package places the package script it runs",
+  async () => {
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(
+      {
+        "docs/testing.md": "",
+        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/package.json": JSON.stringify({
+          scripts: { "root-called": "bun scripts/target.ts" },
+        }),
+        "packages/dispatch/scripts/target.ts": "export const ok = true;\n",
+        "packages/dispatch/e2e/tools/root-caller.sh":
+          "#!/usr/bin/env bash\ncd packages/dispatch || exit 2\nbun run root-called\n",
+        "packages/dispatch/e2e/README.md":
+          "Run from the repository root: `bash packages/dispatch/e2e/tools/root-caller.sh`.\n",
+      },
+      env
+    );
+
+    const result = await groupRun(repo, env);
+    expect(result.hits).toEqual([]);
+    expect(result.counts).toEqual({ items: 3, placed: 3, unplaced: 0 });
+  },
+  rowLimit("short", "short", "short")
+);
+
+test(
+  "the group returns on a form feed, a vertical tab, a no-break space and a byte-order mark in a command",
+  async () => {
+    // Bash ends a word at none of these characters, so each is part of a word. A lexer that ends
+    // a word at one does not move on: it throws at once, naming the index and the character, and
+    // the child exits non-zero, which the row reports with its stderr. The child's bound stays
+    // the backstop for any other hang.
+    const scripts = {
+      "no-break": "bun run\u00a0lint",
+      "form-feed": "bun run a\fb",
+      "vertical-tab": "bun\u000brun lint",
+    };
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(
+      {
+        "docs/testing.md": "",
+        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/package.json": JSON.stringify({ scripts }),
+        "packages/dispatch/scripts/odd-blanks.sh": `\ufeff${Object.values(scripts).join("\n")}\n`,
+      },
+      env
+    );
+
+    const { counts } = await groupRun(repo, env);
+    // The one file under a `scripts` directory, and the three package scripts.
+    expect(counts.items).toBe(1 + Object.keys(scripts).length);
+  },
+  rowLimit("short", "short", "short")
+);
+
+// The runner lists its groups by `readdirSync(join(import.meta.dir, "groups"))` and imports each,
+// so the group gives each file of that directory the runner as a place of kind 2. The runner runs
+// from this package of this repository, as `bun run census:structure` runs it; its exit status is
+// not read, since any item of the repository with no place fails it.
+test(
+  "run by the census runner over this repository, the group gives each file of web/scripts/census/groups/ the place kind 2 of the runner",
+  async () => {
+    const runnerPlace = "kind 2: packages/dispatch/web/scripts/census/census.ts";
+    const { code, named, stderr, stdout } = await runBounded({
+      argv: [bun, runnerFile, "--group", "scripts"],
+      bound: "short",
+      cwd: dispatchPackage,
+      env: rowEnvironment(),
+      from: import.meta.url,
+    });
+    const lines = stdout.split("\n");
+    // The line the group prints for each file, `<path>: <place>; <place>...`, where it holds no
+    // such place, or where the group printed no line for the file.
+    const unplaced = readdirSync(groupsDirectory)
+      .sort()
+      .flatMap((file) => {
+        const item = `packages/dispatch/web/scripts/census/groups/${file}`;
+        const line = lines.find((candidate) => candidate.startsWith(`${item}: `));
+        if (line === undefined) return [`${item}: no line`];
+        const places = line.slice(item.length + 2).split("; ");
+        return places.includes(runnerPlace) ? [] : [line];
+      });
+    expect(unplaced, `${named} exited ${code}:\n${stdout}\n${stderr}`).toEqual([]);
+  },
+  rowLimit("short")
+);

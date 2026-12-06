@@ -219,7 +219,8 @@ func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.
 // planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
 // version 13. releaseBeforePlanRole is the newest migration of the release before this one, which
 // holds 20261129151022_graph_supertags_decision_reading, the type migration that moved every block
-// type to 12, and meets planRoleTypeMigration as its one pending type migration.
+// type to 12, and meets planRoleTypeMigration as the first of its pending type migrations:
+// 20261201081635_graph_supertags_check_ci_repo, which moves every block type to 14, runs after it.
 const (
 	planRoleTypeMigration = 20261201075933
 	releaseBeforePlanRole = 20261130131134
@@ -228,7 +229,7 @@ const (
 // TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs
 // 20261201075933_graph_supertags_plan_role over a backfilled store that the runner migrated through
 // releaseBeforePlanRole, 20261129151022_graph_supertags_decision_reading among them: the store of
-// the release before, which meets it as its one pending type migration.
+// the release before, which meets it as the first of its pending type migrations.
 // TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it with every type
 // migration after the backfill, in the steps a deployment meets them in (deploySteps), over a store
 // that holds none of them. The census over the store of the release before, at the one-byte limit
@@ -239,8 +240,9 @@ const (
 // deployment, so the store ends at the file's version whatever the later one moves the types to.
 // The control is a plan_role migration that puts plan_role at version 6 and moves no other block
 // type: run over the store of the release before, it leaves plan_role at 6 and the seven other
-// types at 12, below the file's 13, and this test fails while no later type migration moves the
-// types again.
+// types at 12, below the file's version, and this test fails while no later type migration moves
+// the types again. 20261201081635_graph_supertags_check_ci_repo is such a later type migration: it
+// writes each block type's whole attributes at version 14, plan_role's among them.
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -464,9 +466,10 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // be applied first. 20261129073743_pull_request_window_facts, first in legion-envoy-v35.69.0, opens
 // with a `create sequence`, a statement off the census's keep-on list (pgmigrate's listedKind), so
 // it takes the size exemptions from every pending migration after it too, and the releases that
-// hold the type migrations 20261129151022_graph_supertags_decision_reading and
-// 20261201075933_graph_supertags_plan_role follow legion-envoy-v35.69.0 (the change entries
-// pr5542-block-schema-12 and plan-role-reader of packages/envoy say so). A deployment meets each
+// hold the type migrations 20261129151022_graph_supertags_decision_reading,
+// 20261201075933_graph_supertags_plan_role and 20261201081635_graph_supertags_check_ci_repo follow
+// legion-envoy-v35.69.0 (the change entries pr5542-block-schema-12, plan-role-reader and
+// INFRA-7154-Added-20261201-081635 of packages/envoy say so). A deployment meets each
 // type migration numbered above one of these over a store where it is applied already, and the
 // census judges it there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
 var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}

@@ -22,17 +22,27 @@ const (
 	priorityMembersFillVersion  = 20261203101734
 )
 
-// priorityMembersMigrationFiles are the three migrations of the stored priority membership, in the
-// order a runner applies them, with the existing tables each locks above ACCESS SHARE and the modes
-// it takes there: each trigger migration takes SHARE ROW EXCLUSIVE on its one table, and the fill's
-// progress row locks no existing table.
-var priorityMembersMigrationFiles = []struct {
+// migrationLockSpec is one migration of a projection's set, as
+// requireMigrationsTakeNoAccessExclusiveLock holds it: its file, the existing tables it locks above
+// ACCESS SHARE with the modes it takes there, the census's TableSizeExemption it earns ("" for one
+// that earns none and touches only tables it creates), and the tables pgmigrate.TouchedTables
+// reads of it.
+type migrationLockSpec struct {
 	file                 string
 	wantAboveAccessShare map[string][]string
-}{
-	{"20261203101732_priority_members.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}},
-	{"20261203101733_priority_members_tuples.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}}},
-	{"20261203101734_priority_members_fill.up.sql", map[string][]string{}},
+	exemption            string
+	touched              []string
+}
+
+// priorityMembersMigrationFiles are the three migrations of the stored priority membership, in the
+// order a runner applies them: each trigger migration takes SHARE ROW EXCLUSIVE on its one table,
+// and the fill's progress row locks no existing table.
+var priorityMembersMigrationFiles = []migrationLockSpec{
+	{"20261203101732_priority_members.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}},
+		"set and create table and create index and create function and create trigger", []string{"issues", "priority_members"}},
+	{"20261203101733_priority_members_tuples.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}},
+		"set and create function and create trigger", []string{"priority_tuples"}},
+	{"20261203101734_priority_members_fill.up.sql", map[string][]string{}, "", []string{"priority_members_fill"}},
 }
 
 // TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables proves that applying the three
@@ -56,8 +66,25 @@ var priorityMembersMigrationFiles = []struct {
 // removes its catalog-only exemption and fails the 1-byte census check.
 func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testing.T) {
 	t.Parallel()
+	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTableVersion, priorityMembersFillVersion, priorityMembersMigrationFiles)
+}
+
+// requireMigrationsTakeNoAccessExclusiveLock holds specs, the migrations first to last of one
+// projection in the order a runner applies them, to taking no lock a reader waits behind: for each
+// in turn, a second session opens a transaction that reads each existing table the migration
+// touches (pgmigrate.TouchedTables), so it holds ACCESS SHARE on each, as a long read does, and the
+// migration then runs in a transaction on a connection of its own. Once the migration holds a lock
+// that is not granted, or once its statements have returned with its transaction still open, the
+// test reads that session's relation locks. It fails naming each lock the session was not granted,
+// with its table and mode, and each ACCESS EXCLUSIVE lock on an existing table, and it holds the
+// modes above ACCESS SHARE on each existing table to the spec's exact set. Then pgmigrate's own
+// census under a 1-byte table limit must refuse none of them, each spec's exemption must be the
+// census's, a migration that earns none must touch no existing table, and pgmigrate.TouchedTables
+// must read each spec's tables.
+func requireMigrationsTakeNoAccessExclusiveLock(t *testing.T, first, last int, specs []migrationLockSpec) {
+	t.Helper()
 	ctx := context.Background()
-	beforeVersion := migrationBefore(t, priorityMembersTableVersion)
+	beforeVersion := migrationBefore(t, first)
 
 	// Part 1: read the migration session's locks while a reader holds the tables it touches.
 	db := openMigratedTestStore(t, beforeVersion)
@@ -66,7 +93,7 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 		where relnamespace = current_schema()::regnamespace and relkind in ('r', 'p')
 	`)
 	if err != nil {
-		t.Fatalf("list tables before priority_members migrations: %v", err)
+		t.Fatalf("list tables before the migrations from %d: %v", first, err)
 	}
 	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
@@ -89,7 +116,7 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 	}
 	t.Cleanup(func() { reader.Close(context.Background()) })
 
-	for _, spec := range priorityMembersMigrationFiles {
+	for _, spec := range specs {
 		sqlBytes, err := migrationFiles.ReadFile("migrations/" + spec.file)
 		if err != nil {
 			t.Fatalf("read %s: %v", spec.file, err)
@@ -209,54 +236,50 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 		}
 	}
 
-	// Part 2: pgmigrate pre-deploy census with a 1-byte table limit exempts both trigger migrations
-	// as catalog-only and passes the fill's progress row with zero refusals.
+	// Part 2: pgmigrate's pre-deploy census with a 1-byte table limit exempts each trigger
+	// migration as catalog-only and passes each that touches only tables it creates.
 	censusDB := openMigratedTestStore(t, beforeVersion)
-	report, err := census(ctx, censusDB.Pool.Config().ConnString(),
-		migrationsThrough(t, priorityMembersFillVersion), pgmigrate.CensusOptions{TableLimit: 1})
+	report, err := census(ctx, censusDB.Pool.Config().ConnString(), migrationsThrough(t, last), pgmigrate.CensusOptions{TableLimit: 1})
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}
 	if report.Refused() {
-		t.Fatalf("priority_members migrations refused by 1-byte census: %v\n%s", refusals(report), reportText(report))
+		t.Fatalf("the migrations %d to %d were refused by the 1-byte census: %v\n%s", first, last, refusals(report), reportText(report))
 	}
-	if len(report.Pending) != len(priorityMembersMigrationFiles) {
-		t.Fatalf("pending = %d, want %d (%v)", len(report.Pending), len(priorityMembersMigrationFiles), report.Pending)
+	if len(report.Pending) != len(specs) {
+		t.Fatalf("pending = %d, want %d (%v)", len(report.Pending), len(specs), report.Pending)
 	}
-	for at, want := range []string{
-		"set and create table and create index and create function and create trigger",
-		"set and create function and create trigger",
-	} {
-		if got := report.Pending[at].TableSizeExemption; got != want {
-			t.Errorf("%s TableSizeExemption = %q, want %q", priorityMembersMigrationFiles[at].file, got, want)
+	for at, spec := range specs {
+		if spec.exemption == "" {
+			for _, tbl := range report.Pending[at].Tables {
+				if tbl.Exists {
+					t.Errorf("%s touched existing table %s, want only tables it creates", spec.file, tbl.Name)
+				}
+			}
+			continue
 		}
-	}
-	for _, tbl := range report.Pending[2].Tables {
-		if tbl.Exists {
-			t.Errorf("%s touched existing table %s, want only new table priority_members_fill", priorityMembersMigrationFiles[2].file, tbl.Name)
+		if got := report.Pending[at].TableSizeExemption; got != spec.exemption {
+			t.Errorf("%s TableSizeExemption = %q, want %q", spec.file, got, spec.exemption)
 		}
 	}
 
 	// Part 3: the tables each migration's statements lock above ACCESS SHARE, as the census reads
-	// them: each trigger migration names one source table.
-	for at, want := range [][]string{
-		{"issues", "priority_members"},
-		{"priority_tuples"},
-		{"priority_members_fill"},
-	} {
-		file := priorityMembersMigrationFiles[at].file
-		sqlBytes, err := migrationFiles.ReadFile("migrations/" + file)
+	// them.
+	for _, spec := range specs {
+		sqlBytes, err := migrationFiles.ReadFile("migrations/" + spec.file)
 		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
+			t.Fatalf("read %s: %v", spec.file, err)
 		}
-		if got := pgmigrate.TouchedTables(string(sqlBytes)); !slices.Equal(got, want) {
-			t.Errorf("%s TouchedTables = %v, want %v", file, got, want)
+		if got := pgmigrate.TouchedTables(string(sqlBytes)); !slices.Equal(got, spec.touched) {
+			t.Errorf("%s TouchedTables = %v, want %v", spec.file, got, spec.touched)
 		}
 	}
 }
 
-// priorityWriteWaitBound is how long a priority write may wait on the priority_members migrations
-// in TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders. It is below the 500 ms
+// priorityWriteWaitBound is how long a write may wait on a projection's migrations in
+// requireMigrationsApplyBesideWritesInBothLockOrders: priority_members'
+// (TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders) and issue_resolved's
+// (TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders). It is below the 500 ms
 // lock_timeout each trigger migration sets, so a write that a migration holds until the
 // migration's lock wait gives up fails it as well as the attempt's 55P03, and far above the few
 // milliseconds a migration needs, once the write it waited for has committed, to create its
@@ -292,17 +315,77 @@ const priorityWriteWaitBound = 400 * time.Millisecond
 // EXCLUSIVE on issues and then waits for priority_tuples behind the priority write, which waits
 // for issues behind it, and the attempt gives up after 500 ms with 55P03.
 func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testing.T) {
-	ctx := context.Background()
-	db := openMigratedTestStore(t, migrationBefore(t, priorityMembersTableVersion))
-	const project = "PMLO"
-	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, 'Lock order', 'alice@d.example')`, project); err != nil {
-		t.Fatalf("write the project: %v", err)
-	}
-	if _, err := db.Pool.Exec(ctx, `
+	const appendAdvances = `
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('issue', $1, 'advances', 'priority', $2, now(), '{"kind":"user","id":"alice"}', 0, true)`
+	requireMigrationsApplyBesideWritesInBothLockOrders(t, migrationLockOrder{
+		projection: "priority_members",
+		first:      priorityMembersTableVersion,
+		last:       priorityMembersFillVersion,
+		count:      len(priorityMembersMigrationFiles),
+		setup: []lockOrderStatement{
+			{"the project", `insert into projects (key, name, default_assignee) values ('PMLO', 'Lock order', 'alice@d.example')`, nil},
+			{"the parent issue", `
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('PMLO-1', 'PMLO', 1, 'Parent', '{"kind":"user","id":"alice"}', '00000001')
-	`); err != nil {
-		t.Fatalf("write the parent issue: %v", err)
+	`, nil},
+		},
+		held: lockOrderWrite{name: "priority write",
+			first:  lockOrderStatement{"tuple", appendAdvances, []any{"PMLO-1", "lock-order-a"}},
+			second: lockOrderStatement{"event", `update issues set last_seq = last_seq + 1 where issues.key = $1`, []any{"lock-order-a"}}},
+		other: lockOrderWrite{name: "issue write",
+			first: lockOrderStatement{"issue", `
+		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+		values ('PMLO-2', 'PMLO', 2, 'Child', 'PMLO-1', '{"kind":"user","id":"alice"}', '00000002')
+	`, nil},
+			second: lockOrderStatement{"tuple", appendAdvances, []any{"PMLO-2", "lock-order-b"}}},
+	})
+}
+
+// migrationLockOrder is one projection's migrations, first to last (count of them), and the two
+// writes requireMigrationsApplyBesideWritesInBothLockOrders holds open beside them, after the
+// setup statements: held, whose first statement takes ROW EXCLUSIVE on the table a later migration
+// locks and whose second takes it on the table an earlier one locks, and other, which takes the
+// two in the other order.
+type migrationLockOrder struct {
+	projection  string
+	first, last int
+	count       int
+	setup       []lockOrderStatement
+	held, other lockOrderWrite
+}
+
+// lockOrderWrite is one write of a migrationLockOrder: its name and its two statements.
+type lockOrderWrite struct {
+	name          string
+	first, second lockOrderStatement
+}
+
+// lockOrderStatement is one statement, what it writes, for its failure, and its arguments.
+type lockOrderStatement struct {
+	what      string
+	sql       string
+	arguments []any
+}
+
+// requireMigrationsApplyBesideWritesInBothLockOrders applies race's migrations, each in one attempt
+// as the runner applies it (applyMigrationOnce), while race's two writes are open. Held has run its
+// first statement and other its first when the migrations start. Once a migration waits behind
+// other, held goes on to its second statement, and once that waits too, other runs its second and
+// commits. A migration that held the lock of one of the two tables while it waited for the other
+// would then wait for held while held waits for it, until its lock_timeout ended its attempt. It
+// fails the test where any migration's attempt gives up on its lock wait (55P03) or deadlocks
+// (40P01), where fewer than race.count migrations apply, where a write deadlocks, and where either
+// write's step after the migrations started, its statement and its commit, waits past
+// priorityWriteWaitBound.
+func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migrationLockOrder) {
+	t.Helper()
+	ctx := context.Background()
+	db := openMigratedTestStore(t, migrationBefore(t, race.first))
+	for _, statement := range race.setup {
+		if _, err := db.Pool.Exec(ctx, statement.sql, statement.arguments...); err != nil {
+			t.Fatalf("write %s: %v", statement.what, err)
+		}
 	}
 
 	open := func(name string) (*pgx.Conn, pgx.Tx) {
@@ -318,22 +401,15 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 		}
 		return conn, tx
 	}
-	const appendAdvances = `
-		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		values ('issue', $1, 'advances', 'priority', $2, now(), '{"kind":"user","id":"alice"}', 0, true)`
-
-	priorityConn, priorityWrite := open("priority write")
-	if _, err := priorityWrite.Exec(ctx, appendAdvances, "PMLO-1", "lock-order-a"); err != nil {
-		t.Fatalf("the priority write's tuple: %v", err)
+	heldConn, heldWrite := open(race.held.name)
+	if _, err := heldWrite.Exec(ctx, race.held.first.sql, race.held.first.arguments...); err != nil {
+		t.Fatalf("the %s's %s: %v", race.held.name, race.held.first.what, err)
 	}
-	issueConn, issueWrite := open("issue write")
-	if _, err := issueWrite.Exec(ctx, `
-		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-		values ('PMLO-2', 'PMLO', 2, 'Child', 'PMLO-1', '{"kind":"user","id":"alice"}', '00000002')
-	`); err != nil {
-		t.Fatalf("the issue write's issue: %v", err)
+	otherConn, otherWrite := open(race.other.name)
+	if _, err := otherWrite.Exec(ctx, race.other.first.sql, race.other.first.arguments...); err != nil {
+		t.Fatalf("the %s's %s: %v", race.other.name, race.other.first.what, err)
 	}
-	priorityPID, issuePID := priorityConn.PgConn().PID(), issueConn.PgConn().PID()
+	heldPID, otherPID := heldConn.PgConn().PID(), otherConn.PgConn().PID()
 
 	migrations := shippedMigrations(t)
 	type attempt struct {
@@ -344,7 +420,7 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 	go func() {
 		var attempts []attempt
 		for _, migration := range migrations {
-			if migration.Version < priorityMembersTableVersion || migration.Version > priorityMembersFillVersion {
+			if migration.Version < race.first || migration.Version > race.last {
 				continue
 			}
 			err := db.applyMigrationOnce(ctx, migrations, migration)
@@ -356,55 +432,55 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 		migrated <- attempts
 	}()
 
-	behindIssueWrite := testwait.Until(t, "a migration to wait behind the issue write", func() (bool, bool) {
+	behindOther := testwait.Until(t, "a migration to wait behind the "+race.other.name, func() (bool, bool) {
 		if len(migrated) == 1 {
 			return false, true
 		}
 		var waits bool
 		if err := db.Pool.QueryRow(ctx, `
 			select exists (select 1 from pg_stat_activity where `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)))
-		`, issuePID).Scan(&waits); err != nil {
-			t.Fatalf("read whether a migration waits behind the issue write: %v", err)
+		`, otherPID).Scan(&waits); err != nil {
+			t.Fatalf("read whether a migration waits behind the %s: %v", race.other.name, err)
 		}
 		return true, waits
 	})
-	if !behindIssueWrite {
-		t.Fatalf("the migrations ended before any waited behind the issue write, so the writes no longer overlap them: %+v", <-migrated)
+	if !behindOther {
+		t.Fatalf("the migrations ended before any waited behind the %s, so the writes no longer overlap them: %+v", race.other.name, <-migrated)
 	}
 
 	type step struct {
 		took time.Duration
 		err  error
 	}
-	priorityEvent := make(chan step, 1)
+	heldSecond := make(chan step, 1)
 	go func() {
 		start := time.Now()
-		_, err := priorityWrite.Exec(ctx, `update issues set last_seq = last_seq + 1 where issues.key = $1`, "lock-order-a")
+		_, err := heldWrite.Exec(ctx, race.held.second.sql, race.held.second.arguments...)
 		if err == nil {
-			err = priorityWrite.Commit(ctx)
+			err = heldWrite.Commit(ctx)
 		}
-		priorityEvent <- step{time.Since(start), err}
+		heldSecond <- step{time.Since(start), err}
 	}()
-	testwait.Until(t, "the priority write's event to wait or end", func() (bool, bool) {
-		if len(priorityEvent) == 1 {
+	testwait.Until(t, "the "+race.held.name+"'s "+race.held.second.what+" to wait or end", func() (bool, bool) {
+		if len(heldSecond) == 1 {
 			return true, true
 		}
 		var waits bool
-		if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = $1 and not granted)`, priorityPID).Scan(&waits); err != nil {
-			t.Fatalf("read whether the priority write waits: %v", err)
+		if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = $1 and not granted)`, heldPID).Scan(&waits); err != nil {
+			t.Fatalf("read whether the %s waits: %v", race.held.name, err)
 		}
 		return waits, waits
 	})
 
 	start := time.Now()
-	_, err := issueWrite.Exec(ctx, appendAdvances, "PMLO-2", "lock-order-b")
+	_, err := otherWrite.Exec(ctx, race.other.second.sql, race.other.second.arguments...)
 	if err == nil {
-		err = issueWrite.Commit(ctx)
+		err = otherWrite.Commit(ctx)
 	}
-	issueTuple := step{time.Since(start), err}
+	otherSecond := step{time.Since(start), err}
 
-	attempts := testwait.Receive(t, "the priority_members migrations to end", migrated)
-	priority := testwait.Receive(t, "the priority write to commit", priorityEvent)
+	attempts := testwait.Receive(t, "the "+race.projection+" migrations to end", migrated)
+	held := testwait.Receive(t, "the "+race.held.name+" to commit", heldSecond)
 
 	applied := 0
 	for _, a := range attempts {
@@ -421,15 +497,15 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 			t.Errorf("apply %s beside the two writes: %v", a.name, a.err)
 		}
 	}
-	if applied != len(priorityMembersMigrationFiles) {
-		t.Errorf("%d of the %d priority_members migrations applied", applied, len(priorityMembersMigrationFiles))
+	if applied != race.count {
+		t.Errorf("%d of the %d %s migrations applied", applied, race.count, race.projection)
 	}
 	for _, w := range []struct {
 		name string
 		step
 	}{
-		{"the priority write's event and commit", priority},
-		{"the issue write's tuple and commit", issueTuple},
+		{"the " + race.held.name + "'s " + race.held.second.what + " and commit", held},
+		{"the " + race.other.name + "'s " + race.other.second.what + " and commit", otherSecond},
 	} {
 		var pgErr *pgconn.PgError
 		switch {
