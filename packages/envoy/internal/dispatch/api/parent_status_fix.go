@@ -263,11 +263,12 @@ func parentStatusFixSteps(issues []ruleIssue) []parentStatusFixStep {
 // of its own that writes nothing, takes the owner locks of every step's issue and of each step's
 // current and new parent in one store.LockOwners call, reads the plan again under them, and checks
 // the whole plan as Dispatch's system actor writes it (refuseIssueWritePlan), with the rule on: a
-// plan that breaks the rule is refused before any step writes. A plan whose issues moved between
-// the two reads, so that it needs a lock the transaction does not hold, starts over with what the
-// second read found, as planStatusChange does, and a plan that moves at every attempt is refused
-// with nothing applied. The transaction rolls back before the first step, and each step takes
-// its own locks in its own transaction.
+// plan that breaks the rule is refused before any step writes, and so is a plan whose unlink a
+// check of its merge orders refuses (refuseUnenforcedUnlinksOfFix). A plan whose issues moved
+// between the two reads, so that it needs a lock the transaction does not hold, starts over with
+// what the second read found, as planStatusChange does, and a plan that moves at every attempt is
+// refused with nothing applied. The transaction rolls back before the first step, and each step
+// takes its own locks in its own transaction.
 func (s *server) planParentStatusFix(ctx context.Context) ([]parentStatusFixStep, error) {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -334,7 +335,59 @@ func (s *server) planParentStatusFixUnderLocks(ctx context.Context, steps []pare
 	if conflict != nil {
 		return nil, false, fmt.Errorf("the plan of the parent status fix breaks the rule it fixes, so nothing was applied: %w", conflict)
 	}
+	// The check of a move's merge orders that each unlink's writeIssue runs (refuseUnenforcedMove),
+	// for every unlink of the plan under the plan's locks and before any step writes, so a fix
+	// whose later unlink the check refuses writes no earlier step and no record either
+	// (refuseUnenforcedUnlinksOfFix). The fix's other steps move a not-started issue to in_progress
+	// (parentStatusFixSteps), so the fix reopens no closed issue and judges no reopen. Each step's
+	// writeIssue checks again under its own locks.
+	if err := s.refuseUnenforcedUnlinksOfFix(ctx, tx, issues, again); err != nil {
+		return nil, false, fmt.Errorf("the parent status fix applied nothing: %w", err)
+	}
 	return again, true, nil
+}
+
+// refuseUnenforcedUnlinksOfFix refuses the unlinks of steps, the fix's plan over issues, every
+// issue of the database, where one carries an open issue holding a merge order to another
+// repository whose window does not enforce it (refuseUnenforcedUnlink). The unlinks from one done
+// parent are judged together, in the order of the steps: each unlinked issue and every issue under
+// it over issues, with the walk of each repository stopping at that parent.
+func (s *server) refuseUnenforcedUnlinksOfFix(ctx context.Context, tx pgx.Tx, issues []ruleIssue, steps []parentStatusFixStep) error {
+	children := make(map[string][]string, len(issues))
+	for _, issue := range issues {
+		if issue.parent != nil {
+			children[*issue.parent] = append(children[*issue.parent], issue.key)
+		}
+	}
+	var parents []string
+	carried := map[string][]string{}
+	reached := map[string]map[string]bool{}
+	for _, step := range steps {
+		if !step.reparent {
+			continue
+		}
+		if reached[step.names] == nil {
+			parents = append(parents, step.names)
+			reached[step.names] = map[string]bool{}
+		}
+		// Each issue once, so a cycle of links ends the walk.
+		for walk := []string{step.key}; len(walk) > 0; {
+			key := walk[len(walk)-1]
+			walk = walk[:len(walk)-1]
+			if reached[step.names][key] {
+				continue
+			}
+			reached[step.names][key] = true
+			carried[step.names] = append(carried[step.names], key)
+			walk = append(walk, children[key]...)
+		}
+	}
+	for _, parent := range parents {
+		if err := s.refuseUnenforcedUnlink(ctx, tx, parent, carried[parent]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // call is the write of the step through the PATCH's write core, as Dispatch's system actor, with

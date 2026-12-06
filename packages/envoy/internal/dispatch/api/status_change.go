@@ -399,6 +399,24 @@ func (read statusChangeRead) leftOut(hidden func(key string) bool) map[string]bo
 	return out
 }
 
+// subtreesOf is the key of each issue of roots, children of the issue the call names, and of every
+// issue under one of them over read's descendants, nearest first: the issues that the unlinks of
+// roots carry with them.
+func (read statusChangeRead) subtreesOf(roots []string) []string {
+	carried := make(map[string]bool, len(read.descendants))
+	for _, root := range roots {
+		carried[root] = true
+	}
+	keys := make([]string, 0, len(read.descendants))
+	for _, descendant := range read.descendants {
+		if carried[descendant.Key] || carried[descendant.Parent] {
+			carried[descendant.Key] = true
+			keys = append(keys, descendant.Key)
+		}
+	}
+	return keys
+}
+
 // planStatusChange is the plan of change on the issue key, checked under its owner locks before
 // any step writes. It reads the plan with plain reads, then, in a transaction of its own that
 // writes nothing, takes the owner locks of every step's issue and of each step's current and
@@ -413,11 +431,12 @@ func (read statusChangeRead) leftOut(hidden func(key string) bool) map[string]bo
 // plan each step whose issue is in a private project that the credential does not name, and each
 // step whose issue the cascade reaches only through such an issue: a descendant below it, or an
 // ancestor above it (statusChangeRead.leftOut). Then it checks the whole plan
-// (refuseIssueWritePlan). A plan whose issues moved between the two reads, so that it needs a lock
-// the transaction does not hold, starts over with what the second read found, as
-// lockPatchOwnersAndParent does, and a plan that moves at every attempt is 409 PARENT_CONTENDED
-// with nothing applied. The transaction rolls back before the first step, and each step takes its
-// own locks in its own transaction.
+// (refuseIssueWritePlan), who writes each step's issue (refuseSpecWriterOfIssueWrite) and the
+// merge orders its steps reopen or move (refuseUnenforcedReopensOf, refuseUnenforcedUnlink). A
+// plan whose issues moved between the two reads, so that it needs a lock the transaction does not
+// hold, starts over with what the second read found, as lockPatchOwnersAndParent does, and a plan
+// that moves at every attempt is 409 PARENT_CONTENDED with nothing applied. The transaction rolls
+// back before the first step, and each step takes its own locks in its own transaction.
 //
 // resumed is the recovery point of an earlier attempt that this attempt resumes, nil for a first
 // attempt: it changes the fence, the gate and the plan as planStatusChangeUnderLocks says.
@@ -565,6 +584,32 @@ func (s *server) planStatusChangeUnderLocks(
 	specWriter := writer.specWriter()
 	for _, step := range writes.steps {
 		if err := refuseSpecWriterOfIssueWrite(ctx, tx, specWriter, step); err != nil {
+			return statusChangePlan{}, nil, err
+		}
+	}
+	// The checks of a merge order that a step's writeIssue runs (merge_order.go), for every step
+	// of the plan under the plan's locks and before any step writes, so a call whose later step a
+	// check refuses writes no earlier step either, and its dry run is refused too. A step that
+	// reopens a closed issue, from done to another status since only done closes an issue, is the
+	// reopen of the issue the call names or of an ancestor that include_parent moves, and its
+	// order is judged again (refuseUnenforcedReopensOf). The unlinks of unlink_children carry each
+	// child, and the issues under it that take their repository from the issue the call names or
+	// from above it, to another repository (refuseUnenforcedUnlink). Each step's writeIssue checks
+	// again under its own locks.
+	var reopened, unlinked []string
+	for _, step := range writes.steps {
+		switch {
+		case step.reparent:
+			unlinked = append(unlinked, step.key)
+		case step.statusBefore == "done" && step.statusAfter != nil && *step.statusAfter != "done":
+			reopened = append(reopened, step.key)
+		}
+	}
+	if err := s.refuseUnenforcedReopensOf(ctx, tx, reopened); err != nil {
+		return statusChangePlan{}, nil, err
+	}
+	if len(unlinked) > 0 {
+		if err := s.refuseUnenforcedUnlink(ctx, tx, key, again.subtreesOf(unlinked)); err != nil {
 			return statusChangePlan{}, nil, err
 		}
 	}

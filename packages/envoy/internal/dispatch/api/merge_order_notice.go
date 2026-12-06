@@ -163,10 +163,10 @@ func mergeOrderNoticeMoot(ctx context.Context, q queryer, dependent string) (str
 
 // mergeOrderNoticeSession is the session a notice on dependent goes to: the closest architect of
 // the dependent or of an issue above it, else the session that holds its claim; "" for neither.
-// The architect is the dependent's as owningArchitectSQL decides it: the chain is issueChainSQL's
-// from the dependent's own row, which stays in the dependent's project and stops at parentDepthCap
-// links, so the architect of an issue of another project is told nothing of the dependent, and a
-// holder counts only where a daemon's own token published it (daemon_proven).
+// The architect is the dependent's: the chain is issueChainSQL's from the dependent's own row,
+// which stays in the dependent's project and stops at parentDepthCap links, so the architect of an
+// issue of another project is told nothing of the dependent, and a holder counts only where a
+// daemon's own token published it (daemon_proven).
 func mergeOrderNoticeSession(ctx context.Context, q queryer, dependent string) (string, error) {
 	var session string
 	err := q.QueryRow(ctx, `

@@ -20,8 +20,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // mergeOrderRepo is the repository every merge-order rig's issues resolve to, and the one its
@@ -66,6 +68,9 @@ type mergeOrderRig struct {
 	handler  http.Handler
 	database *store.Store
 	rules    *mergeOrderRules
+	// deps is the server's, from which a test builds a handler on a connection of its own
+	// (oneConnectionHandler) to watch one request's lock wait.
+	deps Deps
 }
 
 func newMergeOrderRig(t *testing.T, repos ...string) mergeOrderRig {
@@ -84,8 +89,8 @@ func newMergeOrderRigOn(t *testing.T, rules *mergeOrderRules, repos ...string) m
 	if rules != nil {
 		options.mergeWindowRules, options.mergeWindowTrunks = rules, rules
 	}
-	handler, database, _ := newTestServer(t, options)
-	rig := mergeOrderRig{handler: handler, database: database, rules: rules}
+	handler, database, deps := newTestServer(t, options)
+	rig := mergeOrderRig{handler: handler, database: database, rules: rules, deps: deps}
 	for _, project := range []string{"CORE", "SIDE"} {
 		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 			"key": project, "name": project,
@@ -570,8 +575,7 @@ func TestMergeOrderRequiresEnforcedWindow(t *testing.T) {
 // it, since a closed issue merges nothing more. The order must not come back to life there: once
 // the holder is open again, by whatever write, it must not hold a merge order in a repository that
 // DISPATCH_MERGE_WINDOW_REPOS does not name, where no window enforces the order and none reports
-// it. Either the move or the reopen is refused, or the reopened issue holds no order; this test
-// reads only the state the writes leave.
+// it.
 func TestMergeOrderDoesNotReturnToLifeOutsideTheWindow(t *testing.T) {
 	t.Parallel()
 	// liveOutside fails the test when key is open, resolves to acme/elsewhere and holds a merge
@@ -757,18 +761,19 @@ func TestMergeOrderDoesNotReturnToLifeOutsideTheWindow(t *testing.T) {
 		if err := lockDeploymentIssueDependencies(context.Background(), gate); err != nil {
 			t.Fatal(err)
 		}
+		// The reopen runs on a connection of its own, and the test goes on once that backend is
+		// queued behind the held lock: a count of every backend queued behind it would also take
+		// another session's wait.
+		handler, pid := oneConnectionHandler(t, rig.deps)
 		request := newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+holder.Key, map[string]any{"status": "todo"}, "alice")
 		answers := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			response := httptest.NewRecorder()
-			rig.handler.ServeHTTP(response, request)
+			handler.ServeHTTP(response, request)
 			answers <- response
 		}()
-		waitForDatabaseLocks(t, gate, 1)
-		select {
-		case response := <-answers:
-			t.Fatalf("the reopen was answered while the dependency lock was held: status=%d body=%s", response.Code, response.Body.String())
-		default:
+		if response, early := storetest.WaitForQueuedBehind(t, gate, pid, answers); early {
+			t.Fatalf("the reopen was answered before it queued behind the dependency lock: status=%d body=%s", response.Code, response.Body.String())
 		}
 		if err := gate.Commit(context.Background()); err != nil {
 			t.Fatal(err)
@@ -793,14 +798,21 @@ func TestMergeOrderDoesNotReturnToLifeOutsideTheWindow(t *testing.T) {
 		if err := lockPatchOwners(context.Background(), gate, holder.Key); err != nil {
 			t.Fatal(err)
 		}
+		// The reopen's read before any lock must see the issue open, so the test closes it only
+		// once the reopen's own backend is queued behind the owner lock, after that read: a count of
+		// every backend queued behind the lock would also take another session's wait, and a close
+		// before the read would make the reopen take the dependency lock.
+		handler, pid := oneConnectionHandler(t, rig.deps)
 		request := newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+holder.Key, map[string]any{"status": "todo"}, "alice")
 		answers := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			response := httptest.NewRecorder()
-			rig.handler.ServeHTTP(response, request)
+			handler.ServeHTTP(response, request)
 			answers <- response
 		}()
-		waitForDatabaseLocks(t, gate, 1)
+		if response, early := storetest.WaitForQueuedBehind(t, gate, pid, answers); early {
+			t.Fatalf("the reopen was answered before it queued behind the owner lock: status=%d body=%s", response.Code, response.Body.String())
+		}
 		if _, err := gate.Exec(context.Background(), `update issues set status = 'done', closed_at = now() where key = $1`, holder.Key); err != nil {
 			t.Fatalf("close %s under its owner lock: %v", holder.Key, err)
 		}
@@ -813,6 +825,297 @@ func TestMergeOrderDoesNotReturnToLifeOutsideTheWindow(t *testing.T) {
 		}
 		if read := rig.read(t, holder.Key); !slices.Equal(read.MergeAfter, []string{predecessor.Key}) {
 			t.Fatalf("after the refused reopen %s has %s, want merge_after=[%s]", holder.Key, read.both(), predecessor.Key)
+		}
+	})
+
+	// Every write that can reopen a closed holder of an order, or move an open one, judges the
+	// order before it writes any issue, so a refusal leaves every issue of the write as it stood,
+	// and a status change's dry run is refused the same way. standing is an issue as standings
+	// reads it: its status, its parent ("no parent" for none) and its merge order.
+	standing := func(status, parent string, order ...string) string {
+		return fmt.Sprintf("%s under %s with merge_after=%v", status, parent, order)
+	}
+	// standings reads each issue of keys as the issue read answers it, by key.
+	standings := func(t *testing.T, rig mergeOrderRig, keys ...string) map[string]string {
+		t.Helper()
+		read := make(map[string]string, len(keys))
+		for _, key := range keys {
+			response := rig.send(t, http.MethodGet, "/api/v1/issues/"+key, nil)
+			var issue struct {
+				Status     string   `json:"status"`
+				Parent     *string  `json:"parent"`
+				MergeAfter []string `json:"merge_after"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &issue); response.Code != http.StatusOK || err != nil {
+				t.Fatalf("read %s: status=%d %v body=%s", key, response.Code, err, response.Body.String())
+			}
+			read[key] = standing(issue.Status, fixParentName(issue.Parent), issue.MergeAfter...)
+		}
+		return read
+	}
+	// requireStandings fails t unless each issue of want stands as want holds it.
+	requireStandings := func(t *testing.T, rig mergeOrderRig, after string, want map[string]string) {
+		t.Helper()
+		for key, wanted := range want {
+			if got := standings(t, rig, key)[key]; got != wanted {
+				t.Errorf("after %s, %s is %s, want %s", after, key, got, wanted)
+			}
+		}
+	}
+	// refusedOrder fails t unless response is a 409 MERGE_ORDER_UNAVAILABLE that names each of
+	// named.
+	refusedOrder := func(t *testing.T, what string, response *httptest.ResponseRecorder, named ...string) {
+		t.Helper()
+		refusedWithCode(t, what, response, http.StatusConflict, "MERGE_ORDER_UNAVAILABLE")
+		for _, name := range named {
+			if !strings.Contains(response.Body.String(), name) {
+				t.Fatalf("%s: the refusal %s does not name %q", what, response.Body.String(), name)
+			}
+		}
+	}
+	// refusedBeforeAnyStep is refusedOrder for a status change, whose refusal lists no step that
+	// committed before it.
+	refusedBeforeAnyStep := func(t *testing.T, what string, response *httptest.ResponseRecorder, named ...string) {
+		t.Helper()
+		refusedOrder(t, what, response, named...)
+		if !strings.Contains(response.Body.String(), `"changed":[]`) {
+			t.Fatalf("%s: the refusal %s lists steps that committed before it, want changed []", what, response.Body.String())
+		}
+	}
+	// reopenRefusal is what the refusal of holder's reopen names: the issue, its order and the
+	// clear that answers the refusal.
+	reopenRefusal := func(holder, predecessor mergeOrderIssue) []string {
+		return []string{holder.Key + " cannot reopen", predecessor.Key, "merge_after: []"}
+	}
+	changeStatus := func(t *testing.T, rig mergeOrderRig, key string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.send(t, http.MethodPost, "/api/v1/issues/"+key+"/status-change", body)
+	}
+	// closedTreeElsewhere files in SIDE a parent holding no order and a child of it holding one,
+	// closes the child and then the parent, and moves SIDE's default repository to acme/elsewhere,
+	// which the rig's window does not name. It answers the predecessor, the parent and the child.
+	closedTreeElsewhere := func(t *testing.T, rig mergeOrderRig) (predecessor, parent, child mergeOrderIssue) {
+		t.Helper()
+		predecessor = rig.create(t, "CORE", "Predecessor", nil)
+		parent = rig.create(t, "SIDE", "A parent holding no order", nil)
+		child = rig.create(t, "SIDE", "A child holding an order", map[string]any{
+			"parent": parent.Key, "merge_after": []string{predecessor.Key},
+		})
+		closeIssue(t, rig.handler, child.Key)
+		closeIssue(t, rig.handler, parent.Key)
+		if response := rig.send(t, http.MethodPut, "/api/v1/projects/SIDE/default-repository", map[string]any{"repo": "acme/elsewhere"}); response.Code != http.StatusOK {
+			t.Fatalf("a change of SIDE's default under the done parent and child: status=%d body=%s", response.Code, response.Body.String())
+		}
+		return predecessor, parent, child
+	}
+
+	t.Run("a move of its parent, then a reopen through the v2 PATCH, which is refused and changes nothing", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		predecessor, holder := closedElsewhere(t, rig)
+		before := standings(t, rig, holder.Key)
+		refusedOrder(t, "a v2 reopen of the holder in acme/elsewhere", rig.send(t, http.MethodPatch, "/api/v2/issues/"+holder.Key, map[string]any{
+			"status": "todo",
+		}), reopenRefusal(holder, predecessor)...)
+		requireStandings(t, rig, "the refused v2 reopen", before)
+	})
+
+	t.Run("a move of its parent, then a status change with no option, which is refused, its dry run too, and changes nothing", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		predecessor, holder := closedElsewhere(t, rig)
+		before := standings(t, rig, holder.Key)
+		for _, dryRun := range []bool{true, false} {
+			refusedBeforeAnyStep(t, fmt.Sprintf("a status change reopening the holder (dry_run %t)", dryRun), changeStatus(t, rig, holder.Key, map[string]any{
+				"status": "todo", "dry_run": dryRun,
+			}), reopenRefusal(holder, predecessor)...)
+		}
+		requireStandings(t, rig, "the refused status changes", before)
+	})
+
+	// The reopen of an ancestor with include_parent comes before the reopen of the issue the call
+	// names, each in a write of its own, and the issue's order refuses the whole call.
+	t.Run("a change of the project's default, then a status change with include_parent, which is refused, its dry run too, and changes nothing", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		predecessor, parent, child := closedTreeElsewhere(t, rig)
+		before := standings(t, rig, parent.Key, child.Key)
+		for _, dryRun := range []bool{true, false} {
+			refusedBeforeAnyStep(t, fmt.Sprintf("a status change reopening the child and its parent (dry_run %t)", dryRun), changeStatus(t, rig, child.Key, map[string]any{
+				"status": "in_progress", "include_parent": true, "dry_run": dryRun,
+			}), reopenRefusal(child, predecessor)...)
+		}
+		requireStandings(t, rig, "the refused status changes", before)
+	})
+
+	t.Run("a change of the project's default, then the v2 status change with include_parent, which is refused and changes nothing", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		predecessor, parent, child := closedTreeElsewhere(t, rig)
+		before := standings(t, rig, parent.Key, child.Key)
+		refusedBeforeAnyStep(t, "a v2 status change reopening the child and its parent", rig.send(t, http.MethodPatch, "/api/v2/issues/"+child.Key, map[string]any{
+			"status": "in_progress", "include_parent": true,
+		}), reopenRefusal(child, predecessor)...)
+		requireStandings(t, rig, "the refused v2 status change", before)
+	})
+
+	// The refusal's remedy for a status change: a write of its own that clears the order, then the
+	// same call again, which reopens the parent and the child.
+	t.Run("a change of the project's default, then a clear of the order, then a status change with include_parent", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		_, parent, child := closedTreeElsewhere(t, rig)
+		if response := rig.patch(t, child.Key, map[string]any{"merge_after": []string{}}); response.Code != http.StatusOK {
+			t.Fatalf("a clear of the done child's order: status=%d body=%s", response.Code, response.Body.String())
+		}
+		if response := changeStatus(t, rig, child.Key, map[string]any{"status": "in_progress", "include_parent": true}); response.Code != http.StatusOK {
+			t.Fatalf("a status change reopening the child whose order was cleared, and its parent: status=%d body=%s", response.Code, response.Body.String())
+		}
+		requireStandings(t, rig, "the clear and the status change", map[string]string{
+			parent.Key: standing("in_progress", "no parent"),
+			child.Key:  standing("in_progress", parent.Key),
+		})
+		liveOutside(t, rig, child.Key, "a close, a change of its project's default to acme/elsewhere, a clear of its order and a status change")
+	})
+
+	// include_children out of work moves the open issues under the issue the call names before
+	// the issue itself, so the named issue's reopen refuses the moves before it too.
+	t.Run("a move of its parent, then a status change with include_children, which is refused, its dry run too, and changes nothing", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		predecessor := rig.create(t, "CORE", "Predecessor", nil)
+		parent := rig.create(t, "CORE", "An open parent", nil)
+		holder := rig.create(t, "CORE", "A child holding an order", map[string]any{
+			"parent": parent.Key, "merge_after": []string{predecessor.Key},
+		})
+		running := rig.create(t, "CORE", "An open child of the holder", map[string]any{"parent": holder.Key})
+		if response := rig.patch(t, running.Key, map[string]any{"status": "in_progress"}); response.Code != http.StatusOK {
+			t.Fatalf("start the holder's child: status=%d body=%s", response.Code, response.Body.String())
+		}
+		closeIssue(t, rig.handler, holder.Key)
+		if response := rig.patch(t, parent.Key, map[string]any{"repo": "acme/elsewhere"}); response.Code != http.StatusOK {
+			t.Fatalf("a move of the open parent above the done holder: status=%d body=%s", response.Code, response.Body.String())
+		}
+		before := standings(t, rig, holder.Key, running.Key)
+		for _, dryRun := range []bool{true, false} {
+			refusedBeforeAnyStep(t, fmt.Sprintf("a status change reopening the holder and moving its child (dry_run %t)", dryRun), changeStatus(t, rig, holder.Key, map[string]any{
+				"status": "backlog", "include_children": true, "dry_run": dryRun,
+			}), reopenRefusal(holder, predecessor)...)
+		}
+		requireStandings(t, rig, "the refused status changes", before)
+	})
+
+	// include_children moves no done issue, so a done child's order, which no window enforces any
+	// more, refuses nothing, and the child stays done with it.
+	t.Run("a move of the issue above a done holder, then a status change of that issue into work with include_children", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		predecessor := rig.create(t, "CORE", "Predecessor", nil)
+		parent := rig.create(t, "CORE", "An open parent", nil)
+		holder := rig.create(t, "CORE", "A child holding an order", map[string]any{
+			"parent": parent.Key, "merge_after": []string{predecessor.Key},
+		})
+		closeIssue(t, rig.handler, holder.Key)
+		if response := rig.patch(t, parent.Key, map[string]any{"repo": "acme/elsewhere"}); response.Code != http.StatusOK {
+			t.Fatalf("a move of the open parent above the done holder: status=%d body=%s", response.Code, response.Body.String())
+		}
+		for _, dryRun := range []bool{true, false} {
+			response := changeStatus(t, rig, parent.Key, map[string]any{
+				"status": "in_progress", "include_children": true, "dry_run": dryRun,
+			})
+			var answer struct {
+				Changed []struct {
+					Key string `json:"key"`
+				} `json:"changed"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &answer); response.Code != http.StatusOK || err != nil {
+				t.Fatalf("a status change of the parent into work with include_children (dry_run %t): status=%d %v body=%s, want 200",
+					dryRun, response.Code, err, response.Body.String())
+			}
+			for _, entry := range answer.Changed {
+				if entry.Key != parent.Key {
+					t.Fatalf("a status change of the parent into work with include_children (dry_run %t) changed %s, want only %s: %s",
+						dryRun, entry.Key, parent.Key, response.Body.String())
+				}
+			}
+		}
+		requireStandings(t, rig, "the status change into work", map[string]string{
+			parent.Key: standing("in_progress", "no parent"),
+			holder.Key: standing("done", parent.Key, predecessor.Key),
+		})
+	})
+
+	// unlink_children makes each open child a root, and a child that took its repository from the
+	// issue the call names takes its project's default then. One unlinked child's order refuses
+	// the whole call, the unlinks before it included.
+	t.Run("a status change with unlink_children that carries a holder out of the window, which is refused, its dry run too, and changes nothing", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t, mergeOrderRepo, "acme/elsewhere")
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		if response := rig.send(t, http.MethodPut, "/api/v1/projects/SIDE/default-repository", map[string]any{"repo": "acme/elsewhere"}); response.Code != http.StatusOK {
+			t.Fatalf("a change of SIDE's default: status=%d body=%s", response.Code, response.Body.String())
+		}
+		predecessor := rig.create(t, "CORE", "Predecessor", nil)
+		named := rig.create(t, "SIDE", "A parent in the window's repository", map[string]any{"repo": mergeOrderRepo})
+		plain := rig.create(t, "SIDE", "A child holding no order", map[string]any{"parent": named.Key})
+		ordered := rig.create(t, "SIDE", "A child holding an order", map[string]any{
+			"parent": named.Key, "merge_after": []string{predecessor.Key},
+		})
+		before := standings(t, rig, named.Key, plain.Key, ordered.Key)
+		for _, dryRun := range []bool{true, false} {
+			refusedBeforeAnyStep(t, fmt.Sprintf("a close of the parent unlinking its children (dry_run %t)", dryRun), changeStatus(t, rig, named.Key, map[string]any{
+				"status": "done", "unlink_children": true, "dry_run": dryRun,
+			}), ordered.Key+" cannot hold a merge order", "acme/elsewhere")
+		}
+		requireStandings(t, rig, "the refused status changes", before)
+		requireStandings(t, rig, "the refused status changes", map[string]string{
+			named.Key:   standing("triage", "no parent"),
+			plain.Key:   standing("triage", named.Key),
+			ordered.Key: standing("triage", named.Key, predecessor.Key),
+		})
+	})
+
+	// R25's fix unlinks each open issue from its done parent, at boot, each in a write of its own.
+	// One unlink's order refuses the whole fix before its first write: it writes no step and no
+	// record, and its earlier unlink, of a pair whose child holds no order, stands as it was.
+	t.Run("the parent status fix whose unlink carries a holder out of the window, which is refused and changes nothing", func(t *testing.T) {
+		t.Parallel()
+		repos := []string{mergeOrderRepo, "acme/elsewhere"}
+		rig := newMergeOrderRig(t, repos...)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		if response := rig.send(t, http.MethodPut, "/api/v1/projects/SIDE/default-repository", map[string]any{"repo": "acme/elsewhere"}); response.Code != http.StatusOK {
+			t.Fatalf("a change of SIDE's default: status=%d body=%s", response.Code, response.Body.String())
+		}
+		predecessor := rig.create(t, "CORE", "Predecessor", nil)
+		// The fix's unlinks run in key order, so this pair's comes first.
+		first := rig.create(t, "SIDE", "A done parent of an open child holding no order", nil)
+		plain := rig.create(t, "SIDE", "An open child holding no order", map[string]any{"parent": first.Key})
+		parent := rig.create(t, "SIDE", "A done parent in the window's repository", map[string]any{"repo": mergeOrderRepo})
+		ordered := rig.create(t, "SIDE", "An open child holding an order", map[string]any{
+			"parent": parent.Key, "merge_after": []string{predecessor.Key},
+		})
+		closeIssue(t, rig.handler, first.Key)
+		closeIssue(t, rig.handler, parent.Key)
+		before := standings(t, rig, first.Key, plain.Key, parent.Key, ordered.Key)
+		// A second process's boot on the rig's database, with the rig's merge window.
+		_, _, deps := newTestServer(t, testServerOptions{
+			store: rig.database, mergeWindowRepos: repos, mergeWindowRules: rig.rules, mergeWindowTrunks: rig.rules,
+		})
+		_, err := RunParentStatusFixAtBoot(t.Context(), deps, storetest.Leases(t, rig.database.Pool), true)
+		var refusal *apiError
+		if !errors.As(err, &refusal) || refusal.code != apicode.MergeOrderUnavailable || !strings.Contains(err.Error(), ordered.Key+" cannot hold a merge order") {
+			t.Fatalf("the fix answered %v, want the refusal MERGE_ORDER_UNAVAILABLE of %s's order", err, ordered.Key)
+		}
+		requireStandings(t, rig, "the refused fix", before)
+		if recorded, err := parentStatusFixRecorded(context.Background(), rig.database.Pool); err != nil || recorded {
+			t.Fatalf("after the refused fix the record of the fix exists=%t (%v), want none", recorded, err)
 		}
 	})
 }
