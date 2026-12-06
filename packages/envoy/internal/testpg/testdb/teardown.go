@@ -27,9 +27,6 @@ const (
 	teardownUnbounded = 5 * time.Minute
 )
 
-// TeardownDeadline is when a test binary's teardown gives up, for a binary whose tests began at
-// started: TeardownGrace past the -timeout, counted from started, and teardownUnbounded from now
-// under -timeout 0.
 func TeardownDeadline(started time.Time) time.Time {
 	if timeoutFlag := flag.Lookup("test.timeout"); timeoutFlag != nil {
 		if timeout, ok := timeoutFlag.Value.(flag.Getter).Get().(time.Duration); ok && timeout > 0 {
@@ -93,7 +90,6 @@ func WaitingOn(adminURL string, statements ...string) string {
 	return fmt.Sprintf("the drops: %s; the server's other client backends: %s", listOrNone(drops), listOrNone(others))
 }
 
-// waitingOnBound bounds WaitingOn's read of pg_stat_activity.
 const waitingOnBound = 10 * time.Second
 
 func listOrNone(lines []string) string {

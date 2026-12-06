@@ -32,6 +32,11 @@ Extends docs/solutions/testing/an-embedded-postgres-from-the-zonky-jar-runs-the-
   server's refusal of invalid UTF-8 (`internal/ompsessions`: `Import` of `{0xff, 0xfe}` and a NUL
   byte must fail with `invalid byte sequence` and write no row) then fails for the environment,
   and would pass for the wrong reason on a branch that broke the refusal.
+- In such a cluster every Dispatch test on `storetest.Open`'s template, or one that migrates
+  through `20261130131125_pull_request_texts`, fails, whatever it tests: that migration's guard
+  refuses a database that is not `UTF8` with `dispatch: database <name> has encoding SQL_ASCII,
+  and the attribution of a pull request needs UTF8`, and the template is migrated through it.
+  Make the cluster with `-E UTF8` before you run any Dispatch test.
 - A lane that fails in the pod on an encoding error is checked against `initdb.log`'s
   `The default database encoding has accordingly been set to` line before it is reported as the
   branch's.

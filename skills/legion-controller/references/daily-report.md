@@ -5,7 +5,7 @@ Read this on your first turn of each UTC day.
 ## Find the report issue
 
 Use the issue the deployment instructions name for Legion's reports, else the project's `Legion daily report` (`dispatch search --query '"Legion daily report"' --project <PROJECT>`).
-When none exists, create it once, the one issue you file unasked, and park it in `icebox`: it holds no work and never carries the `legion` label.
+When none exists, create it once, the one issue you file unasked, and park it in `icebox` with `set_status`, at its `sequence` (`skill://legion-controller/references/session.md#sequence`): it holds no work and never carries the `legion` label.
 Assign it to the person who answers for the project (the deployment instructions name them, else the owner `dispatch whoami` names);
 with nobody known, leave out `--assignee`.
 
@@ -15,13 +15,13 @@ dispatch issue --project <PROJECT> --title 'Legion daily report' --assignee '<em
 
 Legion's controller posts one message here each day: what Legion finished, what it closed without a change and why, and what is running. Legion's agents also post here the evidence of each clear defect they found, which the controller files for Legion. This issue is not work, so it carries no `legion` label and stays in icebox.
 EOF
-legion({ op: "set_status", issue: "<report KEY>", status: "icebox" })
+legion({ op: "set_status", issue: "<report KEY>", status: "icebox", sequence: <its last_seq> })
 ```
 
 ## When
 
 After the turn's own work, read the report issue.
-When it reads `Status: done`, reopen it with `set_status` to `icebox` and say so in the day's report.
+When it reads `Status: done`, reopen it with `set_status` to `icebox`, at its `sequence` (`skill://legion-controller/references/session.md#sequence`), and say so in the day's report.
 Post when its `Events:` show no `message.created` from today.
 
 ## What
@@ -45,7 +45,7 @@ A day with nothing finished says so in one sentence; when the lists do not fit, 
   say of each whose `waitingLine.kind` is `waiting_on_issue` that it holds no slot while it waits, nothing of its work stopped, and it takes one again by itself.
 
 - **What nothing starts.**
-  The most recent tick's `held` list grouped by `reason`, each group's count, issues and `heldBy`, and what ends it (`skill://legion-controller/references/admission.md`);
+  The most recent tick's `held` list grouped by `reason`, each group's count, issues and `heldBy`, and what ends it (`skill://legion-controller/references/held.md`);
   an `unclassified` issue with its `phase` and `status`; each `task_stopped` issue with its `heldFrom`.
 
 - **Phase workers nothing will prompt.**
@@ -73,7 +73,7 @@ A day with nothing finished says so in one sentence; when the lists do not fit, 
 - **Operations you lack.**
   Each operation of yours you did not run (a `can-i` answer of no, a failed `kubectl`, no daemon label, no or several daemon pods, an `agent-secrets` denial), with the work, the read and its answer;
   each Slack reply that Slack refused or that the broker granted no token for;
-  and each re-run or mention reply GitHub refused (curl's exit 22), with the status curl printed.
+  and each re-run or mention reply your `gh` had refused, with GitHub's answer, a refusal for a permission named as a missing grant of the auth shim.
   Only a person or the operator fixes these: ask no other session to do any of them.
 
 - **The week** (first report of each UTC week only):

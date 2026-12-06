@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -60,7 +61,7 @@ import (
 // answer asks Legion to run it.
 
 // specWriterArchitectRole is the role whose sessions write the spec and the Verification document
-// of an issue Legion runs: the first role of legionagents.Roles.
+// of an issue Legion runs: the first role of legionclaim.Roles.
 const specWriterArchitectRole = "architect"
 
 // specDocumentName and verificationDocumentName are the names the check gives an issue's spec and
@@ -576,11 +577,11 @@ func refuseSpecWriterOfIssueWrite(ctx context.Context, tx pgx.Tx, writer specWri
 }
 
 // labelledIssuesSQL keeps, of the issues $1, those whose own labels carry the label legion
-// (legionLabelSQL), in the order of $1: the labelled issues of a moved subtree, in the order of the
+// (legion.LabelSQL), in the order of $1: the labelled issues of a moved subtree, in the order of the
 // descendant walk (refuseSpecWriterOfMovedSubtree).
 const labelledIssuesSQL = `
 	select i.key from unnest($1::text[]) with ordinality as k(key, ord) join issues i on i.key = k.key
-	where exists (select 1 from unnest(i.labels) as label where ` + legionLabelSQL + `)
+	where exists (select 1 from unnest(i.labels) as label where ` + legion.LabelSQL + `)
 	order by k.ord`
 
 // refuseSpecWriterOfMovedSubtree is the check of writer's move of the issue key, of project,

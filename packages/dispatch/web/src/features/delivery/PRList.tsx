@@ -19,20 +19,23 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
+import { inlineWarningText, successText, surfaceMutedHoverBg } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  inlineWarningText,
   linkText,
-  successText,
   surfaceBg,
   surfaceMutedBg,
-  surfaceMutedHoverBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useKeymapScope } from "../shell/keymap";
-import { type ColorFacet, colorKeyFor, PLACEHOLDER_COLOR } from "./lib/colorScale";
+import {
+  type ColorFacet,
+  colorKeyFor,
+  PLACEHOLDER_COLOR,
+  type SeriesToken,
+} from "./lib/colorScale";
 import {
   DEPLOYED_LABELS,
   type DeployedFacet,
@@ -43,11 +46,11 @@ import {
   REWORK_LABELS,
   type ReworkFacet,
 } from "./lib/facets";
+import { formatMinutes } from "./lib/format";
 import { parentAgentLabel } from "./lib/parentAgent";
 import {
   buildPRListRows,
   compareIssueSort,
-  formatMinutes,
   type IssueSortKey,
   type PRListRow,
   ROW_HEIGHT_PX,
@@ -286,7 +289,7 @@ function Deployed({
  *  titles, the session groups and the page's handler for a deploy run. */
 interface PRCellInputs {
   readonly colorBy: ColorFacet;
-  readonly colorScale: Map<string, string>;
+  readonly colorScale: ReadonlyMap<string, SeriesToken>;
   readonly issueTitles: Readonly<Record<string, string>>;
   readonly onSelectRun: (runId: number) => void;
   readonly sessionGroups: readonly DeliverySessionGroup[];
@@ -314,9 +317,7 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
             aria-hidden="true"
             className="block size-2 rounded-full"
             style={{
-              backgroundColor:
-                live.current.colorScale.get(colorKeyFor(row.original.pr, live.current.colorBy)) ??
-                PLACEHOLDER_COLOR,
+              backgroundColor: `var(${live.current.colorScale.get(colorKeyFor(row.original.pr, live.current.colorBy)) ?? PLACEHOLDER_COLOR})`,
             }}
           />
         ),
@@ -491,7 +492,7 @@ export function PRList({
   prs: readonly DeliveryPR[];
   allRepos: readonly string[];
   colorBy: ColorFacet;
-  colorScale: Map<string, string>;
+  colorScale: ReadonlyMap<string, SeriesToken>;
   /** The picked values of the five facets that are columns, as TanStack holds them. */
   columnFilters: ColumnFiltersState;
   /** Whether `facetCounts` is the answer for the window, filters and search the address names
@@ -626,10 +627,10 @@ export function PRList({
   );
 }
 
-/** Each cell's box: the 36 px row the list has always drawn (`ROW_HEIGHT_PX`), less the 1 px
- *  rule under it, at every width. A row is as tall as its tallest cell, and under 1280 px a link
- *  or a button is 44 px tall (`styles.css`): in a box of the row's own height it overflows the
- *  cell, as it overflowed the row before the shared table, rather than make the row taller. */
+/** Each cell's box: the list's 36 px row (`ROW_HEIGHT_PX`), less the 1 px rule under it, at
+ *  every width. A row is as tall as its tallest cell. Below 1280 px, where a pointer of the
+ *  device is coarse, `styles.css` gives links and buttons a 44 px floor. In a box of the row's
+ *  own height, the control overflows the cell rather than make the row taller. */
 const CELL_BOX = { height: ROW_HEIGHT_PX - 1 } as const;
 
 /** One pull request's row: its cells, the press that opens its details, and the two keys the

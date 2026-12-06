@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+    The listener relays each Legion claim's task value from the Legion daemons' task bucket,
+    `legion_tasks`, to the session that holds the claim's role, on that session's relay subject.
+    It only reads the bucket and never creates it, and a bucket that does not exist yet, or a grant
+    that lacks its reads, stops no other route. It reads the bucket whole again a minute after each
+    whole read, so the record of a delete marker a daemon purged leaves the listener's memory then.
+    envoy-infra grants the listener's NATS user the bucket's reads, and the daemon's user and every
+    session user nothing of it; the broker's NATS auth service answers a listener's connection with
+    the same grant (`natsgrant`). The daemon is the bucket's one writer, and its grant on the
+    bucket comes with the daemon code that writes it: no Legion daemon of this release writes the
+    bucket. An edge listener (`ENVOY_EDGE_PROJECTS`) runs no task relay, and its user's grant holds
+    none of the bucket's reads, so a session at the edge is relayed no task value.
+    Roll out the envoy-infra release and the broker's release (`cmd/cipherd`) before this listener:
+    a listener that the broker's NATS auth service admits takes its grant from the broker
+    (`natsgrant.Listener`), and every other listener from envoy-infra's render. Applying the
+    envoy-infra release replaces the VM of a `gcp:NatsHub` that has a `listener` or a
+    `listenerMachineId` user, once, with NATS down while it is replaced, since those users'
+    rendered grants change; a hub with neither keeps its VM.
+time: 2026-11-30T19:11:41.000000000Z
+custom:
+    Issue: pr6554

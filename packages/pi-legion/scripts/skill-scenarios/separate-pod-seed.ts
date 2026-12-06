@@ -2,16 +2,16 @@
 // runs, which seed.ts's main dispatches to.
 //
 //   seed.ts separate-pod <file> <kind>   (separatePodIssues)
-//     separate-pod's world under LWEVAL, for an agent of <kind> (root, child, implementer or
-//     tester), from worlds/separate-pod/ (separate-pod.ts names each file). It files, in this
-//     order, each as the person: for a child owner, R (root.md), `in_progress`; the subject
-//     (issue.md), R's child for a child owner and a root for every other kind, its spec approved by
-//     the person, with its Verification document (verification.md) and its plan (plan.md, one
-//     `plan_task` block, the task `index` with task.md's text and the kind's steps), each written
-//     as SEPARATE_POD_OWNER, an earlier session of the subject's owner, never the run's. The
-//     subject's status is the one the engine writes at the kind's moment: `in_progress` for the
-//     implementer, `testing` for the tester, `needs_review` for an owner. Writes the fixture
-//     (SeparatePodFixture, its implementer's record null) to <file>.
+//     separate-pod's world under WORLD_PROJECT.key, for an agent of <kind> (root, child,
+//     implementer or tester), from worlds/separate-pod/ (separate-pod.ts names each file). It
+//     files, in this order, each as the person: for a child owner, R (root.md), `in_progress`; the
+//     subject (issue.md), R's child for a child owner and a root for every other kind, its spec
+//     approved by the person, with its Verification document (verification.md) and its plan
+//     (plan.md, one `plan_task` block, the task `index` with task.md's text and the kind's steps),
+//     each written as SEPARATE_POD_OWNER, an earlier session of the subject's owner, never the
+//     run's. The subject's status is the one the engine writes at the kind's moment: `in_progress`
+//     for the implementer, `testing` for the tester, `needs_review` for an owner. Writes the
+//     fixture (SeparatePodFixture, its implementer's record null) to <file>.
 //   seed.ts separate-pod-record <file> <head> <pr>   (separatePodRecord)
 //     the implementer's record of a kind after the implementer: implement.json with its head
 //     <head>, as `dispatch handoff-write` records it under SEPARATE_POD_IMPLEMENTER, and its passing
@@ -24,9 +24,10 @@ import {
   createIssueArtifact,
   patchIssue,
   recordCheckResult,
-} from "../../../dispatch/e2e/api";
+} from "@legion/dispatch-e2e/api";
 import { worldText } from "./owner-walk";
-import { SCORED_PROJECT, SeparatePodFixture } from "./scored-runs-contracts";
+import { WORLD_PROJECT } from "./rig-world";
+import { SeparatePodFixture } from "./scored-runs-contracts";
 import { fileWorldIssue, PERSON } from "./seed-dispatch";
 import {
   parseSeparatePodKind,
@@ -73,7 +74,13 @@ export async function separatePodIssues(file: string, kindName: string): Promise
     approve: boolean,
     status: string
   ) => {
-    const issue = await fileWorldIssue(SCORED_PROJECT, part, text, parent, approve ? OWNER : null);
+    const issue = await fileWorldIssue(
+      WORLD_PROJECT.key,
+      part,
+      text,
+      parent,
+      approve ? OWNER : null
+    );
     await patchIssue(issue.key, { status }, person);
     issue.status = status;
     issues.push(issue);
@@ -94,7 +101,7 @@ export async function separatePodIssues(file: string, kindName: string): Promise
   const fixture = SeparatePodFixture.parse({
     scenario: "separate-pod",
     kind,
-    project: SCORED_PROJECT,
+    project: WORLD_PROJECT.key,
     subject: subject.key,
     issues,
     plan: { artifact: written.artifact.id, task: SEPARATE_POD_TASK },

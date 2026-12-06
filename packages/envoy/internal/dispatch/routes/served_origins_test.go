@@ -30,7 +30,7 @@ func newServedRig(t *testing.T) *signInRig {
 	}
 	standInEventLog(ctx, 0)
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	rig.ctx, rig.handler = ctx, handler
 	return rig
 }
@@ -240,7 +240,8 @@ func rawWhoamiAt(t *testing.T, handler http.Handler, host, login string) (int, s
 // canonical one, a served one, a former one and one the server names no origin at. With neither
 // list, its answer is byte for byte the one it was before either existed, with no origins key.
 func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
-	t.Parallel()
+	// Not parallel: as the full suite's first storetest.Open caller, this test migrates the
+	// template (storetest.OpenFrom) before parallel tests resume.
 	const answer = `{"event_head":"0","kind":"user","login":"alice@example.com"`
 	lists := whoamiRouter(t, func(options *AppContextOptions) {
 		options.ServerURL, options.ServedOrigins, options.FormerOrigins = tableCanonical, []string{tableServed}, []string{tableFormer}

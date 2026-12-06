@@ -13,7 +13,7 @@ import * as contract from "./dispatch-api";
  * `DispatchEvent` payload is parsed, not served, so a tolerant zod schema carries it - and that
  * schema is written by hand beside the generated type. The two readings are deliberately not
  * the same type: `ActorSchema` is a strict union whose `kind` is `"user" | "session" | …` while
- * the contract's `Actor.kind` is a `string`, because Go's own model says string, and eight
+ * the contract's `Actor.kind` is a `string`, because Go's own model says string, and some
  * shapes declare a field the bus reading takes as optional where the contract requires it. So
  * neither type is assignable to the other, and no assertion over the two types can stand.
  *
@@ -264,11 +264,12 @@ const DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
  * One shape is not reached by this comparison at all: `ActorSchema` is a union, so each member
  * carries its own optionality and there is no one field to compare: the count passes it over.
  *
- * Two of the fields counted are `Issue.resolved_priority` and `Issue.priority_from`, the priority
- * an issue takes from the nearest issue above it and the issue it takes it from. The server writes
- * both on every issue read, null where there is none, so the document requires them; the bus
- * reads them as optional, because a Dispatch older than that walk sends neither, and a reader of
- * its answers and its retained events must still parse them.
+ * Three of the fields counted are `Issue.resolved_priority` and `Issue.priority_from`, the priority
+ * an issue takes from the nearest issue above it and the issue it takes it from, and
+ * `Issue.due_date`, the day the issue is due. The server writes each on every issue read, null
+ * where there is none, so the document requires them; the bus reads them as optional, because a
+ * Dispatch older than that walk sends neither priority field, one older than due dates sends no
+ * due date, and a reader of its answers and its retained events must still parse them.
  */
 const TOLERATED_ABSENCES = 24;
 
@@ -411,4 +412,24 @@ describe("a row written out by hand carries the tolerance it was written for", (
       `the fields measured: ${HAND_COMPOSITION_DIFFERENCES.join(", ")}`
     ).toBe(HAND_COMPOSITION_FIELDS);
   });
+});
+
+test("MessageDelivery writes withdrawn_at and still reads a delivery from before the field", () => {
+  expect(declaredFields("MessageDelivery")).toContain("withdrawn_at");
+  const delivery = {
+    message_id: "11111111-1111-4111-8111-111111111111",
+    attempt: 1,
+    delivery: "steer",
+    session_id: "ses_one",
+    state: "sent",
+    envelope_id: "env-1",
+    error: null,
+    reply_id: null,
+    created_at: "2026-12-01T00:00:00Z",
+  };
+  const withdrawnAt = "2026-12-01T00:00:01Z";
+  expect(contract.MessageDeliverySchema.parse(delivery)).not.toHaveProperty("withdrawn_at");
+  expect(
+    contract.MessageDeliverySchema.parse({ ...delivery, withdrawn_at: withdrawnAt }).withdrawn_at
+  ).toBe(withdrawnAt);
 });

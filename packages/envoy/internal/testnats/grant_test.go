@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each fixture is read with the machine id in place of every placeholder: the listener's durable,
-// queue and lease key name the machine, and nothing names the placeholder.
 func TestTheGrantFixturesNameTheMachine(t *testing.T) {
 	t.Parallel()
 	for name, grant := range map[string]Grant{"listener": ListenerGrant(t, "box-a"), "host": HostGrant(t, "box-a")} {

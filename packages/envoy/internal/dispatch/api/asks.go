@@ -251,11 +251,16 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	// The row's created_at is the transaction's now(), its column default, read with its id and
-	// written explicitly, so the ask this route answers and its event carry the time the row will
-	// hold.
+	// The ask's id and its created_at, drawn before anything is written: the node goes in before
+	// the row, and each relation it states is dated as graph_edges' old arm dates the row, by the
+	// transaction's now(), its column default, which the insert below writes explicitly, so the
+	// ask this route answers and its event carry the time the row will hold. Beside them, in the
+	// same statement, the spec of the owning issue, the document an ask that names no other is in
+	// (refs.AskScopeOf), which the ask.opened names as its question map's (scopeArtifactID below).
 	var ask model.Ask
-	if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now()`).Scan(&ask.ID, &ask.CreatedAt); err != nil {
+	var issueSpec *string
+	if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).
+		Scan(&ask.ID, &ask.CreatedAt, &issueSpec); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
@@ -311,15 +316,26 @@ func (s *server) openAsk(
 		}
 	}
 	// The ask's node goes in before its row, in the project of the issue or the document it is
-	// asked on, read here in the read phase; its write is a step of the write phase, queued before
-	// the row's insert, and what it states waits for the ask.opened event below
-	// (graphstore.QueueCaused).
+	// asked on, with the documents it is anchored to and belongs to and who asked it
+	// (graphstore.AskFacts), read here in the read phase; its write is a step of the write phase,
+	// queued before the row's insert, which names the node, and what it states waits for the
+	// ask.opened event below (graphstore.QueueCaused).
 	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	askNode := graphstore.PlanUncaused([]graphstore.Node{graphstore.AskNode(rowID, project, parties, actor, ask.CreatedAt)}, nil)
+	var anchorArtifact *string
+	if anchor != nil {
+		anchorArtifact = &anchor.ArtifactID
+	}
+	places, err := graphstore.ReadAskPlaces(r.Context(), tx, anchorArtifact, owner.ArtifactID, nil)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
+	nodes, facts, marked := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
+	askNode := graphstore.PlanUncaused(nodes, facts)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, askNode)
 		return nil
@@ -327,20 +343,25 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
+	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
 	if err := queueExec(ledger, `
-		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt); err != nil {
+		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
 	// The asker follows the ask it opened, and a session asker is a node of the store from this
 	// write on; its node learns the ask.opened event below, right after that event's insert. The
-	// follow's step fills followed when the write phase runs it, before the step that causes it.
+	// ask is new, so its follower row is too, and the follow is planned with no read
+	// (asks.PlanFollowNewAsk: the ask's node queued above is the one the row is marked with, and
+	// the row is dated by the ask's created_at); its step fills followed when the write phase runs
+	// it, before the step that causes it.
+	follow := asks.PlanFollowNewAsk(rowID, actor, ask.CreatedAt)
 	var followed graphstore.Uncaused
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		var err error
-		followed, err = asks.QueueFollowAuthor(b, rowID, actor, ask.CreatedAt, graphstore.NoEvent)
+		followed, err = follow.Queue(b, graphstore.NoEvent)
 		return err
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -384,7 +405,7 @@ func (s *server) openAsk(
 	// The ask's thread_logins are read by its event's insert, after the ask's own insert and the
 	// user_threads trigger it fires.
 	event, err := s.queueLoggedEvent(ledger, owner.event(
-		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges),
+		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges, refs.AskScopeOf(ask, deref(issueSpec))),
 	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -439,15 +460,9 @@ func (s *server) openAsk(
 	} else if owner.ArtifactID != nil {
 		source.artifactID = *owner.ArtifactID
 	}
-	// The check's own reader: an answered ask it offers carries the tree of that answer where
-	// this request asked for the trees, as every other answer of this response does
-	// (newShapedAsk). It is resolved before the response is written.
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	suggestions := s.relatedCheck(r.Context(), relatedInput{
 		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
-		trees: trees,
 	})
-	trees.resolve()
 	return ask, advice, suggestions, true
 }
 
@@ -572,7 +587,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	ask, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
+	ask, scope, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -701,7 +716,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	event, err := s.queueStampedEvent(ledger, ownerOf(ask.IssueKey, ask.ArtifactID).event(
 		"ask.edited",
 		actor,
-		model.NewAskEditEventPayload(ask, previous, actor, askChanges),
+		model.NewAskEditEventPayload(ask, previous, actor, askChanges, scope),
 	), "ask", ask.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -784,7 +799,8 @@ type openAsksResponse struct {
 // or every open ask on one project's issues and documents (?project=) regardless of author --
 // issue-owned via issues.project_key, document-owned via artifacts.project_key. Exactly one of the
 // two query parameters selects the scope. A human clarification leaves an ask open but makes the
-// author responsible for the next reply.
+// author responsible for the next reply. An ask is open as the Inbox picks it: its row's state and
+// its node's (askOpenOf).
 func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -825,11 +841,12 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	var rawAsks []byte
 	// mine names the ask columns active and the count read: a.* would compute every column for
 	// every ask of the scope, which at a cut includes the asks shadow's search vector, about
-	// 0.7 ms an ask on a copy of production's event log.
+	// 0.7 ms an ask on a copy of production's event log. node_kind is among them because the
+	// open test reads the ask's node where its row names one (askOpenOf).
 	err := s.deps.Store.Pool.QueryRow(r.Context(), `
 		with recursive mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
-				a.approval, a.asked_of, a.handed_back_reply_id
+				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
 			from asks a
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
@@ -837,10 +854,11 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 				($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
 				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3)
 		), subjects as (
-			-- The issues of the scope's open asks, which the priority walk climbs from once for
-			-- the whole answer.
+			-- The issues of the scope's asks that are open as the listing below tests it, by their
+			-- row and their node (askOpenOf), which the priority walk climbs from once for the
+			-- whole answer.
 			select distinct a.issue_key as key from mine a
-			where a.state = 'open' and a.issue_key is not null
+			where `+askOpenOf("a")+` and a.issue_key is not null
 		), `+refs.IssuePriorityTerms+`, active as (
 			select
 				a.id::text,
@@ -873,7 +891,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 				`+askedOfPersonExpression+` as waiting_on_person
 			from mine a`+askedOfPersonJoins+`
 			`+refs.IssuePriorityJoin+lastReplyJoin+`
-			where a.state = 'open' and (i.key is null or i.closed_at is null)
+			where `+askOpenOf("a")+` and (i.key is null or i.closed_at is null)
 		)
 		select
 			`+clock+`,
@@ -1131,47 +1149,37 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 // loadAskEdits reads every rewording of an ask back from its ask.edited events,
 // oldest first, so a reader can see each version the question went through.
 func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]model.AskEdit, error) {
-	rows, err := q.Query(ctx, `
-		select payload->'previous', payload->'edited_by', created_at
-		from events
-		where type = 'ask.edited' and payload->>'id' = $1
-		order by id asc
-	`, askID)
+	edits, err := s.loadAskEditsByAsk(ctx, q, []string{askID})
 	if err != nil {
-		return nil, fmt.Errorf("load ask edits: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
-	edits := []model.AskEdit{}
-	for rows.Next() {
-		var previous, editedBy []byte
-		var at time.Time
-		if err := rows.Scan(&previous, &editedBy, &at); err != nil {
-			return nil, fmt.Errorf("scan ask edit: %w", err)
-		}
-		var edit model.AskEdit
-		if err := json.Unmarshal(previous, &edit.Previous); err != nil {
-			return nil, fmt.Errorf("decode ask edit previous: %w", err)
-		}
-		if err := json.Unmarshal(editedBy, &edit.EditedBy); err != nil {
-			return nil, fmt.Errorf("decode ask edit editor: %w", err)
-		}
-		edit.At = timestampValue(at)
-		edits = append(edits, edit)
+	return edits[askID], nil
+}
+
+// askEventsSource is where a read of the edits or the answers of the asks whose ids $1 holds
+// (text[]) reads their events, aliased e: from is the from item, and filter the test of its events
+// that it needs, which the read joins to its own tests with `and`. At the present it is `events e`
+// and the test of each event's ask id, which a read of one type takes through
+// events_ask_payload_id. At the cut that ctx carries it is asof.AskEventsAtCut, which holds those
+// asks' events alone, and true. Only a read at a cut may take events_ask_state (migration
+// 20261120004316, TestPresentAskReadsDoNotUseEventsAskState).
+func askEventsSource(ctx context.Context) (from, filter string) {
+	if cut, atCut := asof.CutFrom(ctx); atCut {
+		return asof.AskEventsAtCut("$1::text[]", cut.Literal()), `true`
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("load ask edits: %w", err)
-	}
-	return edits, nil
+	return `events e`, `e.payload->>'id' = any($1::text[])`
 }
 
 // answerEventsQuery selects the ask.answered events (aliased e) that record a person's own answer,
 // one row per answer. A document settlement can restore an answered block and write the same
 // answer event under its editor, so only an event whose actor is the user the answer names counts,
 // and the repeats of one answer (its ask and its `at`) collapse to the earliest event. columns is
-// the select list; filter narrows the events further. loadAskAnswers and listMyAnswers share it.
-func answerEventsQuery(columns, filter string) string {
+// the select list; from is the events it reads, aliased e, and filter narrows them further:
+// `events e` and a test of the answer's person for listMyAnswers, and askEventsSource's for
+// loadAskAnswersByAsk.
+func answerEventsQuery(columns, from, filter string) string {
 	return `select distinct on (e.payload->>'id', e.payload->'answer'->>'at') ` + columns + `
-		from events e
+		from ` + from + `
 		where e.type = 'ask.answered' and e.actor->>'kind' = 'user'
 		  and e.actor->>'id' = e.payload->'answer'->>'user' and ` + filter + `
 		order by e.payload->>'id', e.payload->'answer'->>'at', e.id asc`
@@ -1189,10 +1197,8 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 	if len(askIDs) == 0 {
 		return answers, nil
 	}
-	rows, err := q.Query(ctx, answerEventsQuery(
-		`e.payload->>'id', e.payload->'answer', e.id`,
-		`e.payload->>'id' = any($1::text[])`,
-	), askIDs)
+	from, filter := askEventsSource(ctx)
+	rows, err := q.Query(ctx, answerEventsQuery(`e.payload->>'id', e.payload->'answer', e.id`, from, filter), askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load ask answers: %w", err)
 	}
@@ -1257,27 +1263,30 @@ func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, 
 }
 
 // pgx caches prepared plans by query text. State and ownership each have a fixed query, with the
-// state written in as a literal, so that the index a state carries stays eligible under a
-// generic plan too: an issue's open asks read asks_open (0001), the partial index on
-// (issue_key) where state = 'open', which a $-parameterized state would lose. A document's asks
-// read asks_artifact_id (0032) and filter the state, whatever state is asked for:
-// asks_open_artifact, the partial index 0009 built for the open case, went unused for the nine
-// days the index audit measured and migration 20261101182440 drops it. An issue's asks with no
-// state filter read asks_issue_key (20261101182426). They are vars, not consts, because
-// askReadFrom builds its anchor join from store.CastableUUID.
+// state written in as a literal. A state is the ask's node's (askNodeStateOf), which every row
+// these read shows (scanAskRead), so a list by state is picked by the state it shows (R3); no
+// index of asks holds it, so the issue's lists read asks_issue_key (20261101182426) and a
+// document's read asks_artifact_id (0032), and each filters the owner's asks by their node's
+// state. The partial index asks_open (0001), on (issue_key) where the row's state is open, served
+// an issue's open asks while they were picked by the row's state; the open counts still read it
+// (issueSummaryJoins). asks_open_artifact, the partial index 0009 built for a document's open
+// asks, went unused for the nine days the index audit measured and migration 20261101182440 drops
+// it. An issue's asks with no state filter read asks_issue_key too. They are vars, not consts,
+// because askReadFrom builds its anchor join from store.CastableUUID and askNodeStateOf its read
+// of the node from graphstore.CurrentTupleRead.
 var (
 	listIssueAsksQueryAll = `select ` + askReadColumns + ` ` + askReadFrom + `
 		where a.issue_key = $1 order by a.created_at, a.id`
 	listIssueAsksQueryOpen = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.issue_key = $1 and a.state = 'open' order by a.created_at, a.id`
+		where a.issue_key = $1 and ` + askNodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
 	listIssueAsksQueryAnswered = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.issue_key = $1 and a.state = 'answered' order by a.created_at, a.id`
+		where a.issue_key = $1 and ` + askNodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
 	listArtifactAsksQueryAll = `select ` + askReadColumns + ` ` + askReadFrom + `
 		where a.artifact_id = $1 order by a.created_at, a.id`
 	listArtifactAsksQueryOpen = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.artifact_id = $1 and a.state = 'open' order by a.created_at, a.id`
+		where a.artifact_id = $1 and ` + askNodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
 	listArtifactAsksQueryAnswered = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.artifact_id = $1 and a.state = 'answered' order by a.created_at, a.id`
+		where a.artifact_id = $1 and ` + askNodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
 )
 
 // queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all",
@@ -1367,26 +1376,37 @@ func askReadPointers(asks []model.Ask) []*model.Ask {
 	return pointers
 }
 
+// askScopeColumn and askScopeJoin are the scope of the ask aliased a (refs.AskScopeColumn), as
+// text, and the join of its issue's spec that scope reads, for a statement over askRowFrom: an
+// ask.* event names the scope of the row its write holds, read in the read of that row the write
+// already makes, and every /api/v2 ask row carries it (askV2Rows). "" is an ask on no document.
+var (
+	askScopeColumn = refs.AskScopeColumn("a", "sp") + `::text`
+	askScopeJoin   = "\n\t" + refs.AskScopeJoin("a", "sp")
+)
+
 // readAskForTransition reads one ask for the transition about to be applied, after the caller took
-// its owner's lock (requireOpenOwner). It takes no row lock: every writer of an ask while requests
+// its owner's lock (requireOpenOwner), and the ask's scope beside it (askScopeColumn), which the
+// transition's event names. It takes no row lock: every writer of an ask while requests
 // are served - a transition, an edit, an approval request, move or carry, a settlement, an anchor
 // refresh - holds its owner's lock first, so two transitions of the same ask, and a reply against
 // a transition, run one after the other, and the ask read here holds still until this transaction
 // ends. (The boot's restoration of decided wordings, docs.RestoreDecidedWordings, runs before the
 // server serves anything.)
-func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, error) {
+func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, string, error) {
+	var scope *string
 	ask, err := scanAskRow(tx.QueryRow(ctx, `
-		select `+askRowColumns+`
-		`+askRowFrom+`
+		select `+askRowColumns+`, `+askScopeColumn+`
+		`+askRowFrom+askScopeJoin+`
 		where a.id = $1
-	`, id))
+	`, id), &scope)
 	if err != nil {
-		return model.Ask{}, err
+		return model.Ask{}, "", err
 	}
 	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{&ask}); err != nil {
-		return model.Ask{}, err
+		return model.Ask{}, "", err
 	}
-	return ask, nil
+	return ask, deref(scope), nil
 }
 
 func (s *server) attachOpenedEventIDs(

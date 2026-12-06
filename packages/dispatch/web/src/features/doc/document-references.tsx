@@ -1,17 +1,21 @@
-import { mentionDrawn } from "@legion/contracts";
+import { mentionDrawn } from "@legion/contracts/dispatch-mentions";
 import type { EditorReferences, OfferedReference, ReferenceTarget } from "@legion/proof-editor";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { statusGlyphElement } from "../../components/status-glyph";
+import { issueReferenceName } from "../refs/issue-reference-name";
 import { isPartyRoute } from "../refs/party-references";
+import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import {
   fetchReferenceHref,
   needsSpecSlug,
@@ -21,12 +25,14 @@ import {
 import { RecordIssue } from "../refs/role-holders";
 import {
   type DispatchReferenceRoute,
+  issueOfRoute,
   parseNodeReference,
   referenceHref,
   shortForm,
 } from "../refs/routes";
 import { readTextReferences, type TextSource } from "../refs/text-references";
 import { useTextReferences } from "../refs/useTextReferences";
+import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
 import type { EditorHandle } from "./editor";
 
 /**
@@ -64,20 +70,27 @@ interface ResolvedReference {
   /** Whether the editor offered it as a party's mention, which reads as the mention sign and the
    *  party's name and is answered in `EditorReferences.mentions`. */
   readonly mention: boolean;
+  /** Whether its words are an address of its target, rather than a bare key or a `#id`
+   *  (`TextReferenceForm`): only an address reads a post as its citation (`useReferenceLabel`). */
+  readonly address: boolean;
 }
 
-/** What one reference's target answered: its current name, and whether Dispatch answered that it
- *  exists with no name of its own - a session it holds a record of that the registry does not
- *  name. */
+/** What one reference's target answered: its current name where its words are its address
+ *  (`title`), where they point at it by other words, a bare key or a `#id` (`pointer`), an
+ *  issue's status, and whether Dispatch answered that it exists with no name of its own - a
+ *  session it holds a record of that the registry does not name. */
 interface ReferenceName {
   readonly title: string | undefined;
+  readonly pointer: string | undefined;
+  readonly status: string | undefined;
   readonly known: boolean;
 }
 
 /** One resolved reference's name, reported upward as its queries answer. The queries are the
  *  ones every other surface reads a reference's title through, so a title the hover card has
  *  already read costs the editor nothing, and the words are the label every link to a reference
- *  shows (`useReferenceLabel`): a deleted post's deleted line, an edited post's ` · edited`. */
+ *  shows (`useReferenceLabel`): a post's citation where its address is written, and its title
+ *  where a `#id` names it; a deleted post's deleted line, an edited post's ` · edited`. */
 function ReferenceTitle({
   onName,
   reference,
@@ -88,37 +101,54 @@ function ReferenceTitle({
   route: DispatchReferenceRoute;
 }): null {
   const target = useReferenceTarget(route, { text: false });
-  const { known } = target;
-  // The editor titles a reference standing as its own address alone, which reads by the naming
-  // rule (`useReferenceLabel`).
-  const { text: title } = useReferenceLabel(route, target);
+  const { known, status } = target;
+  // The editor titles a reference standing as its own words alone, which reads by the naming
+  // rule (`useReferenceLabel`), by whether those words are its address.
+  const { text: title } = useReferenceLabel(route, target, true);
+  const { text: pointer } = useReferenceLabel(route, target, false);
   useEffect(() => {
-    onName(reference, title === undefined && !known ? undefined : { known, title });
-  }, [known, onName, reference, title]);
+    onName(
+      reference,
+      title === undefined && pointer === undefined && !known
+        ? undefined
+        : { known, pointer, status, title }
+    );
+  }, [known, onName, pointer, reference, status, title]);
   // A reference the text no longer holds takes its name with it.
   useEffect(() => () => onName(reference, undefined), [onName, reference]);
   return null;
 }
 
-/** The title the editor draws over `resolved`, or undefined while it draws none. An issue reads
- *  as its key and title, and a mention as a rendered body draws one (`@legion/contracts`'s
- *  `mentionDrawn`): the mention sign and the party's name. A target Dispatch answered exists
- *  with no title of its own - a session it holds a record of that the registry does not name -
- *  is drawn as a link in the words of its reference, as a comment draws it, and its mention as
- *  the sign and the session's short form, so its author's words never pass for a current name;
- *  every other target is drawn once its title answers, and never without one. */
+/** What the editor draws over `resolved`, or undefined while it draws nothing. An issue - its
+ *  own address or a tab of its page (`issueOfRoute`) - reads as its status mark and its key, as a
+ *  rendered body draws it (`RefLink`), with its key, its status's words and its title as its
+ *  accessible name (`issueReferenceName`), and a mention as a rendered body draws one
+ *  (`@legion/contracts`'s `mentionDrawn`): the mention sign and the party's name. A target Dispatch
+ *  answered exists with no title of its own - a session it holds a record of that the registry does
+ *  not name - is drawn as a link in the words of its reference, as a comment draws it, and its
+ *  mention as the sign and the session's short form, so its author's words never pass for a current
+ *  name; every other target is drawn once its title answers, and never without one. */
 function drawnTitle(
-  { mention, reference, route }: ResolvedReference,
+  { address, mention, reference, route }: ResolvedReference,
   name: ReferenceName | undefined
-): string | undefined {
+): Pick<ReferenceTarget, "label" | "status" | "title"> | undefined {
   const title = name?.title;
   if (mention) {
-    return name === undefined ? undefined : mentionDrawn(name, shortForm(route));
+    const drawn = name === undefined ? undefined : mentionDrawn(name, shortForm(route));
+    return drawn === undefined ? undefined : { title: drawn };
   }
-  if (title !== undefined) {
-    return route.kind === "issue" ? `${route.key} ${title}` : title;
+  const key = issueOfRoute(route);
+  if (key !== undefined) {
+    const status = name?.status;
+    return title === undefined || status === undefined
+      ? undefined
+      : { label: issueReferenceName(key, status, title), status, title: key };
   }
-  return name?.known === true ? reference : undefined;
+  const drawn = address ? title : name?.pointer;
+  if (drawn !== undefined) {
+    return { title: drawn };
+  }
+  return name?.known === true ? { title: reference } : undefined;
 }
 
 /**
@@ -153,7 +183,12 @@ export function DocumentReferences({
   const onName = useCallback((reference: string, name: ReferenceName | undefined) => {
     setNames((current) => {
       const now = current[reference];
-      if (now?.title === name?.title && now?.known === name?.known) {
+      if (
+        now?.title === name?.title &&
+        now?.pointer === name?.pointer &&
+        now?.status === name?.status &&
+        now?.known === name?.known
+      ) {
         return current;
       }
       const next = { ...current };
@@ -194,6 +229,7 @@ export function DocumentReferences({
         isPartyRoute(found.route)
       ) {
         mentions.push({
+          address: true,
           length: undefined,
           mention: true,
           reference: found.reference,
@@ -215,6 +251,7 @@ export function DocumentReferences({
         continue;
       }
       found.push({
+        address: reference.form === "address",
         length: reference.named,
         mention: false,
         reference: reference.reference,
@@ -234,24 +271,23 @@ export function DocumentReferences({
       (mention ? answers.mentions : answers.targets).set(key, null);
     }
     for (const one of resolved) {
-      const title = drawnTitle(one, names[one.reference]);
-      if (title === undefined) {
+      const drawn = drawnTitle(one, names[one.reference]);
+      if (drawn === undefined) {
         continue;
       }
       const { length, reference, route } = one;
       (one.mention ? answers.mentions : answers.targets).set(one.words, {
+        ...drawn,
         // A person opens no page, so their name is drawn as words and no link (R5).
         href: route.kind === "person" ? undefined : reference,
         length,
-        title,
-        titleKey: route.kind === "issue" ? route.key : undefined,
       });
     }
     return answers;
   }, [names, offered, resolved]);
 
   const references: EditorReferences = useMemo(
-    () => ({ mentions, onKeys, scan, targets }),
+    () => ({ mentions, onKeys, scan, statusMark: statusGlyphElement, targets }),
     [mentions, onKeys, scan, targets]
   );
   useEffect(() => {
@@ -302,22 +338,20 @@ function dispatchHrefOf(anchor: Element): string | null {
 export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => void {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const workspace = useContext(AgentWorkspaceNavigation);
   return useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
-      // A modifier click (open in new tab/window) or a drag-selection that happens to end
-      // on the link should reach the browser/editor's own handling, not steal the click.
-      const modified = event.ctrlKey || event.metaKey || event.shiftKey || event.altKey;
-      if (event.button !== 0 || modified) {
-        return;
-      }
+      // Leave modified clicks and clicks that end a text selection to the browser or editor.
+      if (!isPlainClick(event.nativeEvent)) return;
       const selection = window.getSelection();
       if (selection !== null && !selection.isCollapsed) {
         return;
       }
       const anchor = (event.target as HTMLElement).closest<HTMLAnchorElement>("a");
+      if (anchor === null || !opensInThisTab(anchor)) return;
       // The link's target is a node its author named, and opening it is a read, so it is read
       // as a node's reference, whatever the length of its name.
-      const target = anchor === null ? null : dispatchHrefOf(anchor);
+      const target = dispatchHrefOf(anchor);
       const route = target === null ? undefined : parseNodeReference(target);
       if (route === undefined) {
         return;
@@ -336,10 +370,11 @@ export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => vo
         return;
       }
       const href = referenceHref(route);
-      if (href !== undefined) {
-        navigate(href);
-      }
+      if (href === undefined) return;
+      if (route.kind === "agent-session" && openStandaloneAgentPath(workspace, anchor, href))
+        return;
+      navigate(href);
     },
-    [navigate, queryClient]
+    [navigate, queryClient, workspace]
   );
 }

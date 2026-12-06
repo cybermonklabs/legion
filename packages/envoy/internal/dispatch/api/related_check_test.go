@@ -18,8 +18,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -734,7 +736,7 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 	}
 }
 
-// An edit's decision blocks are all checked under one allowance of the edit's own, and that
+// An edit's ask blocks are all checked under one allowance of the edit's own, and that
 // context ends with the check's own cause (relatedBounds): a keyword stage held past it answers
 // every block that its check was not made for time, and records each as timeout. Were the cause
 // left off, each block's check would read its context's end as the request that ran it going away
@@ -770,7 +772,7 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
-		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, false)
+		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"})
 	}()
 	waitForDatabaseLocks(t, lockTx, 1)
 	moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
@@ -779,7 +781,7 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 		t.Fatalf("release the lock: %v", err)
 	}
 	if len(checks) != len(blocks) {
-		t.Fatalf("decision block checks = %+v, want one per block", checks)
+		t.Fatalf("ask block checks = %+v, want one per block", checks)
 	}
 	for index, check := range checks {
 		suggestions := check.Suggestions
@@ -800,7 +802,7 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 		rows[row.BlockID] = row
 	}
 	if len(rows) != len(blocks) {
-		t.Fatalf("decision block related_checks rows = %+v, want one per block", rows)
+		t.Fatalf("ask block related_checks rows = %+v, want one per block", rows)
 	}
 	for _, block := range blocks {
 		row := rows[block.ID]
@@ -1114,14 +1116,11 @@ func checkThroughJSON(t *testing.T, srv *server, input relatedInput) testSuggest
 	return decoded
 }
 
-// An ask whose answer was replaced shows its latest answer, who gave it, when and the options
-// chosen, on the item the ask route's check lists. Only the person who gave the current answer
-// may change it, so both answers are alice's; the time, the option and the text tell them apart.
-func TestRelatedCheckShowsTheLatestAnswer(t *testing.T) {
+func TestRelatedCheckShowsAnsweredStateAfterAnAnswerIsReplaced(t *testing.T) {
 	t.Parallel()
 	fixture := newAskStateFixture(t, "LATEST")
 	first := fixture.answer(t, "twice", "alice", map[string]any{"selected": []string{"Brass"}, "text": "Keep the brass one."})
-	latest := fixture.answer(t, "twice", "alice", map[string]any{
+	fixture.answer(t, "twice", "alice", map[string]any{
 		"selected": []string{"Steel"}, "text": "Steel after all.", "expected_answer_at": timestampValue(first.Answer.At),
 	})
 
@@ -1134,43 +1133,14 @@ func TestRelatedCheckShowsTheLatestAnswer(t *testing.T) {
 	}
 	suggestions := issueSuggestions(t, "the new ask", response)
 	item := relatedAsk(t, suggestions, fixture.asks["twice"])
-	if item.Ask == nil || item.Ask.State != "answered" || item.Ask.Answer == nil {
+	if item.Ask == nil || item.Ask.State != "answered" {
 		t.Fatalf("ask state = %+v, want answered", item.Ask)
 	}
-	answer := item.Ask.Answer
-	if answer.User != "alice" || !answer.At.Equal(latest.Answer.At) || answer.At.Equal(first.Answer.At) ||
-		!slices.Equal(answer.Selected, []string{"Steel"}) || answer.Text == nil || *answer.Text != "Steel after all." {
-		t.Fatalf("answer = %+v, want alice's latest Steel answer at %s", answer, latest.Answer.At)
+	if body := response.Body.String(); strings.Contains(body, "Steel after all.") || strings.Contains(body, "Keep the brass one.") {
+		t.Fatal("ask creation copied an earlier answer into the related items")
 	}
 }
 
-// An answer that chose no option says so with an empty list, never null.
-func TestRelatedCheckShowsAnAnswerWithNoOptionChosen(t *testing.T) {
-	t.Parallel()
-	fixture := newAskStateFixture(t, "NOOPT")
-	fixture.answer(t, "no-option", "alice", map[string]any{"selected": []string{}, "text": "Neither; use enamel."})
-
-	encoded, err := json.Marshal(awaitRelatedCheck(t, fixture.srv, relatedInput{
-		project: "NOOPT", text: "Which lacquer for the dirigible gondolas?",
-	}))
-	if err != nil {
-		t.Fatalf("encode the check's result: %v", err)
-	}
-	if !strings.Contains(string(encoded), `"selected":[]`) {
-		t.Fatalf("check result = %s, want the answer's selected as an empty list", encoded)
-	}
-	var decoded testSuggestions
-	if err := json.Unmarshal(encoded, &decoded); err != nil {
-		t.Fatalf("decode the check's result: %v", err)
-	}
-	item := relatedAsk(t, decoded, fixture.asks["no-option"])
-	if item.Ask == nil || item.Ask.State != "answered" || item.Ask.Answer == nil || len(item.Ask.Answer.Selected) != 0 ||
-		item.Ask.Answer.Text == nil || *item.Ask.Answer.Text != "Neither; use enamel." {
-		t.Fatalf("ask state = %+v, want answered with no option chosen", item.Ask)
-	}
-}
-
-// An ask closed with no answer carries its resolution and no answer.
 func TestRelatedCheckShowsAnAskClosedWithNoAnswer(t *testing.T) {
 	t.Parallel()
 	fixture := newAskStateFixture(t, "CLOSED")
@@ -1182,9 +1152,8 @@ func TestRelatedCheckShowsAnAskClosedWithNoAnswer(t *testing.T) {
 
 	suggestions := checkThroughJSON(t, fixture.srv, relatedInput{project: "CLOSED", text: "Who pilots the airship?"})
 	item := relatedAsk(t, suggestions, fixture.asks["closed"])
-	if item.Ask == nil || item.Ask.State != "resolved" || item.Ask.Answer != nil || item.Ask.Resolution == nil ||
-		item.Ask.Resolution.Kind != "resolved" || item.Ask.Resolution.Reason != "The roster settles it." {
-		t.Fatalf("ask state = %+v, want resolved with its resolution and no answer", item.Ask)
+	if item.Ask == nil || item.Ask.State != "resolved" {
+		t.Fatalf("ask state = %+v, want resolved", item.Ask)
 	}
 }
 
@@ -1194,33 +1163,28 @@ func TestRelatedCheckShowsAnOpenAsk(t *testing.T) {
 	fixture := newAskStateFixture(t, "OPENASK")
 	suggestions := checkThroughJSON(t, fixture.srv, relatedInput{project: "OPENASK", text: "Should the balloon cross the fjord?"})
 	item := relatedAsk(t, suggestions, fixture.asks["open"])
-	if item.Ask == nil || item.Ask.State != "open" || item.Ask.Answer != nil || item.Ask.Resolution != nil {
-		t.Fatalf("ask state = %+v, want open with no answer or resolution", item.Ask)
+	if item.Ask == nil || item.Ask.State != "open" {
+		t.Fatalf("ask state = %+v, want open", item.Ask)
 	}
 }
 
-// A failure partway through reading the asks' states leaves no item an ask state. An ask answered
-// and then retracted keeps its answer only in its events, read after every row's state; with
-// events locked past the read's deadline, keeping the states already read would show that ask as
-// closed with no answer.
-func TestRelatedCheckCarriesNoAskStateWhenTheAnswersCannotBeRead(t *testing.T) {
+func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	t.Parallel()
 	fixture := newAskStateFixture(t, "PARTIAL")
 	fixture.answer(t, "twice", "alice", map[string]any{"selected": []string{"Brass"}})
-	retractedAnswer := fixture.answer(t, "closed", "alice", map[string]any{"selected": []string{"Steel"}, "text": "Steel pilots."})
-	if _, err := fixture.database.Pool.Exec(context.Background(), `
-		update asks
-		set state = 'resolved', answer = null,
-		    resolution = jsonb_build_object(
-		      'kind', 'retracted',
-		      'reason', 'removed from the document in version 2',
-		      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'),
-		      'at', now()
-		    )
-		where id = $1
-	`, fixture.asks["closed"]); err != nil {
-		t.Fatalf("retract the answered ask: %v", err)
+	fixture.answer(t, "closed", "alice", map[string]any{"selected": []string{"Steel"}, "text": "Steel pilots."})
+	// The retraction a release before's document settlement wrote, as the decisions step's
+	// catch-up states it (asks.Recorded): on the ask's node, which every read of an answer reads,
+	// and on its row, with the answer left only in its ask.answered event.
+	retraction := model.AskResolution{
+		Kind:   "retracted",
+		Reason: "removed from the document in version 2",
+		Actor:  model.Actor{Kind: "system", ID: "document-settlement"},
+		At:     time.Now().UTC(),
 	}
+	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
+	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
+	settleAskAsTheCatchUp(t, fixture.database, fixture.asks["closed"], retracted)
 	var results []model.SearchResult
 	for _, name := range []string{"twice", "closed"} {
 		var issueKey string
@@ -1232,78 +1196,26 @@ func TestRelatedCheckCarriesNoAskStateWhenTheAnswersCannotBeRead(t *testing.T) {
 			Kind: "ask", ID: fixture.asks[name], Owner: model.SearchOwner{Kind: "issue", Key: issueKey, Status: "todo"},
 		})
 	}
-	fill := func(ctx context.Context) model.Suggestions {
-		suggestions := model.Suggestions{}
-		fixture.srv.fillRelatedItems(ctx, relatedInput{project: "PARTIAL"}, slices.Clone(results), &suggestions)
-		return suggestions
+	lockTx, err := fixture.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin lock tx: %v", err)
 	}
-	relatedByID := func(t *testing.T, suggestions model.Suggestions) map[string]map[string]json.RawMessage {
-		t.Helper()
-		encoded, err := json.Marshal(suggestions)
-		if err != nil {
-			t.Fatalf("encode the related items: %v", err)
-		}
-		var wire struct {
-			Related []map[string]json.RawMessage `json:"related"`
-		}
-		if err := json.Unmarshal(encoded, &wire); err != nil {
-			t.Fatalf("decode the related items: %v", err)
-		}
-		byID := map[string]map[string]json.RawMessage{}
-		for _, item := range wire.Related {
-			byID[rawString(t, item["id"])] = item
-		}
-		return byID
+	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	if _, err := lockTx.Exec(t.Context(), "lock table events in access exclusive mode"); err != nil {
+		t.Fatalf("lock events: %v", err)
 	}
-
-	t.Run("answers read", func(t *testing.T) {
-		suggestions := fill(t.Context())
-		wire := relatedByID(t, suggestions)
-		if _, ok := wire[fixture.asks["closed"]]["ask"]; !ok {
-			t.Fatalf("related = %v, want the retracted ask's state", wire)
+	ctx := testwait.Context(t)
+	suggestions := model.Suggestions{}
+	fixture.srv.fillRelatedItems(ctx, relatedInput{project: "PARTIAL"}, results, &suggestions)
+	states := make(map[string]string, 2)
+	for _, item := range suggestions.Related {
+		if item.Ask != nil {
+			states[item.ID] = item.Ask.State
 		}
-		for _, item := range suggestions.Related {
-			if item.ID != fixture.asks["closed"] {
-				continue
-			}
-			if item.Ask == nil || item.Ask.State != "resolved" || item.Ask.Answer == nil ||
-				!item.Ask.Answer.At.Equal(retractedAnswer.Answer.At) || !slices.Equal(item.Ask.Answer.Selected, []string{"Steel"}) {
-				t.Fatalf("ask state = %+v, want resolved with alice's Steel answer", item.Ask)
-			}
-		}
-	})
-
-	t.Run("answers locked", func(t *testing.T) {
-		lockTx, err := fixture.database.Pool.Begin(context.Background())
-		if err != nil {
-			t.Fatalf("begin lock tx: %v", err)
-		}
-		t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
-		if _, err := lockTx.Exec(context.Background(), "lock table events in access exclusive mode"); err != nil {
-			t.Fatalf("lock events: %v", err)
-		}
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		answered := make(chan model.Suggestions, 1)
-		go func() { answered <- fill(ctx) }()
-		waitForDatabaseLocks(t, lockTx, 1)
-		cancel()
-		suggestions := testwait.Receive(t, "the related items after cancelling their answers read", answered)
-		wire := relatedByID(t, suggestions)
-		if len(suggestions.Related) != 2 {
-			t.Fatalf("related = %+v, want both asks listed", suggestions.Related)
-		}
-		for _, item := range suggestions.Related {
-			if item.Ask != nil {
-				t.Fatalf("ask %s state = %+v, want none once the answers could not be read", item.ID, item.Ask)
-			}
-		}
-		for id, item := range wire {
-			if _, ok := item["ask"]; ok {
-				t.Fatalf("related item %s = %v, want no ask key", id, item)
-			}
-		}
-	})
+	}
+	if states[fixture.asks["twice"]] != "answered" || states[fixture.asks["closed"]] != "resolved" {
+		t.Fatalf("related states = %v, want answered and resolved without reading the locked events table", states)
+	}
 }
 
 // An issue matched through its title and through its spec fills one place, so the other places go

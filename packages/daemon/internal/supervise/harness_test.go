@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -661,19 +662,21 @@ func (s *memStore) history() []Claim {
 }
 
 // testSpecs answers every launch with the same environment, or with the error it was told to,
-// names the repository it was told every launch works (none, until names), and records the claim
+// names the repository it was told every launch works (none, until names), gives a reviewer the
+// head it was told (runtime.SpawnSpec.ReviewHead, none until setReviewHead), and records the claim
 // each launch was built for.
 type testSpecs struct {
 	err        error
 	mu         sync.Mutex
 	claims     []Claim
 	repository ghrepo.Repository
+	reviewHead string
 }
 
 func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, error) {
 	s.mu.Lock()
 	s.claims = append(s.claims, copyClaim(c))
-	repository := s.repository
+	repository, head := s.repository, s.reviewHead
 	s.mu.Unlock()
 	if s.err != nil {
 		return runtime.SpawnSpec{}, s.err
@@ -681,6 +684,7 @@ func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, er
 	return runtime.SpawnSpec{
 		Env:        map[string]string{"LEGION_ISSUE": c.Issue},
 		Repository: repository,
+		ReviewHead: head,
 	}, nil
 }
 
@@ -691,6 +695,14 @@ func (s *testSpecs) names(repository ghrepo.Repository) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.repository = repository
+}
+
+// setReviewHead is the head every launch built from here on gives a reviewer, as the daemon's own
+// spec builder gives it the head the record holds for the issue's pull request at that launch.
+func (s *testSpecs) setReviewHead(head string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reviewHead = head
 }
 
 // last is the claim the latest launch was built for.
@@ -972,7 +984,7 @@ func (h *harness) start(c Claim) {
 // and no place a dropped machine held is ever let out to it.
 func (h *harness) restart() {
 	h.t.Helper()
-	h.m.Wait()
+	h.settle(h.m)
 	h.clock.dropAll()
 	if h.pace != nil {
 		h.pace(&h.deps)
@@ -999,13 +1011,49 @@ func (h *harness) post(ev Event, result bool) error {
 		ran = h.promptInTurn()
 	}
 	err := h.m.Handle(h.ctx, ev)
-	h.m.Wait()
+	h.settle(h.m)
 	if ran != "" {
 		// Oh My Pi writes the prompt's result right behind the agent_end of the turn that ran it.
 		err = errors.Join(err, h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true}))
-		h.m.Wait()
+		h.settle(h.m)
 	}
 	return err
+}
+
+// helperBound is the real time each wait of the harness's helpers is given: settle, claimOf, and
+// the pod gate's waits (wantWaitsForPod, wantGrantedStart, wantStartOrder, postsReturned,
+// podDoor.at, receive). Every decision a harness waits on runs over its fake clock and its fake
+// runtime and ends in milliseconds, so a wait that has not ended in this much real time never will:
+// the test fails there, naming what it waited for, rather than holding the test binary to its
+// deadline, where every later wait of the binary would fail for that one.
+const helperBound = 30 * time.Second
+
+// helperWait is helperBound, or what is left of the test binary's deadline less a second where
+// that is sooner (testwait.Bounded), so a short -timeout still reports the wait.
+func helperWait(t *testing.T) time.Duration {
+	return testwait.Bounded(t, helperBound, time.Second)
+}
+
+// settle waits within helperWait for every decision of m in flight to end (Machine.Wait).
+func (h *harness) settle(m *Machine) {
+	h.t.Helper()
+	done := make(chan struct{})
+	go func() {
+		m.Wait()
+		close(done)
+	}()
+	testwait.ReceiveWithin(h.t, helperWait(h.t), "the end of the decisions of "+string(m.View().Claim.Token),
+		"a decision of the machine has not ended", done)
+}
+
+// claimOf is m's claim as Machine.Claim reads it, which waits for the decision in flight, within
+// helperWait.
+func (h *harness) claimOf(m *Machine) Claim {
+	h.t.Helper()
+	read := make(chan Claim, 1)
+	go func() { read <- m.Claim() }()
+	return testwait.ReceiveWithin(h.t, helperWait(h.t), string(m.View().Claim.Token)+"'s claim, read through its machine's lock",
+		"a decision of the machine has not ended", read)
 }
 
 // promptInTurn is the delivery of the prompt the agent took and has not reported the end of: the
@@ -1074,13 +1122,20 @@ func (h *harness) handleWithoutPanic(ev Event) error {
 }
 
 func (h *harness) advance(d time.Duration) {
+	h.t.Helper()
 	h.clock.Advance(d)
-	h.m.Wait()
+	h.settle(h.m)
 }
 
-func (h *harness) claim() Claim { return h.m.Claim() }
+func (h *harness) claim() Claim {
+	h.t.Helper()
+	return h.claimOf(h.m)
+}
 
-func (h *harness) state() ClaimState { return h.m.Claim().State }
+func (h *harness) state() ClaimState {
+	h.t.Helper()
+	return h.claimOf(h.m).State
+}
 
 func (h *harness) wantState(want ClaimState) {
 	h.t.Helper()

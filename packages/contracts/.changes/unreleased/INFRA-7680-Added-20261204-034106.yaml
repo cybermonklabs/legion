@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `@legion/contracts/github-repository-names` exports the rule Dispatch's server reads a GitHub
+  repository's `owner/name` by (`refs.ParseGitHubRepo`): `GITHUB_REPOSITORY_NAME_PATTERN`, a
+  pattern a box's `pattern` attribute takes, `parseGitHubRepository`, which answers the halves the
+  server stores, and `GITHUB_REPOSITORY_NAMES`, its table of cases. `@legion/contracts/github-addresses`
+  exports `parseGitHubAddress`, the one reading of a GitHub issue or pull-request address,
+  `githubAddressURL`, the form an import records an address in, and `GITHUB_ADDRESSES`, its table
+  of cases. Each table has a JSON copy under `packages/envoy` that a Go test holds the server's
+  reader to (dispatch://INFRA-7680).
+time: 2026-12-04T03:41:06Z
+custom:
+  Issue: INFRA-7680

@@ -8,6 +8,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // HeldForForTest is gcpHeldFor, how long Read trusts a metadata verdict, for the tests outside the
@@ -42,9 +43,9 @@ func GcloudLoginsForTest(ctx context.Context, path string, run secretstore.RunCh
 }
 
 // GcloudSettingsForTest is readGcloudSettings (`gcloud config list`) of the gcloud at path, run
-// through run.
+// through run, its bound deadline on the wall clock.
 func GcloudSettingsForTest(ctx context.Context, path string, run secretstore.RunChild, deadline time.Duration) error {
-	_, err := readGcloudSettings(ctx, gcloudCommand{path: path, run: run, settingsDeadline: deadline})
+	_, err := readGcloudSettings(ctx, gcloudCommand{path: path, run: run, settingsDeadline: deadline, clock: clock.Real()})
 	return err
 }
 

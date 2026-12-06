@@ -206,13 +206,11 @@ func newFormsLiveAhead() formsLiveAhead {
 	return formsLiveAhead{documents: liveAheadDocuments{}, rows: map[string]refs.Owed{}}
 }
 
-// remember records document, listed under row, as found live ahead.
 func (memo formsLiveAhead) remember(row refs.Owed, document owedDocument) {
 	memo.documents[document.id] = document
 	memo.rows[document.id] = row
 }
 
-// forget drops what memo holds of document artifactID.
 func (memo formsLiveAhead) forget(artifactID string) {
 	delete(memo.documents, artifactID)
 	delete(memo.rows, artifactID)
@@ -241,11 +239,9 @@ func (memo formsLiveAhead) forgetUnlisted(after refs.Owed, taken []refs.Owed, fu
 	}
 }
 
-// formsDocumentDrain is what drainFormsDocument did with one document's row.
 type formsDocumentDrain int
 
 const (
-	// formsDocumentIndexed: this drain indexed the document and settled its row.
 	formsDocumentIndexed formsDocumentDrain = iota
 	// formsDocumentGone: the document is gone or holds no markdown version, and its row was
 	// settled.
@@ -274,7 +270,8 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 // drainFormsDocument drains one `artifact` row of refs_forms_owed, source, by indexing the
 // document itself, at document's latest version (latestDocumentVersion), through the index the
 // block index writes a document with (indexOwedDocument, indexRenderedVersion): its own mentions,
-// the mentions its blocks hold and the excerpt each shows, read with this build's grammar.
+// the mentions its blocks hold and the excerpt each shows, read with this build's grammar and
+// recorded by the record rule (refs.RecordExcerpts).
 //
 // The row is settled by this drain only through its own index of the document, in that index's
 // transaction (indexOwedDocument's settle), and only while it holds the enqueued_at it was listed

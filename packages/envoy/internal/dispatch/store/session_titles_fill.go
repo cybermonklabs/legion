@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// SessionTitlesFillBatch is how many sessions one transaction of FillSessionTitles takes.
 const SessionTitlesFillBatch = 1000
 
 // fillSessionTitlesCursorQuery reads the cursor the next batch starts from, and no row once the
@@ -105,9 +104,6 @@ func (s *Store) FillSessionTitles(ctx context.Context) (int64, error) {
 	}
 }
 
-// fillSessionTitlesBatch runs one batch in a transaction of its own and commits it, answering
-// the rows it wrote and whether the pass is finished: the cursor's row was already gone, or this
-// batch took no further session and deleted it.
 func (s *Store) fillSessionTitlesBatch(ctx context.Context) (int64, bool, error) {
 	// A batch is a transaction like any other, so it is marked like any other: nothing it runs
 	// may take a second pooled connection while it is open.

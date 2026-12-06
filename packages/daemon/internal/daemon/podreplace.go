@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // replacementRecord is the daemon's encoding of a replacement's record (store.PodReplacement's
@@ -296,7 +297,10 @@ func (s *supervision) forgetReplacement(ctx context.Context, recorded store.PodR
 // where it is the read that tells (movedRead), and this record goes, with nothing queued, so that
 // record alone tells the architect once its act is confirmed, and is forgotten alone where its act
 // is not made (roundReplaced; the Legion reviewer's Medium 1 on #5285 at 4b123279 and at 18d81dad).
-// It answers
+// Where the act took a pod a project's pause held, the finish ends that hold and, in the same
+// transaction, tells each wake of the issue still coming back in a release's words
+// (workflow.ReleasedWakeTask): a wake taken while the hold stood was told that the pause kept its
+// pod, which the act made false. It answers
 // what the finish did, and the store's error where it refused, which it logs: the records then stand
 // for a later sweep (finishReplacements). A record that the finish of another act took, or another
 // finish of the same act, is finished already: the finish answers it not found
@@ -323,7 +327,7 @@ func (s *supervision) finishReplacement(ctx context.Context, operation, issue, p
 	if yield {
 		yielded = movedRead
 	}
-	finish, err := s.supervisor.store.FinishPodReplacement(ctx, s.plan.project, issue, operation, yielded, notice)
+	finish, err := s.supervisor.store.FinishPodReplacement(ctx, s.plan.project, issue, operation, yielded, notice, workflow.ReleasedWakeTask)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {

@@ -87,11 +87,11 @@ func newEnv(ctx context.Context, repo, base, head, temp, cache string, classify 
 // seen, and keeps every answer. Env.Classes takes no context, so the batch runs to its end.
 type classMemo struct {
 	repo     string
-	sources  map[string]string // side to the tree-ish git check-attr reads
+	sources  map[string]string
 	classify classifier
 
 	mu    sync.Mutex
-	known map[string]map[string]string // side to path to class
+	known map[string]map[string]string
 }
 
 func (m *classMemo) classes(side string, paths []string) (map[string]string, error) {
