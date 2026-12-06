@@ -24,8 +24,7 @@ var Settings = []Setting{PriorityFirst, BoardRankAlone}
 // projects table as p: a project with no stored value reads priority_first.
 const SettingColumn = "coalesce(p.rank_order, 'priority_first')"
 
-// ParseSetting accepts the stored settings, Settings. The database read supplies the default for
-// null (SettingColumn).
+// ParseSetting supplies no default: the database read does, for null (SettingColumn).
 func ParseSetting(value string) (Setting, error) {
 	if setting := Setting(value); slices.Contains(Settings, setting) {
 		return setting, nil
