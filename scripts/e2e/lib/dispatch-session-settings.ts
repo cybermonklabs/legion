@@ -1072,19 +1072,44 @@ async function fallback(context: Context): Promise<void> {
   const before = await storedIds(services, S);
   await page.send(body);
   await newMessage(services, S, body, before);
-  const change = await until("a model_change with role fallback", 240_000, () =>
-    entries(file)
-      .slice(startAt)
-      .find((entry) => entry.type === "model_change" && entry.role === "fallback")
+  // Oh My Pi chooses the route that serves a run at the run boundary, so a fallback writes a
+  // model-cooldown for the failed route and a retryRecovery naming the model that served the
+  // retry, and no model_change with role fallback.
+  const { cooldown, patch, served } = await until(
+    `a model-cooldown of ${BROKEN_MODEL} and a retryRecovery that names the model that served the retry`,
+    240_000,
+    () => {
+      const run = entries(file).slice(startAt);
+      const cooled = run.find(
+        (entry) =>
+          entry.type === "custom" &&
+          entry.customType === "model-cooldown" &&
+          entry.data?.route === BROKEN_MODEL
+      );
+      const recovered = run
+        .filter((entry) => entry.type === "custom" && entry.customType === "entry_patch")
+        .flatMap((entry) =>
+          (entry.data?.patches ?? []).flatMap(({ message }) => {
+            const by = message?.retryRecovery?.supersededBy;
+            return message?.retryRecovery?.recovery === "model" && by?.provider && by.model
+              ? [{ patch: entry, served: `${by.provider}/${by.model}` }]
+              : [];
+          })
+        )[0];
+      return cooled && recovered ? { cooldown: cooled, ...recovered } : undefined;
+    }
   );
-  const entryAt = Date.parse(change.timestamp ?? "");
+  const entryAt = Date.parse(patch.timestamp ?? "");
   const usersAtFallback = userMessages(file).length;
+  expect(
+    served === A,
+    `the retryRecovery names ${served} as the model that served the retry, want ${A}`
+  );
   const { header } = await page.headerUntil(A, SHOWN_WITHIN_MS + 10_000, (h) => h.model === A);
   const shownAt = Date.now();
-  expect(change.model === A, `the fallback moved the session to ${change.model}, want ${A}`);
   expect(
     shownAt - entryAt <= SHOWN_WITHIN_MS,
-    `the header showed ${A} ${shownAt - entryAt} ms after the fallback entry`
+    `the header showed ${A} ${shownAt - entryAt} ms after the retryRecovery patch`
   );
   expect(
     userMessages(file).length === usersAtFallback,
@@ -1110,7 +1135,7 @@ async function fallback(context: Context): Promise<void> {
     `the prompt's first request ran on ${turnModel(turns[0] as Entry)}, want a failed one on ${BROKEN_MODEL}`
   );
   note(
-    `the session file's model_change at ${change.timestamp}: role ${change.role}, model ${change.model}; the header showed ${header.model} ${shownAt - entryAt} ms after it, with no further user message`
+    `the session file's model-cooldown at ${cooldown.timestamp}: route ${cooldown.data?.route}; its retryRecovery patch at ${patch.timestamp}: superseded by ${served}; the header showed ${header.model} ${shownAt - entryAt} ms after the patch, with no further user message`
   );
 }
 
