@@ -782,11 +782,13 @@ function ThreadShortRow({
  * An ask the reader answered or replied to, as a row of Done: the Inbox's short row
  * (`ShortRowFrame`), its Title the question and its Marks how the reader handled it - their
  * handled word, or the agent that answered through their approve-scoped token (`DoneActWords`) -
- * before the issue or document it belongs to; on a phone, line one says who answered and the
- * question is the row's text, as a question's phone row names who asked. Under them stands the
- * act line (`DoneActLine`): Agree, then Change answer or why it cannot change. While its thread
- * is dismissed the row is that thread's too: its mark checkbox, and Move to Inbox among its
- * Actions, beside Copy reference.
+ * before the issue or document it belongs to, whose link opens that issue or document itself, as
+ * the Answered by you page's did: the ask's own page is its column's **Open page**, and what `o`
+ * opens from the row. On a phone, line one says who answered and the question is the row's text,
+ * as a question's phone row names who asked. Under them stands the act line (`DoneActLine`):
+ * Agree, then Change answer or why it cannot change. While its thread is dismissed the row is
+ * that thread's too: its mark checkbox, and Move to Inbox among its Actions, beside Copy
+ * reference.
  */
 function AnsweredShortRow({
   answered,
@@ -843,7 +845,7 @@ function AnsweredShortRow({
       owner={
         <>
           {phone ? null : <DoneActWords answered={answered} />}
-          <AskOwnerLink askId={answered.id} className="grow" inboxOwner owner={newest.owner} />
+          <AskOwnerLink className="grow" owner={newest.owner} />
         </>
       }
       row={row}
@@ -974,8 +976,11 @@ function ThreadCardRow({
   );
 }
 
-/** An answered ask of Done where the rows are cards, the drawer's: who it belongs to over the
- *  act line and the ask's own card, in which Change answer opens the change form in place. */
+/** An answered ask of Done where the rows are cards, the drawer's: who it belongs to - the issue
+ *  or document itself, as the Answered by you page linked it - over the card (`AnsweredCard`),
+ *  which draws the act line, the ask or its dismissed thread, the reader's record, and the card's
+ *  own controls under them: Open, and Mark read and Move to Inbox while its thread is dismissed,
+ *  as a thread's card draws them (`ThreadRowCard`). */
 function AnsweredCardRow({
   answered,
   group: groupKey,
@@ -1000,13 +1005,7 @@ function AnsweredCardRow({
         )}
         <RowKindIcon type={rowType(row)} />
         <DoneActWords answered={answered} />
-        <AskOwnerLink
-          askId={answered.id}
-          className="grow"
-          inboxOwner
-          owner={answered.entries[0].owner}
-        />
-        {answered.thread === undefined ? null : <DismissControl shown thread={answered.thread} />}
+        <AskOwnerLink className="grow" owner={answered.entries[0].owner} />
       </div>
       <AnsweredCard answered={answered} />
     </InboxRowShell>
@@ -1134,11 +1133,13 @@ function heldRow(
   return movedBand ? { ...seen, row: listed } : undefined;
 }
 
-/** What the Inbox says when no band has a row. Typed text comes first: a reader who has narrowed
- *  the list is told why it is empty before anything else is, whatever view, filter or agent the
- *  address also carries. It answers on the words the box searches by rather than on a non-empty
- *  `q`, so an address carrying only spaces narrows nothing and says nothing about it. The
- *  Dismissed view is about one thing only, so it says that and nothing else. An agent filter's
+/** What the Inbox says when no band has a row. Done with a page still to read says only that
+ *  nothing in what it has loaded matches, whatever narrowed it: **Show more** stands under the
+ *  line, and a match can be on the page behind it. Then typed text comes first: a reader who has
+ *  narrowed the list is told why it is empty before anything else is, whatever view, filter or
+ *  agent the address also carries. It answers on the words the box searches by rather than on a
+ *  non-empty `q`, so an address carrying only spaces narrows nothing and says nothing about it.
+ *  Done is about one thing only, so it says that and nothing else. An agent filter's
  *  line is about that agent's asks alone, naming it in plain text (`useAgentText`): the empty
  *  state is a message, not a byline. Otherwise the credential requests above the bands wait on
  *  the viewer as much as an ask whose turn is theirs, so it says nothing until their list has
@@ -1154,6 +1155,7 @@ function emptyStateMessage({
   agentTitle,
   answeredBy,
   credentials,
+  more,
   selection,
   show,
   viewer,
@@ -1164,6 +1166,8 @@ function emptyStateMessage({
   /** Done's **Answered by**, as `?answered_by=` reads: empty is no narrowing. */
   answeredBy: readonly InboxAnsweredBy[];
   credentials: CredentialRequests;
+  /** Whether Done has another page to read (`InboxThreadRows.showMore`). */
+  more: boolean;
   /** Who the list is filtered to, as `?assignee=` reads: empty is the cleared filter. */
   selection: readonly string[];
   show: InboxShow;
@@ -1171,6 +1175,7 @@ function emptyStateMessage({
   /** What the search box narrows by, as the list reads it: `searchWords` of the capped `?q=`. */
   words: readonly string[];
 }): string | undefined {
+  if (show === "done" && more) return DONE_WORDS.emptyLoaded;
   if (words.length > 0) return "Nothing matches this text";
   if (show === "done") {
     // Every answered ask is the reader's own record, and every thread too, so only a choice of
@@ -1374,9 +1379,29 @@ function InboxBody({
    *  as long as the reader stays in Done. */
   const [keptAt, setKeptAt] = useState<ReadonlyMap<string, string>>(() => new Map());
   if (!done && keptAt.size > 0) setKeptAt(new Map());
-  /** The ask whose card Change answer opened in its change form, and that press. */
+  /** The ask whose card Change answer opened in its change form, that press, and whether its
+   *  change is still on (`DoneView.changing`). */
   const [changing, setChanging] = useState<DoneView["changing"]>(undefined);
   if (!done && changing !== undefined) setChanging(undefined);
+  /** The newest press of Change answer whose form a card has opened: a card drawn again for it
+   *  opens no form (`DoneView.changeOwed`). */
+  const changeSpent = useRef(0);
+  /** A card opened the form of press `press`: the press is spent, and its change is on. Each
+   *  press is its own card's (`DonePane.tsx`), so a card that goes and comes back in one commit -
+   *  React's development check runs a new card's effects twice - leaves the change on. */
+  const changeOpened = useCallback((press: number) => {
+    changeSpent.current = Math.max(changeSpent.current, press);
+    setChanging((current) =>
+      current?.press === press && !current.open ? { ...current, open: true } : current
+    );
+  }, []);
+  /** The change of press `press` is over: its form closed, or its card went. A later press is
+   *  left as it stands. */
+  const changeEnded = useCallback((press: number) => {
+    setChanging((current) =>
+      current?.press === press && current.open ? { ...current, open: false } : current
+    );
+  }, []);
   const listRef = useRef<HTMLElement>(null);
   /** The list column, which scrolls in itself beside the reading column. It is drawn with no row
    *  as well, and it is the list's own stop for the selection bar's hand-off while the list is
@@ -1940,6 +1965,7 @@ function InboxBody({
     );
     setChanging((current) => ({
       askId: answered.id,
+      open: true,
       press: (current?.press ?? 0) + 1,
       takeFocus: () => {
         const take = !taken && (focusOnDocument() || document.activeElement === from);
@@ -1951,7 +1977,14 @@ function InboxBody({
   };
   /** What Done hands the answered asks it draws (`DoneViewContext`); nothing outside Done. */
   const doneView: DoneView | undefined = done
-    ? { changeAnswer, changing, marks: threads.marks }
+    ? {
+        changeAnswer,
+        changeEnded,
+        changeOpened,
+        changeOwed: (press) => press > changeSpent.current,
+        changing,
+        marks: threads.marks,
+      }
     : undefined;
   /** The act line control `selector` names on the row the keys act on: the row the column or
    *  the reading view shows, else the focused row; null where it draws none. */
@@ -2445,6 +2478,14 @@ function InboxBody({
       label: "Open the row's issue, document or thread",
       run: () => {
         const owner = inHand("[data-inbox-owner]");
+        const row = handRow();
+        // An answered ask's short row draws no link to the ask: its owner link opens the issue or
+        // document itself, as the Answered by you page's did. `o` opens the ask's own page, as
+        // its column's Open page and its card's Open do.
+        if (owner === null && row?.kind === "answered") {
+          loadWholePage(row.answered.entries[0].ref);
+          return;
+        }
         // Below 1280 px with no row open, a thread row's title opens the row in place on a plain
         // click (`ThreadTitle`'s `onOpen`), and a script's click is one. `o` is the way to the
         // thread's own page, as it is beside the column, so it follows the link itself.
@@ -2454,7 +2495,7 @@ function InboxBody({
         }
         owner?.click();
       },
-      when: () => inHand("[data-inbox-owner]") !== null,
+      when: () => inHand("[data-inbox-owner]") !== null || handRow()?.kind === "answered",
     },
     {
       // Copies the reference and moves nobody. Below 1280 px with no row open, an ask's short
@@ -3783,6 +3824,13 @@ function InboxBody({
           {DONE_WORDS.dismissedFailed} {threads.dismissedError.message}
         </p>
       )}
+      {/* A refused read of the Agree marks holds every Agree it leaves unknown
+          (`DoneMarks.known`), and this line says why. */}
+      {threads.marks.error === undefined ? null : (
+        <p className={`text-sm ${dangerText}`} data-done-marks-failed="" role="alert">
+          {DONE_WORDS.marksFailed} {threads.marks.error.message}
+        </p>
+      )}
       {/* Always mounted, and empty while there is nothing to say, so a screen reader hears the
           line as it appears; empty, it takes no room. */}
       <p
@@ -3929,12 +3977,29 @@ function InboxBody({
     );
   };
 
+  // Done's own **Show more**: the next page of whichever of its two reads is behind, read from
+  // that read's cursor or offset, rather than rows this page is holding back, held while that
+  // page loads (`heldPress`). It stands under the list, and under the empty line where nothing
+  // the reads have loaded is drawn: a match can be on the page behind it.
+  const doneShowMore =
+    threads.showMore === undefined ? null : (
+      <button
+        className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
+        data-inbox-show-more="done"
+        {...heldPress(threads.showingMore, threads.showMore)}
+        type="button"
+      >
+        {threads.showingMore ? "Loading…" : "Show more"}
+      </button>
+    );
+
   if (shown.length === 0 && held.length === 0) {
     const emptyMessage = emptyStateMessage({
       agent,
       agentTitle,
       answeredBy: answeredByChosen,
       credentials,
+      more: threads.showMore !== undefined,
       selection,
       show,
       viewer,
@@ -3958,6 +4023,7 @@ function InboxBody({
             tabIndex={-1}
           />
         )}
+        {doneShowMore}
       </section>
     );
     const emptySubject = paneSelection.showing([]);
@@ -4199,19 +4265,7 @@ function InboxBody({
             })
           )}
         </ul>
-        {/* Done's own **Show more**: the next page of whichever of its two reads is behind,
-            read from that read's cursor or offset, rather than rows this page is holding back,
-            held while that page loads (`heldPress`). */}
-        {threads.showMore === undefined ? null : (
-          <button
-            className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
-            data-inbox-show-more="done"
-            {...heldPress(threads.showingMore, threads.showMore)}
-            type="button"
-          >
-            {threads.showingMore ? "Loading…" : "Show more"}
-          </button>
-        )}
+        {doneShowMore}
       </ViewportAnchor>
     </section>
   );

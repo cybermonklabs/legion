@@ -171,13 +171,16 @@ export function doneRows({
       kind: "answered",
     });
   }
-  // A dismissed thread is placed by its dismissal, the act that brought it here.
-  const atOf = (row: InboxListRow): string =>
+  // A dismissed thread is placed by its dismissal, the act that brought it here, and every other
+  // row by the reader's newest act on it (`handledAt`).
+  const actedAt = (row: InboxListRow): string =>
     row.kind === "thread"
       ? (row.thread.dismissed_at ?? row.thread.reply.created_at)
-      : row.kind === "answered"
-        ? (keptAt.get(row.answered.id) ?? rowLastActivityAt(row))
-        : rowLastActivityAt(row);
+      : rowLastActivityAt(row);
+  // Where a row stands in the list: where it was acted on, but for a row whose answer the reader
+  // changed from Done, which keeps the place it had before the change.
+  const placedAt = (row: InboxListRow): string =>
+    (row.kind === "answered" ? keptAt.get(row.answered.id) : undefined) ?? actedAt(row);
   // The bound: the newer of the oldest rows the reads with another page have loaded.
   const bounds: { at: string; read: DoneRead }[] = [];
   const oldestDismissed = dismissed.at(-1);
@@ -195,10 +198,13 @@ export function doneRows({
     (kept, next) => (kept === undefined || newer(next.at, kept.at) === next.at ? next : kept),
     undefined
   );
+  // Whether a row is drawn is read off when it was acted on, never off a kept place: a change of
+  // the oldest answer a page loaded moves that page's own bound, and a kept place below the
+  // bound would take the changed row off the list.
   const drawn = rows
-    .filter((row) => bound === undefined || compareTimestamps(atOf(row), bound.at) >= 0)
+    .filter((row) => bound === undefined || compareTimestamps(actedAt(row), bound.at) >= 0)
     .sort((left, right) => {
-      const byTime = compareTimestamps(atOf(right), atOf(left));
+      const byTime = compareTimestamps(placedAt(right), placedAt(left));
       return byTime !== 0 ? byTime : rowId(left).localeCompare(rowId(right));
     });
   return {

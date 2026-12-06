@@ -125,6 +125,31 @@ test("a changed row keeps the place it was kept at", () => {
   expect(shape(kept.rows)).toEqual(["answered:ask-mid", "answered:ask-old"]);
 });
 
+// Review #1: whether a row is drawn is read off its newest act, never off the place it keeps. A
+// change of the oldest answer a page of 50 loaded moves that page's oldest event forward, and a
+// kept place below the new bound must not take the changed row off the list.
+test("changing the oldest answer of a loaded page keeps its row, in the place it had", () => {
+  const at = (minute: number) => `2026-10-08T03:${String(minute).padStart(2, "0")}:00Z`;
+  const page = Array.from({ length: 50 }, (_, index) => answerAt(`ask-${index}`, at(59 - index)));
+  const before = doneRows({
+    answers: page,
+    dismissed: [],
+    keptAt: NO_KEPT,
+    more: { answers: true, dismissed: false },
+  });
+  expect(shape(before.rows).at(-1)).toBe("answered:ask-49");
+  // The change puts ask-49's new answer first, and its old one on the page behind.
+  const changed = [answerAt("ask-49", "2026-10-08T09:00:00Z"), ...page.slice(0, 49)];
+  const after = doneRows({
+    answers: changed,
+    dismissed: [],
+    keptAt: new Map([["ask-49", at(10)]]),
+    more: { answers: true, dismissed: false },
+  });
+  expect(after.rows).toHaveLength(50);
+  expect(shape(after.rows)).toEqual(shape(before.rows));
+});
+
 // A later page never puts a row above one already drawn: a row is drawn only when it is newer
 // than the oldest row loaded by each read that has another page, and Show more reads the read
 // that set that bound.

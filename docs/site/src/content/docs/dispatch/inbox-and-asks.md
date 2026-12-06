@@ -326,6 +326,7 @@ A link to `?show=dismissed`, the earlier Dismissed view, and to `/answers`, the 
 
 A dismissed thread is a thread row, with **Move to Inbox** in place of **Dismiss**.
 A row of an ask you answered shows the question, and under it how you dealt with it and the issue or document it belongs to: **Answered**, **Approved**, **Answer changed**, **Changes requested**, **Replied**, or **Dismissed** when you dismissed its thread after your last answer.
+The issue or document is a link to that issue or document; `o` on the row opens the ask's own page.
 An answer an agent gave for you, through one of your personal tokens that holds the `approve` scope, says so instead: `<agent> answered through your token` (`approved` or `requested changes` for an approval), where `<agent>` is the session that used the token, or the token's name.
 An answer made through a token without `approve` reads **Answered**, as your own does.
 
@@ -336,6 +337,7 @@ Under those two lines the row has its own line of controls:
   When the answer changes, the mark stays on the old answer, the row shows **Agree** again for the new one, and the old mark can no longer be taken off.
   The owner proxy reads these marks, and a changed answer, as what you agree and disagree with.
   **Agree** is shown only while your newest answer is the ask's current answer.
+  If Dispatch cannot load your marks, Done says `Could not load your Agree marks:` and why, and **Agree** takes no press until they load.
 - **Change answer** opens the ask's card with your answer in its form, without leaving the list ([Changing your answer](#changing-your-answer)).
   From 1280 px the card opens in the right column; below 1280 px the row opens in place of the list; in the drawer the card opens in the row.
   After **Save answer** the row stays where it was and reads **Answer changed**.
@@ -344,9 +346,14 @@ Under those two lines the row has its own line of controls:
 A row of an ask you only replied on has neither control.
 On the row you are on, `a` presses **Agree** and `r` presses **Change answer**, and `Tab` reaches both.
 
-The right column of an answered ask holds **Open page**, the copy button, **Move to Inbox** while its thread is dismissed, the same **Agree** and **Change answer**, the ask's own card, and then **Your answers and replies**: every answer and reply you gave on the ask, newest first.
-Each shows what you picked and wrote, or your reply, who made it and when.
-The ask's current answer reads `current`, an answer that was replaced since reads **Changed since**, and the answer your mark is on reads **✓ Agreed**.
+The right column of an answered ask holds the issue or document it belongs to, **Open page**, which goes to the ask's own page, the copy button, **Move to Inbox** while its thread is dismissed, the same **Agree** and **Change answer**, the ask's own card, and then **Your answers and replies**: every answer and reply you gave on the ask, newest first.
+While the ask's thread is dismissed, the column shows that thread in place of the card, as the Inbox shows an ask's thread: the card with its replies, or a decision block's ask inside its document.
+**Change answer** puts the card's form there until you save or cancel.
+Each answer and reply shows what you picked and wrote, or your reply, who made it and when.
+The ask's current answer reads `current`, an answer you replaced since reads **Changed since**, also after the ask was closed or opened again, and the answer your mark is on reads **✓ Agreed**.
+
+In the drawer an answered ask is a card with the same line of controls, the ask's card, **Your answers and replies**, and **Open**.
+While its thread is dismissed, the card shows the thread in place of the ask's card, with **Open**, **Mark read** and **Move to Inbox**, as a thread's card does.
 
 In Done, **Filter** has one more field, **Answered by**: **An agent, through your token** keeps the asks whose newest answer an agent gave through a token of yours that holds `approve`, and **You** keeps the rest.
 Either choice leaves out the dismissed threads and the asks you only replied on.
@@ -354,6 +361,7 @@ It is in the address as `?answered_by=agent` or `?answered_by=you`.
 **Assignee** reads an answered ask as yours, so the default **you** keeps every one; with only other people picked, it keeps the answered asks that wait on one of them now.
 
 Done reads its rows a page at a time; **Show more** at the end of the list reads the next page.
+When a filter or the search leaves nothing in what Done has loaded while a page is still to read, Done reads `Nothing matches in what is loaded`, with **Show more** under it.
 With nothing in it, Done reads `Nothing here yet. The threads you dismiss and the asks you answer come here.`
 
 ## Writing to agents

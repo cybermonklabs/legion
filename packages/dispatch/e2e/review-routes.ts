@@ -158,16 +158,25 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "done",
     path: () => "/?show=done",
     // Done is the Inbox page's own view (`?show=done`), so it stands for the Inbox's route. The
-    // Done control pressed says the address opened Done and not the Inbox; the answered ask's
-    // act line, which only a row of Done draws, says its answers read has answered, so the list
-    // is drawn rather than the skeleton before it.
+    // Done control pressed, or a phone's bar named Done, says the address opened Done and not the
+    // Inbox; the answered ask's act line, which only a row of Done draws, says its answers read
+    // has answered, so the list is drawn rather than the skeleton before it. A row the reader
+    // opened below the wide layout hides the list and its bar under the reading view, whose Back
+    // and answered ask's body stand for them then, as the `inbox` row's Back does. Each locator
+    // keeps the visible match alone: a hidden bar's title or row comes first in the page.
     pattern: "/",
     ready: (page) => [
       page
         .locator('[data-done-control][aria-pressed="true"]')
         .or(page.locator("[data-inbox-phone-bar] h1").filter({ hasText: /^Done$/ }))
+        .or(page.getByRole("button", { exact: true, name: "Back to the Inbox list" }))
+        .filter({ visible: true })
         .first(),
-      page.locator("[data-inbox-row] [data-done-act-line]").first(),
+      page
+        .locator("[data-inbox-row] [data-done-act-line]")
+        .or(page.locator('[data-inbox-pane-body="answered"]'))
+        .filter({ visible: true })
+        .first(),
     ],
   },
   {

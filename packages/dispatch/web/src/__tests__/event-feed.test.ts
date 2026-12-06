@@ -1509,6 +1509,30 @@ const rules: Record<string, Rule> = {
       refreshes: ["projectDefaultAssignees", "inbox", "projectInbox", "inboxThreads", "replies"],
       spares: ["detail", "projects", "projectList", "summary"],
     },
+  // Review #4 of INFRA-8121: Done's answers read names who each answered ask waits on now, which
+  // its Assignee filter reads, so a move of either step of that chain reads it again.
+  "a project's default assignee moving refreshes Done's answers read": {
+    event: event(
+      "settings.project_default_assignee.updated",
+      { assignee: "carol", project: "CORE", thread_logins: ["bob", "carol"] },
+      { issue_key: null }
+    ),
+    refreshes: ["answers"],
+    spares: ["detail"],
+  },
+  "an issue's assignee moving refreshes Done's answers read": {
+    event: event(
+      "issue.updated",
+      issue({ ancestors: ["CORE-0"], changed: ["assignee"], thread_logins: ["bob"] })
+    ),
+    refreshes: ["answers"],
+    spares: ["summary"],
+  },
+  "an issue write that moves no assignee leaves Done's answers read alone": {
+    event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["title"] })),
+    refreshes: ["detail"],
+    spares: ["answers"],
+  },
   // A reader the event does not name still holds, in her one unfiltered Inbox read, every open
   // question she can see with the person it waits on, which her assignee filter and the Asked-of
   // badge read. A question the default decides - nobody handed it on, and nobody holds its issue

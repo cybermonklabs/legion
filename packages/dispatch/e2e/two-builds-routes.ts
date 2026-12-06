@@ -3,6 +3,8 @@
  *  their own. A page whose chunk no walked route loads is a chunk the walk never asks the other
  *  build's process for, so `e2e/__tests__/two-builds-routes.test.ts` holds this list to the
  *  router: every `lazy()` page and every `<Route>` of `app.tsx` must be here, and nothing else.
+ *  A route that sends an old address on (`<Navigate replace>`) is walked as the page its new
+ *  address renders, so a tab of either build still lands a link kept from before.
  *
  *  This module holds data only, so the bun test can import it without Playwright. */
 
@@ -14,6 +16,10 @@ export interface WalkRoute {
 
 export const walkRoutes = [
   { page: "InboxPage", path: "/" },
+  // The Answered by you page's address, which sends its reader on to Done (`/?show=done`).
+  { page: "InboxPage", path: "/answers" },
+  // The Replies page's address, which sends its reader on to the Inbox's Reply rows.
+  { page: "InboxPage", path: "/replies" },
   { page: "AgentsPage", path: "/agents" },
   { page: "LiveViewRoute", path: "/agents/workspace" },
   { page: "BroadcastsPage", path: "/agents/broadcasts" },

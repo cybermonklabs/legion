@@ -81,6 +81,9 @@ export interface AskCardProps {
   mode?: "answer" | "change";
   /** The pressed row's one chance to give its focus to the form opened in `change` mode. */
   takeInitialChangeFocus?: () => boolean;
+  /** Told each time a change of the answer from this card is over (`useAskAnswerForm`): Done
+   *  draws the change form in place of an ask's thread only while one is open. */
+  onChangeEnd?: () => void;
   /** Marks the ask's thread read through the shared thread read mark (`useMarkThreadRead`) once
    *  its newest write (the newest reply, or an answer given after every reply) has been on
    *  screen. Set only on the ask's own pages - its Conversation turn, its margin card, its
@@ -155,6 +158,7 @@ export function AskCard({
   onAnswered,
   mode = "answer",
   takeInitialChangeFocus,
+  onChangeEnd,
   markRead = false,
   unread,
   currentReplyId,
@@ -169,6 +173,7 @@ export function AskCard({
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
     onAnswered,
+    onChangeEnd,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;

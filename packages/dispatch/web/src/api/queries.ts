@@ -27,6 +27,8 @@ import type {
   InboxRow,
   IssueDetails,
   LegionIssueResponse,
+  MyAgreementRow,
+  MyAgreementsResponse,
   MyRepliesResponse,
   ReferenceTarget,
 } from "./types";
@@ -661,14 +663,32 @@ export const myAnswersQuery = () =>
 export const myAgreementsKey = ["me", "agreements"] as const;
 
 /** The reader's Agree marks on the asks `askIds` names (`GET /api/v1/me/agreements`), newest
- *  first, in one read of the route's largest page: Done reads the marks of the asks one page of
- *  the answers read holds, 50 at most, and the route takes 200 ids
- *  (`MY_AGREEMENTS_ASKS`). */
-export const MY_AGREEMENTS_ASKS = 200;
+ *  first, as one answer holding every one of them. Done reads the marks of the asks one page of
+ *  the answers read holds, 50 at most, and the route takes 200 ids. It pages the marks, not the
+ *  asks: an ask holds every mark the reader set on each answer it took, the ones on replaced
+ *  answers included, so one page of the route's largest (`MY_AGREEMENTS_PAGE`) can stop short of
+ *  a mark the rows draw. The read follows the offset until it has every mark the route counts
+ *  (`total`), and answers them as one page from offset 0. */
+export const MY_AGREEMENTS_PAGE = 200;
 export const myAgreementsQuery = (askIds: readonly string[]) =>
   queryOptions({
     queryKey: [...myAgreementsKey, askIds],
-    queryFn: () => api.listMyAgreements({ ask: askIds.join(","), limit: MY_AGREEMENTS_ASKS }),
+    queryFn: async (): Promise<MyAgreementsResponse> => {
+      const ask = askIds.join(",");
+      const rows: MyAgreementRow[] = [];
+      let page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: 0 });
+      for (;;) {
+        const pageRows = page.rows ?? [];
+        rows.push(...pageRows);
+        const next = nextOffsetPage(page);
+        // A page that answers no row moves the offset nowhere: the marks it counted went while
+        // the read walked them, and what it holds is every mark there is.
+        if (next === undefined || pageRows.length === 0) {
+          return { limit: MY_AGREEMENTS_PAGE, offset: 0, rows, total: rows.length };
+        }
+        page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next });
+      }
+    },
   });
 
 /** One project's Legion daemon, or `null` for a project that names none — not a failure. Each

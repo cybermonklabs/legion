@@ -18,22 +18,42 @@ import { useMotionHold } from "./motion-hold";
  *  array, so the motion hold is handed the same one on every render. */
 const NO_THREADS: readonly MyReplyRow[] = [];
 
-/** No Agree mark at all: what Done holds before the reads of its marks answer, and what every
- *  other view holds. One map, so a render that reads none hands its consumers the same one. */
-const NO_MARKS: ReadonlyMap<number, MyAgreementRow> = new Map();
+/** Done's Agree marks as its reads of them answered: the marks by the event id of the answer
+ *  each endorses; whether every read that can answer has (`known`), so a mark the list has not
+ *  read is never drawn as no mark; and the first refusal among them. */
+export interface DoneMarks {
+  readonly byEvent: ReadonlyMap<number, MyAgreementRow>;
+  readonly error: Error | undefined;
+  readonly known: boolean;
+}
 
-/** The Agree marks Done's reads of them answered, by the event id of the answer each endorses:
- *  one function for every render, so the query layer hands back the same map until a read
- *  changes. */
+/** No Agree mark at all, and nothing left to read: what every view but Done holds, and Done
+ *  before its answers read names an ask. One value, so a render that reads none hands its
+ *  consumers the same one. */
+const NO_MARKS: DoneMarks = { byEvent: new Map(), error: undefined, known: true };
+
+/** Done's marks out of its reads of them (`DoneMarks`): one function for every render, so the
+ *  query layer hands back the same value until a read changes. A read that is not asked - a page
+ *  with no ask to mark - has nothing to know. */
 function marksByAnswer(
-  results: readonly { readonly data?: { readonly rows?: readonly MyAgreementRow[] | null } }[]
-): ReadonlyMap<number, MyAgreementRow> {
+  results: readonly {
+    readonly data?: { readonly rows?: readonly MyAgreementRow[] | null };
+    readonly error: Error | null;
+    readonly fetchStatus: string;
+  }[]
+): DoneMarks {
   if (results.length === 0) return NO_MARKS;
   const byEvent = new Map<number, MyAgreementRow>();
+  let error: Error | undefined;
+  let known = true;
   for (const result of results) {
     for (const mark of result.data?.rows ?? []) byEvent.set(mark.answer_event_id, mark);
+    if (result.error !== null) error ??= result.error;
+    if (result.data === undefined && (result.error !== null || result.fetchStatus !== "idle")) {
+      known = false;
+    }
   }
-  return byEvent;
+  return { byEvent, error, known };
 }
 
 /** The thread side of the Inbox: the rows it lists, the mark a write over that list carries, and
@@ -69,9 +89,9 @@ export interface InboxThreadRows {
   /** In Done, the refusal of its Dismissed read, the answered asks standing without the threads
    *  the reader dismissed; undefined while it has none, and in every other view. */
   readonly dismissedError: Error | undefined;
-  /** In Done, the reader's Agree marks on the asks it has loaded, by the event id of the answer
-   *  each endorses; none in every other view. */
-  readonly marks: ReadonlyMap<number, MyAgreementRow>;
+  /** In Done, the reader's Agree marks on the asks it has loaded, and whether they are all read
+   *  (`DoneMarks`); none, all known, in every other view. */
+  readonly marks: DoneMarks;
 }
 
 /**

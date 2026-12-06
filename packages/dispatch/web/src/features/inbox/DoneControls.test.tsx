@@ -25,6 +25,7 @@ import {
 import { REQUEST_CHANGES } from "./done";
 import { answerEntry, answeredAsk, replyEntry, throughToken } from "./done-fixture";
 import type { AnsweredAsk } from "./list-row";
+import type { DoneMarks } from "./useInboxThreadRows";
 
 /** Every API mock a test installed, restored after it. */
 const restores: { mockRestore: () => void }[] = [];
@@ -55,11 +56,19 @@ function handledParts(): string[] {
   return [...handled.children].map((part) => part.textContent ?? "");
 }
 
-/** What Done hands its rows, with the marks the test gives and a Change answer it records. */
-function view(marks: ReadonlyMap<number, MyAgreementRow> = new Map()) {
+/** What Done hands its rows, with the marks the test gives - all read unless `known` says not -
+ *  and a Change answer it records. */
+function view(
+  byEvent: ReadonlyMap<number, MyAgreementRow> = new Map(),
+  { error, known = true }: { error?: Error; known?: boolean } = {}
+) {
   const changed: AnsweredAsk[] = [];
+  const marks: DoneMarks = { byEvent, error, known };
   const done: DoneView = {
     changeAnswer: (answered) => changed.push(answered),
+    changeEnded: () => undefined,
+    changeOpened: () => undefined,
+    changeOwed: () => false,
     changing: undefined,
     marks,
   };
@@ -78,12 +87,12 @@ function renderLine(answered: AnsweredAsk, done: DoneView = view().done) {
 }
 
 /** The marks the reader holds on the server, read as Done reads them: one read of the asks'
- *  marks, which an Agree press refreshes. */
+ *  marks, which an Agree press refreshes, known once it has answered. */
 function MarkedLine({ answered }: { answered: AnsweredAsk }): ReactNode {
   const marks = useQuery(myAgreementsQuery([answered.id]));
   const byEvent = new Map((marks.data?.rows ?? []).map((mark) => [mark.answer_event_id, mark]));
   return (
-    <DoneViewContext value={{ ...view(byEvent).done }}>
+    <DoneViewContext value={view(byEvent, { known: marks.data !== undefined }).done}>
       <DoneActLine answered={answered} />
     </DoneViewContext>
   );
@@ -140,7 +149,7 @@ test("Agree marks the current answer by its event id, reads the mark back, and a
       <MarkedLine answered={answered} />
     </QueryClientProvider>
   );
-  await waitFor(() => expect(reads).toHaveBeenCalledWith({ ask: "ask-1", limit: 200 }));
+  await waitFor(() => expect(reads).toHaveBeenCalledWith({ ask: "ask-1", limit: 200, offset: 0 }));
   const agree = () => document.querySelector<HTMLElement>('[data-done-agree="101"]') as HTMLElement;
   expect(agree()).toHaveAttribute("aria-pressed", "false");
   expect(agree().textContent).toBe("Agree");
@@ -164,6 +173,21 @@ test("Agree marks the current answer by its event id, reads the mark back, and a
   await waitFor(() => expect(reads).toHaveBeenCalledTimes(3));
   expect(agree()).toHaveAttribute("aria-pressed", "false");
   expect(agree().textContent).toBe("Agree");
+});
+
+// Until the reads of the marks have answered, the control cannot know the mark a press would
+// change: a press could set a mark the reader already holds, or miss one they cannot see. It holds.
+test("Agree holds its press while the reads of the marks have not answered", async () => {
+  const user = userEvent.setup();
+  const agreements = answerAgreements();
+  renderLine(
+    answeredAsk([answerEntry({ event_id: 101 })]),
+    view(new Map(), { error: new Error("Dispatch is down"), known: false }).done
+  );
+  const agree = document.querySelector<HTMLElement>('[data-done-agree="101"]') as HTMLElement;
+  expect(agree).toHaveAttribute("aria-disabled", "true");
+  await user.click(agree);
+  expect(agreements).not.toHaveBeenCalled();
 });
 
 // A mark on an answer that is no longer current endorses the old answer: the row draws none for

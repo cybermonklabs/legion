@@ -52,7 +52,7 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
       {row.kind === "ask" ? (
         <InboxOwnerLink ask={row.ask} fitStrip rowOwner={false} />
       ) : row.kind === "answered" ? (
-        <AskOwnerLink askId={row.answered.id} fitStrip owner={row.answered.entries[0].owner} />
+        <AskOwnerLink fitStrip owner={row.answered.entries[0].owner} />
       ) : (
         <ThreadOwnerLine className="min-w-0 truncate text-sm font-semibold" thread={row.thread} />
       )}

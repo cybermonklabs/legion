@@ -10,7 +10,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { answerAgreements } from "../../__tests__/send-answers";
+import { answerAgreements, answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type {
   AnswerAskInput,
@@ -26,7 +26,14 @@ import type {
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
-import { answerEntry, answersPage, replyEntry, SHIP_ANSWER, throughToken } from "./done-fixture";
+import {
+  answerEntry,
+  answersPage,
+  dismissedAskThread,
+  replyEntry,
+  SHIP_ANSWER,
+  throughToken,
+} from "./done-fixture";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { address, mockIssueReads, renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 
@@ -70,7 +77,8 @@ function dismissedPage(rows: readonly MyReplyRow[]): MyRepliesResponse {
 const NO_MARKS: MyAgreementsResponse = { limit: 200, offset: 0, rows: [], total: 0 };
 
 /** Done's reads: the Inbox's own open asks (none), the dismissed threads and the answers, and the
- *  Agree marks, as each test gives them. Answers the spy of the answers read. */
+ *  Agree marks - or the refusal of their read - as each test gives them. Answers the spy of the
+ *  answers read. */
 function doneReads({
   answers,
   dismissed = [],
@@ -78,11 +86,15 @@ function doneReads({
 }: {
   answers: () => Promise<MyAnswersResponse> | MyAnswersResponse;
   dismissed?: readonly MyReplyRow[];
-  marks?: MyAgreementsResponse;
+  marks?: MyAgreementsResponse | Error;
 }) {
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage(dismissed)));
-  restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(marks));
+  restores.push(
+    marks instanceof Error
+      ? spyOn(api, "listMyAgreements").mockRejectedValue(marks)
+      : spyOn(api, "listMyAgreements").mockResolvedValue(marks)
+  );
   restores.push(mockIssueReads());
   const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => answers());
   restores.push(listMyAnswers);
@@ -182,9 +194,11 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
         "Which release path?"
       )
     );
-    const ownerLink = row("ask-1").querySelector("[data-inbox-row-context] [data-inbox-owner]");
-    expect(ownerLink?.textContent).toContain("CORE-1");
-    expect(ownerLink).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
+    // The owner link opens the issue itself, as the Answered by you page's did: the ask's own
+    // page is the column's Open page.
+    const ownerLink = within(row("ask-1")).getByRole("link", { name: /CORE-1/ });
+    expect(ownerLink.closest("[data-inbox-row-context]")).not.toBeNull();
+    expect(ownerLink).toHaveAttribute("href", "/issues/CORE-1");
     // How the reader dealt with each, and the token's row alone says an agent answered through
     // their token.
     const handled = (id: string) => row(id).querySelector("[data-done-handled]");
@@ -384,6 +398,57 @@ test("Change answer opens the seeded form in the column; after Save the row keep
   }
 });
 
+// Review #3: a press of Change answer opens its form once. Cancelled, then left for another row,
+// the ask's card drawn again on the way back is its card, not the form the spent press opened.
+test("a cancelled Change answer opens no form when the reader comes back to its row", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({
+    answers: () =>
+      answersPage([
+        answerEntry({ event_id: 101 }),
+        answerEntry({
+          ask_id: "ask-2",
+          at: "2026-10-08T02:00:00Z",
+          event_id: 102,
+          question: "Freeze billing?",
+          ref: "/issues/CORE-1/asks/ask-2",
+        }),
+      ]),
+  });
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    )
+  );
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1", "ask-2"]));
+    await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
+    const pane = () => screen.getByTestId("inbox-pane");
+    await user.click(await within(pane()).findByRole("button", { name: "Cancel" }));
+    expect(within(pane()).queryByRole("button", { name: "Save answer" })).toBeNull();
+    await user.click(row("ask-2").querySelector("time") as HTMLElement);
+    await waitFor(() => expect(address()).toBe("/?item=ask-2&show=done"));
+    await waitFor(() => expect(pane().querySelector('[data-answer-card="ask-2"]')).not.toBeNull());
+    await user.click(row("ask-1").querySelector("time") as HTMLElement);
+    await waitFor(() => expect(address()).toBe("/?item=ask-1&show=done"));
+    // The card draws the ask's settled record, whose own Change answer stands where the form's
+    // Save answer would.
+    const card = await waitFor(() => {
+      const found = pane().querySelector<HTMLElement>('[data-answer-card="ask-1"]');
+      if (found === null) throw new Error("ask-1's card is not drawn");
+      within(found).getByRole("button", { name: "Change answer" });
+      return found;
+    });
+    expect(within(card).queryByRole("button", { name: "Save answer" })).toBeNull();
+    expect(within(card).queryByRole("radio", { name: "Ship" })).toBeNull();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
 // The form takes the focus once, and only while the reader has not moved it while the ask is
 // read: a reader who has gone on to the search box keeps it there.
 test("a Change answer whose ask is still being read leaves the focus where the reader moved it", async () => {
@@ -470,10 +535,15 @@ test("the record draws each answer's chosen options from their trees, its text, 
       "aria-pressed",
       "true"
     );
-    // The head opens the ask's own page, as the server names it.
+    // The head opens the ask's own page, as the server names it, and its owner link the issue.
     expect(pane.querySelector("[data-inbox-owner]")).toHaveAttribute(
       "href",
       "/issues/CORE-1/asks/ask-1"
+    );
+    const head = pane.querySelector("header") as HTMLElement;
+    expect(within(head).getByRole("link", { name: /CORE-1/ })).toHaveAttribute(
+      "href",
+      "/issues/CORE-1"
     );
   } finally {
     unmount();
@@ -550,10 +620,15 @@ test.each<[string, Partial<NonNullable<MyAnswerRow["reply"]>>, (text: string) =>
     }
     // A reply is no answer: neither the row nor the record offers Change answer or Agree.
     expect(row("ask-2").querySelector("[data-done-act-line]")).toBeNull();
-    // The head opens the ask on its document.
+    // The head opens the ask on its document, and its owner link the document itself.
     expect(pane.querySelector("[data-inbox-owner]")).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes?ask=ask-2"
+    );
+    const head = pane.querySelector("header") as HTMLElement;
+    expect(within(head).getByRole("link", { name: /Design notes/ })).toHaveAttribute(
+      "href",
+      "/projects/CORE/documents/design-notes"
     );
   } finally {
     unmount();
@@ -611,6 +686,307 @@ test("Done with nothing in it says what comes here", async () => {
         "Nothing here yet. The threads you dismiss and the asks you answer come here."
       )
     ).toBeTruthy();
+  } finally {
+    unmount();
+  }
+});
+
+// Review #5: a refused read of the Agree marks is never drawn as no mark. Agree holds its press,
+// since it cannot know the mark a press would change, and the page says the read failed.
+test("a refused read of the Agree marks holds each Agree and says the read failed", async () => {
+  const user = userEvent.setup();
+  doneReads({
+    answers: () => answersPage([answerEntry({ event_id: 101 })]),
+    marks: new Error("Dispatch is down"),
+  });
+  const agreements = answerAgreements();
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    const failed = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-done-marks-failed]");
+      if (found === null) throw new Error("no line for the refused marks read");
+      return found;
+    });
+    expect(failed).toHaveAttribute("role", "alert");
+    expect(failed.textContent).toBe("Could not load your Agree marks: Dispatch is down");
+    const agree = within(row("ask-1")).getByRole("button", { name: "Agree" });
+    expect(agree).toHaveAttribute("aria-disabled", "true");
+    await user.click(agree);
+    expect(agreements).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+  }
+});
+
+// Review #2: Answered by can leave the loaded page with no row while an older page holds a match.
+// The list says nothing matches in what is loaded, not that nothing exists, and Show more stays.
+test("a narrowing that leaves the loaded page empty keeps Show more and says only what is loaded", async () => {
+  const user = userEvent.setup();
+  const firstPage = Array.from({ length: 50 }, (_, index) =>
+    answerEntry({
+      ask_id: `ask-${index}`,
+      at: `2026-10-08T03:${String(59 - index).padStart(2, "0")}:00Z`,
+      event_id: 1000 + index,
+    })
+  );
+  const listMyAnswers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
+  listMyAnswers.mockImplementation(async ({ offset }) =>
+    offset === 0
+      ? answersPage(firstPage, 51, 0)
+      : answersPage(
+          [
+            answerEntry({
+              ask_id: "ask-token",
+              at: "2026-10-07T00:00:00Z",
+              event_id: 2000,
+              through_token: throughToken(["approve"]),
+            }),
+          ],
+          51,
+          50
+        )
+  );
+  restores.push(spyOn(api, "listAgents").mockResolvedValue([]));
+  const { unmount } = renderInbox("/?show=done&answered_by=agent");
+  try {
+    const more = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-inbox-show-more="done"]');
+      if (found === null) throw new Error("no Show more under the empty list");
+      return found;
+    });
+    expect(rowIds()).toEqual([]);
+    expect(screen.getByText("Nothing matches in what is loaded")).toBeTruthy();
+    expect(screen.queryByText("Nothing matches this filter")).toBeNull();
+    await user.click(more);
+    await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
+    expect(listMyAnswers).toHaveBeenLastCalledWith({ limit: 50, offset: 50 });
+    expect(document.querySelector('[data-inbox-show-more="done"]')).toBeNull();
+  } finally {
+    unmount();
+  }
+});
+
+// Completeness #5: an answer the reader replaced reads Changed since, as on the Answered by you
+// page, also once the ask was closed or opened again after the change. The newest answer of such
+// an ask is neither current nor replaced: its row's reason says what became of it.
+test.each<[string, "open" | "resolved", string]>([
+  ["closed", "resolved", "Closed, so it can't be changed"],
+  ["opened again", "open", "Open again: answer it from the Inbox"],
+])(
+  "an answer replaced and then %s reads Changed since in the record",
+  async (_case, state, reason) => {
+    const widthWas = widenToReadingPane();
+    const holdAnswer: AskAnswer = {
+      at: "2026-10-08T05:00:00Z",
+      selected: ["Hold"],
+      text: null,
+      user: "alice",
+    };
+    doneReads({
+      answers: () =>
+        answersPage([
+          answerEntry({
+            answer: holdAnswer,
+            ask_state: state,
+            at: holdAnswer.at,
+            current: false,
+            event_id: 102,
+          }),
+          answerEntry({ ask_state: state, current: false, event_id: 101 }),
+        ]),
+    });
+    restores.push(
+      spyOn(api, "getAsk").mockResolvedValue(
+        askRead(
+          answeredQuestion(holdAnswer, {
+            state,
+            ...(state === "resolved"
+              ? {
+                  resolution: {
+                    actor: { id: "session-1", kind: "session" },
+                    at: "2026-10-08T06:00:00Z",
+                    kind: "retracted",
+                    reason: "Settled elsewhere.",
+                  },
+                }
+              : {}),
+          }),
+          [SHIP_ANSWER, holdAnswer]
+        )
+      )
+    );
+    const { unmount } = renderInbox("/?show=done");
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      const entries = await waitFor(() => {
+        const found = [
+          ...pane.querySelectorAll<HTMLElement>(
+            'li[data-answer-row="ask-1"][data-done-entry="answer"]'
+          ),
+        ];
+        if (found.length !== 2) throw new Error(`${found.length} answers in the record`);
+        return found;
+      });
+      const [newest, replaced] = entries as [HTMLElement, HTMLElement];
+      expect(within(replaced).getByText("Changed since")).toBeTruthy();
+      expect(within(newest).queryByText("Changed since")).toBeNull();
+      expect(newest.querySelector('[data-done-entry-state="current"]')).toBeNull();
+      expect(row("ask-1").querySelector("[data-done-unchangeable]")?.textContent).toBe(reason);
+    } finally {
+      unmount();
+      widthWas();
+    }
+  }
+);
+
+// Completeness #6: the row's owner opens the issue itself, as the Answered by you page's owner
+// link did, and `o` still opens the ask's own page from the row, as the column's Open page does.
+test("below 1280 px `o` on a focused answered row opens the ask's own page, not its owner", async () => {
+  const user = userEvent.setup();
+  const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
+  restores.push(assign);
+  doneReads({ answers: () => answersPage([answerEntry()]) });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    expect(within(row("ask-1")).getByRole("link", { name: /CORE-1/ })).toHaveAttribute(
+      "href",
+      "/issues/CORE-1"
+    );
+    row("ask-1").focus();
+    await user.keyboard("o");
+    expect(assign).toHaveBeenCalledWith("/issues/CORE-1/asks/ask-1");
+    expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
+  } finally {
+    unmount();
+  }
+});
+
+/** The reading column as it stands now: a change of what it draws can draw a new one. */
+function pane(): HTMLElement {
+  return screen.getByTestId("inbox-pane");
+}
+
+// Completeness #2: an answered ask whose thread the reader dismissed is that thread's row, so it
+// keeps what main's Dismissed view drew of the thread: the thread column's own body for an ask's
+// thread (`AskThreadBody`, with the thread's read mark), the record under it, and the head's act
+// line and Move to Inbox. Change answer draws the ask's change form there until the form closes.
+test("an answered ask whose thread is dismissed opens as its thread, and Change answer draws the form there until it closes", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({
+    answers: () => answersPage([answerEntry({ event_id: 101 })]),
+    dismissed: [
+      dismissedAskThread("ask-1", "2026-10-08T02:00:00Z", { subject: "Which release path?" }),
+    ],
+  });
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:ask-1"]));
+    await waitFor(() => expect(pane().querySelector('[data-inbox-thread="ask-1"]')).not.toBeNull());
+    expect(pane().getAttribute("aria-label")).toBe("Selected answered ask");
+    expect(pane().querySelector('[data-inbox-pane-body="ask"]')).not.toBeNull();
+    expect(pane().querySelector('[data-inbox-thread-body="ask"]')).not.toBeNull();
+    expect(pane().querySelector("[data-inbox-thread-subject]")?.textContent).toContain(
+      "Which release path?"
+    );
+    expect(pane().querySelector("[data-answer-card]")).toBeNull();
+    expect(pane().querySelector('[data-done-record="ask-1"]')).not.toBeNull();
+    const head = () => pane().querySelector("header") as HTMLElement;
+    expect(head().querySelector("[data-done-act-line]")).not.toBeNull();
+    expect(
+      head().querySelector('[data-inbox-dismiss="reply:ask-1"]')?.getAttribute("aria-label")
+    ).toBe("Move to Inbox: Which release path?");
+
+    await user.click(head().querySelector('[data-done-change="ask-1"]') as HTMLElement);
+    const card = await waitFor(() => {
+      const found = pane().querySelector<HTMLElement>('[data-answer-card="ask-1"]');
+      if (found === null) throw new Error("no change form");
+      return found;
+    });
+    expect(await within(card).findByRole("button", { name: "Save answer" })).toBeTruthy();
+    expect(pane().querySelector('[data-inbox-thread="ask-1"]')).toBeNull();
+    expect(pane().querySelector('[data-done-record="ask-1"]')).not.toBeNull();
+
+    await user.click(within(card).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(pane().querySelector('[data-inbox-thread="ask-1"]')).not.toBeNull());
+    expect(pane().querySelector("[data-answer-card]")).toBeNull();
+    expect(within(pane()).queryByRole("button", { name: "Save answer" })).toBeNull();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+// Completeness #2 and #3, in the drawer: the card of an answered ask whose thread is dismissed
+// offers what a thread's card offers - its thread, Open, Mark read and Move to Inbox - with the
+// act line and the reader's record; the card of any other answered ask has its record and Open.
+test("the drawer's card of an answered ask draws the record, and with a dismissed thread the thread card's controls", async () => {
+  const user = userEvent.setup();
+  doneReads({
+    answers: () =>
+      answersPage([
+        answerEntry({ event_id: 101 }),
+        answerEntry({
+          ask_id: "ask-plain",
+          at: "2026-10-08T01:00:00Z",
+          event_id: 103,
+          question: "Ship the plain one?",
+          ref: "/issues/CORE-1/asks/ask-plain",
+        }),
+      ]),
+    dismissed: [
+      dismissedAskThread("ask-1", "2026-10-08T04:00:00Z", { subject: "Which release path?" }),
+    ],
+  });
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    )
+  );
+  const reads = answerThreadReads().mockResolvedValue(undefined);
+  const { unmount } = renderInbox("/?show=done", { pane: false });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:ask-1", "ask-plain"]));
+    const threaded = row("reply:ask-1");
+    await waitFor(() =>
+      expect(threaded.querySelector('[data-inbox-thread="ask-1"]')).not.toBeNull()
+    );
+    expect(threaded.querySelector('[data-inbox-thread-body="ask"]')).not.toBeNull();
+    expect(threaded.querySelector("[data-answer-card]")).toBeNull();
+    expect(threaded.querySelector("[data-done-act-line]")).not.toBeNull();
+    expect(threaded.querySelector('[data-done-record="ask-1"]')).not.toBeNull();
+    expect(within(threaded).getByRole("link", { name: "Open" })).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/asks/ask-1"
+    );
+    expect(threaded.querySelectorAll('[data-inbox-dismiss="reply:ask-1"]')).toHaveLength(1);
+    const identity = threaded.querySelector("[data-inbox-card-identity]") as HTMLElement;
+    expect(within(identity).getByRole("link", { name: /CORE-1/ })).toHaveAttribute(
+      "href",
+      "/issues/CORE-1"
+    );
+    await user.click(within(threaded).getByRole("button", { name: "Mark read" }));
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
+    expect(reads.mock.calls[0]?.slice(0, 2)).toEqual([
+      "ask-1",
+      { read_through: "2026-10-12T00:00:00Z" },
+    ]);
+
+    const plain = row("ask-plain");
+    await waitFor(() =>
+      expect(plain.querySelector('[data-answer-card="ask-plain"]')).not.toBeNull()
+    );
+    expect(plain.querySelector('[data-done-record="ask-plain"]')).not.toBeNull();
+    expect(within(plain).getByRole("link", { name: "Open" })).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/asks/ask-plain"
+    );
+    expect(within(plain).queryByRole("button", { name: "Mark read" })).toBeNull();
   } finally {
     unmount();
   }

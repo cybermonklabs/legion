@@ -352,6 +352,22 @@ function visits(seed: Seeded): readonly Visit[] {
   const agent = `/agents/${session.session_id}`;
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
+    {
+      // The Answered by you page's address sends its reader on to Done (`/?show=done`), whose
+      // control stands pressed only there.
+      route: "/answers",
+      shows: (page) => [
+        heading(page, "Inbox"),
+        page.getByRole("button", { exact: true, name: "Done", pressed: true }),
+      ],
+      url: "/answers",
+    },
+    {
+      // The Replies page's address sends its reader on to the Inbox's Reply rows.
+      route: "/replies",
+      shows: (page) => [heading(page, "Inbox")],
+      url: "/replies",
+    },
     { route: "/agents", shows: (page) => [heading(page, "Agents")], url: "/agents" },
     {
       route: "/agents/workspace",

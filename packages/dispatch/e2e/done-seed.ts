@@ -14,15 +14,19 @@
  * c-done-items runs `done.e2e.ts` with it on that commit, and must fail at its first assertion,
  * the Done control, not at a seed.
  */
+import { expect } from "@playwright/test";
+
 import type { Actor, CreatedAgentToken, MyAgreementsResponse } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
   baseUrl,
   createAsk,
+  createComment,
   createIssue,
   createProject,
   dismissInbox,
+  getInbox,
   handAskOn,
   listMyAnswers,
   requestApproval,
@@ -231,11 +235,13 @@ export async function seedDoneItems(): Promise<DoneItems> {
   const approval = withOpenedAsk(await requestApproval(reviewed.primary_artifact_id, {}, asAsker))
     .ask.id;
   await answerAsk(approval, { expected_edited_at: null, selected: ["Approve"] });
+  // Each answered, its answer replaced, then closed or opened again: the replaced answer of each
+  // still reads "Changed since", as on main's Answered by you page.
   const closed = await question(asks.key, "Ship the closing build?");
-  await answerInBrowser(closed, SHIP);
+  await answerInBrowser(closed, HOLD, (await answerInBrowser(closed, SHIP)).answer?.at);
   await restate(closed, "resolved");
   const reopened = await question(asks.key, "Ship the reopened build?");
-  await answerInBrowser(reopened, SHIP);
+  await answerInBrowser(reopened, HOLD, (await answerInBrowser(reopened, SHIP)).answer?.at);
   await restate(reopened, "open");
   const changed = await question(asks.key, "Ship the changed build?");
   const first = await answerInBrowser(changed, SHIP);
@@ -319,19 +325,39 @@ export async function seedDoneMembers(): Promise<DoneMembers> {
 
 /** The seed of the c-nothing-lost census. */
 export interface Census {
-  /** Six threads alice dismissed in one press, by their row ids, in the order they were written:
-   *  one for each action that takes a thread out of Done, and one that stays. */
+  /** Six comment threads alice dismissed in one press, by their row ids, in the order they were
+   *  written: one for each action that takes a thread out of Done, and one that stays. */
   readonly threads: readonly string[];
   /** The thread ids under those rows, in the same order, for the references they copy. */
   readonly threadIds: readonly string[];
   /** A page that is not the Inbox, the bulk threads' issue, which the drawer opens over. */
   readonly elsewhere: string;
-  /** The newest answer, which the census changes. */
+  /** The issue every plain answered question is on, which a row's owner link opens. */
+  readonly askIssue: string;
+  /** The newest plain answer, which the census changes. */
   readonly target: string;
   /** The answer before it, which the census opens on its own page. */
   readonly opened: string;
-  /** The oldest answer, the 51st: the answers read's second page. */
+  /** The oldest answer, on the answers read's second page; its question alone says "oldest". */
   readonly oldest: string;
+  /** An answer of eight chosen options, the server's cap (`CAP_EXCEEDED` past 8), and a written
+   *  text with a link, under a reply of alice's with a link: main drew the options in its capped
+   *  group, whose cap of ten the server's cap never reaches, and both texts' links. */
+  readonly rich: string;
+  /** An answered ask whose thread alice dismissed: her own reply and four of the session's under
+   *  her answer, so the thread folds its earlier replies; its row is the thread's. */
+  readonly threadAsk: string;
+  /** An ask block of a spec, answered, its thread dismissed: main drew it inside its document. */
+  readonly decisionAsk: string;
+  /** The decision block's id. */
+  readonly decisionBlock: string;
+  /** What each of those texts says, for the rows that look for them. */
+  readonly words: {
+    readonly answerLink: string;
+    readonly replyLink: string;
+    readonly ownReply: string;
+    readonly firstSessionReply: string;
+  };
   /** Every row Done holds once both reads are read whole. */
   readonly total: number;
 }
@@ -340,13 +366,43 @@ export interface Census {
 const CENSUS_ANSWERS = 51;
 const CENSUS_BULK = 201;
 const CENSUS_THREADS = 6;
+const CENSUS_OPTIONS = 8;
+
+/** An ask block's ask, once settlement has made it one: the Inbox row that carries the block. */
+async function blockAsk(block: string): Promise<string> {
+  let id: string | undefined;
+  await expect
+    .poll(
+      async () => {
+        id = (await getInbox()).find((row) => row.block_id === block)?.id;
+        return id !== undefined;
+      },
+      { message: `settlement never made the ask block ${block} an ask in alice's Inbox` }
+    )
+    .toBe(true);
+  if (id === undefined) throw new Error(`the ask block ${block} left the Inbox before it was read`);
+  return id;
+}
+
+/** Dismisses every thread of alice's on `issueKey`, which must hold exactly `count`. */
+async function dismissIssue(issueKey: string, count: number): Promise<void> {
+  const { dismissed } = await dismissInbox({
+    dismiss_through: new Date().toISOString(),
+    issue: issueKey,
+  });
+  if (dismissed !== count) {
+    throw new Error(`dismissing ${issueKey}'s ${count} threads changed ${dismissed}`);
+  }
+}
 
 /**
  * What every action of main's Dismissed view and Answered by you page needs to be reached: 201
  * dismissed threads, past the Dismissed read's page of 200; then 51 answered questions, past the
- * answers read's page of 50, the newest of them changeable; then six dismissed comment threads,
- * newest of all. Done then reads 50 answers newer than every bulk thread, so its first **Show
- * more** reads the answers' second page and its second the dismissals' second.
+ * answers read's page of 50, the oldest saying "oldest"; then an answer of twelve options with a
+ * linked text and a linked reply, a dismissed answered ask with its thread's replies, a dismissed
+ * answered decision block, and six dismissed comment threads, newest of all. Done then reads 50
+ * answers' rows newer than every bulk thread, so its first **Show more** reads the answers'
+ * second page and its second the dismissals' second.
  */
 export async function seedCensus(): Promise<Census> {
   await setLiveSessions([ASKER]);
@@ -356,10 +412,75 @@ export async function seedCensus(): Promise<Census> {
   const asks = await createIssue({ project: "CEN", title: "Answered questions" });
   const answered: string[] = [];
   for (let index = 0; index < CENSUS_ANSWERS; index += 1) {
-    const id = await question(asks.key, `Ship census build ${index + 1}?`);
+    const words = index === 0 ? "Ship the oldest census build?" : `Ship census build ${index + 1}?`;
+    const id = await question(asks.key, words);
     await answerInBrowser(id, SHIP);
     answered.push(id);
   }
+  const words = {
+    answerLink: "the runbook",
+    firstSessionReply: "Census thread reply 1 from the session.",
+    ownReply: "Census thread reply of alice's own.",
+    replyLink: "the rota",
+  };
+  const options = Array.from({ length: CENSUS_OPTIONS }, (_, index) => ({
+    label: `Option ${index + 1}`,
+  }));
+  const rich = (
+    await createAsk(
+      asks.key,
+      { multiple: true, options, question: "Which census options ship?" },
+      asAsker
+    )
+  ).id;
+  await answerAsk(rich, {
+    expected_edited_at: null,
+    selected: options.map((option) => option.label),
+    text: `All of them, as [${words.answerLink}](https://example.com/runbook) says.`,
+  });
+  await createComment(asks.key, {
+    ask_id: rich,
+    body: `Checked against [${words.replyLink}](https://example.com/rota).`,
+  });
+
+  const threadIssue = await createIssue({ project: "CEN", title: "A question with a thread" });
+  const threadAsk = await question(threadIssue.key, "Ship the census thread build?");
+  await answerInBrowser(threadAsk, SHIP);
+  await createComment(threadIssue.key, { ask_id: threadAsk, body: words.ownReply });
+  for (let index = 1; index <= 4; index += 1) {
+    await createComment(
+      threadIssue.key,
+      { ask_id: threadAsk, body: `Census thread reply ${index} from the session.` },
+      asAsker
+    );
+  }
+  await dismissIssue(threadIssue.key, 1);
+
+  const decisionBlock = "census-decision";
+  const decisionIssue = await createIssue({
+    project: "CEN",
+    spec: [
+      "A spec with one decision in it.",
+      "",
+      `:::ask{#${decisionBlock} urgency="med" multiple="false" state="open"}`,
+      "Ship the census decision?",
+      "",
+      `- ${SHIP}`,
+      `- ${HOLD}`,
+      ":::",
+      "",
+    ].join("\n"),
+    title: "A spec with a decision",
+  });
+  const decisionAsk = await blockAsk(decisionBlock);
+  await answerInBrowser(decisionAsk, SHIP);
+  await createComment(
+    decisionIssue.key,
+    { ask_id: decisionAsk, body: "Census decision noted." },
+    asAsker
+  );
+  await dismissIssue(decisionIssue.key, 1);
+
   const threads = await createIssue({ project: "CEN", title: "Recent threads" });
   const roots: string[] = [];
   for (let index = 0; index < CENSUS_THREADS; index += 1) {
@@ -371,13 +492,7 @@ export async function seedCensus(): Promise<Census> {
       )
     );
   }
-  const { dismissed } = await dismissInbox({
-    dismiss_through: new Date().toISOString(),
-    issue: threads.key,
-  });
-  if (dismissed !== CENSUS_THREADS) {
-    throw new Error(`dismissing ${threads.key}'s ${CENSUS_THREADS} threads changed ${dismissed}`);
-  }
+  await dismissIssue(threads.key, CENSUS_THREADS);
   const [oldest] = answered;
   const opened = answered.at(-2);
   const target = answered.at(-1);
@@ -385,12 +500,20 @@ export async function seedCensus(): Promise<Census> {
     throw new Error("the census seeded no answers");
   }
   return {
+    askIssue: asks.key,
+    decisionAsk,
+    decisionBlock,
     elsewhere: `/issues/${bulk.key}`,
     oldest,
     opened,
+    rich,
     target,
+    threadAsk,
     threadIds: roots,
     threads: roots.map(replyRowId),
-    total: CENSUS_BULK + CENSUS_ANSWERS + CENSUS_THREADS,
+    // One row per answered ask (the plain ones, the rich one, the thread's and the decision's,
+    // the last two drawn as their dismissed threads), and one per comment and bulk thread.
+    total: CENSUS_ANSWERS + 3 + CENSUS_THREADS + CENSUS_BULK,
+    words,
   };
 }

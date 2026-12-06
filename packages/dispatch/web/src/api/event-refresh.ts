@@ -584,8 +584,10 @@ function appendRepliedBlock(targets: RefreshTarget[], event: DispatchEvent): voi
  *  prints each reply's body with its edit and delete marks and each answer's reason from the
  *  ask's state. So the events that write an answer or a reply refresh it, as do the edit and the
  *  delete of a reply on an ask, and so do the events that move an ask's state or its question -
- *  its resolution, its reopening, its edit - or who it waits on - a hand-on, a hand-back, a
- *  project's new default assignee. The query exists only while Done is open. */
+ *  its resolution, its reopening, its edit - or who it waits on - a hand-on, a hand-back. A
+ *  project's new default assignee and an issue's new assignee refresh it from their own branches
+ *  (`ownerTargets`'s default-assignee branch, `issueWriteTargets`). The query exists only while
+ *  Done is open. */
 function appendMyAnswers(targets: RefreshTarget[], event: DispatchEvent): void {
   if (
     event.type === "ask.answered" ||
@@ -594,7 +596,6 @@ function appendMyAnswers(targets: RefreshTarget[], event: DispatchEvent): void {
     event.type === "ask.edited" ||
     event.type === "ask.asked_of" ||
     event.type === "ask.handed_back" ||
-    event.type === "settings.project_default_assignee.updated" ||
     ((event.type === "comment.created" ||
       event.type === "comment.edited" ||
       event.type === "comment.deleted") &&
@@ -991,9 +992,10 @@ function issueWriteTargets(
 
   // The Reply-thread card draws a question's Asked-of badge from its thread (`["ask-thread", id]`,
   // never stale on its own), and an open question of the issue nobody handed on waits on its
-  // assignee.
+  // assignee. Done's answers read names who each answered ask waits on now, which its Assignee
+  // filter reads, so it is read again too.
   if (!created && moved("assignee")) {
-    targets.push(askThreadsDecidedByAssignee(key));
+    targets.push(askThreadsDecidedByAssignee(key), { queryKey: ["me", "answers"] });
   }
 
   // The sidebar's per-project open-ask count counts the open asks of open issues: only a close and
@@ -1429,6 +1431,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       issueAskListsDecidedByDefault(event.payload.project),
       DOCUMENT_ASK_LISTS_DECIDED_BY_DEFAULT,
       askThreadsDecidedByDefault(event.payload.project),
+      // Done's answers read names who each answered ask waits on now (`appendMyAnswers`).
+      { queryKey: ["me", "answers"] },
     ];
     if (movesInboxThreads(event, viewer)) {
       targets.push({ queryKey: inboxKey }, { queryKey: myRepliesKey });

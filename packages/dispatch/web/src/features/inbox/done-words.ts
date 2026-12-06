@@ -9,10 +9,15 @@ export const DONE_WORDS = {
   name: "Done",
   /** Done with nothing in it, under no narrowing. */
   empty: "Nothing here yet. The threads you dismiss and the asks you answer come here.",
+  /** Done with nothing drawn while a read still has a page to read: the line says nothing of the
+   *  rows behind **Show more**, which stands under it. */
+  emptyLoaded: "Nothing matches in what is loaded",
   /** The answers read failed: the dismissed threads stand, and this line says what is missing. */
   answersFailed: "Could not load your answers:",
   /** The Dismissed read failed: the answered asks stand, and this line says what is missing. */
   dismissedFailed: "Could not load your dismissed threads:",
+  /** A read of the Agree marks failed: the rows stand, each Agree held, and this line says why. */
+  marksFailed: "Could not load your Agree marks:",
   /** How each answered ask got to Done, on its row: the reader's newest act on it. */
   handled: {
     answered: "Answered",

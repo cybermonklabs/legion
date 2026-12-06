@@ -199,11 +199,16 @@ test("Done lists a person's answered asks and replies, opens each ask, and chang
     ] as const) {
       const row = inboxRow(page, id);
       await expect(row.locator("time").first()).toBeVisible();
-      // The row's owner link opens the ask inside its issue, as an Inbox row's does.
+      // The row's owner link opens the issue itself, as the Answered by you page's did.
       await expect(row.getByRole("link", { name: new RegExp(issue.key) })).toHaveAttribute(
         "href",
-        `/issues/${issue.key}/asks/${id}`
+        `/issues/${issue.key}`
       );
+      // The ask's own page stays one press away: the column's Open page.
+      await selectRow(page, id);
+      await expect(
+        inboxPane(page).getByRole("link", { exact: true, name: "Open page" })
+      ).toHaveAttribute("href", `/issues/${issue.key}/asks/${id}`);
       await expect(row).toContainText(issue.title);
       await expect(row).toContainText(question);
     }

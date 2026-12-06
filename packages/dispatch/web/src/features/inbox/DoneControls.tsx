@@ -10,7 +10,7 @@ import { createContext, type ReactNode, useContext } from "react";
 import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
 import { myAgreementsKey } from "../../api/queries";
-import type { MyAgreementRow, MyAnswerRow, MyAnswerToken } from "../../api/types";
+import type { MyAnswerRow, MyAnswerToken } from "../../api/types";
 import { controlPadding } from "../../components/control-names";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -33,6 +33,7 @@ import {
 } from "./done";
 import { DONE_WORDS } from "./done-words";
 import type { AnsweredAsk } from "./list-row";
+import type { DoneMarks } from "./useInboxThreadRows";
 
 /** The look of a control on an answered ask's act line: the quiet bordered button of the Inbox's
  *  bar, at the row's compact height. */
@@ -48,16 +49,35 @@ export const DONE_CHANGE_SELECTOR = "[data-done-change]";
  *  what it reads. Undefined outside Done, where no answered ask is drawn. */
 export interface DoneView {
   /** The reader's Agree marks on the asks the list has loaded, by the event id of the answer
-   *  each endorses (`GET /api/v1/me/agreements`). */
-  readonly marks: ReadonlyMap<number, MyAgreementRow>;
+   *  each endorses (`GET /api/v1/me/agreements`), and whether every read of them has answered:
+   *  Agree holds its press until it knows the mark it would change. */
+  readonly marks: DoneMarks;
   /** Opens the ask's card in its change form, with no page between: the row is selected and
    *  its card opens in the reading column, or in the reading view below its width. */
   readonly changeAnswer: (answered: AnsweredAsk) => void;
-  /** The ask whose card is open in its change form, and the press that opened it: each press
-   *  opens the form anew, and the form takes the focus once (`takeFocus`). */
+  /** The ask whose card Change answer opened in its change form, and the press that opened it:
+   *  each press opens the form anew, and the form takes the focus once (`takeFocus`). `open`
+   *  holds while that change is on: from the press until the form it opened closes, or the card
+   *  that drew it goes. An answered ask whose thread the reader dismissed draws its thread in
+   *  place of the card while no change is open (`DonePane.tsx`). */
   readonly changing:
-    | { readonly askId: string; readonly press: number; readonly takeFocus: () => boolean }
+    | {
+        readonly askId: string;
+        readonly open: boolean;
+        readonly press: number;
+        readonly takeFocus: () => boolean;
+      }
     | undefined;
+  /** Whether press `press` of Change answer still owes its form: true until a card has opened
+   *  the form for it, so a card drawn again for a spent press - the reader saved or cancelled,
+   *  went to another row and came back - opens no form. Reads; changes nothing. */
+  readonly changeOwed: (press: number) => boolean;
+  /** A card opened the form press `press` owed, and its change is on. The same function on every
+   *  render, so a card's effect runs once for its press. */
+  readonly changeOpened: (press: number) => void;
+  /** The change press `press` opened is over: its form closed, or the card that drew it went.
+   *  The same function on every render. */
+  readonly changeEnded: (press: number) => void;
 }
 
 export const DoneViewContext = createContext<DoneView | undefined>(undefined);
@@ -111,9 +131,11 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
       agreementRequest(press.askId, { agreed: press.agreed, answer_event_id: press.eventId }),
     target: (press) => `agreement:${press.askId}`,
   });
-  const stood = view?.marks.get(answer.event_id)?.current === true;
+  const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
   const agreed = write.isPending && write.variables !== undefined ? write.variables.agreed : stood;
-  const press = heldPress(write.isPending, () =>
+  // Until the reads of the marks answer, a press could send the mark the reader already holds,
+  // or take off one they cannot see: the control holds it.
+  const press = heldPress(write.isPending || view?.marks.known === false, () =>
     write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id })
   );
   return (
