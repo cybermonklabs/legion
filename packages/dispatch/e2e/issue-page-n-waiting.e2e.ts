@@ -1,4 +1,5 @@
-/** The count of what waits on the reader in the new issue page's header, pressed through
+/** @stack real
+ *  The count of what waits on the reader in the new issue page's header, pressed through
  *  Dashboard's list, with the reader's setting on: what the server decides for this row is what it
  *  reads - which open ask waits on the reader and whose turn it is, which decision waits for the
  *  reader's review, which approval request waits on the reader and which of the reader's

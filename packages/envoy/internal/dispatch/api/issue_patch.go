@@ -782,8 +782,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		afterRow.labels = *labelsAfter
 	}
 	advice := s.writeAdviceBefore(ctx, tx, call.adviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
-		excluded: askIDs(closingAsks.asks),
-		opened:   askIDs(restore.restored),
+		excluded: scopedAskIDs(closingAsks.asks),
+		opened:   scopedAskIDs(restore.restored),
 	})
 	// The external links' owners are read here, before the first write, in one statement: a URL
 	// that is no absolute HTTP(S) URL, one another issue holds, or one the request names twice is
@@ -1214,8 +1214,12 @@ const repoLabelPrefix = "repo:"
 // of links that names a GitHub issue, the label an import through the default project wrote
 // beside the link it recorded. That label is Dispatch's record of the issue's source repository,
 // and no caller limit binds it. An issue can also hold a repo: label a caller set, which is an
-// ordinary label, held to a caller's limits as any other. The web label editor reads the same
-// rule (ownRepoLabelKey, packages/dispatch/web/src/features/issue/IssueLabels.tsx).
+// ordinary label, held to a caller's limits as any other. The web label editor (ownRepoLabelKey,
+// packages/dispatch/web/src/features/issue/IssueLabels.tsx) exempts the label only beside a link
+// that is an issue's address exactly as an import records it, read by parseGitHubAddress of
+// @legion/contracts. Those links are a subset of what githubIssueLink takes, which also takes
+// /issues/0, /issues/07 and halves a GitHub address cannot hold, so the web can refuse a label
+// save this function would allow, but never allows one it refuses.
 func ownRepoLabel(labels []string, links []model.ExternalLink) string {
 	for _, label := range labels {
 		key := strings.ToLower(label)

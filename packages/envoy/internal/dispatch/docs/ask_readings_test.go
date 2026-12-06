@@ -361,7 +361,7 @@ func answerAsRecorded(t *testing.T, service *Service, artifactID, blockID string
 		}
 		ask.State, ask.Answer, ask.Resolution = settled.State, settled.Answer, settled.Resolution
 		appended, err := service.events.Append(ctx, tx, documentAskEvent(owner, artifactID, "ask.answered", alice,
-			model.NewAskEventPayload(ask, model.ReferenceChanges{})))
+			model.NewAskEventPayload(ask, model.ReferenceChanges{}, artifactID)))
 		if err != nil {
 			return err
 		}
@@ -406,7 +406,7 @@ func retractAnswered(t *testing.T, service *Service, artifactID, blockID string)
 		}
 		ask.State, ask.Answer, ask.Resolution = settled.State, settled.Answer, settled.Resolution
 		appended, err := service.events.Append(ctx, tx, documentAskEvent(owner, artifactID, "ask.resolved", SettlementActor,
-			model.NewAskEventPayload(ask, model.ReferenceChanges{})))
+			model.NewAskEventPayload(ask, model.ReferenceChanges{}, artifactID)))
 		if err != nil {
 			return err
 		}

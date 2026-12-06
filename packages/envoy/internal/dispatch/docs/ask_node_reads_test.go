@@ -49,10 +49,17 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 	if stored := latestVersionMarkdown(t, service, copied); strings.Contains(stored, "copied_from") {
 		t.Fatalf("the upload's version reads:\n%s\nwant no copied_from on the copy's opener", stored)
 	}
-	questions, err := refs.QuestionMap(ctx, service.store.Pool, model.Actor{}, copied)
+	meta, err := refs.QuestionMap(ctx, service.store.Pool, model.Actor{}, copied, refs.NewQuestionBlocksCache())
 	if err != nil {
 		t.Fatalf("read the copy's question map: %v", err)
 	}
+	if meta.HasPendingCopies() {
+		meta, err = refs.QuestionMapCopies(ctx, service.store.Pool, model.Actor{}, meta)
+		if err != nil {
+			t.Fatalf("read the copy's source: %v", err)
+		}
+	}
+	questions := meta.Questions
 	if want := text.Extract("dispatch://DOC-1/ask/"+source.ID, text.Origins{})[0]; questions["ship"] != want {
 		t.Fatalf("the copy's question map = %#v; want ship resolving to its source %#v through its node's copied_from", questions, want)
 	}

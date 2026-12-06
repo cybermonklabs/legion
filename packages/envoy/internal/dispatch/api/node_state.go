@@ -152,8 +152,10 @@ const askBlockQuery = `
 // who may not see, or a copied ask on a document who may not see, is none of these. The refusal
 // names the ask by its own address (refs.AskRef), under the ask's own issue or project document.
 // A block the rule gives no ask, one not settled yet, is refused saying no ask holds the question
-// yet. In either case the write stores nothing.
-func askHoldsState(ctx context.Context, q refs.Queryer, who model.Actor, target stateTarget) error {
+// yet. In either case the write stores nothing. The map is read as the question-map route reads it
+// (references.go): refs.QuestionMap through the server's cache, then, where the map holds a copy
+// no ask of its own answers, refs.QuestionMapCopies over the same q.
+func askHoldsState(ctx context.Context, q refs.Queryer, who model.Actor, target stateTarget, cache *refs.QuestionBlocksCache) error {
 	if graphstore.AddressKind(target.end.kind, target.end.id) != refs.BlockNodeKind {
 		return nil
 	}
@@ -165,11 +167,16 @@ func askHoldsState(ctx context.Context, q refs.Queryer, who model.Actor, target 
 	if err != nil {
 		return fmt.Errorf("read the ask block %s %s: %w", target.end.kind, target.end.id, err)
 	}
-	questions, err := refs.QuestionMap(ctx, q, who, document)
+	questions, err := refs.QuestionMap(ctx, q, who, document, cache)
 	if err != nil {
 		return fmt.Errorf("read the ask of the block %s %s: %w", target.end.kind, target.end.id, err)
 	}
-	ask, held := questions[blockID]
+	if questions.HasPendingCopies() {
+		if questions, err = refs.QuestionMapCopies(ctx, q, who, questions); err != nil {
+			return fmt.Errorf("read the copied ask of the block %s %s: %w", target.end.kind, target.end.id, err)
+		}
+	}
+	ask, held := questions.Questions[blockID]
 	if !held {
 		return errorf(apicode.AskHoldsState,
 			"the %s %s is an :::ask block, and an ask holds the question's state, not the block: no ask holds this question yet, so nothing was written",
@@ -309,7 +316,7 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	target := stateTarget{kind: found.Kind, address: cmp.Or(found.Ref, id), end: end.stored()}
-	if err := askHoldsState(ctx, tx, reader, target); err != nil {
+	if err := askHoldsState(ctx, tx, reader, target, s.questionBlocksCache); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
