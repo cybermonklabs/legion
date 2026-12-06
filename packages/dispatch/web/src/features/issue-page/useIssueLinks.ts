@@ -90,7 +90,9 @@ export interface IssueLinksWrite {
  * Dispatch has none of, the issue itself, or - naming none - a list over the list's cap;
  * `DEPENDENCY_CYCLE` the issue the list would make wait on itself, or - naming none - a chain
  * longer than Dispatch follows; and, for a merge order alone, `MERGE_ORDER_UNAVAILABLE` an issue
- * whose repository runs no merge window that enforces one (`merge_order.go`).
+ * whose repository runs no merge window that enforces one (`merge_order.go`), and `ISSUE_CLOSED`
+ * a list that is not empty on a closed issue, which takes only the clearing of its merge order
+ * (`issue_patch.go`).
  * The key is the one of this issue's and `sent` the server's message names, so the sentence
  * carries the server's detail as a value and never its words. Undefined for every other answer,
  * which the editor says as it always has.
@@ -112,6 +114,9 @@ export function issueLinkRefusal(
   }
   if (kind === "merge_after" && error.code === "MERGE_ORDER_UNAVAILABLE") {
     return { sentence: MERGE_AFTER_REFUSALS.unavailable };
+  }
+  if (kind === "merge_after" && error.code === "ISSUE_CLOSED") {
+    return { sentence: MERGE_AFTER_REFUSALS.closed };
   }
   if (error.code !== list.input) return undefined;
   if (key !== undefined) {

@@ -31,12 +31,16 @@ function issueKeysIn(value: string): readonly string[] {
  * after it, and one control that opens the editor for them - the same control whether the list
  * holds nothing or five, so a set value can be changed and cleared and not only set once.
  *
+ * On a closed issue the row draws its control only for a merge order the issue holds. Dispatch
+ * takes no write of a closed issue's lists but the clearing of its merge order, which the issue's
+ * reopen can need, and the editor says its refusal of any other list as it says every refusal.
+ *
  * The editor is here, where the value is, as the repository's and the components' are. It
  * stays open until Dispatch answers and says there what it refused - a key it has no issue
- * for, the issue itself, or a merge order its repository's merge window does not enforce - in
- * the page's own sentence with the key in it (`BLOCKED_BY_REFUSALS`, `MERGE_AFTER_REFUSALS`),
- * with the keys the reader typed still in the box, so a refused list is mended rather than
- * retyped (`useIssueLinks.ts`).
+ * for, the issue itself, a merge order its repository's merge window does not enforce, or a
+ * merge order on a closed issue - in the page's own sentence with the key in it
+ * (`BLOCKED_BY_REFUSALS`, `MERGE_AFTER_REFUSALS`), with the keys the reader typed still in the
+ * box, so a refused list is mended rather than retyped (`useIssueLinks.ts`).
  *
  * While that save is out nothing closes the editor: Cancel is held, and drawn so, and Escape is
  * refused, because a reader who closed it a moment before the refusal landed would be shown no
@@ -64,7 +68,7 @@ export function IssueLinksControl({
   /** Whether the editor is open. */
   editing: boolean;
   /** Where the focus goes as the editor closes when the row holds nothing that takes it: on a
-   *  closed issue that waits on none, the row draws no control and no issue. */
+   *  closed issue whose list holds none, the row draws no control and no issue. */
   focusFallback?: RefObject<HTMLElement | null>;
   issue: IssueDetails;
   /** Which of the issue's lists this is. */
@@ -85,13 +89,18 @@ export function IssueLinksControl({
   // by a save that lands - is told apart from the row's first draw, with the editor closed.
   const wasEditing = useRef(editing);
   const isClosed = issue.closed_at !== null;
+  // A closed issue takes no write of either list but the clearing of its merge order, which its
+  // reopen can need. So the row of a closed issue draws its control only for a merge order the
+  // issue holds, and its editor saves as an open issue's does.
+  const writable = !isClosed || (kind === "merge_after" && linked.length > 0);
   // The editor opens with the issue's own list in it, and the focus in the box: the control
   // that opened it is still on the page, so a reader on the keyboard would otherwise have to
   // find the box themselves. It closes with the focus back on that control, where the focus
   // fell to the document with the box, the one focus the page takes back (`shell/roving.ts`).
-  // It passes over a control that takes no press (`usableControl`): on a closed issue the row
-  // draws no control, so the focus goes to the first issue in the list, and where the list
-  // holds none, to `focusFallback`.
+  // It passes over a control that takes no press (`usableControl`): where the row draws no
+  // control, Blocked by's on a closed issue and Merges after's on a closed issue that holds no
+  // order, the focus goes to the first issue in the list, and where the list holds none, to
+  // `focusFallback`.
   useEffect(() => {
     const closed = wasEditing.current && !editing;
     wasEditing.current = editing;
@@ -131,7 +140,7 @@ export function IssueLinksControl({
         ) : (
           linked.map((key) => <IssueLine issueKey={key} key={key} title={titleOf(key)} />)
         )}
-        {isClosed || editing ? null : (
+        {!writable || editing ? null : (
           <button
             // The name is the list's own (`details-names.ts`), which the add menu reaches this
             // control by rather than drawing a second copy of it (`IssueAddMenu.tsx`).

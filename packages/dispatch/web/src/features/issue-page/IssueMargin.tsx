@@ -216,10 +216,11 @@ function titlesReadFailure(
  *
  * The titles' Retry hands the focus it held on in the row as every titles' Retry of the panel
  * does (`useTitlesRetry`, `IssueMarginPanel`): to the row's control, found by its name as the add
- * menu finds it (`details-names.ts`), and where the row draws none - on a closed issue, or while
- * its editor is open - to the first issue the row lists, each passing over a control that takes
- * no press (`usableControl`). The row draws that issue whenever the read has answered, since the
- * titles are read only for a list that holds one.
+ * menu finds it (`details-names.ts`), and where the row draws none - Blocked by's on a closed
+ * issue, Merges after's on a closed issue that holds no order, or either while its editor is
+ * open - to the first issue the row lists, each passing over a control that takes no press
+ * (`usableControl`). The row draws that issue whenever the read has answered, since the titles
+ * are read only for a list that holds one.
  */
 function IssueLinksRow({
   focusFallback,
