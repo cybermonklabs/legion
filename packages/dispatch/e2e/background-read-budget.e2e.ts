@@ -23,7 +23,9 @@ import {
   seedBudgetScene,
   setPageHidden,
   settledBrowser,
+  settledTransit,
   sustainEvents,
+  transitPhase,
   varyTransit,
 } from "./background-read-fixture";
 import { refuseASharedRun } from "./main-thread-hold";
@@ -87,8 +89,12 @@ async function sustained(browser: Browser, tabs: number): Promise<void> {
   let writer: SustainedEvents | undefined;
   try {
     const pages: LoadedBudgetPage[] = [];
-    // Serial loads avoid a ten-renderer startup burst on the same two cores as the server.
-    for (let n = 0; n < tabs; n += 1) pages.push(await openBudgetPage(alice, scene, varyTransit));
+    // Serial loads avoid a ten-renderer startup burst on the same two cores as the server. The
+    // transit driver holds nothing until the measured window opens below.
+    const transit = transitPhase();
+    for (let n = 0; n < tabs; n += 1) {
+      pages.push(await openBudgetPage(alice, scene, varyTransit(transit)));
+    }
     await expect
       .poll(
         () =>
@@ -103,6 +109,7 @@ async function sustained(browser: Browser, tabs: number): Promise<void> {
     const windowFrom = log.read().length;
     const clientFrom = pages.map(({ traffic }) => traffic.starts.length);
     const eventsFrom = pages.map(({ traffic }) => traffic.events.length);
+    transit.measuring = true;
     const began = Date.now();
     writer = sustainEvents(scene);
     const claims: number[] = [];
@@ -114,16 +121,15 @@ async function sustained(browser: Browser, tabs: number): Promise<void> {
       claims.push(await admissionClaims(pages[0].page));
     }
     await writer.stop();
+    const offeredWrites = writer.writes.length;
     writer = undefined;
-    // Close the population before reading the server log: hidden tabs take no new claims,
-    // while every request already handed to transport keeps its real response and log line.
-    await Promise.all(
-      pages.map(async ({ page, traffic }) => {
-        await setPageHidden(page, true);
-        await page.unrouteAll({ behavior: "wait" });
-        await settledBrowser(traffic);
-      })
-    );
+    // Close the population before reading the server log: hidden tabs take no new claims, the
+    // driver holds nothing new, and every request already handed to transport keeps its real
+    // response and log line.
+    transit.measuring = false;
+    await Promise.all(pages.map(({ page }) => setPageHidden(page, true)));
+    await settledTransit(transit);
+    await Promise.all(pages.map(({ traffic }) => settledBrowser(traffic)));
     const lines = log.read();
     const measured = lines.slice(windowFrom);
     const starts = pages.flatMap(({ traffic }, index) => traffic.starts.slice(clientFrom[index]));
@@ -150,6 +156,10 @@ async function sustained(browser: Browser, tabs: number): Promise<void> {
       elapsedMs: Date.now() - began,
       initialLoadReads,
       minimumAdmissionClaims: Math.min(...claims),
+      offeredWrites,
+      eventsReceivedPerTab: pages.map(
+        ({ traffic }, index) => traffic.events.length - eventsFrom[index]
+      ),
       purposeTotals: totalsByPurpose(ownRun),
       requestLines: measured.length,
       serverSpanMs,
@@ -380,6 +390,21 @@ test("a targeted correction starts within (waiting tabs + 1) x 570 ms behind a 2
   const alice = await asUser(browser, "alice");
   try {
     const backlog = await loadedRecovery(alice);
+    // The backlog page's read mark is its own real write, and every tab of the browser refreshes
+    // the user state it changes. Let it commit and settle before the correction tab takes its
+    // event cursor, so the correction tab starts idle rather than owing that refresh.
+    await expect
+      .poll(
+        () =>
+          backlog.traffic.starts.some(
+            (start) =>
+              start.method === "PUT" &&
+              start.path === `/api/v1/me/issues/${backlog.scene.source}/state`
+          ),
+        { message: "UNKNOWN: the backlog page wrote no read mark", timeout: 15_000 }
+      )
+      .toBe(true);
+    await settledBrowser(backlog.traffic);
     const correction = await alice.newPage();
     const traffic = recordBrowser(correction);
     const admissionRequests = await recordAdmissionRequests(correction);

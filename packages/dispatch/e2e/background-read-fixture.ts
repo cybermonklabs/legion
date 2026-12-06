@@ -181,20 +181,70 @@ export function sustainEvents(scene: BudgetScene): SustainedEvents {
   };
 }
 
+/** Which phase of a row the transit driver is in, set by the row alone: the driver's own state,
+ *  never a page global, an application hook or anything a request carries. `held` and
+ *  `releasedAt` are the driver's own count of the requests it holds now and when it last let one
+ *  go; `failures` is every error a held request met (`settledTransit`). */
+export interface TransitPhase {
+  measuring: boolean;
+  held: number;
+  releasedAt: number;
+  readonly failures: Error[];
+}
+
+export function transitPhase(): TransitPhase {
+  return { failures: [], held: 0, measuring: false, releasedAt: 0 };
+}
+
 /** Some requests reach the server late and some responses reach the page late. The parser must
- *  count the server's starts, even when requests complete and log out of start order. */
-export async function varyTransit(page: Page): Promise<void> {
-  let turn = 0;
-  await page.route("**/api/**", async (route) => {
-    if (route.request().headers()["dispatch-web-read"] !== "background") return route.continue();
-    const n = turn++;
-    // Deliberately varied transit, not a wait for the app to settle.
-    await delay([0, 40, 170, 650][n % 4]);
-    const response = await route.fetch();
-    // A delayed response also exercises refresh debt while the read is in flight.
-    await delay([0, 80, 340][n % 3]);
-    await route.fulfill({ response });
-  });
+ *  count the server's starts, even when requests complete and log out of start order.
+ *
+ *  The driver chooses what it holds by its own phase and by the request's method alone: every GET
+ *  under /api/ the page sends while the row is measuring, and nothing before. It reads no header
+ *  the page sends, so a page that names no read purpose - the pull request's merge base, which
+ *  this row also runs against as its negative control - gets the same holds as one that does, and
+ *  all three runs drive one workload. In the measured window of these rows no person acts, so
+ *  every such GET is the page's own automatic read. */
+export function varyTransit(phase: TransitPhase): (page: Page) => Promise<void> {
+  return async (page) => {
+    let turn = 0;
+    await page.route("**/api/**", async (route) => {
+      if (!phase.measuring || route.request().method() !== "GET") return route.continue();
+      const n = turn++;
+      phase.held += 1;
+      try {
+        // Deliberately varied transit, not a wait for the app to settle.
+        await delay([0, 40, 170, 650][n % 4]);
+        const response = await route.fetch();
+        // A delayed response also exercises refresh debt while the read is in flight.
+        await delay([0, 80, 340][n % 3]);
+        await route.fulfill({ response });
+      } catch (error) {
+        // No failure of a held request is benign: the row reads it before any bound, and
+        // Playwright still sees it thrown.
+        phase.failures.push(error instanceof Error ? error : new Error(String(error)));
+        throw error;
+      } finally {
+        phase.held -= 1;
+        phase.releasedAt = Date.now();
+      }
+    });
+  };
+}
+
+/** Waits until the transit driver holds no request and has let none go for 650 ms, so every
+ *  request it fetched has its answer and its server line, and fails with the first error a held
+ *  request met: a lost response or transport failure would otherwise leave a smaller count that
+ *  could pass. The driver counts the callbacks it owns rather than Playwright's route bookkeeping. */
+export async function settledTransit(phase: TransitPhase): Promise<void> {
+  await expect
+    .poll(
+      () => phase.failures.length > 0 || (phase.held === 0 && Date.now() - phase.releasedAt >= 650),
+      { message: "the transit driver still holds a request", timeout: 30_000 }
+    )
+    .toBe(true);
+  const [failure] = phase.failures;
+  if (failure !== undefined) throw failure;
 }
 
 /** Read only the browser's own lock state: the active claim and the tabs queued behind it. */
