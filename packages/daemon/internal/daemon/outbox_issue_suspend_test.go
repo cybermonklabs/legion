@@ -538,14 +538,15 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 
 	// (b) The done child set back to todo re-enters under its live tree and its planner starts
 	// again: a new Sandbox whose workspace-init expects no volume, resuming the planner's own
-	// recorded session. The fixture
-	// runs no controller, so the launch ends at its wait for a pod; what it asked of the API is
-	// what the assertion reads.
+	// recorded session. The controller acknowledges suspension but creates no pod, so the
+	// launch ends at its wait for a pod. The assertions read what it asked of the API.
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "child-todo", intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: done.Title, Parent: root.Key, Rank: "V"}, engine, admission); err != nil {
 		t.Fatal(err)
 	}
+	stopController := api.runSuspensionOnly(t)
 	run("the re-entered child's branch and status")
 	run("the re-entered child's planner start")
+	stopController()
 	if !slices.Contains(api.created, doneSandbox) {
 		t.Fatalf("the re-entered child's start created %v, want a new Sandbox %s", api.created, doneSandbox)
 	}
@@ -1007,11 +1008,13 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("the re-entry's start = %+v, want it carrying the phase's own task at the entry the transition raised", row)
 		}
 
-		// The fixture runs no controller, so the planner's launch ends at its wait for a pod and
-		// its rows wait on their backoff for the next one: what it asked of the API, and what it
-		// recorded against the claim, is what the assertions below read.
+		// The controller acknowledges suspension but creates no pod, so the planner's launch
+		// ends at its wait for a pod and the rows wait on their backoff. The assertions read what
+		// the launch asked of the API and recorded against the claim.
+		stopController := rig.api.runSuspensionOnly(t)
 		rig.run("the re-entered child's branch and status")
 		rig.run("the re-entered child's planner start")
+		stopController()
 		if !slices.Contains(rig.api.created, child.sandbox) {
 			t.Fatalf("the re-entered child's start created %v, want the Sandbox %s built again: the way back is the way in", rig.api.created, child.sandbox)
 		}

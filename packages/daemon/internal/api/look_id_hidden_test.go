@@ -661,6 +661,8 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/children/rerun":               {notRead: "re-enters a done child issue and answers an empty object or refusal"},
 		"POST /legion/v1/intake/replay":                {notRead: "replays intake give-ups and returns only each replayed record's id, consumer, stream sequence, outcome and error, and how many remain"},
 		"POST /legion/v1/intake/discard":               {notRead: "discards intake give-ups and returns only the id of each record it closed"},
+		"POST /legion/v1/defects/report":               {notRead: "records a defect of the change and returns only the defect's id, its state and the next change that carries it"},
+		"POST /legion/v1/defects/withdraw":             {notRead: "withdraws a reported defect and returns only the defect's id and its state"},
 		"POST /legion/v1/project/pause":                {notRead: "pauses the project and returns only the pause record"},
 		"POST /legion/v1/project/resume":               {notRead: "resumes the paused project and returns only the pause record"},
 		"POST /legion/v1/project/p0-bound":             {notRead: "sets the project's P0 bound and returns only the bound"},

@@ -43,7 +43,7 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 			"0135_server_processes", "0136_dashboard_assets", "20261115100924_server_processes_owner_lock_protocol",
 			"20261115200014_owner_lock_legacy_gate", "20261121130000_session_owners",
 			"20261130115613_dashboard_builds_last_live", "20261202073945_owner_lock_gate_retired",
-			"20261203101732_priority_members",
+			"20261203101732_priority_members", "20261206010100_priority_members_fields",
 		} {
 			p, err := os.ReadFile("../migrations/" + name + ".up.sql")
 			must(t, err)
@@ -189,6 +189,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockProjectCopies(in["project"])
 	case &DecisionStep:
 		return LockDecisionStep(mode)
+	case &DecisionRestore:
+		return LockDecisionRestore(mode)
 	case &ProjectArtifacts:
 		return LockProjectArtifacts(in["project"])
 	case &DocumentRoom:
@@ -312,6 +314,9 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	switch {
 	case row == &DeliveryChangeLog && statement.SQL == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
+		must(t, err)
+	case row == &PriorityMembers && statement.Mode == Shared:
+		_, err = q.Exec(ctx, `select public.priority_members_lock_shared()`)
 		must(t, err)
 	case row == &PriorityMembers:
 		_, err = q.Exec(ctx, `select public.priority_members_lock()`)

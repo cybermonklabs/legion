@@ -104,6 +104,7 @@ const (
 	RepoRenameNamespace           int32 = 0x524E414D
 	MergeWindowPostNamespace      int32 = 0x4d575254
 	DecisionStepKey               int64 = 0x4444454349534E53
+	DecisionRestoreKey            int64 = 0x44524553544F5245
 	FilesBackfillKey              int64 = 0x4c45_4749_4f4e_3532
 	ProcessRegistryKey            int64 = 0x4450524F43524547
 	BuildAnnounceKey              int64 = 0x44414E4E4F554E43
@@ -304,6 +305,13 @@ var (
 		Why:        "Only one process runs those phases at a time, and phase one must finish before any booting process serves.",
 		Statements: []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, UnlockSQL: decisionStepUnlock,
 	}
+	DecisionRestore = Row{
+		Name: "decision-restore", Key: single(literal(DecisionRestoreKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "Phase three of the decisions data migration: the restore and the conversion.",
+		Why:           "Only one process runs a pass of phase three at a time, and it holds this key instead of the step's own, so no booting process waits behind it.",
+		KeyCapturedAt: "e8ab7618",
+		Statements:    []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, UnlockSQL: decisionStepUnlock,
+	}
 	ProjectArtifacts = Row{
 		Name: "project-artifacts", Key: single(hashInput("project-artifacts:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards: "The list and limits of documents within a project.", ChanceMeeting: chance32,
@@ -402,10 +410,10 @@ var (
 	}
 	PriorityMembers = Row{
 		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)),
-		Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
 		Guards:        "Priority membership recomputes from deferred triggers and the boot fill.",
 		Why:           "A parent change and an advances change can affect the same membership. Each recompute must read after the preceding writer commits.",
-		ReachedBy:     "public.priority_members_lock, called by the trigger's recompute and the boot fill",
+		ReachedBy:     "public.priority_members_lock, called by the trigger's recompute and the boot fill, and public.priority_members_lock_shared, called by the triggers that write one issue's fields",
 		KeyCapturedAt: "3dbd603c",
 	}
 )
@@ -415,7 +423,7 @@ var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies,
 	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &DashboardAssets,
-	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
+	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep, &DecisionRestore,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
@@ -423,8 +431,9 @@ var Rows = []*Row{
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
 var SQLFunctions = map[string][]*Row{
-	"delivery_change_log":    {&DeliveryChangeLog},
-	"delivery_changes_drain": {&DeliveryChangeLog},
-	"owner_lock":             {&OwnerIssue, &OwnerArtifact, &OwnerProject},
-	"priority_members_lock":  {&PriorityMembers},
+	"delivery_change_log":          {&DeliveryChangeLog},
+	"delivery_changes_drain":       {&DeliveryChangeLog},
+	"owner_lock":                   {&OwnerIssue, &OwnerArtifact, &OwnerProject},
+	"priority_members_lock":        {&PriorityMembers},
+	"priority_members_lock_shared": {&PriorityMembers},
 }

@@ -143,7 +143,7 @@ tells the agent who Dispatch takes it for.
 | Issues | `dispatch issue` creates one; `--blocked-by <key>`, repeated, names up to 20 issues it waits on, each of any project. `dispatch issue-update` changes status, title, labels, priority, assignee, parent, links, blockers, components, or the priorities the issue advances; `--assignee <email>` names the person the issue's asks wait on and `--clear-assignee` leaves them on the project's default assignee; `--parent <key>` sets its parent and `--clear-parent` clears it; its `--blocked-by` replaces the list, and `--clear-blocked-by` empties it; `--advance <id>`, repeated, replaces the priorities the issue states itself, and `--clear-advances` drops them all; without `--advances-revision <n>`, Dispatch adds or removes one priority at a time and refuses a change of two or more with 409 ADVANCES_REVISION; `<n>` is the revision that the `Advances:` line of `dispatch read --issue <KEY>` prints and the refusal names, sent with the whole set; `--before <KEY>` and `--after <KEY>` move it in the board order across projects, above that issue, below it, or between the two. A neighbour may be an issue of any project the caller may see; a key that does not exist or that the caller may not see gets the same refusal. An equal-rank move may answer `409 RANK_CONTENDED`: nothing was applied and the caller may retry. A parent is done only when each child is done, and while a child is in work its parent is in work. Where Dispatch keeps this rule, a write that breaks it is refused with `PARENT_STATUS_CONFLICT`, and the command prints each issue that holds the rule. With `--status`, `--include-children` moves the open issues under the issue with it, `--unlink-children` removes its open children from it, and `--include-parent` moves each issue above it that is not in work to `in_progress`. These flags go with `--status` alone, and with `--reason` beside `done`. The command refuses `--include-children` with `--status done` before it sends anything (exit 2): only a person signed in at a browser closes the open issues under an issue together with it, on the issue's page in Dispatch. `dispatch claim` claims an issue before work starts. `dispatch issues` without `--project` lists issues across every project in board order (rank bytes, then creation time, then key), one page at a time with `--limit` (default 50, max 250) and `--offset` (default 0). Each row's key names its project. With `--project`, it keeps that project's status-first listing. `--all` requires `--project`. `--json` prints one JSON object, each issue carrying its project. |
 | Priorities | `dispatch priorities` lists every live priority the deployment works towards, in rank order, with the work under each — its open issues by status, how many are claimed, their open asks, what closed in the last seven days, and when anything under it last moved — then the two faults: the work in flight under no priority and the work under a priority parked in backlog or icebox. `--project <KEY>`, repeated, narrows the counts and both lists to those projects. A priority belongs to no project, so this reads the whole deployment, and the id each row names is what `--advance` takes. |
 | Projects | `dispatch project` creates a project from a key and a name; a key that is already taken is refused. `--default-assignee <email>` names the person the project's unowned work lands on, and without it the project takes the person creating it, else the person the agent acts for; an agent that acts for nobody must name one. `dispatch projects` lists every project's key and name, and adds `proven sessions on` to a project whose proven-sessions setting is on. `dispatch project-update --project <KEY> --proven-sessions on` turns that setting on: from then on an architect's write of an issue's spec or Verification document, and a role-holder publication of the project's daemon, pass only on a credential that proves the writer's session. `--proven-sessions off` turns it off and needs the `person` scope, which the shared token and a pod's token do not hold. Only the project's roll-out issue turns it on, once the project's daemon and pods write with tokens of their own: before that, it stops their architect writes and role-holder publications until a person turns it off. |
-| Asks | `dispatch ask` opens one. `dispatch edit-ask` rewords an open one. `dispatch resolve-ask` retracts or resolves one. `dispatch follow --ask <id>` follows an ask's thread and `dispatch unfollow --ask <id>` leaves it; `--comment <id>` in place of `--ask` does the same for a comment thread. `dispatch open-asks` lists open asks. `dispatch answers` lists, in full and newest first, every answer, comment and message a person wrote to the session in the last 72 hours. |
+| Asks | `dispatch ask` opens one. `dispatch edit-ask` rewords an open one. `dispatch resolve-ask` retracts or resolves one. `dispatch answer --ask <id> --edited-at <time\|null>` answers an open one in the name of the person the credential names, with `--option <label>`, repeated for a multi-select ask, `--text-file <path>`, or both. `--edited-at` is the time the ask's `Edited:` line in `dispatch read` shows, or `null` for an ask with no such line; Dispatch refuses the answer with `409 ASK_EDITED` when the ask changed since, and records nothing. The credential must hold the person scope. An approval request is refused: the person reviews the document on its page in Dispatch. `dispatch follow --ask <id>` follows an ask's thread and `dispatch unfollow --ask <id>` leaves it; `--comment <id>` in place of `--ask` does the same for a comment thread. `dispatch open-asks` lists open asks. `dispatch answers` lists, in full and newest first, every answer, comment and message a person wrote to the session in the last 72 hours. |
 | Comments | `dispatch comment` comments on a document or replies in a thread; `--mention-role <name>`, repeated, mentions a role, so Dispatch delivers the comment to the session that holds it, and `--mention role:<name>` or `--mention session:<id>` names a target whole. `dispatch suggest` proposes replacement text. `dispatch edit-comment` replaces the body of a comment the agent wrote, and `dispatch delete-comment` withdraws one; [the command reference](/legion/dispatch/reference/tools/) states what each does. `dispatch resolve-comment` resolves a thread. |
 | Messages | `dispatch message` posts a message or replies to one. `dispatch edit-message` replaces the body of an issue message the agent wrote, and `dispatch delete-message` withdraws one; [the command reference](/legion/dispatch/reference/tools/) states what each does. |
 | Documents | `dispatch doc-read` reads a document, or the text of an uploaded file; with `--blocks` it lists the document's block ids, tokens and table rows that `dispatch doc-edit` addresses. `dispatch doc-edit` edits one in place. `dispatch artifact` uploads a file or a new document. `dispatch request-approval` asks a person to approve a document. |
@@ -195,11 +195,11 @@ Only one flag of a call may read stdin. The command refuses `--body -`, and its 
 ## What AskGate reviews
 
 In an Oh My Pi session with the Envoy plugin, one model call reviews these writes of the main
-agent's `dispatch` commands before they post: `dispatch ask`, `message`, `edit-ask`, `comment`,
-`doc-edit`, `request-approval`, an `issue` with a spec, an `artifact` that uploads a markdown
-document, and the four corrections of a post AskGate reviewed: `edit-comment`, `delete-comment`,
-`edit-message` and `delete-message`. Every other command posts unreviewed. The comment POST that
-`dispatch proxy` sends for a tool posts unreviewed too, in block mode as well
+agent's `dispatch` commands before they post: `dispatch ask`, `message`, `edit-ask`, `answer`,
+`comment`, `doc-edit`, `request-approval`, an `issue` with a spec, an `artifact` that uploads a
+markdown document, and the four corrections of a post AskGate reviewed: `edit-comment`,
+`delete-comment`, `edit-message` and `delete-message`. Every other command posts unreviewed. The
+comment POST that `dispatch proxy` sends for a tool posts unreviewed too, in block mode as well
 ([The proxy](#the-proxy) says why). A review that sends the write back carries the reason and the
 fix; in the default mode the write does not post until the agent corrects it.
 
@@ -227,7 +227,7 @@ Each kind of write reaches people differently. Pick by what you need from them.
 
 | You need | Use | Where it lands |
 | --- | --- | --- |
-| A decision only a person can make | An ask (`dispatch ask`, or a decision block in the spec) | The Inbox of the person it waits on: the person it was handed to, else the issue's assignee, else the project's default assignee |
+| A decision only a person can make | An ask (`dispatch ask`, or an ask block in the spec) | The Inbox of the person it waits on: the person it was handed to, else the issue's assignee, else the project's default assignee |
 | To point at a passage in a document | A comment with a quote (`dispatch comment`) | The document's margin and the issue's Conversation |
 | To change specific text | A suggestion (`dispatch suggest`) | The margin, where a person accepts or rejects it |
 | To tell people a deliverable landed, or answer a person's message | A message (`dispatch message`) | The issue's Conversation |
@@ -252,10 +252,10 @@ a bound of its own:
   options;
 - a comment or message body is bounded block by block: each block — a paragraph, list, quote,
   table or code block — is at most 32,000 characters, and one body holds at most 32,768 blocks.
-  A body holding a decision block (`:::ask`) is refused whatever its length, `400
+  A body holding an ask block (`:::ask`) is refused whatever its length, `400
   DECISION_BLOCK_IN_BODY`: nobody can answer a question there, so it belongs in the issue's own
-  document, as a decision block, or in an ask opened with `dispatch ask`. To show one as an
-  example, put it in a fenced code block;
+  document, as an ask block, or in an ask opened with `dispatch ask`. To show one as an example,
+  put it in a fenced code block;
 - a comment anchored to a document is also projected into that document's margin, which is bounded
   in bytes and not by that character limit: 256 KiB per thread, and 1 MiB per document margin. A
   few long anchored comments therefore fill a thread or a margin where many short ones used to
@@ -299,8 +299,8 @@ A text that check refuses for the text alone gets that refusal under a held name
 A text that is not blank, given inline, in `--content-file` or on stdin, and whose check got no answer from a Dispatch that has the round trip, is refused there too, before the held-name read: `Dispatch could not say how it would store this text, so nothing was uploaded`.
 A first upload of a name replaces no version, so it names no token.
 
-A question the spec needs a person to decide is a **decision block**: an `:::ask` block at the end
-of the section that discusses it.
+A question the spec needs a person to decide is an **ask block**: an `:::ask` block at the end of
+the section that discusses it.
 
 ```md
 :::ask{urgency="high" multiple="false"}
@@ -313,14 +313,34 @@ Should we ship the migration this week?
 
 The block becomes an ask in the person's Inbox, and their answer lands next to its context.
 
-When every decision block is settled and the spec proposes something the person has not already
+A choice you made yourself is a `decision` block in the spec's `## Decisions` part: the choice
+first, then its reason and the options you weighed. Its attributes are `shaped`, the spec blocks
+the choice shaped; `from_ask`, the answered ask it carries out; `uncertainty` (`low`, `medium` or
+`high`) with `uncertainty_reason`; and `replaced`, set on a decision that is no longer the design.
+It asks nothing, and the person reviews it on the issue's Decisions tab.
+A person's answered ask is their decision: it stays in the spec, and your reading of it goes inside
+it as a `:::reading` block.
+
+When every ask block is settled and the spec proposes something the person has not already
 agreed to, run `dispatch request-approval` with a short `--summary` of what is new. The person
-approves that version, or requests changes with a reason. A later version leaves the approval
-stale, with one exception: when the person's own answer to a decision block is the whole change
-since the version they approved, Dispatch records the approval in their name at the new version, so
-request nothing for it. When their answer changes text outside the block, rewrite that text and
-request approval again with a one-sentence `--summary` naming what changed since the earlier
-approval; the card shows that approval and a **Show diff** control that carries the detail.
+approves that version, or requests changes with a reason. Their answer to an ask block, its
+resolve or decline, and the issue's close or reopen each write one version. When the answer,
+resolve, decline, close or reopen is that version's whole change, the version changes only that
+block's `state` and, where the ask is answered, `answered_by` and `answered_at` (the block of
+an open ask holds no `state`). No version holds the answer's words or the options chosen: they
+stay on the ask. Such a version carries no approval of its own. Dispatch carries an approval
+across the version an answer, a resolve, a decline or a reopen writes, and not across a close's.
+The version carries an approval only when the person's answer, resolve or decline is its whole
+change. If text that a person was editing in the browser is settled into the same version, the
+approval does not carry, and the request goes back to its agent.
+Any other later version leaves the approval stale, unless Dispatch carries the approval to it.
+Dispatch carries it when that version's text is the approved text, or when every change in
+it is a reading inside a decision or an answered ask, an ask block attribute the server owns, or
+the write of Dispatch's decisions step. Dispatch then records the approval in the person's name at
+the new version, so request nothing for it. When an answer means text outside the block must
+change, rewrite that text and request approval again with a one-sentence `--summary` naming what
+changed since the earlier approval; the card shows that approval and a **Show diff** control that
+carries the detail.
 
 ## Whose turn it is
 

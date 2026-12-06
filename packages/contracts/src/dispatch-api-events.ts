@@ -33,6 +33,7 @@ import type {
   BlockInvalidEventPayload,
   BlockRepairedEventPayload,
   DecisionKeptEventPayload,
+  DocumentRetiredEventPayload,
 } from "./dispatch-api-documents";
 import type {
   CheckResultEventPayload,
@@ -52,6 +53,7 @@ import type {
   MessageAcceptedEventPayload,
   MessageDeliveryEventPayload,
   MessageEventPayload,
+  MessageWithdrawnEventPayload,
 } from "./dispatch-api-messages";
 import type {
   RoleUndeliveredEventPayload,
@@ -161,6 +163,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "decision.kept";
       readonly payload: DecisionKeptEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "document.retired";
+      readonly payload: DocumentRetiredEventPayload;
     })
   /** A priority's write: it names no owner, so `issue_key` is null and `project` empty, and it
    *  never notifies. */
@@ -355,6 +361,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "message.accepted";
       readonly payload: MessageAcceptedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "message.withdrawn";
+      readonly payload: MessageWithdrawnEventPayload;
     })
   /** Appended by Dispatch's outbox, as a system actor, on the owner of the event whose copy for a
    *  role reached no session: an issue, a project document or a project. It wakes nobody. */

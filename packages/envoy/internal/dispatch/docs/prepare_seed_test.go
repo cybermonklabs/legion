@@ -65,7 +65,7 @@ func TestPrepareSeedCarriesItsTreesRenderStampAndBlockPointers(t *testing.T) {
 			// prepared pointer list.
 			rendered := seed.rendered
 			rendered.tree = &pmdoc.Node{Type: "doc"}
-			got := blockPointers(nil, "", "No pointers.\n", offsetBlocks(rendered.offsets), rendered)
+			got := blockPointers(offsetBlocks(rendered.offsets), rendered.seed, rendered.tree)
 			if len(got) != row.pointers || len(got) > 0 && got[0].Target != pointers[0].Target {
 				t.Fatalf("index pointers = %+v, want the prepared pointers %+v", got, pointers)
 			}

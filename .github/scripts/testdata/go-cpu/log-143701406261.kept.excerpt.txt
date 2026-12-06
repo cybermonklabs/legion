@@ -1,0 +1,7 @@
+2026-12-02T19:12:34.3744798Z ##[group]Run bash scripts/callout-check.sh
+2026-12-02T19:12:48.5617314Z PASS a session subscribes its own delivery channel
+2026-12-02T19:12:48.5792734Z PASS a session is refused another session's delivery channel: Permissions Violation for Subscription to "notifications.envoy.deliver.example-worker-session-other"
+2026-12-02T19:12:48.5903785Z PASS a connection with no credential is refused: Authorization Violation
+2026-12-02T19:12:48.7088130Z PASS a token another broker issued is refused: Authorization Violation
+2026-12-02T19:12:48.7184708Z PASS the listener is connected by its service token: the hub lists a connection authorized as listener/dev-stack-ofio1x
+2026-12-02T19:12:48.8182562Z PASS one broker killed and a new session admitted within 2 s: the hub dropped the killed broker's connection after 9 ms; three sessions, the slowest 35 ms, the first counted from the kill

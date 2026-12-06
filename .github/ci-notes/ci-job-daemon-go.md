@@ -4,6 +4,22 @@ The derivations and the history of `.github/workflows/ci-job-daemon-go.yaml`, wh
 this file. Each `# why:` line of that workflow names the section below that holds the derivation
 or the record its job or step rests on. A value's own arithmetic stays beside the value.
 
+## Why tmux setup checks the runner first
+
+In [the timed-out daemon job](https://github.com/cybermonklabs/legion/actions/runs/47004148876/job/143906756850),
+the tmux setup step lasted 74 min 15 s. The job hit its 75-minute limit while `apt-get update`
+was waiting for the Azure Ubuntu mirror, before any Go test ran.
+A [later run of the same job](https://github.com/cybermonklabs/legion/actions/runs/47030830316/job/143995405758)
+reported that tmux was already installed, spent 5 s in the old installer, and passed.
+
+The daemon steps call the [install-tmux action](../actions/install-tmux/action.yml).
+Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout.
+Race leg 4 still runs its separately bounded PostgreSQL setup.
+
+To measure this setup on a non-draft pull request whose changed paths select the daemon lane,
+add [`lane:daemon_go_tests`](ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) before
+pushing the head to test. Read the start and finish of `Install tmux` in the daemon legs that run it.
+
 ## Why the race step is a job of its own
 
 The workflow held two jobs, which ran at the same time: daemon-go-race ran the race step, and
@@ -119,11 +135,6 @@ What it costs:
   runner sits partly idle when one package sets its time, so a kind's legs use more runner
   minutes than one job did: 1,705 runner seconds (29 billed minutes) in merge group 45553934471,
   1,939 and 2,135 s (37 and 39 billed minutes) in this change's runs 45586895835 and 45601893438;
-- the two jobs daemon-go and daemon-go-race, which until 2026-11-30 kept the steps' old check-run
-  names by waiting for their kind's legs, were each a second wait for a runner after the last leg
-  and before ci-ok could start: in run 45601893438 `daemon-go / daemon-go-race` waited 79 s for a
-  runner after the race legs ended at 11:23:39Z, then ran 6 s, and ci-ok started after it. They
-  are gone, and the wait with them.
 
 Standard runners on this public repository bill no money; the cost is runner concurrency.
 

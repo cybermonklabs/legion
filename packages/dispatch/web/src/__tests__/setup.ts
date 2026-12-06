@@ -2,10 +2,12 @@
 // one: Bun's preload list is the one order that holds, and an import written first inside a file
 // is not (`register-dom.ts` and package.json's `test:web` script say why).
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
-// happy-dom has no IndexedDB; the store of a document's unsent edits (`pending-edits.ts`) runs on
-// this in-memory one, which keeps IndexedDB's transaction ordering.
+// happy-dom has no IndexedDB; the store of a document's unsent edits (`@legion/proof-editor`'s
+// `pending-edits.ts`) runs on this in-memory one, which keeps IndexedDB's transaction ordering.
 import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
@@ -15,7 +17,6 @@ import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
 import { resetDraftStorage } from "../features/inbox/draft-store";
-import { resetOutstandingAnswers } from "../features/inbox/outstanding-answers";
 import { resetReplyDrafts } from "../features/inbox/reply-drafts";
 import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
@@ -23,6 +24,7 @@ import { resetTimestampTick } from "../features/refs/Timestamp";
 import { resetOpenedHits } from "../features/search/opened-hits";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
+import { themeTokenDeclarations } from "../theme/built-css-tokens";
 import {
   failOnActMessages,
   installActMessageRecorder,
@@ -194,6 +196,27 @@ class WebSocketStub {
 
 globalThis.WebSocket = WebSocketStub as unknown as typeof WebSocket;
 
+// happy-dom loads no style sheet, so a script that reads a colour token's value off the root
+// element (`theme/color-tokens.ts`: a collaborator's presence colour, the delivery charts) would
+// read "" in every unit test. The tokens such a script reads are those of `styles.css`'s
+// `@theme static` block, so each of them is set on the root element's own style, with the light
+// scheme's value as that block declares it: read from the style sheet itself, so no test keeps a
+// copy of a value. They are set as this file loads, for what a test file's module scope reads,
+// and again before each row, since a row may set one of its own or remove one. Only a token
+// whose value differs is written: each write rewrites the root element's `style` attribute.
+const STATIC_COLOR_TOKENS: readonly (readonly [property: string, value: string])[] =
+  themeTokenDeclarations(readFileSync(join(import.meta.dir, "..", "styles.css"), "utf8"))
+    .filter(({ block }) => block === "@theme static")
+    .map(({ property, value }) => [property, value] as const);
+function setStaticColorTokens(): void {
+  const style = document.documentElement.style;
+  for (const [property, value] of STATIC_COLOR_TOKENS) {
+    if (style.getPropertyValue(property) !== value) style.setProperty(property, value);
+  }
+}
+setStaticColorTokens();
+beforeEach(setStaticColorTokens);
+
 // A failing assertion prints the values it compared, and happy-dom's DOM nodes print as their
 // whole object graph - megabytes for one element, which buries or replaces the failure. Nodes
 // print as their own markup instead. Bun asks a value for this only when a single-value matcher
@@ -219,16 +242,13 @@ notifyManager.setScheduler((callback) => callback());
 
 // Ask-reply and ask-answer drafts live in module-level stores that outlive every render, so a
 // draft one test leaves behind would pre-fill the next test's composer or answer box for the
-// same ask id. An answer still out when a test ends is held in one of its own
-// (`outstanding-answers.ts`), which would keep the next test's reading column on that ask id, and
-// a refusal of Approve for the form of The Spec is kept in one too (`form-refusals.ts`), which
-// would show on the next test's card of that ask id. What every draft store kept in the tab's
-// storage goes too, the composers' own with it: their stores go with the test's query client, and
-// the next test's sign-in would take it up.
+// same ask id. A refusal of Approve for the form of The Spec is kept in one too
+// (`form-refusals.ts`), which would show on the next test's card of that ask id.
+// What every draft store kept in the tab's storage goes too, the composers' own with it: their
+// stores go with the test's query client, and the next test's sign-in would take it up.
 afterEach(resetReplyDrafts);
 afterEach(resetAnswerDrafts);
 afterEach(resetDraftStorage);
-afterEach(resetOutstandingAnswers);
 afterEach(resetFormRefusals);
 
 // A write a test leaves out keeps writing what it keeps, and the next test's signed-in app would
