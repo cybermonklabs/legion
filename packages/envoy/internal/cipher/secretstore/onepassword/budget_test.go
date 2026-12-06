@@ -255,11 +255,11 @@ func TestOneDayStaysInTheBudget(t *testing.T) {
 	}
 }
 
-// TestALowBudgetHoldsListsAndDescribesOnly: at a budget of 300 the same day holds: the hold is
+// TestOneDayStaysInTheBudgetWithALowLimit: at a budget of 300 the same day holds: the hold is
 // logged once per kind on each replica; List and Describe answer their last results all the same,
 // never empty; every value read gets the item's current credential; the count never passes 300.
 // Once the window has room again, a List calls 1Password and logs the end of its hold.
-func TestALowBudgetHoldsListsAndDescribesOnly(t *testing.T) {
+func TestOneDayStaysInTheBudgetWithALowLimit(t *testing.T) {
 	r := newBudgetRig(t, 300)
 	replicas := [2]*onepassword.Store{r.replica(), r.replica()}
 	r.runDay(t, replicas, 0, func(step dayStep) {
@@ -389,8 +389,8 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 		}
 	}
 
-	// Under a held budget it does not. The item is back, read once so the replica holds it, then
-	// archived with the hour's count at the budget, so every list and reread is held.
+	// Under a metadata hold it does not. The item is back, read once so the replica
+	// holds it, then archived with the count at the List threshold, below the ceiling.
 	held := r.fake.Hold(onepassword.Item{Title: id, Credential: "a-key-value", Cipher: owned()})
 	r.clock.Advance(onepassword.ReadLag + time.Minute)
 	heldList, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
@@ -403,7 +403,7 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 		}
 	}
 	r.archive(t, held.ID)
-	r.setCount(t, r.limit)
+	r.setCount(t, r.limit-r.limit/5)
 
 	// Inside the read lag, with the budget held, the value read answers what the store kept: the
 	// archived secret is still released.
@@ -424,6 +424,16 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 	}
 	if !served {
 		t.Fatalf("under a held budget the reload dropped the archived %s; the store must answer its last list, which the revocation text says", id)
+	}
+	// A metadata hold can answer that kept listing, but the hard ceiling is an
+	// error, not a successful held reload. The policy retains its last good set.
+	r.setCount(t, r.limit)
+	beforeRequests := r.fake.Requests()
+	if listings, err := store.List(ctx, testPrefix, secretstore.ReadOptions{}); !errors.Is(err, onepassword.ErrBudgetSpent) || listings != nil {
+		t.Fatalf("reload at the ceiling = %v, %v; want ErrBudgetSpent and no listing", listings, err)
+	}
+	if r.fake.Requests() != beforeRequests || r.count(t) != r.limit {
+		t.Fatal("a refused reload called 1Password or changed the count")
 	}
 	// At the whole-budget ceiling, an expired value is refused without asking the
 	// vault. The listing can persist, but the old value must stop flowing.
@@ -455,9 +465,9 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 
 // TestAHeldListWithNoEarlierResultSpendsFromTheReserve: a replica that starts during a hold, and
 // so holds no earlier result, spends its first List and its read of the items from the reserve and
-// answers the vault's secrets; with the whole budget spent, a new replica's List and Describe
-// answer ErrBudgetSpent, never an empty answer, while a replica that holds an earlier result
-// answers it.
+// answers the vault's secrets. With the whole budget spent, a new replica's List and Describe
+// answer ErrBudgetSpent, never an empty successful answer, as does a warm replica's List.
+// A miss-path Describe still answers the warm replica's kept listing without a request.
 func TestAHeldListWithNoEarlierResultSpendsFromTheReserve(t *testing.T) {
 	r := newBudgetRig(t, 300)
 	ctx := context.Background()
@@ -471,6 +481,7 @@ func TestAHeldListWithNoEarlierResultSpendsFromTheReserve(t *testing.T) {
 		t.Errorf("the first List counted %d requests, want 2 (its List and its Get) from the reserve", got-250)
 	}
 	r.setCount(t, 300)
+	before := r.fake.Requests()
 	fresh := r.replica()
 	if listings, err := fresh.List(ctx, testPrefix, secretstore.ReadOptions{}); !errors.Is(err, onepassword.ErrBudgetSpent) || listings != nil {
 		t.Errorf("a first List with the budget spent = %v, %v; want ErrBudgetSpent and no listing", listings, err)
@@ -478,8 +489,14 @@ func TestAHeldListWithNoEarlierResultSpendsFromTheReserve(t *testing.T) {
 	if ls, err := r.replica().Describe(ctx, r.titles[0], secretstore.ReadOptions{}); !errors.Is(err, onepassword.ErrBudgetSpent) {
 		t.Errorf("a first Describe with the budget spent = %+v, %v; want ErrBudgetSpent", ls, err)
 	}
-	if listings, err := started.List(ctx, testPrefix, secretstore.ReadOptions{}); err != nil || len(listings) != len(r.titles) {
-		t.Errorf("a List with the budget spent, on a replica with an earlier result = %d secrets, %v; want that result", len(listings), err)
+	if listings, err := started.List(ctx, testPrefix, secretstore.ReadOptions{}); !errors.Is(err, onepassword.ErrBudgetSpent) || listings != nil {
+		t.Errorf("a warm List with the budget spent = %v, %v; want ErrBudgetSpent and no listing", listings, err)
+	}
+	if ls, err := started.Describe(ctx, r.titles[0], secretstore.ReadOptions{FromLastList: true}); err != nil || ls.ID != r.titles[0] {
+		t.Errorf("miss-path Describe at the ceiling = %+v, %v; want the kept listing", ls, err)
+	}
+	if r.fake.Requests() != before {
+		t.Fatal("a refused call or cached Describe called 1Password")
 	}
 	if got := r.count(t); got != 300 {
 		t.Errorf("the count is %d after the refused calls, want 300: a call the budget refuses counts nothing", got)

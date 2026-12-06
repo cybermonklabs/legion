@@ -323,8 +323,12 @@ its last result. A normal post-write reread still reads the write while its cap 
 under a hold, the CLI can report that its write is not served until the next reload.
 A replica with no earlier result may spend up to the whole budget to load, then returns the
 budget error on further calls. Value reads may spend the reserve, but no request may take the
-deployment's shared count past the configured ceiling. At the ceiling, an uncached value read
-returns a budget error before calling 1Password. A read the existing cache can serve still
+deployment's shared count past the configured ceiling. This includes Describe requests made
+under a larger earlier allowance or by another replica with a different limit. At the ceiling,
+even a warm replica's reload returns a budget error before calling 1Password; the policy keeps
+its last good result and logs `agent secret policy load failed; previous policy kept` once
+at the first failed reload. An uncached value read also returns that budget error. A read
+the existing cache can serve still
 answers without a request, under the same six-minute freshness rule; the ceiling never
 extends that rule. Reads can call 1Password again once the moving window has room.
 

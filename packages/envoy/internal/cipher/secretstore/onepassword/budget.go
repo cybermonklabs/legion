@@ -61,7 +61,9 @@ func (s Spending) String() string {
 type Budget interface {
 	// Spend counts every request in the shared total. List holds before non-Describe
 	// spending plus n would exceed limit-limit/5. Describe holds before its cap
-	// limit/10 or the shared limit-limit/5+limit/10. No call may spend past limit.
+	// limit/10 or the shared limit-limit/5+limit/10. List returns ErrBudgetSpent
+	// before any provider call past limit, including Describe history from a
+	// larger allowance. No call may spend past limit.
 	Spend(ctx context.Context, s Spending, n int) (spent bool, err error)
 }
 
@@ -163,6 +165,9 @@ func (b *pgBudget) Spend(ctx context.Context, call Spending, n int) (bool, error
 				return ErrBudgetSpent
 			}
 		default:
+			if spent+n > b.limit {
+				return ErrBudgetSpent
+			}
 			if pastHold {
 				return nil
 			}
