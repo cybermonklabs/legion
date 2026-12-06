@@ -105,7 +105,9 @@ func validPauseStopClaim(stop PauseStopClaim) error {
 // retired, `stopped` where it is queued with nothing to stop; the resume ends them `cancelled`. A
 // stop ended here owes no launch. A stop the pause's own suspension made is recorded by
 // RecordPauseStoppedTx instead, with the launch it owes, and that also ends a stop the resume
-// cancelled.
+// cancelled. A stop ended `stopped` covers its issue's pod from then on (PauseStopPodsOf), so it
+// takes the issue's pause lock (LockIssueForPause) before it writes, as every stop's record does,
+// and a write that fences its act on the stops (PauseStopFence) either reads it or commits first.
 func (s *Store) EndPauseStop(ctx context.Context, pause int64, token claim.Token, end PauseStopEnd, at time.Time) (bool, error) {
 	switch end {
 	case PauseStopStopped, PauseStopTakenOver, PauseStopFailed, PauseStopCancelled:
@@ -114,6 +116,21 @@ func (s *Store) EndPauseStop(ctx context.Context, pause int64, token claim.Token
 	}
 	var ended bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		ended = false
+		if end == PauseStopStopped {
+			var issue string
+			err := tx.QueryRow(ctx, `select issue from project_pause_stops where pause_id = $1 and claim = $2 and ended_at is null`,
+				pause, string(token)).Scan(&issue)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if err := LockIssueForPause(ctx, tx, issue); err != nil {
+				return err
+			}
+		}
 		tag, err := tx.Exec(ctx, `update project_pause_stops set ended_at = $3, ended_as = $4
 			where pause_id = $1 and claim = $2 and ended_at is null`, pause, string(token), at, string(end))
 		ended = tag.RowsAffected() > 0
@@ -290,6 +307,69 @@ func (s *Store) PauseStopPodsOf(ctx context.Context, project string, issues []st
 		return nil, fmt.Errorf("read the pods the stops of %s's pauses name: %w", project, err)
 	}
 	return of, nil
+}
+
+// issuePauseStopPodsTx is what the stops of project's pauses that stopped a role of issue say of its
+// pods (pods.PauseStopPods), read through tx: the rows PauseStopPodsOf reads, by the project token,
+// which lowercases the pause's Dispatch key each stop row carries, as the idle view reads them
+// (readIdleView). It takes no lock.
+func issuePauseStopPodsTx(ctx context.Context, tx pgx.Tx, project, issue string) (pods.PauseStopPods, error) {
+	rows, err := tx.Query(ctx, pauseStopPodsSelect+`lower(s.project) = $1 and s.issue = $2`, project, issue)
+	if err != nil {
+		return pods.PauseStopPods{}, fmt.Errorf("read the pods the pause stops of %s name: %w", issue, err)
+	}
+	of, err := collectPauseStopPods(rows)
+	if err != nil {
+		return pods.PauseStopPods{}, fmt.Errorf("read the pods the pause stops of %s name: %w", issue, err)
+	}
+	return of[issue], nil
+}
+
+// PauseStopFence is the stop check of a write that authorizes an act that takes an issue's pod,
+// made in that write's own transaction (decision 2 of
+// dispatch://INFRA-6576/comment/6cc0f99d-20d7-4a2c-8944-f0e98955c1ef): a release's commit
+// (CommitIssueRelease) and a replacement's record (RecordPodReplacement). The daemon reads the
+// stops before it decides the act, and a stop whose record commits after that read and before the
+// write would go unseen by a read outside the write. The write takes the issue's pause lock
+// (LockIssueForPause) and then reads the stopped rows (refusesTx): every stop that stops a role
+// takes that lock before it writes its row (RecordPauseStopTx, EndPauseStop), so a stop that
+// commits before the write's read is in it, and one that commits after waits for the write and
+// finds the act authorized, which no stop undoes.
+//
+// Pod is the uid of the pod the act takes, "" where it takes none, which no stop covers.
+// AllHeadsClean is whether the act was decided over the pod's launcher's read of every head of
+// Pod's disk that found nothing origin lacks: R7 lets a pod a stop covers go over that read, so
+// the fence then reads nothing. Any other read is refused where a stop covers the pod: a row that
+// ended `stopped` naming Pod, or naming no pod yet (NULL), which covers whatever pod the issue
+// has (pods.PauseStopPods.Covers).
+type PauseStopFence struct {
+	Pod           string
+	AllHeadsClean bool
+}
+
+// ErrPauseStopCovers is a fence's refusal of a replacement's record (PauseStopFence,
+// RecordPodReplacement): a stop of a project's pause covers the pod the act takes, and the act was
+// not decided over the clean read of every head of that pod's disk. The write wrote nothing.
+var ErrPauseStopCovers = errors.New("a stop of a project's pause covers the pod, and the act was not decided over the clean read of every head of its disk")
+
+// refusesTx is whether f refuses its act, read through tx: it takes issue's pause lock
+// (LockIssueForPause) and reads whether a stop of project's pauses that stopped a role of issue
+// covers f.Pod (issuePauseStopPodsTx). It takes no lock and reads nothing where f has nothing to
+// read: no pod, or a clean read of every head. project is the project token, as the act's write
+// holds it. A write that also holds the issue's release mark takes the mark first, in the order a
+// pause's stop takes the two (internal/daemon's projectPause.stopTx).
+func (f PauseStopFence) refusesTx(ctx context.Context, tx pgx.Tx, project, issue string) (bool, error) {
+	if f.Pod == "" || f.AllHeadsClean {
+		return false, nil
+	}
+	if err := LockIssueForPause(ctx, tx, issue); err != nil {
+		return false, err
+	}
+	stops, err := issuePauseStopPodsTx(ctx, tx, project, issue)
+	if err != nil {
+		return false, err
+	}
+	return stops.Covers(f.Pod), nil
 }
 
 // BindPauseStopPods names pod on each row of project_pause_stops of issue, of any pause of

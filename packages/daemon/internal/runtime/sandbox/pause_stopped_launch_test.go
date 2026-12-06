@@ -420,3 +420,73 @@ func TestARelabelSuspendsAPodAPauseStoppedARoleInOnlyOverACleanReadOfEveryHead(t
 		})
 	}
 }
+
+// (k) at the daemon's record (decision 2 of dispatch://INFRA-6576/comment/6cc0f99d-20d7-4a2c-8944-f0e98955c1ef):
+// no stop covers P at either of the launch's readings of the stops, and the launch's own ordinary
+// read of P finds a commit origin lacks, so it has the daemon record what the replacement takes
+// (Options.LaunchTakes) before anything takes P. A stop of a project's pause that covers P commits
+// after the launch's second reading and before that record, which reads it in its own transaction
+// and refuses the act (runtime.ErrPauseStopCovers). The launch keeps P: it patches nothing, is told
+// of no replacement, and waits for P's update round, and one line names P's uid and the ordinary
+// read that found the commit. The control is a record that fails for another reason, which fails
+// the launch as before, with P kept and no wait for a round.
+func TestALaunchKeepsAPodWhoseReplacementsRecordAPauseStopRefuses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		refusal error
+		waits   bool
+	}{
+		{name: "a stop committed before the record", refusal: fmt.Errorf("record the replacement: %w", runtime.ErrPauseStopCovers), waits: true},
+		{name: "control: a record that cannot be written", refusal: errors.New("the store is unreachable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stops pauseStops
+			var took tookLaunches
+			var recorded atomic.Int32
+			logs := &lockedLog{}
+			g := newRig(t, nil, append(withStoppedLaunch(&stops, logs, oneCommitRead), withOptions(func(o *Options) {
+				o.LaunchTook = took.record
+				o.LaunchTakes = func(context.Context, runtime.TakenPod) error { recorded.Add(1); return tc.refusal }
+			}))...)
+			testerLoc := g.spawn(workerSpec(t))
+			name, pod := testerLoc.Sandbox.Name, testerLoc.Sandbox.PodUID
+			editSecret(g, roleSecretName(name, claim.RoleReviewer), func(s *corev1.Secret) {
+				s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
+			})
+			g.launcher(otherToken)
+			g.clearActions()
+			_, err := g.r.Spawn(g.ctx, testSpec(t, otherToken, claim.RoleReviewer, testTree))
+
+			wantPKept(t, g, name, pod)
+			if wrote := g.sandboxWrites(); len(wrote) != 0 {
+				t.Errorf("the launch whose record was refused wrote %v, want nothing", wrote)
+			}
+			if n := recorded.Load(); n != 1 || len(took.all()) != 0 {
+				t.Errorf("the launch asked the daemon to record %d replacements and told it of %+v, want the one record asked and nothing told", n, took.all())
+			}
+			if asked, want := stops.questions(), slices.Repeat([]stopAsk{{issue: testTree, pod: pod}}, 2); !slices.Equal(asked, want) {
+				t.Errorf("the launch asked the daemon whether a pause's stop covers %+v, want %+v: its first reading and its reading after the ordinary read", asked, want)
+			}
+			atRecord := logged(t, logs, pauseStopAtRecordLine)
+			if !tc.waits {
+				var refusal *runtime.AwaitingPodRound
+				if err == nil || errors.As(err, &refusal) || !strings.Contains(err.Error(), "the store is unreachable") {
+					t.Fatalf("the launch whose record failed answered %v, want the record's failure and no wait for a round", err)
+				}
+				if len(atRecord) != 0 {
+					t.Errorf("the launch logged %+v, want no keep for a pause's stop", atRecord)
+				}
+				return
+			}
+			wantWaitsForP(t, err, pod)
+			if len(atRecord) != 1 {
+				t.Fatalf("the launch logged %+v, want one line of the stop the record refused", atRecord)
+			}
+			if line := atRecord[0]; line["uid"] != pod || line["workspaceReadPod"] != pod || line["workspaceReadScope"] != "ordinary" || line["workspaceRead"] != "found work" {
+				t.Errorf("the line of the stop the record refused is %+v, want of pod %s, naming the ordinary read and that it found work", line, pod)
+			}
+		})
+	}
+}

@@ -396,23 +396,24 @@ func TestAPauseStopOwedToTheStoreCoversThePodTheIdleReleaseReads(t *testing.T) {
 // that reading can stop a role in the pod while the check reads it, before the release's own role
 // stop reaches the pod. The check then made the ordinary read, which cannot count a commit the
 // stopped role left on a head that no working copy and no bookmark reaches. So the teardown reads
-// the stops again under the runtime's pod lock, as the release passes read them, and where one now
-// covers the pod it cancels the release rather than take the pod (outbox.stoppedAfterCheck): the
-// runtime takes nothing, no read commits the release, the mark goes, the hold is
-// workflow.IdleHoldPauseStoppedAfterCheck, and one line names the issue, the pod, the check's scope
-// and that hold. The next pass decides the pod afresh, and since the stop covers it, marks the
-// pod's launcher's read of every head.
+// the stops again under the runtime's pod lock, as the release passes read them, owed on the
+// claims' views first and then the store's rows in the transaction that commits the release, and
+// where one now covers the pod it cancels the release rather than take the pod
+// (outbox.releaseIssue, store.Store.CommitIssueRelease): the runtime takes nothing, no read
+// commits the release, the mark goes, the hold is workflow.IdleHoldPauseStoppedAfterCheck, and one
+// line names the issue, the pod, the check's scope and that hold. The next pass decides the pod
+// afresh, and since the stop covers it, marks the pod's launcher's read of every head.
 
 // stoppedReleaseOtherPod is a pod Q of the issue other than P, which the control's stop names.
 const stoppedReleaseOtherPod = "8a6d2c4e-1f3b-4e7a-9c5d-0b2e4f6a8c1d"
 
 // wireStopReads has the rig's daemon read the stops of the project's pauses as attachIdleRelease
-// wires it: the teardown's reading (outbox.pauseStopCovers) and the idle pass's reading of the
-// stops the claims' machines owe (workflowRuntime.idleOwedStops), each supervision's over the rig's
-// supervisor, store and runtime.
+// wires it: the teardown's reading of the claims' machines (outbox.pauseStopViews) and the idle
+// pass's reading of the stops those machines owe (workflowRuntime.idleOwedStops), each
+// supervision's over the rig's supervisor, store and runtime.
 func (r *idleRig) wireStopReads() {
 	s := &supervision{cfg: config.Config{Project: "LEGION"}, supervisor: r.sup, runtime: r.rt, log: quietLogger()}
-	r.runner.pauseStopCovers, r.w.idleOwedStops = s.pauseStopCovers, s.issueOwedStops
+	r.runner.pauseStopViews, r.w.idleOwedStops = s.issueStopViews, s.issueOwedStops
 }
 
 // stopRowIn has a pause of LEGION stop the tester in pod as the stop transaction records it
@@ -489,10 +490,10 @@ func stopReadRig(t *testing.T) (*idleRig, *syncBuffer, *commitWatch) {
 }
 
 // wantCancelledAfterCheck holds the drained release of P to the teardown's cancel for a stop made
-// after its check (stoppedAfterCheck): the runtime asked once and refused, so it took nothing; no
-// read under the pod lock committed the release; the mark gone, no release recorded, and the one
-// hold recorded workflow.IdleHoldPauseStoppedAfterCheck; one line naming the issue, P, the check's
-// scope and that hold; and the cancel's own line, cancelled, naming that hold.
+// after its check (store.ReleaseCausePauseStopped): the runtime asked once and refused, so it took
+// nothing; no read under the pod lock committed the release; the mark gone, no release recorded,
+// and the one hold recorded workflow.IdleHoldPauseStoppedAfterCheck; one line naming the issue, P,
+// the check's scope and that hold; and the cancel's own line, cancelled, naming that hold.
 func (r *idleRig) wantCancelledAfterCheck(t *testing.T, logs *syncBuffer, watch *commitWatch, scope, cancelled string) {
 	t.Helper()
 	if asked := r.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) || r.rt.refusals() != 1 || r.rtSuspended() != 0 {

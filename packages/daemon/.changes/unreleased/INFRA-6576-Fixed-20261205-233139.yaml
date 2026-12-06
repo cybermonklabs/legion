@@ -9,6 +9,12 @@ body: |-
     Sandbox to relabel it for a new tree; the idle release; and the release of a pod no claim owns.
     A stop made after a release's workspace check, which did not read every head, cancels the
     release's teardown with the hold `pause_stopped_after_check`, so the next pass reads every head.
+    The transaction that commits a release, and the record a replacement writes before the runtime
+    acts, read the stops themselves, so a stop that commits after the daemon's last reading of them
+    and before that write is not missed; a stop after that write finds the act authorized. A
+    machine of the issue's claims in a decision at the teardown's reading of the claims keeps the
+    pod for that attempt, and a launch into an update round's pod keeps it for a sibling in a
+    decision while a pause is in force.
     A read that finds work or cannot be made, as on an older worker image, keeps the pod on its old
     image and tells no role, and a launch that would have replaced the pod waits for its update
     round. A close, a park, a linger, the end of a production check's look and a tree's teardown

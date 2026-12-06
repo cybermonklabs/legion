@@ -139,14 +139,14 @@ type outbox struct {
 	// where no claim records a pod, a process in it or a launch that waits on it, is told to the
 	// controller (podlessWaitNotice).
 	idleReleases bool
-	// pauseStopCovers is the daemon's reading of whether a stop of a project's pause that stopped a
-	// role of an issue covers a pod of it, read as the release passes read the stops: the stops the
-	// claims' machines owe the store first, then the store's stopped rows
-	// (supervision.pauseStopCovers). A release's teardown reads it again under the
-	// runtime's pod lock where the release's workspace check did not read every head of the disk
-	// (releaseIssue, R7 of dispatch://INFRA-6576). attachIdleRelease sets it with idleReleases; a
-	// runner a test builds by hand leaves it nil, which reads no pod as covered.
-	pauseStopCovers runtime.PauseStopCovers
+	// pauseStopViews is the daemon's one reading of the machines of an issue's claims
+	// (supervision.issueStopViews): the stops of a project's pauses they owe the store, and the
+	// first claim whose machine is in a decision. A release's teardown reads it under the
+	// runtime's pod lock, just before the transaction that commits the release, which reads the
+	// store's stopped rows itself (releaseIssue, R7 of dispatch://INFRA-6576). attachIdleRelease
+	// sets it with idleReleases; a runner a test builds by hand leaves it nil, which reads no stop
+	// owed and no machine deciding.
+	pauseStopViews func(issue string) stopViews
 	// readPullRequest reads one pull request from GitHub (one GET /pulls/{number}) and answers the
 	// implement App's client of its repository with it; applyMergeability applies what that read
 	// says about merging the head, reading the base's rules with that client on a conflicting
@@ -325,7 +325,7 @@ type outboxTrees interface {
 	Pool() *store.Pool
 	IssueSuspension(ctx context.Context, project string, closing store.IssueClose, outOfWorkflow func(status string) bool) (bool, error)
 	IssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
-	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
+	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, fence store.PauseStopFence, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
 	IssueReleaseStop(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
 	IssueReleaseCheck(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
 	ReleaseSuspendedClaim(ctx context.Context, project, issue string, role claim.Role, row int64) error
@@ -4828,25 +4828,43 @@ func (r *outbox) podDeleted(ctx context.Context, issue, why string) error {
 //
 // A release whose launcher read the workspace first takes the pod that read found clean or
 // nothing (record.IssueRelease.PodUID), and whether the runtime still holds that pod is read under
-// its pod lock, before the store is. Where the release's workspace check read the disk, and its
-// read was not the read of every head (teardownScope), the stops of the project's pauses are read
-// there too, as the release passes read them (pauseStopCovers): whether one now covers the pod the
-// teardown takes, the pod the launcher read, else the pod the runtime holds for the issue now
-// (livePod). A pause that began after the check can have stopped a role in the pod before the
-// release's own role stop reached it, and that role can have left a commit that only the read of
-// every head counts (R7 of dispatch://INFRA-6576). Where the runtime no longer holds the pod the
-// launcher read, or a stop covers the pod, the store is read without a commit
-// (store.Store.IssueRelease), which cancels a release for two causes only,
-// store.ReleaseCauseOvertaken and store.ReleaseCauseUnauthorized (store.ReleaseCausePaused is the
-// workspace check's alone, IssueReleaseCheck), and the daemon changes one answer of it:
+// its pod lock, before the store is. Where the release's workspace check read the disk
+// (teardownScope), the teardown then reads the stops of the project's pauses over the pod it takes,
+// the pod the launcher read, else the pod the runtime holds for the issue now (livePod), in two
+// halves, owed views first and the store's rows second, as the release passes read them (R7 and
+// decision 2 of dispatch://INFRA-6576). A pause that began after the check can have stopped a role
+// in the pod before the release's own role stop reached it, and that role can have left a commit
+// that only the read of every head counts.
+//
+//   - The claims' machines are read first, on their published views (pauseStopViews,
+//     supervision.issueStopViews), never waiting on a decision. A machine of the issue's claims in
+//     a decision at that reading keeps the pod, whatever the check's scope, as a replacement by
+//     issue gives itself up for one (issuePodKept): the decision can be a pause's stop it has not
+//     published yet. The teardown takes nothing, commits nothing and runs again on the row's
+//     backoff (wait.ErrWaiting, teardownDecidingWait), by which time the decision has ended. A stop a
+//     machine owes the store, whose record did not land, covers the pod it names; where it covers
+//     the pod and the check did not read every head of the disk clean, the store is read without a
+//     commit (store.Store.IssueRelease).
+//   - The store's stopped rows are read in the transaction that commits the release
+//     (store.Store.CommitIssueRelease), handed the pod and whether the check read every head clean
+//     (store.PauseStopFence): a stop whose record committed before that commit, even after the
+//     reading of the views, and that covers the pod, cancels the release over any other check, with
+//     store.ReleaseCausePauseStopped, and a stop after it finds the release committed, which no stop
+//     undoes.
+//
+// Where the runtime no longer holds the pod the launcher read, or an owed stop covers the pod, the
+// store is read without a commit (store.Store.IssueRelease), which cancels a release for two causes
+// only, store.ReleaseCauseOvertaken and store.ReleaseCauseUnauthorized (store.ReleaseCausePaused is
+// the workspace check's alone, IssueReleaseCheck), and the daemon changes one answer of it:
 // store.ReleaseActs for a mark that is neither committed nor recorded (!Committed && !PodTaken)
 // becomes a cancel, and a line says why. For a pod that is gone the cancel's cause is
 // store.ReleaseCauseOvertaken, since the pod in the old pod's place is one no read showed clean.
-// For a stop that covers the pod the cancel records workflow.IdleHoldPauseStoppedAfterCheck, and
-// the line names the issue, the pod, the scope of the check's read and that hold: the pod and its
-// roles stay as any cancel leaves them, and the next pass decides the pod afresh, with the read of
-// every head, since the stop covers it. Every other answer stands, and a cancel keeps the hold
-// that releaseHold gives its cause:
+// For an owed stop that covers the pod the cause is store.ReleaseCausePauseStopped, as the
+// commit's own for a stopped row. Such a cancel records workflow.IdleHoldPauseStoppedAfterCheck,
+// and its line names the issue, the pod, the scope of the check's read and that hold
+// (pauseStoppedAfterCheckLine): the pod and its roles stay as any cancel leaves them, and the
+// next pass decides the pod afresh, with the read of every head, since the stop covers it. Every
+// other answer stands, and a cancel keeps the hold that releaseHold gives its cause:
 //
 //   - store.ReleaseOver, a release whose mark no row holds any more, does nothing and records no
 //     hold;
@@ -4856,7 +4874,8 @@ func (r *outbox) podDeleted(ctx context.Context, issue, why string) error {
 //     moved on, the issue left the workflow, its tree lingers or its cleanup is reserved, records
 //     workflow.IdleHoldUnauthorized;
 //   - store.ReleaseActs for a mark that is committed or recorded acts, since an earlier attempt was
-//     authorized to take that pod, and the teardown finishes the release as above.
+//     authorized to take that pod, and the teardown finishes the release as above, whatever the
+//     stops and the machines say now.
 //
 // A teardown of the release of a pod no role can use that took nothing records no pod release and
 // logs no release line, which would count one release twice, and logs instead that it found no
@@ -4898,52 +4917,62 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	// it can fail once the pod is gone, and the teardown that runs again then acts and never
 	// cancels.
 	//
+	// Where the check read the disk, the teardown first reads the claims' machines on their views
+	// (stopViewsOf): a machine in a decision keeps the pod for this attempt (teardownDecidingWait),
+	// and a stop a machine owes that covers the pod over a check that did not read every head of its
+	// disk clean is read as the commit reads a stopped row. The commit then reads the store's
+	// stopped rows itself, fenced on the pod and the check's proof (store.PauseStopFence), after
+	// these views, so a stop whose record lands between the two is in one of them.
+	//
 	// Where the runtime no longer holds the pod the launcher read (record.IssueRelease.PodUID), or
-	// a stop of a project's pause now covers the pod over a check that did not read every head of
-	// its disk (stoppedAfterCheck), that read commits nothing, since a committed release cannot be
+	// an owed stop covers the pod, that read commits nothing, since a committed release cannot be
 	// cancelled, and the daemon changes one answer of it only: store.ReleaseActs for a mark that is
 	// neither committed nor recorded (!Committed && !PodTaken) becomes a cancel, with
-	// store.ReleaseCauseOvertaken for a pod that is gone and with
-	// workflow.IdleHoldPauseStoppedAfterCheck for a stop that covers the pod (stoppedAfter).
-	// store.ReleaseOver, a cancel the store decided (store.ReleaseCauseOvertaken or
-	// store.ReleaseCauseUnauthorized, the only causes this read gives) and store.ReleaseActs for a
-	// committed or recorded mark keep their answers, and a cancel keeps the hold releaseHold gives
-	// its cause. The comment of releaseIssue says what each answer does.
+	// store.ReleaseCauseOvertaken for a pod that is gone and store.ReleaseCausePauseStopped for an
+	// owed stop, the cause the commit gives a stopped row that covers the pod. store.ReleaseOver, a
+	// cancel the store decided and store.ReleaseActs for a committed or recorded mark keep their
+	// answers, and a cancel keeps the hold releaseHold gives its cause. The comment of releaseIssue
+	// says what each answer does.
 	decision := first
 	scope := teardownScope(payload, !first.SuspendsNoRole)
-	var stoppedAfter bool
 	authorize := func(ctx context.Context) (bool, error) {
 		gone := payload.PodUID != "" && !r.holdsPod(row.Issue, payload.PodUID)
-		pod, stopped := payload.PodUID, false
-		if !gone {
-			if pod == "" && stopsReadAgain(scope) {
+		pod, owed := payload.PodUID, false
+		var fence store.PauseStopFence
+		if !gone && scope != "" {
+			if pod == "" {
 				pod = r.livePod(row.Issue)
 			}
-			var err error
-			if stopped, err = r.stoppedAfterCheck(ctx, row.Issue, pod, scope); err != nil {
-				return false, err
+			views := r.stopViewsOf(row.Issue)
+			if views.deciding != "" {
+				return false, wait.Errorf("%s: issue %s, pod %q, the machine of claim %s", teardownDecidingWait, row.Issue, pod, views.deciding)
 			}
+			fence = store.PauseStopFence{Pod: pod, AllHeadsClean: scope == record.ReadScopeAllHeads}
+			owed = !fence.AllHeadsClean && views.owed.Covers(pod)
 		}
-		read := r.trees.CommitIssueRelease
-		if gone || stopped {
-			read = r.trees.IssueRelease
+		var inner store.ReleaseDecision
+		var err error
+		if gone || owed {
+			inner, err = r.trees.IssueRelease(ctx, r.project, releasing, record.OutOfWorkflow)
+		} else {
+			inner, err = r.trees.CommitIssueRelease(ctx, r.project, releasing, fence, record.OutOfWorkflow)
 		}
-		inner, err := read(ctx, r.project, releasing, record.OutOfWorkflow)
 		if err != nil {
 			return false, err
 		}
-		stoppedAfter = false
 		if inner.Act == store.ReleaseActs && !inner.Committed && !inner.PodTaken {
 			switch {
 			case gone:
 				r.log.Info("outbox: the pod the release's launcher read is no longer the issue's pod; the teardown takes nothing and the release is cancelled",
 					"issue", row.Issue, "readPod", payload.PodUID, "workspaceReadScope", payload.ReadScope)
 				inner.Act, inner.Cause = store.ReleaseCancel, store.ReleaseCauseOvertaken
-			case stopped:
-				r.log.Info(pauseStoppedAfterCheckLine,
-					"issue", row.Issue, "pod", pod, "workspaceReadScope", scope, "hold", workflow.IdleHoldPauseStoppedAfterCheck.String())
-				inner.Act, stoppedAfter = store.ReleaseCancel, true
+			case owed:
+				inner.Act, inner.Cause = store.ReleaseCancel, store.ReleaseCausePauseStopped
 			}
+		}
+		if inner.Act == store.ReleaseCancel && inner.Cause == store.ReleaseCausePauseStopped {
+			r.log.Info(pauseStoppedAfterCheckLine,
+				"issue", row.Issue, "pod", pod, "workspaceReadScope", scope, "hold", workflow.IdleHoldPauseStoppedAfterCheck.String())
 		}
 		decision = inner
 		return inner.Act == store.ReleaseActs, nil
@@ -4993,9 +5022,6 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 			return nil
 		case store.ReleaseCancel:
 			hold, why := releaseHold(decision.Cause)
-			if stoppedAfter {
-				hold, why = workflow.IdleHoldPauseStoppedAfterCheck, pauseStoppedAfterCheck
-			}
 			return r.cancelRelease(ctx, row.Issue, payload.Tree, hold, why)
 		}
 		records = recordsAnyway || released
@@ -5118,40 +5144,32 @@ func teardownScope(payload record.IssueRelease, idle bool) string {
 }
 
 // pauseStoppedAfterCheck is why a release's teardown takes nothing where a stop of a project's
-// pause covers the pod over a workspace check that did not read every head of its disk
-// (stoppedAfterCheck): the reason of the release's cancel (cancelRelease), and the cause the
-// teardown's line of that cancel names (pauseStoppedAfterCheckLine).
+// pause covers the pod over a workspace check that did not read every head of its disk clean
+// (store.ReleaseCausePauseStopped, releaseIssue): the reason of the release's cancel
+// (cancelRelease, releaseHold), and the cause the teardown's line of that cancel names
+// (pauseStoppedAfterCheckLine).
 const pauseStoppedAfterCheck = "a project's pause stopped a role in the pod after the release's workspace check, which did not read every head of its disk"
 
 // pauseStoppedAfterCheckLine is the line the teardown writes where it cancels the release for such
 // a stop (releaseIssue's authorize), with the issue, the pod, the check's scope and the hold.
 const pauseStoppedAfterCheckLine = "outbox: " + pauseStoppedAfterCheck + "; the teardown takes nothing and the release is cancelled"
 
-// stopsReadAgain is whether a release's teardown reads the stops of the project's pauses again
-// (stoppedAfterCheck) over a workspace check of scope (teardownScope): a check that read the disk,
-// and not every head of it. A check of every head counted whatever a stopped role left, and a
-// release whose check read no disk (scope "") reads no pod's work at all.
-func stopsReadAgain(scope string) bool {
-	return scope != "" && scope != record.ReadScopeAllHeads
-}
+// teardownDecidingWait is the wait of a release's teardown that found the machine of a claim of the
+// issue in a decision at its reading of the claims' views (releaseIssue's authorize, stopViewsOf): the
+// decision can be a pause's stop that the machine has not published, neither owed nor recorded, so
+// the teardown takes nothing and commits nothing, and its row runs again on the outbox's backoff
+// (wait.ErrWaiting), as a replacement by issue gives itself up for a machine in a decision
+// (issuePodKept).
+const teardownDecidingWait = "the release's teardown takes nothing while the machine of a claim of its issue is in a decision, which may be a pause's stop that it has not published yet"
 
-// stoppedAfterCheck is whether a stop of a project's pause that stopped a role of issue now covers
-// pod, the pod a release's teardown takes, where scope, the scope of the read the release's
-// workspace check made (teardownScope), is not the read of every head (releaseIssue). The pass
-// that marked the release read the stops before it chose the check's read (idleReleaseRows,
-// unownedReleaseRows), so such a stop is one a pause made after that reading, typically after the
-// check: the check's read cannot have counted a commit the stopped role left on a head that no
-// working copy and no bookmark reaches (R7 of dispatch://INFRA-6576). It reads the stops as the
-// release passes read them (pauseStopCovers), under the runtime's pod lock. It answers false,
-// reading nothing, where the check read every head or read no disk (stopsReadAgain), where no pod
-// is named, since a stop covers a pod (pods.PauseStopPods.Covers), and where no reading of the
-// stops is wired. A read of the stops that fails is the teardown's error, which takes nothing and
-// runs the row again.
-func (r *outbox) stoppedAfterCheck(ctx context.Context, issue, pod, scope string) (bool, error) {
-	if r.pauseStopCovers == nil || pod == "" || !stopsReadAgain(scope) {
-		return false, nil
+// stopViewsOf is the daemon's one reading of the machines of issue's claims for a release's teardown
+// (pauseStopViews, supervision.issueStopViews), and none where no reading is wired: no stop owed
+// and no machine deciding.
+func (r *outbox) stopViewsOf(issue string) stopViews {
+	if r.pauseStopViews == nil {
+		return stopViews{}
 	}
-	return r.pauseStopCovers(ctx, issue, pod)
+	return r.pauseStopViews(issue)
 }
 
 // issueSandboxName is the name the runtime holds issue's Sandbox under, and "" where there is

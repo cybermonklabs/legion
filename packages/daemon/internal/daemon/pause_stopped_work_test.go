@@ -719,8 +719,8 @@ func TestTheFinishOfAReplacementAfterARestartLogsTheScopeOfItsRead(t *testing.T)
 		t.Parallel()
 		rig := podlessBreakingRound(t)
 		read := workspaceRead{round: podUpdateRound, by: viaIssue, at: rig.clock.Now(), work: roundClean}
-		if _, ok := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read); !ok {
-			t.Fatal("record the round's replacement by issue")
+		if _, err := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read); err != nil {
+			t.Fatalf("record the round's replacement by issue: %v", err)
 		}
 		if scopes := rig.recordedScope(); !slices.Equal(scopes, []string{""}) {
 			t.Fatalf("the store holds records of the scopes %q, want one record that carries none", scopes)

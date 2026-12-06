@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -348,15 +349,22 @@ func declinedPod(t *testing.T, rig *idleRig) (string, bool) {
 
 // commitWatch is the release's store with each commit of a release counted: each answer of the
 // runtime's read under its pod lock (CommitIssueRelease) that carries Committed, which that read
-// wrote (issue_releases.committed) or found written. Every call reaches the real store.
+// wrote (issue_releases.committed) or found written. Every call reaches the real store. before,
+// where it is set, runs once, on the first such read, just before the read reaches the store: after
+// the teardown's reading of the claims' views and before the transaction that commits the release.
 type commitWatch struct {
 	outboxTrees
 	commits atomic.Int32
+	before  func()
+	once    sync.Once
 }
 
 func (s *commitWatch) CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased,
-	outOfWorkflow func(status string) bool) (store.ReleaseDecision, error) {
-	decision, err := s.outboxTrees.CommitIssueRelease(ctx, project, release, outOfWorkflow)
+	fence store.PauseStopFence, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error) {
+	if s.before != nil {
+		s.once.Do(s.before)
+	}
+	decision, err := s.outboxTrees.CommitIssueRelease(ctx, project, release, fence, outOfWorkflow)
 	if err == nil && decision.Committed {
 		s.commits.Add(1)
 	}

@@ -157,25 +157,51 @@ func (s *supervision) podRepositoryDrifted(ctx context.Context, issue string) bo
 
 // issueOwedStops is what the pause stops the machines of issue's claims owe the store say of the
 // issue's pods, read as the update round reads them (owedPauseStopsOf, owedStopPods): the pod each
-// such stop stopped its role in, and Unbound for a stop whose machine could name no pod. The claims
-// are the ones the daemon supervises, each from the machine in hand as it last published the claim
-// (supervise.Machine.Published, which copies nothing) and the stops it owes
-// (supervise.Machine.OwedPauseStops), never waiting on a decision in flight, as issuePodRepository
-// reads them: the decision in flight can be the very one that owes the stop. No issue ("") names
-// none, as the update round reads no stop of a claim with no issue. The release passes add it to
-// the stops the store's rows name (withOwedStops), so a stop counts from the moment its machine
-// makes it, before its record lands (R7 of dispatch://INFRA-6576).
+// such stop stopped its role in, and Unbound for a stop whose machine could name no pod. It is the
+// owed half of issueStopViews, whose reading it makes. The release passes add it to the stops the
+// store's rows name (withOwedStops), so a stop counts from the moment its machine makes it, before
+// its record lands (R7 of dispatch://INFRA-6576).
 func (s *supervision) issueOwedStops(issue string) pods.PauseStopPods {
-	var stops pods.PauseStopPods
+	return s.issueStopViews(issue).owed
+}
+
+// stopViews is what one reading of the machines of an issue's claims finds of the stops of a
+// project's pauses that the store may not hold yet (issueStopViews): owed, what the stops they owe
+// the store say of the issue's pods, and deciding, the first claim whose machine was in a decision
+// at the reading, "" where none was. Such a decision can be a pause's stop of that claim whose
+// stop is neither owed nor recorded yet: it is published only once its write has answered.
+type stopViews struct {
+	owed     pods.PauseStopPods
+	deciding claim.Token
+}
+
+// issueStopViews is one reading of the machines of issue's claims (stopViews): the claims the
+// daemon supervises, each from the machine in hand as it last published the claim
+// (supervise.Machine.Published, which copies nothing), whether it is in a decision
+// (supervise.Machine.Deciding) and the stops it owes (supervise.Machine.OwedPauseStops), never
+// waiting on a decision in flight, as issuePodRepository reads them: the decision in flight can be
+// the very one that owes the stop. Each machine is asked whether it decides before it is asked what
+// it owes, since a machine publishes what a decision owes before that decision ends (supervise's
+// unlock): a decision in flight at the first question is deciding, and one that ended before it has
+// published its stop by the second. No issue ("") names none, as the update round reads no stop of
+// a claim with no issue. A release's teardown reads it just before the transaction that commits
+// the release (outbox.releaseIssue).
+func (s *supervision) issueStopViews(issue string) stopViews {
+	var views stopViews
 	if issue == "" {
-		return stops
+		return views
 	}
 	for _, m := range s.supervisor.supervised() {
-		if m.Published().Issue == issue {
-			stops = withStopPodsOf(stops, m.OwedPauseStops())
+		c := m.Published()
+		if c.Issue != issue {
+			continue
 		}
+		if views.deciding == "" && m.Deciding() != nil {
+			views.deciding = c.Token
+		}
+		views.owed = withStopPodsOf(views.owed, m.OwedPauseStops())
 	}
-	return stops
+	return views
 }
 
 // owedPauseStops is what the pause stops the machines of issue's claims owe the store say of the
@@ -964,18 +990,22 @@ func (r *outbox) settleGivenUp(ctx context.Context, issue string, release int64,
 // log line carries. The cause is the store's answer and not the row's, so a pod taken up again
 // is one reason in the records wherever the release read it: at a role stop, where the start or
 // the delivery arrives, and at the teardown, where the same read runs again. The store names a
-// cause on every cancel it decides, and those three are all it names: the pod was given work, the
-// store no longer authorizes the release, or the project was paused before the release's
-// workspace check ran (store.ReleaseCausePaused: #4115's project pause starts no release). A check
-// that declines the release names its own hold (declineRelease), and so does a teardown that a
-// stop of a project's pause made after the release's check cancels
-// (workflow.IdleHoldPauseStoppedAfterCheck, outbox.releaseIssue).
+// cause on every cancel it decides: the pod was given work, the store no longer authorizes the
+// release, the project was paused before the release's workspace check ran
+// (store.ReleaseCausePaused: #4115's project pause starts no release), or, at the teardown's commit
+// alone, a stop of a project's pause covers the pod over a check that did not read every head of
+// its disk clean (store.ReleaseCausePauseStopped), which the hold
+// workflow.IdleHoldPauseStoppedAfterCheck names, as it names the teardown's cancel for such a stop
+// that a claim's machine owes (outbox.releaseIssue). A check that declines the release names its
+// own hold (declineRelease).
 func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 	switch cause {
 	case store.ReleaseCauseOvertaken:
 		return workflow.IdleHoldOvertaken, "the pod was given work after its release was marked"
 	case store.ReleaseCausePaused:
 		return workflow.IdleHoldPaused, "the project was paused before the release checked its workspace"
+	case store.ReleaseCausePauseStopped:
+		return workflow.IdleHoldPauseStoppedAfterCheck, pauseStoppedAfterCheck
 	}
 	return workflow.IdleHoldUnauthorized, "the store no longer authorizes it"
 }
@@ -1012,7 +1042,8 @@ func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 // (record.IssueRelease.PodUID), so a pod that took that pod's place is never torn down on its read.
 // The teardown carries the read's scope (record.IssueRelease.ReadScope), which its line names. A
 // teardown over the ordinary read reads the stops again, and a stop that covers the pod by then
-// cancels the release (outbox.stoppedAfterCheck), so the next pass reads every head.
+// cancels the release (outbox.releaseIssue, store.Store.CommitIssueRelease), so the next pass
+// reads every head.
 func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
 	told := decision.Roles[0]
 	if open := openRoleIn(view, decision.Roles); open != "" {
@@ -1183,7 +1214,8 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 // no bookmark reaches, which only that read counts. The teardown carries the read's scope
 // (record.IssueRelease.ReadScope), which its line names, and none where no check reads the disk. A
 // teardown over the ordinary read reads the stops again, and a stop that covers the pod by then
-// cancels the release (outbox.stoppedAfterCheck), so the next pass reads every head.
+// cancels the release (outbox.releaseIssue, store.Store.CommitIssueRelease), so the next pass
+// reads every head.
 //
 // The teardown carries the release's boundary flag. The store requires some row of a release to
 // be its boundary (store.ReleaseIdleIssue), and no reader of this release reads it: the

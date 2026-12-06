@@ -543,7 +543,9 @@ type Options struct {
 	// LaunchTakes is the daemon's record of a launch's own replacement of an issue pod
 	// (runtime.LaunchTakes, R7 of #5285): relaunch hands it what LaunchTook will be
 	// handed, before the replacement takes anything, and a record that cannot be written fails
-	// the launch, which then takes nothing. nil records nothing.
+	// the launch, which then takes nothing. A record refused because a stop of a project's pause
+	// covers the pod (runtime.ErrPauseStopCovers) keeps the pod, and the launch waits for its
+	// update round (pauseStopAtRecord). nil records nothing.
 	LaunchTakes runtime.LaunchTakes
 	// LaunchTook is the daemon's word of a launch's own replacement of an issue pod
 	// (runtime.LaunchTook, R7 of #5285): relaunch hands it the pod, why the launch

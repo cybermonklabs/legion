@@ -279,7 +279,13 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // launch makes its ordinary read (launchTaken), since a stop takes no launch turn: the launch reads
 // the stops again after that read and before anything takes the pod, and a stop that covers the
 // pod now keeps it in the same way, with a line that says the stop came during the read
-// (pauseStopRecheck, D4 of dispatch://INFRA-6576).
+// (pauseStopRecheck, D4 of dispatch://INFRA-6576). Where the read before the replacement found
+// work or could not be made, the daemon's record of what the act takes reads the stops once more in
+// its own transaction (Options.LaunchTakes), and a stop that committed after the launch's last
+// reading keeps the pod in the same way (pauseStopAtRecord). A replacement over a clean read writes
+// no record, so for it that last reading under the launch turn is the last word, and a stop that
+// commits between that reading and the suspension is not read (docs/kubernetes.md names this
+// window).
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	ctx = launching(ctx)
 	l, err := r.prepare(spec)
@@ -565,9 +571,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		// The daemon records what the replacement is about to take before anything takes it
 		// (Options.LaunchTakes), so a launch, or a daemon, that stops once the disk is taken
 		// still leaves the daemon its word of it (GPT-6.1 Sol's points 1 and 2 on #5285). A
-		// record that cannot be written fails the launch, which then takes nothing.
+		// record that cannot be written fails the launch, which then takes nothing. The record
+		// reads the stops of the project's pauses again in its own transaction, and where a stop
+		// that covers the pod committed after the launch's last reading of them it is refused
+		// (runtime.ErrPauseStopCovers): the launch keeps the pod as the keeps above do, having
+		// patched nothing, and its claim waits for the pod's update round (pauseStopAtRecord). A
+		// replacement over a clean read writes no record (the daemon's recordLaunchTakes), so the
+		// readings above are its last before the suspension, under this launch turn.
 		if taken != nil && r.launchTakes != nil {
 			if err := r.launchTakes(bounded, *taken); err != nil {
+				if errors.Is(err, runtime.ErrPauseStopCovers) && pod != nil {
+					return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, r.pauseStopAtRecord(l, pod, act, *taken))
+				}
 				return fail("record what its replacement takes", err)
 			}
 		}
@@ -848,12 +863,15 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 // The lines of a launch's reading of the stops of a project's pauses over a pod it would end: the
 // read of every head of a pod a stop covers found nothing that origin lacks, and the act goes on
 // (pauseStopRead); that read found work or could not be made, and the launch keeps the pod
-// (pauseStopRead); or a stop that covers the pod came during the launch's read, or after its first
-// ask, and the launch, which made no read of every head, keeps the pod (pauseStopRecheck).
+// (pauseStopRead); a stop that covers the pod came during the launch's read, or after its first
+// ask, and the launch, which made no read of every head, keeps the pod (pauseStopRecheck); or the
+// daemon's record of the replacement read a stop that covers the pod, committed after the launch's
+// last reading, and the launch keeps the pod (pauseStopAtRecord).
 const (
 	pauseStopReadCleanLine  = "sandbox runtime: a project's pause stopped a role in this pod, and the read of every head of its disk found nothing that origin lacks; the launch goes on with its act"
 	pauseStopReadKeptLine   = "sandbox runtime: a project's pause stopped a role in this pod, and the read of every head of its disk found work that origin lacks or could not be made; the launch keeps the pod and waits for its update round"
 	pauseStopDuringReadLine = "sandbox runtime: a project's pause stopped a role in this pod during the launch's read, after its first reading of the stops found none; no read of every head of the pod's disk was made, so the launch keeps the pod and waits for its update round"
+	pauseStopAtRecordLine   = "sandbox runtime: a project's pause stopped a role in this pod after the launch's last reading of the stops, and the daemon's record of the replacement refused it; no read of every head of the pod's disk was made, so the launch keeps the pod and waits for its update round"
 )
 
 // endsPod is whether pod, a pod of the Sandbox read as s, is one that an act of a launch's own
@@ -951,6 +969,21 @@ func (r *Runtime) pauseStopRecheck(ctx context.Context, l launch, pod *corev1.Po
 		why = "the stop came after the launch's first reading of the stops found none, and the launch made no read of every head of its disk"
 	}
 	return r.pauseStopKeep(l, pod, why, act), nil
+}
+
+// pauseStopAtRecord is relaunch's keep of pod, the pod of l's issue whose replacement for act the
+// daemon's record refused (runtime.ErrPauseStopCovers, Options.LaunchTakes): a stop of a project's
+// pause that covers the pod committed after the launch's last reading of the stops
+// (pauseStopRecheck, or pauseStopRead where the pod is not live) and before the daemon's record of
+// what the replacement takes, which reads the stops in its own transaction. taken is what the
+// launch was about to take, over an ordinary read or none, since a clean read of every head writes
+// no record the daemon would refuse. It logs one line that names the pod's uid and that read, and
+// answers the refusal (pauseStopKeep), which the launch returns having patched nothing.
+func (r *Runtime) pauseStopAtRecord(l launch, pod *corev1.Pod, act string, taken runtime.TakenPod) *runtime.AwaitingPodRound {
+	uid := string(pod.UID)
+	read := launchRead{made: true, work: taken.Work, err: taken.Err}
+	r.log.Warn(pauseStopAtRecordLine, append([]any{"issue", l.spec.Issue, "claim", l.spec.Claim, "pod", pod.Name, "uid", uid, "act", act}, read.attrs(uid)...)...)
+	return r.pauseStopKeep(l, pod, "the stop committed after the launch's last reading of the stops and before the daemon's record of the replacement, and no read of every head was made", act)
 }
 
 // pauseStopKeep is the refusal of a launch that keeps pod, which a stop of a project's pause

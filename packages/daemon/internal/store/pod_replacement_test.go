@@ -35,7 +35,7 @@ func TestTheFinishOfAnActFinishesEveryRecordOfItsTarget(t *testing.T) {
 		{Operation: "launch-2", Issue: rootIssue, PodUID: "pod-a", Act: runtime.VolumeAct("uid-sandbox"), Record: []byte(`{}`)},
 		{Operation: "launch-3", Issue: rootIssue, Act: runtime.VolumeAct("uid-sandbox"), Record: []byte(`{}`)},
 	} {
-		if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+		if err := st.RecordPodReplacement(ctx, "legion", r, PauseStopFence{Pod: r.PodUID}); err != nil {
 			t.Fatalf("record %s: %v", r.Operation, err)
 		}
 	}
@@ -89,7 +89,7 @@ func TestTheFinishOfAVolumeActWithItsPodFinishesThatPodsRecords(t *testing.T) {
 				{Operation: "round-b", Issue: rootIssue, PodUID: "pod-b", Act: runtime.PodAct("pod-b"), Record: []byte(`{}`)},
 				{Operation: "launch-volume", Issue: rootIssue, PodUID: "pod-a", Act: runtime.VolumeAct("uid-sandbox"), WithPod: tc.withPod, Record: []byte(`{}`)},
 			} {
-				if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+				if err := st.RecordPodReplacement(ctx, "legion", r, PauseStopFence{Pod: r.PodUID}); err != nil {
 					t.Fatalf("record %s: %v", r.Operation, err)
 				}
 			}
@@ -145,7 +145,7 @@ func TestTheFinishOfAnActTakesTheRecordsOfEveryTargetItTook(t *testing.T) {
 				{Operation: "round-b", Issue: rootIssue, PodUID: "pod-b", Act: runtime.PodAct("pod-b"), Record: []byte(`{}`)},
 				{Operation: "launch-next", Issue: rootIssue, Act: runtime.VolumeAct("uid-sandbox"), Record: []byte(`{}`)},
 			} {
-				if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+				if err := st.RecordPodReplacement(ctx, "legion", r, PauseStopFence{Pod: r.PodUID}); err != nil {
 					t.Fatalf("record %s: %v", r.Operation, err)
 				}
 			}
@@ -216,7 +216,7 @@ func TestTwoFinishesOfOneIssueAtOnceBothCommit(t *testing.T) {
 		{Operation: "round-a", Issue: rootIssue, PodUID: "pod-a", Act: runtime.PodAct("pod-a"), Record: []byte(`{}`)},
 		{Operation: "round-b", Issue: rootIssue, PodUID: "pod-b", Act: runtime.PodAct("pod-b"), Record: []byte(`{}`)},
 	} {
-		if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+		if err := st.RecordPodReplacement(ctx, "legion", r, PauseStopFence{Pod: r.PodUID}); err != nil {
 			t.Fatalf("record %s: %v", r.Operation, err)
 		}
 	}
