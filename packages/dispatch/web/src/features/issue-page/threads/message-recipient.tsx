@@ -9,6 +9,7 @@ import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
 import { AgentNameText } from "../../refs/SessionName";
 import { authorText } from "../page-structure";
+import type { ThreadRecord } from "./thread-records";
 import { nameOf, targetActor } from "./thread-row";
 
 /** Registry state is used only once read elsewhere. Opening a record starts no registry read. */
@@ -28,7 +29,9 @@ export function RecordAuthor({
     <span {...authorText}>
       <AgentNameText
         name={
-          project === undefined ? text.author(actor) : nameOf(actor, { author: text.author, project })
+          project === undefined
+            ? text.author(actor)
+            : nameOf(actor, { author: text.author, project })
         }
       />
     </span>
@@ -64,6 +67,14 @@ export function recipientActor(
   authors: readonly Actor[]
 ): Actor | undefined {
   return targetActor(target, authors, listedRecipient(agents, target)?.session_id);
+}
+
+/** The recipient named on a message record's row and heading, or none for another kind of record.
+ *  This uses the root's target, not the target a reply's server thread may carry. */
+export function recordRecipient(agents: readonly Agent[], record: ThreadRecord): Actor | undefined {
+  return record.kind === "message" && record.root.target !== null
+    ? recipientActor(agents, record.root.target, record.authors)
+    : undefined;
 }
 
 /** A recipient uses the card's agent name, by the rule its row and head name it by: the listed

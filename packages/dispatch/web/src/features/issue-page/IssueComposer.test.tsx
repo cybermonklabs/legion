@@ -1698,9 +1698,7 @@ test("a comment on a statement sent again from a box mounted over its refused se
   // The statement's row is drawn below the screen, so landing on it has to scroll to it.
   const scrolled = stub(spyOn(window, "scrollBy").mockImplementation(() => {}));
   stub(
-    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: Element
-    ) {
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
       return this.getAttribute("data-node-id") === "spec#b-r1"
         ? new DOMRect(0, 2000, 800, 24)
         : new DOMRect();

@@ -13,8 +13,7 @@ import {
 import type { IssueAskRow } from "../../api/types";
 import { pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
-import { decisionsDocumentId } from "../decision-card/change-anchor";
-import { issueDecisionsQuery } from "../doc/spec-marks";
+import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { PublishedReferenceNames } from "../refs/reference-names";
@@ -76,7 +75,6 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, select: openAsks });
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   // The list counts and draws once each read its items come from has answered (`loaded`), so no
@@ -115,7 +113,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
               ]),
             ];
           case "decision":
-            return [item.decision.heading, item.decision.text];
+            return [decisionHeading(item.decision), item.decision.text];
           default:
             return [];
         }
@@ -128,7 +126,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
     () => [
       ...items.flatMap((item) =>
         item.kind === "decision"
-          ? (item.decision.links ?? []).flatMap((link) =>
+          ? (item.decision.shaped ?? []).flatMap((link) =>
               link.to.ref === undefined ? [] : [link.to.ref]
             )
           : []
@@ -160,7 +158,6 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
         <div className={`space-y-6 ${pagePaperBg} ${pageInkText}`} ref={walkRoot}>
           <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
           <WaitingList
-            decisionsDocument={decisionsDocumentId(issue.data?.artifacts, decisions.data)}
             drawn={drawn}
             issue={issue.data}
             items={loaded ? items : undefined}

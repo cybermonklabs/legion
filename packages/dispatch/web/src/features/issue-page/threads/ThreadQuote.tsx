@@ -35,7 +35,9 @@ export function recordDocument(record: ThreadRecord, issue: IssueDetails) {
 }
 
 /** A quote keeps six rendered lines, then offers its whole text. The document and expansion
- * are separate groups below it. A deleted block names its document but offers no live link. */
+ * are separate groups below it. A deleted block names its document but offers no live link. The
+ * quote is drawn from the reading the read sent of it (`ThreadRecord.quoteTree`), and read on the
+ * page only where an older server sent none. */
 export function ThreadQuote({
   conversation,
   issue,
@@ -80,6 +82,7 @@ export function ThreadQuote({
           pictureRuns="side-by-side"
           referenceStyle="full"
           tabStops
+          tree={record.quoteTree}
         />
       </blockquote>
       <div
@@ -94,7 +97,7 @@ export function ThreadQuote({
           <span>
             <span {...pageChrome}>{THREADS_WORDS.row_in} </span>
             <Link className={ROW_LINK} to={document.current} {...authorText}>
-              <span>{document.name}</span>
+              {document.name}
             </Link>
           </span>
         )}

@@ -1,17 +1,14 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
-import type { IssueDecisions } from "../web/src/api/types";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import {
-  baseUrl,
   createAsk,
   createIssue,
   createIssueArtifact,
   createProject,
   getIssue,
   patchIssue,
-  userHeaders,
 } from "./api";
 import { listTrigger } from "./filters";
 import { filterRow, issueSidebar } from "./issue-page";
@@ -89,7 +86,7 @@ export const TWENTY_LABELS = [
   "presets",
   "contents",
   "composer",
-  "decisions",
+  "revisions",
   "verification",
   "plan",
   "children",
@@ -266,18 +263,6 @@ export function lineOrder(page: Page, parts: readonly LinePart[]): Promise<strin
 /** The count of what waits on the reader, or whose turn it is when nothing waits. */
 export function waitingCount(page: Page): Locator {
   return issueHeader(page).getByTestId("issue-whose-turn");
-}
-
-/** The issue's decisions as the server reads them for alice, each with `waiting_review`
- *  (`GET /api/v1/issues/{key}/decisions`). `e2e/api.ts` wraps no read of the route, so this is a
- *  plain fetch with her sign-in, as `e2e/bare-references.e2e.ts` reads an issue. */
-export async function issueDecisions(key: string): Promise<IssueDecisions> {
-  const path = `/api/v1/issues/${encodeURIComponent(key)}/decisions`;
-  const response = await fetch(new URL(path, baseUrl), { headers: await userHeaders("alice") });
-  if (!response.ok) {
-    throw new Error(`GET ${path} failed: ${response.status} ${await response.text()}`);
-  }
-  return (await response.json()) as IssueDecisions;
 }
 
 /** How far below the bottom of the header's actions control its open menu starts, in px:
@@ -684,7 +669,7 @@ export const PULL_REQUEST_AT_390 = { height: 68, lines: 2 } as const;
 
 /**
  * The header's limit at `width`: at 1440 px 3 lines and 130 px of header, and 4 lines and 130 px
- * where the issue's project gates two or three steps, since the header then draws one approval
+ * where the issue's project gates two steps, since the header then draws one approval
  * entry for each (R3, decision 213); at 390 px `AROUND_THE_TITLE_AT_390`, which bounds what
  * stands around the title and not the title itself, with `PULL_REQUEST_AT_390` besides where the
  * issue draws a pull request under it. No other width has a limit.

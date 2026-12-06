@@ -25,9 +25,9 @@ import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
-import { plannerAgent } from "../../../__tests__/search-fixture";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { pictureRun } from "../../../__tests__/picture-runs";
+import { plannerAgent } from "../../../__tests__/search-fixture";
 import { answerInboxDismisses, answerThreadReads } from "../../../__tests__/send-answers";
 import { ApiError, api } from "../../../api/client";
 import { myRepliesOwnerQuery } from "../../../api/queries";
@@ -42,8 +42,8 @@ import {
 } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS, ASK_FORM_WORDS } from "../../ask-body/ask-body-words";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
-import { agentsQuery } from "../../refs/agent-registry";
 import * as readersPlace from "../../doc/readers-place";
+import { agentsQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { NoTooltips } from "../NoTooltips";
 import {
@@ -1922,23 +1922,23 @@ test("a cache-only record author keeps its stamped name without a state mark or 
 for (const wrapped of [false, true]) {
   test(`a reply byline ${wrapped ? "hides" : "keeps"} the middle dot when its age ${wrapped ? "wraps" : "shares the name's line"}`, () => {
     const getRects = Element.prototype.getClientRects;
-    const rects = spyOn(Element.prototype, "getClientRects").mockImplementation(
-      function (this: Element) {
-        return this.hasAttribute("data-thread-byline-name")
-          ? Object.assign([new DOMRect(0, 0, 100, 12)], { item: () => null })
-          : getRects.call(this);
-      }
-    );
+    const rects = spyOn(Element.prototype, "getClientRects").mockImplementation(function (
+      this: Element
+    ) {
+      return this.hasAttribute("data-thread-byline-name")
+        ? Object.assign([new DOMRect(0, 0, 100, 12)], { item: () => null })
+        : getRects.call(this);
+    });
     const getBox = Element.prototype.getBoundingClientRect;
-    const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-      function (this: Element) {
-        if (this.hasAttribute("data-thread-byline-separator")) return new DOMRect(100, 0, 8, 12);
-        if (this.tagName === "SPAN" && this.firstElementChild?.tagName === "TIME") {
-          return new DOMRect(0, wrapped ? 28 : 0, 100, 12);
-        }
-        return getBox.call(this);
+    const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      if (this.hasAttribute("data-thread-byline-separator")) return new DOMRect(100, 0, 8, 12);
+      if (this.tagName === "SPAN" && this.firstElementChild?.tagName === "TIME") {
+        return new DOMRect(0, wrapped ? 28 : 0, 100, 12);
       }
-    );
+      return getBox.call(this);
+    });
     const view = drawOpenedRecord(capturedRecord(REMARK));
     try {
       const separator = view.container.querySelector<HTMLElement>("[data-thread-byline-separator]");

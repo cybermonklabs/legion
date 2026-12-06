@@ -511,13 +511,7 @@ function ApprovalDocument({
   });
   const liveTextQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: readsAsks });
   const servedAsk = (blockId: string): ServedAsk | undefined =>
-    servedAskOfBlock(
-      asksQuery.data ?? [],
-      liveTextQuery.data,
-      artifactId,
-      blockId,
-      issueKey === null ? artifact?.project : undefined
-    );
+    servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifactId, blockId);
   /** Whether what the marks are read against has landed: the baseline, where the request names
    *  an approval to mark against, and nothing to wait for where it names none. */
   const baselineSettled = approvedVersion === undefined || !baselineQuery.isPending;

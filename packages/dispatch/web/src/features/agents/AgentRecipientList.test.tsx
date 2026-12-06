@@ -281,9 +281,7 @@ test("a single choice keeps its latest live label after removal despite an older
     await waitFor(() => expect(targets()).toEqual(ORDER));
     await user.click(screen.getByRole("option", { name: "Zed, Running" }));
     drawn.listAgents.mockResolvedValue(
-      REGISTRY.map((agent) =>
-        agent === AUTHOR ? { ...agent, title: "Renamed writer" } : agent
-      )
+      REGISTRY.map((agent) => (agent === AUTHOR ? { ...agent, title: "Renamed writer" } : agent))
     );
     await act(async () => {
       await drawn.queryClient.refetchQueries({ queryKey: agentsQuery().queryKey });

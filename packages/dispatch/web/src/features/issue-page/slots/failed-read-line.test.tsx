@@ -764,15 +764,15 @@ test("a view that draws its rows in the commit its page mounts in takes back the
 test("the opt-in inline failure keeps Retry in the text flow, at the line edge when wrapped, without changing its busy or focus behavior", async () => {
   let wrapped = true;
   const original = Element.prototype.getBoundingClientRect;
-  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: Element) {
-      if (this.hasAttribute("data-failed-read")) return new DOMRect(10, 0, 300, 56);
-      if (this.tagName === "BUTTON" && this.closest("[data-failed-read]")) {
-        return new DOMRect(wrapped ? 18 : 190, wrapped ? 28 : 0, 60, 28);
-      }
-      return original.call(this);
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.hasAttribute("data-failed-read")) return new DOMRect(10, 0, 300, 56);
+    if (this.tagName === "BUTTON" && this.closest("[data-failed-read]")) {
+      return new DOMRect(wrapped ? 18 : 190, wrapped ? 28 : 0, 60, 28);
     }
-  );
+    return original.call(this);
+  });
   let asks = 0;
   const line = (inlineAction: boolean, retrying = false, failure = 1) => (
     <FailedReadLine

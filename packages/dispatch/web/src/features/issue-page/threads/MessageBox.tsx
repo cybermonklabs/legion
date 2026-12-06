@@ -48,7 +48,12 @@ function messageInput(body: string, address: MessageAddress): CreateMessageInput
  * says a refusal in the page's own words, "Could not send the message.", whether Dispatch refused
  * the message or gave no answer at all, as the layouts draw `new-refused`; it holds Send while
  * the refusal of the same words to the same agent stands, so Retry is the one control that sends
- * them again; a new word or another agent lifts the hold (content NEW-19). */
+ * them again; a new word or another agent lifts the hold (content NEW-19).
+ *
+ * The field is Threads' own `<textarea>` and no `MentionField`. A message names its agent by its
+ * target (R11), so `@` offers nothing and the box stores no mention. For that reason its rows of
+ * the writing list, `threads-message` and `threads-new-thread` in `DISPATCH_WRITING_BOXES`, are
+ * not covered. */
 export function MessageBox({
   address,
   autoFocus = false,

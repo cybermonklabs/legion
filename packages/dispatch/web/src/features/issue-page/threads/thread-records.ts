@@ -22,6 +22,7 @@ import type {
   AskRead,
   AskWithTrees,
   CommentWithTrees,
+  DisplayTree,
   MessageWithTrees,
 } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
@@ -74,6 +75,11 @@ interface RecordFields {
   /** The words a record on text quotes above its root: its anchor's quote, or the quote of the
    *  reply that begins it. */
   readonly quote: string | undefined;
+  /** The server's reading of `quote`, sent beside it (`anchor.quote_tree`,
+   *  `reply_block.quote_tree`), so the record draws it as it draws its entries; undefined for a
+   *  record on no text and for a read of a server that sends none, whose quote is read on the
+   *  page. */
+  readonly quoteTree: DisplayTree | undefined;
   /** The node the record is on, where a view draws it, which the opened record links to
    *  (`nodeLink`). Undefined for a record on no text, for one whose reply with a quote names an
    *  entry its thread does not hold, for one whose node no view draws, and for one whose root
@@ -130,7 +136,7 @@ interface Post {
   readonly id: string;
   readonly author: Actor;
   readonly created_at: string;
-  readonly reply_block: { readonly quote?: string } | null;
+  readonly reply_block: { readonly quote?: string; readonly quote_tree?: DisplayTree } | null;
 }
 
 /** The posts of one record while the rule below gathers them. */
@@ -139,6 +145,7 @@ interface Part<P extends Post> {
   readonly posts: P[];
   readonly onText: boolean;
   readonly quote: string | undefined;
+  readonly quoteTree: DisplayTree | undefined;
   /** The entry that the reply with a quote that begins the part answers. Undefined for the root's
    *  part, and for a part whose reply names an entry the thread does not hold, which is on no
    *  node. */
@@ -185,6 +192,7 @@ function partsOf<P extends Post>(
         onText: true,
         posts: [reply],
         quote,
+        quoteTree: reply.reply_block?.quote_tree,
       };
       parts.push(own);
       partOf.set(reply.id, own);
@@ -304,6 +312,7 @@ function fieldsOf<P extends Post>(
     node: nodeOf(part, shared.entry),
     onText: part.onText,
     quote: part.quote,
+    quoteTree: part.quoteTree,
     thread: shared.thread,
     threadWriters: shared.threadWriters,
     waitsOn: shared.waitsOn,
@@ -339,6 +348,7 @@ function askRecords(
     onText: ask.anchor !== null,
     posts: [],
     quote: ask.anchor?.quote,
+    quoteTree: ask.anchor?.quote_tree,
   };
   // An ask's comment answers the ask, or the comment its `answers` names.
   const parts = partsOf(head, comments, (comment) => comment.answers ?? ask.id);
@@ -395,6 +405,8 @@ function commentRecords(
     onText: head.anchor !== null || headQuote !== undefined,
     posts: [head],
     quote: head.anchor?.quote ?? headQuote,
+    quoteTree:
+      head.anchor?.quote === undefined ? head.reply_block?.quote_tree : head.anchor.quote_tree,
   };
   // A reply stores its thread's head in `reply_to` and the comment it answers in `answers`.
   const parts = partsOf(root, replies, (reply) => reply.answers ?? head.id);
@@ -433,6 +445,7 @@ function messageRecords(
     onText: false,
     posts: [first],
     quote: undefined,
+    quoteTree: undefined,
   };
   const parts = partsOf(root, replies, (reply) => reply.in_reply_to ?? first.id);
   const thread = { message: first, replies: [...replies] };

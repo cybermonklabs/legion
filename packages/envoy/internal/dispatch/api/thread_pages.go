@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -856,21 +857,22 @@ func askKindFilter(kinds []string) string {
 // Replaced answers and resolutions count for neither filter nor sort.
 //
 // The state, the answer and the resolution are the ones the ask's node holds, as the list reads
-// them (askNodeStateOf, askNodeAnsweredAtTextOf, askNodeAnswererOf, askNodeResolutionOf): every
-// read of an answer reads the node (R3). The state is written in as a literal, one statement per
-// state, as the list's are (listIssueAsksQueryOpen); no index of asks holds the node's state, so
-// the page reaches the issue's asks through asks_issue_key and filters each by its node. The
-// answer and resolution times are cut as text before the timestamptz cast, which would otherwise
-// round them and move the cursor away from the entry's time at microsecond precision.
+// them (asks.NodeStateOf, asks.NodeAnsweredAtTextOf, asks.NodeAnswererOf,
+// asks.NodeResolutionOf): every read of an answer reads the node (R3). The state is written in as
+// a literal, one statement per state, as the list's are (listIssueAsksQueryOpen); no index of asks
+// holds the node's state, so the page reaches the issue's asks through asks_issue_key and filters
+// each by its node. The answer and resolution times are cut as text before the timestamptz cast,
+// which would otherwise round them and move the cursor away from the entry's time at microsecond
+// precision.
 //
 // ?kind= keeps the asks of the kinds it names (askKindFilter). ?q= ($6) keeps the asks whose own
 // vector, over the question, its options and its answer, or one of whose comments' vectors holds
 // the words.
 func askThreadPageStatement(stateFilter string, page threadPage) string {
-	resolution := `(` + askNodeResolutionOf("a") + `)`
+	resolution := `(` + asks.NodeResolutionOf("a") + `)`
 	having := `$2 = '' or ` + threadAuthorMatches("a.author") + `
    or bool_or(` + threadAuthorMatches("c.author") + `)
-   or user_threads_login(` + askNodeAnswererOf("a") + `) = user_threads_login($2)
+   or user_threads_login(` + asks.NodeAnswererOf("a") + `) = user_threads_login($2)
    or ` + threadAuthorMatches("("+resolution+"->'actor')")
 	if page.q != "" {
 		having = "(" + having + `)
@@ -883,7 +885,7 @@ func askThreadPageStatement(stateFilter string, page threadPage) string {
 	return `
  with threads as (
   select a.id, greatest(a.created_at, max(c.created_at),
-   regexp_replace(` + askNodeAnsweredAtTextOf("a") + `, '(\.\d{6})\d+', '\1')::timestamptz,
+   regexp_replace(` + asks.NodeAnsweredAtTextOf("a") + `, '(\.\d{6})\d+', '\1')::timestamptz,
    regexp_replace(` + resolution + `->>'at', '(\.\d{6})\d+', '\1')::timestamptz
   ) as last_activity_at` + columns + `
   from asks a left join comments c on c.ask_id = a.id

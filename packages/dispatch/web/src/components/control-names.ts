@@ -104,17 +104,16 @@ export const controlPadding: Record<ControlSize, string> = {
 };
 
 /** A size beside `ControlSize`'s that a shared control outside the control bar may take:
- *  `page`, the new issue page's control height, the one `ControlRow` gives every control of its
- *  bar (`styles.css`'s `bar-control` rule) - 28 px with a fine pointer and 36 px with a coarse
- *  one - with a 44 px press square under a coarse pointer that draws nothing and takes no room
- *  (`ds-control`). `MultiSelect`, `StepButton` and `Pager` take it, none by default; Threads
- *  passes it (dispatch://INFRA-6935, content U8, O6 and O13). */
+ *  `page`, the new issue page's control height: 36 px below 768 px or with a coarse pointer,
+ *  and 28 px on a fine-pointer desktop, with a 44 px press square under a coarse pointer that
+ *  draws nothing and takes no room (`ds-control`). `MultiSelect`, `StepButton` and `Pager` take
+ *  it, none by default; Threads passes it (content U8, O6 and O13). */
 export type PageControlSize = ControlSize | "page";
 
-/** The page size's height and padding (`PageControlSize`): 28 px by default, 36 px on a phone or
- *  with a coarse primary pointer, as Threads' own controls are sized. `ds-control` keeps the
- *  invisible 44 px press target without adding height. There is no vertical padding: a 20 px
- *  line with a border and 4 px above and below would make a 30 px control (content U8, O13). */
+/** The page size's height and padding (`PageControlSize`): 36 px below 768 px or with a coarse
+ *  primary pointer, and 28 px on a fine-pointer desktop, as Threads' own controls are sized.
+ *  `ds-control` keeps the invisible 44 px press target without adding height. There is no vertical
+ *  padding: a 20 px line with a border and 4 px above and below would make a 30 px control. */
 export const pageControlPadding = `ds-control min-h-7 max-md:min-h-9 pointer-coarse:min-h-9 ${controlSidePadding.comfortable}`;
 
 /** The height and padding of a control at `size`: `controlPadding`'s, or the page size's. */

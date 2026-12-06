@@ -52,6 +52,7 @@ import {
   type RecipientNames,
   RecordAuthor,
   recipientActor,
+  recordRecipient,
 } from "./message-recipient";
 import { depthStyle, ENTRY_INDENT, RecordEntry } from "./RecordEntry";
 import { RecordHead } from "./RecordHead";
@@ -260,10 +261,7 @@ export function OpenedRecord({
   const named = threadRow(record, {
     author: text.author,
     project: issue.project,
-    recipient:
-      record.kind === "message" && record.root.target !== null
-        ? recipientActor(agents, record.root.target, record.authors)
-        : undefined,
+    recipient: recordRecipient(agents, record),
   });
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const [open, setOpen] = useState<OpenBox>();
@@ -277,7 +275,8 @@ export function OpenedRecord({
       placeInView(element, { block: "nearest" });
       // The page's scroll padding knows its header, not Threads' strip. On this opening alone,
       // reveal the existing head by the same nearest rule, with the measured strip and 8 px clear.
-      const strip = element.parentElement?.querySelector<HTMLElement>("[data-thread-strip]") ?? null;
+      const strip =
+        element.parentElement?.querySelector<HTMLElement>("[data-thread-strip]") ?? null;
       const head = element.querySelector<HTMLElement>(
         "[data-thread-record-head], [data-ask-card-head]"
       );

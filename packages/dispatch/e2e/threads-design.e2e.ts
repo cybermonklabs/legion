@@ -7,7 +7,8 @@ import { randomUUID } from "node:crypto";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
-import { DECLARED_WORDS, wordsIn } from "../web/src/features/issue-page/page-words";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
+import { CONTROL_LABELS, DECLARED_WORDS, wordsIn } from "../web/src/features/issue-page/page-words";
 import { pollAgentListEvery } from "./agents";
 import { createComment, createMessage, replyToMessageDelivery } from "./api";
 import { literal } from "./dashboard-support";
@@ -15,9 +16,10 @@ import { expectTimeout } from "./expect-timeout";
 import { control, listOf, listTrigger, openDisplayMenu, openFilterPanel } from "./filters";
 import { nextFrames, settledScrollTop } from "./frames";
 import { replyRowId } from "./inbox-threads";
+import { gotoIssue } from "./issue-page";
+import { composer, wordsInField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { recordBox, threadsCount } from "./issue-page-threads";
-import { wordsInField } from "./issue-page-l";
 import { watchLiveSockets } from "./live-socket-watch";
 import { pauseClock } from "./page-clock";
 import { settledState, settledValue } from "./settled";
@@ -85,6 +87,7 @@ import {
   headKind,
   headState,
   installFaults,
+  issueColumn,
   KIND_FILTER_WORDS,
   KIND_LINE,
   KIND_WORDS,
@@ -441,13 +444,7 @@ test.describe("every view of the layouts is drawn at its six widths with nothing
               });
               const found = findingLines(await auditThreads(opened.page, { coarse }));
               expect.soft(found, `${view.name} at ${width} px: off the design's scale`).toEqual([]);
-              if (
-                width >= 2560 &&
-                [
-                  "pictures-1098",
-                  "pictures-1098-run12",
-                ].includes(view.name)
-              ) {
+              if (width >= 2560 && ["pictures-1098", "pictures-1098-run12"].includes(view.name)) {
                 await expectSplitHeadPinned(opened.page, `${view.name} at ${width} px`);
               }
               await view.undo?.(opened.page);
@@ -939,10 +936,16 @@ test("c-built: the list's filter narrows the list", async ({ browser, context, p
       ).toBeVisible();
       if (width === 1024) {
         const field = searchBox(on);
-        await expect(field, "the filtered 1024 px bar keeps its search input visible").toBeVisible();
+        await expect(
+          field,
+          "the filtered 1024 px bar keeps its search input visible"
+        ).toBeVisible();
         await expect(field).toHaveValue("");
         await expect(field).toHaveAttribute("placeholder", SEARCH_THREADS);
-        await expect(field, "the placeholder fits at rest, not only while focused").not.toBeFocused();
+        await expect(
+          field,
+          "the placeholder fits at rest, not only while focused"
+        ).not.toBeFocused();
         await expect
           .poll(
             async () => {
@@ -1572,7 +1575,9 @@ async function expectChooserHeight(page: Page, width: number, at: string): Promi
 /** An alert must be inside the visible client area, not merely in the scrollable DOM. */
 async function expectChooserFailure(page: Page, at: string): Promise<void> {
   const alert = listOf(chooserTrigger(page)).getByRole("alert");
-  await expect(alert, `${at}: the failed registry line appears`).toHaveText(STATE_LINES.agentsFailed);
+  await expect(alert, `${at}: the failed registry line appears`).toHaveText(
+    STATE_LINES.agentsFailed
+  );
   const placed = await alert.evaluate((element) => {
     const panel = element.closest<HTMLElement>("[data-anchored-panel]");
     if (panel === null) throw new Error("The registry alert has no shared panel.");
@@ -1637,9 +1642,7 @@ async function expectOpenedRecord(
         name.selectNodeContents(element);
         return name.getBoundingClientRect().left - before.getBoundingClientRect().right;
       });
-      expect
-        .soft(gap, `${at}: in and the linked document have a painted space`)
-        .toBeGreaterThan(0);
+      expect.soft(gap, `${at}: in and the linked document have a painted space`).toBeGreaterThan(0);
       if (width === 390) {
         expect
           .soft((await boxOf(documentLink, "the document touch target")).height)
@@ -2075,7 +2078,9 @@ async function expectThreadPanels(page: Page, width: number): Promise<void> {
         row.right <= left + panel.clientWidth + 0.5
       );
     });
-    expect(whole, `${at}: Thread order's complete ${name} row is inside View after reveal`).toBe(true);
+    expect(whole, `${at}: Thread order's complete ${name} row is inside View after reveal`).toBe(
+      true
+    );
   }
   await view.click();
   if ((await barForm(page)) === "phone") {
@@ -2501,6 +2506,38 @@ async function expectStates(
     await on.unrouteAll({ behavior: "ignoreErrors" });
     await installFaults(on, faults);
   };
+  // On a phone the properties follow the content itself, not an empty viewport reserved for
+  // the outline's absent footer. Keep the state selector asserted before measuring its stage.
+  const expectShortState = async (state: Locator, name: string) => {
+    if (width > 760) return;
+    await expect(state, `${at}: ${name} is the state being measured`).toBeVisible();
+    await expect(threadsView(on), `${at}: ${name} draws Threads`).toHaveCount(1);
+    const properties = on.getByRole("complementary", {
+      exact: true,
+      name: CONTROL_LABELS.issue_properties,
+    });
+    await expect(properties, `${at}: ${name} draws Issue properties`).toHaveCount(1);
+    const [stage, column, sidebar] = await Promise.all([
+      boxOf(threadsView(on), `${at}: ${name}'s Threads content`),
+      boxOf(issueColumn(on), `${at}: ${name}'s body column`),
+      boxOf(properties, `${at}: ${name}'s Issue properties`),
+    ]);
+    const viewport = await on.evaluate(() => window.innerHeight);
+    expect.soft(stage.height, `${at}: ${name} is shorter than a viewport`).toBeLessThan(viewport);
+    expect
+      .soft(column.height, `${at}: ${name} has no viewport-height floor`)
+      .toBeLessThan(viewport);
+    const bottom = stage.y + stage.height;
+    expect
+      .soft(
+        Math.abs(column.y + column.height - bottom),
+        `${at}: ${name} leaves no blank floor below Threads`
+      )
+      .toBeLessThanOrEqual(1);
+    expect
+      .soft(Math.abs(sidebar.y - bottom), `${at}: ${name}'s properties follow Threads`)
+      .toBeLessThanOrEqual(1);
+  };
 
   // Nothing open: no record column at any width, and no line in its place (ST-6).
   await fresh([]);
@@ -2520,6 +2557,7 @@ async function expectStates(
     .soft(threadsEmpty(on).getByText(STATE_LINES.emptyAll), `${at}: All's empty line`)
     .toBeVisible();
   await expect.soft(newThreadButton(on), `${at}: New thread beside the empty line`).toBeVisible();
+  await expectShortState(threadsEmpty(on).getByText(STATE_LINES.emptyAll), "All's empty list");
   for (const [choice, line] of [
     ["mine", STATE_LINES.emptyMine],
     ["waiting", STATE_LINES.emptyWaiting],
@@ -2529,6 +2567,7 @@ async function expectStates(
     await expect
       .soft(threadsEmpty(on).getByText(line), `${at}: ${CHOICES[choice]}'s empty line`)
       .toBeVisible();
+    await expectShortState(threadsEmpty(on).getByText(line), `${CHOICES[choice]}'s empty list`);
   }
 
   // Loading the list: the bar at once and the line in the rows' place (ST-1).
@@ -2540,12 +2579,14 @@ async function expectStates(
   await expect.soft(newThreadButton(on), `${at}: the bar while the list loads`).toBeVisible();
   const search = (await barForm(on)) === "phone" ? phoneControl(on, SEARCH_THREADS) : searchBox(on);
   await expect.soft(search, `${at}: the search while the list loads`).toBeVisible();
+  await expectShortState(list.getByText(STATE_LINES.listLoading), "the loading list");
 
   // A failed page, a failed search page and the older build, each with Retry (ST-7, ST-8, ST-15).
   await fresh([{ ...PAGE_READS, answer: "fail" }]);
   await gotoThreads(on, allList(seed.key));
   await expect.soft(list.getByText(STATE_LINES.listFailed), `${at}: a failed page`).toBeVisible();
   await expect.soft(retry(list), `${at}: a failed page's Retry`).toBeVisible();
+  await expectShortState(list.getByText(STATE_LINES.listFailed), "the failed list");
   await fresh([{ ...PAGE_READS, answer: "fail", when: (url) => url.searchParams.has(ADDRESS.q) }]);
   await gotoThreads(on, allList(seed.key, { q: SEARCH_WORD }));
   await expect
@@ -2553,10 +2594,12 @@ async function expectStates(
     .toBeVisible();
   await expect.soft(retry(list), `${at}: a failed search's Retry`).toBeVisible();
   await expect.soft(searchBox(on), `${at}: the box keeps the words`).toHaveValue(SEARCH_WORD);
+  await expectShortState(list.getByText(STATE_LINES.searchFailed), "the failed search");
   await fresh([{ ...PAGE_READS, answer: "bare" }]);
   await gotoThreads(on, allList(seed.key));
   await expect.soft(list.getByText(STATE_LINES.olderBuild), `${at}: the older build`).toBeVisible();
   await expect.soft(retry(list), `${at}: the older build's Retry`).toBeVisible();
+  await expectShortState(list.getByText(STATE_LINES.olderBuild), "the older build");
 
   // A failed read of Waiting on me: its line under every choice, and no count, never a 0 (ST-7a).
   await fresh([{ answer: "fail", path: /^\/api\/v1\/me\/replies$/ }]);
@@ -2627,6 +2670,7 @@ async function expectStates(
         `${at}: the record ${state} stands in the card's frame`
       )
       .toBeVisible();
+    await expectShortState(recordStateFrame(on, state).getByText(line), `the ${state} record`);
     return readStateFrame(on, state, line);
   };
   await fresh([{ answer: "hold", path: RECORD_READS }]);
@@ -2662,6 +2706,10 @@ async function expectStates(
       `${at}: Clear search`
     )
     .toBeVisible();
+  await expectShortState(
+    threadsEmpty(on).getByText(noMatchLine(NO_MATCH_WORD)),
+    "the search's empty list"
+  );
   await gotoThreads(on, allList(seed.key, { kind: "decision", state: "closed" }));
   await expect
     .soft(threadsEmpty(on).getByText(NO_FILTER_MATCH), `${at}: the filters' empty line`)
@@ -2672,6 +2720,7 @@ async function expectStates(
       `${at}: Clear filters`
     )
     .toBeVisible();
+  await expectShortState(threadsEmpty(on).getByText(NO_FILTER_MATCH), "the filters' empty list");
 
   // The frame a record draws once it comes, at this width and pointer: each line's head band is
   // as tall as its head and holds no word, and the line stands on its body's content edge, where
@@ -2705,6 +2754,20 @@ async function expectStates(
       .toBeLessThanOrEqual(1);
   }
   await on.unrouteAll({ behavior: "ignoreErrors" });
+  if (width <= 760) {
+    // The same empty issue in Conversation still reserves the outline composer's floor.
+    await gotoIssue(on, presetPath(empty, "conversation"));
+    await expect(
+      issueColumn(on).locator("[data-issue-body]"),
+      `${at}: the outline control`
+    ).toBeVisible();
+    await expect(threadsView(on), `${at}: the outline control draws no Threads`).toHaveCount(0);
+    await expect(composer(on), `${at}: the outline control keeps its composer`).toBeVisible();
+    const column = await boxOf(issueColumn(on), `${at}: the outline control's column`);
+    expect
+      .soft(column.height, `${at}: Conversation keeps its viewport-height floor`)
+      .toBeGreaterThanOrEqual(await on.evaluate(() => window.innerHeight));
+  }
 }
 
 /** The names, keys and titles the views' seed writes, as words (`U7`): the data's own text that
@@ -4121,10 +4184,9 @@ test.describe("c-picker: New thread lists the issue's agents first, and no row m
       ).toHaveAttribute("aria-activedescendant", highlighted);
       await installFaults(page, [{ answer: "fail", path: /^\/api\/v1\/agents$/ }]);
       await expectChooserFailure(page, `${at}: refresh failure with retained rows`);
-      await expect(
-        options,
-        `${at}: a failed refresh retains every available choice`
-      ).toHaveCount(listed.length + 1);
+      await expect(options, `${at}: a failed refresh retains every available choice`).toHaveCount(
+        listed.length + 1
+      );
     });
   }
 });

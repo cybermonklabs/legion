@@ -90,8 +90,7 @@ export function NewThread({
   const receiver = chosen === undefined ? undefined : listedRecipient(agents, chosen.target);
   // The chooser owns the live/last-listed display label. The pick's original name stays separate
   // because it is still the name written into a post's mention.
-  const recipientNames =
-    chosen === undefined ? undefined : { chosen: displayName ?? chosen.name };
+  const recipientNames = chosen === undefined ? undefined : { chosen: displayName ?? chosen.name };
 
   return (
     <section

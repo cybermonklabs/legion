@@ -143,7 +143,10 @@ func shapeBuilt(trees bool, shape func(reader *displayTreeReader)) {
 // whole deployment shares and shadows the fields whose text gains a tree, so the JSON keeps every
 // key it had and gains `<field>_tree` beside each text. The tree never goes on the shared row
 // itself, because an event payload carries that row and no payload gains a field; an event's own
-// trees ride in the envelope's `trees` map instead (eventDisplayTrees).
+// trees ride in the envelope's `trees` map instead (eventDisplayTrees). The one exception is
+// model.Anchor's QuoteTree, a nil optional pointer that withAnchorQuoteTree sets only on a copy
+// the read owns, so no shape shadows the anchor and the row keeps its key order; a stored anchor
+// and an event's anchor are never changed and never carry it.
 //
 // Each shape is built from its row by shape(reader), called once the row is final - after the
 // part ids, the reach and everything else a read attaches - and before the request's reader is
@@ -182,9 +185,9 @@ type askEditRead struct {
 }
 
 // shapedAsk is an ask as the dashboard reads it: the ask, with the trees of its question, of
-// each option, of its answer's text and of its resolution's reason. It is not called askRead,
-// which is main's own name for the body GET /api/v1/asks/{id} answers (asks.go), exactly as
-// shapedMessage is not called messageRead.
+// each option, of its answer's text, of its resolution's reason and of its anchor's quote. It is
+// not called askRead, which is main's own name for the body GET /api/v1/asks/{id} answers
+// (asks.go), exactly as shapedMessage is not called messageRead.
 type shapedAsk struct {
 	model.Ask
 	QuestionTree model.DisplayTree        `json:"question_tree,omitempty"`
@@ -199,7 +202,8 @@ type shapedAsk struct {
 // each of them lands here: a text the walk gains that this shape has no field for is registered
 // nowhere, which is what the agreement test refuses (ask_texts_test.go). The labels the answer
 // chose are registered beside the walk (registerChosenLabels), since each is an option's label
-// the walk already names.
+// the walk already names, and so is the anchor's quote (withAnchorQuoteTree), which is the
+// document's words and no text of the ask, so no event carries its tree.
 func (a *shapedAsk) shape(reader *displayTreeReader) {
 	a.Options = askOptionReads(a.Ask.Options)
 	a.Answer = askAnswerWithTree(a.Ask.Answer)
@@ -207,6 +211,7 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 	if a.Ask.Resolution != nil {
 		a.Resolution = &askResolutionRead{AskResolution: *a.Ask.Resolution}
 	}
+	a.Ask.Anchor = withAnchorQuoteTree(a.Ask.Anchor, reader)
 	registerAskTexts(reader, texttrees.AskContentOf(a.Ask), a.treeField)
 	registerChosenLabels(reader, a.Answer)
 }
@@ -345,27 +350,53 @@ func (p *askEditPreviousRead) treeField(text texttrees.AskText) *model.DisplayTr
 	return askOptionTreeField(p.Options, text)
 }
 
-// replyBlockRead is the block a reply answers, with the tree of the excerpt it stored.
+// replyBlockRead is the block a reply answers, with the tree of the excerpt it stored and the
+// tree of the words the reply quotes of that block.
 type replyBlockRead struct {
 	model.ReplyBlock
-	TextTree model.DisplayTree `json:"text_tree,omitempty"`
+	TextTree  model.DisplayTree `json:"text_tree,omitempty"`
+	QuoteTree model.DisplayTree `json:"quote_tree,omitempty"`
 }
 
 // newReplyBlockRead is the block a reply answers shaped for the dashboard, nil for a reply that
 // names none. The block is one of a comment, a message or an ask (replyBlockOwner), and its
-// excerpt is read in the mode of that item (texttrees.ModeOfKind).
+// excerpt and the words the reply quotes of it are read in the mode of that item
+// (texttrees.ModeOfKind). A reply that quotes nothing, or whose quoted post is deleted, holds no
+// quote and so no tree of one.
 func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *replyBlockRead {
 	if block == nil {
 		return nil
 	}
 	read := &replyBlockRead{ReplyBlock: *block}
-	reader.textIn(texttrees.ModeOfKind(string(replyBlockOwner(block.Node))), &read.TextTree, block.Text)
+	mode := texttrees.ModeOfKind(string(replyBlockOwner(block.Node)))
+	reader.textIn(mode, &read.TextTree, block.Text)
+	if block.Quote != nil {
+		reader.textIn(mode, &read.QuoteTree, *block.Quote)
+	}
 	return read
 }
 
-// shapedComment is a comment as the dashboard reads it: the comment, the tree of its body, and
-// the block it answers carrying the tree of that block's excerpt. It is named as shapedMessage
-// is, and for the same reason: commentRead is the body GET /api/v1/comments/{id} answers.
+// withAnchorQuoteTree enriches a read's anchor with the tree of its quote, in the reader's mode,
+// the one a document's text is read in. The tree belongs only to this answer, so the read copies
+// the anchor before registering it. With no reader, no anchor or no quote there is nothing to
+// enrich, and no copy is allocated. Keeping the model's anchor field in place preserves every
+// no-header response byte, including its JSON key order.
+func withAnchorQuoteTree(anchor *model.Anchor, reader *displayTreeReader) *model.Anchor {
+	if reader == nil || anchor == nil || anchor.Quote == "" {
+		return anchor
+	}
+	read := *anchor
+	reader.textInto(func(tree json.RawMessage) {
+		quoteTree := model.DisplayTree(tree)
+		read.QuoteTree = &quoteTree
+	}, anchor.Quote)
+	return &read
+}
+
+// shapedComment is a comment as the dashboard reads it: the comment, the tree of its body, the
+// block it answers carrying the tree of that block's excerpt, and its anchor carrying the tree of
+// the words it quotes. It is named as shapedMessage is, and for the same reason: commentRead is
+// the body GET /api/v1/comments/{id} answers.
 type shapedComment struct {
 	model.Comment
 	BodyTree   model.DisplayTree `json:"body_tree,omitempty"`
@@ -374,10 +405,11 @@ type shapedComment struct {
 
 // shape rebuilds the shadowing fields from the comment and registers its texts with the
 // request's reader: its body in the body mode (displayTreeReader.body), which draws an HTML
-// comment as nothing, and the excerpt of the block it answers in the mode of the item holding that
-// block (newReplyBlockRead).
+// comment as nothing, the excerpt of the block it answers in the mode of the item holding that
+// block (newReplyBlockRead), and its anchor's quote in the reader's mode (withAnchorQuoteTree).
 func (c *shapedComment) shape(reader *displayTreeReader) {
 	c.ReplyBlock = newReplyBlockRead(c.Comment.ReplyBlock, reader)
+	c.Comment.Anchor = withAnchorQuoteTree(c.Comment.Anchor, reader)
 	reader.body(&c.BodyTree, c.Comment.Body)
 }
 

@@ -38,7 +38,7 @@ import { readTextReferences, textSourceOf } from "../../refs/text-references";
 import type { OneLineBox } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
-import { recipientActor } from "./message-recipient";
+import { recordRecipient } from "./message-recipient";
 import type { ThreadRecord } from "./thread-records";
 import {
   cutRowLine,
@@ -248,10 +248,7 @@ export function ThreadRow({
         author: naming.author,
         project: issueProject(issueKey),
         reader,
-        recipient:
-          record.kind === "message" && record.root.target !== null
-            ? recipientActor(agents, record.root.target, record.authors)
-            : undefined,
+        recipient: recordRecipient(agents, record),
       }),
     [agents, issueKey, naming, reader, record]
   );

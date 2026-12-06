@@ -498,7 +498,9 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   // ask carries under its question - and a child issue's row, which is its title. The Decisions
   // view's rows draw two more texts by the same reader: the body of the Change a person asked of
   // a decision, and the note a person wrote as they declined an ask, which the walk does not
-  // reach, so the tests that drive them are named.
+  // reach, so the tests that drive them are named. Threads draws its entries and the quote over
+  // a record by RowText too. An ask card's full-reference quote uses the body renderer on this
+  // same surface. Both quote mounts receive the tree their read sends.
   {
     cannotCarry: {
       forms: ["question-id"],
@@ -508,6 +510,8 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
       "packages/dispatch/web/src/features/issue-page/RowText.tsx",
       "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsRow.tsx",
       "packages/dispatch/web/src/features/issue-page/threads/RecordEntry.tsx",
+      "packages/dispatch/web/src/features/issue-page/threads/ThreadQuote.tsx",
+      "packages/dispatch/web/src/features/ask-body/AskAnchorLink.tsx",
     ],
     proof: [
       {
@@ -856,10 +860,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "inbox-phone-reply",
   },
-  // The issue's Decisions panel, which names the decisions document by its artifact id: a
-  // decision's heading and paragraphs, and the open questions. A link to a spec block a decision
-  // shaped is the decision card's statement line (`decision-statement-line`), which reads the
-  // block's own text and no stored text of the decisions read.
+  // The issue's Decisions panel reads each decision's heading and paragraphs in that decision's
+  // document, and the open questions. A link to a spec block a decision shaped is the decision
+  // card's statement line (`decision-statement-line`), which reads the block's own text and no
+  // stored text of the decisions read.
   {
     files: ["packages/dispatch/web/src/features/issue/DecisionsPanel.tsx"],
     reach: "/issues/<ISSUE>/decisions, a decision's heading and paragraphs",
@@ -999,8 +1003,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   // A document's margin: the decision card and the pinned conversations, which an issue's page
   // shows beside its spec, a suggestion's two sides and a thread's comments. The decision card's
-  // text is a passage of the issue's `decisions.md`, named by that document's artifact id as the
-  // Decisions panel names it (`issue-decision`).
+  // text is a passage of the decision's document, which the Decisions read names by artifact id.
   {
     files: ["packages/dispatch/web/src/features/margin/DecisionCard.tsx"],
     reach: "/issues/<ISSUE>/spec, a margin decision card's heading and passage",
@@ -1058,7 +1061,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     ],
     reach: "/projects/<PROJECT>/documents/<SLUG>, the quote over a thread card's comment",
     reason:
-      "An anchor's quote is the document's own words at the place a comment or an ask was left, not a text anyone wrote for this surface: the server matches and stores it as the document's flattened text, never its markdown (`pmdoc.FindQuote`), so a mention in the document is already the words it reads as there, and nothing in the quote is markdown to render. It is shown as the characters it is. A decision's quote is the words of its first block's reading, whichever reading it was read by, so it is those words here too.",
+      "An anchor's quote is the document's own words at the place a comment or an ask was left, not a text anyone wrote for this surface: the server matches and stores it as the document's flattened text, never its markdown (`pmdoc.FindQuote`), so a mention in the document is already the words it reads as there, and nothing in the quote is markdown to render. It is shown as the characters it is. A decision's quote is the words of its first block's reading, whichever reading it was read by, so it is those words here too. Under full references, Threads draws a record's quote through RowText and an ask card's quote through the body renderer, both from the tree the read sends (`node-row-words`).",
     record: false,
     rendered: false,
     surface: "anchor-quote",

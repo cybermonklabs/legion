@@ -1141,9 +1141,9 @@ export interface LoadCost extends ReadsCost {
   readonly own: ReadsCost;
   /** Every other read of the load, in the order the page sent them, with its bytes: the page's
    *  whole-list outline reads (`useOutlineReads`), the shell's and the like. The whole page's
-   *  first load is part N's (dispatch://INFRA-3940, decision 465 (3) of
-   *  dispatch://INFRA-1196/artifact/part-decisions-md), so a row prints them and counts none
-   *  (dispatch://INFRA-6935/comment/bd3980fa-e207-442a-8c3a-843b42881dbf). */
+   *  first load is part N's (dispatch://INFRA-3940,
+   *  dispatch://INFRA-6935/comment/bd3980fa-e207-442a-8c3a-843b42881dbf), so a row prints them
+   *  and counts none. */
   readonly others: readonly LoadRead[];
   /** The requests that read one thread by its id: a comment, a message or an ask. */
   readonly perThread: readonly string[];
@@ -1497,7 +1497,7 @@ export const LONG_NOTE_BODY = Array.from(
     `Paragraph ${index + 1} of the long note. The build of the day passed its checks, and the next build waits for the store to settle before it starts.`
 ).join("\n\n");
 
-/** The decision blocks of the largest issue's document (`ASK-13`). */
+/** The decision blocks of the largest issue's spec (`ASK-13`). */
 const DECISION_BLOCKS = ["store-window", "cache-size", "copy-order", "retry-rule"] as const;
 
 /** What `seedLargestIssue` wrote. */
@@ -1567,7 +1567,7 @@ function interleave(counts: Readonly<Record<"asks" | "comments" | "messages", nu
  *   counts and the words are the same.
  * - Asks: an answered question with `ORDER_REPLIES`; 165 answered questions (the word in 4
  *   questions, 3 options and 3 answers); 8 open questions handed to the reader, at each urgency; 6
- *   declined, 5 retracted, 4 resolved; 4 decisions of a document's blocks, 2 of them answered; 2
+ *   declined, 5 retracted, 4 resolved; 4 decisions, blocks of the spec, 2 of them answered; 2
  *   approval requests of the spec, one answered "Request changes" and one approved.
  *
  * It reads every thread back, fails unless the routes hold 40, 645 and 195, and answers what it
@@ -1618,25 +1618,27 @@ export async function seedLargestIssue(
     answerAsk(secondApproval.ask.id, { expected_edited_at: null, selected: ["Approve"] })
   );
 
-  // The four decisions, the blocks of one document.
+  // The four decisions: blocks of the spec, which its third version adds.
   await requests.send(() =>
-    createIssueArtifact(
-      key,
+    editArtifact(
+      spec,
       {
-        content: [
-          "# Decisions",
-          "",
-          ...DECISION_BLOCKS.flatMap((block, index) => [
-            `:::ask{#${block} urgency="med" multiple="false" state="open"}`,
-            `Decision ${index + 1}: which way does the release go?`,
-            "",
-            "- First way: The copies go first.",
-            "- Second way: The checks go first.",
-            ":::",
-            "",
-          ]),
-        ].join("\n"),
-        name: "decisions.md",
+        ops: [
+          {
+            after: "end",
+            markdown: DECISION_BLOCKS.flatMap((block, index) => [
+              `:::ask{#${block} urgency="med" multiple="false" state="open"}`,
+              `Decision ${index + 1}: which way does the release go?`,
+              "",
+              "- First way: The copies go first.",
+              "- Second way: The checks go first.",
+              ":::",
+              "",
+            ]).join("\n"),
+            op: "insert",
+          },
+        ],
+        summary: "v3",
       },
       as(PLANNER)
     )

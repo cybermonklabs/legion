@@ -321,9 +321,9 @@ interface SharedProps {
    *  `triggerClassName` draws a host's own look, and the size passed with it is added to it, so a
    *  host's trigger is sized as the page's other controls are; one passed without a size keeps
    *  the room it writes itself. The new issue page's control height (`page`, `PageControlSize`)
-   *  sizes the trigger inside `NoTooltips` too, and the text box and the rows with it: 28 px with
-   *  a fine pointer and 36 px with a coarse one, each with its 44 px press square, which Threads'
-   *  New thread chooser takes (dispatch://INFRA-6935, content U8, O6 and O13). */
+   *  sizes the trigger inside `NoTooltips` too, and the text box and the rows with it: 36 px
+   *  below 768 px or with a coarse pointer, and 28 px on a fine-pointer desktop, each with its
+   *  44 px press square. Threads' New thread chooser takes it (content U8, O6 and O13). */
   readonly size?: PageControlSize;
   /** A multi-select trigger's accessible name in place of its text; a single pick's trigger's
    *  name starts with it in place of `label`, before what the trigger shows. */
@@ -972,6 +972,8 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         {optionAvatar(value)}
       </span>
     );
+  const labelNode = (words: string): ReactNode =>
+    renderOptionLabel === undefined ? words : renderOptionLabel(words);
   // What a row draws: a single pick's mark of the picked value, or a multi-select's checkbox,
   // ticked where its value is picked, then the value's avatar where the host draws one, and then
   // its words. A single pick that draws avatars draws no mark.
@@ -992,24 +994,19 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       {avatarOf(value)}
       {tooltips ? (
         <TruncatedText className="min-w-0 flex-1" title={words}>
-          {renderOptionLabel === undefined ? words : renderOptionLabel(words)}
+          {labelNode(words)}
         </TruncatedText>
       ) : (
         // Inside `NoTooltips` (the new issue page) no `title` can give back what an ellipsis
         // cut, so the words wrap instead and are read whole.
-        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-          {renderOptionLabel === undefined ? words : renderOptionLabel(words)}
-        </span>
+        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{labelNode(words)}</span>
       )}
     </>
   );
   // The picked value's row text, which a single pick's trigger shows unless its host passes
   // words of its own.
   const pickedLabel = single && selected[0] !== undefined ? labelOf(selected[0]) : undefined;
-  const pickedText =
-    pickedLabel === undefined || renderOptionLabel === undefined
-      ? pickedLabel
-      : renderOptionLabel(pickedLabel);
+  const pickedText = pickedLabel === undefined ? undefined : labelNode(pickedLabel);
   const triggerText = single
     ? (children ?? pickedText ?? label)
     : (children ?? (selected.length === 0 ? label : `${label} · ${selected.length}`));
@@ -1191,7 +1188,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           <>
             <FieldMark checked={isSelected} multiple={!single} />
             <TruncatedText className="min-w-0" title={words}>
-              {renderOptionLabel === undefined ? words : renderOptionLabel(words)}
+              {labelNode(words)}
             </TruncatedText>
             <span className={`text-xs tabular-nums ${textMutedOnSurfaceMuted}`}>{detail}</span>
           </>

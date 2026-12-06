@@ -43,6 +43,8 @@ The same frame surrounds the missing-thread and failed-read messages.
 These states have an empty head band and use the record's normal content inset.
 When the list refreshes a complete opened thread, the record shows its new replies instead of an older cached address lookup.
 It sends no extra record read.
+Short Threads states do not reserve the outline composer's viewport-height floor, so the phone's Issue properties follow the content.
+Conversation, documents and other views keep that floor, including an outline drawn in place of Threads for a node address.
 
 Threads uses the shared agent chooser in single-choice mode.
 Its open panel keeps 288 px on desktop and 201 px on a phone, capped by available viewport space.

@@ -1467,25 +1467,24 @@ export function MentionComposer({
   // nothing, its frame with it.
   if (dormant) return null;
   // Keep this mount here: the reading-list test follows the reply's excerpt and tree to it.
-  const replyQuote =
-    !outlined && replyTo !== null && cardReply?.showReplyQuote !== false && (
-      <ReplyQuote
-        agentNames={agentNames}
-        author={replyTo.actor}
-        className="min-w-0 flex-1"
-        deleted={postDeletion(replyParent)}
-        edited={replyParent?.edited_at}
-        excerpt={replyParent === undefined ? "" : replyTo.excerpt}
-        excerptTree={replyParent === undefined ? undefined : replyTo.excerptTree}
-        palette={palette}
-        source={textSourceOf(
-          replyTo.parentKind,
-          replyTo.id,
-          owner.kind === "issue" ? owner.issueKey : undefined
-        )}
-        to={replyTo.to}
-      />
-    );
+  const replyQuote = !outlined && replyTo !== null && cardReply?.showReplyQuote !== false && (
+    <ReplyQuote
+      agentNames={agentNames}
+      author={replyTo.actor}
+      className="min-w-0 flex-1"
+      deleted={postDeletion(replyParent)}
+      edited={replyParent?.edited_at}
+      excerpt={replyParent === undefined ? "" : replyTo.excerpt}
+      excerptTree={replyParent === undefined ? undefined : replyTo.excerptTree}
+      palette={palette}
+      source={textSourceOf(
+        replyTo.parentKind,
+        replyTo.id,
+        owner.kind === "issue" ? owner.issueKey : undefined
+      )}
+      to={replyTo.to}
+    />
+  );
   const formPresentation = composerFormPresentation(
     outline,
     compact,
