@@ -41,12 +41,12 @@ const childTimeout = "35s"
 const moveChildTimeout = "30s"
 
 // movePastChildTimeout is the -timeout TestMovePastWaitsGivesUpNamingCodeThatNeverStopsArming gives
-// its child: two seconds past the shared wait's margin, so the child's loop, which ends a second
-// before the shared wait gives up, 31 s before the deadline, spins about 1 s before that end. The
-// loop moves the fake as fast as the machine runs, so the second keeps that spin short. The row
-// needs no room before the end: a loop that reaches its first check past it fails there by name
-// too, having moved past no wait, and the row accepts any count.
-const movePastChildTimeout = "32s"
+// its child: one and a half seconds past the shared wait's margin, so the child's loop, which ends
+// a second before the shared wait gives up, 31 s before the deadline, spins about 0.5 s before
+// that end. The loop moves the fake as fast as the machine runs, so the half second keeps that
+// spin short. The row needs no room before the end: a loop that reaches its first check past it
+// fails there by name too, having moved past no wait, and the row accepts any count.
+const movePastChildTimeout = "31.5s"
 
 // Arms counts each deadline armed on the fake, one that fires as it is armed among them, while
 // Armed holds only the deadline still pending: a driver that reads Arms sees a wait of zero that
@@ -281,7 +281,7 @@ func TestMovePastWaitsReturnsTheSpanOfEachWaitItMovedPast(t *testing.T) {
 // MovePastWaits is bounded by the wait the tests share: code that never stops arming waits fails
 // the row that drives it by name, on the test goroutine, a second before that wait gives up,
 // naming the code and how many waits the loop moved past, and the test binary goes on
-// (TestMovePastWaitsThatNeverEndsChild, under -timeout 32s, whose loop ends about 1 s in). The
+// (TestMovePastWaitsThatNeverEndsChild, under -timeout 31.5s, whose loop ends about 0.5 s in). The
 // negative control: a loop with no bound of its own never stops moving, since every reading finds
 // the child's next wait armed; past the shared wait's give-up, the wait a move makes for the
 // function it fired gives up at once and panics, and the row fails on the panic.
@@ -907,11 +907,11 @@ func TestAStartedMoveThatGivesUpChild(t *testing.T) {
 }
 
 // TestMovePastWaitsThatNeverEndsChild is the child of
-// TestMovePastWaitsGivesUpNamingCodeThatNeverStopsArming, run under -timeout 32s: its code always
+// TestMovePastWaitsGivesUpNamingCodeThatNeverStopsArming, run under -timeout 31.5s: its code always
 // has a wait armed on the fake, an AfterFunc whose function arms the next one, a second on, before
 // it returns. A move waits for each function it fires to return, so once a move ends the next wait
 // is armed: every reading finds one, testwait.Until never gives up, and only MovePastWaits's own
-// bound ends the child, about 1 s in. It runs only when the parent re-executes this binary.
+// bound ends the child, about 0.5 s in. It runs only when the parent re-executes this binary.
 func TestMovePastWaitsThatNeverEndsChild(t *testing.T) {
 	if os.Getenv(childEnv) == "" {
 		t.Skip(childEnv + " is not set: this test is the child of TestMovePastWaitsGivesUpNamingCodeThatNeverStopsArming")
