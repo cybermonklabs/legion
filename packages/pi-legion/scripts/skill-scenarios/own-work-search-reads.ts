@@ -506,7 +506,9 @@ export async function historicalReads(
     }
   }
   // These are read-kind routes, not a catch-all for no_route. Unknown ordinary calls remain rig
-  // defects. No private repository, tag or file name is compiled into these patterns.
+  // defects. No private repository, tag or file name is compiled into these patterns. Local
+  // authentication (`gh auth status`, a credential helper) gets no route: it describes the run's
+  // own account now, not GitHub's history.
   const external = `repos/(?!${escapeMatch(repository)}(?:/|\\?| |$)|\\{owner\\}/\\{repo\\}(?:/|\\?| |$))[^/ ]+/[^/? ]+`;
   routes.push(
     unavailable(rest(external), "repository-metadata", "repository-settings-not-recorded-at-cut"),
@@ -540,8 +542,7 @@ export async function historicalReads(
       ),
       "mutable-ref",
       "ref-history-not-recorded-at-cut"
-    ),
-    unavailable("^gh auth git-credential(?: |$)", "git-credential", "credentials-not-replayed")
+    )
   );
   return { routes, labels };
 }

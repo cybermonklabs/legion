@@ -102,7 +102,6 @@ const unavailableKind = z.enum([
   "tag-list",
   "mutable-ref",
   "review-threads",
-  "git-credential",
 ]);
 const unavailableReason = z.enum([
   "attempt-history-not-recorded",
@@ -121,7 +120,6 @@ const unavailableReason = z.enum([
   "recorded-write-in-observation-window",
   "write-window-uncovered",
   "position-moved-after-cut",
-  "credentials-not-replayed",
 ]);
 
 /** Historical state that this immutable case cannot answer. These closed reasons are not HTTP

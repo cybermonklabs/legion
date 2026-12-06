@@ -2,6 +2,7 @@ import { expect, it } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
@@ -699,10 +700,38 @@ it("serves external immutable contents and names mutable tag reads even when the
     readRoute(kase.world.github, `repos/${externalRepo}/compare/${base}...${fixed}`)
   ).toBeUndefined();
   expect(readRoute(kase.world.github, `repos/${externalRepo}/ordinary-unknown`)).toBeUndefined();
-  expect(
-    kase.world.github.find(({ match }) => new RegExp(match).test("gh auth git-credential get"))
-      ?.unavailable
-  ).toEqual({ kind: "git-credential", reason: "credentials-not-replayed" });
+});
+
+it("adds no route for local authentication and serves no credential an auth command printed in the turn", async () => {
+  // `gh auth status` and a credential helper describe the run's own account, not GitHub's
+  // history: the turn's recorded answers to them are no cut-time read.
+  const credential = fixtureSecret("ghs");
+  const source = example(12);
+  requiredFixture(source.transcript.turns[0]).commands.unshift(
+    {
+      at: "2026-01-01T12:00:01Z",
+      command: "gh auth git-credential get",
+      output: `protocol=https\nhost=github.com\nusername=x-access-token\npassword=${credential}\n`,
+    },
+    {
+      at: "2026-01-01T12:00:01Z",
+      command: "gh auth status --show-token --json hosts",
+      output: JSON.stringify({
+        hosts: {
+          "github.com": [{ state: "success", active: true, host: "github.com", token: credential }],
+        },
+      }),
+    },
+    { at: "2026-01-01T12:00:01Z", command: "gh auth token", output: credential }
+  );
+  const kase = requiredFixture(
+    await reviewerCase(new HistoricalSources(historicalDir(), [source]), undefined, true)
+  );
+  for (const command of ["gh auth status", "gh auth git-credential get", "gh auth token"])
+    expect(kase.world.github.filter(({ match }) => new RegExp(match, "s").test(command))).toEqual(
+      []
+    );
+  expect(JSON.stringify(kase)).not.toContain(credential);
 });
 
 it.each(["commit", "tag"])(

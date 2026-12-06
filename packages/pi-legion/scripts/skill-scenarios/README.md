@@ -226,7 +226,14 @@ Mergeability and other fields without a historical answer are named unavailable,
 External repository reads use immutable commit IDs where their contents can be reconstructed.
 A mutable tag name can be resolved only from the turn's own pre-write ref read, not because its current target commit is old.
 Repository settings, tag lists and mutable refs without such evidence are unavailable.
-The `gh auth git-credential` command is not a GitHub data read and supplies no credential.
+`gh auth status` and credential helpers describe the run's current synthetic App account, which also answers the viewer probe.
+These commands are not historical GitHub data reads.
+The capture adds no auth route and never serves an auth command's recorded output.
+
+The launcher's `gh` stand-in must answer these calls.
+For `gh auth status`, it must use the image CLI's App-token output form.
+The token must be masked.
+A credential helper must return a credential that only that run's stand-in accepts.
 
 An unavailable route has `unavailable: { kind, reason, fields? }` and no answer, HTTP status, exit status or write behavior.
 `kind` and `reason` are closed enums in `scored-runs-contracts.ts`; `fields`, when present, names the missing fields.
