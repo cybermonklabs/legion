@@ -3,12 +3,25 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
-import { type ServedListViews, serveListViews } from "../../__tests__/live-socket-harness";
+import {
+  FakeLiveSocket,
+  type ServedListViews,
+  serveListViews,
+} from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
-import type { Agent, AgentStateRow, TmuxPlace } from "../../api/types";
+import type {
+  Agent,
+  AgentStateRow,
+  DeliveryLiveDelta,
+  DeliveryLiveSnapshot,
+  TmuxPlace,
+} from "../../api/types";
+import { applyRevs } from "../delivery/lib/applyDelta";
 import {
   AgentRegistryViews,
+  agentStatesQuery,
+  namesValues,
   useAgentRegistry,
   useAgentRows,
   useAgentSeen,
@@ -293,6 +306,197 @@ test("a full-list seen reader subscribes while mounted and unsubscribes when it 
       })
     );
     expect(view.fullRoute).not.toHaveBeenCalled();
+  } finally {
+    view.end();
+  }
+});
+
+/** The list frames Dispatch sent the page's sockets since `listFrames` began recording them. */
+interface ListFrames {
+  /** Each snapshot and delta of `sub`, in order. */
+  of(sub: string): (DeliveryLiveSnapshot | DeliveryLiveDelta)[];
+  restore(): void;
+}
+
+/** Records what Dispatch sends every socket the page opens from now on, the one a reconnect or
+ *  an idle socket's replacement opens too. */
+function listFrames(): ListFrames {
+  const spied = spyOn(FakeLiveSocket.prototype, "receive");
+  return {
+    of: (sub) =>
+      spied.mock.calls
+        .map(([frame]) => frame)
+        .filter(
+          (frame): frame is DeliveryLiveSnapshot | DeliveryLiveDelta =>
+            (frame.type === "snapshot" || frame.type === "delta") && frame.sub === sub
+        ),
+    restore: () => spied.mockRestore(),
+  };
+}
+
+/** The chunk read of the sessions `sessions` names, which their scoped view is projected into. */
+function chunkRead(client: QueryClient, sessions: readonly string[]) {
+  return client.getQueryData<AgentStateRow[]>(agentStatesQuery(namesValues({ sessions })).queryKey);
+}
+
+// While a view of every session supplies the page's names, the chunks' scoped views are let go,
+// and when it closes each resumes with the cursor it held, so Dispatch answers one delta of what
+// changed meanwhile (dispatch://INFRA-7334/comment/6bd2e6bd-fe08-4960-a2e1-4b0708c3d75c).
+test("a scoped view a full-list reader paused resumes with its cursor and one delta when it closes", async () => {
+  const view = page([session("s-1"), session("s-2")]);
+  view.views.agents.hold();
+  let frames: ListFrames | undefined;
+  try {
+    await view.show(<Reader ids={["s-1"]} />);
+    await waitFor(() => expect(view.views.agents.subscribes()).toHaveLength(1));
+    const socket = view.views.sockets.latest();
+    const sent = listFrames();
+    frames = sent;
+    await view.views.agents.release();
+    await waitFor(() => expect(reading().titles).toEqual(["Title of s-1"]));
+    // A cursor past the snapshot: one delta renames the session.
+    await view.views.agents.send([session("s-1", { title: "Planner" }), session("s-2")]);
+    await waitFor(() => expect(reading().titles).toEqual(["Planner"]));
+    const scoped = view.views.agents.subscribes()[0];
+    const [snapshot, delta] = sent.of(scoped.sub);
+    if (snapshot?.type !== "snapshot" || delta?.type !== "delta") {
+      throw new Error("the scoped view took no snapshot and delta");
+    }
+    const held = { seq: delta.seq, revs: applyRevs(snapshot.revs, delta.revs) };
+
+    // A full-list reader opens: names read from it at once, and the scoped view is let go.
+    await view.show(
+      <>
+        <Reader ids={["s-1"]} />
+        <FullReader />
+      </>
+    );
+    await waitFor(() =>
+      expect(socket.unsubscribes()).toContainEqual({ type: "unsubscribe", sub: scoped.sub })
+    );
+    // The session is renamed while the scoped view is paused: the full view's name is the one read.
+    await view.views.agents.send([session("s-1", { title: "Planner renamed" }), session("s-2")]);
+    await waitFor(() => expect(reading().titles).toEqual(["Planner renamed"]));
+
+    // The full-list reader closes: the scoped view resumes from the cursor it held, and the one
+    // delta that answers it brings its rows to the rename.
+    await view.show(<Reader ids={["s-1"]} />);
+    await waitFor(() => expect(view.views.agents.subscribes()).toHaveLength(3));
+    const resumed = view.views.agents.subscribes()[2];
+    expect(resumed.view).toEqual({ kind: "agents", query: "id=s-1" });
+    expect(resumed.resume).toEqual(held);
+    await waitFor(() => expect(sent.of(resumed.sub)).toHaveLength(1));
+    expect(sent.of(resumed.sub)[0]?.type).toBe("delta");
+    await waitFor(() =>
+      expect(chunkRead(view.client, ["s-1"])?.[0]?.title).toBe("Planner renamed")
+    );
+    expect(reading().titles).toEqual(["Planner renamed"]);
+    expect(view.fullRoute).not.toHaveBeenCalled();
+    expect(view.statesRoute).not.toHaveBeenCalled();
+  } finally {
+    frames?.restore();
+    view.end();
+  }
+});
+
+// A route change whose readers mount after the last ones went: the old chunk's view is let go
+// with nothing holding it, and the chunk at its place on the next page resumes from the cursor it
+// left, so Dispatch answers one delta that takes the old names' rows out.
+test("a chunk let go with no reader resumes its cursor as the next route's readers mount, 6 to 2", async () => {
+  const ids = ["s-1", "s-2", "s-3", "s-4", "s-5", "s-6"];
+  const view = page(ids.map((id) => session(id)));
+  view.views.agents.hold();
+  let frames: ListFrames | undefined;
+  try {
+    await view.show(<Reader ids={ids.slice(0, 3)} />);
+    await waitFor(() => expect(view.views.agents.subscribes()).toHaveLength(1));
+    const socket = view.views.sockets.latest();
+    const sent = listFrames();
+    frames = sent;
+    await view.views.agents.release();
+    await waitFor(() => expect(reading().states).toEqual(["running", "running", "running"]));
+    // 3 to 6: the chunk's next set takes the view over, and one delta answers it.
+    await view.show(<Reader ids={ids} />);
+    await waitFor(() => expect(reading().states).toEqual(ids.map(() => "running")));
+    const [three, six] = view.views.agents.subscribes();
+    const [snapshot] = sent.of(three.sub);
+    const [delta] = sent.of(six.sub);
+    if (snapshot?.type !== "snapshot" || delta?.type !== "delta") {
+      throw new Error("the chunk took no snapshot and then no delta");
+    }
+    const held = { seq: delta.seq, revs: applyRevs(snapshot.revs, delta.revs) };
+
+    // Every reader goes, and with them the chunk's view, before the route changes.
+    await view.show(null);
+    await waitFor(() =>
+      expect(socket.unsubscribes()).toContainEqual({ type: "unsubscribe", sub: six.sub })
+    );
+    await view.route("/next");
+    // The next page draws two of the old names: its chunk resumes the six's cursor.
+    await view.show(<Reader ids={["s-1", "s-2"]} />);
+    await waitFor(() => expect(view.views.agents.subscribes()).toHaveLength(3));
+    const two = view.views.agents.subscribes()[2];
+    expect(two.view).toEqual({ kind: "agents", query: "id=s-1&id=s-2" });
+    expect(two.resume).toEqual(held);
+    await waitFor(() => expect(sent.of(two.sub)).toHaveLength(1));
+    const answer = sent.of(two.sub)[0];
+    if (answer?.type !== "delta") throw new Error("the resumed chunk was answered with no delta");
+    expect([...(answer.items.agents?.remove ?? [])].sort()).toEqual(["s-3", "s-4", "s-5", "s-6"]);
+    await waitFor(() =>
+      expect(chunkRead(view.client, ["s-1", "s-2"])?.map((row) => row.session_id)).toEqual([
+        "s-1",
+        "s-2",
+      ])
+    );
+    expect(reading().states).toEqual(["running", "running"]);
+
+    // A late frame of the six's subscription changes nothing.
+    await act(async () =>
+      view.views.sockets.latest().receive({
+        type: "delta",
+        sub: six.sub,
+        seq: "3",
+        changed_at: null,
+        items: { agents: { upsert: [], remove: ["s-1"] } },
+        maps: {},
+        counts: {},
+        set: {},
+        revs: {},
+      })
+    );
+    expect(reading().states).toEqual(["running", "running"]);
+    expect(view.fullRoute).not.toHaveBeenCalled();
+    expect(view.statesRoute).not.toHaveBeenCalled();
+  } finally {
+    frames?.restore();
+    view.end();
+  }
+});
+
+// A sign-out removes every query but who is signed in (a clear removes them all): a cursor a slot
+// kept goes with the read its rows are projected into, so the next reader's view starts from a
+// snapshot of its own rows rather than resuming the last reader's.
+test("a sign-out's removal of every query drops a kept cursor, so the next view starts from a snapshot", async () => {
+  const view = page([session("s-1")]);
+  try {
+    await view.show(<Reader ids={["s-1"]} />);
+    await waitFor(() => expect(reading().states).toEqual(["running"]));
+    const first = view.views.agents.subscribes()[0];
+    await view.show(null);
+    await waitFor(() =>
+      expect(view.views.sockets.latest().unsubscribes()).toContainEqual({
+        type: "unsubscribe",
+        sub: first.sub,
+      })
+    );
+    act(() => {
+      view.client.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+    });
+    await view.show(<Reader ids={["s-1"]} />);
+    await waitFor(() => expect(view.views.agents.subscribes()).toHaveLength(2));
+    expect(view.views.agents.subscribes()[1]).not.toHaveProperty("resume");
+    await waitFor(() => expect(reading().states).toEqual(["running"]));
+    expect(view.statesRoute).not.toHaveBeenCalled();
   } finally {
     view.end();
   }

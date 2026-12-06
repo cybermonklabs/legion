@@ -40,7 +40,9 @@ import { roleHolders } from "./role-holders";
  * last one's over with a resume of the rows it holds, so Dispatch answers one delta: the rows that
  * came or changed, and the ids of the rows that left (`LiveSocket.subscribeList`'s `slot`). The
  * shell holds every chunk's view while a states reader is mounted (`AgentRegistryViews`); a reader
- * mounted where nothing holds them takes its chunks' first answers alone.
+ * mounted where nothing holds them takes its chunks' first answers alone. A chunk's view let go
+ * with nothing holding it - a route change whose readers mount after the last ones went - leaves
+ * its place its cursor, and the view at that place resumes from it, again with one delta.
  *
  * A reader of every session - the Agents page, the machines' pages, the pickers, the compose
  * dialogs and the broadcast page - holds the view of every session while it is open: with `seen`
@@ -48,8 +50,10 @@ import { roleHolders } from "./role-holders";
  * are joined into the full rows of `GET /api/v1/agents` (`useAgentRows`), and else without it, as
  * the state rows alone (`useAgentStateRows`). An agent's conversation page holds a scoped view of
  * its session with `seen` (`useAgentSeen`).
- * While a full-list view is open, names can also use its answer immediately, as before the
- * cutover. A seeded draft can then choose its delivery mode before its naming debounce settles.
+ * While a full-list view is open, names use its answer immediately, as before the cutover, so a
+ * seeded draft can choose its delivery mode before its naming debounce settles; the chunks' views
+ * are let go meanwhile, and each resumes with the cursor it left when the full-list view closes,
+ * so Dispatch answers one delta of what changed (dispatch://INFRA-7334/comment/6bd2e6bd-fe08-4960-a2e1-4b0708c3d75c).
  *
  * A view whose access rule withheld a session of its scope says so (`complete` false), and a
  * session it does not list then reads `unknown`, never not running. A view whose listener did not
@@ -888,7 +892,8 @@ function useRegistryNaming(
 }
 
 /** Which view of every session a reader on the page holds open, if any - the one with `seen`
- *  first. While one is, names read from it, and the chunks' views wait. */
+ *  first. While one is, names read from it, and the chunks' views are let go, to resume with
+ *  their cursors when it closes (`LiveSocket.subscribeList`'s `slot`). */
 function useOpenFullList(page: RegistryPage): "seen" | "states" | undefined {
   const seen = useSyncExternalStore(page.fullSeen.subscribe, page.fullSeen.any, page.fullSeen.any);
   const states = useSyncExternalStore(
@@ -1293,7 +1298,8 @@ export function AgentRegistryViews(): null {
   const full = useOpenFullList(page);
   const scoped = states && full === undefined;
   // Only an observer holds a view, a disabled one too, so a page with no states reader observes
-  // none, and a page whose names an open view of every session answers holds no chunk's view.
+  // none, and a page whose names an open view of every session answers holds no chunk's view:
+  // the socket keeps each chunk's cursor by its slot, and the view resumes from it once held again.
   useQueries({
     queries: scoped
       ? chunks.flatMap((chunk) => {

@@ -7,8 +7,10 @@
 // or Inbox (`subscribeList`, INFRA-7334) - is answered in the same frames under a key of its own,
 // and each frame is handed to its kind's projection (`api/live-list-projection.ts`), which writes
 // the read the view replaces. A scoped `agents` view whose set changed moves to the new set with a
-// resume of the rows it holds, under a sub of its own (`subscribeList`'s `slot`). The event feed
-// (`subscribeEvents`) and each agent live view
+// resume of the rows it holds, under a sub of its own (`subscribeList`'s `slot`), and one let go
+// while nothing holds it - a view of every session names the page's sessions meanwhile - resumes
+// from the cursor it left when it is held again. The event feed (`subscribeEvents`) and each
+// agent live view
 // (`subscribeAgent`) ride the same socket with handlers of their own. Nothing here reads on a
 // timer: a lost socket reconnects and resumes every subscription, a delivery or list view from the
 // last frame it applied with the revisions it holds and the event feed from the last event it
@@ -240,7 +242,8 @@ export interface LiveSocket {
    *  subscription of another key - a scoped `agents` view whose set changed (INFRA-7334,
    *  decision 15) - the new one takes over its `seq`, its revisions and its body: it is sent with
    *  that resume, the old one is unsubscribed after it, and each frame of the old one that comes
-   *  later is dropped; it resolves with the body the resume's delta leaves. */
+   *  later is dropped; it resolves with the body the resume's delta leaves. Where the slot holds
+   *  no subscription, the one let go there last left its cursor, and the new one resumes from it. */
   subscribeList(
     queryKey: QueryKey,
     view: LiveListView,
@@ -334,9 +337,21 @@ interface ListSubscription {
   /** The place of a scoped `agents` view among the page's chunks, which a subscription of the
    *  chunk's next set takes over (`subscribeList`'s `slot`); undefined for every other view. */
   readonly slot: string | undefined;
-  /** The body of the subscription it took over, which its resume's delta applies to before its
-   *  key holds a body of its own; undefined once that delta lands, or where it took none over. */
+  /** The body of the subscription it took over, or of the cursor it resumed from (`ParkedList`),
+   *  which its resume's delta applies to before its key holds a body of its own; undefined once
+   *  that delta lands, or where it resumed nothing. */
   resumeBody: DeliveryLiveBody | undefined;
+}
+
+/** What a slot's list subscription held when its last observer let it go with none taking it
+ *  over: the seq of its last frame, its revisions and the body they describe, which the slot's next
+ *  subscription resumes from, and the hash of the read that body is projected into, whose removal
+ *  from the cache (a sign-out, a clear) drops it. */
+interface ParkedList {
+  readonly seq: string;
+  readonly revs: DeliveryLiveRevs;
+  readonly body: DeliveryLiveBody;
+  readonly readHash: string;
 }
 
 type Subscription =
@@ -410,6 +425,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   // this task: a subscription of the slot's next set takes one over before it is let go.
   const slots = new Map<string, ListSubscription>();
   const leaving = new Set<ListSubscription>();
+  // The cursor a slot's subscription left when its last observer let it go with none taking it
+  // over - a view of every session names the page's sessions meanwhile, or a route change's
+  // readers mount after the last ones went - so the slot's next subscription resumes the rows it
+  // held, and Dispatch answers one delta of what changed. One per slot, so as many as the page's
+  // chunks; gone with the socket, or once the read its rows are projected into leaves the cache.
+  const parked = new Map<string, ParkedList>();
 
   const update = (next: Partial<LiveSocketState>) => {
     current = { ...current, ...next };
@@ -1014,6 +1035,24 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     }
   };
 
+  /** Keeps the cursor `sub` holds as its slot's, for the slot's next subscription, where it is the
+   *  slot's subscription still: its last frame's seq, its revisions and the body they describe,
+   *  with the read that body is projected into. One with no snapshot yet leaves none. */
+  const park = (sub: ListSubscription) => {
+    if (sub.slot === undefined || slots.get(sub.slot) !== sub) return;
+    const body = queryClient.getQueryData<DeliveryLiveBody>(sub.queryKey) ?? sub.resumeBody;
+    if (sub.seq === null || sub.revs === null || body === undefined) {
+      parked.delete(sub.slot);
+      return;
+    }
+    parked.set(sub.slot, {
+      seq: sub.seq,
+      revs: sub.revs,
+      body,
+      readHash: sub.handlers.readHash,
+    });
+  };
+
   /** Drops `sub`, telling Dispatch when `unsubscribe`; a second call does nothing. */
   const remove = (sub: Subscription, unsubscribe: boolean) => {
     if (subs.get(sub.id) !== sub) return;
@@ -1058,6 +1097,14 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       if (sub?.kind === "list") leaving.delete(sub);
       return;
     }
+    if (event.type === "removed" && cache.get(event.query.queryHash) === undefined) {
+      // The read a kept cursor's rows are projected into left the cache - a sign-out's removal of
+      // every query, a clear, its collection - so the rows it described are no longer the page's,
+      // and no later subscription resumes from them, whoever reads next.
+      for (const [slot, kept] of parked) {
+        if (kept.readHash === event.query.queryHash) parked.delete(slot);
+      }
+    }
     if (event.type !== "observerRemoved" && event.type !== "removed") return;
     // gcTime 0 can collect the query a render built before its observer subscribes; subscribing
     // then builds a second query under the same hash, and the first still reports its own removal
@@ -1074,10 +1121,15 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     if (sub === undefined) return;
     if (event.type === "observerRemoved" && sub.kind === "list") {
       // Keep a list through a same-task observer hand-off. Its next observer can reuse the fresh
-      // query without fetching; a changed chunk can instead take its slot over with a resume.
+      // query without fetching; a changed chunk can instead take its slot over with a resume. One
+      // let go with no successor leaves its slot its cursor (`park`), which the slot's next
+      // subscription resumes from: a view of every session that names the page's sessions
+      // meanwhile, or a route change whose readers mount after the last ones went.
       leaving.add(sub);
       queueMicrotask(() => {
-        if (leaving.delete(sub)) remove(sub, true);
+        if (!leaving.delete(sub)) return;
+        park(sub);
+        remove(sub, true);
       });
     } else {
       remove(sub, true);
@@ -1116,13 +1168,18 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       const previous = byHash.get(hash);
       if (previous !== undefined) remove(previous, true);
       // The slot's subscription of the set before, whose rows this one resumes where it holds a
-      // body; one with none yet is only let go.
+      // body; one with none yet is only let go. Where the slot holds none, the cursor the last one
+      // there left when it was let go.
       const from = slot === undefined ? undefined : slots.get(slot);
+      const kept = from === undefined && slot !== undefined ? parked.get(slot) : undefined;
+      if (slot !== undefined) parked.delete(slot);
       const resumeBody =
         from === undefined
-          ? undefined
+          ? kept?.body
           : (queryClient.getQueryData<DeliveryLiveBody>(from.queryKey) ?? from.resumeBody);
-      const resumes = from?.seq != null && from.revs !== null && resumeBody !== undefined;
+      const seq = from === undefined ? (kept?.seq ?? null) : from.seq;
+      const revs = from === undefined ? (kept?.revs ?? null) : from.revs;
+      const resumes = seq !== null && revs !== null && resumeBody !== undefined;
       const pending = Promise.withResolvers<DeliveryLiveBody>();
       const sub: ListSubscription = {
         kind: "list",
@@ -1133,8 +1190,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         queryKey,
         refused: false,
         resumeBody: resumes ? resumeBody : undefined,
-        revs: resumes ? from.revs : null,
-        seq: resumes ? from.seq : null,
+        revs: resumes ? revs : null,
+        seq: resumes ? seq : null,
         slot,
         view,
         // One the tab subscribes once it has let its list views go waits for the tab to show.
@@ -1190,6 +1247,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       if (heldLists) listsChanged();
       byHash.clear();
       slots.clear();
+      parked.clear();
       leaving.clear();
       shutDown();
     },
