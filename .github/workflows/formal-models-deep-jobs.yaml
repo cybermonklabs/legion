@@ -60,11 +60,21 @@ jobs:
           COMPUTE_CLASS: ${{ vars.FORMAL_MODELS_DEEP_COMPUTE_CLASS }}
           JOB_SERVICE_ACCOUNT: ${{ vars.FORMAL_MODELS_DEEP_JOB_SERVICE_ACCOUNT }}
           CHECKPOINT_BUCKET: ${{ vars.FORMAL_MODELS_DEEP_CHECKPOINT_BUCKET }}
-          EPHEMERAL_STORAGE: ${{ vars.FORMAL_MODELS_DEEP_EPHEMERAL_STORAGE }}
           MODEL: ${{ inputs.model }}
           COMMIT: ${{ inputs.commit }}
           ROW: ${{ inputs.row }}
         run: |
+          # The measured scratch quantity is committed, not a deployment value
+          # (tests/models/README.md, "Scheduled deep Jobs").
+          storage=tools/models/deep-storage.json
+          if [[ ! -f $storage ]]; then
+            echo "::error file=$storage::$storage is missing, so the deep Jobs have no measured ephemeral-storage quantity. Commit it as tests/models/README.md (\"Scheduled deep Jobs\") describes. This run submitted no Job." >&2
+            exit 1
+          fi
+          if ! ephemeral_storage=$(jq -ser 'if length == 1 then .[0].ephemeralStorage else empty end | strings | select(. != "")' "$storage"); then
+            echo "::error file=$storage::$storage is not one JSON object with a non-empty string ephemeralStorage, so the deep Jobs have no measured ephemeral-storage quantity. This run submitted no Job." >&2
+            exit 1
+          fi
           args=(
             --mode "$MODE"
             --provider "$PROVIDER"
@@ -77,7 +87,7 @@ jobs:
             --job-service-account "$JOB_SERVICE_ACCOUNT"
             --checkpoint-bucket "$CHECKPOINT_BUCKET"
             --checkpoint-mount-option implicit-dirs
-            --ephemeral-storage "$EPHEMERAL_STORAGE"
+            --ephemeral-storage "$ephemeral_storage"
             --summary "$GITHUB_STEP_SUMMARY"
           )
           if [[ -n "$MODEL" ]]; then args+=(--model "$MODEL"); fi

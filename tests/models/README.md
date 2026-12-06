@@ -577,7 +577,8 @@ Who submits each Job, and when, is not the runner's: it starts no controller or 
 
 `models deep-jobs` submits and reconciles deep exhaustive Quint rows that do not run input families.
 It reuses the row Jobs above, with a required compute class, Job service account, ephemeral-storage request and checkpoint bucket, and no runtime class.
-Deployment values are required runtime flags; the command refuses missing or empty required values before any network request.
+Each required value is a runtime flag, and the command refuses a missing or empty one before any network request.
+The scheduled workflow below takes the ephemeral-storage quantity from a committed measurement and every other required value from the deployment.
 For example, in a GitHub Actions job with `permissions: id-token: write`:
 
 ```sh
@@ -631,11 +632,34 @@ The command prints every row's state, optionally appends a Markdown summary, and
 `.github/workflows/formal-models-deep-jobs.yaml` runs enrollment daily at `05:17` UTC and reconciliation hourly at minute `47`, with one serialized submitter job.
 Its manual inputs select the mode, model, commit and row.
 The job itself requests its GitHub OIDC token, exchanges it through Google STS and IAM Credentials with both cloud-platform and userinfo.email scopes, discovers the cluster endpoint and CA, and calls only the Jobs and read-only object APIs.
+The deployment's identity must admit only a token whose `workflow_ref` names this file at `refs/heads/main` and whose `job_workflow_ref` is the same, so a run on another ref, or a call from another workflow, gets no Google credential.
 It reads no pod or log, writes no bucket object, uses no stored secret, and saves no cache.
 The workflow selects no GitHub Environment.
-Its required repository-level Actions variables are `FORMAL_MODELS_DEEP_WIF_PROVIDER`, `FORMAL_MODELS_DEEP_SERVICE_ACCOUNT`, `FORMAL_MODELS_DEEP_MANAGER_PROJECT`, `FORMAL_MODELS_DEEP_MANAGER_LOCATION`, `FORMAL_MODELS_DEEP_MANAGER_CLUSTER`, `FORMAL_MODELS_DEEP_NAMESPACE`, `FORMAL_MODELS_DEEP_COMPUTE_CLASS`, `FORMAL_MODELS_DEEP_JOB_SERVICE_ACCOUNT`, `FORMAL_MODELS_DEEP_CHECKPOINT_BUCKET` and `FORMAL_MODELS_DEEP_EPHEMERAL_STORAGE`.
+Its nine required repository-level Actions variables are `FORMAL_MODELS_DEEP_WIF_PROVIDER`, `FORMAL_MODELS_DEEP_SERVICE_ACCOUNT`, `FORMAL_MODELS_DEEP_MANAGER_PROJECT`, `FORMAL_MODELS_DEEP_MANAGER_LOCATION`, `FORMAL_MODELS_DEEP_MANAGER_CLUSTER`, `FORMAL_MODELS_DEEP_NAMESPACE`, `FORMAL_MODELS_DEEP_COMPUTE_CLASS`, `FORMAL_MODELS_DEEP_JOB_SERVICE_ACCOUNT` and `FORMAL_MODELS_DEEP_CHECKPOINT_BUCKET`.
+No variable holds the ephemeral-storage quantity.
 No bucket prefix variable is required; a caller may supply a public literal with the CLI flag.
-These lifecycle rules and offline tests are not evidence that a live identity exchange or proof Job has succeeded.
+
+The workflow reads the ephemeral-storage quantity from `tools/models/deep-storage.json`, committed beside the runner, and passes it to `deep-jobs --ephemeral-storage`.
+The file is one JSON object, and its field names are case-sensitive:
+
+| Field | Meaning |
+| --- | --- |
+| `ephemeralStorage` | The Kubernetes quantity that each scheduled proof container requests and is limited to, as a non-empty string. |
+| `measurement.query` | The query that read the peak scratch use, as a string. |
+| `measurement.jobs` | The names of the completed Jobs whose scratch use the query read, as an array of strings. |
+| `measurement.peakBytes` | The largest scratch use that the query returned for those Jobs, as a whole number of bytes. |
+| `measurement.margin` | The margin that `ephemeralStorage` adds to `measurement.peakBytes`, as a string. |
+
+Before it builds the command or requests an OIDC token, the workflow checks only that the file exists and is one JSON object whose `ephemeralStorage` is a non-empty string.
+If the file is missing or fails that check, the workflow names the file and the missing measured quantity, exits `1` and submits no Job.
+The workflow checks neither the quantity's form nor its measurement.
+The command puts the quantity unchanged in each proof container's request and limit, and a reviewer checks the quantity against its measurement.
+The file is committed only with a peak measured on completed Jobs.
+A zero quantity or a fixture value is no measurement.
+While the file is absent, every run of the workflow fails at that check.
+
+These lifecycle rules and offline tests are not evidence that a live identity exchange, Job submission or continuation has succeeded.
+No live submission or continuation by this workflow has been observed.
 
 
 ## Add a model
