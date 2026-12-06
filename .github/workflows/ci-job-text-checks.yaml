@@ -33,6 +33,9 @@ name: CI job text-checks
 # jobs; the product lanes leave them out of their own runs, so each test runs once per run of the
 # router. The exclusive loadtest sampler row runs here too: it needs no measured service, and
 # this job starts no Postgres and supplies no service URL, as its no-test-services proof requires.
+# So do the Dispatch store rig's two CPU-quota rows (storetest_quota_test), exclusive, no-service
+# and outside the sandbox: each runs a child under a CPU quota that the runner's own systemd sets,
+# which linux-sandbox cannot reach, and the race build compiles neither.
 #
 # packages/envoy/infra is bound in the root go.work beside packages/daemon, packages/envoy and
 # tools, so all three modules' text checks run from the root workspace.
@@ -102,6 +105,7 @@ jobs:
         //packages/daemon/internal/supervise:supervise_table_pins_test
         //packages/daemon/internal/api:api_census_test
         //packages/envoy/loadtest:loadtest_alone_test
+        //packages/envoy/internal/dispatch/store/storetest:storetest_quota_test
         //.github/ci/jobs:text-checks_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -144,7 +148,8 @@ jobs:
           git update-ref refs/remotes/origin/main "$base"
       # Runs the reached targets of internal/textcheck (envoy, envoy/infra, daemon), tools/...,
       # the Dispatch API's static source guards, the supervise table's two pure pins, and the
-      # whole-tree tests the header names, plus the exclusive no-service loadtest sampler row.
+      # whole-tree tests the header names, plus the exclusive no-service loadtest sampler row and
+      # the store rig's two CPU-quota rows.
       - name: Run the reached text checks with Bazel
         uses: ./.github/actions/bazel-test
         with:

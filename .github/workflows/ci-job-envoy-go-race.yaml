@@ -201,6 +201,7 @@ jobs:
         -//packages/envoy/internal/dispatch/store:all
         -//packages/envoy/internal/dispatch/delivery:delivery_alone_test
         -//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test
+        -//packages/envoy/internal/dispatch/store/storetest:storetest_quota_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
