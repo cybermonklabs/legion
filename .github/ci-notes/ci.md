@@ -1932,14 +1932,14 @@ The step must come before the generation step: the runner evaluates a step's `en
 step starts, so a generation step that ran first would read `steps.base.outputs.sha` unwritten and
 be handed no base. ci-router-outputs.test.sh holds the base the generation is handed on each
 event, a dispatch that names a migration-base among them, reading the generation's `env:` where
-the step starts (.github/scripts/ci_router_outputs.py evaluates each step there; its `--group-base`
-is a merge group event's own base_sha, apart from the base step's commit), and these copies of
-ci.yaml fail it: one whose generation step reads no `steps.base.outputs.sha`, one whose generation
-step reads the merge group event's own `base_sha` first, one whose generation step reads the pull
-request event's own `base.sha` first, one whose filter step takes no base on a merge group, one
-whose base step runs on no pull request, on no approval's run or on no merge group, one whose base
-step runs on a dispatch of main, one whose base step hands the script no `MIGRATION_BASE`, and one
-whose base step comes after the generation step.
+the step starts (.github/scripts/ci_router_outputs.py evaluates each step there; its
+`--group-base` is a merge group event's own base_sha, apart from the base step's commit), and these
+copies of ci.yaml fail it: one whose generation step reads no `steps.base.outputs.sha`, one whose
+generation step reads the merge group event's own `base_sha` first, one whose generation step
+reads the pull request event's own `base.sha` first, one whose filter step takes no base on a merge
+group, one whose base step runs on no pull request, on no approval's run or on no merge group, one
+whose base step runs on a dispatch of main, one whose base step hands the script no
+`MIGRATION_BASE`, and one whose base step comes after the generation step.
 
 ## A dispatch that names a previous build runs the two-build job alone
 
@@ -3025,8 +3025,8 @@ On a dispatched run of a branch the step gets `ref: <the run's commit>` and, as 
 commit its `migration-base` input names, or `main` when it names none. Handed a full forty-digit
 sha as `base`, paths-filter diffs `<base>..<commit>`, the two trees, with the base the base step
 already fetched, and fetches no history (dorny/paths-filter v4.0.3, src/main.ts
-getChangedFilesFromGit's isBaseSha branch and src/git.ts getChanges), as a merge group's
-base_sha..head_sha is diffed: named as the branch's merge base with main, that is the diff
+getChangedFilesFromGit's isBaseSha branch and src/git.ts getChanges), as a merge group's diff of
+main's commit under it to its head_sha is: named as the branch's merge base with main, that is the diff
 `main...<commit>` gives, and any other commit also lists what main changed between it and the
 merge base. Handed `main`, paths-filter diffs `main...<commit>`: it reads main as
 refs/remotes/origin/main, which the merge base step fetched with enough of both histories for git
@@ -3294,8 +3294,7 @@ its name, `envoy-go-build / envoy-go-build`, beside the new `envoy-go-build / da
 
 ## Dispatch reaches Envoy through public packages
 
-The go-notices job's step "Dispatch reaches Envoy through public packages"
-(#the-go-notices-job-beside-lint) runs golangci-lint from
+The go-notices job's step "Dispatch reaches Envoy through public packages" runs golangci-lint from
 packages/envoy over `./internal/dispatch/...` and `./cmd/dispatch/...`, Dispatch's server (the
 second pattern does not reach cmd/dispatch-seed), with the configuration
 `packages/envoy/.golangci-boundaries.yml`. Its depguard rule refuses an import of a package under
@@ -3304,8 +3303,7 @@ forbidigo rule a use of the bus client's raw NATS handles: the methods `JS` and 
 the field `Conn` of bus.Client, which return the connection or the JetStream context, and its
 methods `AddReconnectHook` and `ConfirmMarkedBy`, which hand the connection to the callback they
 take. Neither reads a test file. The step has no `continue-on-error`, so a new such import or use
-fails the go-notices job, which reports ci-ok for lint, and with it ci-ok, on the pull request and
-in the merge group: Dispatch
+fails the go-notices job, and with it ci-ok, on the pull request and in the merge group: Dispatch
 reaches Envoy only through its public packages. A file that has such an import or handle is
 excluded there by its path and by a `text:` that names only the packages it imports or the
 handles it uses, one rule per linter, with a comment naming the issue that removes them: a new
@@ -3329,14 +3327,11 @@ step reads only Dispatch's server, the `path-except` rule matches no finding, an
 `run.tests` is false neither does the `path` rule, so golangci-lint warns that each is unused;
 those warnings name no stale exclusion.
 
-It is a step of the go-notices job, not a job of its own. A lint check runs on every pull request
-and in every merge group whatever its job's time
-(.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and the
-go-notices job, which ci.yaml's job lint calls, already runs on both with Go set up and the
-go-notices restore, so the step adds no job, no runner allocation and no queue wait, and repeats no
-checkout or setup. It runs there and not in the job lint, beside the notices step whose condition
-and restore it shares, so it does not lengthen `lint / lint`, which sets an unlabelled pull
-request's longest chain of jobs (#the-go-notices-job-beside-lint).
+It is a step of the go-notices job, beside the notices step whose condition and cache it shares,
+not a job of its own. A lint check runs on every pull request and in every merge group whatever its
+job's time (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue),
+and the go-notices job already runs on both with Go set up and that cache restored, so the step
+adds no job, no runner allocation and no queue wait, and repeats no checkout or setup.
 
 It runs under the notices step's condition: when the go_notices filter matched, which it does for
 every Go and module file of the repository, or when `changes` did not succeed. A change with no Go
@@ -3351,12 +3346,10 @@ The step reads golangci-lint's version from `tools/quality/internal/tools/golang
 the pin the quality report installs, so the repository keeps one pin, and fails with an `::error`
 on that file when it finds no such line. `go install` of a package at a version builds it with the
 Go setup-go installed, in module mode outside the workspace, so it reads no file of this
-repository. It installs into `$RUNNER_TEMP/quality-cache/golangci-lint-<version>`, the directory
-the quality report runs that version from, under its cache
-(`tools/quality/internal/run/env.go#DefaultCache`). The report runs in the job lint, on another
-runner, and installs golangci-lint only where no binary is there
-(`tools/quality/internal/tools/golangci.go#golangciInstall`), so a pull-request run that selects
-this step builds golangci-lint twice, once in each job, side by side.
+repository. It installs into `$RUNNER_TEMP/quality-cache/golangci-lint-<version>`, the directory the
+quality report runs that version from (`tools/quality/internal/run/env.go#DefaultCache`), but the
+report runs in the job lint, on another runner, so a pull-request run builds golangci-lint once in
+each of the two jobs.
 
 Rule 4 of .github/scripts/check-ci-filters.sh needs a Run of a gate on the job to claim each go
 command a step starts. The version read, the install and the run are outside the simple form, so

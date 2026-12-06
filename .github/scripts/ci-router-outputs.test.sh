@@ -754,7 +754,7 @@ generate_step_of() {
   shift
   "$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --generate-step "$@"
 }
-echo "case: the filter step diffs a dispatched branch's own commit with main, or with the migration-base it names, and a merge group's head with main, and reads a pull request's own event"
+echo "case: the filter step diffs a dispatched branch's own commit with main or with the migration-base it names, and a merge group's head with main, and reads a pull request's own event"
 check "a dispatch of a branch: base main, ref its commit" \
   "$(is "$(filter_step --event workflow_dispatch --ref refs/heads/feature --sha "$old")" "runs=true base=main ref=$old ")"
 check "a dispatch of a branch that names a migration-base: base that commit, which paths-filter diffs with no history fetched" \
@@ -1002,8 +1002,8 @@ check "a dispatch of a branch that names a migration-base then hands the generat
 
 echo "case: a filter step whose base is main on every dispatch fails the named-base case"
 broken=$(copy_with "$work/filter-base-main" ci.yaml \
-  "github.event_name == 'workflow_dispatch' && (inputs.migration-base || 'main') ||" \
-  "github.event_name == 'workflow_dispatch' && 'main' ||")
+  "base: \${{ github.event_name == 'workflow_dispatch' && (inputs.migration-base || 'main') || github.event_name == 'merge_group' && steps.base.outputs.sha || '' }}" \
+  "base: \${{ github.event_name == 'workflow_dispatch' && 'main' || github.event_name == 'merge_group' && steps.base.outputs.sha || '' }}")
 check "a dispatch of a branch that names a migration-base then diffs with main, fetching history to find the merge base" \
   "$(is "$(filter_step_of "$broken" --event workflow_dispatch --ref refs/heads/feature --sha "$old" --input migration-base="$named")" "runs=true base=main ref=$old ")"
 

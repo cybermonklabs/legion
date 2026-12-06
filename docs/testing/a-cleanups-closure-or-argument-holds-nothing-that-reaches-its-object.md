@@ -30,7 +30,7 @@ Set on the go command itself, `GODEBUG` makes the go tool run the detector too, 
 
 The race run prints the test binary's own output (gotestsum's standard-verbose format, over `go test -json`) and so carries a second check Go's detector does not make:
 the package's `TestMain` prints `docs: <built> services built, <alive> still alive after <duration>` once the tests have run, and the line after it names each test that built a service still alive at the end of the run.
-A service still alive fails the run, and the check then prints `TestMain check failed: docs: a service a test built is still alive after the tests` as well; the count line, which it prints on every run, carries no such mark ("A TestMain check marks its failure", below).
+A service still alive fails the run, and the check then prints `TestMain check failed: docs: a service a test built is still alive after the tests` as well; the count line, which it prints on every run, carries no such mark ([A TestMain check marks its failure](a-testmain-check-marks-its-failure.md#a-testmain-check-marks-its-failure)).
 A test that builds a `*Service` registers a cleanup that shuts it down, with `testcleanup.Add`.
 A service a test left running holds its rooms, and their documents, for the rest of the binary's run.
 A service that was shut down is still alive at the end of the run when a callback of one of its stopped timers holds it.

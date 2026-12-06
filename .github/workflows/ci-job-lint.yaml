@@ -1,8 +1,9 @@
 name: CI job lint
 
 # The steps of `.github/workflows/ci.yaml#lint` job, in a file of its own: most of them in the job
-# lint, the Go release notices and the legion release's version-path check in a job beside it
-# (go-notices, below), and the private-name check of the repository in a third (private-names).
+# lint, the Go release notices, the legion release's version-path check and the check that
+# Dispatch reaches Envoy through public packages in a job beside it (go-notices, below), and the
+# private-name check of the repository in a third (private-names).
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #

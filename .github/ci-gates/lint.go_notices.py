@@ -9,9 +9,8 @@
 # the notices step. The tools module's unit tests run in the text-checks job (text-checks.py), and
 # its integration tests in this job, behind a filter of their own (lint.quality_tools.py).
 #
-# The boundary step BOUNDARY_STEP, which the go-notices job holds after the notices step, runs under
-# the notices step's condition, so its gate is this filter too, and its go commands are claimed here,
-# cited at NOTICES_JOB of LINT_FILE as the notices step is: an exact entry, since its version read,
+# The go-notices job's boundary step BOUNDARY_STEP runs under the notices step's condition, so its gate
+# is this filter too, and its go commands are claimed here: an exact entry, since its version read,
 # install and run are outside the simple form. Its Run stands for what golangci-lint loads, a build
 # of Dispatch's server: its packages without their tests, which run.tests false leaves out, nothing
 # run. The gate reads the configuration and the pin file the step reads, so a change to either
@@ -23,7 +22,7 @@ GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
         (ENVOY, BOUNDARY_PACKAGES,
          f"golangci-lint run over {' '.join(BOUNDARY_PACKAGES)}, which loads and type-checks those packages "
          f"and everything they import, their tests aside ({BOUNDARY_CONFIG} sets run.tests to false)", {"mode": "build"}),
-    ], LINT_FILE),
+    ], workflow=LINT_FILE),
 ], reads=reads(
     (NOTICES_LOOPS, f"{at(NOTICES_JOB, NOTICES_STEP, LINT_FILE)} runs it; it holds the loops"),
     (NOTICES, f"{NOTICES_LOOPS} runs it once per release target"),

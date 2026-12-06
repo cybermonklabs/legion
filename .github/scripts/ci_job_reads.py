@@ -816,17 +816,16 @@ def legion_release_paths_runs():
     return out
 
 
-# The boundary step of lint's go-notices job (NOTICES_JOB, of LINT_FILE): golangci-lint, at the
-# version the quality report installs
+# The go-notices job's boundary step: golangci-lint, at the version the quality report installs
 # (`tools/quality/internal/tools/golangci.go#GolangciVersion`, the one pin), with the envoy
 # module's boundary configuration, over Dispatch's server
 # (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages). Its version read, its
 # install and its run are outside the simple form, so .github/ci-gates/lint.go_notices.py pins the
 # step whole. The install names a version, so go builds golangci-lint outside the workspace and
 # reads no file of this repository. It installs into the directory the quality report installs
-# that version into (`tools/quality/internal/tools/golangci.go#golangciInstall`); the report runs
-# in the job lint, on another runner, so it builds its own. The run loads BOUNDARY_PACKAGES
-# without their tests: BOUNDARY_CONFIG sets run.tests to false.
+# that version into (`tools/quality/internal/tools/golangci.go#golangciInstall`), but the report
+# runs in the job lint, on another runner, so each of the two jobs builds it. The run loads
+# BOUNDARY_PACKAGES without their tests: BOUNDARY_CONFIG sets run.tests to false.
 BOUNDARY_STEP = "Dispatch reaches Envoy through public packages"
 BOUNDARY_CONFIG = f"{ENVOY}/.golangci-boundaries.yml"
 GOLANGCI_PIN = "tools/quality/internal/tools/golangci.go"

@@ -254,3 +254,6 @@ variables:
   UPDATE_COMMAND_SURFACE:
     class: opt-out
     why: A person sets it to write the dispatch command surface's golden record again, and the test then writes it and returns before it compares; no job sets it, and envoy-client runs the comparison.
+  DISPATCH_DEFECTS_SERVER_BINARY:
+    class: opt-out
+    why: A person sets it to a built envoy-dispatch binary, such as the base release, so that the test boots that build in place of this head's; unset, the test boots this head's build, and envoy-go runs it so.
