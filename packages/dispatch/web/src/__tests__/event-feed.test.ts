@@ -300,6 +300,8 @@ const READS = {
     data: { edges: [], node: { id: "CORE-9", kind: "issue" } },
     key: ["references", "to", "dispatch://CORE-9"],
   },
+  // CORE-9's references tab, the read that lists what links into CORE-9's own content.
+  unrelatedReferencesTab: { key: ["issue", "CORE-9", "references"] },
   userState: { key: userStateQuery().queryKey },
 } satisfies Record<string, { data?: unknown; key: QueryKey }>;
 
@@ -963,6 +965,62 @@ const rules: Record<string, Rule> = {
     }),
     refreshes: ["unrelatedDetail", "unrelatedPanel"],
     spares: ["issuePanel", "parentPanel", "inbox"],
+  },
+  // `refs.CountedChanges` names an issue whose own content a write changed with `issue_key` equal
+  // to its key: its detail counts that content's backlinks and its references tab lists them, but
+  // its own panel lists only the edges into the issue itself, which the write left alone.
+  "an issue named only as the owner of changed content refreshes its count and its references, and not its own panel":
+    {
+      event: event("message.created", {
+        id: "message-2",
+        references_changed: [{ id: "CORE-9", issue_key: "CORE-9", kind: "issue" }],
+      }),
+      refreshes: ["unrelatedDetail", "unrelatedReferencesTab"],
+      spares: ["unrelatedPanel", "issuePanel"],
+    },
+  "an issue named directly refreshes its count, its references and its own panel": {
+    event: event("message.created", {
+      id: "message-2",
+      references_changed: [{ id: "CORE-9", kind: "issue" }],
+    }),
+    refreshes: ["unrelatedDetail", "unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["issuePanel"],
+  },
+  "an issue named directly beside a block of its own document refreshes its own panel too": {
+    event: event("message.created", {
+      id: "message-2",
+      references_changed: [
+        {
+          artifact_id: "artifact-9",
+          id: "CORE-9/spec#intro",
+          kind: "block",
+          ref: "dispatch://CORE-9/spec#b-intro",
+        },
+        { id: "CORE-9", kind: "issue" },
+      ],
+    }),
+    refreshes: ["unrelatedDetail", "unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["issuePanel"],
+  },
+  "an issue key that is not the issue's own is no owner's mark, and the issue's own panel refreshes":
+    {
+      event: event("message.created", {
+        id: "message-2",
+        references_changed: [{ id: "CORE-9", issue_key: "CORE-1", kind: "issue" }],
+      }),
+      refreshes: ["unrelatedDetail", "unrelatedReferencesTab", "unrelatedPanel"],
+      spares: ["issuePanel"],
+    },
+  "an unmarked entry of an issue beside its owner's mark refreshes the issue's own panel": {
+    event: event("message.created", {
+      id: "message-2",
+      references_changed: [
+        { id: "CORE-9", issue_key: "CORE-9", kind: "issue" },
+        { id: "CORE-9", kind: "issue" },
+      ],
+    }),
+    refreshes: ["unrelatedDetail", "unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["issuePanel"],
   },
   "a citation of an ask refreshes its reads, its Inbox row and its panel": {
     event: event("message.created", {

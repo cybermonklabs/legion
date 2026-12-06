@@ -17,6 +17,11 @@ body: |-
   The scheduler retains refresh debt during admission and requests.
   A person's read can promote a queued background read.
   Hidden tabs pause automatic reads without losing pending updates.
+
+  An event's `references_changed` marks an issue named only as the owner of content the write
+  changed with `issue_key` equal to the issue's key; an issue the write names itself stays unmarked.
+  The web app then refreshes that issue's count and references but not its own Referenced by panel,
+  which lists only the edges into the issue itself.
 time: 2026-12-05T13:45:00Z
 custom:
     Issue: pr7269

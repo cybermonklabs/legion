@@ -4083,14 +4083,21 @@ func NameReferenceChanges(payload map[string]any, changes ReferenceChanges) {
 
 // ChangedReference is a node whose inbound reference edges one write moved, addressed the way
 // the lists that carry its backlink count are keyed: an issue by key, an ask by id together
-// with the issue or document whose ask list holds its row. A document or file (kind "artifact")
-// is named by its uuid, the id its Referenced by panel's read reports for the node, and by Ref,
-// its dispatch:// address as refs.ArtifactRef spells it (the reference that panel is opened on);
-// Ref is empty for an artifact whose owner names no address. An artifact entry carries neither
-// IssueKey nor ArtifactID, which address an ask's row list. A block of a document (kind "block")
-// is named by its node id (`<document ref_key>#<block id>`, the id its graph read reports), by Ref,
-// its reference as refs.BlockRef spells it, and by ArtifactID, its document's uuid, whose panel
-// lists the edges at its blocks; a write names one whose inbound edges, or whose text, it moved.
+// with the issue or document whose ask list holds its row. IssueKey means one thing for each kind
+// that carries it: on an ask, the issue whose ask list holds the ask's row; on an issue, the owner's
+// mark, its own key, set where the write named the issue only as the owner of content it changed
+// (its document or a block of one, its ask or a part of one, its comment, its message or a block of
+// either) and not the issue itself, so a reader refreshes the issue's count and references but
+// not its own Referenced by panel, which lists only edges into the issue (refs.CountedChanges). An
+// issue entry with no IssueKey, or with another key, names the issue directly. A document or file
+// (kind "artifact") is named by its uuid, the id its Referenced by panel's read reports for the
+// node, and by Ref, its dispatch:// address as refs.ArtifactRef spells it (the reference that panel
+// is opened on); Ref is empty for an artifact whose owner names no address. An artifact entry
+// carries neither IssueKey nor ArtifactID, which address an ask's row list. A block of a document
+// (kind "block") is named by its node id (`<document ref_key>#<block id>`, the id its graph read
+// reports), by Ref, its reference as refs.BlockRef spells it, and by ArtifactID, its document's
+// uuid, whose panel lists the edges at its blocks; a write names one whose inbound edges, or whose
+// text, it moved.
 type ChangedReference struct {
 	Kind       string  `json:"kind"`
 	ID         string  `json:"id"`

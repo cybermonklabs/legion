@@ -3391,6 +3391,119 @@ describe("renderInbound pictures", () => {
   });
 });
 
+// Dispatch names an issue whose own content a write changed, and not the issue itself, with its own
+// key as the entry's `issue_key` (the owner's mark, `changedReferenceFields` in
+// `@legion/contracts`). The field was already allowed on every entry, so a released reader takes
+// the event as it took one without the mark: the same card, its pictures and its reply command.
+describe("renderInbound of a write that marks an issue as the owner of what it changed", () => {
+  const shot = "dispatch://DSP-1/artifact/shot-png@v1";
+  const chart = "dispatch://DSP-1/artifact/chart-png@v2";
+  const shown = `![picture 1](${shot})\n![picture 2](${chart})`;
+  const own = `notifications.agent.${reader}`;
+  const changes = (mark: boolean) => ({
+    references_changed: [
+      { kind: "ask", id: "ask-9", issue_key: "DSP-1" },
+      { kind: "issue", id: "DSP-1", ...(mark ? { issue_key: "DSP-1" } : {}) },
+    ],
+  });
+  const onOwnSubject = (raw: string) => JSON.stringify({ ...JSON.parse(raw), topic: own });
+  // What a reader is shown of a frame: the card, its pictures and its reply address; the frame
+  // itself, which the rendering also hands on, differs by the mark.
+  const cardOf = (raw: string) => {
+    const rendered = renderInbound(raw, reader, own);
+    return {
+      rendered,
+      shown: [rendered.content, rendered.pictures, rendered.delivery],
+      card: decode(rendered.content) as {
+        envoy: { reply_with?: unknown; dispatch: Record<string, unknown> };
+      },
+    };
+  };
+
+  test("a comment keeps its pictures, its reply command and its payload", () => {
+    const frame = (mark: boolean) =>
+      onOwnSubject(
+        dispatchEvent("comment.created", {
+          ...comment,
+          body: `Before and after:\n\n${shown}`,
+          ...changes(mark),
+        })
+      );
+    const { rendered, card } = cardOf(frame(true));
+    expect(rendered.pictures).toEqual([shot, chart]);
+    expect(card.envoy.reply_with).toEqual({
+      command: "dispatch comment --issue DSP-1 --body ... --reply-to comment-1",
+    });
+    expect(card.envoy.dispatch.payload).toMatchObject({ id: "comment-1" });
+    expect(cardOf(frame(true)).shown).toEqual(cardOf(frame(false)).shown);
+  });
+
+  test("an answer that names the reader keeps its pictures, its reply command in the ask's thread and its payload", () => {
+    const frame = (mark: boolean) =>
+      onOwnSubject(
+        dispatchEvent(
+          "ask.answered",
+          {
+            ...answeredAsk,
+            answer: {
+              ...answeredAsk.answer,
+              text: `Like this, [@Reader](dispatch://agent/${reader}):\n\n${shown}`,
+            },
+            named_targets: [`session:${reader}`],
+            ...changes(mark),
+          },
+          { kind: "user", id: "sami" }
+        )
+      );
+    const { rendered, card } = cardOf(frame(true));
+    expect(rendered.pictures).toEqual([shot, chart]);
+    expect(card.envoy.dispatch.named).toBe(`the answer names you (session:${reader})`);
+    expect(card.envoy.reply_with).toEqual({
+      command: "dispatch comment --issue DSP-1 --body ... --reply-to-ask ask-1",
+    });
+    expect(cardOf(frame(true)).shown).toEqual(cardOf(frame(false)).shown);
+  });
+
+  test("a targeted message keeps its pictures, its reply address and its payload", () => {
+    const messageID = "44444444-4444-4444-8444-444444444444";
+    const frame = (mark: boolean) =>
+      JSON.stringify(
+        envelope({
+          source: "dispatch",
+          topic: own,
+          payload: JSON.stringify({
+            event: {
+              id: 9,
+              issue_key: "DSP-1",
+              seq: 9,
+              type: "message.created",
+              actor: { kind: "user", id: "alice" },
+              notify: true,
+              created_at: "2026-10-04T10:00:00Z",
+              payload: {
+                id: messageID,
+                issue_key: "DSP-1",
+                author: { kind: "user", id: "alice" },
+                body: `Look:\n\n${shown}`,
+                target: `session:${reader}`,
+                in_reply_to: null,
+                broadcast_id: null,
+                created_at: "2026-10-04T10:00:00Z",
+                deliveries: [],
+                ...changes(mark),
+              },
+            },
+            delivery: { attempt: 1, mode: "btw" },
+          }),
+        })
+      );
+    const { rendered } = cardOf(frame(true));
+    expect(rendered.pictures).toEqual([shot, chart]);
+    expect(rendered.delivery).toMatchObject({ resource: "message" });
+    expect(cardOf(frame(true)).shown).toEqual(cardOf(frame(false)).shown);
+  });
+});
+
 // A body is bounded block by block, so one event carries its first part alone and says so with
 // `body_truncated`. A host reads that off the delivery (`bodyTruncated`), and the rendered card
 // carries the same note the Go deliverer writes, naming the route that answers the whole item.

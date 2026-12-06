@@ -1872,11 +1872,15 @@ const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
  * panel; an ask's read, its thread, the list its row lives in (its issue's asks, or its
  * document's), the Inbox row showing its count, and its panel; a document's panel; a block's
  * graph read, which its panel and every link to it share (pinned or not), and its document's
- * panel, which lists the edges at its blocks. Past the server's cap of one kind the event names
- * none of that kind's targets and lists the kind in `references_changed_truncated_kinds`, so every
- * read of that kind refreshes beside the targets of the other kinds; an event that is truncated
- * without the list (an older server) cut issues or asks, and one that lists a kind this build
- * does not know refreshes every read that holds a count or a panel.
+ * panel, which lists the edges at its blocks. An issue the server names only as the owner of
+ * content the write changed carries its own key as `issue_key` (the owner's mark): its panel lists
+ * only the edges into the issue itself, so it is left alone, and an issue named any other way (no
+ * `issue_key`, as an older server names every one, or another key) refreshes all three. Past the
+ * server's cap of one kind the event names none of that kind's targets and lists the kind in
+ * `references_changed_truncated_kinds`, so every read of that kind refreshes beside the targets of
+ * the other kinds; an event that is truncated without the list (an older server) cut issues or
+ * asks, and one that lists a kind this build does not know refreshes every read that holds a count
+ * or a panel.
  */
 function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
   const listedKinds = payloadStrings(event, "references_changed_truncated_kinds");
@@ -1893,9 +1897,11 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
     if (target.kind === "issue") {
       targets.push(
         { exact: true, queryKey: ["issue", target.id] },
-        { exact: true, queryKey: ["issue", target.id, "references"] },
-        referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
+        { exact: true, queryKey: ["issue", target.id, "references"] }
       );
+      if (target.issue_key !== target.id) {
+        targets.push(referencePanel(buildDispatchReference({ key: target.id, kind: "issue" })));
+      }
       continue;
     }
     if (target.kind === "artifact") {

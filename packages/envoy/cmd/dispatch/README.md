@@ -9121,7 +9121,7 @@ a mark-all (`POST /api/v1/me/inbox/read`) and a dismissal (`POST /api/v1/me/inbo
 `priority.updated` is each priority write's (`POST /api/v1/priorities`, `PATCH` and `DELETE /api/v1/priorities/{id}`), and carries exactly `{id, change}`, `change` being `created`, `updated` or `deleted`:
 a priority belongs to no project, so the event names no owner (`issue_key` null, `project` empty, `seq` 0), wakes nobody, and is published on no NATS subject; a reader refetches its priorities on every write, and on a delete also the work under that priority, the work under none and every issue read or listing whose rows advance it.
 `references_changed` names the targets whose inbound edges the write moved that a reader refreshes by name: an issue (`{kind:
-"issue", id}`), an ask (`{kind: "ask", id, issue_key?, artifact_id?}`, with the issue or document whose ask list holds its row) and a document or file (`{kind: "artifact", id, ref}`:
+"issue", id, issue_key?}`, with `issue_key` equal to `id` only as the owner's mark below), an ask (`{kind: "ask", id, issue_key?, artifact_id?}`, with the issue or document whose ask list holds its row) and a document or file (`{kind: "artifact", id, ref}`:
 its uuid, the node id `GET /api/v1/references` reports for it, and the `dispatch://` address its Referenced by panel is opened on, `ref` absent when its owner names no address), and a block of a document (`{kind: "block", id, ref, artifact_id}`:
 its node id `<document ref_key>#<block id>`, its reference and its document's uuid, whose panel lists the edges at its blocks).
 Each kind is capped on its own at 100 targets:
@@ -9131,6 +9131,8 @@ an edit of an ask's question or a comment's body that changes the head of its te
 A document version also names each block it changed or deleted that something cites, since every link to the block shows its text, and a comment's or issue message's write names each target whose link it moved from one of the item's blocks to another.
 An issue write that adds or removes a `blocked_by` entry names each blocker it added or removed, whose `referenced_by_count` counts the edge, and an `issue.created` names every blocker the new issue holds.
 A changed target that is an issue's own content (a document of the issue or a block of it, an ask of it or a part of it, a comment, a message, or a block of one) also names that issue, as a target of kind `issue`, once and after the other targets, unless the write names that issue already; a comment, a message and their blocks still name no target of their own.
+Such an issue carries the owner's mark, `issue_key` equal to its own `id`: its count and its references read moved, and its own Referenced by panel (`GET /api/v1/references?to=dispatch://<key>`), which lists only the edges into the issue itself, did not, so the dashboard leaves that panel alone.
+An issue the write names itself carries no mark, whether or not its content changed too, and where one part of a write names an issue directly and another only as an owner (an ask's question and its options, an issue's spec and its blockers), the event names it directly.
 Those issues count toward the cap of `issue` (`refs.CountedChangeLimit`), so a page holding that issue's references read (`GET /api/v1/issues/{key}/references`, whose `linked_from` lists what links into the issue's content) refreshes it on that target.
 Each field is absent from an event written before it existed.
 

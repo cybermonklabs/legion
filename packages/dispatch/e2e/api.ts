@@ -447,6 +447,21 @@ export function getIssueEvents(
   );
 }
 
+/** `GET /api/v1/events/log`: the whole event log after event `after`, oldest first, at most
+ *  `limit`, whatever owns each event: an issue, a document, a project or none. A row reads the
+ *  ids its own writes appended here, as the server numbered them, and holds the page's `/ws/live`
+ *  frames to those ids. Typed as `getIssueEvents` is, for the same reason. */
+export function listEventLog(
+  page: Query<"/api/v1/events/log", "get"> = {},
+  options: ApiOptions = {}
+): Promise<DispatchEvent[]> {
+  return getAnswering<DispatchEvent[], "/api/v1/events/log">(
+    "/api/v1/events/log",
+    { query: page },
+    options
+  );
+}
+
 export function patchIssue(
   key: string,
   input: Body<"/api/v1/issues/{key}", "patch">,
@@ -821,11 +836,15 @@ export function answerAsk(
 }
 
 /** `PUT /api/v1/asks/{id}/asked-of`: hands the open ask `id` to `login`, as alice does from its
- *  card. */
-export async function handAskOn(id: string, login: string): Promise<void> {
+ *  card, or as the person `options` names. */
+export async function handAskOn(
+  id: string,
+  login: string,
+  options: ApiOptions = {}
+): Promise<void> {
   // The person it is handed to has signed in, which the route requires of them.
   await userHeaders(login);
-  await put("/api/v1/asks/{id}/asked-of", { body: { asked_of: login }, params: { id } });
+  await put("/api/v1/asks/{id}/asked-of", { body: { asked_of: login }, params: { id } }, options);
 }
 
 export function resolveAsk(
@@ -1034,6 +1053,13 @@ export function renameArtifact(
   options: ApiOptions = {}
 ) {
   return patch("/api/v1/artifacts/{id}", { body: input, params: { id } }, options);
+}
+
+/** `DELETE /api/v1/artifacts/{id}`: removes a document of an issue that is still untouched - one
+ *  made by its name alone, holding no text, one version, and nothing that links to it; any other
+ *  is refused (409 `ARTIFACT_NOT_UNTOUCHED`). */
+export function removeArtifact(id: string, options: ApiOptions = {}) {
+  return del("/api/v1/artifacts/{id}", { params: { id } }, options);
 }
 
 /** The number of the newest version of the document `id`, or `-Infinity` where it holds none. */

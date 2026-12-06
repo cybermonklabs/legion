@@ -13,7 +13,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -367,13 +366,16 @@ var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
 // the issue's references read lists what links into its content, so a link added to or removed
 // from that content changes the read, and a page holding it refreshes it on a target of kind issue
 // (dispatch://INFRA-4704, R6). Each such issue is named once, after every target named above, in
-// the order of its first content target, and not where the write names it already. Content no
-// issue owns (a project's or an agent's document, the ask or the comment of a project document, a
-// direct message) names no issue, and nor does a document this transaction has only queued: the
-// write that queues it appends an event of the document's own issue, which refreshes that issue's
-// read. Each target's issue is read by key: a document's and an ask's from the row the target is
-// resolved by, and a comment's and a message's, a block's through the item its node id names, by
-// one primary key read of each kind.
+// the order of its first content target, and not where the write names it already. It carries the
+// owner's mark, an IssueKey equal to its own ID: the issue's own Referenced by panel lists only the
+// edges into the issue itself, which naming its content moved none of, so a reader leaves that
+// panel alone. An issue the write names directly carries no mark, whether or not its content
+// changed too. Content no issue owns (a project's or an agent's document, the ask or the comment of
+// a project document, a direct message) names no issue, and nor does a document this transaction
+// has only queued: the write that queues it appends an event of the document's own issue, which
+// refreshes that issue's read. Each target's issue is read by key: a document's and an ask's from
+// the row the target is resolved by, and a comment's and a message's, a block's through the item
+// its node id names, by one primary key read of each kind.
 //
 // A kind with more than CountedChangeLimit named targets, the issues of content targets counted
 // among the issues, names none of them and is listed in TruncatedKinds, and the reader falls back
@@ -475,7 +477,7 @@ func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.Ref
 			continue
 		}
 		issuesNamed[owner] = struct{}{}
-		references = append(references, model.ChangedReference{Kind: "issue", ID: owner})
+		references = append(references, model.ChangedReference{Kind: "issue", ID: owner, IssueKey: &owner})
 	}
 	named := make(map[string]int, len(countedKinds))
 	for _, reference := range references {
@@ -525,23 +527,36 @@ func blockTarget(document resolvedTarget, nodeID string) resolvedTarget {
 // MergeChanges is what two counted parts of one write moved, for an event that reports both: each
 // target once, first's before second's. A kind either part truncated stays truncated and names
 // none of its targets, and a kind whose merged targets pass CountedChangeLimit is truncated, as
-// CountedChanges would have left it.
+// CountedChanges would have left it. An issue one part names only as the owner of changed content
+// (ownerMarked) and the other names directly is named directly, in the place of its first entry,
+// whichever part names it first: a mark never hides a direct change of the issue.
 func MergeChanges(first, second model.ReferenceChanges) model.ReferenceChanges {
 	truncated := make(map[string]bool, len(countedKinds))
-	for _, kind := range slices.Concat(first.TruncatedKinds, second.TruncatedKinds) {
-		truncated[kind] = true
+	for _, kinds := range [...][]string{first.TruncatedKinds, second.TruncatedKinds} {
+		for _, kind := range kinds {
+			truncated[kind] = true
+		}
 	}
 	references := make([]model.ChangedReference, 0, len(first.Targets)+len(second.Targets))
-	seen := make(map[[2]string]struct{}, len(first.Targets)+len(second.Targets))
+	// at is the place in references of each target named so far.
+	at := make(map[[2]string]int, len(first.Targets)+len(second.Targets))
 	named := make(map[string]int, len(countedKinds))
-	for _, reference := range slices.Concat(first.Targets, second.Targets) {
-		key := [2]string{reference.Kind, reference.ID}
-		if _, duplicate := seen[key]; duplicate || truncated[reference.Kind] {
-			continue
+	for _, targets := range [...][]model.ChangedReference{first.Targets, second.Targets} {
+		for _, reference := range targets {
+			if truncated[reference.Kind] {
+				continue
+			}
+			key := [2]string{reference.Kind, reference.ID}
+			if index, duplicate := at[key]; duplicate {
+				if ownerMarked(references[index]) && !ownerMarked(reference) {
+					references[index] = reference
+				}
+				continue
+			}
+			at[key] = len(references)
+			references = append(references, reference)
+			named[reference.Kind]++
 		}
-		seen[key] = struct{}{}
-		references = append(references, reference)
-		named[reference.Kind]++
 	}
 	merged := model.ReferenceChanges{}
 	for _, kind := range countedKinds {
@@ -555,6 +570,13 @@ func MergeChanges(first, second model.ReferenceChanges) model.ReferenceChanges {
 		}
 	}
 	return merged
+}
+
+// ownerMarked is whether reference names an issue only as the owner of changed content, as
+// CountedChanges marks one: an IssueKey equal to its own ID. An issue entry with no IssueKey, or
+// with another issue's, names the issue directly.
+func ownerMarked(reference model.ChangedReference) bool {
+	return reference.Kind == "issue" && reference.IssueKey != nil && *reference.IssueKey == reference.ID
 }
 
 // resolveIssueTargets is which of keys names an issue: one whose row is stored, and one whose

@@ -63,6 +63,7 @@ import {
   ProjectAccessChangedEventPayloadSchema,
   parseAsOfAbsent,
   type ReferenceChangesPayload,
+  ReferenceChangesPayloadSchema,
   type ReplyBlock,
   ReplyBlockSchema,
   retriesUnderKey,
@@ -921,6 +922,31 @@ test("a truncated write names the kinds it cut beside the targets of the others"
     references_changed_truncated_kinds: ["artifact"],
   } satisfies ReferenceChangesPayload;
   expect(CommentEventPayloadSchema.parse({ id: "comment-1", ...changes })).toMatchObject(changes);
+});
+
+// An issue a write names only as the owner of content it changed carries its own key as
+// `issue_key` (the owner's mark, `changedReferenceFields`), a member every entry already allowed.
+// The exact reference-change fields every written payload embeds keep the mark beside the ask
+// entry's own issue, and the ask, comment and message readers a released agent plugin bundles take
+// the event and read every field they declare as before: the comment's reader keeps what it does
+// not declare, the mark among it, and the ask's and the message's drop reference changes whole.
+test("an ask, a comment and a message whose reference changes mark an issue as the owner of what changed parse as before", () => {
+  const references_changed = [
+    { kind: "ask", id: "ask-9", issue_key: "CORE-1" },
+    { kind: "issue", id: "CORE-1", issue_key: "CORE-1" },
+  ] satisfies ChangedReference[];
+  expect(ReferenceChangesPayloadSchema.parse({ references_changed })).toEqual({
+    references_changed,
+  });
+  expect(
+    AskEventPayloadSchema.parse({ opened_event_id: 12, question: "Ship it?", references_changed })
+  ).toEqual({ opened_event_id: 12, question: "Ship it?" });
+  expect(
+    CommentEventPayloadSchema.parse({ id: "comment-1", body: "Done.", references_changed })
+  ).toEqual({ id: "comment-1", body: "Done.", references_changed });
+  expect(
+    MessageEventPayloadSchema.parse({ id: "message-1", body: "Done.", references_changed })
+  ).toEqual({ id: "message-1", body: "Done." });
 });
 
 test("preserves block-pinned and legacy anchors in ask event payloads", () => {

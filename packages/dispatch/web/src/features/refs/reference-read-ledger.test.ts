@@ -529,6 +529,26 @@ const ROWS: Readonly<Record<string, Row>> = {
     event: event("artifact.version", { artifact_id: "artifact-3", name: "spec.md" }),
     reads: { summary: 1 },
   },
+  // The server names the issue whose document a version changed as the owner of that content,
+  // `issue_key` equal to its key (`refs.CountedChanges`): the issue's own panel lists no edge into
+  // its documents, so the version leaves it alone.
+  "document version: a version that changed a cited block, naming its issue as the block's owner, reads the summary and the block with its document's panel, and not the issue's own panel":
+    {
+      event: event("artifact.version", {
+        artifact_id: "artifact-3",
+        name: "spec.md",
+        references_changed: [
+          {
+            artifact_id: "artifact-3",
+            id: "CORE-1/spec#intro",
+            kind: "block",
+            ref: "dispatch://CORE-1/spec#b-intro",
+          },
+          { id: "CORE-1", issue_key: "CORE-1", kind: "issue" },
+        ],
+      }),
+      reads: { specBlock: 1, specPanel: 1, summary: 1 },
+    },
   // Ask edit, answer and recipient.
   "ask edit: an edit reads the ask once": {
     event: event("ask.edited", { anchor: null, id: "ask-1", issue_key: "CORE-1" }),
@@ -594,6 +614,44 @@ const ROWS: Readonly<Record<string, Row>> = {
     }),
     reads: { specBlock: 1, specPanel: 1 },
   },
+  "backlinks: a citation of a block alone, naming its issue as the block's owner, reads the block and its document's panel, and not the issue's own panel":
+    {
+      event: commentWrite("comment.created", "comment-7", {
+        references_changed: [
+          {
+            artifact_id: "artifact-3",
+            id: "CORE-1/spec#intro",
+            kind: "block",
+            ref: "dispatch://CORE-1/spec#b-intro",
+          },
+          { id: "CORE-1", issue_key: "CORE-1", kind: "issue" },
+        ],
+      }),
+      reads: { specBlock: 1, specPanel: 1 },
+    },
+  // A write that cites the issue itself names it with no mark, whatever else of it the write cites.
+  "backlinks: a citation of an issue and of a block of its document reads the issue's own panel, the block and the document's panel":
+    {
+      event: commentWrite("comment.created", "comment-7", {
+        references_changed: [
+          { id: "CORE-1", kind: "issue" },
+          {
+            artifact_id: "artifact-3",
+            id: "CORE-1/spec#intro",
+            kind: "block",
+            ref: "dispatch://CORE-1/spec#b-intro",
+          },
+        ],
+      }),
+      reads: { issuePanel: 1, specBlock: 1, specPanel: 1 },
+    },
+  "backlinks: an issue key that is not the issue's own is no owner's mark, and the issue's panel reads":
+    {
+      event: commentWrite("comment.created", "comment-5", {
+        references_changed: [{ id: "CORE-2", issue_key: "CORE-1", kind: "issue" }],
+      }),
+      reads: { citedPanel: 1 },
+    },
   // Access loss and gain. No GET route is scoped by project at this head (`api/project_scope.go`):
   // a summary, an ask, a comment and a reference list answer the same whoever may see the
   // project, and a list's edges and an ask's count leave out only what an author reserves

@@ -21,8 +21,9 @@
  * version its settlement writes, 250 ms on in this harness (`DISPATCH_TEST_SETTLE_DELAY`,
  * `e2e/run-server.sh`). Then a comment by bob on A that writes no `#` candidate, which reads no
  * question map on either build, and its frame. The clock runs `SETTLE_MS`, by which every refresh
- * those events asked for has started, and flows again; the comment is drawn, and every
- * question-map request the page sent has its answer.
+ * those events asked for has asked for its start, and on, a turn at a time, until no such read
+ * still waits for the shared background budget (`settleReads`), and flows again; the comment is
+ * drawn, and every question-map request the page sent has its answer.
  *
  * Each question-map request counts against one document: a `kind=artifact` read against its
  * `id`, and a read of a source against the `document` its answer names (`documentOf`). A request
@@ -50,9 +51,45 @@
  * 7.5-second cadence. It counts every GET in each event's refresh window, synchronizing with the
  * app's own credential-poll interval so independent polling stays between those windows. It
  * prints the real event ids and each window's reads before checking their exact scope.
+ *
+ * The event-class rows (`event class <name>`, check `c-targeted-browser`) measure each class of
+ * `web/src/__tests__/event-classes.ts` - one real write of its class in each window, two windows at
+ * `ci` and five at `production` - against the four read families of
+ * `reference-read-ledger.test.ts`'s `PAGE`: issue summaries, asks, comments and reference lists.
+ * Their page is issue A's Conversation at the selected shape, with a message that cites 132
+ * distinct issues, some of them twice, and an ask, comments and blocks of A and of an unrelated
+ * issue, and A's own Referenced by panel open (`seedClassScene`, `openClassPage`). A request ledger
+ * names each request of the four families by its full query key and the read purpose its
+ * `Dispatch-Web-Read` header names (`recordReads`), and question maps stay a ledger of their own
+ * (`recordMapRequests`). Each window first proves the ledger: a retitle of a probe issue the page
+ * cites must read that issue's summary once, in the background, and nothing else. Then the class
+ * write, the event log's id for each event it appended, and the `/ws/live` frame of each of those
+ * ids; the page clock then runs past the refresh interval and on, a turn at a time, until no read
+ * is out, the shared background budget holds no claim, and two turns start nothing
+ * (`settleReads`). Each window prints `event-class-ledger {json}` and writes it beside the row's
+ * output before its assertions, and holds it to the reference verdict of `c-targeted-browser`
+ * (`ledgerVerdict`): what the class's write changes, written in `classWindows` from the scene and
+ * never from the selector, read exactly once each, and no other read of the four families. Its
+ * question maps are held to the maps the event can change, apart, and so are the issues its event
+ * names: one named only as the owner of what changed carries the owner's mark, `issue_key` equal
+ * to its key, and one named directly carries none (`marksVerdict`). The freshness rows hold the
+ * reads events keep fresh to no request 31 s after they answered, on a remount, a window focus and
+ * a hover, and a hidden page to no automatic read until it is shown.
  */
 
+import { execFile } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import {
+  DISPATCH_WEB_READ_HEADER,
+  DISPATCH_WEB_READ_KINDS,
+} from "@legion/contracts/dispatch-api-limits";
+import {
+  EVENT_CLASSES,
+  type EventClass as MeasuredClass,
+} from "../web/src/__tests__/event-classes";
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
@@ -61,16 +98,30 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createPriority,
   createProject,
+  deleteComment,
   editArtifact,
+  editAsk,
+  editComment,
+  getArtifactBlocks,
+  getArtifactText,
   getAsk,
+  getCommentBlocks,
   getIssue,
+  handAskOn,
+  listEventLog,
   patchIssue,
   putIssueState,
+  removeArtifact,
+  renameArtifact,
   rotateLiveSockets,
 } from "./api";
+import { admissionClaims } from "./background-read-fixture";
+import { stackValue } from "./harness-ports";
+import { openIssueDetails } from "./issue-details";
 import { issueReferenceName } from "./reference-surfaces";
 import { expect, type Page, type Request, type Response, test } from "./test";
 import { watchTraffic } from "./traffic";
@@ -408,7 +459,10 @@ test("question-map requests for each event, by event class, and the entry chunk 
         BOB
       );
       await eventArrived(events, from, eventOf("comment.created", closing.id, `${when}'s close`));
-      await page.clock.runFor(SETTLE_MS);
+      // Past the interval, then a turn at a time until no question-map read the events asked for
+      // still waits for the shared background budget (`settleReads`): a read admission holds is
+      // one the window owes, and the count must see it.
+      expect(await settleReads(page, [], requests, when), `${when}'s reads settle`).toBe(true);
       await page.clock.resume();
       await expect(
         page.locator(`[data-turn="comment:${closing.id}"]`),
@@ -860,6 +914,1507 @@ test("unknown event types refresh only their issue over eight events per minute"
     // Keep the refresh timers running for their full window to prove a known correction still reaches the reopened reader.
     await delay(SETTLE_MS);
     await expect(changedReference("Known correction after resume")).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// The event classes of check `c-targeted-browser`: one row per class of `EVENT_CLASSES`, and the
+// four freshness rows.
+
+/** The four read families of `reference-read-ledger.test.ts`'s `PAGE`, each by the first part of
+ *  its query key. A question map (`["references", "questions", ...]`) is none of them: its
+ *  requests are a ledger of their own (`recordMapRequests`). */
+type Family = "issue-summary" | "ask" | "comment" | "references";
+
+/** A read of one of the four families, by its whole query key. */
+interface FamilyKey {
+  readonly family: Family;
+  readonly key: readonly string[];
+}
+
+/** A read and the purpose its request named (`Dispatch-Web-Read`; `none` where it named none). */
+interface ReadIdentity extends FamilyKey {
+  readonly kind: string;
+}
+
+interface CountedRead extends ReadIdentity {
+  readonly count: number;
+  /** The status each of those requests was answered with, null for one that failed in transit:
+   *  how a read's retries show, beside the count the verdict reads. */
+  readonly statuses?: readonly (number | null)[];
+}
+
+/** One request of the four families the page sent, marked once it has its answer. */
+interface SentRead extends ReadIdentity {
+  answered: boolean;
+  ok: boolean;
+  status: number | null;
+}
+
+/** The header naming a request's read purpose, as Playwright names a request's headers. */
+const READ_HEADER = DISPATCH_WEB_READ_HEADER.toLowerCase();
+
+const READ_KINDS: readonly string[] = DISPATCH_WEB_READ_KINDS;
+
+/** The purpose of every read an event's refresh starts: the scheduler's own (R2's background). */
+const EVENT_READ = "background";
+
+/** The issue keys the class page cites, each read by one summary query. */
+const DISTINCT_SUMMARY_KEYS = 132;
+
+/** The paragraph of A's spec the class page cites as a block, and a version rewrites. */
+const CITED_PARAGRAPH = "Paragraph 2:";
+
+/** One turn of the page clock while reads settle: longer than the shared background budget's
+ *  refill of one start each 570 ms (`api/background-admission.ts`), so a claim waiting for a token
+ *  can start in each. */
+const ADMISSION_TURN_MS = 600;
+
+/** The most turns a window's reads take to settle: the access class's refresh of every question
+ *  map the page holds, about 160 reads at `production`, one start a turn once the budget's four
+ *  are spent, and the polls that share the budget while the page clock runs. */
+const SETTLE_TURNS = 400;
+
+/** How long a window waits for the `/ws/live` frame of an event the log holds. */
+const FRAME_WAIT_MS = 15_000;
+
+const summaryRead = (key: string): FamilyKey => ({
+  family: "issue-summary",
+  key: ["issue-summary", key],
+});
+const askRead = (id: string): FamilyKey => ({ family: "ask", key: ["ask", id] });
+const commentRead = (id: string): FamilyKey => ({ family: "comment", key: ["comment", id] });
+const referencesRead = (reference: string): FamilyKey => ({
+  family: "references",
+  key: ["references", "to", reference],
+});
+const mapKey = (request: Pick<MapRequest, "id" | "kind">): readonly string[] => [
+  "references",
+  "questions",
+  request.kind,
+  request.id,
+];
+
+/**
+ * The query key a GET of one of the four families answers, read from its address; undefined for
+ * any other request. Each address is the one its builder's query function reads
+ * (`features/refs/reference-target.ts`): `GET /issues/{key}/summary` is `issueSummaryQuery`'s, `GET
+ * /comments/{id}` `commentQuery`'s and `GET /references?to=` with an optional `kind` the reference
+ * list's (`referencesQuery`, and `blockQuery`, which shares its key). `GET /asks/{id}` is
+ * `askQuery`'s on the class page, whose only reader of it is a reference to the ask: the ask
+ * threads that read the same address under `["ask-thread", id]` are the Inbox's and the new issue
+ * page's, and `openClassPage` holds the page to one request for an ask two references cite. A
+ * reference list read any other way is named by its whole query, which no window expects.
+ */
+function familyRead(url: URL): FamilyKey | undefined {
+  const path = url.pathname;
+  const named = (pattern: RegExp): string | undefined => {
+    const part = pattern.exec(path)?.[1];
+    return part === undefined ? undefined : decodeURIComponent(part);
+  };
+  const summary = named(/^\/api\/v1\/issues\/([^/]+)\/summary$/);
+  if (summary !== undefined) return summaryRead(summary);
+  const ask = named(/^\/api\/v1\/asks\/([^/]+)$/);
+  if (ask !== undefined) return askRead(ask);
+  const comment = named(/^\/api\/v1\/comments\/([^/]+)$/);
+  if (comment !== undefined) return commentRead(comment);
+  if (path !== "/api/v1/references") return undefined;
+  const to = url.searchParams.get("to");
+  const kind = url.searchParams.get("kind");
+  const other = [...url.searchParams.keys()].some((name) => name !== "to" && name !== "kind");
+  if (to === null || other) return { family: "references", key: ["references", url.search] };
+  return { family: "references", key: ["references", "to", to, ...(kind === null ? [] : [kind])] };
+}
+
+/** Every request of the four families `page` sends, in order, with the purpose it names, each
+ *  marked once it has its answer. */
+function recordReads(page: Page): SentRead[] {
+  const sent: SentRead[] = [];
+  const byRequest = new Map<Request, SentRead>();
+  page.on("request", (request) => {
+    if (request.method() !== "GET") return;
+    const read = familyRead(new URL(request.url()));
+    if (read === undefined) return;
+    const entry: SentRead = {
+      ...read,
+      answered: false,
+      kind: request.headers()[READ_HEADER] ?? "none",
+      ok: false,
+      status: null,
+    };
+    sent.push(entry);
+    byRequest.set(request, entry);
+  });
+  page.on("requestfinished", async (request) => {
+    const entry = byRequest.get(request);
+    if (entry === undefined) return;
+    const response = await request.response();
+    entry.ok = response?.ok() === true;
+    entry.status = response?.status() ?? null;
+    entry.answered = true;
+  });
+  page.on("requestfailed", (request) => {
+    const entry = byRequest.get(request);
+    if (entry !== undefined) entry.answered = true;
+  });
+  return sent;
+}
+
+/** One `/ws/live` event frame the page was handed: the frame's id and its event's. */
+interface Frame {
+  readonly frameId: unknown;
+  readonly eventId: unknown;
+  readonly type: unknown;
+}
+
+/**
+ * Every `/ws/live` event frame the page's own socket is handed. The page's live socket runs
+ * through this recorder, which passes each message on unchanged in both directions and records an
+ * event frame once it has handed it to the page: what the browser's network received is not what
+ * the page's script received when anything stands between the two, so a frame counts here only
+ * once the page has it.
+ */
+async function recordFrames(page: Page): Promise<Frame[]> {
+  const frames: Frame[] = [];
+  await page.routeWebSocket(
+    (url) => url.pathname === "/ws/live",
+    (route) => {
+      const server = route.connectToServer();
+      route.onMessage((message) => server.send(message));
+      server.onMessage((message) => {
+        const frame: unknown = JSON.parse(String(message));
+        route.send(message);
+        if (field(frame, "type") !== "event") return;
+        const event = field(frame, "event");
+        frames.push({
+          eventId: field(event, "id"),
+          frameId: field(frame, "id"),
+          type: field(event, "type"),
+        });
+      });
+    }
+  );
+  return frames;
+}
+
+/** An event of the server's log, as `GET /api/v1/events/log` numbers it. */
+interface LoggedEvent {
+  readonly id: number;
+  readonly type: string;
+  readonly issue_key: string | null;
+  readonly payload: unknown;
+}
+
+/** Every event the log holds after event `after`, oldest first. */
+async function eventsAfter(after: number): Promise<LoggedEvent[]> {
+  const events: LoggedEvent[] = [];
+  for (let from = after; ; ) {
+    const page = await listEventLog({ after: from, limit: 1_000 });
+    for (const event of page) {
+      events.push({
+        id: event.id,
+        issue_key: event.issue_key,
+        payload: event.payload,
+        type: event.type,
+      });
+    }
+    const last = page.at(-1);
+    if (last === undefined || page.length < 1_000) return events;
+    from = last.id;
+  }
+}
+
+/** An event a window's write must append, by what the log says of it. */
+interface Wanted {
+  readonly what: string;
+  readonly match: (event: LoggedEvent) => boolean;
+}
+
+/** The events of the log after `after` once it holds one for each of `wanted`, and those. */
+async function loggedWrite(
+  after: number,
+  wanted: readonly Wanted[]
+): Promise<{ readonly written: LoggedEvent[]; readonly scenario: LoggedEvent[] }> {
+  let written: LoggedEvent[] = [];
+  await expect
+    .poll(
+      async () => {
+        written = await eventsAfter(after);
+        return wanted.filter((one) => !written.some(one.match)).map((one) => one.what);
+      },
+      { message: "the event log holds every event the write appends" }
+    )
+    .toEqual([]);
+  const scenario = wanted.flatMap((one) => written.filter(one.match).slice(0, 1));
+  return { scenario, written };
+}
+
+/** The scenario events as a window's evidence names them. */
+function scenarioEvidence(events: readonly LoggedEvent[]): ClassLedger["events"]["scenario"] {
+  return events.map(({ id, payload, type }) => ({
+    id,
+    references_changed: field(payload, "references_changed") ?? null,
+    references_changed_truncated_kinds:
+      field(payload, "references_changed_truncated_kinds") ?? null,
+    type,
+  }));
+}
+
+/** Whether the page received the `/ws/live` frame of each of `events`, the frame's id and its
+ *  event's both the id the log gave it, within `FRAME_WAIT_MS`. */
+async function framesDelivered(
+  frames: readonly Frame[],
+  events: readonly LoggedEvent[]
+): Promise<boolean> {
+  const deadline = Date.now() + FRAME_WAIT_MS;
+  const delivered = () =>
+    events.every(({ id }) =>
+      frames.some((frame) => frame.eventId === id && frame.frameId === String(id))
+    );
+  while (!delivered()) {
+    if (Date.now() >= deadline) return false;
+    await delay(50);
+  }
+  return true;
+}
+
+/** Moves the page clock past the interval of every fetch so far, and holds it there. */
+async function pauseAfterInterval(page: Page): Promise<void> {
+  const pageNow = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(pageNow + SETTLE_MS);
+}
+
+async function everyReadAnswered(
+  reads: readonly SentRead[],
+  maps: readonly MapRequest[],
+  what: string
+): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        reads.filter((read) => !read.answered).length +
+        maps.filter((request) => !request.answered).length,
+      { message: `${what}: a request the page sent has no answer`, timeout: 30_000 }
+    )
+    .toBe(0);
+}
+
+/**
+ * Runs the held page clock until the page's reads settle: past the feed's batch window and the
+ * scheduler's interval (`SETTLE_MS`), then a turn at a time (`ADMISSION_TURN_MS`) until no request
+ * of the four families or of a question map is out, the shared background budget holds no claim
+ * (its Web Lock, which a waiting start holds or queues for), and two whole turns, longer together
+ * than the interval, start none. So a read the scheduler still owes, or one admission still
+ * holds, ends a window as a request rather than as nothing. False if they never settle.
+ */
+async function settleReads(
+  page: Page,
+  reads: readonly SentRead[],
+  maps: readonly MapRequest[],
+  what: string
+): Promise<boolean> {
+  await page.clock.runFor(SETTLE_MS);
+  for (let turn = 0, quiet = 0; turn < SETTLE_TURNS; turn += 1) {
+    await everyReadAnswered(reads, maps, what);
+    const before = reads.length + maps.length;
+    const claimed = await admissionClaims(page);
+    await page.clock.runFor(ADMISSION_TURN_MS);
+    await everyReadAnswered(reads, maps, what);
+    const started = reads.length + maps.length - before;
+    quiet = claimed === 0 && started === 0 && (await admissionClaims(page)) === 0 ? quiet + 1 : 0;
+    if (quiet === 2) return true;
+  }
+  return false;
+}
+
+function identityOf(read: ReadIdentity): string {
+  return JSON.stringify([read.family, read.key, read.kind]);
+}
+
+/** The requests `reads` sent, one entry per read and purpose, with how many. */
+function counted(
+  reads: readonly (ReadIdentity & { readonly status?: number | null })[]
+): CountedRead[] {
+  const byIdentity = new Map<string, CountedRead>();
+  for (const read of reads) {
+    const identity = identityOf(read);
+    const known = byIdentity.get(identity);
+    byIdentity.set(identity, {
+      count: (known?.count ?? 0) + 1,
+      family: read.family,
+      key: read.key,
+      kind: read.kind,
+      ...(read.status === undefined ? {} : { statuses: [...(known?.statuses ?? []), read.status] }),
+    });
+  }
+  return [...byIdentity.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([, read]) => read);
+}
+
+/**
+ * Which reader of `GET /api/v1/asks/{id}` the class page mounts for each ask, read from the page
+ * itself: a reference to the ask in a body (`a[data-dispatch-ref]`), whose read is `askQuery`'s
+ * `["ask", id]`, one of the four families, or the ask's own card in the Conversation (`data-turn`
+ * `ask:<id>`), whose read is `useAskThreadRead`'s `["ask-thread", id]`, which is not.
+ */
+interface AskSurface {
+  readonly references: ReadonlySet<string>;
+  readonly cards: ReadonlySet<string>;
+}
+
+/** `reads` by the reader each answers on `surface`: the four families' reads; the reads of an ask
+ *  card's thread, apart from them; and an ask read the page mounts both readers of, or neither,
+ *  which no request can be told by. Such a read's purpose says so, so that a window holding one
+ *  among its requests is UNKNOWN: no verdict takes that purpose as valid. */
+function onSurface(
+  reads: readonly SentRead[],
+  surface: AskSurface
+): {
+  readonly family: ReadIdentity[];
+  readonly threads: ReadIdentity[];
+  readonly unattributed: ReadIdentity[];
+} {
+  const family: ReadIdentity[] = [];
+  const threads: ReadIdentity[] = [];
+  const unattributed: ReadIdentity[] = [];
+  for (const read of reads) {
+    const id = read.family === "ask" ? read.key[1] : undefined;
+    const cited = id !== undefined && surface.references.has(id);
+    const card = id !== undefined && surface.cards.has(id);
+    if (id === undefined || (cited && !card)) family.push(read);
+    else if (card && !cited) threads.push({ ...read, key: ["ask-thread", id] });
+    else {
+      const readers = cited ? "a reference and a card" : "no reader";
+      unattributed.push({ ...read, kind: `unattributed: ${readers} on the page reads ${id}` });
+    }
+  }
+  return { family, threads, unattributed };
+}
+
+/** One window's evidence: the five fields the reference parser of `c-targeted-browser` reads,
+ *  and beside them the window's question maps, its events and its ledger proof. */
+interface ClassLedger {
+  readonly row: string;
+  readonly shape: string;
+  readonly window: number;
+  readonly event_observed: boolean;
+  readonly ledger_working: boolean;
+  readonly window_complete: boolean;
+  readonly expected: readonly ReadIdentity[];
+  readonly requests: readonly CountedRead[];
+  /** The reads of the Conversation's ask cards' threads (`["ask-thread", id]`), none of the four
+   *  families, which `onSurface` tells from a reference's read of the same address. */
+  readonly ask_threads: readonly CountedRead[];
+  readonly question_maps: {
+    readonly expected: readonly (readonly string[])[];
+    readonly requests: readonly {
+      readonly key: readonly string[];
+      readonly count: number;
+      readonly documents: readonly (string | null)[];
+    }[];
+  };
+  readonly events: {
+    /** Each event the write appended, as the log holds it, with the reference-graph changes its
+     *  payload names: what the rules beyond its type read. */
+    readonly scenario: readonly {
+      readonly id: number;
+      readonly type: string;
+      readonly references_changed: unknown;
+      readonly references_changed_truncated_kinds: unknown;
+    }[];
+    readonly written: readonly {
+      readonly id: number;
+      readonly type: string;
+      readonly issue_key: string | null;
+    }[];
+  };
+  /** The issue entries of the scenario events' `references_changed`, by whether each carries the
+   *  owner's mark (`issue_key` equal to its key), beside the issues the window expects marked as
+   *  owners and unmarked as named directly (`ClassWindow.issues`). */
+  readonly issue_marks: {
+    readonly owners: readonly string[];
+    readonly direct: readonly string[];
+    readonly marked: readonly string[];
+    readonly unmarked: readonly string[];
+  };
+  readonly probe: {
+    readonly event: number | null;
+    readonly event_observed: boolean;
+    readonly requests: readonly CountedRead[];
+    readonly ask_threads: number;
+    readonly question_maps: number;
+  };
+  readonly read_purpose: string;
+}
+
+type Verdict = "PASS" | "FAIL" | "UNKNOWN";
+
+interface LedgerVerdict {
+  readonly verdict: Verdict;
+  readonly missing: readonly string[];
+  readonly duplicate: readonly string[];
+  readonly unrelated: readonly string[];
+}
+
+function validIdentity(read: ReadIdentity): boolean {
+  return (
+    typeof read.family === "string" &&
+    read.family.length > 0 &&
+    Array.isArray(read.key) &&
+    read.key.length > 0 &&
+    READ_KINDS.includes(read.kind)
+  );
+}
+
+/**
+ * The reference verdict of `c-targeted-browser`, the parser's rule in this row: UNKNOWN without
+ * the event, the ledger's proof, the whole window or a valid identity in every entry; FAIL when a
+ * read is sent twice, when a read is sent that the window does not expect, or when an expected
+ * read is not sent exactly once; else PASS, an empty expected set with no request among them.
+ */
+function ledgerVerdict(ledger: ClassLedger): LedgerVerdict {
+  const none = { duplicate: [], missing: [], unrelated: [] };
+  if (!ledger.event_observed || !ledger.ledger_working || !ledger.window_complete) {
+    return { ...none, verdict: "UNKNOWN" };
+  }
+  if (
+    !ledger.expected.every(validIdentity) ||
+    !ledger.requests.every(
+      (read) => validIdentity(read) && Number.isInteger(read.count) && read.count >= 1
+    )
+  ) {
+    return { ...none, verdict: "UNKNOWN" };
+  }
+  const want = new Set(ledger.expected.map(identityOf));
+  const actual = new Map<string, number>();
+  for (const read of ledger.requests) {
+    actual.set(identityOf(read), (actual.get(identityOf(read)) ?? 0) + read.count);
+  }
+  const duplicate = [...actual].filter(([, count]) => count > 1).map(([id]) => id);
+  const unrelated = [...actual.keys()].filter((id) => !want.has(id));
+  const missing = [...want].filter((id) => actual.get(id) !== 1);
+  const verdict =
+    duplicate.length > 0 || unrelated.length > 0 || missing.length > 0 ? "FAIL" : "PASS";
+  return { duplicate, missing, unrelated, verdict };
+}
+
+/** The question-map requests `sent`, one entry per map with how many, each request named with the
+ *  document its answer counts against. */
+function countedMaps(sent: readonly MapRequest[]): ClassLedger["question_maps"]["requests"] {
+  const byKey = new Map<string, MapRequest[]>();
+  for (const request of sent) {
+    const key = JSON.stringify(mapKey(request));
+    byKey.set(key, [...(byKey.get(key) ?? []), request]);
+  }
+  return [...byKey.values()].flatMap(([first, ...rest]) =>
+    first === undefined
+      ? []
+      : [
+          {
+            count: rest.length + 1,
+            documents: [first, ...rest].map((request) => request.document),
+            key: mapKey(first),
+          },
+        ]
+  );
+}
+
+/** The question maps a window sent against those it expects: each expected map once, and no
+ *  other, each named with the document its answer counts against. */
+function mapsVerdict(ledger: ClassLedger): readonly string[] {
+  const want = new Set(ledger.question_maps.expected.map((key) => JSON.stringify(key)));
+  const faults: string[] = [];
+  for (const request of ledger.question_maps.requests) {
+    const key = JSON.stringify(request.key);
+    const documents = request.documents.map((document) => document ?? "no document").join(", ");
+    if (!want.has(key)) faults.push(`forbidden read ${key} of ${documents}`);
+    else if (request.count !== 1) faults.push(`${request.count} reads of ${key}`);
+  }
+  for (const key of want) {
+    if (!ledger.question_maps.requests.some((request) => JSON.stringify(request.key) === key)) {
+      faults.push(`missing read ${key}`);
+    }
+  }
+  return faults;
+}
+
+/** The issue entries the `references_changed` of `events` name, split by the owner's mark: an
+ *  entry whose `issue_key` is its own key, and every other issue entry. */
+function issueMarks(
+  events: readonly LoggedEvent[],
+  { direct, owners }: NonNullable<ClassWindow["issues"]> = { direct: [], owners: [] }
+): ClassLedger["issue_marks"] {
+  const marked: string[] = [];
+  const unmarked: string[] = [];
+  for (const event of events) {
+    const changed = field(event.payload, "references_changed");
+    for (const entry of Array.isArray(changed) ? changed : []) {
+      const id = field(entry, "id");
+      if (field(entry, "kind") !== "issue" || typeof id !== "string") continue;
+      (field(entry, "issue_key") === id ? marked : unmarked).push(id);
+    }
+  }
+  return { direct, marked, owners, unmarked };
+}
+
+/** The issues a window's event names other than as the window expects: an owner it leaves
+ *  unmarked or names directly too, and an issue named directly that it marks or leaves out. */
+function marksVerdict({ issue_marks: marks }: ClassLedger): readonly string[] {
+  return [
+    ...marks.owners
+      .filter((key) => !marks.marked.includes(key) || marks.unmarked.includes(key))
+      .map((key) => `${key} is not named only as the owner of what changed, with its mark`),
+    ...marks.direct
+      .filter((key) => !marks.unmarked.includes(key) || marks.marked.includes(key))
+      .map((key) => `${key} is not named directly, unmarked`),
+  ];
+}
+
+/** The scene every class row loads: issue A at the selected shape, and what its message cites. */
+interface ClassScene {
+  readonly a: string;
+  readonly specA: string;
+  /** The block id of `CITED_PARAGRAPH` in A's spec. */
+  readonly specBlock: string;
+  /** A's child, whose title and status the issue classes move; the page cites it twice. */
+  readonly t: string;
+  /** The issue each window's ledger proof retitles; the page cites it once. */
+  readonly p: string;
+  /** The issue the backlink and truncation classes write on; the page shows nothing of it. */
+  readonly u: string;
+  /** The ask the ask classes write, on the issue Y: no card of it is on A's page, which only two
+   *  references to it read (`AskSurface`). */
+  readonly ask: string;
+  readonly askIssue: string;
+  /** Every ask of A, block asks among them: the Conversation draws a card of each. */
+  readonly threads: readonly string[];
+  /** The asks the page's references cite: the ask classes' ask and Z's. */
+  readonly citedAsks: readonly string[];
+  /** A's block asks, which the comments' `#` candidates link as well as their cards show. */
+  readonly blockAsks: readonly string[];
+  /** A's comment every class reply answers, and the reply the comment edits rewrite; the page
+   *  cites the reply twice and the root once. */
+  readonly root: string;
+  readonly reply: string;
+  readonly replyBody: string;
+  /** One reply to the root for each window's delete, each cited once. */
+  readonly doomed: readonly string[];
+  /** The block id of each comment the page cites a block of. */
+  readonly blocks: Readonly<Record<string, string>>;
+  /** Every issue the page cites, each read by one summary query. */
+  readonly keys: readonly string[];
+  readonly lastComment: string;
+  /** Every read of the four families the page loads. */
+  readonly setup: readonly FamilyKey[];
+  /** The newest event of the log a window has read past. */
+  readonly cursor: { at: number };
+}
+
+/**
+ * Seeds the class page at `shape`: A with its spec of `shape.specBytes` and three block asks, its
+ * `shape.asks` asks and `shape.comments` comments (the first a root, the next a reply to it and one
+ * reply more for each window, each by bob), A's child T, the probe P, the issue U, the issue Y and
+ * its ask, an unrelated issue Z with an ask, a comment and a block, an issue of another project,
+ * and fillers up to `DISTINCT_SUMMARY_KEYS` issues; then a message on A citing every one of those
+ * issues, T and A (through its spec too) twice, a block of A's spec, of Z's and of each of bob's
+ * replies, and, but on a freshness page, which holds only reads events keep fresh, Y's ask twice,
+ * Z's ask, the reply twice, the root, each window's reply and Z's comment.
+ */
+async function seedClassScene(shape: Shape, freshness: boolean): Promise<ClassScene> {
+  await createProject({ key: "CORE", name: "Core" });
+  await createProject({ key: "OTHER", name: "Other" });
+  const a = await createIssue({
+    project: "CORE",
+    spec: specOf("Issue A", shape.specBytes, A_BLOCKS),
+    title: "Issue A",
+  });
+  await expect
+    .poll(
+      async () =>
+        ((await getIssue(a.key)).open_asks ?? []).filter((ask) => ask.block_id !== null).length,
+      { message: "A's question blocks settle" }
+    )
+    .toBe(A_BLOCKS.length);
+  const asks: string[] = [];
+  for (let index = 0; index < shape.asks; index += 1) {
+    asks.push(
+      (await createAsk(a.key, { question: `Open question ${index}: who reads first?` })).id
+    );
+  }
+  const blockAsks = ((await getIssue(a.key)).open_asks ?? []).filter(
+    (ask) => ask.block_id !== null
+  );
+  // Bob's comments - the root, the reply the edits rewrite, and one reply for each window's
+  // delete - are those of the shape whose words link no question (`#q1`): a link to an ask is a
+  // read of the ask, which keeps the app's defaults (`askQuery`) and which a card of the same ask
+  // reads too, so an edit that draws the words again would read it for reasons of its own.
+  const bobs = Array.from({ length: shape.comments }, (_, index) => index)
+    .filter((index) => !commentBody(shape, index).includes("see #"))
+    .slice(0, 2 + shape.repeats);
+  const comments: string[] = [];
+  for (let index = 0; index < shape.comments; index += 1) {
+    const byBob = bobs.includes(index);
+    const root = comments[bobs[0] ?? 0];
+    const made = await createComment(
+      a.key,
+      {
+        body: commentBody(shape, index),
+        ...(byBob && index !== bobs[0] ? { reply_to: root } : {}),
+      },
+      byBob ? BOB : {}
+    );
+    comments.push(made.id);
+  }
+  const [root, reply, ...rest] = bobs.map((index) => comments[index] ?? "");
+  const lastComment = comments.at(-1);
+  if (
+    bobs.length < 2 + shape.repeats ||
+    root === undefined ||
+    reply === undefined ||
+    lastComment === undefined
+  ) {
+    throw new Error(`the ${shape.comments} comments leave too few without a question link`);
+  }
+  const replyBody = commentBody(shape, bobs[1] ?? 1);
+  const doomed = rest;
+  const t = await createIssue({ parent: a.key, project: "CORE", title: "Class target" });
+  const p = await createIssue({ project: "CORE", title: "Ledger probe" });
+  const u = await createIssue({ project: "CORE", title: "Citing source" });
+  const y = await createIssue({ project: "CORE", title: "Asking source" });
+  const ask = (await createAsk(y.key, { question: "Which reader goes first on Y?" })).id;
+  const z = await createIssue({
+    project: "CORE",
+    spec: "# Unrelated\n\n:::callout{#untouched}\nUnrelated cached block.\n:::\n",
+    title: "Unrelated reference",
+  });
+  const zAsk = await createAsk(z.key, { question: "Unrelated cached question?" });
+  const zComment = await createComment(z.key, { body: "Unrelated cached comment." });
+  const o = await createIssue({ project: "OTHER", title: "Other project reference" });
+  const keys = [a.key, t.key, p.key, u.key, y.key, z.key, o.key];
+  while (keys.length < DISTINCT_SUMMARY_KEYS) {
+    const made = await Promise.all(
+      Array.from({ length: Math.min(4, DISTINCT_SUMMARY_KEYS - keys.length) }, (_, offset) =>
+        createIssue({ force: true, project: "CORE", title: `Cited filler ${keys.length + offset}` })
+      )
+    );
+    keys.push(...made.map((issue) => issue.key));
+  }
+
+  const specA = a.primary_artifact_id;
+  const { markdown } = await getArtifactText(specA);
+  const specBlock = (await getArtifactBlocks(specA)).find((block) =>
+    markdown.slice(block.from, block.to).startsWith(CITED_PARAGRAPH)
+  )?.id;
+  if (specBlock === undefined) throw new Error(`A's spec holds no block "${CITED_PARAGRAPH}"`);
+  const blocks: Record<string, string> = {};
+  for (const id of [reply, ...doomed]) {
+    const first = (await getCommentBlocks(id)).blocks?.[0]?.id;
+    if (first === undefined) throw new Error(`comment ${id} holds no block`);
+    blocks[id] = first;
+  }
+  const commentBlockOf = (id: string) => `dispatch://${a.key}/comment/${id}#b-${blocks[id]}`;
+  const specBlockRef = `dispatch://${a.key}/spec#b-${specBlock}`;
+  const zBlockRef = `dispatch://${z.key}/spec#b-untouched`;
+  const cited = [
+    `dispatch://${t.key}`,
+    `dispatch://${t.key}`,
+    `dispatch://${a.key}`,
+    `dispatch://${a.key}/spec`,
+    ...keys.filter((key) => key !== a.key && key !== t.key).map((key) => `dispatch://${key}`),
+    specBlockRef,
+    zBlockRef,
+    ...[reply, ...doomed].map(commentBlockOf),
+    ...(freshness
+      ? []
+      : [
+          `dispatch://${y.key}/ask/${ask}`,
+          `dispatch://${y.key}/ask/${ask}`,
+          `dispatch://${z.key}/ask/${zAsk.id}`,
+          `dispatch://${a.key}/comment/${reply}`,
+          `dispatch://${a.key}/comment/${reply}`,
+          `dispatch://${a.key}/comment/${root}`,
+          ...doomed.map((id) => `dispatch://${a.key}/comment/${id}`),
+          `dispatch://${z.key}/comment/${zComment.id}`,
+        ]),
+  ];
+  await createMessage(a.key, { body: cited.join("\n\n") }, BOB);
+  await putIssueState(a.key, { last_read_seq: (await getIssue(a.key)).last_seq });
+  const setup: FamilyKey[] = [
+    ...keys.map(summaryRead),
+    referencesRead(specBlockRef),
+    referencesRead(zBlockRef),
+    ...[reply, ...doomed].map((id) => referencesRead(commentBlockOf(id))),
+    ...(freshness
+      ? []
+      : [
+          askRead(ask),
+          askRead(zAsk.id),
+          commentRead(reply),
+          commentRead(root),
+          ...doomed.map(commentRead),
+          commentRead(zComment.id),
+          // A's own Referenced by panel, which `openClassPage` opens.
+          referencesRead(`dispatch://${a.key}`),
+        ]),
+  ];
+  return {
+    a: a.key,
+    ask,
+    askIssue: y.key,
+    blocks,
+    citedAsks: freshness ? [] : [ask, zAsk.id],
+    cursor: { at: (await eventsAfter(0)).at(-1)?.id ?? 0 },
+    doomed,
+    keys,
+    lastComment,
+    p: p.key,
+    reply,
+    replyBody,
+    root,
+    setup,
+    specA,
+    specBlock,
+    t: t.key,
+    blockAsks: blockAsks.map((blockAsk) => blockAsk.id),
+    threads: [...asks, ...blockAsks.map((blockAsk) => blockAsk.id)],
+    u: u.key,
+  };
+}
+
+/** The class page as alice opened it, its three ledgers, and which reader reads each ask. */
+interface ClassPage {
+  readonly page: Page;
+  readonly reads: SentRead[];
+  readonly maps: MapRequest[];
+  readonly frames: Frame[];
+  readonly surface: AskSurface;
+  /** Every question map the load read, which a change of access reads again. */
+  readonly heldMaps: readonly (readonly string[])[];
+}
+
+function sameKey(left: FamilyKey, right: FamilyKey): boolean {
+  return JSON.stringify([left.family, left.key]) === JSON.stringify([right.family, right.key]);
+}
+
+/** The asks the page mounts a reader of, by the attribute each reader carries: `ask:<id>` turns,
+ *  the cards of A's asks, or `dispatch://<KEY>/ask/<id>` references. */
+async function askIds(page: Page, selector: string, attribute: string): Promise<string[]> {
+  const values = await page
+    .getByRole("list", { name: "Conversation turns" })
+    .locator(selector)
+    .evaluateAll(
+      (elements, name) => elements.map((element) => element.getAttribute(name) ?? ""),
+      attribute
+    );
+  return [
+    ...new Set(values.map((value) => /(?:^ask:|\/ask\/)([^/#]+)$/.exec(value)?.[1] ?? value)),
+  ];
+}
+
+/**
+ * Opens A's Conversation as alice under the page clock, with A's Referenced by panel open but on a
+ * freshness page, and proves the load: every read the scene names answered, one request each
+ * however many references observe it, no other read of the four families, the page cites
+ * `DISTINCT_SUMMARY_KEYS` issues, and each ask is read by a card or by references, never both.
+ */
+async function openClassPage(
+  page: Page,
+  scene: ClassScene,
+  freshness: boolean
+): Promise<ClassPage> {
+  await page.clock.install();
+  const reads = recordReads(page);
+  const maps = recordMapRequests(page);
+  const frames = await recordFrames(page);
+  await page.goto(`/issues/${scene.a}/conversation`);
+  const turns = page.getByRole("list", { name: "Conversation turns" });
+  await expect(turns).toBeVisible();
+  await page.clock.runFor(SETTLE_MS);
+  await expect(
+    page.locator(`[data-turn="comment:${scene.lastComment}"]`),
+    "the load draws the last comment"
+  ).toBeVisible();
+  if (!freshness) {
+    await openIssueDetails(page);
+    const header = page.getByTestId("issue-header");
+    await header.getByRole("button", { name: /^Referenced by/ }).click();
+    await expect(header.getByRole("region", { name: "Referenced by" })).toBeVisible();
+    await expect(
+      turns.locator(`a[data-dispatch-ref="dispatch://${scene.askIssue}/ask/${scene.ask}"]`),
+      "Y's ask is cited by two references"
+    ).toHaveCount(2);
+  }
+  await expect
+    .poll(
+      () =>
+        scene.setup
+          .filter((read) => !reads.some((sent) => sameKey(sent, read) && sent.ok))
+          .map((read) => read.key),
+      { message: "the load answers every read the page holds", timeout: 60_000 }
+    )
+    .toEqual([]);
+  await pauseAfterInterval(page);
+  expect(await settleReads(page, reads, maps, "the load"), "the load's reads settle").toBe(true);
+  const cards = await askIds(page, '[data-turn^="ask:"]', "data-turn");
+  const references = await askIds(page, 'a[data-dispatch-ref*="/ask/"]', "data-dispatch-ref");
+  expect([...cards].sort(), "the Conversation draws a card of each of A's asks").toEqual(
+    [...scene.threads].sort()
+  );
+  // Beside the scene's citations, the comments' `#` candidates link A's block asks.
+  expect(
+    scene.citedAsks.filter((id) => !references.includes(id)),
+    "the page's references cite each ask the scene cites"
+  ).toEqual([]);
+  expect(
+    references.filter((id) => !scene.citedAsks.includes(id) && !scene.blockAsks.includes(id)),
+    "the page's references cite no ask but the scene's and A's block asks"
+  ).toEqual([]);
+  const surface: AskSurface = { cards: new Set(cards), references: new Set(references) };
+  const { family, threads, unattributed } = onSurface(reads, surface);
+  const loaded = counted(family);
+  writeFileSync(
+    test.info().outputPath("load.json"),
+    `${JSON.stringify({ ask_threads: counted(threads), question_maps: countedMaps(maps), requests: loaded, unattributed: counted(unattributed) }, null, 2)}\n`
+  );
+  const byKey = counted(family.map((read) => ({ ...read, kind: "load" })));
+  expect(
+    byKey.filter((read) => !scene.setup.some((one) => sameKey(one, read))).map((read) => read.key),
+    "the load reads nothing of the four families the scene does not name"
+  ).toEqual([]);
+  expect(
+    byKey.filter((read) => read.count !== 1).map((read) => [read.key, read.count]),
+    "the load sends one request for each read, however many references observe it"
+  ).toEqual([]);
+  expect(
+    counted(threads.map((read) => ({ ...read, kind: "load" })))
+      .filter((read) => read.count !== 1)
+      .map((read) => [read.key, read.count]),
+    "the load reads each ask card's thread once"
+  ).toEqual([]);
+  expect(
+    unattributed
+      .filter((read) => !scene.blockAsks.includes(read.key[1] ?? ""))
+      .map((read) => read.key),
+    "the only asks both a card and a reference read are A's block asks"
+  ).toEqual([]);
+  expect(
+    reads.filter((read) => !read.ok).map((read) => read.key),
+    "every read of the load answers"
+  ).toEqual([]);
+  expect(
+    new Set(byKey.filter((read) => read.family === "issue-summary").map((read) => read.key[1]))
+      .size,
+    "the page holds the summaries of distinct issues"
+  ).toBe(DISTINCT_SUMMARY_KEYS);
+  const heldMaps = [
+    ...new Map(maps.map((request) => [JSON.stringify(mapKey(request)), mapKey(request)])).values(),
+  ];
+  return { frames, heldMaps, maps, page, reads, surface };
+}
+
+/**
+ * Proves the ledger before a window: the probe P, which the page cites once and nothing else
+ * names, is retitled by bob, the page receives the frame of the event the log gave the write, and
+ * the ledger then holds exactly one background read of P's summary and no question map. The
+ * requests it took are left behind: the window counts from after them.
+ */
+async function proveLedger(
+  view: ClassPage,
+  scene: ClassScene,
+  title: string
+): Promise<ClassLedger["probe"] & { readonly working: boolean }> {
+  const { frames, maps, page, reads, surface } = view;
+  await pauseAfterInterval(page);
+  const fromReads = reads.length;
+  const fromMaps = maps.length;
+  await patchIssue(scene.p, { title }, BOB);
+  const { scenario, written } = await loggedWrite(scene.cursor.at, [
+    {
+      match: (event) => event.type === "issue.updated" && event.issue_key === scene.p,
+      what: `the probe's retitle of ${scene.p}`,
+    },
+  ]);
+  const observed = await framesDelivered(frames, scenario);
+  const settled = await settleReads(page, reads, maps, `the ledger proof "${title}"`);
+  scene.cursor.at = written.at(-1)?.id ?? scene.cursor.at;
+  const { family, threads, unattributed } = onSurface(reads.slice(fromReads), surface);
+  const requests = counted([...family, ...unattributed]);
+  const proof: ClassLedger = {
+    ask_threads: [],
+    event_observed: observed,
+    events: { scenario: [], written: [] },
+    expected: [{ ...summaryRead(scene.p), kind: EVENT_READ }],
+    issue_marks: issueMarks([]),
+    ledger_working: true,
+    probe: {
+      ask_threads: 0,
+      event: null,
+      event_observed: false,
+      question_maps: 0,
+      requests: [],
+    },
+    question_maps: { expected: [], requests: [] },
+    read_purpose: READ_HEADER,
+    requests,
+    row: "ledger proof",
+    shape: "",
+    window: 0,
+    window_complete: settled,
+  };
+  return {
+    ask_threads: threads.length,
+    event: scenario[0]?.id ?? null,
+    event_observed: observed,
+    question_maps: maps.length - fromMaps,
+    requests,
+    working:
+      ledgerVerdict(proof).verdict === "PASS" && maps.length === fromMaps && threads.length === 0,
+  };
+}
+
+/** One window of a class: the events its write appends, and what it changes of the page's reads. */
+interface ClassWindow {
+  readonly events: readonly Wanted[];
+  /** The page's reads of the four families the write changes. */
+  readonly expected: readonly FamilyKey[];
+  /** The question maps it can change, or every map the page holds. */
+  readonly maps: readonly (readonly string[])[] | "held";
+  /** The issues its event names in `references_changed` only as the owner of content the write
+   *  changed, which the server marks with `issue_key` equal to the key, and those it names itself,
+   *  which it leaves unmarked (`refs.CountedChanges`): whether the event says which issue's own
+   *  panel moved. */
+  readonly issues?: { readonly owners: readonly string[]; readonly direct: readonly string[] };
+}
+
+const execFileAsync = promisify(execFile);
+
+/** The harness's own server binary (`e2e/run-server.sh`), which the access class runs. */
+const SERVER_BIN =
+  process.env.DISPATCH_E2E_SERVER_BIN ||
+  fileURLToPath(new URL("../../envoy/dispatch-e2e", import.meta.url));
+
+/**
+ * Gives `project` to `owner` as an operator does, `envoy-dispatch project-owner`, the one writer of
+ * `project.access_changed` (`access.SetOwner`): no route writes it. It writes into this stack's own
+ * database, and the server's feed carries what another process commits. Answers the id of the
+ * event it wrote.
+ */
+async function giveProject(project: string, owner: string): Promise<number> {
+  const database = stackValue(process.env, "DATABASE_URL");
+  if (database === undefined) throw new Error("no DATABASE_URL names this stack's database");
+  const { stdout } = await execFileAsync(SERVER_BIN, ["project-owner", project, owner], {
+    env: { DATABASE_URL: database, PATH: process.env.PATH ?? "" },
+  });
+  const id = /\(event (\d+)\)/.exec(stdout)?.[1];
+  if (id === undefined) throw new Error(`project-owner wrote no event: ${stdout}`);
+  return Number(id);
+}
+
+/**
+ * Each class's write for one window, and what it changes, written from the scene alone: which
+ * reads the page holds, and what the write changes of what each answers.
+ */
+function classWindows(
+  scene: ClassScene
+): Record<MeasuredClass, (window: number) => Promise<ClassWindow>> {
+  const issueEvent = (type: string, key: string): Wanted => ({
+    match: (event) => event.type === type && event.issue_key === key,
+    what: `${type} of ${key}`,
+  });
+  const itsEvent = (type: string, id: string): Wanted => ({
+    match: (event) => event.type === type && field(event.payload, "id") === id,
+    what: `${type} of ${id}`,
+  });
+  const panelA = referencesRead(`dispatch://${scene.a}`);
+  const specBlock = referencesRead(`dispatch://${scene.a}/spec#b-${scene.specBlock}`);
+  const commentBlock = (id: string) =>
+    referencesRead(`dispatch://${scene.a}/comment/${id}#b-${scene.blocks[id]}`);
+  let inventory = "";
+  let paragraph = CITED_PARAGRAPH;
+  return {
+    // T is A's child: A's panel lists T's child_of edge, whose excerpt is T's title.
+    "issue title": async (window) => {
+      await patchIssue(scene.t, { title: `Class target retitled ${window}` }, BOB);
+      return {
+        events: [issueEvent("issue.updated", scene.t)],
+        expected: [summaryRead(scene.t), panelA],
+        maps: [],
+      };
+    },
+    // A status is in T's summary alone: no edge or excerpt shows it.
+    "issue status": async (window) => {
+      await patchIssue(scene.t, { status: window % 2 === 0 ? "in_progress" : "todo" }, BOB);
+      return {
+        events: [issueEvent("issue.updated", scene.t)],
+        expected: [summaryRead(scene.t)],
+        maps: [],
+      };
+    },
+    // A's summary lists its documents, and A's panel lists each one's attached_to edge: a new
+    // document, a rename and a removal each move both. The removed document's own panel is not
+    // on this page.
+    "document inventory": async (window) => {
+      const step = window % 3;
+      if (step === 0) {
+        const name = `inventory-${window}.md`;
+        inventory = (await createIssueArtifact(scene.a, { name }, BOB)).artifact.id;
+      } else if (step === 1) {
+        await renameArtifact(inventory, { name: `inventory-${window}-renamed.md` }, BOB);
+      } else {
+        await removeArtifact(inventory, BOB);
+      }
+      const type = ["artifact.created", "artifact.renamed", "artifact.removed"][step] ?? "";
+      return {
+        events: [
+          {
+            match: (event) =>
+              event.type === type && field(field(event.payload, "artifact"), "id") === inventory,
+            what: `${type} of ${inventory}`,
+          },
+        ],
+        expected: [summaryRead(scene.a), panelA],
+        maps: [],
+      };
+    },
+    // A's summary names its spec's latest version, the cited paragraph's read holds its text, and
+    // A's spec's question map is the questions its latest version declares. The event names A only
+    // as the owner of the changed paragraph, marked, so A's own panel, which lists the edges into
+    // A alone, is not read.
+    "document version": async (window) => {
+      const next = `Paragraph 2, version ${window + 1}:`;
+      await editArtifact(
+        scene.specA,
+        { ops: [{ find: paragraph, op: "replace", with: next }] },
+        BOB
+      );
+      paragraph = next;
+      return {
+        events: [
+          {
+            match: (event) =>
+              event.type === "artifact.version" &&
+              field(event.payload, "artifact_id") === scene.specA,
+            what: `artifact.version of ${scene.specA}`,
+          },
+        ],
+        expected: [summaryRead(scene.a), specBlock],
+        issues: { direct: [], owners: [scene.a] },
+        maps: [["references", "questions", "artifact", scene.specA]],
+      };
+    },
+    // The ask's read holds its question; the ask is on no block, so no question map holds it.
+    "ask edit": async (window) => {
+      await editAsk(scene.ask, { question: `Open question 0, edited ${window}: who reads first?` });
+      return {
+        events: [itsEvent("ask.edited", scene.ask)],
+        expected: [askRead(scene.ask)],
+        maps: [],
+      };
+    },
+    "ask answer": async (window) => {
+      const { ask } = await getAsk(scene.ask);
+      await answerAsk(
+        scene.ask,
+        {
+          expected_edited_at: ask.edited_at,
+          ...(ask.answer?.at === undefined ? {} : { expected_answer_at: ask.answer.at }),
+          text: `Answer ${window}: the ledger reads first.`,
+        },
+        BOB
+      );
+      return {
+        events: [itsEvent("ask.answered", scene.ask)],
+        expected: [askRead(scene.ask)],
+        maps: [],
+      };
+    },
+    "ask recipient": async (window) => {
+      await handAskOn(scene.ask, window % 2 === 0 ? "bob" : "alice");
+      return {
+        events: [itsEvent("ask.asked_of", scene.ask)],
+        expected: [askRead(scene.ask)],
+        maps: [],
+      };
+    },
+    // The reply's read holds its body, its root's lists it, and its block's holds the block's text.
+    "comment edit": async (window) => {
+      await editComment(scene.reply, { body: `${scene.replyBody} Reworded ${window}.` }, BOB);
+      return {
+        events: [itsEvent("comment.edited", scene.reply)],
+        expected: [commentRead(scene.reply), commentRead(scene.root), commentBlock(scene.reply)],
+        maps: [],
+      };
+    },
+    "comment delete": async (window) => {
+      const doomed = scene.doomed[window];
+      if (doomed === undefined) throw new Error(`no reply is left to delete in window ${window}`);
+      await deleteComment(doomed, BOB);
+      return {
+        events: [itsEvent("comment.deleted", doomed)],
+        expected: [commentRead(doomed), commentRead(scene.root), commentBlock(doomed)],
+        maps: [],
+      };
+    },
+    // The root's read lists its replies; the new one names no block and no question.
+    "comment reply": async (window) => {
+      const made = await createComment(
+        scene.a,
+        { body: `Reply ${window}: nothing in it names a question.`, reply_to: scene.root },
+        BOB
+      );
+      return {
+        events: [itsEvent("comment.created", made.id)],
+        expected: [commentRead(scene.root)],
+        maps: [],
+      };
+    },
+    // A comment on U cites A, Y's ask and A's cited paragraph: A's panel lists the new edge, the
+    // ask's read counts it, and the paragraph's read lists it. A's summary counts nothing. The
+    // event names A directly, unmarked, though the paragraph is A's content too, and Y only as the
+    // ask's owner, marked: a new direct citation of A still reads A's panel.
+    "backlink change": async (window) => {
+      const made = await createComment(
+        scene.u,
+        {
+          body: `Window ${window} cites dispatch://${scene.a}, dispatch://${scene.askIssue}/ask/${scene.ask} and dispatch://${scene.a}/spec#b-${scene.specBlock}.`,
+        },
+        BOB
+      );
+      return {
+        events: [itsEvent("comment.created", made.id)],
+        expected: [panelA, askRead(scene.ask), specBlock],
+        issues: { direct: [scene.a], owners: [scene.askIssue] },
+        maps: [],
+      };
+    },
+    // No read of the four families is scoped by project (`reference-read-ledger.test.ts`), and
+    // every question map the reader holds can change (`QUESTION_MAP_RULES`).
+    "access change": async (window) => {
+      const id = await giveProject("CORE", window % 2 === 0 ? "bob" : "alice");
+      return {
+        events: [{ match: (event) => event.id === id, what: `project.access_changed ${id}` }],
+        expected: [],
+        maps: "held",
+      };
+    },
+    // A comment on U cites every issue the page cites, more than an event names of one kind
+    // (`refs.CountedChangeLimit`, 100): every issue's panel holds a count it may have moved, A's
+    // the one on this page, and no summary counts anything.
+    "truncated reference list": async (window) => {
+      const made = await createComment(
+        scene.u,
+        {
+          body: `Window ${window} cites every issue:\n\n${scene.keys.map((key) => `dispatch://${key}`).join("\n\n")}`,
+        },
+        BOB
+      );
+      return { events: [itsEvent("comment.created", made.id)], expected: [panelA], maps: [] };
+    },
+  };
+}
+
+function slug(name: string): string {
+  return name.replaceAll(/[^a-z0-9]+/g, "-");
+}
+
+/** Writes `ledger` beside the row's output and prints it, before any assertion reads it. */
+function exportLedger(ledger: ClassLedger, name: string): void {
+  const json = JSON.stringify(ledger);
+  console.log(`event-class-ledger ${json}`);
+  writeFileSync(test.info().outputPath(`${name}.json`), `${JSON.stringify(ledger, null, 2)}\n`);
+}
+
+/** Holds one window's ledger to the reference verdict, its question maps to theirs and its issue
+ *  entries to the marks it expects, softly, so the row names every window that breaks any. */
+function expectLedger(ledger: ClassLedger): void {
+  const { verdict, missing, duplicate, unrelated } = ledgerVerdict(ledger);
+  const where = `${ledger.row}, window ${ledger.window}`;
+  expect
+    .soft(
+      { duplicate, missing, unrelated, verdict },
+      `${where}: ${verdict}; event observed ${ledger.event_observed}, ledger working ${ledger.ledger_working}, window complete ${ledger.window_complete}`
+    )
+    .toEqual({ duplicate: [], missing: [], unrelated: [], verdict: "PASS" });
+  expect.soft(mapsVerdict(ledger), `${where}: question maps`).toEqual([]);
+  expect.soft(marksVerdict(ledger), `${where}: issue marks`).toEqual([]);
+}
+
+/** The row's budget: the shape's seed and load, and two settled ledgers in each window. */
+function classRowTimeout(shape: Shape): number {
+  return 120_000 + shape.comments * 300 + shape.repeats * 40_000;
+}
+
+for (const eventClass of EVENT_CLASSES) {
+  // SLOW(>=2s): seeds the selected shape with 132 cited issues, loads the page, and runs two windows
+  // at `ci` and five at `production`, each a real write of the class and a ledger proof before it,
+  // with the page clock run past the refresh interval and the shared budget's admission.
+  test(`event class ${eventClass}: each window reads what its event changes once and nothing else of the four families`, async ({
+    browser,
+  }) => {
+    const { shape, shapeName } = selectedShape();
+    test.setTimeout(classRowTimeout(shape));
+    const scene = await seedClassScene(shape, false);
+    const alice = await asUser(browser, "alice");
+    try {
+      const view = await openClassPage(await alice.newPage(), scene, false);
+      const { frames, heldMaps, maps, page, reads, surface } = view;
+      const windows = classWindows(scene);
+      for (let window = 0; window < shape.repeats; window += 1) {
+        const probe = await proveLedger(view, scene, `Ledger probe before ${eventClass} ${window}`);
+        // The ledger's own requests are the probe's: the window counts from here.
+        const fromReads = reads.length;
+        const fromMaps = maps.length;
+        const from = scene.cursor.at;
+        await pauseAfterInterval(page);
+        const write = await windows[eventClass](window);
+        const { scenario } = await loggedWrite(from, write.events);
+        const observed = await framesDelivered(frames, scenario);
+        const complete = await settleReads(page, reads, maps, `${eventClass} window ${window}`);
+        const written = await eventsAfter(from);
+        scene.cursor.at = written.at(-1)?.id ?? scene.cursor.at;
+        const mapRequests = countedMaps(maps.slice(fromMaps));
+        const { family, threads, unattributed } = onSurface(reads.slice(fromReads), surface);
+        const ledger: ClassLedger = {
+          ask_threads: counted(threads),
+          event_observed: observed,
+          events: {
+            scenario: scenarioEvidence(scenario),
+            written: written.map(({ id, issue_key, type }) => ({ id, issue_key, type })),
+          },
+          expected: write.expected.map((read) => ({ ...read, kind: EVENT_READ })),
+          issue_marks: issueMarks(scenario, write.issues),
+          ledger_working: probe.working,
+          probe: {
+            ask_threads: probe.ask_threads,
+            event: probe.event,
+            event_observed: probe.event_observed,
+            question_maps: probe.question_maps,
+            requests: probe.requests,
+          },
+          question_maps: {
+            expected: write.maps === "held" ? heldMaps : write.maps,
+            requests: mapRequests,
+          },
+          read_purpose: READ_HEADER,
+          requests: counted([...family, ...unattributed]),
+          row: `event class ${eventClass}`,
+          shape: shapeName,
+          window,
+          window_complete: complete,
+        };
+        exportLedger(ledger, `${slug(eventClass)}-window-${window}`);
+        expectLedger(ledger);
+      }
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+/** What a freshness row does to the page 31 s after its reads answered, under the page clock. */
+interface FreshnessStep {
+  readonly name: string;
+  readonly act: (page: Page, scene: ClassScene) => Promise<void>;
+}
+
+/** Past the app's 30 s staleness (`main.tsx`), which a read events keep fresh never reaches. */
+const PAST_STALENESS_MS = 31_000;
+
+const FRESHNESS_STEPS: readonly FreshnessStep[] = [
+  {
+    // The Activity tab unmounts the Conversation, and the Conversation tab mounts its references
+    // again. The page clock flows while the tabs draw, and stops again for the settle.
+    act: async (page, scene) => {
+      await page.clock.resume();
+      await page.getByRole("tab", { name: "Activity" }).click();
+      await expect(page.getByRole("list", { name: "Issue activity" })).toBeVisible();
+      await page.getByRole("tab", { name: "Conversation" }).click();
+      await expect(page.locator(`[data-turn="comment:${scene.lastComment}"]`)).toBeVisible();
+    },
+    name: "a remount",
+  },
+  {
+    // TanStack's focus manager reads `visibilitychange` on a page that shows.
+    act: async (page) => {
+      await page.evaluate(() => {
+        document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+        window.dispatchEvent(new Event("focus"));
+      });
+    },
+    name: "a window focus",
+  },
+  {
+    // A link to A's spec reads A's summary, and a link to the cited paragraph its block read: the
+    // hover of each warms what its card shows (`prefetchReference`).
+    act: async (page, scene) => {
+      const turns = page.getByRole("list", { name: "Conversation turns" });
+      for (const reference of [
+        `dispatch://${scene.a}/spec`,
+        `dispatch://${scene.a}/spec#b-${scene.specBlock}`,
+      ]) {
+        await turns.locator(`a[data-dispatch-ref="${reference}"]`).first().hover();
+        await page.clock.runFor(SETTLE_MS);
+      }
+    },
+    name: "a hover over a reference",
+  },
+];
+
+for (const step of FRESHNESS_STEPS) {
+  // SLOW(>=2s): seeds the selected shape, loads the page, proves the ledger with a real event, and
+  // runs the page clock 31 s and past the refresh interval.
+  test(`event class freshness: ${step.name} 31 s after the reads answered sends no read that events keep fresh`, async ({
+    browser,
+  }) => {
+    const { shape, shapeName } = selectedShape();
+    test.setTimeout(classRowTimeout(shape));
+    const scene = await seedClassScene(shape, true);
+    const alice = await asUser(browser, "alice");
+    try {
+      const view = await openClassPage(await alice.newPage(), scene, true);
+      const { maps, page, reads, surface } = view;
+      const probe = await proveLedger(view, scene, `Ledger probe before ${step.name}`);
+      const fromReads = reads.length;
+      const fromMaps = maps.length;
+      await page.clock.runFor(PAST_STALENESS_MS);
+      await step.act(page, scene);
+      await pauseAfterInterval(page);
+      const complete = await settleReads(page, reads, maps, step.name);
+      const { family, threads, unattributed } = onSurface(reads.slice(fromReads), surface);
+      // The reads events keep fresh: a summary and a block read (`issueSummaryQuery`,
+      // `blockQuery`), an ask card's thread (`useAskThreadRead`), each never stale by its age,
+      // and a question map (`EVENT_FRESH`). A reference to an ask reads it under the app's
+      // defaults (`askQuery`), stale after 30 s, as `reference-read-ledger.test.ts` says, so a
+      // remount or a focus may read it once: the comments' `#` links to A's block asks, whose
+      // cards read the same address, so those requests name no reader of their own.
+      const fresh = counted(family.filter((read) => read.family !== "ask"));
+      const askThreads = counted(threads);
+      const sentMaps = countedMaps(maps.slice(fromMaps));
+      const appDefaults = counted([
+        ...family.filter((read) => read.family === "ask"),
+        ...unattributed,
+      ]);
+      const evidence = {
+        app_default_reads: appDefaults,
+        ask_threads: askThreads,
+        expected: [],
+        ledger_working: probe.working,
+        probe,
+        question_maps: sentMaps,
+        requests: fresh,
+        row: `event class freshness: ${step.name}`,
+        shape: shapeName,
+        step_done: true,
+        window_complete: complete,
+      };
+      console.log(`event-class-freshness ${JSON.stringify(evidence)}`);
+      writeFileSync(
+        test.info().outputPath(`freshness-${slug(step.name)}.json`),
+        `${JSON.stringify(evidence, null, 2)}\n`
+      );
+      expect.soft(probe.working, "the ledger proof before the step").toBe(true);
+      expect.soft(complete, "the step's reads settle").toBe(true);
+      expect
+        .soft(fresh, `${step.name} 31 s after the load: summaries and reference lists`)
+        .toEqual([]);
+      expect.soft(sentMaps, `${step.name} 31 s after the load: question maps`).toEqual([]);
+      expect.soft(askThreads, `${step.name} 31 s after the load: ask cards' threads`).toEqual([]);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+// SLOW(>=2s): seeds the selected shape, loads the page, proves the ledger with a real event, and
+// runs the page clock past the refresh interval while the page is hidden and once it shows.
+test("event class freshness: a hidden page starts no automatic read until it is shown, and then reads what the event changed once", async ({
+  browser,
+}) => {
+  const { shape, shapeName } = selectedShape();
+  test.setTimeout(classRowTimeout(shape));
+  const scene = await seedClassScene(shape, true);
+  const alice = await asUser(browser, "alice");
+  try {
+    const view = await openClassPage(await alice.newPage(), scene, true);
+    const { frames, maps, page, reads, surface } = view;
+    const probe = await proveLedger(view, scene, "Ledger probe before the hidden page");
+    const fromReads = reads.length;
+    const fromMaps = maps.length;
+    const from = scene.cursor.at;
+    await setHidden(page, true);
+    await pauseAfterInterval(page);
+    await patchIssue(scene.t, { title: "Class target retitled while hidden" }, BOB);
+    const { scenario } = await loggedWrite(from, [
+      {
+        match: (event) => event.type === "issue.updated" && event.issue_key === scene.t,
+        what: `issue.updated of ${scene.t}`,
+      },
+    ]);
+    const observed = await framesDelivered(frames, scenario);
+    const hiddenComplete = await settleReads(page, reads, maps, "the hidden page");
+    const hiddenReads = reads.length;
+    const hiddenMaps = maps.length;
+    await setHidden(page, false);
+    await pauseAfterInterval(page);
+    const shownComplete = await settleReads(page, reads, maps, "the page shown again");
+    const written = await eventsAfter(from);
+    const ledgerOf = (
+      window: number,
+      expected: readonly FamilyKey[],
+      sent: readonly SentRead[],
+      sentMaps: readonly MapRequest[],
+      complete: boolean
+    ): ClassLedger => {
+      const { family, threads, unattributed } = onSurface(sent, surface);
+      return {
+        ask_threads: counted(threads),
+        event_observed: observed,
+        events: {
+          scenario: scenarioEvidence(scenario),
+          written: written.map(({ id, issue_key, type }) => ({ id, issue_key, type })),
+        },
+        expected: expected.map((read) => ({ ...read, kind: EVENT_READ })),
+        issue_marks: issueMarks(scenario),
+        ledger_working: probe.working,
+        probe: {
+          ask_threads: probe.ask_threads,
+          event: probe.event,
+          event_observed: probe.event_observed,
+          question_maps: probe.question_maps,
+          requests: probe.requests,
+        },
+        question_maps: { expected: [], requests: countedMaps(sentMaps) },
+        read_purpose: READ_HEADER,
+        requests: counted([...family, ...unattributed]),
+        row: `event class freshness: ${window === 0 ? "hidden" : "shown again"}`,
+        shape: shapeName,
+        window,
+        window_complete: complete,
+      };
+    };
+    // Hidden, the page reads nothing; shown again, it reads T's summary, which the retitle moved,
+    // once. A's panel, which the retitle moves too, is not open on a freshness page.
+    const hidden = ledgerOf(
+      0,
+      [],
+      reads.slice(fromReads, hiddenReads),
+      maps.slice(fromMaps, hiddenMaps),
+      hiddenComplete
+    );
+    const shown = ledgerOf(
+      1,
+      [summaryRead(scene.t)],
+      reads.slice(hiddenReads),
+      maps.slice(hiddenMaps),
+      shownComplete
+    );
+    exportLedger(hidden, "freshness-hidden");
+    exportLedger(shown, "freshness-shown-again");
+    expectLedger(hidden);
+    expectLedger(shown);
   } finally {
     await alice.close();
   }
