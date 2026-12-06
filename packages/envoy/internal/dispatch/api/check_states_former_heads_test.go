@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // check_states_former_heads_test.go holds the former heads of an issue's open pull requests
@@ -811,7 +812,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		awaitClosed(t, "the pass's write of H1's record", gate.entered)
 		moved := rig.pushed(t, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now())
 		testwait.Until(t, "the move waiting on the lock of #70's head", func() (int, bool) {
-			waiting := rig.countRows(t, `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)
+			waiting := rig.countRows(t, `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory"))
 			return waiting, waiting > 0
 		})
 		if head := rig.headOf(t, 70); head != eachHeadH1 {
