@@ -261,18 +261,23 @@ test("a call no route names fails loudly: exit 97, its line on stderr and in no-
 // serves, so a write (`-X PATCH`, `--method=POST`, `-XPUT`, or a field or an `--input` body, which
 // gh sends as a POST) reads as GitHub having answered it; a GET route that answers a GET whose
 // query or header asks GitHub for another answer than the route holds: a `per_page` below its
-// list's length or a `page` other than 1, where GitHub's page holds less of the list, or an
-// `Accept: application/vnd.github.object`, for which GitHub answers another shape; one that
-// declines a GET whose header and fields leave GitHub's answer as the route holds it (gh's default
-// `Accept`, `page=1` with a `per_page` of the list's length or more, or of 1 or more for an answer
-// that lists nothing); and a call the route declines that goes on to a later route, which answers
-// it as GitHub would not.
-test("a route with a method answers only a gh api call of that method, a GET route only a GET whose fields and headers leave GitHub's answer as the route holds it, and every other call it matches is no route", () => {
+// list's length or a `page` other than 1, where GitHub's page holds less of the list, any other
+// query pair, sent as a field or written into the endpoint's path (`?ref=x`, which gh keeps as the
+// query), or an `Accept: application/vnd.github.object`, for which GitHub answers another shape;
+// one that declines a GET whose header and query leave GitHub's answer as the route holds it (gh's
+// default `Accept`, `page=1` with a `per_page` of the list's length or more, or of 1 or more for an
+// answer that lists nothing, as fields or in the path); and a call the route declines that goes on
+// to a later route, which answers it as GitHub would not.
+test("a route with a method answers only a gh api call of that method, a GET route only a GET whose query and headers leave GitHub's answer as the route holds it, and every other call it matches is no route", () => {
   const endpoint = "repos/example/widgets/branches/main";
-  const read = { match: `^gh api (.* )?${endpoint}( |$)`, method: "GET", stdout: { name: "main" } };
+  const read = {
+    match: `^gh api (.* )?${endpoint}([?][^ ]*)?( |$)`,
+    method: "GET",
+    stdout: { name: "main" },
+  };
   const list = "repos/example/widgets/branches";
   const listed = {
-    match: `^gh api (.* )?${list}( |$)`,
+    match: `^gh api (.* )?${list}([?][^ ]*)?( |$)`,
     method: "GET",
     stdout: [{ name: "main" }, { name: "dev" }],
   };
@@ -286,6 +291,7 @@ test("a route with a method answers only a gh api call of that method, a GET rou
     [["-X", "GET", "-F", "per_page=1", "-F", "page=1", endpoint], read],
     [["-X", "GET", "-F", "per_page=2", "-F", "page=1", list], listed],
     [["-X", "GET", "-F", "per_page=100", "-F", "page=1", list], listed],
+    [[`${list}?per_page=100`], listed],
   ];
   expect(
     answered.map(([argv]) => {
@@ -310,6 +316,7 @@ test("a route with a method answers only a gh api call of that method, a GET rou
     ["-X", "GET", "-f", "per_page=1", list],
     ["-X", "GET", "-F", "page=2", list],
     ["-H", "Accept: application/vnd.github.object", endpoint],
+    [`${endpoint}?ref=x`],
   ];
   const lines = declined.map((argv) => `STAND-IN HAS NO ROUTE: gh api ${argv.join(" ")}\n`);
   expect(

@@ -39,10 +39,11 @@ const httpMethod = z.string().regex(/^[A-Z]+$/);
 /** A route of the `gh` stand-in's fixtures.json. `status` is the HTTP status `-i` prints
  * (200 for a route that exits 0); `branch` is the git directory a branch read resolves at call time;
  * `method` is an upper-case HTTP method (`GET`) or a list of them (`["GET", "PATCH"]`): the route
- * answers only a `gh api` call that sends one of them, a GET only where its fields and headers ask
- * GitHub for no other answer than the route's; `fields` names the fields the route takes
- * (`["body"]`): it answers a `gh api` call other than a GET only where each `-f`/`-F` field it
- * sends, and each key of its `--input` object, is one of them. Every other call it matches is no
+ * answers only a `gh api` call that sends one of them, a GET only where its query (its fields and
+ * its endpoint's URL-decoded `?` pairs) and headers ask GitHub for no other answer than the
+ * route's; `fields` names the permitted write fields (`["body"]`): it answers a `gh api` call
+ * other than a GET only where each `-f`/`-F` field it sends, and each key of its `--input` object,
+ * is one of them. Endpoint query pairs are not write fields. Every other call it matches is no
  * route (gh-standin.ts's header). */
 export const GhRoute = z.looseObject({
   match: z.string(),

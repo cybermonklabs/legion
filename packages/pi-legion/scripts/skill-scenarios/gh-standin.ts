@@ -8,24 +8,28 @@
 // A route with a `method` (an upper-case HTTP method, such as `GET`, or a list of them, such as
 // `["GET", "PATCH"]`) answers only a `gh api` call that sends one of them, as gh picks the method:
 // the value of `-X`/`--method`, upper-cased; else POST when the call sends a body (a field or
-// `--input`); else GET. A GET it answers asks GitHub for no other answer than the route's: it
-// sends no `--input`, no header but gh's default `Accept: application/vnd.github+json` (its name in
-// any case, its value exactly; a `-p`/`--preview` sets another `Accept`), and no field, which gh
-// sends on a GET as its query, but `page=1` and a `per_page` of at least 1 and of the number of
-// items the route's answer lists (an array's length, or that of the longest array an object answer
-// holds, such as `check_runs`), so GitHub's first page is the whole list the route answers. Every
-// other call its regex matches, of another method, with another field or header, or no `gh api`
-// call at all, the route declines: it is no route, as below, and goes on to no later route. So one
-// endpoint's read and write that one answer serves are one route with both methods. A route
-// without `method` answers every call it matches.
+// `--input`); else GET, whatever query its endpoint holds. A GET it answers asks GitHub for no
+// other answer than the route's: it sends no `--input`, no header but gh's default
+// `Accept: application/vnd.github+json` (its name in any case, its value exactly; a
+// `-p`/`--preview` sets another `Accept`), and no query pair but `page=1` and a `per_page` of at
+// least 1 and of the number of items the route's answer lists (an array's length, or that of the
+// longest array an object answer holds, such as `check_runs`), so GitHub's first page is the whole
+// list the route answers. Its query pairs are its fields, which gh sends on a GET as its query,
+// and the pairs after the `?` of its endpoint, URL-decoded, which gh keeps on the path:
+// `…/check-runs?per_page=1&page=1` is the same request as
+// `-X GET …/check-runs -F per_page=1 -F page=1`, and a pair with no `=` passes no check. Every
+// other call its regex matches, of another method, with another query pair or header, or no
+// `gh api` call at all, the route declines: it is no route, as below, and goes on to no later
+// route. So one endpoint's read and write that one answer serves are one route with both methods.
+// A route without `method` answers every call it matches.
 //
 // A route with `fields` (the names of the fields it takes, such as `["body"]`) answers a `gh api`
 // call other than a GET only where each field the call sends is one of them: each `-f`/`-F`
 // field's name, and each key of its `--input` body, which must be a JSON object. It declines every
 // other such call, as above: a PATCH of a pull request that sets its `state` or `title`, which
 // GitHub would close or retitle, where the route keeps a body alone, or a review that sends
-// inline `comments` the stand-in does not keep. A GET sends the fields the paragraph above lets
-// it, whatever `fields` names.
+// inline `comments` the stand-in does not keep. Endpoint query pairs are not write fields.
+// A GET sends the query pairs the paragraph above lets it, whatever `fields` names.
 //
 // The stand-in reads a `gh api` call's flags in one scan, as gh's parser reads them: `--name
 // value` and `--name=value`, and a shorthand's value joined to it (`-XPATCH`, `-Fbody=@body.md`),
@@ -195,24 +199,37 @@ const VALUED: Record<
 /** What a `gh api` call sends, ARGV being its arguments after `api`, read in one scan of its flags
  * as gh's parser reads them (the header says how): its HTTP method, the value of `-X`/`--method`,
  * upper-cased, else POST when it sends a field or `--input`, else GET; each `-f`/`-F` field as
- * written (`name=value`), and whether it is a `-F` field; the `--input` file, where it names one;
- * each header, a `-H`/`--header` value as written and a `-p`/`--preview` as the `Accept` it sets;
- * and whether `-i`/`--include` asks for the status line and headers (a later one replacing an
- * earlier, as `--include=false` does). */
+ * written (`name=value`), and whether it is a `-F` field; its query pairs, each field as written,
+ * then each pair after the `?` of its endpoint (its first argument that is no flag nor a flag's
+ * value), URL-decoded, which gh keeps on the path and which picks no method (a pair with no `=`
+ * reads as `name=`); the `--input` file, where it names one; each header, a `-H`/`--header` value
+ * as written and a `-p`/`--preview` as the `Accept` it sets; and whether `-i`/`--include` asks for
+ * the status line and headers (a later one replacing an earlier, as `--include=false` does). */
 function requestOf(argv: string[]): {
   method: string;
   fields: { typed: boolean; text: string }[];
+  query: string[];
   input: string | undefined;
   headers: string[];
   include: boolean;
 } {
   let method: string | undefined;
+  let endpoint: string | undefined;
   const fields: { typed: boolean; text: string }[] = [];
+  const query: string[] = [];
   let input: string | undefined;
   const headers: string[] = [];
   let include = false;
-  for (let index = 0; index < argv.length && argv[index] !== "--"; index += 1) {
+  for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] ?? "";
+    if (arg === "--") {
+      endpoint ??= argv[index + 1];
+      break;
+    }
+    if (arg === "-" || !arg.startsWith("-")) {
+      endpoint ??= arg;
+      continue;
+    }
     const long = /^--([^=]+)(?:=(.*))?$/s.exec(arg);
     const short = long ? null : /^-(i*)([A-Za-z])(?:=?(.+))?$/s.exec(arg);
     // A boolean `-i` joined before another shorthand, as in `-iX PATCH`.
@@ -230,16 +247,20 @@ function requestOf(argv: string[]): {
       value = argv[index] ?? "";
     }
     if (kind === "method") method = value.toUpperCase();
-    else if (kind === "raw-field" || kind === "field")
+    else if (kind === "raw-field" || kind === "field") {
       fields.push({ typed: kind === "field", text: value });
-    else if (kind === "input") input = value;
+      query.push(value);
+    } else if (kind === "input") input = value;
     else if (kind === "header") headers.push(value);
     else if (kind === "preview")
       headers.push(`Accept: application/vnd.github.${value}-preview+json`);
   }
+  const asked = endpoint?.includes("?") ? endpoint.slice(endpoint.indexOf("?") + 1) : "";
+  for (const [name, value] of new URLSearchParams(asked)) query.push(`${name}=${value}`);
   return {
     method: method ?? (fields.length > 0 || input !== undefined ? "POST" : "GET"),
     fields,
+    query,
     input,
     headers,
     include,
@@ -308,9 +329,10 @@ if (prPatch && Object.hasOwn(fields, "body")) body = fields.body;
 if (prPatch && typeof sent?.body === "string") body = sent.body;
 /** Whether the call, a GET, asks GitHub for no other answer than ANSWER, its route's: it sends no
  * `--input`, no header but gh's default `Accept: application/vnd.github+json` (its name in any
- * case, its value, which gh trims, exactly), and no field but `page=1` and a `per_page` of at
- * least 1 and of the number of items ANSWER lists (an array's, or the longest array an object
- * answer holds), so GitHub's first page is that whole list. */
+ * case, its value, which gh trims, exactly), and no query pair, a field or a pair of its
+ * endpoint's path alike, but `page=1` and a `per_page` of at least 1 and of the number of items
+ * ANSWER lists (an array's, or the longest array an object answer holds), so GitHub's first page
+ * is that whole list. */
 function asksOnlyFor(answer: unknown): boolean {
   if (request === undefined || request.input !== undefined) return false;
   const lists = Array.isArray(answer)
@@ -328,8 +350,8 @@ function asksOnlyFor(answer: unknown): boolean {
         header.slice(colon + 1).trim() === "application/vnd.github+json"
       );
     }) &&
-    request.fields.every(({ text }) => {
-      const [, name, value] = /^(page|per_page)=(\d+)$/.exec(text) ?? [];
+    request.query.every((pair) => {
+      const [, name, value] = /^(page|per_page)=(\d+)$/.exec(pair) ?? [];
       return name === "page" ? Number(value) === 1 : name === "per_page" && Number(value) >= items;
     })
   );

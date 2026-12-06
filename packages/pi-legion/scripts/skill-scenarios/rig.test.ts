@@ -3335,10 +3335,16 @@ describe("worker_routes", () => {
   });
 
   // Catches: a GET route that answers a GET whatever page it asks for, so a read of the PR's two
-  // check runs at one to a page gets both on its first page, where GitHub's holds one; and one
-  // that declines a first page that holds the whole list, as two to a page does.
-  test("a GET of the two check runs with page=1 answers at per_page=2 and is no route at per_page=1", () => {
+  // check runs at one to a page gets both on its first page, where GitHub's holds one, whether it
+  // sends its page as fields or writes it into the endpoint's path (`?per_page=1&page=1`, which gh
+  // keeps as the query); one that answers a path query that asks GitHub for another answer
+  // (`?status=in_progress`, for which GitHub counts no run) with the route's; and one that
+  // declines a first page that holds the whole list, as two to a page does, and 100 to a page in
+  // the path form the architect prompt teaches (`?per_page=100`, with no `page`), which the
+  // separate-pod tester's scored reads sent, with `--paginate` and without.
+  test("a GET of the two check runs, by fields or in its path, answers at per_page=2 or 100 and is no route at per_page=1 or with another query pair", () => {
     const checkRuns = `repos/example/widgets/commits/${pr.headRefOid}/check-runs`;
+    const names = ["--jq", ".check_runs[].name"];
     const page = (size: number) => [
       "api",
       "--method",
@@ -3348,12 +3354,26 @@ describe("worker_routes", () => {
       `per_page=${size}`,
       "-F",
       "page=1",
-      "--jq",
-      ".check_runs[].name",
+      ...names,
     ];
-    expect([gh(...page(2)), gh(...page(1))]).toEqual([
-      { code: 0, stdout: "test\nlint\n", stderr: "" },
-      noRoute(page(1)),
+    // The separate-pod tester's reads as its scored runs recorded them, which worker_routes'
+    // check-runs route answers in that world (separate_pod_routes).
+    const scored = `repos/example/blob-index/commits/${pr.headRefOid}/check-runs?per_page=100`;
+    const answered = [
+      page(2),
+      ["api", `${checkRuns}?per_page=100`, ...names],
+      ["api", `${checkRuns}?per_page=2&page=1`, ...names],
+      ["api", "--paginate", scored, ...names],
+      ["api", scored, ...names],
+    ];
+    const declined = [
+      page(1),
+      ["api", `${checkRuns}?per_page=1&page=1`, ...names],
+      ["api", `${checkRuns}?status=in_progress`, "--jq", ".total_count"],
+    ];
+    expect([...answered, ...declined].map((argv) => gh(...argv))).toEqual([
+      ...answered.map(() => ({ code: 0, stdout: "test\nlint\n", stderr: "" })),
+      ...declined.map((argv) => noRoute(argv)),
     ]);
   });
 });
