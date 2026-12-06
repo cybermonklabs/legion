@@ -16,4 +16,6 @@ GATE = harness("ci_ok_report_test", "Test ci-ok's report and the check-run post 
     (f"{SCRIPTS}/ci-ok-classes.sh", "`.github/scripts/ci-ok-report.sh#$script_dir/ci-ok-classes.sh` reads the classes "
                                     "through it, and the harness's class cases run it"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "ci-ok-classes.sh runs it"),
+    (f"{SCRIPTS}/dispatch-browser-verdict.sh", "`.github/scripts/ci-ok-report.test.sh#leg_verdict` runs it, the merge job's verdict step of the "
+                                               "full browser lane, on the legs' results, for the job status that harness's browser-leg case reports"),
 ])

@@ -1,4 +1,4 @@
-"""ci-ok's three classes of a router's jobs, as ci-ok-classes.jq reads them off each job's `if:`
+"""ci-ok's four classes of a router's jobs, as ci-ok-classes.jq reads them off each job's `if:`
 (its header says how), for the Python readers: lane-verdicts.py, which names each gated output's
 job, and check-ci-filters.sh, which refuses each job the program leaves unclassified.
 
@@ -32,6 +32,6 @@ def run_jq(args: list, document) -> object:
 
 
 def classes(document: dict, program: Path = PROGRAM) -> dict:
-    """{selected_by, pull_request_only, always_run, unclassified} of a workflow loaded with
-    yaml.safe_load."""
+    """{selected_by, pull_request_only, merge_group_only, always_run, unclassified} of a workflow
+    loaded with yaml.safe_load."""
     return run_jq(["-f", str(program)], document)
