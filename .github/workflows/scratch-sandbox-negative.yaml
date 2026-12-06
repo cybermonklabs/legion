@@ -40,6 +40,7 @@ jobs:
       - name: The job's first bazel test, which must fail naming linux-sandbox
         id: test
         continue-on-error: true
+        shell: bash
         run: bazel test --config=ci //tools/quality/internal/busy:busy_test 2>&1 | tee "$RUNNER_TEMP/bazel.log"
       - name: It failed, naming linux-sandbox
         env:
