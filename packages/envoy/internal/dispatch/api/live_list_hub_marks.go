@@ -115,7 +115,18 @@ func (h *listHub) applyMarks(ctx context.Context, marks <-chan listMark) bool {
 			if !open {
 				return true
 			}
-			marked := h.markWhere(func(view *listView, kind listKind) bool { return kind.marks(view, mark) })
+			marked := h.markWhere(func(view *listView, kind listKind) bool {
+				// The last old view can end and a new view stand while this intake waits for
+				// the hub's lock. Its cancellation must be checked under that lock, before
+				// handing a buffered mark to any view the old intake does not own.
+				if ctx.Err() != nil {
+					return false
+				}
+				return kind.marks(view, mark)
+			})
+			if ctx.Err() != nil {
+				return false
+			}
 			moved := h.moveViewers(ctx, func(kind listKind) bool { return kind.reresolve != nil && kind.reresolve(mark) })
 			h.note(listHubNote{what: "mark", event: mark.ID, marked: marked, moved: moved})
 		}

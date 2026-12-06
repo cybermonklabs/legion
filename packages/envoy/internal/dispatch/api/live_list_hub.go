@@ -100,7 +100,9 @@ type listKind struct {
 	// the hub calls it, under its lock, for each view of the kind and each mark, and marks the
 	// view where it answers true, which it does for an event that can move a row of that view for
 	// its reader. It reads the view's own fields, or what the kind keeps of it (listView.state), and
-	// calls nothing of the hub. Nil is a kind no event moves.
+	// calls nothing of the hub. A kind may append a mark to view.pendingMarks and answer false
+	// while a read runs: the hub tests it again after that read installs its state. A failed read's
+	// retry covers those marks. Nil is a kind no event moves.
 	marks func(view *listView, mark listMark) bool
 	// reresolve, when set, answers true for a mark that can move what a reader may see (an access
 	// change): the hub then resolves again what the caller of each subscription of the kind's
@@ -163,6 +165,9 @@ type listView struct {
 	// read (listViewAnswer.state), which its marks read under the hub's lock.
 	body  *deliveryLiveEncoded
 	state any
+	// pendingMarks holds dependency marks the kind must test against the running read's completed
+	// state. Only kind.marks appends, under the hub's lock; read rechecks and clears it.
+	pendingMarks []listMark
 	// marked is set when something can have moved the view's rows since its last read began, at
 	// firstMark, and lastMark is the latest of those marks; immediate is set for the view's first
 	// read, which no quiet delays. reading is set while a read of it runs, which began at

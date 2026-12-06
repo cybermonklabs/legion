@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -184,29 +185,27 @@ func (s *server) readInboxView(ctx context.Context, view *listView) (listViewAns
 	return listViewAnswer{
 		body:   inboxLiveBody{Asks: listing.asks, Total: len(listing.listed)},
 		source: listSourceDatabase,
-		state:  newInboxViewState(caller, viewer, listing),
+		state:  newInboxViewState(viewer, listing),
 	}, nil
 }
 
-// inboxViewState is what an inbox view keeps of its last read for its marks (listView.state): its
-// reader's login; the asks, issues, documents and projects of every row it listed, within the
-// bound and past it; the reach it sent for each route of a row within the bound; and the projects
-// its reader sees, every project where allSeen is set.
+// inboxViewState is what an inbox view keeps of its last read for its marks (listView.state): the
+// asks, issues, documents and projects of every row it listed, within the bound and past it; the
+// reach it sent for each route of a row within the bound; and the projects its reader sees, every
+// project where allSeen is set. The reader's login is fixed by listView.reader before any read.
 type inboxViewState struct {
-	login                             string
 	asks, issues, documents, projects map[string]struct{}
 	routes                            map[string]model.IssueRouteReach
 	sees                              map[string]struct{}
 	allSeen                           bool
 }
 
-// newInboxViewState is the state of a read of caller's Inbox for viewer that answered listing. A
-// viewer sees every project where it is the server's own, or where it is open and no project is
-// private, so a project made after it was resolved is one it sees too.
-func newInboxViewState(caller model.Actor, viewer model.Viewer, listing inboxListing) *inboxViewState {
+// newInboxViewState is the state of an Inbox read for viewer that answered listing. A viewer sees
+// every project where it is the server's own, or where it is open and no project is private, so a
+// project made after it was resolved is one it sees too.
+func newInboxViewState(viewer model.Viewer, listing inboxListing) *inboxViewState {
 	state := &inboxViewState{
-		login: model.CanonicalLogin(caller.ID),
-		asks:  map[string]struct{}{}, issues: map[string]struct{}{}, documents: map[string]struct{}{}, projects: map[string]struct{}{},
+		asks: map[string]struct{}{}, issues: map[string]struct{}{}, documents: map[string]struct{}{}, projects: map[string]struct{}{},
 		routes:  map[string]model.IssueRouteReach{},
 		sees:    map[string]struct{}{},
 		allSeen: viewer.All || (viewer.Open && !viewer.AnyPrivate),
@@ -244,35 +243,69 @@ func (state *inboxViewState) seen(project string) bool {
 }
 
 // inboxTakesMark is the inbox kind's marks: whether mark can move a row of view for its reader,
-// by the rule of mark's type (inboxMarkRules). A view whose read runs, or whose first read has not
-// ended, tests no set: that read may have begun before the event committed and keep sets that do
-// not hold what the event moves, so every rule but none and access marks it.
+// by the rule of mark's type (inboxMarkRules). The reader and viewer are fixed before its first
+// read, so another reader's snooze and a known event in an unseen project never need a read.
+// A dependency the last read did not list may be new to the running read: keep that mark for the
+// hub to test again against the completed read's sets, without waiting on the relay's intake.
 func inboxTakesMark(view *listView, mark listMark) bool {
 	rule, known := inboxMarkRules[mark.Type]
 	if !known {
 		return true
 	}
-	if rule.rule == inboxRuleNone || rule.rule == inboxRuleAccess {
+	switch rule.rule {
+	case inboxRuleNone, inboxRuleAccess:
 		return false
+	case inboxRuleOwnSnooze:
+		return mark.Login == strings.TrimPrefix(view.reader, "person:") && changedHolds(mark.Changed, "snoozed")
 	}
 	state, _ := view.state.(*inboxViewState)
-	if state == nil || view.reading {
-		return true
-	}
+	project, key, takes := mark.Project, "", false
 	switch rule.rule {
 	case inboxRuleAsk:
-		return inboxSetHolds(state.asks, mark.Ask) || (mark.Type == "ask.opened" && state.seen(mark.Project))
+		if mark.Type == "ask.opened" {
+			return inboxSeesProject(view, project)
+		}
+		key = mark.Ask
+		if state != nil {
+			takes = inboxSetHolds(state.asks, key)
+		}
 	case inboxRuleIssue:
-		return inboxSetHolds(state.issues, mark.Issue) ||
-			(mark.Type == "issue.updated" && changedHolds(mark.Changed, "closed_at") && state.seen(mark.Project))
+		if mark.Type == "issue.updated" && changedHolds(mark.Changed, "closed_at") {
+			return inboxSeesProject(view, project)
+		}
+		key = mark.Issue
+		if state != nil {
+			takes = inboxSetHolds(state.issues, key)
+		}
 	case inboxRuleDocument:
-		return inboxSetHolds(state.documents, mark.Document) || inboxSetHolds(state.issues, mark.Issue)
+		key = cmp.Or(mark.Document, mark.Issue)
+		if state != nil {
+			takes = inboxSetHolds(state.documents, mark.Document) || inboxSetHolds(state.issues, mark.Issue)
+		}
 	case inboxRuleProjectDefault:
-		return inboxSetHolds(state.projects, cmp.Or(mark.PayloadProject, mark.Project))
-	case inboxRuleOwnSnooze:
-		return mark.Login == state.login && changedHolds(mark.Changed, "snoozed")
+		project = cmp.Or(mark.PayloadProject, project)
+		key = project
+		if state != nil {
+			takes = inboxSetHolds(state.projects, key)
+		}
+	}
+	if takes {
+		return true
+	}
+	if key != "" && view.reading && !view.marked && inboxSeesProject(view, project) {
+		view.pendingMarks = append(view.pendingMarks, mark)
 	}
 	return false
+}
+
+// inboxSeesProject tests the view's fixed viewer, using the last read's set where it has one and
+// the viewer itself before the first read ends. It needs no database read in either case.
+func inboxSeesProject(view *listView, project string) bool {
+	if state, _ := view.state.(*inboxViewState); state != nil {
+		return state.seen(project)
+	}
+	viewer := view.viewer
+	return project == "" || viewer.All || (viewer.Open && !viewer.AnyPrivate) || slices.Contains(viewer.Sees, project)
 }
 
 // inboxReresolves is the inbox kind's reresolve: a mark of an access change (the rule access).
