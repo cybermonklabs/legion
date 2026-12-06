@@ -457,6 +457,7 @@ For each DELETE of a thread's session, it prints the plugin process that sent it
 A Together run confirms its order when live entries of two of the case's plugin servers (on 0.164.0, 0.170.0 and 0.171.0, each thread's own) were in place before the first thread record was written.
 A Together run always runs the stop and its check, so a thread still listed after the stop fails it whatever its order.
 A Together attempt that passes its checks but cannot confirm its order is UNKNOWN, and the run makes another attempt.
+A thread counts as listed at the exit when it is in the listener's `GET /v1/sessions` then, because Dispatch's list is a copy that lags it.
 On 0.164.0 to 0.172.0, a Held attempt that passes its checks with no thread listed at the exit is UNKNOWN, and the run makes another attempt.
 On 0.173.0, whose app server runs each loaded thread's `SessionEnd` before it exits, such a Held run passes by that ordinary unload and says so.
 An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that attempt as UNKNOWN and makes another attempt, and a second hang leaves the run UNKNOWN.

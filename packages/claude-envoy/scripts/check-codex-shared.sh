@@ -187,7 +187,7 @@ run_stopped() {
       fi
     fi
     if [[ -z $why ]] || (( attempt == 4 )); then break; fi
-    echo "UNKNOWN Codex $version $label attempt $attempt: $why; running once more"
+    echo "UNKNOWN Codex $version $label attempt $attempt: $why; making another attempt"
     attempt=$((attempt + 1))
   done
   judge "$log" "$result"

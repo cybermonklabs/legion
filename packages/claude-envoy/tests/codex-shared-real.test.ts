@@ -569,7 +569,6 @@ interface SessionDelete {
   readonly pid: number
   readonly standby: boolean
   readonly session: string
-  readonly instance: string | null
   readonly at: number
 }
 
@@ -1229,7 +1228,7 @@ globalThis.fetch = Object.assign((input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     const session = /[/]v1[/]sessions[/]([^/]+)$/.exec(url.pathname)?.[1];
     if ((init?.method ?? (input instanceof Request ? input.method : "GET")) === "DELETE" && session !== undefined) {
-      appendFileSync(${JSON.stringify(deleteLog)}, JSON.stringify({ pid: process.pid, standby: process.argv[2] === "--codex-standby", session: decodeURIComponent(session), instance: url.searchParams.get("client_instance_id"), at: Date.now() }) + "\\n");
+      appendFileSync(${JSON.stringify(deleteLog)}, JSON.stringify({ pid: process.pid, standby: process.argv[2] === "--codex-standby", session: decodeURIComponent(session), at: Date.now() }) + "\\n");
     }
   } catch {}
   return fetchOnce(input, init);
@@ -1779,7 +1778,8 @@ scenario("ephemeral-first", () =>
 
 // `codex app-server daemon stop` ends every thread of the shared app server at once. Each thread
 // must leave both rosters, and every plugin process, standbys included, must exit before teardown.
-// The result says whether any thread was still listed when the app server's exit was read.
+// The result says whether any thread was still in the listener's GET /v1/sessions when the app
+// server's exit was read.
 async function stopAndCheck(home: Home, appServer: number, threads: readonly string[]) {
   const livePlugins = () => [...livePluginLaunches(), ...livePluginLaunches(true)]
   const named = livePlugins().map((row) => {
@@ -1792,13 +1792,16 @@ async function stopAndCheck(home: Home, appServer: number, threads: readonly str
   console.log(`live plugin processes before daemon stop: ${JSON.stringify(named)}`)
   const before = hookCalls().length
   const stop = await stopAppServer(home, appServer)
+  // A thread counts as listed at the exit by the listener's GET /v1/sessions alone: Dispatch's
+  // GET /api/v1/agents serves a stored copy of it, up to 5 s old, that lags it.
   let listedAtExit = false
   for (const id of threads) {
+    const inListener = stop.atExit.listener.some((row) => row.session_id === id)
     const lists = [
-      ...(stop.atExit.listener.some((row) => row.session_id === id) ? ["GET /v1/sessions"] : []),
+      ...(inListener ? ["GET /v1/sessions"] : []),
       ...(stop.atExit.agents.some((row) => row.session_id === id) ? ["GET /api/v1/agents"] : []),
     ]
-    if (lists.length > 0) listedAtExit = true
+    if (inListener) listedAtExit = true
     console.log(
       `${id} at the app server's exit: ${lists.length === 0 ? "listed in neither list" : `still listed in ${lists.join(" and ")}`}`,
     )
@@ -2082,9 +2085,10 @@ async function togetherThreads(home: Home) {
   return { a, b, appServer, threadServers }
 }
 
-// A Held run drives the late standby's cleanup only when a row was still listed at the exit. On
-// 0.164.0 to 0.172.0 one with no row listed then reads UNKNOWN; on 0.173.0, whose app server runs
-// each loaded thread's SessionEnd before it exits, the ordinary unload may remove every row.
+// A Held run drives the late standby's cleanup only when a row was still listed at the exit, in
+// the listener's GET /v1/sessions (Dispatch's list is a copy that lags it). On 0.164.0 to 0.172.0
+// one with no row listed then reads UNKNOWN; on 0.173.0, whose app server runs each loaded
+// thread's SessionEnd before it exits, the ordinary unload may remove every row.
 function heldUnknown(listedAtExit: boolean): Unknown[] {
   if (!held || listedAtExit) return []
   if (sessionEndBeforeExit) {

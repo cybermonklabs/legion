@@ -810,8 +810,11 @@ describe("under Codex's shared app server", () => {
     const standby = run.spawnStandby(preload)
     await until(run, () => standby.exitCode !== null, "the standby's exit")
     expect(standby.exitCode).toBe(0)
-    expect(run.stderr()).toContain(
-      `could not read whether Codex app server ${run.app.pid} exited; its threads' registrations stay`,
+    const warning = `could not read whether Codex app server ${run.app.pid} exited; its threads' registrations stay`
+    await until(
+      run,
+      () => run.stderr().includes(warning),
+      "the standby's warning that the registrations stay",
     )
     expect(run.deregistrations).toEqual([])
     // A's registration stays recorded, for the cleanup once the app server has exited.
