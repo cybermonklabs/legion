@@ -73,7 +73,7 @@ The controller holds no enqueue: it writes its own request, or a person's in the
 2. `gh api --paginate repos/<owner>/<repo>/pulls/<n>/reviews`:
    the head is approved when an `APPROVED` review's Legion footer names `<head sha>`, or, with no footer, its `commit_id` does (`skill://legion-worker/references/merge-gate.md`).
    Else enqueue nothing.
-   For a head changed only by a merge of the base after step 4, follow step 6 instead.
+   For a head moved only by a merge of the base after step 4, go to step 6.
 
 3. Read the base's rules (`gh api --paginate repos/<owner>/<repo>/rules/branches/<base>`) and `squash_merge_commit_message` (`gh api repos/<owner>/<repo>`).
    On a `merge_queue` base whose setting is `COMMIT_MESSAGES`, enqueue nothing and open a `dispatch ask` on your root: only a person changes the setting.
@@ -85,15 +85,12 @@ The controller holds no enqueue: it writes its own request, or a person's in the
 
 5. Read the pull request again (`headRefOid`, `mergeQueueEntry`, `autoMergeRequest`), and again on each later wake while it is open.
 
-6. When the head moved after step 4, read what moved it (`git show --remerge-diff <merge>` for a merge of the base).
-   A head that differs only by a merge of the base, the resolution of that merge's conflicts included, stays queued.
-   The approval carries to that head on its own only when the merge's first parent is the approved head, its other parent is on the base, and its remerge diff is empty.
-   When the remerge diff is not empty, you read that resolution at the new head; no tester or reviewer task step restarts.
-   The role that made the merge runs again each check the merge can reach and carries each other pass (`skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`).
-   Request the reviewer's forward-merge approval of the new head when the base requires approval of the last push (`require_last_push_approval`), requires an approval (`required_approving_review_count` above 0) and dismisses it on push (`dismiss_stale_reviews_on_push`), or has a required CI check that starts only after an approval.
-   Request that approval before waiting for a check it starts.
-   Where GitHub took the entry out because its head changed, enqueue the new head again (steps 3 to 5) once the base's required approvals and checks pass, with no new review round.
-   A head whose own code changed, by a push of product code and not by a merge of the base with its resolution, has no review that approved it: post `dequeuePullRequest` or `disablePullRequestAutoMerge` at once, then begin again at step 1.
+6. When the head moved after step 4, read what moved it.
+   A merge of the base, its conflict resolution included, stays queued and restarts no tester or reviewer task step.
+   Its maker reruns each check it reaches and carries the rest, and an approval carries to it only as `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base` says; else you read its resolution at the new head.
+   Before waiting for a check it starts, request the reviewer's forward-merge approval of the new head where the base sets `require_last_push_approval`, sets `required_approving_review_count` above 0 and `dismiss_stale_reviews_on_push`, or has a required CI check that starts only after an approval.
+   Where GitHub took the entry out for the new head, enqueue it again (steps 3 to 5) once the base's required approvals and checks pass, with no new review round.
+   A push of product code, unlike that merge, has no review that approved it: post `dequeuePullRequest` or `disablePullRequestAutoMerge` at once, then begin again at step 1.
 
 ## A re-run of your tree's CI run
 

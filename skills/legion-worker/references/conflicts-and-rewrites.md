@@ -46,6 +46,8 @@ Every role reads a merge of the base the same way:
 
 - A check those files or the resolution can reach runs again, and a check the merge was made for has no pass to carry.
 
+- An approval carries to the merge on its own only when the merge's first parent is the approved head, its other parent is on the base, and its remerge diff is empty.
+
 For a reviewer, this lists your session's reviews, oldest first; no line, or `no head` on the last one, means you read the whole diff:
 
 ```bash

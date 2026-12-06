@@ -24,11 +24,7 @@ Read, against the goal, every check and every requirement:
 
 - Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch.
   A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
-  After a change of base, follow `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base` for that base while the issue stays in `accepting`.
-  For `main`, ask its implementer on its role topic to run checks that need the merged code on an unpushed integration checkout and record each result at the reviewed head with that base commit.
-  A retarget or a missing squash ancestor alone requires no pushed merge of `main`.
-  Request a pushed merge only on a trigger of that rule, named in your ask.
-  Accept the reviewed head, or the head a triggered merge leaves, once the required evidence stands, with no move back for the merge.
+  After a change of base it stays in `accepting` with no move back; `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base` decides any pushed merge.
 
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 
@@ -53,13 +49,10 @@ A criterion proven on a deployed system is proven after that child's deploy, as 
 A child's result proves no check of the parent: a child carrying part of a parent's requirement proves it with a check of its own whose `serves` names it.
 Nothing builds on the parent's merge, which comes last.
 Until those children close, leave it in `accepting`.
-Then ask the tester (the implementer where no tester step comes before your acceptance) on its role topic for the last round where the parent stands.
-Name the children that closed and the checks of the parent that need their code.
-That role runs those checks on the head merged with the base tip, in a checkout of its own.
-It pushes that merge nowhere and records each result at the head with that base commit.
-Nothing moves back for it.
-A check that fails there is a defect.
-The last round pushes a merge of the base only on a trigger of `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base` for that base, named in the request to the implementer.
+Then ask the tester (the implementer where no tester step comes before your acceptance) on its role topic for the last round where the parent stands, naming the children that closed and the parent's checks that need their code.
+That role runs those checks on the head merged with the base tip in its own checkout, pushes that merge nowhere, and records each result at the head with that base commit.
+Nothing moves back, and a check that fails there is a defect.
+A pushed base merge needs a trigger of `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base`.
 
 A child's merge while the parent waits needs no move of its own:
 the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).
