@@ -33,6 +33,7 @@ import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { AskAvatar } from "../ask-body/ask-agent";
 import { ASK_THREAD_WORDS, repliesCount } from "../ask-body/ask-body-words";
 import { MentionField } from "../conversation/MentionField";
+import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import type { PictureRuns } from "../refs/DispatchPicture";
@@ -813,7 +814,9 @@ export function AskThread({
             <button
               className={`ds-control inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`}
               data-ask-answer-jump=""
-              onClick={() => sendFoot?.scrollIntoView({ block: "end" })}
+              onClick={() => {
+                if (sendFoot !== null) placeInView(sendFoot, { block: "end" });
+              }}
               type="button"
             >
               {`${repliesCount(replies.length)}${ASK_THREAD_WORDS.then_the_answer}`}

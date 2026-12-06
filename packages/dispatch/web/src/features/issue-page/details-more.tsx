@@ -363,7 +363,7 @@ function reachInDetails(selector: string): void {
  *  the row itself takes no focus. */
 function reachControlInSidebar(selector: string): void {
   onceInDetails(selector, (found) => {
-    found.scrollIntoView({ block: "nearest" });
+    placeInView(found, { block: "nearest" });
     firstUsableIn(found)?.focus({ preventScroll: true });
   });
 }
@@ -487,7 +487,6 @@ function holdLandedPlace(target: string, frames: number): () => void {
     const scroller = scrollingAncestor(control);
     const viewOf = () => scroller?.getBoundingClientRect() ?? placingPort(null);
     const claimed = scroller ?? document.documentElement;
-    const scrollTopOf = () => scroller?.scrollTop ?? window.scrollY;
     // The control's top as the place to keep, or null while it lies wholly outside the view; and
     // the claim of the box (`claimBox`) while a top is kept, which the history's anchor ends, and
     // the hold with it, as the reader takes the box back (`takeBox`).
@@ -548,7 +547,7 @@ function holdLandedPlace(target: string, frames: number): () => void {
       if (drift !== 0) scrollOwn(drift);
     });
     const scrolled = () => {
-      if (!own.take(scrollTopOf())) keepTop();
+      if (!own.take(whereTheReaderIs(scroller))) keepTop();
     };
     watch();
     control.addEventListener("focusout", release);

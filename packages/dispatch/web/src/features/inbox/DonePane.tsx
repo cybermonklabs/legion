@@ -6,6 +6,7 @@ import type { MyReplyRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
+import { placeInView } from "../doc/readers-place";
 import { focusOnDocument } from "../shell/roving";
 import { AskCard } from "./AskCard";
 import { DismissControl } from "./DismissControl";
@@ -52,9 +53,8 @@ export function DoneAskCard({ askId, inInbox, record, thread }: DoneAsk): ReactN
   // The reply the record names, once the card has drawn it as the current one: shown whole.
   useLayoutEffect(() => {
     if (shownReply === undefined) return;
-    card.current
-      ?.querySelector('[data-reply][aria-current="true"]')
-      ?.scrollIntoView({ block: "nearest" });
+    const reply = card.current?.querySelector<HTMLElement>('[data-reply][aria-current="true"]');
+    if (reply !== null && reply !== undefined) placeInView(reply, { block: "nearest" });
   }, [shownReply]);
   const openChange = () => {
     const from = document.activeElement;
