@@ -31,8 +31,16 @@ const (
 )
 
 func init() {
+	if os.Getenv(memoryTestServeEnv) != "1" {
+		if os.Getenv(editProfileOutEnv) == "" {
+			os.Setenv(editProfileOutEnv, filepath.Join(os.TempDir(), "edit-profile-proof"))
+			os.Setenv(editProfileShapesEnv, "headings,images")
+			os.Setenv(editProfileRepeatsEnv, "2")
+		}
+		return
+	}
 	dir := os.Getenv(heapProfileDirEnv)
-	if os.Getenv(memoryTestServeEnv) != "1" || dir == "" {
+	if dir == "" {
 		return
 	}
 	runtime.MemProfileRate = 16 << 10
