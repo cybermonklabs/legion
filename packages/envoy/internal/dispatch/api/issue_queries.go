@@ -2020,11 +2020,11 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 // lookup into a join with the work table, so the lookup stays parameterized by `s.key` and the
 // index finds that parent's children directly. Flattened, the lookup read issues with no index
 // condition: in the unanalyzed fixture with `fillfactor = 80` the plan used a hash join over a
-// bitmap index scan of issues that carried no index condition, and on the restored full-size
-// seed with issues analyzed the join issueChildrenStatementAtCut keeps read all 16,371 issues
-// with a sequential scan under a hash join. The fence buys keyed reads, not time: for the seed's
-// parent with the most descendants, 1,654 of them, this statement took 45.55 ms and the join
-// 39.36 ms, in one run each.
+// bitmap index scan of issues that carried no index condition, and on a restore of the
+// expert-press seed at `--scale 1` with issues analyzed the join issueChildrenStatementAtCut
+// keeps read all 16,371 issues with a sequential scan under a hash join. The fence buys keyed
+// reads, not time: for the seed's parent with the most descendants, 1,654 of them, this
+// statement took 45.55 ms and the join 39.36 ms, in one run each.
 //
 // The walk reads each subtree issue's row already, so it carries that row's status and
 // updated_at and the rollup counts them where it stands. Joining the walk's keys back to issues
@@ -2051,14 +2051,14 @@ var issueChildrenStatement = issueChildrenSelect(`from subtree s
 			) i on true`)
 
 // issueChildrenStatementAtCut is issueChildrenStatement for a read at a cut (asof): its walk
-// joins issues to the level it last reached, `from issues i join subtree s on i.parent_key =
-// s.key`, where issueChildrenStatement looks up each walked issue's children through a fenced
-// lateral. Under a cut, issues is the view asof.Bind puts in the table's place, which builds each
-// issue from its events, and no index serves the view's parent_key. The fenced lookup computes
-// that whole view once for each walked issue, since the fence keeps it a lookup run for each one.
-// The join lets the planner compute the view once for each level of the walk, and on the test
-// fixture it does: it hashes the level the walk last reached and computes the view once against
-// it (TestTheIssueChildrenAtACutComputeTheIssuesViewOnceALevel).
+// joins issues to the level it last reached, where issueChildrenStatement looks up each walked
+// issue's children through a fenced lateral. Under a cut, issues is the view asof.Bind puts in
+// the table's place, which builds each issue from its events, and no index serves the view's
+// parent_key. The fenced lookup computes that whole view once for each walked issue, since the
+// fence keeps it a lookup run for each one. The join lets the planner compute the view once for
+// each level of the walk, and on the test fixture it does: it hashes the level the walk last
+// reached and computes the view once against it
+// (TestTheIssueChildrenAtACutComputeTheIssuesViewOnceALevel).
 var issueChildrenStatementAtCut = issueChildrenSelect(`from issues i join subtree s on i.parent_key = s.key`)
 
 // issueChildrenStatementAt is the children statement for a read under ctx:
