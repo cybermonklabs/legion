@@ -103,7 +103,7 @@ func TestCensusRefusesAnAddedColumnOnAHeldTableAndAdmitsItWithNoList(t *testing.
 		t.Fatalf("refusals %q, want one", refusals)
 	}
 	for _, want := range []string{
-		"alter table … add column takes ACCESS EXCLUSIVE on asks",
+		"alter table … add column takes ACCESS EXCLUSIVE on asks, on which the release that serves holds locks with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1 % or more",
 		"(" + heldAsks.Measurement + ")",
 		"put the new column in a table of its own instead",
 		"asks comes off the census's list of such relations only in the pull request that makes its reads short, with the measurement run again (" + section + ")",
@@ -142,7 +142,7 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 	list := []HeldRelation{heldAsks, open, {Name: "fresh", Measurement: "a table no database holds"}}
 	const section = `README.md, "Relations read without a gap"`
 	unreadCommon := []string{
-		"the database holds asks, asks_open",
+		"the database holds asks, asks_open, on which the release that serves holds locks with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1 % or more",
 		"the census cannot tell which of them the migration locks",
 		"write the change as statements the census reads instead",
 		"in place of a drop with cascade, drop each object that depends on it by its own name and then drop it without cascade",
