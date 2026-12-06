@@ -21,6 +21,7 @@ import {
   pageQuietText,
 } from "../../theme/shell-classes";
 import { storedMessages } from "../agent-view/stored-messages";
+import { deliveryOutcome } from "../agents/attempts";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
@@ -433,18 +434,10 @@ function ItemControls({
     ...(message?.deliveries ?? []).map((row, index) => {
       const mode = deliveryMode(row.delivery) ?? "steer";
       return {
-        acceptedAs: row.accepted_as,
-        writeReceipt: row.write_receipt,
-        replyId: row.reply_id,
-        withdrawnAt: row.withdrawn_at,
-        answeredWithError: rowAnsweredWithError(row),
-        createdAt: row.created_at,
-        duplicate: row.duplicate,
-        error: row.error,
+        ...deliveryOutcome(row),
         key: `${row.message_id}:${index}`,
         recipient: recipient(row.session_id, undefined, message?.target ?? undefined),
         retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
-        state: deliveryOutcomeState(row.state),
         surface: "card" as const,
       };
     }),

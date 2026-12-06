@@ -8,6 +8,7 @@ import {
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import type { PostDeletion } from "../refs/post-marks";
@@ -324,7 +325,16 @@ test("a native Send waits for a write, expires honestly, and updates after a lat
     expect(screen.queryByRole("button", { name: /Retry|instead/ })).toBeNull();
 
     view.rerender(
-      card({ attempts: [{ ...accepted, state: "failed", writeReceipt: "unconfirmed" }] })
+      card({
+        attempts: [
+          {
+            ...accepted,
+            state: "failed",
+            writeReceipt: "unconfirmed",
+            writeReceiptExpiredAt: new Date().toISOString(),
+          },
+        ],
+      })
     );
     expect(screen.getByText(/Not delivered:/)).toHaveTextContent(
       /may still arrive if the session resumes/
@@ -353,7 +363,12 @@ test("a latest unconfirmed attempt is not hidden by an earlier written attempt",
     card({
       attempts: [
         attempt({ acceptedAs: "user_turn", state: "sent", writeReceipt: "written" }),
-        attempt({ acceptedAs: "user_turn", attempt: 2, writeReceipt: "unconfirmed" }),
+        attempt({
+          acceptedAs: "user_turn",
+          attempt: 2,
+          writeReceipt: "unconfirmed",
+          writeReceiptExpiredAt: new Date().toISOString(),
+        }),
       ],
     })
   );
@@ -365,23 +380,52 @@ test("a latest unconfirmed attempt is not hidden by an earlier written attempt",
   }
 });
 
-test("an explicit host refusal is not relabeled by a late written timestamp", () => {
+// A Codex session that ended holding this Send accepted and unwritten resumes after Dispatch's own
+// expiry, and its plugin refuses the Send. The refusal is the more definite fact, so its words,
+// with the `/hooks` step they name, replace the warning that the Send may still arrive.
+test("a host's refusal stored after Dispatch's own expiry replaces the unconfirmed notice", () => {
+  const refusal =
+    "This Send did not reach the agent: the plugin's UserPromptSubmit hook is missing, disabled, untrusted, or its configuration could not be verified. Enable and trust the plugin's UserPromptSubmit hook in /hooks, then send it again.";
+  const attempts = (
+    outcome: Pick<MessageDelivery, "error" | "write_receipt_expired_at">
+  ): TargetedMessageAttempt[] =>
+    deliveryAttempts(
+      [
+        {
+          ...messageDeliveryFields(),
+          accepted_as: "user_turn",
+          attempt: 1,
+          created_at: new Date().toISOString(),
+          delivery: "steer",
+          envelope_id: "published-envelope",
+          message_id: "message-1",
+          reply_id: null,
+          session_id: "planner",
+          state: "failed",
+          write_receipt: "unconfirmed",
+          ...outcome,
+        },
+      ],
+      "planner"
+    );
   const view = render(
     card({
-      attempts: [
-        attempt({
-          acceptedAs: "user_turn",
-          answeredWithError: true,
-          error: "The host refused this input.",
-          writeReceipt: "pending",
-          writtenAt: new Date().toISOString(),
-        }),
-      ],
+      attempts: attempts({
+        error:
+          "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still receive this message if it resumes.",
+        write_receipt_expired_at: new Date().toISOString(),
+      }),
     })
   );
   try {
-    expect(screen.getByText(/Failed: The host refused/)).toBeInTheDocument();
-    expect(screen.queryByText(/Waiting for|Not delivered:|Delivered to/)).toBeNull();
+    expect(screen.getByText(/^Not delivered:/)).toHaveTextContent(
+      /may still arrive if the session resumes/
+    );
+
+    view.rerender(card({ attempts: attempts({ error: refusal }) }));
+    expect(screen.getByText(/^Failed:/)).toHaveTextContent(`Failed: ${refusal}`);
+    expect(screen.queryByText(/may still arrive/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Retry|instead/ })).toBeNull();
   } finally {
     view.unmount();
   }

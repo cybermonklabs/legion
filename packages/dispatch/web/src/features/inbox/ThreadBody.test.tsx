@@ -360,6 +360,7 @@ for (const [receipt, earlierWritten] of [
       session_id: "planner",
       state: receipt === "unconfirmed" ? "failed" : "sent",
       write_receipt: receipt,
+      ...(receipt === "unconfirmed" ? { write_receipt_expired_at: "2026-10-12T02:00:05Z" } : {}),
     };
     spy("listAgents", [session]);
     spy("listAgentMessages", [
@@ -374,6 +375,7 @@ for (const [receipt, earlierWritten] of [
                     state: "sent",
                     error: null,
                     write_receipt: "written",
+                    write_receipt_expired_at: undefined,
                   } as const,
                 ]
               : []),

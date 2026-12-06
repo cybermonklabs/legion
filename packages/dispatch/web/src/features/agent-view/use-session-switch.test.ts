@@ -296,6 +296,7 @@ test("an expired native switch releases Send without calling it a session refusa
       error: "not confirmed",
       state: "failed",
       write_receipt: "unconfirmed",
+      write_receipt_expired_at: "2026-09-27T22:00:00Z",
     }),
   ]);
   hook.rerender({ thread: [{ message: expired, replies: [] }] });

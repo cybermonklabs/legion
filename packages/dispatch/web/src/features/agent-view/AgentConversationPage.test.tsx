@@ -58,7 +58,13 @@ import {
 } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
-import type { Agent, Message, MessageRead, UserAgentStates } from "../../api/types";
+import type {
+  Agent,
+  Message,
+  MessageDelivery,
+  MessageRead,
+  UserAgentStates,
+} from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1302,6 +1308,9 @@ test("the live view follows pending, unconfirmed and late written Sends without 
           session_id: SESSION,
           state: write_receipt === "unconfirmed" ? "failed" : "sent",
           write_receipt,
+          ...(write_receipt === "unconfirmed"
+            ? { write_receipt_expired_at: "2026-09-27T22:16:16Z" }
+            : {}),
         },
       ],
     });
@@ -1380,6 +1389,58 @@ test("the live view shows a failed no-envelope pending receipt immediately and a
   await thread.findByText(answer.body);
   expect(thread.queryByTestId("agent-delivery-notice")).toBeNull();
   expect(thread.queryByText(error, { exact: false })).toBeNull();
+});
+
+// A Codex session that ended holding this Send accepted and unwritten resumes after Dispatch's own
+// expiry, and its plugin refuses the Send. The refusal is the more definite fact, so its words,
+// with the `/hooks` step they name, replace the warning that the Send may still arrive.
+test("the live view replaces the unconfirmed notice with a host's refusal stored after Dispatch's own expiry", async () => {
+  const refusal =
+    "This Send did not reach the agent: the plugin's UserPromptSubmit hook is missing, disabled, untrusted, or its configuration could not be verified. Enable and trust the plugin's UserPromptSubmit hook in /hooks, then send it again.";
+  const sent = (outcome: Pick<MessageDelivery, "error" | "write_receipt_expired_at">): Message =>
+    message("late-refusal", "A Send the session took before it stopped", {
+      deliveries: [
+        {
+          ...messageDeliveryFields(),
+          accepted_as: "user_turn",
+          attempt: 1,
+          created_at: "2026-09-27T21:16:16Z",
+          delivery: "steer",
+          envelope_id: "published-envelope",
+          message_id: "late-refusal",
+          reply_id: null,
+          session_id: SESSION,
+          state: "failed",
+          write_receipt: "unconfirmed",
+          ...outcome,
+        },
+      ],
+    });
+  const view = renderLiveView({
+    agentState: {},
+    messages: [
+      {
+        message: sent({
+          error:
+            "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still receive this message if it resumes.",
+          write_receipt_expired_at: "2026-09-27T22:16:16Z",
+        }),
+        replies: [],
+      },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  expect(await thread.findByTestId("agent-delivery-notice")).toHaveTextContent(
+    /^Not delivered:.*may still arrive if the session resumes/
+  );
+
+  await view.storeThread([{ message: sent({ error: refusal }), replies: [] }]);
+  await waitFor(() =>
+    expect(thread.getByTestId("agent-delivery-notice")).toHaveTextContent(`Failed: ${refusal}`)
+  );
+  expect(thread.queryByText(/may still arrive/)).toBeNull();
 });
 
 test("a streamed user turn keeps its painted row after the source ages out of the stored read", async () => {

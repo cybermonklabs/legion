@@ -261,7 +261,12 @@ test("an expired native write is neither a session refusal nor a safe same-messa
       write_receipt: "written",
     })
   ).toBe(false);
-  expect(isSafeRetry(attempt({ writeReceipt: "unconfirmed" }), now)).toBe(false);
+  expect(
+    isSafeRetry(
+      attempt({ writeReceipt: "unconfirmed", writeReceiptExpiredAt: "2026-09-25T11:59:30Z" }),
+      now
+    )
+  ).toBe(false);
 });
 
 test("acceptance reserves only the latest attempt without claiming a native write", () => {

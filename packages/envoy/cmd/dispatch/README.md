@@ -2315,7 +2315,8 @@ This is not a session-authored command refusal.
 The person can resend, but the original message can still arrive if its session resumes.
 A late native receipt changes that unconfirmed attempt to written and sent.
 A later host failure, stored reply or native receipt clears `write_receipt_expired_at`, so a failed attempt without it is the host's own outcome, which settles the attempt.
-Settledness and the deadline worker's due index read that field, never the error text, which is only what the person reads.
+Settledness, the deadline worker's due index and the live view read that field, never the error text, which is only what the person reads.
+The live view therefore shows a host failure stored after the expiry in the host's own words, not as a message that may still arrive.
 The host reconciles its own transcript before suppressing a replay or writing another turn.
 A stored reply always wins over expiry or a repeated reply.
 

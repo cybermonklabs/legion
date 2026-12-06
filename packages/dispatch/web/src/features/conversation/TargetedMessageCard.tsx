@@ -58,7 +58,6 @@ export function capabilitiesForTarget(
 }
 
 export interface TargetedMessageAttempt extends DeliveryOutcome {
-  readonly writtenAt?: string | null;
   readonly attempt: number;
   readonly delivery: MessageDeliveryMode;
   readonly error?: string | null;
