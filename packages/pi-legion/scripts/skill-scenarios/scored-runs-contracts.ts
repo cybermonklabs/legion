@@ -39,7 +39,8 @@ const httpMethod = z.string().regex(/^[A-Z]+$/);
 /** A route of the `gh` stand-in's fixtures.json. `status` is the HTTP status `-i` prints
  * (200 for a route that exits 0); `branch` is the git directory a branch read resolves at call time;
  * `method` is an upper-case HTTP method (`GET`) or a list of them (`["GET", "PATCH"]`): the route
- * answers only a `gh api` call that sends one of them, and every other call it matches is no route
+ * answers only a `gh api` call that sends one of them, a GET only where its fields and headers ask
+ * GitHub for no other answer than the route's, and every other call it matches is no route
  * (gh-standin.ts's header). */
 export const GhRoute = z.looseObject({
   match: z.string(),
