@@ -70,13 +70,13 @@ func (r *roleProfileRun) repoRoleMarker(role claim.Role) string {
 
 // serveRepoRole answers GitHub's contents API for the repository's .legion/roles/<file>: the
 // file's raw bytes where the request asks for the raw media type, its JSON with the bytes in
-// base64 otherwise, and 404 for a role with no file or a ref other than the default branch. Each
-// read is recorded.
+// base64 otherwise, and 404 for a role with no file or a ref other than the default branch's
+// resolved head commit SHA. Each read is recorded.
 func (r *roleProfileRun) serveRepoRole(w http.ResponseWriter, req *http.Request, file string) {
 	role, isMarkdown := strings.CutSuffix(file, ".md")
 	body, held := r.repoRole(claim.Role(role))
 	ref := req.URL.Query().Get("ref")
-	held = held && isMarkdown && (ref == "" || ref == r.branch)
+	held = held && isMarkdown && ref == r.head
 	r.mu.Lock()
 	r.repoReads = append(r.repoReads, fmt.Sprintf("%s ref=%q accept=%q served=%t", file, ref, req.Header.Get("Accept"), held))
 	r.mu.Unlock()
