@@ -19,8 +19,8 @@ const stackedMergeSnapshotsVersion = 20261204000500
 const stackedMergeSnapshotsRelease = "the release that clears stacked merge snapshots"
 
 // runTheStackedMergeSnapshotsWayBack runs only the stacked merge snapshots' way back on conn.
-// The done-by-checks fixture calls it after the claim-token, release-holds and starting-time
-// ways back, and before the tree-run-through-task-copies blocks. That fixture selects migrations
+// The done-by-checks fixture calls it after the claim-token, starting-time, cap-prompt and
+// release-holds ways back, and before the tree-run-through-task-copies blocks. That fixture selects migrations
 // by stamp and leaves others applied; this helper does not run a full release rollback.
 func runTheStackedMergeSnapshotsWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()

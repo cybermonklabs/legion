@@ -1323,7 +1323,12 @@ export function createLegionTool(deps: {
         if (active.kind !== "controller" && isPhaseOp(operation)) {
           const answer = await executePhaseOp(
             {
-              daemon: daemon(), claim: active, build: BUILD, handoffReport, branchHead, restart,
+              daemon: daemon(),
+              claim: active,
+              build: BUILD,
+              handoffReport,
+              branchHead,
+              restart,
               ...(deps.env === undefined ? {} : { env: deps.env }),
             },
             parameters
