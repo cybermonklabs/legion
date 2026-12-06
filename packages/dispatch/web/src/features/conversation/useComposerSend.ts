@@ -1,8 +1,18 @@
-import { hashKey, type MutationKey } from "@tanstack/react-query";
+import { hashKey, type MutationKey, useMutation } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef } from "react";
 
+import { useSending } from "../../hooks/useSending";
 import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";
 import type { Address, CarriedAddress, SentDraft, SentRequest } from "./send-request";
+
+type PrepareSend = (request: SentRequest) => Promise<SentRequest>;
+
+interface PreparingSend {
+  readonly mutationKey: MutationKey;
+  readonly prepare: PrepareSend;
+  readonly request: SentRequest;
+  readonly visibleDraft: SentDraft | undefined;
+}
 
 /** A composer's send, read and written through the held-send store (`held-sends.ts`). */
 export interface ComposerSend {
@@ -11,14 +21,17 @@ export interface ComposerSend {
   /** Builds the request and sends it, unless a send under the composer's name is out, or the
    *  refusal it holds lives at another address than the request's (`HeldSends.send`); `build`
    *  runs only when no send is out, handed the refused send it replaces, if any - its request and
-   *  what refused it. `visibleDraft` is the text to give back if the request adds an address. */
+   *  what refused it. `visibleDraft` is the text to give back if the request adds an address.
+   *  `prepare` awaits a read the request needs before it can be sent; the frozen request and
+   *  every host's controls stay held from this press through that read and the write after it. */
   readonly send: (
     build: (refused: HeldSend | undefined) => SentRequest,
-    visibleDraft?: SentDraft
+    visibleDraft?: SentDraft,
+    prepare?: PrepareSend
   ) => void;
-  /** Whether a send is out, past its deadline included, as of the last render. */
+  /** Whether a send is preparing or out, past its deadline included, as of the last render. */
   readonly sending: boolean;
-  /** What the server refused, for the reader: a deadline is not a refusal, and the answer that
+  /** What refused preparation or the write: a deadline is not a refusal, and the answer that
    *  follows one is. */
   readonly refusal: Error | undefined;
   /** Whether a send is out now, from Send's own task on, before React has rendered it. */
@@ -57,7 +70,17 @@ export function useComposerSend(
 ): ComposerSend {
   const mount = useId();
   const key = useMemo<MutationKey>(() => mutationKey ?? ["composer", mount], [mount, mutationKey]);
+  const preparationKey = useMemo<MutationKey>(() => [...key, "preparing"], [key]);
   const store = useHeldSends();
+  const pending = useSending(preparationKey);
+  const preparation = useMutation({
+    mutationFn: async ({ mutationKey, prepare, request, visibleDraft }: PreparingSend) => {
+      const ready = await prepare(request);
+      store.send(mutationKey, ready, visibleDraft);
+    },
+    mutationKey: preparationKey,
+    retry: false,
+  });
   const held = useHeldSend(key, composeAddress);
   const outcomes = useRef({ landed, refused });
   outcomes.current = { landed, refused };
@@ -74,17 +97,26 @@ export function useComposerSend(
   );
   return {
     carry: (from, to) => store.carry(key, from, to),
-    discard: () => store.discard(key),
+    discard: () => {
+      if (preparation.error !== null) preparation.reset();
+      store.discard(key);
+    },
     held,
     keep: (draft) => store.keep(key, draft),
-    refusal: held?.status === "refused" ? held.refusal : undefined,
-    send: (build, visibleDraft) => {
-      if (store.sendingNow(key)) return;
-      // No send is out, so what the store holds under the name, if anything, is a refusal.
-      store.send(key, build(store.get(key, composeAddress)), visibleDraft);
+    refusal: preparation.error ?? (held?.status === "refused" ? held.refusal : undefined),
+    send: (build, visibleDraft, prepare) => {
+      if (store.sendingNow(key) || pending.sendingNow()) return;
+      // Freeze every field before awaiting capabilities: a host's next render cannot retarget it.
+      const request = build(store.get(key, composeAddress));
+      if (prepare === undefined) {
+        if (preparation.error !== null) preparation.reset();
+        store.send(key, request, visibleDraft);
+      } else {
+        preparation.mutate({ mutationKey: key, prepare, request, visibleDraft });
+      }
     },
-    sending: held !== undefined && held.status !== "refused",
-    sendingNow: () => store.sendingNow(key),
+    sending: (held !== undefined && held.status !== "refused") || pending.sending,
+    sendingNow: () => store.sendingNow(key) || pending.sendingNow(),
     stop: () => store.stop(key),
   };
 }

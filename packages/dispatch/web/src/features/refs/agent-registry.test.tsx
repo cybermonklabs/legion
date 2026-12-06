@@ -10,6 +10,7 @@ import type { Agent, AgentStateRow } from "../../api/types";
 import {
   AGENT_REGISTRY_POLL_MS,
   AgentRegistryPoller,
+  readAgentStates,
   useAgentRegistry,
   useAgentRows,
 } from "./agent-registry";
@@ -121,6 +122,7 @@ function page(listed: () => readonly Agent[]) {
     failWith(error: Error | undefined) {
       failure = error;
     },
+    full,
     fullReads,
     reads,
     states,
@@ -407,6 +409,91 @@ test("a live row's lastSeen is undefined from a chunk and the row's last_seen fr
       </>
     );
     expect(text("a")).toBe(`s-live:running:${NOW - 3 * 60_000} s-stalled:unresponsive:${seen}`);
+  } finally {
+    view.end();
+  }
+});
+
+test("a press awaits unread parties, and leaves none of its names polling after the answer", async () => {
+  const listed = [session("pressed", { roles: ["reviewer"] }), session("drawn")];
+  const view = page(() => listed);
+  const answer = Promise.withResolvers<AgentStateRow[]>();
+  view.states.mockReturnValueOnce(answer.promise);
+  try {
+    let answered = false;
+    const reading = readAgentStates(view.client, { roles: ["reviewer"], sessions: ["pressed"] });
+    void reading.then(() => {
+      answered = true;
+    });
+    await tick(0);
+    expect(answered).toBe(false);
+    expect(view.states).toHaveBeenCalledWith(["pressed"], ["reviewer"]);
+    await act(async () => {
+      answer.resolve(await statesOf(listed)(["pressed"], ["reviewer"]));
+      expect((await reading).map((row) => row.session_id)).toEqual(["pressed"]);
+    });
+    await view.show(<Reader name="drawn" sessions={["drawn"]} />);
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["drawn"], ["drawn"]]);
+    expect(view.fullReads).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
+test("a press reuses answered states and the open full list without another read", async () => {
+  const view = page(() => [session("s-1"), session("s-2")]);
+  try {
+    await view.show(<Reader name="one" sessions={["s-1"]} />);
+    expect((await readAgentStates(view.client, { sessions: ["s-1"] }))[0]?.session_id).toBe("s-1");
+    expect(view.reads).toHaveLength(1);
+    await view.show(<FullReader />);
+    expect((await readAgentStates(view.client, { sessions: ["s-2"] }))[1]?.session_id).toBe("s-2");
+    expect(view.fullReads).toHaveLength(1);
+    expect(view.reads).toHaveLength(1);
+  } finally {
+    view.end();
+  }
+});
+
+test("a press awaits the pending full list instead of starting a states read beside it", async () => {
+  const listed = [session("s-1", { capabilities: ["aside"] })];
+  const view = page(() => listed);
+  const answer = Promise.withResolvers<Agent[]>();
+  view.full.mockReturnValueOnce(answer.promise);
+  try {
+    await view.show(<FullReader />);
+    let answered = false;
+    const reading = readAgentStates(view.client, { sessions: ["s-1"] });
+    void reading.then(() => {
+      answered = true;
+    });
+    await tick(0);
+    expect(answered).toBe(false);
+    expect(view.full).toHaveBeenCalledTimes(1);
+    expect(view.states).not.toHaveBeenCalled();
+    await act(async () => {
+      answer.resolve(listed);
+      expect((await reading)[0]?.capabilities).toEqual(["aside"]);
+    });
+    expect(view.full).toHaveBeenCalledTimes(1);
+    expect(view.states).not.toHaveBeenCalled();
+  } finally {
+    view.end();
+  }
+});
+
+test("a press whose states read fails rejects instead of deciding from an empty list", async () => {
+  const view = page(() => []);
+  const failure = new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "Listener unavailable." });
+  view.failWith(failure);
+  try {
+    await act(async () => {
+      await expect(readAgentStates(view.client, { roles: ["reviewer"] })).rejects.toBe(failure);
+    });
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toHaveLength(1);
+    expect(view.fullReads).toEqual([]);
   } finally {
     view.end();
   }

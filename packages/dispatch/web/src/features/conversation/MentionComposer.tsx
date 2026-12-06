@@ -3,7 +3,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
-import type { MutationKey } from "@tanstack/react-query";
+import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type KeyboardEvent,
@@ -63,7 +63,13 @@ import {
 } from "../artifacts/ArtifactUpload";
 import { useComposerRegistry } from "../margin/margin-context";
 import { type AgentText, useAgentText } from "../refs/AgentName";
-import { type AgentRow, addressNames, useAgentRows, useAgentStates } from "../refs/agent-registry";
+import {
+  type AgentRow,
+  addressNames,
+  readAgentStates,
+  useAgentRows,
+  useAgentStates,
+} from "../refs/agent-registry";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
@@ -793,6 +799,7 @@ export function MentionComposer({
   standing = false,
   stoppedAside,
 }: MentionComposerProps): ReactNode {
+  const queryClient = useQueryClient();
   /** The statement the issue page's box comments on: part of the address the composer shows, as
    *  its reply is. */
   const statement = outline?.anchor;
@@ -1132,7 +1139,8 @@ export function MentionComposer({
   // the pills read the draft): an address typed a letter at a time is named once it stops
   // changing, not once for each prefix on the way, and an emptied draft lets its parties go at
   // once. They are a draft's names (`keep: false`), held only while the draft names them, so an
-  // address edited away leaves the page's set with it.
+  // address edited away leaves the page's set with it. Send awaits any names this read has not
+  // answered yet, including a draft sent before the debounce fires (`waitsForStates`, below).
   const targets = effectiveTargetsOf(owner, replyTo, sendParties).join("\n");
   const namedTargets = useSettled(targets, targets === "" ? 0 : SEARCH_DEBOUNCE_MS);
   const parties = useAgentStates(addressNames(namedTargets.split("\n")), readsAgents, {
@@ -1142,7 +1150,11 @@ export function MentionComposer({
   const options = useMemo(() => mentionOptions(agents, text), [agents, text]);
   const { targetOptions, plainMode } = resolvePlainDelivery(owner, replyTo, sendParties, options);
   /** The send as the composer's own state addresses and shapes it (`composeRequest`). */
-  const composedRequest = (sentBody = body, sentReplacement = replacement) =>
+  const composedRequest = (
+    sentBody = body,
+    sentReplacement = replacement,
+    sentPlainMode = plainMode
+  ) =>
     composeRequest(
       {
         anchor,
@@ -1151,7 +1163,7 @@ export function MentionComposer({
         kind,
         multiple,
         owner,
-        plainDelivery: plainMode,
+        plainDelivery: sentPlainMode,
         replyTo,
         saveEdit,
         statement,
@@ -1211,26 +1223,63 @@ export function MentionComposer({
   /** Sends the draft as it stands, its whole request frozen here (`sentRequestOf`), so nothing
    *  done after this call can change where it goes. Until the server answers, one fieldset holds
    *  every control that could change or discard the draft; the held send covers that hold in this
-   *  task before React draws the fieldset held. From here on the held send keeps the draft, so the
-   *  unsent copy under the send name goes. A comment its host prepares goes as prepared, and not
-   *  at all while the host refuses it; the field's own text is what a refusal gives back. */
+   *  task before React draws the fieldset held. A capability read keeps the unsent copy until
+   *  the held-send store takes the request. A comment its host prepares goes as prepared, and
+   *  not at all while the host refuses it; a refusal gives the field's own text back. */
   const send = () => {
     const visible = readBody();
     const prepared = visible === body ? preparedComment : prepareComment(visible);
     if (prepared !== undefined && prepared.refusal !== null) return;
+    const sentBody = prepared?.body ?? visible;
+    const sentParties = prepared?.parties ?? draftParties(sentBody);
+    const sentTargets = effectiveTargetsOf(owner, replyTo, sentParties);
+    // A command, a picked mode, an edit, an ask or a message reply already decides its mode
+    // without this read. Otherwise a missing answer must not become a default Send.
+    const waitsForStates =
+      readsAgents &&
+      edit === undefined &&
+      kind !== "ask" &&
+      replyTo?.parentKind !== "message" &&
+      heldPicked === undefined &&
+      sentTargets.length > 0 &&
+      resolveOutbound(sentBody, { ...delivery, parties: sentParties }).body === sentBody &&
+      (sentTargets.join("\n") !== namedTargets || !parties.current);
+    const sentPlainMode = resolvePlainDelivery(owner, replyTo, sentParties, options).plainMode;
     outgoing.send(
       (refused) => {
         hostDraft?.onSend?.();
         dismissDiscardPrompt();
         closePicker();
-        forgetUnsent();
+        if (!waitsForStates) forgetUnsent();
         return sentRequestOf(
           hosted,
           refused,
-          composedRequest(prepared?.body ?? visible, readReplacement())
+          composedRequest(sentBody, readReplacement(), sentPlainMode)
         );
       },
-      prepared === undefined ? undefined : { body: visible, replacement }
+      prepared === undefined ? undefined : { body: visible, replacement },
+      waitsForStates
+        ? async (request) => {
+            // An unedited retry under its original key keeps the mode of the original send.
+            if (request === outgoing.held?.request) {
+              forgetUnsent();
+              return request;
+            }
+            const addressed = draftParties(request.draft.body);
+            const rows = await readAgentStates(
+              queryClient,
+              addressNames(effectiveTargetsOf(request.owner, request.replyTo, addressed))
+            );
+            const { plainMode } = resolvePlainDelivery(
+              request.owner,
+              request.replyTo,
+              addressed,
+              mentionOptions(rows, text)
+            );
+            forgetUnsent();
+            return { ...request, plainDelivery: plainMode };
+          }
+        : undefined
     );
   };
   const submit = (event: SubmitEvent<HTMLFormElement>) => {

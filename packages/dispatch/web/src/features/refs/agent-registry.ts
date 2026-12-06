@@ -828,6 +828,40 @@ function statesRegistry(states: StatesSnapshot, values: readonly string[]): Agen
   };
 }
 
+/** The rows a press needs before it can judge these parties' capabilities. Reuse the registry's
+ *  answered source, or await its read: no answer is not an empty list. Names added by the press
+ *  are transient, so a send before a draft's debounce neither keeps prefixes nor starts another
+ *  poller. While a full-list reader is open, await that list instead of reading states beside it. */
+export async function readAgentStates(
+  client: QueryClient,
+  names: RegistryNames
+): Promise<readonly AgentRow[]> {
+  const { ledger, page } = registryOf(client);
+  if (page.full.any()) {
+    const query = client.getQueryState<readonly Agent[]>(agentsQuery().queryKey);
+    if (query?.status === "success") return query.data ?? EMPTY_AGENTS;
+    return client.fetchQuery({ ...agentsQuery(), staleTime: 0 });
+  }
+  const values = namesValues(names);
+  const known = statesRegistry(ledger.snapshot(), values);
+  if (known.known) return known.rows ?? EMPTY_AGENTS;
+  const release = page.name(values, false);
+  try {
+    const answers = await Promise.all(
+      page
+        .chunksOf(values)
+        .map((chunk) => client.fetchQuery({ ...agentStatesQuery(chunk), staleTime: 0 }))
+    );
+    const rows = new Map<string, AgentRow>();
+    for (const answer of answers) {
+      for (const row of answer) rows.set(row.session_id, row);
+    }
+    return [...rows.values()];
+  } finally {
+    release();
+  }
+}
+
 /** Whether the names drawn inside are a draft's, which its writer may still be typing: each
  *  registry reader inside holds them in the page's set only while it names them (`keep: false`),
  *  as a draft's pills draw their references (`DraftPills`). */

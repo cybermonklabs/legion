@@ -2316,6 +2316,38 @@ test(
   })
 );
 
+test.each([
+  ["[@Planner](dispatch://agent/worker-session)", "Planner"],
+  ["[**@Plan &amp; Ship**](dispatch://agent/worker-session)", "Plan & Ship"],
+])(
+  "a queued mention keeps its stored label when no session is listed: %s",
+  async (mention, title) => {
+    const body = `\`[@Wrong](dispatch://agent/worker-session)\` then ${mention} please look.`;
+    const stored = {
+      ...comment("comment-1", {
+        body,
+        deliveries: [mentionAttempt({ error: null, state: "queued" })],
+      }),
+      body_tree: displayTree(body),
+    };
+    const stub = stubLists({ agents: [], comments: [stored] });
+    const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+    const queryClient = newQueryClient();
+    const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+    try {
+      await waitFor(() =>
+        expect(screen.getByRole("list", { name: "Mention deliveries" })).toHaveTextContent(
+          `${title} · Queued: ${title} is stopped; it gets the message if it runs again within 72 hours`
+        )
+      );
+    } finally {
+      view.unmount();
+      stub.restore();
+      known.mockRestore();
+    }
+  }
+);
+
 test("a comment-delivery retry disables when the target no longer advertises the failed mode", async () => {
   const stub = stubLists({
     agents: [agent("worker-session", "Worker")],

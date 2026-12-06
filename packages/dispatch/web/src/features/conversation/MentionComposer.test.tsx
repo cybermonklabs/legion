@@ -32,6 +32,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
+  AgentStateRow,
   AskRead,
   Comment,
   IssueCollaborators,
@@ -1681,6 +1682,75 @@ test("a draft naming a session and a role while no picker is open sends in the m
     view.unmount();
     states.mockRestore();
     listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+// Send must wait for the named party's capabilities, not treat an unanswered read as an empty
+// capability list. Neither the draft's debounce nor the network answer has run when it is pressed.
+test.each([
+  ["session", "[@Planner](dispatch://agent/A)"],
+  ["role", "[@legion-planner](dispatch://role/legion-planner)"],
+])(
+  "a %s mention typed and sent at once waits for its state and delivers in Aside",
+  async (_, mention) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const answer = Promise.withResolvers<AgentStateRow[]>();
+    const states = spyOn(api, "listAgentStates").mockReturnValue(answer.promise);
+    const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+    const { view } = renderComposer({ beside: <HostHolds />, mutationKey: hostKey });
+    const body = `${mention} and ${mention} again.`;
+
+    try {
+      const field = screen.getByLabelText("Comment");
+      await user.click(field);
+      await user.paste(body);
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await act(settle);
+      expect(createComment).not.toHaveBeenCalled();
+      expect(composerHeld()).toBe(true);
+      expect(screen.getByTestId("host-holds")).toHaveTextContent("Reply held, Back held");
+      await act(async () => {
+        answer.resolve(await statesOf([{ ...planner, capabilities: ["aside"] }])(["A"], []));
+      });
+      await tick(200);
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body, delivery: "aside" },
+        keyedAttempt
+      );
+      expect(listAgents).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      realClock();
+      states.mockRestore();
+      listAgents.mockRestore();
+      createComment.mockRestore();
+    }
+  }
+);
+
+test("a failed capability read keeps an immediately sent mention as a draft and writes nothing", async () => {
+  const user = userEvent.setup();
+  const states = spyOn(api, "listAgentStates").mockRejectedValue(
+    new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "Listener unavailable." })
+  );
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer();
+  const body = "[@Planner](dispatch://agent/A) please look.";
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste(body);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Couldn't send — Listener unavailable.");
+    expect(createComment).not.toHaveBeenCalled();
+    expect(field.value).toBe(body);
+  } finally {
+    view.unmount();
+    states.mockRestore();
     createComment.mockRestore();
   }
 });
