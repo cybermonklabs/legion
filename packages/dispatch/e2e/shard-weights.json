@@ -1157,7 +1157,7 @@
       },
       "claim.e2e.ts": {
         "Release beside the claim on today's issue header frees the issue": 2.12,
-        "a long holder name never widens the issue page @pr": 3.19
+        "a long holder name never widens the issue page": 3.19
       },
       "close-withdraws-asks.e2e.ts": {
         "a closed issue's document names no unsent edit to a person who typed nothing": 3.97,
@@ -1347,9 +1347,9 @@
       },
       "doc.e2e.ts": {
         "a backslash before a character reference reads as its text in a document, a comment and the command line": 4.28,
-        "a dropped document transport reconnects the mounted editor and leaves one connection @pr": 8.22,
+        "a dropped document transport reconnects the mounted editor and leaves one connection": 8.22,
         "a version deep link renders the comment's original quote highlighted in a read-only editor": 2.31,
-        "an agent edit lands live in every open editor @pr": 2.79,
+        "an agent edit lands live in every open editor": 2.79,
         "an idle document provider stays on one connection past its receive timeout, as a read-only viewer": 4.21,
         "an idle document provider stays on one connection past its receive timeout, as an editor": 4.47,
         "clicking a Markdown dispatch:// link in the live editor navigates in-app without a reload": 2.95,
@@ -1384,7 +1384,7 @@
         "a document's whole title wraps at every width, whether prose or one unbroken word @phone": 3.04,
         "comment, suggest, and ask anchor marks on a project document; accept edits the text; the ask flows through the Inbox @pr": 7.2,
         "documentCollaborationLive": 5.48,
-        "picking a file on the Documents tab uploads it at once and lists it @pr": 1.63
+        "picking a file on the Documents tab uploads it at once and lists it": 1.63
       },
       "download-names.e2e.ts": {
         "a file saves under its own name, and its older version under its number once a newer one exists @webkit @firefox": 3.3,
@@ -2062,7 +2062,7 @@
         "closing an issue removes its asks from the inbox and pinning stays private @pr": 5.72,
         "database reset clears fake Envoy subscribers before the next issue": 1.84,
         "editing the parent line moves the issue across Children tabs live": 5.1,
-        "issue header closes an issue and reopens it into Backlog @pr": 5.23,
+        "issue header closes an issue and reopens it into Backlog": 5.23,
         "issue header copies its key and persists its title, status, and route": 4.17,
         "issue header delivers the click that ends a title edit to the control under the pointer": 5.59,
         "issue header flips between Waiting on you and Waiting on agents as the newest reply changes": 3.89,
@@ -2184,7 +2184,7 @@
         "inbox selection › a folded mark stops counting, comes back with its band, and leaves Escape a way out": 3.09,
         "inbox selection › a late bulk-snooze refusal re-marks only its refused row after Clear": 2.67,
         "inbox selection › a refusal reaches the reader even when the optimistic snooze empties the view": 3.21,
-        "inbox selection › a refused bulk snooze names the count and keeps the refused rows marked @pr": 2.35,
+        "inbox selection › a refused bulk snooze names the count and keeps the refused rows marked": 2.35,
         "inbox selection › ask positions follow the order the bands show them, not the server's": 2.44,
         "inbox selection › the bulk picker is inert while its pick is in flight": 2.76,
         "inbox selection › x marks rows, h snoozes every marked ask into Later, and Escape clears the selection": 3.13,
@@ -2434,7 +2434,7 @@
         "the counter sees the parse a text served with no reading costs": 39.45
       },
       "paste-recovery.e2e.ts": {
-        "a refused paste no longer breaks the next paste in the live document @pr": 2.65
+        "a refused paste no longer breaks the next paste in the live document": 2.65
       },
       "phone-conversation.e2e.ts": {
         "on a phone, Back and Escape from a thread reply's refusal keep its draft and refusal for the thread's return @phone": 2.82,
@@ -2485,7 +2485,7 @@
         "a picture line the browser cannot draw, at a version or not, shows a link; a web picture stays an <img>": 3.58,
         "a picture pasted into a direct message on the Agents page shows inline and opens its page": 3.77,
         "a picture pasted into an ask's answer shows inline in the answer": 3.56,
-        "a picture pasted into an issue message shows inline in the conversation @pr": 3.9,
+        "a picture pasted into an issue message shows inline in the conversation": 3.9,
         "a picture written into a spec draws in the editor and in a past version, with or without a version, and its markdown is kept": 5.52
       },
       "pinned-review-events.e2e.ts": {
@@ -2874,7 +2874,7 @@
         "the sign-ins section marks the sign-in holding approve, and Revoke ends one on the broker @pr": 2.55
       },
       "smoke.e2e.ts": {
-        "an anonymous user is sent to Google sign-in @pr": 1.17
+        "an anonymous user is sent to Google sign-in": 1.17
       },
       "spec-form.e2e.ts": {
         "a reopen leaves a broken request under the root resolved with its finding, and the person's Inbox shows no card for it": 4.28,
@@ -2892,7 +2892,7 @@
         "the person's refused Approve on the Conversation tab's card keeps the focus in that card, and the Needs you card beside it shows the refusal too": 5.45
       },
       "spec-suggestion-decoration.e2e.ts": {
-        "an open Spec suggestion decoration shows its replacement without object-valued DOM attributes @pr": 2.39
+        "an open Spec suggestion decoration shows its replacement without object-valued DOM attributes": 2.39
       },
       "steps.e2e.ts": {
         "the Steps tab lists each run of an issue's steps, a running run as running": 2.51
@@ -3073,7 +3073,7 @@
       "typed-blocks.e2e.ts": {
         "a plan role's header shows its id as the role's name, beside its type and model": 1.85,
         "a typed block's attribute values sit beside their labels, in a document and in a body": 3.31,
-        "a typed block's header shows the author's attributes and none of the internals @pr": 1.3,
+        "a typed block's header shows the author's attributes and none of the internals": 1.3,
         "typedBlockDirectiveRoundTrip": 1.63
       },
       "verification.e2e.ts": {
@@ -3098,7 +3098,7 @@
       "writes.e2e.ts": {
         "a failed pin shows a retryable error, never lies to the sidebar, and recovers on retry @pr": 3.06,
         "a pre-fold comment lifecycle pin remains removable from Pinned": 3.25,
-        "double-clicking Submit posts exactly one comment @pr": 2.54
+        "double-clicking Submit posts exactly one comment": 2.54
       },
       "writing-surfaces.e2e.ts": {
         "agent-live-composer: each trigger offers its own kinds and writes the pick at the caret": 9.3,

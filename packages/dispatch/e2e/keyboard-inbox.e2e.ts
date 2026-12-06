@@ -125,8 +125,7 @@ test.describe("inbox selection", () => {
     }
   });
 
-  // @pr: A write the server refuses: a refused bulk snooze names the count and leaves the refused rows marked.
-  test("a refused bulk snooze names the count and keeps the refused rows marked @pr", async ({
+  test("a refused bulk snooze names the count and keeps the refused rows marked", async ({
     browser,
   }) => {
     await seedInbox();
