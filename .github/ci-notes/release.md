@@ -510,7 +510,8 @@ No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives au
 `inherit` would hand every secret the run can read to a job that runs a
 PR-authored Dockerfile. This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the `attest` job this call skips: its workflow-level
 block (the build, with actions: read and checks: write for the ci-ok report its build runs
-only on ci.yaml's pull_request call) and its `attest` job's (id-token and attestations:
+only on ci.yaml's merge_group call,
+.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only) and its `attest` job's (id-token and attestations:
 write, for the image's GitHub attestation). The release note, which needs contents: write,
 and the legion version tag on ghcr.io, which needs packages: write, are the worker_image_release job's.
 

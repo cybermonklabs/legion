@@ -396,6 +396,15 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 			return 0, "", freshStarted, false
 		}
 		stopped, outcome = true, itsSuspensionTakenOver
+	case heldForItsFailedLaunches(c, view):
+		// A launch held for its claim's failed launches waits launching with no process, and
+		// nothing but a retry a person or the controller asks launches it before its hour ends
+		// (supervise's waitOutLaunchFailures). Its fresh session is that
+		// retry in a new session: there is no agent to stop, and the machine refuses a forget of
+		// a launching claim, so the retry's own ask leaves the session behind, as the retry of a
+		// failed claim in a new session does (RequestAskedRetry.FreshSession, supervise's revive),
+		// and starts the hour of its failed launches over. Every other launching claim is
+		// unsettled, as below.
 	case startsAgain(c.State):
 	default:
 		s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
@@ -409,7 +418,7 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 	// the retry as well (RequestAskedRetry.FreshSession, intake.RestartPhase.FreshSession), so
 	// the start the workflow raises spawns rather than resumes whatever the claim still records.
 	forgot := ""
-	if session := m.Claim().Session; session != "" {
+	if session := m.Claim().Session; session != "" && !heldForItsFailedLaunches(c, view) {
 		switch err := s.forgetRecordedSession(r, m, token, session, by); {
 		case holdRefusal(err):
 			// A suspension above the caller took the agent over since the read at the request,
@@ -512,6 +521,14 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 	}
 	s.log.Info("api: a fresh session was started for a claim that was suspended", "claim", token, "underWay", underWay)
 	return status, notRestarted, freshStarted, true
+}
+
+// heldForItsFailedLaunches is whether c, as view publishes it, is a launch its machine holds for
+// its failed launches over no process (supervise.WakeLaunchHeld): the one
+// launching claim a fresh session reaches (freshSession).
+func heldForItsFailedLaunches(c supervise.Claim, view supervise.ClaimView) bool {
+	return c.State == supervise.StateLaunching && c.Locator == nil &&
+		view.WakeWaiting != nil && view.WakeWaiting.Kind == supervise.WakeLaunchHeld
 }
 
 // owesTask says whether c's pending task is one c owes, which the fresh session's resume sends and
