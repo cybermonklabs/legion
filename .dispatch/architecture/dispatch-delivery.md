@@ -50,7 +50,7 @@ It stores them in `pull_request_reviews`, `pull_request_window_facts`, `pull_req
 Each table notifies `dispatch_merge_window` only when a statement changes a row.
 `Intake` does not decode these events for other repositories.
 The listener's CI record (`cistore.Reader`) and check settlements use the same rule for each head (`window_checks.go`), without GitHub's check rollup.
-Beside the failed checks it stores (`failed_checks`), the same file derives from the head's one reduced view which checks passed and which still run (`windowCheckResults`).
+The same file derives from the head's one reduced view which checks failed, which passed and which still run (`windowCheckResults`), and the window reads all three from that view; the stored `failed_checks` column is written beside it and read by no window code.
 A standing approval counts only once a writers-only GitHub read returns it.
 A review event is not proof of write access.
 The reconcile separately imports historical `APPROVED` and `DISMISSED` reviews, with each review's `authorCanPushToRepository` authority.

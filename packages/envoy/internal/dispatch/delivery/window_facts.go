@@ -695,14 +695,13 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, pulls, repo str
 		var f WindowFacts
 		var factsHead, checksHead *string
 		var queueWaits, checksUnread bool
-		var failed []string
 		var history, settlement []byte
 		if err := row.Scan(&p.Head.Repo, &p.Head.Number, &p.Head.HeadSHA, &p.Head.HeadRef, &p.Head.BaseRef, &p.Head.State,
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead, &f.Conflicting,
-			&checksHead, &failed, &settlement, &checksUnread, &p.linkedFrom, &history); err != nil {
+			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &history); err != nil {
 			return p, err
 		}
 		if history != nil {
@@ -719,8 +718,8 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, pulls, repo str
 			if err := json.Unmarshal(settlement, &view); err != nil {
 				return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
 			}
-			f.ChecksHead, f.FailedChecks = *checksHead, failed
-			f.PassedChecks, f.RunningChecks = windowCheckResults(view)
+			f.ChecksHead = *checksHead
+			f.FailedChecks, f.PassedChecks, f.RunningChecks = windowCheckResults(view)
 		}
 		if checksUnread {
 			f.Unread = append(f.Unread, mergewindow.UnreadChecks)
@@ -764,8 +763,11 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, pulls, repo str
 }
 
 // windowPullRequestsQuery is readWindowPullRequests' statement of the open head rows of $1 and
-// their facts ($2 is mergewindow.UnreadQueue), with linkedFrom, the SQL of the issue whose link
-// names a head row h (windowLinkedFrom), as its last column. One statement reads that issue beside
+// their facts ($2 is mergewindow.UnreadQueue). Its last five columns are the checks row of the head
+// row's head (pull_request_window_checks): that head, null where no row is, its reduced view, and
+// whether its checks are unread, true where no row is; then linkedFrom, the SQL of the issue whose
+// link names a head row h (windowLinkedFrom); then the approval history, null unless it is current
+// (approval_history_at equals the facts row's updated_at). One statement reads that issue beside
 // the row's own issue, its read time and whether a link's read of it is owed, so a link change,
 // which writes the link and owes the read in one commit (Attributor.QueueLinkedReads), is either
 // read whole or not at all.
@@ -783,7 +785,7 @@ func windowPullRequestsQuery(linkedFrom string) string {
 			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.cross_repository,
 			coalesce(f.closed_head = f.head_sha, false),
 			coalesce(f.conflicting_head = h.head_sha and f.conflicting_base_ref = h.base_ref, false),
-			c.head_sha, c.failed_checks, c.settlement, coalesce(c.unread, true),
+			c.head_sha, c.settlement, coalesce(c.unread, true),
 			` + linkedFrom + `,
 			case when f.approval_history_at = f.updated_at then f.approval_history end
 		from pull_request_heads h

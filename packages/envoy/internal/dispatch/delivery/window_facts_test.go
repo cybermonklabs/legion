@@ -510,7 +510,9 @@ func TestReadWindowFilesEachReviewUnderItsOwnPullRequest(t *testing.T) {
 // success, neutral or skipped, a status in state success) and each that still runs (a run with no
 // conclusion, a pending status): a name passed only where each of its runs and statuses passed,
 // and failed wherever one failed. A run that concluded with another word in no failed group, such
-// as action_required, neither passed nor runs.
+// as action_required, neither passed nor runs. The three lists come from the reduced view alone,
+// never from the row's failed_checks column: a column that names a check the view holds passed,
+// which no writer stores, leaves that check passed and in no other list.
 func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 	t.Parallel()
 	ok, failed := "success", "failure"
@@ -570,6 +572,16 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 				cistore.StatusRef{Context: "build", State: "failure", CreatedAt: "2026-01-01T00:01:00Z"},
 				cistore.StatusRef{Context: "ci-ok", State: "pending", CreatedAt: "2026-01-01T00:01:00Z"}))
 		}, "checks=h1 failed=[build] passed=[] running=[ci-ok] unread=false"},
+		{"a failed_checks column the view does not hold", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			seedApprovedSeven(t, ctx, pool, "h1")
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, ok}}))
+			tag, err := pool.Exec(ctx, `
+				update pull_request_window_checks set failed_checks = '{ci-ok}'
+				where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("store a failed_checks the view does not hold: %v, %v", tag, err)
+			}
+		}, "checks=h1 failed=[] passed=[ci-ok] running=[] unread=false"},
 		{"a run concluded action_required in no failed group", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
 			// The window accepts the listener's failed groups, but decides passing and running

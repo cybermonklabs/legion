@@ -101,19 +101,19 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 	return *held
 }
 
-// windowCheckResults is what the reduced view s says of each check name beside its failed ones
-// (cistore.Summary.FailedChecks), as the merge window's readiness reads them
-// (mergewindow.PullRequest). passed holds each name whose every check run and commit status
-// passed: a run concluded success, neutral or skipped, a status in state success. running holds
-// each name with a run that has no conclusion yet or a status still pending. A name that failed
-// is in neither, whatever another run or status of it says. A concluded run that neither passed
-// nor failed does not put its name in either list. Neither holds a name s holds no run or status
-// of. Each is sorted.
-func windowCheckResults(s cistore.Summary) (passed, running []string) {
+// windowCheckResults is what the reduced view s says of each check name, as the merge window's
+// readiness reads them (mergewindow.PullRequest). failed holds each failed or cancelled check and
+// each failed status (cistore.Summary.FailedChecks). passed holds each name whose every check run
+// and commit status passed: a run concluded success, neutral or skipped, a status in state
+// success. running holds each name with a run that has no conclusion yet or a status still
+// pending. A name in failed is in neither of the others, whatever another run or status of it
+// says. A concluded run that neither passed nor failed does not put its name in passed or running,
+// and neither of those holds a name s holds no run or status of. Each list is sorted.
+func windowCheckResults(s cistore.Summary) (failed, passed, running []string) {
 	type result struct {
 		notPassed, running bool
 	}
-	failed := s.FailedChecks()
+	failed = s.FailedChecks()
 	results := map[string]result{}
 	note := func(name string, passed, running bool) {
 		if _, isFailed := slices.BinarySearch(failed, name); !isFailed {
@@ -137,7 +137,7 @@ func windowCheckResults(s cistore.Summary) (passed, running []string) {
 			passed = append(passed, name)
 		}
 	}
-	return passed, running
+	return failed, passed, running
 }
 
 // applyWindowChecks is held once in, a newer or mixed observation, is applied whole.
