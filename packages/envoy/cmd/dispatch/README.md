@@ -7318,6 +7318,14 @@ Each item below names a path with its method and identity, then its purpose.
   Only the server's internal viewer answers that member as `null`.
   Both lists accept repeatable `assignee` values: `me` for the calling person (the same `person` scope as `pinned=true`), a canonical login, or `none` for an issue with no assignee; any named value matches.
   Repeatable `without_label` values keep issues with none of those labels, case-folded by the same rule as `label`; the two filters combine with AND.
+  `sort` is `status` (the default), `rank`, `priority`, `updated` or `created`; prefix any value with `-` for its exact reverse, including all tie breakers.
+  Status uses lifecycle order, then rank, creation time and key; rank uses byte order, then creation time and key.
+  Priority uses resolved P0 through P3, then no priority, then rank, creation time and key; its reverse puts no priority first.
+  Updated and created use their timestamp, then key.
+  `group` is `none` (the default), `project`, `status` or `priority`, ordered first by project key in byte order, lifecycle status, or resolved P0 through P3 and none last.
+  Groups stay ascending even when the selected sort descends.
+  Both lists keep `limit` and `offset`, and an exact `total` under the same filters and visibility as the page.
+  Ungrouped creation pages use `issues_created_order` on `(created_at desc, key desc)`; priority and last update sort the filtered rows, with no index on `issues.updated_at`.
   A project's list answers `404 PROJECT_NOT_FOUND` when the project does not exist or the caller may not see it.
   With `DISPATCH_TEST_HOOKS=1`, each answer of either list carries `Server-Timing: app;dur=<ms>`, from the handler chain's start through its last write.
   The header is absent with test hooks off.

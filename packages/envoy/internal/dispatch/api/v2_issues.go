@@ -183,7 +183,14 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or "+
 	"ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs "+
 	"the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
-	"moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. "+
+	"moved there and by whom. sort=status (the default) orders by lifecycle status, rank, creation time and key; "+
+	"sort=rank by rank in byte order, creation time and key; sort=priority by resolved priority P0 to P3 then none, "+
+	"rank, creation time and key; sort=updated by update time and key; sort=created by creation time and key. "+
+	"A - before any sort reverses its entire order, including tie breakers and priority's null placement. "+
+	"group=none (the default), project, status or priority puts that group's field first in fixed ascending order: "+
+	"project key in byte order, lifecycle status, or resolved priority P0 to P3 then none; a descending sort never "+
+	"reverses the groups. Creation pages without grouping walk issues_created_order; last-update and priority "+
+	"pages sort the filtered rows. "+
 	"Each is one row: its own fields (%s), its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
@@ -209,9 +216,11 @@ var (
 // `<field>_to` (R1.5; the route map's D6).
 type issueFiltersV2 struct {
 	pageQuery
-	Status []string `query:"status"`
-	Parent string   `query:"parent"`
-	Label  []string `query:"label"`
+	Sort   querySort `query:"sort" enum:"status,rank,priority,updated,created" default:"status"`
+	Group  string    `query:"group" enum:"none,project,status,priority" default:"none"`
+	Status []string  `query:"status"`
+	Parent string    `query:"parent"`
+	Label  []string  `query:"label"`
 	// Assignee matches any named login, me (the calling person), or none (no assignee).
 	Assignee []string `query:"assignee"`
 	// WithoutLabel keeps issues carrying none of these labels, folded exactly as Label is.
@@ -736,7 +745,11 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
 	inSQL := routeStatus == ""
 	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
-	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
+	order := issueListOrdering{sort: filters.Sort, group: filters.Group}
+	if order.needsPriority() {
+		order.storedPriority = s.issueResolvedFilled(r.Context())
+	}
+	listQuery := listingOrdersV2[order].selectText(filters.Pinned, inSQL, source)
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
 	}
