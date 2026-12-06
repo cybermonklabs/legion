@@ -1849,6 +1849,94 @@ its cache of the build by before it builds.
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 ```
 
+## build-released-scalar-client.sh
+
+Builds a small scalar introspection client from the actual previous released Envoy source.
+Run the build and compiled-process tests on CI or an authorized build machine or Job.
+Do not run them in a shared issue pod.
+Give that runner `TMPDIR` on its build storage and a dedicated test Postgres server in `LEGION_TEST_PG_DSN`.
+The tests create isolated databases through the broker's existing `storetest` fixture.
+They never use a session-store database.
+
+The script calls `build-dispatch-build.sh --previous-release --resolve` for the release selection
+and ancestry checks, then extracts the selected module with `git archive`.
+It copies the test-only driver from `cmd/cipherd/testdata/released-scalar-client/main.go` into that archive.
+`GOWORK=off` keeps the build from substituting this checkout's packages.
+The driver links that release's `ciphertoken.New` and `Verifier.Verify`, including actual HTTP
+introspection, OAuth response checks and DPoP verification.
+There is no copied decoder, Dispatch build, web build or JavaScript install.
+The driver records spent proof IDs and targets in memory rather than accepting every proof.
+Its source lives under `testdata`, not in a new ordinary Go package.
+No CI job, trigger or Go-package inventory entry is added.
+
+Run these commands from the repository root on that runner:
+
+```sh
+root=$PWD
+released=$(mktemp -d "$TMPDIR/released-scalar-client.XXXXXX")
+bash packages/envoy/scripts/build-released-scalar-client.sh --previous-release --with-broker --out "$released"
+BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" BROKER_TEST_RELEASED_CLIENT="$released" \
+  go -C packages/envoy test -count=1 -v ./cmd/cipherd \
+  -run '^(TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer|TestThePreviousScalarProducerResponse)$'
+```
+
+Omit `--with-broker` when only the candidate-broker compatibility test is needed.
+With that flag the directory also holds the selected release's real `envoy-broker`.
+`--commit <release-tag-or-sha>` reproduces a selected release.
+`--previous-release --resolve` prints the selected commit and builds nothing.
+The output directory must be empty and under `TMPDIR`.
+The script removes only its extracted `src` directory.
+It defaults unset Go caches to `TMPDIR/go-build` and `TMPDIR/go-mod`.
+`COMMIT` and `RELEASE` identify the source linked into the probe and are checked against its output.
+
+The first test starts this tree's compiled broker on an isolated database.
+It confirms that the response contains bounded `valid_for`, then sends live and revoked tokens
+through the released client's real verifier.
+The live row must preserve the session's identity, projects and scope, and the revoked row must
+return `not_active`.
+The test logs the candidate binary's VCS revision and modified flag, and the client's version and commit.
+The second test starts the released broker on another isolated database and captures its actual
+scalar response, including whether `valid_for` is present, for the strict-reader rollout check.
+A release that omits validity does not thereby satisfy a strict reader.
+Read the reported release and commit, and count a skipped test as no evidence.
+
+The probe accepts one JSON object on standard input: `broker_url`, `account_token`,
+`key_pkcs8` (base64-encoded PKCS8 DER), and `tokens` (an array of access-token strings).
+The Go fixture generates those values and supplies them only through an in-memory stdin pipe.
+It creates no credential file and passes no credential in arguments or logs.
+Do not save or print this input, or put it in shell arguments.
+The executable writes only release stamps, outcome names and nonsecret caller identities.
+
+### Missing-old-member negative control
+
+Use the same compatibility test and the same released binary.
+The following overlay renames the producer's old `jkt` member only.
+It changes no checkout file and adds no alternate decoder.
+Run it on the authorized build runner, from the same repository root:
+
+```sh
+mutant=$(mktemp -d "$TMPDIR/scalar-missing-jkt.XXXXXX")
+jq -Rrs 'split("`json:\"jkt,omitempty\"`") | if length == 2 then
+  join("`json:\"missing_jkt,omitempty\"`") else error("expected exactly one jkt member") end' \
+  "$root/packages/envoy/internal/cipher/oauthwire/oauthwire.go" >"$mutant/oauthwire.go"
+jq -n --arg source "$root/packages/envoy/internal/cipher/oauthwire/oauthwire.go" \
+  --arg mutant "$mutant/oauthwire.go" '{Replace: {($source): $mutant}}' >"$mutant/overlay.json"
+BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" BROKER_TEST_RELEASED_CLIENT="$released" \
+  ENVOY_TEST_GO_OVERLAY="$mutant/overlay.json" \
+  go -C packages/envoy test -count=1 -v ./cmd/cipherd \
+  -run '^TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer$'
+```
+
+This command must fail the live row with the released verifier's `key_mismatch` outcome.
+A build, setup or transport failure is not the negative witness.
+The normal command must pass without the overlay.
+Keep only nonsecret result output.
+After both runs, remove the two exact directories created above:
+
+```sh
+rm -rf -- "$mutant" "$released"
+```
+
 ## Measuring the related-item check on a project's duplicates
 
 `related-recall.sh` copies one project's pairs of issues closed one into the other, and every other
