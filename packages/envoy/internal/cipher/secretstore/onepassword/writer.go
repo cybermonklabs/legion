@@ -205,8 +205,11 @@ func (w *Writer) Delete(ctx context.Context, id string) (time.Time, error) {
 	return time.Time{}, failureWithin("archive "+id+" in 1Password vault "+w.vault, w.client.Archive(ctx, item.ID), w.deadline)
 }
 
-// Restore refuses: neither the SDK's ItemsAPI (items.go, v0.4.1) nor op (`op item --help`, 2.41.1)
-// has a call that restores an archived item, so a person restores it in the 1Password app.
+// Restore refuses, so a person restores the item in the 1Password app. The SDK's ItemsAPI
+// (items.go, v0.4.1) has no restore, and `op item --help` (2.41.1) lists none; and `op item edit`
+// does not restore an archived item either, measured on the test vault with op 2.41.1: an edit
+// whose template is the item's own JSON is written, the version moving, and the item stays in the
+// Archive, and one whose template names the state ACTIVE is refused ("Couldn't update the item").
 func (w *Writer) Restore(_ context.Context, id string) error {
 	return fmt.Errorf("%w: 1Password has no call that restores an archived item; restore the item %s from the 1Password app's Archive", secretstore.ErrNoRestore, id)
 }
