@@ -9,13 +9,16 @@ body: |-
   entry's fault, such as a runner that shut down or a job cancelled from outside its run, the
   merger makes no re-run. It enters the head that the daemon's message names again, once for each
   removal, and records that in a comment whose first line starts
-  `Merge queue entry entered again at <head> for removal <id>:`, so a second message of the same
-  removal makes no second entry. For an `UNMERGEABLE` entry whose own merge group failed a
-  required check, the merger reads the log of the job that decided each failed check before it
-  takes anything out, and it takes the entry out only for a cause that is not the entry's fault,
-  to use the head's one further enqueue. A check that fails on the base too keeps the entry in the
-  queue while it fails, and once the base's fix lands the entry gets that further enqueue, or,
-  where the head used it already, the merger tells the architect. A failure that the base's newer
+  `Merge queue entry entered again at <head> for removal <id>:` and that names the deciding job
+  and the sign, so a second message of the same removal makes no second entry. The third removal
+  of one head with the same deciding job and sign as two earlier ones gets no entry again: the
+  merger reports the three removals in a comment whose first line starts
+  `Merge queue entry not entered again at <head> for removal <id>:`, and tells its architect. For
+  an `UNMERGEABLE` entry whose own merge group failed a required check, the merger reads the log
+  of the job that decided each failed check before it acts. For a cause that is not the entry's
+  fault, it takes nothing out, tells the architect once and watches on, since a later passing
+  group can still merge the entry. A check that fails on the base too keeps the entry in the
+  queue, both while it fails and once the base's fix lands. A failure that the base's newer
   code causes gets a new head that changes the change in a merge of the base: the merger never
   pushes a merge of the base alone into a queued head, since the merge group already held the
   base. For a queued entry, `mergeStateStatus` `DIRTY` or a merge-forward message alone takes

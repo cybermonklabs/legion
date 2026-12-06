@@ -816,9 +816,16 @@ or a job cancelled from outside its run well before its own time limit in which 
 (each step that ran and ended before the cancel passed, and the step it was running ended
 `cancelled`), the merger makes no re-run and enters the head the daemon's message names again,
 once for that removal. It records that entry in a comment on the issue whose first line starts
-`Merge queue entry entered again at <head> for removal <id>:`, so a second message of the same
-removal makes no second entry, and a later removal of the same head, with an id of its own, gets
-its own, apart from the one further enqueue each head gets below.
+`Merge queue entry entered again at <head> for removal <id>:` and that names the failed check, the
+job that decided it and the sign, so a second message of the same removal makes no second entry,
+and a later removal of the same head, with an id of its own, gets its own, apart from the one
+further enqueue each head gets below. The third removal of one head whose deciding job and sign
+match those of two earlier removals gets none: the merger enters nothing, posts a comment on the
+issue whose first line starts `Merge queue entry not entered again at <head> for removal <id>:`
+and that names the three removals' ids, the deciding job and the sign, tells the architect once,
+and waits for the architect's decision. A sign that is not the entry's fault can come from the
+change itself, such as a hosted runner starved of CPU or memory by the change, so an entry again
+at every removal could spend a merge-group run at each one.
 
 A merge queue that takes the pull request out for a conflict says which conflict it was in the
 pull request's merge state, which GitHub computes once the entry is no longer queued. A head
@@ -843,9 +850,12 @@ gets a new head that changes the change in a merge of the base, never a merge of
 the push of a new head taking the entry out in either case. A check that fails on the base too is
 not the entry's fault: while it still fails on the base, the merger keeps the entry in the queue
 and merges nothing, and once the base's fix lands it acts as for any other cause that is not the
-entry's fault. For such a cause the merger takes the entry out and queues the same head once more,
-the head's one further enqueue, or, where the head has used it already, keeps the entry in
-the queue and tells the architect once. A failed `merge-window` there is the merge window's
+entry's fault. For such a cause the merger takes nothing out, tells the architect once and watches
+on: where the queue merges every entry ahead of a group that passes (`HEADGREEN` grouping), a
+later passing group can still merge the entry, and a dequeue would lose that merge and make GitHub
+build every group behind it again. A removal that GitHub makes later gets the one entry again for
+that removal, as above. Here the head's one further enqueue stays only for an entry with no merge
+group, since no later group frees it. A failed `merge-window` there is the merge window's
 verdict, not a check that failed: it takes nothing out. A head with no merge group that conflicts
 only with the merge group of an entry ahead: the merger makes no forward merge and keeps its entry
 in the queue while that entry is queued; once no entry ahead conflicts and its entry is still
