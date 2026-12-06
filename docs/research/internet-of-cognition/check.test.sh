@@ -5202,18 +5202,15 @@ for form in mistyped honest; do
     esac
 done
 
-# 173. The deployment repository is an input of --replay, never a name in this tree (the
-# architect's ruling of round 46 on AGENTS.md's rule for this public repository: name
-# neither the repository Legion is deployed from nor the company that runs it, and make a
-# value a live script needs a required input). At c7ba7ee3 check.sh, env.sh, sources.json
-# and the rows wrote that repository's owner and name; now IOC_DEPLOYMENT_REPO holds it as
-# <owner>/<name>, a variable of --replay's prerequisites whose form the prerequisite step
-# reads, a / between two words of letters, digits, ".", "_" and "-" (REPOSITORY_FORM). The
-# case runs --replay over the fixture twice, with the variable unset and with it holding
-# not-a-repo (FIXTURE_DEPLOYMENT_REPO, which fixture_run passes as IOC_DEPLOYMENT_REPO, set
-# empty and then to that word); each must end exit 2, cannot run, every assertion of the
-# kind prerequisite and none failed, its last line naming IOC_DEPLOYMENT_REPO, what is
-# wrong with it and what provides it. At c7ba7ee3 each passed every assertion.
+# 173. The deployment repository is a required input of --replay, never a name in this
+# tree, since rule 1 of .github/scripts/check-private-names.sh refuses its name.
+# IOC_DEPLOYMENT_REPO holds it as <owner>/<name>, a variable of --replay's prerequisites
+# whose form the prerequisite step reads, a / between two words of letters, digits, ".",
+# "_" and "-" (REPOSITORY_FORM). The case runs --replay over the fixture twice, with the
+# variable unset and with it holding not-a-repo (FIXTURE_DEPLOYMENT_REPO, which fixture_run
+# passes as IOC_DEPLOYMENT_REPO, set empty and then to that word); each must end exit 2,
+# cannot run, every assertion of the kind prerequisite and none failed, its last line naming
+# IOC_DEPLOYMENT_REPO, what is wrong with it and what provides it.
 for form in unset malformed; do
     case "$form" in
     unset) value='' missing='the variable IOC_DEPLOYMENT_REPO is not set' ;;
