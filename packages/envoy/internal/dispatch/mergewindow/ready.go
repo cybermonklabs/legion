@@ -5,8 +5,15 @@ import (
 	"slices"
 )
 
+// queuePlaceUnread is whether pr's queue place was not read at Head. The loader marks UnreadQueue
+// while a queued row's queue_head differs from Head; a QueueHead that is not "" and differs from
+// Head is unread on its own too, so a snapshot that carries it without that mark is still unread.
+func queuePlaceUnread(pr PullRequest) bool {
+	return slices.Contains(pr.Unread, UnreadQueue) || pr.QueueHead != "" && pr.QueueHead != pr.Head
+}
+
 func queuedAndRead(pr PullRequest) bool {
-	return pr.Queued && !slices.Contains(pr.Unread, UnreadQueue)
+	return pr.Queued && !queuePlaceUnread(pr)
 }
 
 // Ready applies the spec's rule of a ready pull request with required, the repository's required
@@ -26,7 +33,7 @@ func Ready(pr PullRequest, required []string) Readiness {
 	if !pr.Draft {
 		readiness = approvalReadiness(pr, required)
 	}
-	if !readiness.Ready && readiness.Unread == "" && slices.Contains(pr.Unread, UnreadQueue) {
+	if !readiness.Ready && readiness.Unread == "" && queuePlaceUnread(pr) {
 		return Readiness{Unread: fmt.Sprintf("the queue of #%d", pr.Number)}
 	}
 	return readiness
