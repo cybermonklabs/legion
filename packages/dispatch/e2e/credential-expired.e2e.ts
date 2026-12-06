@@ -3,6 +3,7 @@
  *  its typed code */
 import type { FakePendingRequest } from "./fake-broker";
 import {
+  brokerMoment,
   expiredCredentialRequest,
   expiredMachineLogin,
   setMachineLogins,
@@ -26,9 +27,10 @@ import { withAlice } from "./users";
  * queue and on the nightly.
  */
 
-/** When the expired rows' deadlines passed, as the broker wrote them: an hour before this run.
- *  Dispatch relays the broker's body unchanged, so the page's `<time>` carries this string. */
-const deadline = new Date(Date.now() - 3_600_000).toISOString();
+/** When the expired rows' deadlines passed, as the broker writes a time: an hour before this run.
+ *  The page's `<time>` carries this string: the Inbox reads it from the credential_requests view,
+ *  which writes the broker's rows again in that form (`brokerMoment`). */
+const deadline = brokerMoment(Date.now() - 3_600_000);
 /** When they were asked, an hour before that. */
 const askedAt = new Date(Date.now() - 2 * 3_600_000).toISOString();
 /** The deadline of each pending row, an hour from now. */
@@ -126,9 +128,11 @@ const expiredLogin = expiredMachineLogin(
 // The pending request beside it is the control: it is a link to its broker page and is the one
 // thing "Needs you" counts, before the dismissal and after it, so the expired row's lack of a
 // link and of a count is its own and not a list that failed to load.
+// SLOW(>=2s): reads the credential view, dismisses at the broker, then reloads to prove it stayed gone.
 test("an expired secret request is marked with its deadline, leads to no decision page, is not counted, and Dismiss takes it off for good", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await withAlice(browser, async (page) => {
     await setPendingCredentialRequests([pendingSecret, expiredSecret]);
     await page.goto("/");
@@ -171,9 +175,11 @@ test("an expired secret request is marked with its deadline, leads to no decisio
 
 // A pending machine login's row leads to the machine-code page, where its code decides it; an
 // expired one's leads nowhere, since the broker refuses its decision there too.
+// SLOW(>=2s): reads the credential view, dismisses the machine request, then reloads.
 test("an expired machine login is marked with its deadline, leads to no machine-code page, and Dismiss takes it off for good", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await withAlice(browser, async (page) => {
     await setPendingCredentialRequests([pendingMachine, expiredMachine]);
     await page.goto("/");
@@ -210,9 +216,11 @@ test("an expired machine login is marked with its deadline, leads to no machine-
 // The code still selects the login, so a person who typed it before reading the Inbox learns
 // what happened to it: its facts, and one line saying it expired, in place of the two buttons
 // whose decision the broker would refuse.
+// SLOW(>=2s): looks up the expired login on the real server and reads its rendered facts.
 test("the machine-login page shows an expired login's facts and that it expired, with no Approve or Deny", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await withAlice(browser, async (page) => {
     await setMachineLogins([expiredLogin]);
 

@@ -86,6 +86,22 @@ deployment that configures none (`e2e/run-server.sh` and `e2e/harness-broker.ts`
 switch). It also starts
 `e2e/plain-http-proxy.ts` for the plain-HTTP project.
 
+The list-view rows are `e2e/list-views.e2e.ts`.
+`listFrames(page)` in `e2e/list-views.ts` records the tab's real `credential_requests` and `inbox` frames; the rows compare their applied bodies with fresh route reads.
+`listMetrics(process?)` fetches `/metrics` without browser traffic.
+In two-process mode it pins the scrape to the named process (A by default).
+A missing counter fails with `UNKNOWN`, not a zero measurement.
+`gateListFrames` in the same helper file holds a list view's answers where a row formerly held its HTTP read.
+Install it before navigation.
+The fake broker's `failPendingReads(503)` fixture makes its pending read fail until the fixture is cleared or the row's reset runs.
+The broker-reader rows use the server's real 15 s period, not `page.clock`.
+Each has its own timeout and a `SLOW(>=2s)` explanation.
+
+`e2e/inbox-reads.e2e.ts` inventories the Inbox readers across the reviewed routes.
+The Inbox page and drawer must receive a live Inbox snapshot.
+Every other route, including the sidebar and project pages, must send no Inbox subscription.
+No route or drawer may read `GET /api/v1/inbox` over HTTP.
+
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
 it was asked for, so a row reads back how many embeddings a stretch of typing cost. The rows of

@@ -577,9 +577,22 @@ export function getPriorityHistory(id: string, options: ApiOptions = {}) {
   return get("/api/v1/priorities/{id}/history", { params: { id } }, options);
 }
 
-/** The viewer's Inbox rows, as the SPA's own `["inbox"]` query reads them. */
+/** A fresh `GET /api/v1/inbox` for the viewer: the route whose rows the Inbox's live view
+ * replaces. Browser rows use it to compare a view with what the server holds now. */
 export function getInbox(options: ApiOptions = {}) {
   return get("/api/v1/inbox", {}, options);
+}
+
+/** `GET /api/v1/credential-requests?approver=me`: the viewer's own credential requests, as the
+ *  broker lists them, relayed; null on a Dispatch with no broker. */
+export function getCredentialPending(options: ApiOptions = {}) {
+  return get("/api/v1/credential-requests", { query: { approver: "me" } }, options);
+}
+
+/** `POST /api/v1/credential-requests/{id}/dismiss`: the viewer dismisses an expired credential
+ *  request, which Dispatch relays to the broker, naming the viewer; it leaves every list. */
+export function dismissCredentialRequest(id: string, options: ApiOptions = {}) {
+  return post("/api/v1/credential-requests/{id}/dismiss", { params: { id } }, options);
 }
 
 /** `GET /api/v1/search`: the palette's own read, so a row's `href` here is the path a reader

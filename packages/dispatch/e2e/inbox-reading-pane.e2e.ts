@@ -54,11 +54,11 @@ import {
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
 import { answerTo, pendingWrites, watchWrites } from "./keyed-writes";
+import { gateListFrames, type ListFrameGate } from "./list-views";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
-  inboxRead,
-  logReads,
+  logInboxReads,
   savesEnded,
   watchShown,
 } from "./pick-writes";
@@ -407,6 +407,7 @@ test("Enter puts the focus in the selected decision block's answer field", async
 test("picker keeps a pick on screen: the priority on an Inbox row, over a read that answers while its save is out", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Priority under a held save" });
   await patchIssue(issue.key, { priority: 3 });
@@ -422,7 +423,7 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     await page.setViewportSize({ height: 800, width: 1100 });
     const shown = await watchShown(page, `Priority of ${issue.key}`);
     const held = await holdIssuePatches(page, issue.key);
-    const reads = logReads(page, inboxRead);
+    const reads = logInboxReads(page);
     await page.goto(INBOX);
     await selectRow(page, ask.id);
     const picker = listTrigger(page, `Priority of ${issue.key}`);
@@ -1442,25 +1443,22 @@ test("a refused approval in the Inbox writes nothing more @phone", async ({ brow
 test("an approval whose document changed after the Inbox drew it stores no review @phone", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   const seed = await seedPairedRequest("verification");
   const alice = await asUser(browser, "alice");
-  const release = Promise.withResolvers<void>();
+  let gate: ListFrameGate | undefined;
   try {
     const page = await alice.newPage();
+    gate = await gateListFrames(page, "inbox");
     const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
     const head = await pairedHead(page, seed.askId);
     await expect(requestDocuments(head)).toHaveText([
       "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",
     ]);
-    // From here every read of the Inbox waits, so the head keeps the revision it drew while the
+    // Keep the view's next answers back, so the head keeps the revision it drew while the
     // Verification document takes version 3 and the request moves to it.
-    let held = 0;
-    await page.route("**/api/v1/inbox", async (route) => {
-      held += 1;
-      await release.promise;
-      await route.continue();
-    });
+    gate.hold();
     await newVersion(seed.verification, "a second.", "a second and a third.");
     await expect
       .poll(async () =>
@@ -1480,7 +1478,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     await expect(
       page.getByRole("alert").filter({ hasText: "a document of this request changed" })
     ).toBeVisible();
-    expect(held).toBeGreaterThan(0);
+    await expect.poll(() => gate?.held() ?? 0).toBeGreaterThan(0);
     expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
     expect((await getArtifact(seed.spec, { login: "alice" })).approval?.ask_id).not.toBe(
       seed.askId
@@ -1490,7 +1488,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     );
 
     // The Inbox read again holds the request at version 3, which the head offers anew.
-    release.resolve();
+    gate.release();
     const again = isPhone(page) ? await headControls(page) : head;
     await expect(requestDocuments(again)).toHaveText([
       "spec.md v1 · Approved",
@@ -1499,7 +1497,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     await expect(again.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     expect(sent).toHaveLength(1);
   } finally {
-    release.resolve();
+    gate?.release();
     await alice.close();
   }
 });

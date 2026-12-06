@@ -15,7 +15,7 @@ import type {
 import { fakeBrokerAnswer } from "./fake-broker-token";
 import { harnessPorts } from "./harness-ports";
 
-// The secrets broker's reads Dispatch relays on every Inbox and Settings load: `GET /v1/pending`
+// The secrets broker's reads used by Dispatch's Inbox and Settings: `GET /v1/pending`
 // (the credential requests waiting on an approver, and the expired ones nobody dismissed),
 // `GET /v1/grants` (the live grants of a person's sessions and those the person approved) and
 // `GET /v1/person-signins` (the machines one person signed in on); `GET /v1/launcher-credentials`
@@ -42,6 +42,8 @@ import { harnessPorts } from "./harness-ports";
 // e2e/fake-broker-account-token's, is never read. Every other broker route answers 404.
 // A box-approve request seeded through /__fixture/machine-logins names its sign-in by id.
 // /__fixture/decisions exposes the received decision scopes and browser header beside each id.
+// /__fixture/pending-failure makes `GET /v1/pending` answer a status of the test's choosing, as a
+// broker that cannot list, until the test sets it back to null or resets the fixture.
 
 /** A credential request as the broker lists it, beside the approver it waits on: the row is the
  *  SPA's own type, so a change to the contract fails the typecheck here too. Its `state` is the
@@ -103,6 +105,10 @@ interface FakeBrokerState {
   launcherCredentials: FakeLauncherCredential[];
   machineLogins: FakeMachineLogin[];
   pending: FakePendingRequest[];
+  /** The status `GET /v1/pending` answers while it is set, with the broker's error body, as a
+   *  broker that cannot list: a credential_requests view's read then fails, keeps the rows it
+   *  held and says the broker is unavailable. Null lists as ever. */
+  pendingFailure: number | null;
   signIns: FakeSignIn[];
 }
 
@@ -115,6 +121,7 @@ function emptyState(): FakeBrokerState {
     launcherCredentials: [],
     machineLogins: [],
     pending: [],
+    pendingFailure: null,
     signIns: [],
   };
 }
@@ -296,6 +303,9 @@ const server = Bun.serve({
     // none, and never a dismissed row; the pending rows come before the expired ones, as
     // internal/cipher/requests's PendingForApprover orders them.
     if (request.method === "GET" && url.pathname === "/v1/pending") {
+      if (state.pendingFailure !== null) {
+        return brokerError(state.pendingFailure, "UNAVAILABLE", "the broker cannot list now");
+      }
       const approver = url.searchParams.get("approver");
       const states = url.searchParams.getAll("state");
       const listed = state.pending.filter(
@@ -436,6 +446,11 @@ const server = Bun.serve({
     if (request.method === "PUT" && url.pathname === "/__fixture/pending") {
       const pending = (await request.json()) as FakePendingRequest[];
       state = { ...state, dismissals: [], pending };
+      return Response.json({ ok: true });
+    }
+    if (request.method === "PUT" && url.pathname === "/__fixture/pending-failure") {
+      const { status } = (await request.json()) as { status: number | null };
+      state = { ...state, pendingFailure: status };
       return Response.json({ ok: true });
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/grants") {

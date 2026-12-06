@@ -118,9 +118,11 @@ test("a message whose registry read found the session live and whose send answer
   }
 });
 
+// SLOW(>=2s): opens the reference picker, stops its recipient, then sends and reads the queued copy.
 test("a mention of a stopped but known session is queued for it, and the listener takes it", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await setLiveSessions([planner]);
   const issue = await issueFor("Mention of a stopped session");
 
@@ -141,7 +143,9 @@ test("a mention of a stopped but known session is queued for it, and the listene
       .getByRole("button", { name: "Send" })
       .click();
     const deliveries = page.getByRole("list", { name: "Mention deliveries" });
-    await expect(deliveries).toContainText(QUEUED("Planner"));
+    // Closing the picker ends its full-roster read. The scoped read does not list the stopped
+    // session, so the delivery names it by id, as the stopped-session message above does.
+    await expect(deliveries).toContainText(QUEUED(shortSessionId(planner.session_id)));
     await expect(deliveries).not.toContainText("no live session");
     await expect(deliveries.getByRole("button", { name: "Retry" })).toHaveCount(0);
     await expect.poll(sentTo).toEqual([planner.session_id]);

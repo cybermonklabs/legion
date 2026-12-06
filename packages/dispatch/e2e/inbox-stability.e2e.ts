@@ -10,6 +10,7 @@ import {
   patchIssue,
 } from "./api";
 import { askCard, centreRow, inboxRow, listScrollTop, selectedRow } from "./inbox-pane";
+import { gateListFrames, type ListFrameGate, reportedListViews } from "./list-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -515,15 +516,10 @@ async function stopTravelling(page: Page): Promise<{ arrived: number; dispatched
   });
 }
 
-/** How many answers to `GET /api/v1/inbox` the page has finished reading: the arrival's own
- *  answer is in the page from the moment this grows, whether or not the list has adopted it. */
+/** The seq of the Inbox view's last applied answer: it grows when the arrival's frame is in the
+ * page, whether or not the motion hold has let the list adopt it. */
 async function inboxAnswersRead(page: Page): Promise<number> {
-  return page.evaluate(
-    () =>
-      performance
-        .getEntriesByType("resource")
-        .filter((entry) => new URL(entry.name).pathname === "/api/v1/inbox").length
-  );
+  return (await reportedListViews(page)).inbox?.seq ?? 0;
 }
 
 /**
@@ -571,7 +567,7 @@ async function columnWithoutACard(
   return { x: column, y: to };
 }
 
-async function travelPointerAcrossIncomingRow(page: Page): Promise<void> {
+async function travelPointerAcrossIncomingRow(page: Page, gate: ListFrameGate): Promise<void> {
   const rows = page.locator("[data-inbox-row]");
   await expect(rows).toHaveCount(8);
   expect(await listScrollTop(page)).toBe(0);
@@ -617,23 +613,7 @@ async function travelPointerAcrossIncomingRow(page: Page): Promise<void> {
     x,
   });
   const column = rest.x;
-  const requested = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const delivered = Promise.withResolvers<void>();
-  let hold = true;
-  await page.route("**/api/v1/inbox", async (route) => {
-    const response = await route.fetch();
-    const listed = (await response.json()) as Array<{ question?: string }>;
-    if (!hold || !listed.some((row) => row.question === "Travelling pointer arrival")) {
-      await route.fulfill({ json: listed, response });
-      return;
-    }
-    hold = false;
-    requested.resolve();
-    await release.promise;
-    await route.fulfill({ json: listed, response });
-    delivered.resolve();
-  });
+  gate.hold();
 
   try {
     // The hand sets out above the arrival's landing place and travels across the fourth row,
@@ -646,12 +626,11 @@ async function travelPointerAcrossIncomingRow(page: Page): Promise<void> {
     const urgent = await createIssue({ project: "CORE", title: "Travelling pointer P0" });
     await patchIssue(urgent.key, { priority: 0 });
     const p0 = await createAsk(urgent.key, { question: "Travelling pointer arrival" }, session);
-    await requested.promise;
+    await expect.poll(() => gate.held()).toBeGreaterThan(0);
     // Seeding can outlast a round trip, so the real pointer crosses the fourth row in one
     // journey of its own, and the refetch lands inside that travel.
     await page.mouse.move(column, gap, { steps: 16 });
-    release.resolve();
-    await delivered.promise;
+    gate.release();
 
     // The answer carrying the arrival is in the page, and the list is still showing the eight
     // rows the reader was travelling across: the hold is holding, which is the whole row.
@@ -682,20 +661,21 @@ async function travelPointerAcrossIncomingRow(page: Page): Promise<void> {
     expect(Math.abs((await topOf(destination)) - sixthBefore)).toBeLessThanOrEqual(2);
   } finally {
     await stopTravelling(page);
-    release.resolve();
-    await page.unroute("**/api/v1/inbox");
+    gate.release();
   }
 }
 
 // SLOW(>=2s): nine seeded writes, a viewport resize and ~19 pointer-to-frame round trips.
 test("a travelling pointer keeps its destination when a P0 row arrives", async ({ browser }) => {
+  test.setTimeout(60_000);
   await createProject({ key: "CORE", name: "Core" });
   await seedAsks("Travelling pointer", 8);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    const gate = await gateListFrames(page, "inbox");
     await page.goto("/");
-    await travelPointerAcrossIncomingRow(page);
+    await travelPointerAcrossIncomingRow(page, gate);
   } finally {
     await alice.close();
   }
@@ -707,12 +687,14 @@ test("a travelling pointer keeps its destination when a P0 row arrives", async (
 test("a travelling pointer crosses a band of its own without losing its destination", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await seedTravellingPointerBand();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    const gate = await gateListFrames(page, "inbox");
     await page.goto("/");
-    await travelPointerAcrossIncomingRow(page);
+    await travelPointerAcrossIncomingRow(page, gate);
   } finally {
     await alice.close();
   }

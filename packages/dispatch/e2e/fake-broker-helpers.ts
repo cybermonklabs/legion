@@ -51,6 +51,23 @@ export function expiredCredentialRequest(
   return { ...row, expires_at: expiresAt, state: "expired" };
 }
 
+/** The moment `ms` (milliseconds since the epoch) as the broker writes a time: RFC 3339 with the
+ *  fraction's trailing zeros dropped, as Go's `time.RFC3339Nano` writes it. Dispatch writes the
+ *  broker's rows again in that form where it decodes them (a credential_requests view's body,
+ *  `wire.PendingEntry`), so a row seeded with a JavaScript ISO string whose milliseconds end in 0
+ *  would read back shorter there than it was seeded. */
+export function brokerMoment(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.?0+Z$/, "Z");
+}
+
+/** Makes the fake broker's `GET /v1/pending` answer `status` with its error body, as a broker that
+ *  cannot list, until a call with null or the reset (`resetFakeBroker`) lists again. Skipped the
+ *  same way `setPendingCredentialRequests` is. */
+export async function failPendingReads(status: number | null): Promise<void> {
+  test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
+  await fixtureRequest("/__fixture/pending-failure", { status });
+}
+
 /** Replaces the live grants the fake broker lists wholesale, each beside the login whose list
  *  holds it, which for a grant the model judge approved is not the grant's own approver.
  *  Skipped the same way `setPendingCredentialRequests` is. */

@@ -1,5 +1,8 @@
 /** @stack real writes a reply and re-reads the thread; live event feed; lands in the document's
  *  live room */
+
+import type { LiveClientFrame, LiveServerFrame } from "@legion/contracts";
+import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { agentRow, setInterests, setLiveSessions } from "./agents";
@@ -36,7 +39,8 @@ import {
 } from "./inbox-filter";
 import { askCard, askControls, backToList, inboxList, inboxPane, inboxRow } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
-import { isLiveSocketUrl } from "./live-socket-watch";
+import { gateListFrames, listFrames, reportedListViews } from "./list-views";
+import { isLiveSocketUrl, watchFrameTexts } from "./live-socket-watch";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, test } from "./test";
@@ -236,9 +240,11 @@ test("a reply on the live event feed refreshes a thread hydrated by the Inbox re
   }
 });
 
+// SLOW(>=2s): holds the list snapshot across a reply event, then waits for the thread read.
 test("an event before a delayed Inbox response refreshes that ask's thread", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Delayed Inbox thread" });
   const ask = await createAsk(
@@ -246,87 +252,57 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     { question: "Which delayed thread should refresh?" },
     session
   );
-  const snapshot = await getInbox();
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
-  const listRequested = Promise.withResolvers<void>();
-  const releaseList = Promise.withResolvers<void>();
-  const streamResponse = page.waitForEvent(
-    "websocket",
-    (socket) => new URL(socket.url()).pathname === "/ws/live"
-  );
-  // Only the first response is held on the pre-event snapshot; a refresh the client issues
-  // after the event reaches the real server, exactly as a browser's would.
-  let heldFirstInbox = false;
-  await page.route("**/api/v1/inbox", async (route) => {
-    if (heldFirstInbox) {
-      await route.continue();
-      return;
-    }
-    heldFirstInbox = true;
-    listRequested.resolve();
-    await releaseList.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
-  });
+  const gate = await gateListFrames(page, "inbox", { holding: true });
+  const texts = watchFrameTexts(page);
 
   try {
     const navigation = page.goto("/");
-    await Promise.all([listRequested.promise, streamResponse]);
-    await createComment(issue.key, { ask_id: ask.id, body: "Reply after the snapshot." }, session);
-    // The reply has to reach the page before the held snapshot does, and the page shows nothing
-    // to wait on meanwhile: its only Inbox read is the one held open above. So the hold is the
-    // measurement - 150 ms for the server's event to cross the live socket, against a snapshot
-    // that lands only when the line below releases it. A failure here means that crossing took
-    // longer than the window, not that the refresh regressed.
-    await page.waitForTimeout(150);
-    releaseList.resolve();
+    await expect.poll(() => gate.held()).toBeGreaterThan(0);
+    const reply = await createComment(
+      issue.key,
+      { ask_id: ask.id, body: "Reply after the snapshot." },
+      session
+    );
+    // The event must cross before the old snapshot lands. Keep later list deltas held, so a
+    // targeted thread read, not a fresh list frame, has to supply the reply.
+    await expect.poll(() => texts.some((text) => text.includes(reply.id))).toBe(true);
+    gate.release(1);
     await navigation;
-
     const card = page.getByTestId(`ask-${ask.id}`);
     await expect(card.getByText("Reply after the snapshot.")).toBeVisible();
-    // The released body predates the reply; it must never take the card back.
-    await page.waitForTimeout(300);
+    await page.evaluate(() => fetch("/api/v1/auth/whoami"));
     await expect(card.getByText("Reply after the snapshot.")).toBeVisible();
   } finally {
-    releaseList.resolve();
+    gate.release();
     await alice.close();
   }
 });
 
+// SLOW(>=2s): reloads across a held snapshot, a reply and the event/frame barriers.
 test("a later Inbox response clears a hidden ask's pending refresh", async ({ browser }) => {
+  test.setTimeout(60_000);
   await createProject({ key: "CORE", name: "Core" });
   const visibleIssue = await createIssue({ project: "CORE", title: "Visible Inbox ask" });
   const hiddenIssue = await createIssue({ project: "CORE", title: "Hidden Inbox ask" });
   await patchIssue(hiddenIssue.key, { assignee: "bob" });
   const visibleAsk = await createAsk(visibleIssue.key, { question: "Visible question" }, session);
   const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Hidden question" }, session);
-  const snapshot = await getInbox();
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
-  let inboxReads = 0;
+  const gate = await gateListFrames(page, "inbox");
+  const lists = listFrames(page);
   let hiddenAskReads = 0;
-  let holdInbox = true;
-  const listRequested = Promise.withResolvers<void>();
-  const releaseList = Promise.withResolvers<void>();
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const path = new URL(request.url()).pathname;
-    if (path === "/api/v1/inbox") inboxReads += 1;
     if (path === `/api/v1/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
   });
   await page.goto("/");
   await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
-  inboxReads = 0;
-  await page.route("**/api/v1/inbox", async (route) => {
-    if (!holdInbox) {
-      await route.fallback();
-      return;
-    }
-    holdInbox = false;
-    listRequested.resolve();
-    await releaseList.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
-  });
+  gate.hold();
+  const framesBeforeReload = lists.of("inbox").length;
 
   try {
     // Every event frame for the hidden issue the reloaded page's live socket carries.
@@ -353,7 +329,7 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     // reads the Inbox only once that check has answered, so the hidden reply, posted once the
     // held Inbox read is out, is replayed to the page whenever its live socket opens: no wait for
     // the socket.
-    await listRequested.promise;
+    await expect.poll(() => gate.held()).toBeGreaterThan(0);
     await firstPinnedRead;
     await createComment(
       hiddenIssue.key,
@@ -372,7 +348,7 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     // So the hidden reply reached the page before the held response lands: what follows tests its
     // pending refresh rather than passing without one.
     expect(hiddenFrames).toBeGreaterThan(0);
-    releaseList.resolve();
+    gate.release(1);
     await reloaded;
 
     await createComment(
@@ -380,7 +356,8 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
       { ask_id: visibleAsk.id, body: "Refresh Inbox." },
       session
     );
-    await expect.poll(() => inboxReads).toBeGreaterThanOrEqual(2);
+    gate.release();
+    await expect.poll(() => lists.of("inbox").length).toBeGreaterThan(framesBeforeReload + 1);
     // Widening the filter is a client-side replace, so the page keeps everything it was
     // holding - the marker this test is about included.
     await clearAssigneeFilter(page);
@@ -397,7 +374,7 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     // marker and item 1 never both fire.
     expect(hiddenAskReads).toBe(0);
   } finally {
-    releaseList.resolve();
+    gate.release();
     await alice.close();
   }
 });
@@ -1065,22 +1042,22 @@ test.describe("credential record path", () => {
 
 // No Dispatch event names a credential request (the broker writes nothing in Dispatch by design;
 // its model judge only reads an issue there), so an Inbox already open can only learn of one, or
-// that one is gone, from the credential list's own poll (`CREDENTIAL_POLL_INTERVAL_MS`,
-// `features/credentials/pending.ts`).
-// `page.clock` fast-forwards past that interval without disturbing the event feed: its socket is
-// replaced only after 45 s with no frame (`LIVE_SOCKET_SILENT_MS`, `api/live-socket.ts`), well
-// past the 15.5 s advanced here, so the feed never has a gap and the poll is the only thing that
-// could have surfaced the change. This repeats the test above's setup rather than sharing a
-// helper: this file's own convention is self-contained tests, and the two prove different
-// mechanisms (an initial load via reload vs. a live poll that both shows and clears a request
-// with no reload at all).
+// that one is gone, from the credential_requests view, whose broker reader reads the broker's list
+// every 15 s and sends what moved, and which R3 of INFRA-7334 gives 20 s to reach the page
+// (`credentialBrokerPeriod`, internal/dispatch/api/live_list_credentials.go). That read runs on
+// the server's own clock, so the row waits for it rather than moving the page's. This repeats the
+// test above's setup rather than sharing a helper: this file's own convention is self-contained
+// tests, and the two prove different mechanisms (an initial load via reload vs. a live view that
+// both shows and clears a request with no reload at all).
+// SLOW(>=2s): each change waits for the view's next read of the broker, up to 15 s away.
 test("a credential request seeded after the Inbox loads appears, and counts, without a reload; clearing it leaves the same way", async ({
   browser,
 }) => {
+  test.setTimeout(90_000);
+  const brokerDelay = { timeout: 20_000 };
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.clock.install();
     const empty = page.getByText("Nothing needs you");
     await page.goto("/");
     await expect(empty).toBeVisible();
@@ -1099,16 +1076,14 @@ test("a credential request seeded after the Inbox loads appears, and counts, wit
         session: { enrollment: null, request: null },
       },
     ]);
-    await page.clock.fastForward(15_500);
     const requests = page.getByRole("region", { name: "Credential requests" });
-    await expect(requests.getByRole("link")).toHaveCount(1);
+    await expect(requests.getByRole("link")).toHaveCount(1, brokerDelay);
     await expect(requests.getByRole("link")).toContainText("DEMO_API_KEY");
     await expect(empty).toHaveCount(0);
     await expectInboxCount(page, 1);
 
     await setPendingCredentialRequests([]);
-    await page.clock.fastForward(15_500);
-    await expect(requests).toHaveCount(0);
+    await expect(requests).toHaveCount(0, brokerDelay);
     await expect(empty).toBeVisible();
     await expectInboxCount(page, 0);
   } finally {
@@ -1116,23 +1091,21 @@ test("a credential request seeded after the Inbox loads appears, and counts, wit
   }
 });
 
-// With nothing waiting, "Nothing needs you" stays on screen through a window focus, through a gap
-// in the live socket that refreshes every query, and through leaving the Inbox and coming back. The
-// gap is one whose replay cannot cover it: the socket drops (1012) and the page's resume is
-// rewritten on its way to Dispatch to an id above the log's head, as after a reset log, so
-// Dispatch starts the feed at its head with `replay_complete: false` and the page refreshes every
-// query it holds. Every credential-list call after the page's first is held, so a refetch of that
-// list, had one put it back to loading, would take the empty state off the screen for as long as
-// the hold lasts. A Dispatch with no secrets broker answers the list `null` and is asked again only
-// after such a gap, over the held answer, so the held second call leaves the empty state on screen;
-// with the fake broker the list keeps its empty answer on screen while the refresh refetches it.
-// Neither page may log a failed request.
+// The empty state stays through focus, a gap in the event feed, and leaving the Inbox and coming
+// back. The event resume is rewritten above the head so the feed answers replay_complete:false.
+// List views resume independently: hold the credential view's resume answer, as this row formerly
+// held the second HTTP read, to catch a loading flash while that answer is still out.
+// SLOW(>=2s): reconnects through an event-feed gap, then visits Settings and returns.
 test("Nothing needs you stays on screen through a focus and a return to the Inbox", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   const held = Promise.withResolvers<void>();
+  const lists = listFrames(page);
+  let credentialResumes = 0;
+  let heldCredentialFrames = 0;
   try {
     const failures: string[] = [];
     page.on("response", (response) => {
@@ -1141,10 +1114,8 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
       }
     });
     let credentialCalls = 0;
-    await page.route("**/api/v1/credential-requests?approver=me", async (route) => {
-      credentialCalls += 1;
-      if (credentialCalls > 1) await held.promise;
-      await route.continue();
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/api/v1/credential-requests") credentialCalls += 1;
     });
     // Every live socket reaches Dispatch; once `forceGap` is set, the event feed's resume on a
     // socket opened after it names an id far above the log's head.
@@ -1154,17 +1125,31 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
       opens += 1;
       const rewrite = forceGap && opens > 1;
       const server = route.connectToServer();
+      const heldSubs = new Set<string>();
+      server.onMessage(async (message) => {
+        const frame = JSON.parse(String(message)) as LiveServerFrame;
+        if ("sub" in frame && frame.sub !== undefined && heldSubs.has(frame.sub)) {
+          heldCredentialFrames += 1;
+          await held.promise;
+        }
+        route.send(message);
+      });
       route.onMessage((message) => {
-        const frame = JSON.parse(String(message)) as {
-          readonly type?: string;
-          readonly view?: { readonly kind?: string };
-          readonly resume?: { readonly since?: string };
-        };
+        const frame = JSON.parse(String(message)) as LiveClientFrame;
         if (
           rewrite &&
           frame.type === "subscribe" &&
-          frame.view?.kind === "events" &&
-          frame.resume?.since !== undefined
+          frame.view.kind === "credential_requests" &&
+          frame.resume !== undefined
+        ) {
+          credentialResumes += 1;
+          heldSubs.add(frame.sub);
+        }
+        if (
+          rewrite &&
+          frame.type === "subscribe" &&
+          frame.view.kind === "events" &&
+          frame.resume !== undefined
         ) {
           server.send(JSON.stringify({ ...frame, resume: { since: "999999999999" } }));
           return;
@@ -1191,7 +1176,7 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
     await page.goto("/");
     await expect(empty).toBeVisible();
     await expect.poll(() => starts).toEqual([true]);
-    expect(credentialCalls).toBe(1);
+    expect(credentialCalls).toBe(0);
     await page.evaluate(() => {
       const record = window as Window & { emptyStateGone?: number };
       record.emptyStateGone = 0;
@@ -1205,11 +1190,7 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
     await page.evaluate(() =>
       document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
     );
-    // The gap's whole-cache refresh refetches the inbox list; once that has answered, and the held
-    // credential list has been asked again, every refetch the gap started is on the wire.
-    const refreshed = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/v1/inbox"
-    );
+    const inboxFrames = lists.of("inbox").length;
     forceGap = true;
     await disconnectLiveSockets();
     // The jump repeats because the 1012 close may not have reached the page when the first one
@@ -1226,8 +1207,10 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
     // The first start resumed from the sign-in check's head, which the log holds; the one after
     // the gap resumed above the head, so Dispatch could not replay what the page missed.
     await expect.poll(() => starts).toEqual([true, false]);
-    await refreshed;
-    await expect.poll(() => credentialCalls).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => lists.of("inbox").length).toBeGreaterThan(inboxFrames);
+    await expect.poll(() => credentialResumes).toBe(1);
+    await expect.poll(() => heldCredentialFrames).toBeGreaterThan(0);
+    expect(credentialCalls).toBe(0);
     await page.evaluate(() => {
       const frames = Promise.withResolvers<void>();
       requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
@@ -1650,24 +1633,28 @@ test("a mentioned session's callback reply reaches the open ask card", async ({ 
   }
 });
 
-// The window #1207's freshness marker covers: a pre-event Inbox body that lands inside the
-// 100 ms batch is committed and stamped fresh before the flush, the flush's
-// `["ask-thread", id]` refresh matches a query that does not exist yet, the Inbox's own fetch
-// after the flush is held here as a slow server's would be, and a card mounting in the gap seeds
-// its thread from the pre-event row under `staleTime: Infinity` and never refetches.
+// A stale Inbox snapshot lands inside the event batch's debounce, and the hidden ask's card
+// mounts only after that batch has flushed. Keep subsequent list frames held: the card must read
+// its thread instead of trusting the old row. The browser clock makes the 30 ms landing precede
+// the 100 ms flush without depending on the worker's scheduling.
+// SLOW(>=2s): seeds two asks, holds a snapshot across a reply, then mounts the hidden card.
 test("a stale Inbox body landing inside the debounce seeds a later card's thread", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await createProject({ key: "CORE", name: "Core" });
   const visibleIssue = await createIssue({ project: "CORE", title: "Visible Inbox ask" });
   const hiddenIssue = await createIssue({ project: "CORE", title: "Hidden Inbox ask" });
   await patchIssue(hiddenIssue.key, { assignee: "bob" });
   const visibleAsk = await createAsk(visibleIssue.key, { question: "Visible question" }, session);
   const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Hidden question" }, session);
-  const snapshot = await getInbox();
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
+  const gate = await gateListFrames(page, "inbox", { holding: true });
+  const texts = watchFrameTexts(page);
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1_000);
   let askReads = 0;
   page.on("request", (request) => {
     if (
@@ -1677,49 +1664,38 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
       askReads += 1;
     }
   });
-  await page.goto("/");
-  await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
-
-  let inboxLoads = 0;
-  const secondRequested = Promise.withResolvers<void>();
-  const releaseSecond = Promise.withResolvers<void>();
-  const releaseRest = Promise.withResolvers<void>();
-  await page.route("**/api/v1/inbox", async (route) => {
-    inboxLoads += 1;
-    if (inboxLoads === 1) {
-      secondRequested.resolve();
-      await releaseSecond.promise;
-      await route.fulfill({ contentType: "application/json", json: snapshot });
-      return;
-    }
-    await releaseRest.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
-  });
 
   try {
-    // Something unrelated puts the Inbox into a later (not first) load: it holds data already.
-    await createComment(visibleIssue.key, { ask_id: visibleAsk.id, body: "Warm up." }, session);
-    await secondRequested.promise;
-    // The reply lands while that load is in flight - the window the marker covers.
-    await createComment(
+    await page.goto("/");
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(25);
+        return gate.held();
+      })
+      .toBeGreaterThan(0);
+    await expect.poll(() => texts.some((text) => text.includes('"events_start"'))).toBe(true);
+    await page.clock.runFor(BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS + 1);
+    const reply = await createComment(
       hiddenIssue.key,
       { ask_id: hiddenAsk.id, body: "Fresh hidden reply." },
       session
     );
-    // ... and the pre-event body lands before the 100 ms flush. This hold is shorter than the
-    // batch window (`BATCH_WINDOW_MS` in `web/src/api/event-feed.ts`) by design and has no client-visible
-    // signal to wait on: a failure here means the window slipped, not that the marker regressed.
-    await page.waitForTimeout(30);
-    releaseSecond.resolve();
-    // The page asks the Inbox again once the stale body has landed and the flushed event batch
-    // has marked that list stale, so that second read - held open here like every later one - is
-    // the page saying it applied the body and acted on the batch. It is the barrier the row
-    // needs: the marker is set while the hidden ask is still off screen, and the filter widens
-    // below on a page that has been through the whole of it.
-    await expect.poll(() => inboxLoads).toBeGreaterThan(1);
-
-    // Widening the filter lists the hidden ask without reloading: the page's one Inbox read is
-    // still held, and a client-side pick asks for no other.
+    await expect.poll(() => texts.some((text) => text.includes(reply.id))).toBe(true);
+    const eventAt = await page.evaluate(() => Date.now());
+    gate.release(1);
+    await page.clock.runFor(30);
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(1);
+        return (await reportedListViews(page)).inbox?.projected;
+      })
+      .toBe(2);
+    await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
+    expect((await page.evaluate(() => Date.now())) - eventAt).toBeLessThan(BATCH_WINDOW_MS);
+    // The batch's targeted refresh cannot find the unmounted hidden thread. Its marker must
+    // survive the stale snapshot's landing until the card mounts.
+    await page.clock.runFor(BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS + 1);
+    await page.clock.resume();
     await clearAssigneeFilter(page);
     await closeAssigneeFilter(page);
     const hiddenCard = await askCard(page, hiddenAsk.id);
@@ -1727,8 +1703,7 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
     await expect(hiddenCard.getByText("Fresh hidden reply.")).toBeVisible();
     expect(askReads).toBeGreaterThan(0);
   } finally {
-    releaseSecond.resolve();
-    releaseRest.resolve();
+    gate.release();
     await alice.close();
   }
 });

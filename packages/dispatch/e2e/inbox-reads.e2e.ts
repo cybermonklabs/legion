@@ -2,6 +2,7 @@
  *  a page sends on a load is what this inventory counts */
 import { expectTimeout } from "./expect-timeout";
 import { drawer, seedAsk } from "./inbox-drawer";
+import { listFrames } from "./list-views";
 import { openInboxDrawer } from "./pick-writes";
 import { listedRequests, routeRows, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
@@ -9,17 +10,15 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 import { describeReads, INBOX, recordWireReads } from "./wire-reads";
 
-// The inventory of R2's first clause (dispatch://INFRA-8052, the spec): only the Inbox page and the
-// Inbox drawer read `GET /api/v1/inbox`. The rows by route group open every reviewed route of
-// `e2e/review-routes.ts` against the review corpus (`e2e/review-seed.ts`), as `foot-sweep.e2e.ts`
-// walks them, the project page's two tabs among them, each in a load of its own read until it has
-// settled (`waitForRouteSettled`), and record each request to that pathname: none on any route but
-// the Inbox page, and at least one there, which shows the recording hears the read. Every page the
-// router adds is a route of that list, reviewed or excluded with a reason
-// (`e2e/__tests__/review-routes.test.ts`): a reviewed one joins this inventory without an edit
-// here, and an excluded one is not opened. One more row opens the Inbox drawer over an issue page
-// and requires the read there. Each route's finding is soft, so a run names every route that reads
-// it.
+// The inventory of the Inbox readers (INFRA-7334, R8): only the Inbox page and drawer subscribe
+// the inbox live view, and no page reads GET /api/v1/inbox. The rows by route group open every
+// reviewed route of `e2e/review-routes.ts` against the review corpus (`e2e/review-seed.ts`), as
+// `foot-sweep.e2e.ts` walks them, the project page's two tabs among them. Each load is read until
+// its page has settled (`waitForRouteSettled`). The Inbox page must receive its view's snapshot;
+// every other page, including the sidebar and project pages, must receive no Inbox frame.
+// Every page the router adds is reviewed or excluded with a reason
+// (`e2e/__tests__/review-routes.test.ts`). One more row opens the Inbox drawer over an issue page
+// and requires its snapshot. Each route's finding is soft, so a run names every extra reader.
 
 /** The router path of the one page that lists the Inbox (`<InboxPage />` at `/`, `app.tsx`). The
  *  router's `/credentials/*` draws it too, which `reviewRoutes` excludes for that reason. */
@@ -33,29 +32,43 @@ for (const routes of routeRows(ROUTES_PER_ROW)) {
   const names = routes.map((route) => route.name).join(", ");
   // SLOW(>=2s): the review corpus, then a load of each route read until its page has settled.
   test(`only the Inbox page reads the Inbox: ${names}`, async ({ browser }) => {
+    test.setTimeout(120_000);
     // The seed's waits give up at the bound this row's own assertions use, inside the row's clock.
     const seed = await seedReviewRoutes({ boundMs: expectTimeout });
     const alice = await asUser(browser, "alice");
     try {
-      const page = await alice.newPage();
-      await page.setViewportSize({ height: 800, width: 1280 });
-      const reads = await recordWireReads(page);
       for (const route of routes) {
-        const opened = reads.mark();
-        const path = route.path(seed);
-        await page.goto(path);
-        await waitForRouteSettled(page, route, listedRequests(page));
-        await reads.settle([INBOX]);
-        const sent = reads.sent(INBOX, opened);
-        console.log(`INBOX-READS ${route.name} ${path}: ${sent.length}\n${describeReads(sent)}`);
-        if (route.pattern === INBOX_PAGE) {
+        // A page per load keeps the preceding route's last frames out of this route's inventory.
+        const page = await alice.newPage();
+        try {
+          await page.setViewportSize({ height: 800, width: 1280 });
+          const reads = await recordWireReads(page);
+          const lists = listFrames(page);
+          const path = route.path(seed);
+          await page.goto(path);
+          await waitForRouteSettled(page, route, listedRequests(page));
+          await reads.settle([INBOX]);
+          const sent = reads.sent(INBOX);
+          console.log(`INBOX-READS ${route.name} ${path}: ${sent.length}\n${describeReads(sent)}`);
           expect
-            .soft(sent.length, `UNKNOWN: ${route.name} (${path}): no request to ${INBOX}`)
-            .toBeGreaterThan(0);
-        } else {
-          expect
-            .soft(describeReads(sent), `${route.name} (${path}): requests to ${INBOX}`)
+            .soft(describeReads(sent), `${route.name} (${path}): HTTP Inbox reads`)
             .toBe("none");
+          const subscribed = lists.sockets.sent.some(
+            (frame) => frame.type === "subscribe" && frame.view.kind === "inbox"
+          );
+          expect
+            .soft(subscribed, `${route.name} (${path}): Inbox subscription`)
+            .toBe(route.pattern === INBOX_PAGE);
+          if (route.pattern === INBOX_PAGE) {
+            await expect
+              .configure({ soft: true })
+              .poll(() => lists.of("inbox")[0]?.frame.type, {
+                message: `${route.name}: Inbox snapshot`,
+              })
+              .toBe("snapshot");
+          }
+        } finally {
+          await page.close();
         }
       }
     } finally {
@@ -67,18 +80,27 @@ for (const routes of routeRows(ROUTES_PER_ROW)) {
 // SLOW(>=2s): the issue's Conversation loaded, and the Inbox drawer opened over it and its rows
 // drawn.
 test("the Inbox drawer opened over an issue page reads the Inbox", async ({ browser }) => {
+  test.setTimeout(60_000);
   const { askId, issueKey } = await seedAsk("Does the drawer list this question?");
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     const reads = await recordWireReads(page);
+    const lists = listFrames(page);
     await page.goto(`/issues/${issueKey}/conversation`);
     await expect(page.getByRole("form", { name: "Comment composer" })).toBeVisible();
+    expect(
+      lists.sockets.sent.some((frame) => frame.type === "subscribe" && frame.view.kind === "inbox"),
+      "the issue page has no Inbox subscription before its drawer opens"
+    ).toBe(false);
     const opened = reads.mark();
     await openInboxDrawer(page);
     await expect(drawer(page).getByTestId(`ask-${askId}`)).toBeVisible();
-    const read = await reads.waitForAnswers(INBOX, 1, opened, "the Inbox drawer's read");
+    await expect.poll(() => lists.of("inbox")[0]?.frame.type).toBe("snapshot");
+    await reads.settle([INBOX]);
+    const read = reads.sent(INBOX, opened);
     console.log(`INBOX-READS the Inbox drawer\n${describeReads(read)}`);
+    expect(describeReads(read), "the drawer sends no HTTP Inbox read").toBe("none");
   } finally {
     await alice.close();
   }
