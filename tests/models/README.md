@@ -625,6 +625,7 @@ Only `continues` submits another Job automatically; the runner's checkpoint stor
 An ended Job newer than its outcome cannot inherit that old result.
 The reconciler leaves every matching Job untouched while any is active, queued or suspended.
 With no active Job, it deletes only the named matching ended Jobs after recognizing an outcome whose `Written` is at or after the start marker, when present, and every matching Job's creation time.
+Each delete sends `DeleteOptions` with `propagationPolicy: Background`, so the Job's pods go with it: the API's default for a Job keeps them, and the build manager refuses a Job delete that keeps them.
 Missing, unknown, stale or unreadable outcomes or invalid or unreadable start records prevent submission and preserve any remaining ended Jobs as evidence; operator action is required.
 A deletion failure is an error and prevents a continuation submission; an already-deleted Job (HTTP 404) counts as retired.
 After retirement, coherent `pass`, `fail`, `notrun` and `noresult` outcomes remain authoritative in the bucket, and only `continues` permits another Job.

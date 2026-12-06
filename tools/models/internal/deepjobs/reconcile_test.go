@@ -104,6 +104,22 @@ func newReconcileRig(t *testing.T) *reconcileRig {
 				http.NotFound(w, req)
 				return
 			}
+			// The build manager refuses a Job delete that would orphan the Job's pods: the request must set
+			// propagationPolicy Background or Foreground, or orphanDependents false. The API's default for a Job keeps them.
+			var options struct {
+				Kind              string `json:"kind"`
+				APIVersion        string `json:"apiVersion"`
+				PropagationPolicy string `json:"propagationPolicy"`
+				OrphanDependents  *bool  `json:"orphanDependents"`
+			}
+			if req.Header.Get("Content-Type") != "application/json" || json.NewDecoder(req.Body).Decode(&options) != nil ||
+				options.Kind != "DeleteOptions" || options.APIVersion != "v1" ||
+				!(options.PropagationPolicy == "Background" || options.PropagationPolicy == "Foreground" ||
+					options.OrphanDependents != nil && !*options.OrphanDependents) {
+				t.Errorf("Job delete without DeleteOptions that remove its pods: %+v", options)
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			name := strings.TrimPrefix(req.URL.Path, "/apis/batch/v1/namespaces/example/jobs/")
 			rig.deletes = append(rig.deletes, name)
 			rig.mutations = append(rig.mutations, "delete")

@@ -100,13 +100,16 @@ func (k *Kubernetes) CreateJob(ctx context.Context, document map[string]any) err
 	return err
 }
 
-// DeleteJob retires only the named Job in the manager namespace. A previous tick may
-// already have removed it; Kubernetes can also acknowledge deletion asynchronously.
+// DeleteJob retires only the named Job in the manager namespace, with its pods: the API's default for a Job
+// orphans them, and the build manager refuses a Job delete that does not set propagationPolicy Background or
+// Foreground (or orphanDependents false). A previous tick may already have removed it; Kubernetes can also
+// acknowledge deletion asynchronously.
 func (k *Kubernetes) DeleteJob(ctx context.Context, name string) error {
 	if name == "" {
 		return errors.New("delete Job: missing Job name")
 	}
-	status, err := requestJSON(ctx, k.HTTP, "delete Job "+name, http.MethodDelete, k.jobsURL()+"/"+url.PathEscape(name), "Bearer "+k.Token, nil, nil, k.secrets, false)
+	options := map[string]any{"kind": "DeleteOptions", "apiVersion": "v1", "propagationPolicy": "Background"}
+	status, err := requestJSON(ctx, k.HTTP, "delete Job "+name, http.MethodDelete, k.jobsURL()+"/"+url.PathEscape(name), "Bearer "+k.Token, options, nil, k.secrets, false)
 	if status == http.StatusAccepted || status == http.StatusNoContent || status == http.StatusNotFound {
 		return nil
 	}
