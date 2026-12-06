@@ -32,7 +32,8 @@ router-outputs harnesses read them. A script run by hand computes them with
 reads its one paths-filter step, and rule 19 of .github/scripts/check-ci-filters.sh refuses an
 output naming a filter no gate declares. On pull_request
 dorny/paths-filter reads the file list from the API, a rename read as the delete of the old name
-and the add of the new one; on a merge group it diffs base_sha..head_sha with git. A dispatched run
+and the add of the new one; on a merge group it diffs, with git, main's commit under the group to
+the group's head_sha (#the-commit-a-change-is-measured-against). A dispatched run
 computes the file too: a dispatch of a branch diffs its commit with its merge base with main
 (.github/ci-notes/ci.md#what-the-filter-step-diffs-on-a-dispatched-run), and a run that selects
 every job filters nothing.
@@ -42,7 +43,7 @@ the two scripts that run them, or a file they read such as package.json (the gen
 them) - can make many filters select less while no filter selects the change: a read dropped from
 a helper every Bun gate shares narrows two dozen filters, and the committed file used to show that
 drop because every filter named the file. So when the run's base commit is known (the commit the
-change lands onto: a merge group's base, the first parent of a pull request's merge commit, a
+change lands onto: a merge group's merge base with main, the first parent of a pull request's merge commit, a
 dispatched branch's merge base with main, #the-commit-a-change-is-measured-against, which the
 generation step hands the script as `CI_FILTERS_BASE`) and the change touches one of those files,
 the script computes the base tree's filters too, with the base tree's own engine, and each filter whose
@@ -812,8 +813,10 @@ this repository's own notes through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec
 through the composite action .github/actions/spec-check. gofmt -l . walks every .go
 file under packages/envoy, and
-`go build ./cmd/dispatch ./cmd/listener` and the darwin vet compile packages of that
-module alone, as the two actions' builds of their commands do.
+the build step (`go build ./cmd/dispatch ./cmd/listener` and listenerwire's four envoy client
+packages, built before the listenerwire step so its clients test reads their export data from the
+build cache) and the darwin vet compile packages of that module alone, as the two actions' builds
+of their commands do.
 
 The job installs Bun and the workspace for the generated Go contracts check, "Check pmdoc
 fixtures are up to date" (including `testdata/engine-answers.json`), and "Compare pmdoc's
@@ -1545,7 +1548,8 @@ no run (pr-title.yaml checks those). `ready_for_review` starts the run a draft s
 `closed`: tests-closed.yaml cancels a closed pull request's run
 (.github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled).
 merge_group runs the router on the merge queue's commit of each queued group: `changes` selects
-by what the queued change touches against the queue base (the group's base_sha..head_sha), and
+by what the group's tree changes from main's commit under it, the entries ahead of it included
+(#the-commit-a-change-is-measured-against), and
 ci-ok reports there, so the required checks pass on the merged tree before anything lands. No
 `push`: the queue tests every change on the tree it lands as, so a run on a push to main would
 only test that tree again, and .github/workflows/ci-caches.yaml fills the Go caches on that push
@@ -1701,8 +1705,8 @@ off, which a dispatch given `download-retry=true` alone turns on, on a branch, o
 `every-job`.
 
 The changes job's step "Find the commit this run's change is measured against"
-runs on such a dispatch, on a pull request (#the-commit-a-change-is-measured-against) and on no
-run that selects every job. It runs
+runs on such a dispatch, on a pull request and on a merge group
+(#the-commit-a-change-is-measured-against), and on no run that selects every job. It runs
 .github/scripts/edited-migrations-base.sh, which finds the same commit for envoy-go-build's
 migration check: it fetches main into refs/remotes/origin/main and both histories deep enough that
 no newer common commit hides past the fetch, and prints the merge base, or fails the step when
@@ -1717,10 +1721,13 @@ The step must come before the generation step: the runner evaluates a step's `en
 step starts, so a generation step that ran first would read `steps.base.outputs.sha` unwritten and
 be handed no base. ci-router-outputs.test.sh holds the base the generation is handed on each
 event, reading the generation's `env:` where the step starts (.github/scripts/ci_router_outputs.py
-evaluates each step there), and five copies of ci.yaml fail it: one whose generation step reads
-no `steps.base.outputs.sha`, one whose generation step reads the pull request event's own
-`base.sha` first, one whose base step runs on no pull request, one whose base step runs on a
-dispatch of main, and one whose base step comes after the generation step.
+evaluates each step there; its `--group-base` is a merge group event's own base_sha, apart from
+the base step's commit), and these copies of ci.yaml fail it: one whose generation step reads
+no `steps.base.outputs.sha`, one whose generation step reads the merge group event's own
+`base_sha` first, one whose generation step reads the pull request event's own `base.sha` first,
+one whose filter step takes no base on a merge group, one whose base step runs on no pull
+request, on no approval's run or on no merge group, one whose base step runs on a dispatch of
+main, and one whose base step comes after the generation step.
 
 ## A dispatch that names a previous build runs the two-build job alone
 
@@ -1769,14 +1776,15 @@ dispatch-two-builds-same admits no dispatch, so the run skips it.
 
 The changes job hands the filter generation the commit the run's change lands onto
 (`CI_FILTERS_BASE`), and the generation compares the base tree's filters with this tree's when the
-change touches a file the filters are computed with: a merge group's `base_sha`; on a pull
+change touches a file the filters are computed with: on a merge group, main's commit under the
+group, the merge base of the group's head with main; on a pull
 request, and on the approval-time run of a large one, which runs under pull_request_review and
 checks out the same merge commit
 (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head), the first parent of the
 merge commit the run checked out, which is main as GitHub merged the branch into it; on a
 dispatch of a branch, its merge base with main
 (#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job). The step "Find the
-commit this run's change is measured against" finds the last two with
+commit this run's change is measured against" finds all three with
 .github/scripts/edited-migrations-base.sh, which picks the base of envoy-go-build's migration
 check by the same rule.
 
@@ -1791,6 +1799,38 @@ job though no file of the pull request reaches it: 474 job-minutes (530 billed) 
 the browser suite's pull-request lane, dispatch-ui and envoy-infra-build among them. The
 paths-filter step takes no base on a pull request: it reads GitHub's list of the pull request's
 own files.
+
+A merge group's own `merge_group.base_sha` is not that commit either. The queue builds each group
+on the head of the group ahead of it, so for every group behind the queue's front that base is the
+group ahead's head, and a diff from it holds the group's own entry alone. With the queue's "Only
+merge non-failing pull requests" setting off (`HEADGREEN` grouping), the queue merges the entries
+ahead of a passing group although their own groups failed, so a check that read the group's own
+entry alone would let an entry land on the pass of a group that never checked it. Measured from
+main's commit under the group, a group runs the jobs and checks of every entry ahead of it too, so
+a group that passes has checked every entry it lands. The cost: a group of several entries runs
+the union of its entries' jobs and checks, more than its own entry selects; with the setting on,
+every group must pass anyway, so that union buys nothing there. Once the group ahead has merged,
+main's tip is that group's head, and the base moves up to it.
+
+Every step that checks a merge group's change reads this one commit, which
+edited-migrations-base.sh finds: the filter generation and the paths-filter step's `base`,
+envoy-go-build's edited-migrations check and the pmdoc differential that takes its base,
+text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
+daemon API contract check and its ShellCheck step, which both read the commit the job's step
+"Find main's commit under this merge group" found once, the tool-fallback job's checkout of the
+merge base for its negative control, the ratchet of dispatch-ui's clone gate
+(packages/dispatch/web/scripts/clone-gate.ts), which reads the base's clone baseline,
+priority-conflicts, which holds every pull request of the range to the approved and queued
+priority pull requests (#why-a-change-that-conflicts-with-a-priority-pull-request-fails), and
+pr-title, whose find-pr-payload.sh hands check-pr-text.sh every pull request of the range
+(#the-pr-title-job-what-it-checks-and-why-it-posts-nothing); those two read the range through
+.github/scripts/merge-group-entries.sh, its one reader. Each job finds it for itself: lint,
+text-checks, priority-conflicts and pr-title run when the changes job failed too, and a changes
+output carries only filter verdicts and `ref_is_main` (`.github/scripts/check-ci-filters.sh`).
+The ci-ok job's hold and ci-ok's report keep the event's `base_sha`: they are the queue's
+mechanics, not checks of the change. The hold waits until the queue's branch is at the group's
+parent, and the report (.github/actions/ci-ok-report) names the group's parent and the queue's
+branch.
 
 ## The commit main pointed at before the push the bypass check read
 
@@ -1976,7 +2016,19 @@ reads. Only a priority pull request that is approved or in the merge queue is he
 changes: one still in review may change much before it lands, and holding every other pull
 request to a head that may not merge would block work for nothing. A change whose every pull
 request is labelled `priority` is not held to the others; a priority pull request in a merge
-group with other pull requests is judged with them.
+group with other pull requests is judged with them. In a merge group the change is every squash
+commit from main's commit under the group to its head
+(#the-commit-a-change-is-measured-against), which .github/scripts/merge-group-entries.sh lists:
+the group's own pull request and each entry ahead of it, which the queue lands with the group. So
+a group behind an entry that conflicts with a priority pull request fails too, and a priority
+pull request that is itself an entry of that range is passed over as one of the change's own,
+since it lands with the group. Where the group conflicts with a priority pull request, the script
+judges each commit of the range on the commit before it, and the failure names the pull requests
+whose own commits add the conflict, each to merge main. A priority entry is never one of them:
+priority pull requests are not held to each other, so a conflict that only a priority entry's
+commit adds, such as an entry ahead that conflicts with another approved priority pull request,
+fails neither that entry's group nor the groups behind it. Where no one commit adds the conflict
+alone, the failure names every pull request of the group that is not labelled `priority`.
 
 A priority pull request that has fallen behind main does not fail every other change in the
 conflicts it already has with main. The plain merge of a change with such a head carries every one
@@ -1998,9 +2050,9 @@ fails at the front of the queue. A failure names the priority pull request, its 
 files, and the remedy: wait for it to merge, then merge main and resolve the conflict.
 
 What it costs: one ubuntu-24.04-arm job on every pull request push and every merge group, which
-is a standard runner of a public repository and bills nothing. Its timeout is 46 minutes, the
-ci-ok report step's 43 and the 152 s measured before it, as the comment above the job's key
-derives; its check step's is 26 minutes, its four retried reads and its measured run. It
+is a standard runner of a public repository and bills nothing. Its timeout is `main`'s 10 minutes
+and its check step's 9, cut from the step's own 24 minutes, its three retried reads, the base
+script's bound on a merge group and its measured run (the budget section below). It
 fetches only when a priority pull request other than the event's own is approved or queued, and
 the script's header counts the git merge-tree runs it makes for each.
 
@@ -2015,22 +2067,26 @@ step reads the queue's refs.
 ## What the priority-conflicts job checks out
 
 The job reads nothing of the tree but priority-conflicts.sh, the ci-retry.sh and gh-read.sh it
-sources, the ci-log-guard.sh those two source, and the ci-ok-report action, so the .github cone
-is the whole checkout it needs.
+sources, the ci-log-guard.sh those two source, the merge-group-entries.sh it runs on a merge group
+for the group's pull requests, with the edited-migrations-base.sh that one runs for main's commit
+under the group and its fetch helper (#the-commit-a-change-is-measured-against), and the
+ci-ok-report action, so the .github cone is the whole checkout it needs.
 
 ## The priority-conflicts job's budget
 
 The check step carries the script's whole arithmetic, since its `run:` is one call of it: its
-four ladders, the label read's two pages (7 open pull requests carried the label on 2026-11-26,
-and the script fails past 200) and the read of the queue's branches at 5 x 30 + 150 = 300 s
-each, the fetch's at 5 x 70 + 150 = 500 s, and its measured run, 149 s. The script took that
-from a development pod on 2026-11-26 with all seven taken as approved, 6 s of it the fetch and
-the rest the merges; its 18 runs in CI took 8 s at most (job 139937626624), each finding no
-priority pull request approved or queued. 2 x 300 + 500 + 300 + 149 = 1549 s -> 26 min.
+three ladders, the label read's two pages (7 open pull requests carried the label on 2026-11-26,
+and the script fails past 200) at 5 x 30 + 150 = 300 s each and the fetch's at 5 x 70 + 150 =
+500 s; on a merge group, the base script's one attempt at its fetch of main, which
+`.github/scripts/merge-group-entries.sh#base_seconds` bounds at 180 s and its kill 5 s after;
+and its measured run, 149 s. The script took that from a development pod on 2026-11-26 with all
+seven taken as approved, 6 s of it the fetch and the rest the merges; its 18 runs in CI took 8 s
+at most (job 139937626624), each finding no priority pull request approved or queued.
+2 x 300 + 500 + 185 + 149 = 1434 s -> 24 min.
 
 `priority-conflicts` keeps `main`'s 10-minute limit (R7 of `dispatch://INFRA-4858/spec`;
 `.github/ci-budgets.md#the-budgets-note`), above its 8 s longest measured run. Both retried steps
-(the check step, 1549 s -> 26 min arithmetic, and the ci-ok report, 2460 s -> 43 min arithmetic)
+(the check step, 1434 s -> 24 min arithmetic, and the ci-ok report, 2460 s -> 43 min arithmetic)
 are cut to 9 minutes, the most that fits inside 10 minutes less the job's other measured work.
 
 ## What the changes job selects, and the two terms every job carries
@@ -2843,10 +2899,12 @@ deepens both until git finds one), and lists what the commit changed since it
 and the filter generation thus measure the branch from one commit
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
 The commit, not the branch name, so a push to the branch after the dispatch does not change what
-this run selects. On a pull request and a merge group both inputs are empty, which paths-filter
-reads as unset: a pull
-request's files come from the API and a merge group's from its own base_sha..head_sha, and a
-non-empty `base` would override the merge group's. On a run that selects every job the step is
+this run selects. On a pull request both inputs are empty, which paths-filter reads as unset: a
+pull request's files come from the API. On a merge group `base` is the base step's commit, main's
+commit under the group, and `ref` is empty, which paths-filter reads as the event's head_sha, so it
+diffs the two with git (src/main.ts getChangedFiles and getChangedFilesFromGit); an empty `base`
+would read the event's base_sha, the head of the group ahead
+(#the-commit-a-change-is-measured-against). On a run that selects every job the step is
 skipped, since the outputs take 'true' without it, and a run of main has no merge base to diff
 with but its own tip.
 
@@ -2857,7 +2915,8 @@ with `checks: write` and names the run's jobs in it with `actions: read`. The qu
 the one: its post step uses `checks: write` for the `quality-report` check run, and its report
 step reads this job's own record with `actions: read`, for the queue wait its busy limit tests
 (.github/ci-notes/ci.md#the-quality-report-in-the-lint-job). `contents: read` is the checkout's.
-The daemon API contract check reads no pull request: it fetches its base from origin with git,
+The daemon API contract check reads no pull request: it, or on a merge group the job's step "Find
+main's commit under this merge group", fetches its base from origin with git,
 with no token. The pull request's text is the `pr-title` job's, which declares the scopes its own
 routes read.
 
@@ -2893,15 +2952,21 @@ and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
 The lint job's step "Check every shell file the change adds or edits with ShellCheck at error
 severity" runs ShellCheck 0.11.0, the one the actionlint image of .github/ci-images.yaml carries,
 with `--norc --severity=error` over the `shell`-class files that a pull request or a merge group
-adds or changes: `git diff --no-renames --diff-filter=d` from the event's base commit to the
+adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the
 checked-out commit, through the pathspec `:(attr:quality-class=shell)`. The step is written
-inline, with Git and that image alone, so it adds no script, no harness and no gate file. When the
+inline, with Git, that image and, on a merge group, edited-migrations-base.sh, so it adds no
+script, no harness and no gate file. When the
 change edits .gitattributes or .github/workflows/ci-job-lint.yaml, it reads every `shell`-class
 file instead, because a reclassified file or a new ShellCheck then reaches files the diff does not
 list. `--norc` and no `-x` make the result for each file depend on that file alone, so once main
 holds no error, the changed files are the whole set that can hold a new one. On a pull request the
 base is `pull_request.base.sha`, which can be older than the merge ref's first parent: that only
-adds files to the set, never removes one. `!cancelled()` lets the step report beside a failed
+adds files to the set, never removes one. On a merge group it is main's commit under the group,
+which the job's step "Find main's commit under this merge group" found with
+edited-migrations-base.sh for the daemon API contract check too, so both checks measure the group
+from one commit and the group checks the files of every entry ahead of it
+(#the-commit-a-change-is-measured-against); where an earlier failure skipped that step, this step
+finds the commit itself. `!cancelled()` lets the step report beside a failed
 census step or any earlier failed step. When the `shell` class lists no tracked file, the step
 prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census
 step, since every path still has a value, and would leave this step nothing to read and a pass. A
@@ -2993,6 +3058,78 @@ Knip) when the lint job waited more than 5 minutes for its runner, which it read
 job's record, and says so in their rows. The repository variable `QUALITY_REPORT=off` (Settings,
 Secrets and variables, Actions, Variables) turns the build and the report off at once, without a
 commit; deleting the variable turns them on again.
+
+## Dispatch reaches Envoy through public packages
+
+The lint job's step "Dispatch reaches Envoy through public packages" runs golangci-lint from
+packages/envoy over `./internal/dispatch/...` and `./cmd/dispatch/...`, Dispatch's server (the
+second pattern does not reach cmd/dispatch-seed), with the configuration
+`packages/envoy/.golangci-boundaries.yml`. Its depguard rule refuses an import of a package under
+packages/envoy/internal that is neither Dispatch's own nor on the file's allow list, and its
+forbidigo rule a use of the bus client's raw NATS handles: the methods `JS` and `Connection` and
+the field `Conn` of bus.Client, which return the connection or the JetStream context, and its
+methods `AddReconnectHook` and `ConfirmMarkedBy`, which hand the connection to the callback they
+take. Neither reads a test file. The step has no `continue-on-error`, so a new such import or use
+fails the lint job, and with it ci-ok, on the pull request and in the merge group: Dispatch
+reaches Envoy only through its public packages. A file that has such an import or handle is
+excluded there by its path and by a `text:` that names only the packages it imports or the
+handles it uses, one rule per linter, with a comment naming the issue that removes them: a new
+denied import or a new raw handle in that file still fails the step. The pull request that
+removes one of them takes it out of that text, and deletes the exclusion with the last one. The
+root .golangci.yml stays the quality report's, which blocks nothing
+(.github/ci-notes/ci.md#the-quality-report-in-the-lint-job), so the boundary changes none of the
+report's counts.
+
+Each rule names its own files in the configuration, not through the step's package patterns
+alone: a later change can widen those patterns to more of Dispatch's packages and add rules of
+its own, and a rule must keep to its files whatever the step loads. depguard's rule has a
+`files` list: the files under internal/dispatch and cmd/dispatch, less `$test`. forbidigo has no
+list of files, so two exclusion rules, each matching that rule's own message, set its files: one
+drops its findings outside internal/dispatch/ and cmd/dispatch/ (`path-except`), the other those
+in a `_test.go` file (`path`). Another forbidigo rule, with a message of its own, keeps its own
+files. The configuration sets `run.tests` to false, which keeps the step from loading and
+type-checking the test files while no rule reads them; a rule set that reads test files turns it
+on, and these two rules leave the test files out by their own file lists either way. While the
+step reads only Dispatch's server, the `path-except` rule matches no finding, and while
+`run.tests` is false neither does the `path` rule, so golangci-lint warns that each is unused;
+those warnings name no stale exclusion.
+
+It is a step of the lint job, not a job of its own. A lint check runs on every pull request and in
+every merge group whatever its job's time
+(.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and the lint
+job already runs on both with Go set up, so the step adds no job, no runner allocation and no queue
+wait, and repeats no checkout or setup.
+
+It runs under the notices step's condition: when the go_notices filter matched, which it does for
+every Go and module file of the repository, or when `changes` did not succeed. A change with no Go
+file cannot add an import. It runs after the go-notices restore, since its go commands write the
+module cache that restore names
+(.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names),
+and so reads the modules that entry holds, those the release builds of this same module use among
+them, rather than downloading them. The entry holds no golangci-lint: ci-caches.yaml's notices job,
+which fills it, neither installs nor runs golangci-lint, so each run builds it.
+
+The step reads golangci-lint's version from `tools/quality/internal/tools/golangci.go#GolangciVersion`,
+the pin the quality report installs, so the repository keeps one pin, and fails with an `::error`
+on that file when it finds no such line. `go install` of a package at a version builds it with the
+Go setup-go installed, in module mode outside the workspace, so it reads no file of this
+repository. It installs into `$RUNNER_TEMP/quality-cache/golangci-lint-<version>`, the directory
+the quality report later in the same job runs that version from, under its cache
+(`tools/quality/internal/run/env.go#DefaultCache`), and the report installs it only where no
+binary is there (`tools/quality/internal/tools/golangci.go#golangciInstall`), so a pull-request
+run builds golangci-lint once.
+
+Rule 4 of .github/scripts/check-ci-filters.sh needs a Run of a gate on the job to claim each go
+command a step starts. The version read, the install and the run are outside the simple form, so
+`.github/ci-gates/lint.go_notices.py#GATE` pins the step whole, to
+`.github/scripts/ci_job_reads.py#BOUNDARY_SCRIPT`, with one Run that stands for what golangci-lint
+loads: a build (mode `build`) of those two patterns in packages/envoy, which loads their packages
+without their tests and runs nothing, as golangci-lint loads them with `run.tests` false. The gate
+reads the configuration and the pin file too, so a change to either selects the step. The cost of
+the shared filter: it now also selects every file that sits beside the Go files of the packages
+Dispatch's server builds from and every file they embed (cmd/dispatch/README.md among them), so a
+change to one of those, or to the configuration, also runs the notices step and the release-path
+check.
 
 ## Why every Biome step prints every warning and error
 
@@ -4620,9 +4757,15 @@ green in another workflow's suite and the merge queue refusing to enqueue
 (.github/scripts/post-check-run.sh's header holds those measurements). So no step here calls
 that script, and the job holds no `checks: write`.
 
-A merge group carries no pull request, only the queue branch it runs on, so
-find-pr-payload.sh reads the pull request that branch names and writes it in the shape
-check-pr-text.sh wants. pr-title.yaml runs on an edit alone, whose payload carries the pull
+A merge group carries no pull request, only the queue branch it runs on, so find-pr-payload.sh
+reads every pull request the group lands, the squash commits from main's commit under the group to
+its head (#the-commit-a-change-is-measured-against), which .github/scripts/merge-group-entries.sh
+lists: the one that branch names and each entry ahead of it, which the queue lands with the group.
+It writes each in the shape check-pr-text.sh wants;
+the check step's .github/scripts/pr-title-check.sh runs check-pr-text.sh over each, names each
+whose text fails, and fails when any fails, so a group behind an entry whose title is no
+conventional commit subject fails too. pr-title.yaml runs on an
+edit alone, whose payload carries the pull
 request, so a pull request that is opened, reopened or pushed to gets its
 pr-title from this job, and a fork's head gets one too: a job's check run costs no token
 scope, where a POST needs `checks: write`, which a fork's run's read-only GITHUB_TOKEN does
@@ -4644,7 +4787,7 @@ pull request's commits, from GitHub's comparison of its base branch with its hea
 commits of its base branch that touch .github/issue-key-cutoff (`contents: read`; the REST
 compare route reads the commits instead when that comparison is short, as it is past 1000
 commits), the pull request itself, its reviews and its review comments (`pull-requests: read`,
-which find-pr-payload.sh's read of the pull request a queue branch names needs too), and its
+which find-pr-payload.sh's read of each pull request a merge group lands needs too), and its
 issue comments (`issues: read`). The issue-key rule's releases and diffs are REST reads, made
 only once that rule is active (`contents: read`, and `pull-requests: read` for the pull request's
 files). No
@@ -4666,9 +4809,11 @@ once it has failed.
 
 ## What the pr-title job checks out
 
-The job reads nothing of the tree but find-pr-payload.sh, check-pr-text.sh, the
-check-private-names.sh that one runs, and the ci-retry.sh, ci-log-guard.sh and gh-read.sh the two
-source, so the .github cone is the whole checkout it needs.
+The job reads nothing of the tree but pr-title-check.sh, the find-pr-payload.sh and
+check-pr-text.sh it runs, the ci-retry.sh, ci-log-guard.sh and gh-read.sh both of those source,
+the check-private-names.sh that check-pr-text.sh runs, and, on a merge group, the
+merge-group-entries.sh that find-pr-payload.sh runs, with the edited-migrations-base.sh that one
+runs and its fetch helper, so the .github cone is the whole checkout it needs.
 
 ## What the pr-title check step maps, and how it runs its scripts
 
@@ -4677,8 +4822,9 @@ workflow files, which could print one. PRIVATE_NAME_PUBLIC_ONLY=yes runs check-p
 rules that the script spells, on every event, and refuses a term list it is handed (that script's
 header). The deployment's own list is checked on each pull request's head and text by
 .github/workflows/private-names.yaml, from main's copy of both scripts, under the check name
-`private-names` (.github/ci-notes/private-names.md). Both scripts run by the checkout's own path;
-check-pr-text.sh runs check-private-names.sh from its own directory.
+`private-names` (.github/ci-notes/private-names.md). The step runs pr-title-check.sh by the
+checkout's own path, which runs the other two from its own directory, and check-pr-text.sh runs
+check-private-names.sh from its own directory.
 
 The step's own budget is its retry arithmetic (dispatch://INFRA-1545), so an exhausted read fails
 the step by name rather than being cut part way by the job, each `gh api` read at

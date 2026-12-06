@@ -12,8 +12,13 @@ PMDOC_TYPECHECK_STEP = "Typecheck pmdoc's generator scripts (bunx tsc --noEmit -
 PMDOC_DIFF_STEP = "Compare pmdoc's reading with the browser editor's"
 
 GATE = gate("envoy_go_build", "envoy-go-build", runs=[
-    step_run("envoy-go-build", "Build envoy services", "go build ./cmd/dispatch ./cmd/listener", ENVOY,
-             ["./cmd/dispatch", "./cmd/listener"], mode="build"),
+    # The services, and listenerwire's four envoy client packages, built before the listenerwire
+    # step so its clients test's go list -deps -export reads their export data from the cache.
+    step_run("envoy-go-build", "Build envoy services",
+             "go build ./cmd/dispatch ./cmd/listener ./internal/cipher/wake ./internal/dispatch/envoy "
+             "./loadtest/listenerclient ./internal/testnats/cmd/refillrig", ENVOY,
+             ["./cmd/dispatch", "./cmd/listener", "./internal/cipher/wake", "./internal/dispatch/envoy",
+              "./loadtest/listenerclient", "./internal/testnats/cmd/refillrig"], mode="build"),
     # The architecture-note and spec-file rules and their commands: the closure of the five
     # packages, tests, testdata and all, built from the list `.github/go-legs.yaml#elsewhere`
     # names them in, which keeps them out of envoy-go's unit legs.

@@ -60,6 +60,14 @@ that fits, never below its floor. `envoy-go-build`'s workspace install takes its
 maximum of 10 s (job 145299097006) plus the 429.5 s ladder of a Bun install -> 8 minutes, above the
 7 minutes that fit.
 
+## Why the services build comes before the listenerwire step
+
+envoy-go-build's step "Build envoy services". The services, and the four envoy packages whose
+listener calls listenerwire's clients test type-checks (its //ci:builds line): the test's go list
+-deps -export reads the export data of their closure, so this build writes that data into the
+build cache first, for this target and these flags, and the test step after it reads it rather
+than compiling it.
+
 ## The base the edited-migrations check compares with
 
 envoy-go-build's step "Check that no migration a database may have run is edited without its
@@ -70,17 +78,20 @@ order, then one naming the base's file itself: each runner refuses a database wh
 records what its file does not accept (internal/pgmigrate, Reconcile), so an edit of an applied
 file, a comment included, is caught here, before any database boots it. The base is what this
 run's tree lands onto, and .github/scripts/edited-migrations-base.sh picks it, fetches it into
-this checkout, which is one commit deep, and prints it. On a pull request and in the merge queue
-it is the first parent of the commit the run checked out: of the pull request's merge commit, and
-of a merge-group entry's commit (main, or the entry before it, whose own run checks its change).
+this checkout, which is one commit deep, and prints it. On a pull request it is the first parent
+of the commit the run checked out, the pull request's merge commit. In the merge queue it is
+main's commit under the group, the merge base of the group's head with main, and not the head of
+the group ahead, so a group checks the migrations of every entry ahead of it too
+(.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
 On the bypass check's dispatch at main's tip after a push the queue never tested, which can carry
 several commits, it is the commit main pointed at before that push (migration-base), and a
 dispatch on main that names none fails here rather than compare the tip with its parent alone. On
 a dispatch of any other branch that names none, it is the branch's merge base with main. On
 ci.yaml's daily scheduled run it is the first parent of main's tip, as on any event but a
-dispatch. A push whose `before` is the all-zero commit, or a commit GitHub no longer serves, fails
-the base's fetch, so the check fails closed: an operator then dispatches the run again by hand
-with a base GitHub serves, the newest commit of main the queue tested before the push, as
+dispatch and a merge group. A push whose `before` is the all-zero commit, or a commit GitHub no
+longer serves, fails the base's fetch, so the check fails closed: an operator then dispatches the
+run again by hand with a base GitHub serves, the newest commit of main the queue tested before the
+push, as
 `gh workflow run ci.yaml --ref main -f migration-base=<that commit>`. The assignment of the base
 is a line of its own, so under bash -e the script's exit, 2 included, is the step's. The step
 writes the base to its `base` output, which the pmdoc differential reads. The command is built

@@ -75,7 +75,6 @@ jobs:
     # tests ran under in that job, kept whole so that no test loses a tool it reads. Their steps took
     # 15.8 min at the median and 21.4 at most over 695 pull-request runs of 2026-11-22; 30 minutes
     # for them, and the CPU record's 3 (its start's 1 and its report's 2), make 33.
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 33
     env:
       JOB_TIMEOUT_MINUTES: 33 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -536,7 +535,6 @@ jobs:
     # The steps of envoy-go-checks but its script tests took 5.9 min at the median, 6.8 at p90 and
     # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15. That
     # still leaves room for the pmdoc differential's 3-minute limit after the longest run.
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -676,15 +674,6 @@ jobs:
       - name: Test the architecture-note and spec-file rules and their commands
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/architecture-notes-and-specs.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/dispatch/architecture/notes/ ./internal/runnerlog/ ./internal/dispatch/specgraph/ ./cmd/architecture-check/ ./cmd/spec-check/ ./cmd/ci-report/
         working-directory: packages/envoy
-      # listenerwire's tests and wirecheck's need no database, and listenerwire's clients test
-      # type-checks the daemon's listener clients, so they run here, their one run, and a change to
-      # only those daemon packages starts this job rather than envoy-go's: envoy-go's unit legs
-      # leave both packages out, .github/go-legs.yaml naming them under `elsewhere`, which
-      # ci_job_reads.py holds to this step's package list, built from LISTENERWIRE_PACKAGES in
-      # .github/scripts/ci_job_reads.py.
-      - name: Test the listener's wire package, its clients and wirecheck
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/listener-wire.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./listenerwire/ ./internal/wirecheck/
-        working-directory: packages/envoy
       - name: Check Go contracts are generated from the shared schema
         run: bun run check:go
         working-directory: packages/contracts
@@ -730,8 +719,19 @@ jobs:
       - name: Test pmdoc's tables in a build without inlining
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/pmdoc-tables-no-inline.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -gcflags=all=-l -run '^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$' ./internal/dispatch/pmdoc/
         working-directory: packages/envoy
+      # why: .github/ci-notes/ci-job-envoy-go-checks.md#why-the-services-build-comes-before-the-listenerwire-step
       - name: Build envoy services
-        run: go build ./cmd/dispatch ./cmd/listener
+        run: go build ./cmd/dispatch ./cmd/listener ./internal/cipher/wake ./internal/dispatch/envoy ./loadtest/listenerclient ./internal/testnats/cmd/refillrig
+        working-directory: packages/envoy
+      # listenerwire's tests and wirecheck's need no database, and listenerwire's clients test
+      # type-checks the daemon's listener clients, so they run here, their one run, and a change to
+      # only those daemon packages starts this job rather than envoy-go's: envoy-go's unit legs
+      # leave both packages out, .github/go-legs.yaml naming them under `elsewhere`, which
+      # ci_job_reads.py holds to this step's package list, built from LISTENERWIRE_PACKAGES in
+      # .github/scripts/ci_job_reads.py. It runs after the build step above, whose cache entries its
+      # clients test reads.
+      - name: Test the listener's wire package, its clients and wirecheck
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/listener-wire.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./listenerwire/ ./internal/wirecheck/
         working-directory: packages/envoy
       # A migration a database may already have run keeps its identity or accepts what such a
       # database records of it, judged against the base .github/scripts/edited-migrations-base.sh
