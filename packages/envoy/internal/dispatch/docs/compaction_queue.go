@@ -62,6 +62,19 @@ func (s *Service) noteStoredUpdates(room string, head int64) {
 	s.compactions.note(room)
 }
 
+// SchedulesCompaction reports whether the service's compaction queue has not been shut, so it can
+// schedule a compaction of a document a load or a commit notes. It is false for a service built
+// with Deps.NoCompactionQueue, whose queue New shuts as it starts it, and for one whose Shutdown
+// has begun. A pause by Quiesce leaves it true: the queue resumes when Quiesce returns. It reads
+// the queue's state under the queue's lock.
+// kept for one release: decisions-step
+func (s *Service) SchedulesCompaction() bool {
+	q := s.compactions
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return !q.shut
+}
+
 // compactionCheck is what a check of a room read of its rows after the first, on the database's
 // clock (checkCompaction).
 type compactionCheck struct {
@@ -209,8 +222,7 @@ func (s *Service) warnCompaction(ctx context.Context, message, room string, err 
 }
 
 // compactionQueue is a Service's queue of the rooms it compacts, and its one worker (run), started
-// with the Service (New), or stopped from the start for a service that schedules no compaction
-// (stoppedCompactionQueue). It holds a room once whatever notes it, ordered by when it is next
+// with the Service (New). It holds a room once whatever notes it, ordered by when it is next
 // checked, so it is bounded by the distinct rooms noted; the worker checks and compacts one room at
 // a time, on the compaction pool. Shutdown stops it (shutDown, awaitStopped) and Quiesce pauses it
 // (pause); a room either drops is left to a later note.
@@ -235,8 +247,8 @@ type compactionQueue struct {
 	// current is the room in flight, and idle is closed once its step has ended.
 	current *compactionEntry
 	idle    chan struct{}
-	// shut is set once Shutdown has begun, and from the start on a stopped queue
-	// (stoppedCompactionQueue): no note is taken and no step starts after it. paused is set while
+	// shut is set once Shutdown has begun, and by New for a service built with
+	// Deps.NoCompactionQueue: no note is taken and no step starts after it. paused is set while
 	// Quiesce runs, and holds off both until Quiesce returns.
 	shut   bool
 	paused bool
@@ -267,17 +279,6 @@ func startCompactionQueue(c clock.Clock, step func(ctx context.Context, room str
 		rooms:  make(map[string]*compactionEntry),
 	}
 	go q.run(ctx)
-	return q
-}
-
-// stoppedCompactionQueue creates the queue of a service built with Deps.NoCompactionQueue: shut
-// from the start, as Shutdown leaves a queue, with no worker, so it takes no note and starts no
-// step (note, take), and Shutdown and Quiesce stop and pause it as they do a running queue
-// (shutDown, awaitStopped, pause).
-// kept for one release: decisions-step
-func stoppedCompactionQueue() *compactionQueue {
-	q := &compactionQueue{cancel: func() {}, done: make(chan struct{}), shut: true}
-	close(q.done)
 	return q
 }
 

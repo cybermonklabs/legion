@@ -103,10 +103,12 @@ func TestConvertDecisionsNamesAnIssueItLeavesForItsBlockIndexAndExitsOne(t *test
 // it, each doc_compaction_owed entry, each version and each pending settlement
 // (storetest.DocumentStorage). DRY-1's spec and decisions document each hold more than one row,
 // an hour old on the database's clock, and each dry run moves the decisions document's open ask
-// block into the spec, so it loads and writes both documents and rolls its writes back. The
-// command returns before a compaction check of a document it loaded is due, so
-// TestDecisionDryRunsLeaveDocumentStorageUnchanged (docs), not this test, holds the compaction
-// queue.
+// block into the spec, so it loads and writes both documents and rolls its writes back. A dry run
+// through a document service whose compaction queue runs is refused
+// (docs.ErrDryRunSchedulesCompaction), so a command that built its service without
+// docs.Deps.NoCompactionQueue fails this test. The command returns before a compaction check of a
+// document it loaded is due, so TestDecisionDryRunsLeaveDocumentStorageUnchanged (docs), not this
+// test, holds the compaction queue.
 func TestDecisionDryRunCommandsLeaveDocumentStorageUnchanged(t *testing.T) {
 	// Not parallel: each command installs pmdoc's process-wide block schema (openUnmigrated).
 	ctx := context.Background()
