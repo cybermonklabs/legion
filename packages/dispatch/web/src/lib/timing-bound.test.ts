@@ -390,6 +390,44 @@ test("an Inbox open whose read fails once and whose retry draws its result past 
   });
 });
 
+// c-telemetry-local asks that the result mark of a named press whose result waited for a request
+// give that request's id or route, which joins it to the request's line. When the first attempt
+// fails, the result waits for the retry, so the mark names the retry's read; and at the bound,
+// precision 2 of dispatch://LINUX-2409/comment/41d14eb2-d2ea-41af-be43-9620c41c4d85 asks the mark
+// to say that read is still out.
+test("an Inbox open whose retry draws its result before the bound names the retry's read in its mark", async () => {
+  await withAskOpen(["refused", "the ask"], async ({ attempts, mark, runFrame, to }) => {
+    await to(600);
+    expect(attempts()).toBe(2);
+    runFrame(700);
+    runFrame(716);
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(mark.mock.calls[0]?.[1]).toMatchObject({ request_route: "/api/v1/asks/{id}" });
+  });
+});
+
+test("an Inbox open whose retry is still out at its bound says so in its over-bound mark", async () => {
+  const retry = Promise.withResolvers<Response>();
+  await withAskOpen(["refused", retry.promise], async ({ attempts, mark, to }) => {
+    await to(600);
+    expect(attempts()).toBe(2);
+    await to(15_100);
+    expect(mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          over_bound_ms: 15_000,
+          press_to_mark_ms: 15_000,
+          request_pending: true,
+          request_route: "/api/v1/asks/{id}",
+        },
+      ],
+    ]);
+    retry.resolve(Response.json(ASK));
+    await to(20_000);
+  });
+});
+
 test("an Inbox open whose read is refused on its first attempt and on both retries sends no mark, even at its bound with the error shown", async () => {
   await withAskOpen(["refused", "refused", "refused"], async ({ attempts, mark, pane, to }) => {
     await to(600);
