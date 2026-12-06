@@ -6,6 +6,7 @@ import { IDBFactory } from "fake-indexeddb";
 
 import { onFakeClock } from "../__tests__/fake-clock";
 import { runningPage } from "../__tests__/running-page";
+import { blockQuery, issueSummaryQuery } from "../features/refs/reference-target";
 import { deploymentChanged } from "../features/shell/DeploymentResilience";
 import {
   ADMISSION_CAPACITY,
@@ -388,6 +389,51 @@ test("a query that reads through the shared raw client fails before transport, a
   } finally {
     queryClient.clear();
     unbound.clear();
+  }
+});
+
+// A reference list's or a block's read that Dispatch answers 404 names a node that does not exist
+// - here a block whose comment its author deleted - and a second try would only answer the same:
+// under the app's retry policy (`queryRetry`) its fetch sends one request. A 404 of another route,
+// an issue's summary, keeps the two retries every read has, and so does a reference read's 503.
+test("a reference read answered 404 is sent once under the app's retry policy, and other failures keep their retries", async () => {
+  const notFound = () =>
+    Response.json(
+      { code: "NOT_FOUND", error: "no block b2 in comment c-1: this comment is deleted" },
+      { status: 404 }
+    );
+  const unavailable = () =>
+    Response.json({ code: "UNAVAILABLE", error: "try again" }, { status: 503 });
+  const stub = scriptedFetch([
+    notFound,
+    notFound,
+    notFound,
+    notFound,
+    unavailable,
+    unavailable,
+    unavailable,
+  ]);
+  const queryClient = new DispatchQueryClient({
+    api: createApiClient(stub.fetch, undefined, recordedSleep().sleep),
+    defaultOptions: { queries: { retry: queryRetry, retryDelay: 0 } },
+  });
+  const block = blockQuery("dispatch://CORE-1/comment/c-1#b-b2");
+  const routes = () => stub.requests.map(({ path }) => path.split("?", 1)[0]);
+  try {
+    const gone = await queryClient.fetchQuery(block).catch((error: unknown) => error);
+    expect(gone).toBeInstanceOf(ApiError);
+    expect(gone).toMatchObject({ path: "/api/v1/references", status: 404 });
+    expect(routes()).toEqual(["/api/v1/references"]);
+
+    await queryClient.fetchQuery(issueSummaryQuery("CORE-9")).catch(() => undefined);
+    expect(routes().slice(1)).toEqual(Array(3).fill("/api/v1/issues/CORE-9/summary"));
+
+    queryClient.removeQueries({ queryKey: block.queryKey });
+    const refused = await queryClient.fetchQuery(block).catch((error: unknown) => error);
+    expect(refused).toMatchObject({ path: "/api/v1/references", status: 503 });
+    expect(routes().slice(4)).toEqual(Array(3).fill("/api/v1/references"));
+  } finally {
+    queryClient.clear();
   }
 });
 

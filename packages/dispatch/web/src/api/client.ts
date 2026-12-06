@@ -177,8 +177,12 @@ export class ApiError extends Error {
    *  apart (`next_step`): a page that names a next step of its own shows it after these words.
    *  The message is the whole refusal, as Dispatch wrote it. Undefined on every other refusal. */
   readonly refusal: string | undefined;
+  /** The path of the request Dispatch refused, without its query: what tells a refusal of one
+   *  route from the same status and code of another (`isReferenceNotFound`). Undefined for a
+   *  refusal made with no request, as the no-route retries' last answer is. */
+  readonly path: string | undefined;
 
-  constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
+  constructor(status: number, payload: ErrorPayload, retryAfterMs?: number, path?: string) {
     super(payload.error ?? `Dispatch request failed (${status})`);
     this.name = "ApiError";
     this.code = payload.code;
@@ -190,6 +194,7 @@ export class ApiError extends Error {
     this.retryAfterMs = retryAfterMs;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
+    this.path = path;
   }
 }
 
@@ -431,6 +436,14 @@ export function isSourceNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "SOURCE_NOT_FOUND";
 }
 
+// A reference list's or a block's read (`GET /api/v1/references`) answers this 404 for a node
+// that does not exist - a block its comment's delete or a document's version took away, a
+// removed document - which is the answer a drawn reference shows (R8), so asking again changes
+// nothing. The same code from any other route keeps its retries.
+export function isReferenceNotFound(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.path === "/api/v1/references";
+}
+
 // A document that no longer exists cannot be restored, so its browser-held edits are discarded
 // when the admission read confirms this exact server response. Other 404s remain retryable.
 export function isArtifactNotFound(error: unknown): boolean {
@@ -605,17 +618,18 @@ export function isAgentListRefilling(error: unknown): boolean {
 }
 
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
-// source, an unconfigured credential broker or delivery timeline, a stored document outside
-// Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
-// bound, a GitHub read of a repository without the App installed, or a read made with no read
-// context (`MissingReadContextError`, the code's own mistake) is definitive or too costly to send
-// again at once; any other failure (dropped connection, a read past its deadline, 5xx, a document
-// holding content this build cannot read yet) is worth a couple of automatic attempts before
-// surfacing a Retry affordance to the user.
+// source, a reference to a node that does not exist, an unconfigured credential broker or delivery
+// timeline, a stored document outside Proof's schema, a stored history that cannot load, a
+// reference closure or a search cut at its bound, a GitHub read of a repository without the App
+// installed, or a read made with no read context (`MissingReadContextError`, the code's own
+// mistake) is definitive or too costly to send again at once; any other failure (dropped
+// connection, a read past its deadline, 5xx, a document holding content this build cannot read
+// yet) is worth a couple of automatic attempts before surfacing a Retry affordance to the user.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
     !isSourceNotFound(error) &&
+    !isReferenceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
     !isDeliveryNotConfigured(error) &&
     !isDocumentSchemaError(error) &&
@@ -894,9 +908,11 @@ function retryAfterMs(response: Response): number | undefined {
     : undefined;
 }
 
-async function errorFrom(response: Response): Promise<ApiError> {
+/** Dispatch's refusal of the request to `path`, as an `ApiError` naming that path without its
+ *  query. */
+async function errorFrom(response: Response, path: string): Promise<ApiError> {
   const payload = (await response.json().catch(() => ({}))) as ErrorPayload;
-  return new ApiError(response.status, payload, retryAfterMs(response));
+  return new ApiError(response.status, payload, retryAfterMs(response), path.split("?", 1)[0]);
 }
 
 /** The statuses whose response carries no body, which `new Response` refuses one for. */
@@ -1248,7 +1264,7 @@ export class DispatchApiClient {
       if (answer.status < 500) reachable("answer", routeOf(init.method, path));
       arrived?.();
       const response = arrived === undefined ? answer : watchBody(answer, arrived);
-      if (!response.ok) throw await errorFrom(response);
+      if (!response.ok) throw await errorFrom(response, path);
       return response;
     };
     // A write, every read but a background one, and a background read a person's read has met
