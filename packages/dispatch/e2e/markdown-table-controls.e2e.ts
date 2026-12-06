@@ -2036,6 +2036,52 @@ test("takes no edits: a sorted table's menu opens at its table and draws its add
     .not.toBe(takes);
 });
 
+// SLOW(>=2s): a wide spec table's box scrolled to its last column, the caret put in a cell there,
+// and the table menu's control and the menu opened by its keys read on the screen.
+test("a wide table scrolled sideways keeps its table menu and the menu's control on the screen", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize(DESKTOP);
+  const { issue } = await seedTableSpecAndComment({ beforeTable: BEFORE_TABLE });
+  const table = (await openSpecTables(page, issue.key)).first();
+  await expect(connectedDot(page)).toHaveText("connected");
+  const sum = bodyCell(table, 3, SEEDED_HEADERS.indexOf("Sum"));
+  // The box scrolls sideways to the cell, as a person's scroll to it does, and the caret goes in.
+  await sum.scrollIntoViewIfNeeded();
+  await placeCaret(page, "after", "total", sum);
+  await expect
+    .poll(
+      () =>
+        frameOf(table)
+          .locator(".dispatch-table-scroll")
+          .evaluate((box) => box.scrollLeft),
+      {
+        message: "the table's box scrolled sideways to the Sum cell",
+      }
+    )
+    .toBeGreaterThan(0);
+  const onScreen = (selector: string) =>
+    page.evaluate((query) => {
+      const element = document.querySelector(query);
+      if (element === null) return "absent";
+      const { left, right } = element.getBoundingClientRect();
+      return left >= 0 && right <= window.innerWidth ? "on the screen" : `at ${left} to ${right}`;
+    }, selector);
+  await expect.soft
+    .poll(() => onScreen('button[aria-label="Edit table"]'), {
+      message: "the menu's control, which a pointer presses",
+    })
+    .toBe("on the screen");
+  await page.keyboard.press(`${await modKey(page)}+/`);
+  await expect(page.getByRole("menu", { exact: true, name: "Edit table" })).toHaveCount(1);
+  await expect.soft
+    .poll(() => onScreen('[role="menu"][aria-label="Edit table"]'), {
+      message: "the menu its keys open",
+    })
+    .toBe("on the screen");
+});
+
 /** Search "middle" keeps the rows whose Center reads "Middle of row", and Team Gamma keeps rows 7,
  *  8, 9, 17, 18, 19, 27 and 28, of which row 8's Center reads "cobalt solo": 7 rows, among them
  *  row 28's worded reference and row 18's empty Mixed cell. */
