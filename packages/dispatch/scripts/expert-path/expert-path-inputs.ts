@@ -736,6 +736,7 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const replayClaim = Object.hasOwn(context, "request_replayed");
   const attemptsClaim = Object.hasOwn(context, "request_attempts");
   const attempts = attemptCount(context.request_attempts);
+  const timingId = text(context.request_id, timingIdPattern);
   const inboxPress = name === TIMING_MARK.inboxOpen && isInboxRumView(view);
   // A rejected claim is not a requestless press, even if none of its fields can be projected.
   const requestlessInbox =
@@ -751,8 +752,7 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
         !pendingClaim &&
         Object.hasOwn(context, "request_ms") &&
         (boundClaim || attemptsClaim) &&
-        (!Object.hasOwn(context, "request_id") ||
-          text(context.request_id, timingIdPattern) !== undefined)));
+        (!Object.hasOwn(context, "request_id") || timingId !== undefined)));
   const namedRequest =
     validClaim &&
     (name === TIMING_MARK.inboxOpen
@@ -775,8 +775,7 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     build: scope.build,
     action: text(action?.id, uuidPattern),
     issue: text(context.issue_key, issuePattern),
-    requestId:
-      namedRequest && !pendingClaim ? text(context.request_id, timingIdPattern) : undefined,
+    requestId: namedRequest && !pendingClaim ? timingId : undefined,
     requestRoute: namedRequest && typeof requestRoute === "string" ? requestRoute : undefined,
     requestMs: namedRequest && !pendingClaim ? number(context.request_ms) : undefined,
     ...(requestlessInbox ? { requestlessInbox: true as const } : {}),

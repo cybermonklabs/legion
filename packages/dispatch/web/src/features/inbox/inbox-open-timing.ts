@@ -151,21 +151,19 @@ export function useInboxOpenRead(queryKey: QueryKey, route: InboxPressRoute) {
   return {
     open,
     read: <T extends object>(request: (press?: NamedInboxPress) => Promise<T>): Promise<T> => {
-      if (open === undefined || !open.isCurrent() || open.press.marked) return request();
-      const query = client.getQueryCache().find({ exact: true, queryKey });
+      if (open === undefined || queryHash === undefined || !open.isCurrent() || open.press.marked) {
+        return request();
+      }
+      const query = client.getQueryCache().get(queryHash);
       if (query === undefined || query.state.data !== undefined) return request();
       // The open times the first attempt of a cold read it makes, and each retry of that read
       // while it has no answer: every attempt the read's result waits for is timed for the press.
       // A read that was out or answered before the press is not the open's to time.
-      if (
-        open.press.attempted
-          ? open.timed !== query.queryHash
-          : !cold || !open.canTimeRead(query.queryHash)
-      ) {
+      if (open.press.attempted ? open.timed !== queryHash : !cold || !open.canTimeRead(queryHash)) {
         return request();
       }
-      open.read = { hash: query.queryHash, route };
-      open.timed = query.queryHash;
+      open.read = { hash: queryHash, route };
+      open.timed = queryHash;
       return request(open.press).then((data) => {
         if (open.press.request !== undefined) {
           open.result = data;

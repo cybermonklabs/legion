@@ -190,11 +190,18 @@ export function collectNamedPresses(
     // A run over the bound measured no draw: the bound stands in for it.
     const draw = overBound ? PRESS_LIMIT_MS : measuredDraw ? elapsed : undefined;
     const validDraw = draw !== undefined && pressToMark !== undefined;
-    const joined =
+    // The mark names a request on one of its step's routes, and the browser's time for the
+    // answering attempt fits inside the press it answered.
+    const requestFits =
       validDraw &&
+      part !== undefined &&
+      requestMs !== undefined &&
+      requestMs > 0 &&
+      requestMs <= pressToMark;
+    const joined =
+      requestFits &&
       row !== undefined &&
       row !== null &&
-      part !== undefined &&
       requestId !== undefined &&
       markIds.get(requestId) === 1 &&
       row.route === requestRoute &&
@@ -202,21 +209,11 @@ export function collectNamedPresses(
       row.caller === mark.login &&
       row.build === build &&
       issueMatches &&
-      requestMs !== undefined &&
-      requestMs > 0 &&
-      requestMs <= pressToMark &&
       row.elapsed <= requestMs &&
       handlerFitsPress(mark.at, pressToMark, draw, row);
     // A replay with no timing ID has no log line of its own to join: its browser times count, and
     // it gives no server part. One that names a timing ID joins its log line as any request does.
-    const replayed =
-      validDraw &&
-      mark.requestReplayed === true &&
-      requestId === undefined &&
-      part !== undefined &&
-      requestMs !== undefined &&
-      requestMs > 0 &&
-      requestMs <= pressToMark;
+    const replayed = requestFits && mark.requestReplayed === true && requestId === undefined;
     // A run over the bound whose request had not answered has no log line to join.
     const pending = overBound && mark.requestPending === true;
     const accepted =

@@ -25,7 +25,6 @@ import {
   dirs,
   figures,
   markEnvelope,
-  NO_EXTERNAL_IO,
   postRollFlags,
   pressExamples,
   required,
@@ -439,9 +438,7 @@ test("the CLI's post-roll read counts a replay with no timing ID, and its record
   );
   const git = join(directory, "git");
   const preload = join(directory, "source-fixtures.js");
-  const offline = join(directory, "no-external-io.js");
   const logFile = join(directory, "post.log");
-  const record = join(directory, "record.md");
   await Promise.all([
     Bun.write(
       git,
@@ -462,7 +459,6 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
 };
 `
     ),
-    Bun.write(offline, NO_EXTERNAL_IO),
     Bun.write(logFile, logs.map(slogLine).join("\n")),
   ]);
   await chmod(git, 0o755);
@@ -499,10 +495,5 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
     expect(run.stdout).toContain(note);
   }
   expect(run.stdout).toContain("Timing report format: 4.");
-  await Bun.write(record, run.stdout);
-  expect(await cli(["--check-record", record], undefined, offline)).toEqual({
-    status: 0,
-    stdout: "The expert-path timing record passes validation.\n",
-    stderr: "",
-  });
+  checkRecord(run.stdout);
 });

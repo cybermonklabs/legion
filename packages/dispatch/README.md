@@ -474,7 +474,9 @@ and the Event Timing fields of a measured one.
 It carries no `press_view`: both senders send a bound mark only while the press's own view is shown.
 Its request fields are those of a measured press, without `request_attempts`, when the request
 answered before the bound; `request_route` with `request_pending: true` when it had not;
-and none for an Inbox open that waited on no read.
+and none for an Inbox open that can name no request of its own and waits on no read still out:
+a read it waits on, such as one already out before the press, can answer before the bound while
+the open's result has not yet drawn.
 A mark that names the bound beside a draw field, or names another bound, gives no timing.
 
 The report counts each run over the bound as one event of its step, in the step's whole-step row.
@@ -523,7 +525,8 @@ The request log parts do not need a transcript match. They reconstruct each requ
 A keyed replay returns the original message and contributes no delivery timing: nothing runs
 again, and the delivery belongs to the original Send. This rule covers the delivery parts only.
 The replayed press's own named mark still counts its whole step and browser request in the named
-press rows, with no server sample, as rule 7 says.
+press rows, as rule 7 says. Only a replay with no timing ID adds no server sample; one that names
+a valid timing ID joins its log line by the rules above, as any request does.
 
 - Send request entry to accept request entry: the difference between the two reconstructed entries.
 
