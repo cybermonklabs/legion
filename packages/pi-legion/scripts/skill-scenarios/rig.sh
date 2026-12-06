@@ -4111,16 +4111,15 @@ cmd_evidence() {
 # row is its rig error (rig-error.txt), and then their rows and reach lines (cmd_rows) and cells.
 cmd_score() {
   local scenario=${1:-} dir scored names=() scenarios=()
-  case $scenario in
-  owner-walk | separate-pod | controller-p0) scenarios=("$scenario") ;;
-  *)
+  if is_scored_scenario "$scenario"; then
+    scenarios=("$scenario")
+  else
     bun "$here/score.ts" runs "$maps/runs" "$@" || return
     [ -z "$scenario" ] || return 0
     # shellcheck disable=SC2016 # JavaScript for bun, not shell
     scored=$(bun -e 'console.log((await import(process.argv[1])).SCORED_SCENARIOS.join("\n"))' "$here/run-names.ts") || return
     mapfile -t scenarios <<<"$scored"
-    ;;
-  esac
+  fi
   for scored in "${scenarios[@]}"; do
     names=()
     for dir in "$maps/runs/$scored"-*/; do

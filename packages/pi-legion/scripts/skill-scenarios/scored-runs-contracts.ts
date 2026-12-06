@@ -609,7 +609,6 @@ export type OwnerWalkFixture = z.infer<typeof OwnerWalkFixture>;
 export const SeparatePodFixture = z.strictObject({
   scenario: z.literal("separate-pod"),
   kind: z.enum(SEPARATE_POD_KINDS),
-  // A saved fixture keeps the project key it ran under, even after a rename.
   project: z.string().regex(PROJECT_KEY_PATTERN),
   subject: issueKey,
   issues: z

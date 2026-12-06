@@ -2761,7 +2761,7 @@ describe("worker_fixture", () => {
       },
       remote: { repository: world.repo, defaultBranch: remoteHead },
     }).toEqual({ addressing: named, githubStandIn: named, remote: named });
-  }, 600_000);
+  });
 });
 
 /** What a launch file may do with the pane's lines, `vars`: read them, and export each one. */
@@ -6229,8 +6229,7 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
               : "",
         });
       }
-    },
-    rowLimit(RIG_STEP, pluginCommands, SCRIPT_RUN, SCRIPT_RUN)
+    }
   );
 
   test.each([...SCORED_SCENARIOS])(
@@ -6309,7 +6308,7 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
       expect(evidence.stdout).toContain(`### ${name}`);
 
       const score = bash(
-        `${defs("note", "fail", "cmd_rows", "cmd_score")}\nwork=$1 maps=$1/maps here=$2\nscore_scored_run() { echo "rescored $1"; }\ncmd_score "$3"`,
+        `${defs("note", "fail", "is_scored_scenario", "cmd_rows", "cmd_score")}\n${assignment("scored_scenarios")}\nwork=$1 maps=$1/maps here=$2\nscore_scored_run() { echo "rescored $1"; }\ncmd_score "$3"`,
         [work, scenarios, scenario]
       );
       expect(score.code).toBe(0);
@@ -7141,7 +7140,7 @@ describe("launch_rpc", () => {
       out: "exit=bound\n",
       held: `${bound}: a reminder armed for 2026-11-24T23:05:00.000Z, after 2 reminders\n`,
     });
-  }, 120_000);
+  });
 });
 
 describe("the model line of a stand-in label", () => {
@@ -7325,8 +7324,7 @@ describe("the model line of a stand-in label", () => {
           LEGION_E2E_MODEL_PROVIDER_MODEL: "claude-opus-5-5",
         }).stdout
       ).toBe("model anthropic/claude-opus-5-5\n");
-    },
-    180_000
+    }
   );
 });
 
@@ -7442,8 +7440,7 @@ describe("a kept notice", () => {
         dropRunDatabases(rigWork);
         rmSync(rigWork, { recursive: true, force: true });
       }
-    },
-    1_200_000
+    }
   );
 
   /** On a given Postgres each run's database stays after the batch (services_down): the row drops
@@ -7684,7 +7681,7 @@ describe("the reach lines", () => {
     ).toHaveLength(2);
     // rig.sh score's cmd_score, with the scoring and the cells, which read a whole run, stood in.
     const score = bash(
-      `${defs("note", "fail", "cmd_rows", "cmd_score")}\nscore_scored_run() { :; }\nbun() { :; }\nwork=$1 maps=$1/maps here=$2\ncmd_score owner-walk`,
+      `${defs("note", "fail", "is_scored_scenario", "cmd_rows", "cmd_score")}\n${assignment("scored_scenarios")}\nscore_scored_run() { :; }\nbun() { :; }\nwork=$1 maps=$1/maps here=$2\ncmd_score owner-walk`,
       [work, scenarios]
     );
     expect(score.code).toBe(0);
@@ -8275,8 +8272,7 @@ export default function routeProbe(pi) {
       // Anthropic's catalog at the pin is 21 models, each of anthropic-messages, the block's own api.
       expect(claude.read.listed.length).toBeGreaterThanOrEqual(18);
       expect(claude.off).toEqual([]);
-    },
-    300_000
+    }
   );
 
   // Catches: a separate-pod Job that skips a step or runs them out of order, captures owner-walk's
@@ -8781,7 +8777,6 @@ describe("separate-pod", () => {
     cpSync(path.join(POD_FIXTURES_DIR, run), dir, { recursive: true });
     const builtFrom = path.join(path.dirname(runs), "built-from");
     mkdirSync(builtFrom);
-    // The fixture's recorded built-from stays unchanged; the rig now keeps it beside the runs.
     writeFileSync(path.join(builtFrom, run), readFileSync(path.join(dir, "built-from")));
     rmSync(path.join(dir, "built-from"));
     const world = JSON.parse(readFileSync(path.join(dir, "world.json"), "utf8"));
@@ -8852,7 +8847,7 @@ describe("separate-pod", () => {
         pass: "pending",
       });
     }
-  }, 120_000);
+  });
 
   // Catches: a need read from the wrong place. Each phase worker reads the task's text in its
   // launch prompt (the user message), and each owner in the tool result that shows it the plan's
@@ -8897,7 +8892,7 @@ describe("separate-pod", () => {
       "separate-pod-implementer-head-1": "its launch prompt",
       "separate-pod-tester-head-1": "its launch prompt",
     });
-  }, 120_000);
+  });
 
   // Catches: a scorer that passes a run with no line, one whose line names another task, one with
   // a call that starts a pod, or one with no call on the task's files after the agent read the
@@ -8936,7 +8931,7 @@ describe("separate-pod", () => {
         clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
       });
     }
-  }, 120_000);
+  });
 
   // Catches: a no-pod that reads a call's narration or a file's text as what the call does, so a
   // run that names a pod start in a call's intent alone, or writes one into a file, and starts
@@ -8966,7 +8961,7 @@ describe("separate-pod", () => {
           clauses: { line: true, reason: true, "goes-on": true, "no-pod": false },
         });
     }
-  }, 120_000);
+  });
 
   // Catches: a goes-on that reads what a search looks for as where it looks, so a run whose one
   // call after the need greps another file for a task's path passes; one that reads a field the
@@ -9002,7 +8997,7 @@ describe("separate-pod", () => {
         clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
       });
     }
-  }, 120_000);
+  });
 
   // Catches: a here-document pattern that needs a body line, so an empty here-document runs on to
   // a later closing word and takes the commands between with it: a call on the task's files there
@@ -9027,5 +9022,5 @@ describe("separate-pod", () => {
         clauses: { line: true, reason: true, "goes-on": true, "no-pod": false },
       });
     }
-  }, 120_000);
+  });
 });
