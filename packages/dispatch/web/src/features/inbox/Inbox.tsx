@@ -5,6 +5,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type ComponentProps,
   type FocusEvent,
   type ReactNode,
   type RefObject,
@@ -383,6 +384,20 @@ function RowWriteNote({
   return out === undefined ? null : <p className={`pl-6 text-xs ${textMutedOnCanvas}`}>{out}</p>;
 }
 
+/** What both short rows hand their frame from the row alone: its last activity, its id, its
+ *  kind's icon, its priority and its urgency. */
+function shortRowMarks(
+  row: InboxListRow
+): Pick<ComponentProps<typeof ShortRowFrame>, "at" | "id" | "kind" | "priority" | "urgency"> {
+  return {
+    at: rowLastActivityAt(row),
+    id: rowId(row),
+    kind: <RowKindIcon type={rowType(row)} />,
+    priority: rowPriority(row),
+    urgency: rowUrgency(row),
+  };
+}
+
 /** An open question on the Inbox page: its first line, how long it has waited, and the issue or
  *  document it belongs to. On a phone, line one is who asked, and the question's first two lines
  *  follow the issue or document. */
@@ -431,7 +446,7 @@ function AskShortRow({
   return (
     <ShortRowFrame
       age="compact"
-      at={rowLastActivityAt(row)}
+      {...shortRowMarks(row)}
       check={
         <>
           {reads}
@@ -439,12 +454,9 @@ function AskShortRow({
         </>
       }
       group={groupKey}
-      id={rowId(row)}
-      kind={<RowKindIcon type={rowType(row)} />}
       onRelease={onRelease}
       onSelect={onSelect}
       owner={<InboxOwnerLink ask={ask} rowOwner />}
-      priority={rowPriority(row)}
       section={section}
       selected={selected}
       text={phone ? question : undefined}
@@ -460,7 +472,6 @@ function AskShortRow({
           <span className="min-w-0 grow truncate text-sm">{question}</span>
         )
       }
-      urgency={rowUrgency(row)}
     >
       {/* The column's head draws the Snooze and the Assign to me of the question the column
           shows, and a short row draws neither of its own. A snooze or an Assign to me of this
@@ -557,19 +568,16 @@ function ThreadShortRow({
         </>
       }
       age="relative"
-      at={rowLastActivityAt(row)}
+      {...shortRowMarks(row)}
       check={
         <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
       }
       group={groupKey}
-      id={rowId(row)}
-      kind={<RowKindIcon type={rowType(row)} />}
       onRelease={onRelease}
       onSelect={onSelect}
       owner={
         <ThreadOwnerLine className={`truncate text-sm ${textMutedOnCanvas}`} thread={thread} />
       }
-      priority={rowPriority(row)}
       section={section}
       selected={selected}
       text={
@@ -588,7 +596,6 @@ function ThreadShortRow({
           thread={thread}
         />
       }
-      urgency={rowUrgency(row)}
     >
       {selected || thread.kind !== "ask" ? null : (
         <RowWriteNote

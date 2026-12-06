@@ -54,6 +54,22 @@ const productionTable: Table = JSON.parse(
   readFileSync(new URL("../../web/src/components/list/parts.json", import.meta.url), "utf8")
 );
 
+/** The `box` the Inbox hands its `ListFrame` (`features/inbox/Inbox.tsx`), with the class that
+ *  scrolls the list in columns mode. */
+const INBOX_FRAME_BOX =
+  '{"aria-label": "Inbox list", className: mode === "columns" ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5" : phonePage ? undefined : "pb-[var(--inbox-selection-bar-top,0px)]", "data-testid": "inbox-list", element: "section", ref: listScroller, style: mode === "columns" ? {overflowAnchor: "none"} : undefined}';
+
+function exceptionOf(table: Table, file: string): Exception {
+  const exception = table.exceptions.find((exception) => exception.file === file);
+  if (!exception) throw new Error(`no fixture exception for ${file}`);
+  return exception;
+}
+function viewOf(table: Table, name: string): Table["views"][number] {
+  const view = table.views.find((view) => view.view === name);
+  if (!view) throw new Error(`unknown fixture view ${name}`);
+  return view;
+}
+
 function imports(table: Table, file: string, parts: string[]): string {
   return parts
     .map((id) => {
@@ -85,25 +101,23 @@ function fixture(ledger = false): Fixture {
   }
   for (const member of table.inventory)
     files[member.file] = imports(table, member.file, member.parts);
-  const viewRoots = [
-    "features/project/IssuesTable.tsx",
-    "features/project/IssueBoard.tsx",
-    "features/inbox/Inbox.tsx",
-  ];
-  table.views.slice(0, 3).forEach((view, index) => {
-    const file = viewRoots[index];
+  const viewRoots = {
+    "issues-tab": "features/project/IssuesTable.tsx",
+    board: "features/project/IssueBoard.tsx",
+    inbox: "features/inbox/Inbox.tsx",
+  };
+  for (const [name, file] of Object.entries(viewRoots))
     files[file] = imports(table, file, [
       ...new Set([
-        ...view.expected,
+        ...viewOf(table, name).expected,
         ...(table.inventory.find((member) => member.file === file)?.parts ?? []),
       ]),
     ]);
-  });
   if (ledger) {
     files["components/Chip.tsx"] =
       'import { askBlockPill } from "../theme/classes";\ntype ChipTone = "neutral" | keyof typeof askBlockPill;\nconst chipColours = {\n' +
-      table.exceptions[0].elements
-        .slice(2)
+      exceptionOf(table, "components/Chip.tsx")
+        .elements.filter((element) => element.within === "chipColours")
         .map((element) => `${element.text},`)
         .join("\n") +
       "\n};\n";
@@ -111,15 +125,20 @@ function fixture(ledger = false): Fixture {
       `import { statusPill } from "../theme/classes";\nconst pillTones = { status: \`\${statusPill.bg} \${statusPill.text}\` };\n`;
     files["features/inbox/BlockedOnYou.tsx"] =
       `import { compactAgeWords } from "../../components/list/relative-time";\nexport function blockedOnYouText(oldest) { return \`Blocked on you: \${compactAgeWords(oldest)}\`; }\n`;
-    for (const exception of table.exceptions.slice(3, 7))
-      files[exception.file] =
-        `export const Surface = () => <div ${exception.elements[0].text}/>;\n`;
+    for (const file of [
+      "features/inbox/ComposeDialog.tsx",
+      "features/inbox/InboxDrawer.tsx",
+      "features/inbox/PaneDocument.tsx",
+      "features/inbox/PhoneReadingView.tsx",
+    ])
+      files[file] =
+        `export const Surface = () => <div ${exceptionOf(table, file).elements[0].text}/>;\n`;
     files["features/ask-body/EarlierApproval.tsx"] =
-      `export const Approval = () => ${table.exceptions[7].elements[0].text}date</time>;\n`;
+      `export const Approval = () => ${exceptionOf(table, "features/ask-body/EarlierApproval.tsx").elements[0].text}date</time>;\n`;
     files["features/steps/StepsTab.tsx"] =
       "export function Time({at}) { if (!at) return <time>{at}</time>; return <time dateTime={at} title={date.toLocaleString()}>date</time>; }\n";
     files["components/list/holder.tsx"] +=
-      `const takeableInstant = ${table.exceptions[9].elements[0].text}date</time>;\n`;
+      `const takeableInstant = ${exceptionOf(table, "components/list/holder.tsx").elements[0].text}date</time>;\n`;
     // The ledger's compliant migrated shapes, not merely imports with no drawing.
     files["features/issue/IssueLabels.tsx"] +=
       '\nimport { EditorLabels } from "../../components/list/labels";\nexport const IssueLabels = ({page}) => page === null ? <EditorLabels chip="default"/> : <EditorLabels chip="details"/>;\n';
@@ -130,7 +149,7 @@ function fixture(ledger = false): Fixture {
     files["features/doc/typed-block-drawing.ts"] +=
       '\nimport { urgencyAccent, urgencyTint, urgencyMarks } from "../../components/list/urgency";\nexport const askBlockShell = urgency => ({ class: urgencyAccent(urgency, "main") + urgencyTint(urgency), stamps: {...urgencyMarks("accent")} });\n';
     files["features/inbox/Inbox.tsx"] +=
-      '\nimport { ListFrame } from "../../components/list/ListFrame";\nimport { ShortRowFrame } from "../../components/list/InboxRowFrame";\nexport const Inbox = () => <ListFrame className="overflow-y-auto"><ShortRowFrame/></ListFrame>;\n';
+      `\nimport { ListFrame } from "../../components/list/ListFrame";\nimport { ShortRowFrame } from "../../components/list/InboxRowFrame";\nexport const Inbox = () => <ListFrame box={${INBOX_FRAME_BOX}}><ShortRowFrame/></ListFrame>;\n`;
     files["components/list/status.tsx"] +=
       'import {statusPill, statusPillDot} from "../../theme/classes"; export const statusDrawing = () => <span className={statusPill.bg}><i className={statusPillDot}/></span>;\n';
     files["components/list/priority.tsx"] +=
@@ -233,11 +252,21 @@ for (const [name, delegated] of [
     rowLimit("short")
   );
 
-const cases: { name: string; file?: string; source: string; hits?: string[] }[] = [
+const cases: {
+  name: string;
+  file?: string;
+  source: string;
+  hits?: string[];
+  /** Words the census prints for the row. */
+  outputHas?: string;
+  /** Words no hit of the row holds. */
+  noHit?: string;
+}[] = [
   {
     name: "canonical helpers are allowed and their consumers are listed",
     source:
       'import {statusGlyph, statusGlyphElement, MOVING_STATUSES} from "../../components/list/status-glyph"; import {relativeTimeLabel} from "../../components/list/relative-time"; void [statusGlyph, statusGlyphElement, MOVING_STATUSES, relativeTimeLabel];',
+    outputHas: "consumer features/consumer/PrivateProbe.tsx takes status:",
   },
   {
     name: "aliased raw drawing tokens outside their owner fail",
@@ -365,8 +394,7 @@ const cases: { name: string; file?: string; source: string; hits?: string[] }[] 
   {
     name: "the Inbox list section drawn by ListFrame with the Inbox's className is no hit",
     file: "features/inbox/PrivateProbe.tsx",
-    source:
-      'import {ListFrame} from "../../components/list/ListFrame"; export const Frame = () => <ListFrame className="overflow-y-auto"/>;',
+    source: `import {ListFrame} from "../../components/list/ListFrame"; export const Frame = () => <ListFrame box={${INBOX_FRAME_BOX}}/>;`,
   },
   {
     name: "a frame-window name declared outside ListFrame.tsx fails",
@@ -396,6 +424,7 @@ const cases: { name: string; file?: string; source: string; hits?: string[] }[] 
     source:
       'import {ViewportAnchor as Anchor} from "../shell/ViewportAnchor"; export const Frame = () => <section className="overflow-y-auto"><Anchor><ul/></Anchor></section>;',
     hits: ["view-draws-frame list-frame", "outside-the-set list-frame"],
+    noHit: "view-misses-part list-frame",
   },
   {
     name: "fault (b) variant: a raw virtualizer fails",
@@ -566,12 +595,9 @@ for (const row of cases)
         expect(result.hits).toEqual([]);
         expect(result.code, result.output).toBe(0);
       }
-      if (row.name === "canonical helpers are allowed and their consumers are listed")
-        expect(result.output).toContain(`consumer ${file} takes status:`);
-      if (row.name.startsWith("fault (b):"))
-        expect(result.hits.some((line) => line.includes("view-misses-part list-frame"))).toBe(
-          false
-        );
+      if (row.outputHas !== undefined) expect(result.output).toContain(row.outputHas);
+      const { noHit } = row;
+      if (noHit !== undefined) expect(result.hits.some((line) => line.includes(noHit))).toBe(false);
     },
     rowLimit("short")
   );
@@ -644,7 +670,7 @@ for (const [name, change, expected] of [
     rowLimit("short")
   );
 
-for (const [index, exception] of productionTable.exceptions.entries())
+for (const exception of productionTable.exceptions)
   test(
     `stale-exception: ${exception.file}`,
     async () => {
@@ -656,7 +682,7 @@ for (const [index, exception] of productionTable.exceptions.entries())
       // The TypeScript tree, not a failed parse check, must expose the now-absent exact exception.
       if (exception.elements[0].kind === "JsxAttribute")
         built.files[exception.file] = "export const Surface = () => <div/>;";
-      if (index === 9)
+      if (exception.file === "components/list/holder.tsx")
         built.files[exception.file] = built.files[exception.file].replace("date</time>", "");
       const result = await census(treeOf(built));
       expect(result.code, result.output).toBe(1);
@@ -705,6 +731,35 @@ for (const [name, extra, expected] of [
     },
     rowLimit("short")
   );
+
+// TypeScript names some kinds' numbers twice (244 is `VariableStatement` and `FirstStatement`),
+// and an exception names its element by either.
+test(
+  "an exception whose element kind is an aliased name matches its element",
+  async () => {
+    const built = fixture();
+    const file = "features/consumer/PrivateProbe.tsx";
+    built.table.exceptions = [
+      {
+        file,
+        part: "priority",
+        rule: "outside-the-set",
+        reason: "a fixture's raw priority badge",
+        elements: [
+          { kind: "ImportSpecifier", text: "priorityBadge" },
+          { kind: "VariableStatement", text: "const tone = priorityBadge[1];" },
+        ],
+      },
+    ];
+    built.files[file] =
+      'import {priorityBadge} from "../../theme/classes";\nconst tone = priorityBadge[1];\n';
+    const result = await census(treeOf(built));
+    expect(result.hits).toEqual([]);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("count exceptions used: 1");
+  },
+  rowLimit("short")
+);
 
 for (const [name, tableText] of [
   ["missing", undefined],
@@ -791,7 +846,7 @@ test(
     built.files["components/Bridge.tsx"] = imports(
       built.table,
       "components/Bridge.tsx",
-      built.table.views[0].expected
+      viewOf(built.table, "issues-tab").expected
     );
     built.files["features/hidden/Helper.tsx"] = imports(built.table, "features/hidden/Helper.tsx", [
       "issue-card",

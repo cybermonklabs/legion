@@ -55,7 +55,7 @@ const SHORT_AGE = new Intl.RelativeTimeFormat("en-US", { numeric: "always", styl
 
 /** The words an age of `at` reads at the page clock `clock`: the relative forms round to whole
  *  days, and the compact one counts the whole days elapsed. */
-function ageWords(at: string, clock: number, form: "compact" | "long" | "short"): string {
+function expectedAgeWords(at: string, clock: number, form: "compact" | "long" | "short"): string {
   const days = (clock - Date.parse(at)) / DAY_MS;
   if (form === "compact") return `${Math.floor(days)}d`;
   return (form === "long" ? LONG_AGE : SHORT_AGE).format(-Math.round(days), "day");
@@ -303,7 +303,7 @@ async function expectHolderChip(scope: Locator, seeded: Seeded, side: Side): Pro
   const claim = seeded.issues[side].claim;
   if (claim === null || claim === undefined) throw new Error(`${side} was seeded unclaimed`);
   const chip = listForm(scope, "holder", "chip");
-  const words = ageWords(claim.at, seeded.clock, "long");
+  const words = expectedAgeWords(claim.at, seeded.clock, "long");
   await expect(chip).toHaveAttribute(
     "title",
     `Claimed by ${holder.title} (for ${READER}) · since ${await localeTime(chip.page(), claim.at)}. A claim marks who is implementing this issue, so two agents never take the same work.`
@@ -371,7 +371,7 @@ async function expectAskHeaderAge(
   await expectAge(
     listForm(card.locator("[data-ask-card-asked]"), "age", "relative"),
     at,
-    ageWords(at, seeded.clock, form),
+    expectedAgeWords(at, seeded.clock, form),
     true
   );
 }
@@ -438,7 +438,7 @@ test("Issues tab draws the status, priority, holder, labels and both ages of an 
       const ages = listForm(row, "age", "relative");
       await expect(ages).toHaveCount(3);
       for (const [index, at] of [issue.created_at, issue.updated_at].entries()) {
-        await expectAge(ages.nth(index + 1), at, ageWords(at, seeded.clock, "long"), true);
+        await expectAge(ages.nth(index + 1), at, expectedAgeWords(at, seeded.clock, "long"), true);
       }
     }
   } finally {
@@ -517,7 +517,7 @@ test("Inbox short ask rows draw the priority tag, the urgency badge and one comp
       await expectAge(
         listForm(row, "age", "compact"),
         ask.created_at,
-        ageWords(ask.created_at, seeded.clock, "compact"),
+        expectedAgeWords(ask.created_at, seeded.clock, "compact"),
         false
       );
     }
@@ -541,14 +541,12 @@ test("Inbox short thread rows draw the priority tag and one relative native time
       const row = rowFrame(list, replyRowId(root.id));
       await expectPriorityTag(row, seeded, side);
       await expect(listForm(row, "urgency", "badge")).toHaveCount(0);
-      // One time, the age's own: before the extraction the frame's `<time>` held the
-      // timestamp's, and the plan's D4 gives the row's one `<time>` to the age form, with the
-      // timestamp's reading.
+      // The row holds one `<time>`, the age form's, at the reply's instant.
       await expect(row.locator("time")).toHaveCount(1);
       await expectAge(
         listForm(row, "age", "relative"),
         reply.created_at,
-        ageWords(reply.created_at, seeded.clock, "long"),
+        expectedAgeWords(reply.created_at, seeded.clock, "long"),
         true
       );
     }
@@ -599,7 +597,7 @@ test("Inbox drawer thread cards draw the priority tag and the relative ages @pho
       const ages = listForm(card, "age", "relative");
       await expect(ages).toHaveCount(3);
       for (const [index, at] of [reply.created_at, root.created_at, reply.created_at].entries()) {
-        await expectAge(ages.nth(index), at, ageWords(at, seeded.clock, "long"), true);
+        await expectAge(ages.nth(index), at, expectedAgeWords(at, seeded.clock, "long"), true);
       }
     }
   } finally {

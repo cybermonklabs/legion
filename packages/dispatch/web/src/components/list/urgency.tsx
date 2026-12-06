@@ -72,11 +72,16 @@ export function UrgencyBadge({ urgency }: { urgency: AskUrgency | null }): React
   );
 }
 
+/** A decision block's header pill before its colours: the urgency pill's, and the Malformed
+ *  pill's that `AskHeader` draws in its place. */
+export const BLOCK_PILL_CLASS =
+  "rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide uppercase";
+
 /** A decision block's urgency pill, on that block's tint. */
 export function UrgencyBlockPill({ urgency }: { urgency: AskUrgency }): ReactNode {
   return (
     <span
-      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide uppercase ${askBlockPill[urgency].bg} ${askBlockPill[urgency].text}`}
+      className={`${BLOCK_PILL_CLASS} ${askBlockPill[urgency].bg} ${askBlockPill[urgency].text}`}
       data-dispatch-ask-pill={urgency}
       data-list-part="urgency"
       data-list-form="block-pill"

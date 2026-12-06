@@ -27,7 +27,7 @@ import { join, posix } from "node:path";
 import ts from "typescript";
 import type { CensusGroup, CensusHit } from "../census";
 import { git } from "../git";
-import { parsedImports } from "../imports";
+import { importsOf } from "../imports";
 
 const sourceRoot = "packages/dispatch/web/src/";
 const tablePath = "components/list/parts.json";
@@ -283,7 +283,7 @@ function expressionOf(attribute: ts.JsxAttribute | undefined): ts.Expression | u
   const init = attribute?.initializer;
   return init && ts.isJsxExpression(init) ? init.expression : init;
 }
-function unwrapped(node: ts.Expression): ts.Expression {
+function unwrapped(node: ts.Node): ts.Node {
   while (
     ts.isParenthesizedExpression(node) ||
     ts.isAsExpression(node) ||
@@ -311,14 +311,14 @@ function literalPieces(node: ts.Node | undefined): string {
     });
   return pieces.join(" ");
 }
-function matches(path: string, pattern: string): boolean {
+function glob(pattern: string): RegExp {
   const regex = pattern
     .split(/(\*\*|\*)/)
     .map((piece) =>
       piece === "**" ? ".*" : piece === "*" ? "[^/]*" : piece.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     )
     .join("");
-  return new RegExp(`^${regex}$`).test(path);
+  return new RegExp(`^${regex}$`);
 }
 
 /** Resolve syntax bindings, not local spellings. The checker supplies lexical identity (so a
@@ -379,14 +379,8 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
   const origin = (input: ts.Node | undefined, seen = new Set<ts.Node>()): Origin | undefined => {
     if (!input || seen.has(input)) return undefined;
     seen.add(input);
-    if (
-      ts.isParenthesizedExpression(input) ||
-      ts.isAsExpression(input) ||
-      ts.isNonNullExpression(input) ||
-      ts.isSatisfiesExpression(input) ||
-      ts.isAwaitExpression(input)
-    )
-      return origin(input.expression, seen);
+    const inner = unwrapped(input);
+    if (inner !== input) return origin(inner, seen);
     if (ts.isPropertyAccessExpression(input) || ts.isElementAccessExpression(input)) {
       const owner = origin(input.expression, seen);
       const name = ts.isPropertyAccessExpression(input)
@@ -530,15 +524,20 @@ const group: CensusGroup = {
         )
       );
     const parts = new Map(table.parts.map((part) => [part.part, part]));
+    const urgencyPart = parts.get("urgency");
+    const labelsPart = parts.get("labels");
     const owner = new Map(
       table.parts.flatMap((part) => part.files.map((file) => [moduleKey(file), part.part] as const))
     );
     const origin = bindingReader(sources, new Set(owner.keys()));
     const viewFiles = new Map(
-      table.views.map((view) => [
-        view.view,
-        [...sources.keys()].filter((file) => view.files.some((pattern) => matches(file, pattern))),
-      ])
+      table.views.map((view) => {
+        const patterns = view.files.map(glob);
+        return [
+          view.view,
+          [...sources.keys()].filter((file) => patterns.some((pattern) => pattern.test(file))),
+        ];
+      })
     );
     const allViewFiles = new Set([...viewFiles.values()].flat());
     const hits: CensusHit[] = [];
@@ -557,7 +556,7 @@ const group: CensusGroup = {
     for (const [file, source] of sources) {
       edges.set(file, [
         ...new Set(
-          parsedImports(file, source.text).flatMap(({ specifier }) => {
+          importsOf(source, false).flatMap(({ specifier }) => {
             const key = resolved(file, specifier);
             const target = byModule.get(key) ?? byModule.get(`${key}/index`);
             return target ? [target] : [];
@@ -603,11 +602,10 @@ const group: CensusGroup = {
             binding = origin(site);
           }
           raw(site, binding);
-          const urgency = parts.get("urgency");
           const privateName = binding?.name ?? node.text;
           if (
-            urgency?.privateNames?.includes(privateName) &&
-            !urgency.files.includes(file) &&
+            urgencyPart?.privateNames?.includes(privateName) &&
+            !urgencyPart.files.includes(file) &&
             (!binding || owner.get(binding.module) !== "urgency")
           )
             add(file, node, "outside-the-set", "urgency", `private map ${privateName}`);
@@ -746,8 +744,8 @@ const group: CensusGroup = {
             ts.isPropertyAccessExpression(node.expression) &&
             node.expression.name.text === "map" &&
             labelsArray(node.expression.expression) &&
-            !parts.get("labels")?.files.includes(file) &&
-            parts.get("labels")?.drawing?.includes("labels-map")
+            !labelsPart?.files.includes(file) &&
+            labelsPart?.drawing?.includes("labels-map")
           ) {
             const callback = node.arguments[0];
             if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))) {
@@ -782,7 +780,8 @@ const group: CensusGroup = {
           (ts.isPropertySignature(node) || ts.isPropertyDeclaration(node)) &&
           node.name &&
           (literal(node.name) || node.name.getText()) === "chipClassName" &&
-          !parts.get("labels")?.files.includes(file)
+          !labelsPart?.files.includes(file) &&
+          labelsPart?.drawing?.includes("chip-shape")
         )
           add(file, node, "outside-the-set", "labels", "restored chipClassName property");
         if (
@@ -941,12 +940,14 @@ const group: CensusGroup = {
       let valid = true;
       const matchesOf: ts.Node[] = [];
       for (const element of exception.elements) {
+        const kind = ts.SyntaxKind[element.kind as keyof typeof ts.SyntaxKind];
+        const text = normal(element.text);
         const matches: ts.Node[] = [];
         if (source)
           walk(source, (node) => {
             if (
-              ts.SyntaxKind[node.kind] === element.kind &&
-              normal(node.getText(source)) === normal(element.text) &&
+              node.kind === kind &&
+              normal(node.getText(source)) === text &&
               (!element.within || within(node, element.within))
             )
               matches.push(node);

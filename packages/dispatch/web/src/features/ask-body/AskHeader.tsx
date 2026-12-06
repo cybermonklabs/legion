@@ -2,7 +2,12 @@ import { type ReactNode, useContext, useState } from "react";
 
 import type { Ask, AskResolution, AskUrgency } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
-import { hasUrgencyNotch, UrgencyBlockPill, UrgencyNotch } from "../../components/list/urgency";
+import {
+  BLOCK_PILL_CLASS,
+  hasUrgencyNotch,
+  UrgencyBlockPill,
+  UrgencyNotch,
+} from "../../components/list/urgency";
 import { Dot } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
@@ -87,8 +92,6 @@ export interface AskHeaderProps {
    *  block's `Copied from`. */
   trailing?: ReactNode;
 }
-
-const PILL_CLASS = "rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide uppercase";
 
 /**
  * Each colour the header draws inside `NoTooltips` (`components/tooltips.tsx`), the new issue
@@ -250,7 +253,7 @@ function askHeaderFacts(
 
   const urgencyPill =
     block === undefined ? null : block.malformed ? (
-      <span className={`${PILL_CLASS} ${badgeBlocking.bg} ${badgeBlocking.text}`}>
+      <span className={`${BLOCK_PILL_CLASS} ${badgeBlocking.bg} ${badgeBlocking.text}`}>
         {ASK_LINE_WORDS.malformed}
       </span>
     ) : (

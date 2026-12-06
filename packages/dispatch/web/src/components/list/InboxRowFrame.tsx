@@ -20,6 +20,9 @@ import { UrgencyBadge } from "./urgency";
  *  included, the click is the row's and selects it. */
 const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
 
+/** The age's classes in either form: the row head's flex item, in the muted words. */
+const AGE_CLASS = `shrink-0 text-xs ${textMutedOnSurfaceMuted}`;
+
 /** The `<li>` both layouts sit in: where the row is, what the reader's hand does to it, and the
  *  marks the selected row carries. Only the short row is selectable, so only it is ever drawn
  *  as the selected one. */
@@ -179,9 +182,9 @@ export function ShortRowFrame({
           {kind}
           {title}
           {age === "compact" ? (
-            <CompactAge at={at} className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`} />
+            <CompactAge at={at} className={AGE_CLASS} />
           ) : (
-            <Timestamp at={at} className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`} />
+            <Timestamp at={at} className={AGE_CLASS} />
           )}
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 pl-6">

@@ -1559,12 +1559,15 @@ test("the priorities' trigger has the height of its siblings in Details", async 
   }
 });
 
+/** The Details chip shape (`EditorLabels`'s `chip="details"`), in the page's label chip colours on
+ *  every surface: the end of the class each Details chip below draws. */
+const DETAILS_CHIP =
+  "rounded-md border px-[7px] text-xs leading-[18px] font-medium border-page-hair bg-page-pane text-page-muted";
+
 // The Details chip shape keeps only the prefix that holds a chip on its line. It acts on every
 // surface; without it the labels keep `main`'s strings. Inside `NoTooltips` the prefix also
 // breaks a long label rather than keeping it whole.
 test("the Details chip shape replaces the chip's class and lets labels wrap", async () => {
-  const given =
-    "rounded-md border px-[7px] text-xs leading-[18px] font-medium border-page-hair bg-page-pane text-page-muted";
   // Today's chip wraps a long label inside its box (INFRA-5200), as the new page's does.
   const mainChip =
     "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary";
@@ -1593,8 +1596,8 @@ test("the Details chip shape replaces the chip's class and lets labels wrap", as
         const chip = within(rail).getByText(label);
         expect(chip.getAttribute("class")).toBe(
           surface === "outside"
-            ? `inline-flex shrink-0 items-center whitespace-nowrap ${given}`
-            : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${given}`
+            ? `inline-flex shrink-0 items-center whitespace-nowrap ${DETAILS_CHIP}`
+            : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${DETAILS_CHIP}`
         );
       }
     } finally {
@@ -1620,8 +1623,6 @@ test("the Details chip shape replaces the chip's class and lets labels wrap", as
 // takes) ran past Details and widened the page at 360 px. Outside, the Details shape keeps the
 // prefix it had.
 test("inside NoTooltips a label chip wraps a long label and is never cut", () => {
-  const given =
-    "rounded-md border px-[7px] text-xs leading-[18px] font-medium border-page-hair bg-page-pane text-page-muted";
   const long = "dispatchissuepagedetailslabelwithnospace";
   expect(long).toHaveLength(40);
   expect(long).not.toMatch(/\s/u);
@@ -1662,7 +1663,7 @@ test("inside NoTooltips a label chip wraps a long label and is never cut", () =>
               class:
                 chip === undefined
                   ? mainChip
-                  : `inline-flex shrink-0 items-center whitespace-nowrap ${given}`,
+                  : `inline-flex shrink-0 items-center whitespace-nowrap ${DETAILS_CHIP}`,
             });
           }
         } finally {

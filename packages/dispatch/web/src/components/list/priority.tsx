@@ -244,7 +244,7 @@ function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNo
  * grey, and the key is the author's text in the page's ink, as the components line draws the
  * issue its set is inherited from.
  */
-export function PrioritySource({
+function PrioritySource({
   className = "",
   from,
 }: {
@@ -298,6 +298,7 @@ export function PriorityTag({ priority }: { priority: PriorityView }): ReactNode
 /** A reference preview's read-only priority: its enclosing link owns every press. */
 export function PriorityBadge({ priority }: { priority: PriorityView }): ReactNode {
   if (priority.level === null) return null;
+  const tone = priorityBadge[priority.level];
   return (
     <span
       className="inline-flex flex-wrap items-baseline"
@@ -305,7 +306,7 @@ export function PriorityBadge({ priority }: { priority: PriorityView }): ReactNo
       data-list-form="badge"
     >
       <span
-        className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold ${priorityBadge[priority.level].bg} ${priorityBadge[priority.level].text}`}
+        className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold ${tone.bg} ${tone.text}`}
       >
         P{priority.level}
       </span>

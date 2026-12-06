@@ -146,19 +146,20 @@ function itemKindLabel(kind: string): string {
   return known === undefined ? kind : kindLabel(known);
 }
 
+/** The standing's box in either form: it shrinks, and breaks a long word anywhere. */
+const STANDING_CLASS = "min-w-0 [overflow-wrap:anywhere]";
+
 /** Where a suggestion's owner stands: an issue's lifecycle status, a document's `project/slug`.
  *  `SearchOwner` is one flat shape whose issue fields are absent on a document and the other way
  *  round, so each is read where it is and an owner carrying neither reads as nothing. */
 function ownerStanding(owner: SearchOwner): ReactNode {
   const status = owner.status;
   if (status !== undefined) {
-    return (
-      <StatusWord className="min-w-0 [overflow-wrap:anywhere]" status={status} wording="plain" />
-    );
+    return <StatusWord className={STANDING_CLASS} status={status} wording="plain" />;
   }
   const { project, slug } = owner;
   return (
-    <span className="min-w-0 [overflow-wrap:anywhere]">
+    <span className={STANDING_CLASS}>
       {project === undefined || slug === undefined ? "" : `${project}/${slug}`}
     </span>
   );
