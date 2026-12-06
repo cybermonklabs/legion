@@ -45,7 +45,7 @@ An empty display formula uses two fence lines with no blank body line, including
 An erased inline formula has no Markdown spelling: writers omit it, and the editor removes it when the caret leaves.
 Stored `code_block(language=math)` keeps its code-fence spelling, so mixed documents retain both node kinds through saves.
 Reference decoration leaves formula source untouched, and streamed prose retains unchanged formula previews.
-CLI replacements inside a display formula write literal source, not Markdown.
+CLI replacements inside an inline or a display formula write literal source, not Markdown.
 Links, strong, emphasis and strikethrough applied to an editor selection cover its inline formulas too; raw formula text stays unmarked.
 The collaborative binding stores surrounding marks only on `math_inline` elements, leaving existing inline leaves unchanged.
 Indented display fences and tight list items follow the browser parser's fenced-block rules.

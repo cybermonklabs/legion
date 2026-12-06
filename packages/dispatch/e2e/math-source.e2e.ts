@@ -5,9 +5,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-import { createIssue, createProject, getArtifactText } from "./api";
+import { createIssue, createProject, getArtifactText, listComments } from "./api";
 import { runDispatch } from "./dispatch-cli";
-import { documentEditor, openSpec, placeCaret, selectTextIn } from "./editor";
+import { documentEditor, markSpan, openSpec, placeCaret, selectTextIn } from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -26,6 +26,8 @@ interface ServedEditorView {
   dispatch(tr: unknown): void;
 }
 const source = "e^{i\\pi} + 1 = 0";
+/** `source` once the first row's `dispatch doc-edit` has replaced the `i\pi` inside it. */
+const editedSource = "e^{i\\theta} + 1 = 0";
 const marked = "[see $x_{linked}$ now](https://example.com/a) and **strong $y_{bold}$**.";
 
 test.skip(process.env.DISPATCH_TEST_CREATE_STAGED !== "1", "requires the staged math server");
@@ -101,9 +103,25 @@ test("prose edits keep formula bytes and math source edits reach a second browse
     await expect(
       documentEditor(second).locator('[data-math="block"]').first().locator("annotation")
     ).toHaveText("\\sum_{i=1}^{n} a_i + \\text{CORE-1} + \\$5");
+    // A replace whose find lies inside an inline formula's source is taken too: it edits that
+    // source literally, as the display replace above does, and reaches the second browser.
+    const inlineEdit = await runDispatch(
+      [
+        "doc-edit",
+        "--issue",
+        issue.key,
+        "--artifact",
+        "spec",
+        "--ops-json",
+        JSON.stringify([{ op: "replace", find: "i\\pi", with: "i\\theta" }]),
+      ],
+      home
+    );
+    expect(inlineEdit.code, inlineEdit.stdout + inlineEdit.stderr).toBe(0);
+    await expect(peer.locator("annotation")).toHaveText(`${editedSource}+z_2`);
     const expected = initial
       .replace("Math forms begin.", "Math forms begin. Adjacent prose.")
-      .replace(`$${source}$`, `$${source}+z_2$`)
+      .replace(`$${source}$`, `$${editedSource}+z_2$`)
       .replace("\\sum_{i=1}^{n} a_i", "\\sum_{i=1}^{n} a_i + \\text{CORE-1} + \\$5");
     await expect
       .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
@@ -112,7 +130,7 @@ test("prose edits keep formula bytes and math source edits reach a second browse
     expect(read.code, read.stdout + read.stderr).toBe(0);
     expect(read.stdout.startsWith(expected)).toBe(true);
     await testInfo.attach("stored-math-cli.txt", {
-      body: edit.stdout + edit.stderr + read.stdout + read.stderr,
+      body: [edit, inlineEdit, read].map((run) => run.stdout + run.stderr).join(""),
       contentType: "text/plain",
     });
     const linked = documentEditor(first).locator('a[href="https://example.com/a"]');
@@ -174,10 +192,10 @@ test("prose edits keep formula bytes and math source edits reach a second browse
     // Erasing source is a real edit, not a Markdown replacement of the surrounding paragraph.
     const inlineSource = math.locator("[data-math-source]");
     await math.locator("[data-math-preview]").click();
-    await selectTextIn(first, inlineSource, `${source}+z_2`);
+    await selectTextIn(first, inlineSource, `${editedSource}+z_2`);
     await first.keyboard.press("Backspace");
     await expect(inlineSource).toHaveText("");
-    saved = saved.replace(`$${source}+z_2$`, "");
+    saved = saved.replace(`$${editedSource}+z_2$`, "");
     await expect
       .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
       .toBe(saved);
@@ -209,6 +227,69 @@ test("prose edits keep formula bytes and math source edits reach a second browse
   } finally {
     await alice.close();
     await bob.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// A comment whose quote lies inside an inline formula's source is refused in words that name the
+// formula (the route answers it 400 INVALID_ANCHOR) and stores nothing; one whose quote holds the
+// formula's whole source and the words beside it is taken, quotes that source, and the editor
+// draws its mark around the formula.
+// SLOW(>=2s): two runs of the actual CLI, each a Bun process of its own, and a spec that draws math.
+test("a comment quote inside an inline formula is refused naming it, and one holding it whole is taken", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Math anchors", spec: forms.markdown });
+  const home = mkdtempSync(join(tmpdir(), "math-anchor-cli-"));
+  const transcript: string[] = [];
+  const comment = async (quote: string) => {
+    const args = [
+      "comment",
+      "--issue",
+      issue.key,
+      "--artifact",
+      "spec",
+      "--quote",
+      quote,
+      "--body",
+      "Why this form?",
+    ];
+    const answer = await runDispatch(args, home);
+    transcript.push(
+      `dispatch ${args.join(" ")}\n${answer.stdout}${answer.stderr}\nexit ${answer.code}\n`
+    );
+    return answer;
+  };
+  const alice = await asUser(browser, "alice");
+  try {
+    const inside = "i\\pi";
+    const refused = await comment(inside);
+    expect(refused.code, refused.stdout + refused.stderr).toBe(1);
+    // The CLI prints the route's code and words, which quote the quote and the formula with Go's
+    // %q; that writes these two as JSON does.
+    expect(refused.stdout + refused.stderr).toContain(
+      `INVALID_ANCHOR: anchor quote ${JSON.stringify(inside)}: mark "proofComment" is not ` +
+        `allowed inside the source of the inline formula ${JSON.stringify(source)}`
+    );
+    const whole = `Inline ${source} remains`;
+    const taken = await comment(whole);
+    expect(taken.code, taken.stdout + taken.stderr).toBe(0);
+    const comments = await listComments(issue.key);
+    expect(comments.map((stored) => stored.anchor?.quote)).toEqual([whole]);
+    const page = await alice.newPage();
+    await openSpec(page, issue.key, "Math forms begin.");
+    const formula = markSpan(page, comments[0]?.anchor?.mark_id ?? "").locator(
+      '[data-math="inline"]'
+    );
+    await expect(formula).toHaveCount(1);
+    await expect(formula.locator("annotation")).toHaveText(source);
+  } finally {
+    await testInfo.attach("math-anchor-cli.txt", {
+      body: transcript.join("\n"),
+      contentType: "text/plain",
+    });
+    await alice.close();
     rmSync(home, { recursive: true, force: true });
   }
 });

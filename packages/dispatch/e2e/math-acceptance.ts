@@ -42,8 +42,19 @@
  * base byte for byte.
  * The check also uploads the accepted canonical spelling, compares the stored text and all four
  * surfaces' drawn paragraphs and code, and proves that neither dashboard fetches KaTeX.
+ * On this change's server alone it then rebuilds documents with no test setting
+ * (`e2e/math-rebuild.e2e.ts`): one whose latest version holds both math nodes and carries a
+ * `renderer_version` above this change's, as a newer build writes it, and whose stored history
+ * does not load, comes back through `POST /api/v1/artifacts/{id}/rebuild` with both formulas as
+ * math nodes in the editor; a word changed beside each formula there saves, and `dispatch
+ * doc-read` reads the changed words and each formula byte for byte; one whose latest version this
+ * change wrote holding `$x$` comes back with `$x$` as text.
  * The source check uses both ordinary and staged dashboards against a staged server, edits
  * existing math, checks a second browser and reads the saved document through `dispatch doc-read`.
+ * It also replaces text inside an inline formula's source and inside a display formula's source
+ * with `dispatch doc-edit`, and comments through `dispatch comment` with a quote inside an inline
+ * formula's source, which is refused in words that name the formula, and with a quote holding the
+ * whole formula and the words beside it, which is taken with that quote.
  * It also erases inline and display source, applies selection formatting, and types new formulas
  * only on the staged dashboard.
  * It also moves the caret into a formula with an arrow key from either edge, types a letter, and
@@ -97,7 +108,7 @@ import { dropDatabase, sqlAt } from "./psql";
 
 const mode = process.argv[2] ?? "";
 const specs: Record<string, string[]> = {
-  ordinary: ["math-unchanged.e2e.ts"],
+  ordinary: ["math-unchanged.e2e.ts", "math-rebuild.e2e.ts"],
   source: [
     "math-reference-link.e2e.ts",
     "math-source.e2e.ts",
@@ -106,6 +117,9 @@ const specs: Record<string, string[]> = {
   ],
   staged: ["math-render.e2e.ts", "math-load.e2e.ts", "math-box.e2e.ts"],
 };
+/** The specs the merge base's variant skips: the rebuild of math is this change's alone, with no
+ *  base reading of it to compare. */
+const headOnly: Record<string, true> = { "math-rebuild.e2e.ts": true };
 if (specs[mode] === undefined)
   throw new Error("usage: bun e2e/math-acceptance.ts ordinary|source|staged");
 const server = process.env.LEGION_TEST_PG_DSN;
@@ -160,7 +174,7 @@ try {
     }
     await sqlAt(server, [`create database ${database}`]);
     try {
-      for (const spec of specs[mode]) {
+      for (const spec of specs[mode].filter((name) => variant !== "base" || !headOnly[name])) {
         const child = spawn(
           "bunx",
           [

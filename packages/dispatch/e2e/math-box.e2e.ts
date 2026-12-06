@@ -246,6 +246,8 @@ async function readFormula(
     unclipped = await screenshot(page, region);
     await unclip(preview, display, false);
     const again = await screenshot(page, region);
+    // This compares two screenshots already taken, which the page only decodes, so nothing the
+    // page does now can change the count; a page that moved between them is retaken here.
     const moved = await differing(page, shown, again);
     if (moved.count === 0) break;
     if (attempt === 3) {
@@ -267,17 +269,23 @@ async function readFormula(
   }
   const drawn = await differing(page, shown, hidden, regionBoxes);
   const cut = await differing(page, shown, unclipped);
-  const escaped =
-    formula.escapes && !display
-      ? (await differing(page, unclipped, hidden, regionBoxes)).outside
-      : undefined;
+  let escaped: Outside | undefined;
+  if (formula.escapes && !display) {
+    // This compares two screenshots already taken, which the page only decodes, so nothing the
+    // page does now can change what it finds outside the boxes.
+    escaped = (await differing(page, unclipped, hidden, regionBoxes)).outside;
+  }
   const names = Object.keys(neighbours);
   const handles: ElementHandle<Node>[] = [];
   for (const name of names) {
+    // elementHandle waits until the neighbour is attached and throws once its timeout passes, so
+    // null is only its declared type here, never a state of the page this branch chooses.
     const handle = await neighbours[name].elementHandle();
     if (handle === null) throw new Error(`no ${name} neighbour`);
     handles.push(handle);
   }
+  // The formula was ready before its screenshots, and a retake matched them, so its layout has
+  // settled; whether baselineDelta is set follows the `inline` argument alone, not the page.
   const inPage = await preview.evaluate(
     (element, { boxes, handles, inline }) => {
       // Every element the formula draws, cut by each clip above it: an ancestor's overflow, and
