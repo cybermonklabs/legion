@@ -19,6 +19,9 @@ import { keyboardIssueInventory } from "./inventory/keyboard-issue";
 import { keyboardPaletteInventory } from "./inventory/keyboard-palette";
 import { layoutInventory } from "./inventory/layout";
 import { layoutMeasureInventory } from "./inventory/layout-measure";
+import { layoutRuleAgentViewsInventory } from "./inventory/layout-rule-agent-views";
+import { layoutRuleBroadcastsInventory } from "./inventory/layout-rule-broadcasts";
+import { layoutRuleIssuesInventory } from "./inventory/layout-rule-issues";
 import { layoutStressInventory } from "./inventory/layout-stress";
 import { layoutStressGithubInventory } from "./inventory/layout-stress-github";
 import { layoutStressIssueInventory } from "./inventory/layout-stress-issue";
@@ -84,6 +87,9 @@ export const inventory: readonly InventoryEntry[] = [
   ...layoutStressIssueInventory,
   ...layoutStressIssueTabsInventory,
   ...layoutStressGithubInventory,
+  ...layoutRuleIssuesInventory,
+  ...layoutRuleAgentViewsInventory,
+  ...layoutRuleBroadcastsInventory,
 ];
 
 function buildInventoryIndex(

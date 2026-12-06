@@ -13,7 +13,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { defineBuilder, defineBytesBuilder } from "../stub/answers/answer";
+import { defineBuilder } from "../stub/answers/answer";
+import { artifactPictureVersion } from "../stub/answers/builders/artifacts";
 import {
   compareAnswer,
   failLine,
@@ -178,16 +179,6 @@ const daemon = defineBuilder(
     status: 200,
   },
   null
-);
-
-const picture = defineBytesBuilder(
-  {
-    name: "artifactVersionBytes",
-    route: "/api/v1/artifacts/{id}/versions/{number}",
-    method: "GET",
-    status: 200,
-  },
-  { contentType: "image/png", base64: captured("picture").response.base64 ?? "" }
 );
 
 describe("the captured server answers", () => {
@@ -416,12 +407,16 @@ describe("the value comparison (plan section 5)", () => {
     };
     const server = serverAnswer("picture");
     expect(server.body.length).toBe(70);
-    expect(compareAnswer(picture(), bytesOnly, server)).toEqual([]);
+    expect(compareAnswer(artifactPictureVersion(), bytesOnly, server)).toEqual([]);
 
     const changed = Uint8Array.from(server.body);
     changed[33] = (changed[33] ?? 0) ^ 0xff;
     expect(
-      compareAnswer(picture({ base64: btoa(String.fromCharCode(...changed)) }), bytesOnly, server)
+      compareAnswer(
+        artifactPictureVersion({ base64: btoa(String.fromCharCode(...changed)) }),
+        bytesOnly,
+        server
+      )
     ).toEqual([
       {
         route: "GET /api/v1/artifacts/{id}/versions/{number}",
@@ -432,7 +427,11 @@ describe("the value comparison (plan section 5)", () => {
     ]);
     const shorter = server.body.slice(0, 69);
     expect(
-      compareAnswer(picture({ base64: btoa(String.fromCharCode(...shorter)) }), bytesOnly, server)
+      compareAnswer(
+        artifactPictureVersion({ base64: btoa(String.fromCharCode(...shorter)) }),
+        bytesOnly,
+        server
+      )
     ).toEqual([
       {
         route: "GET /api/v1/artifacts/{id}/versions/{number}",
@@ -441,7 +440,9 @@ describe("the value comparison (plan section 5)", () => {
         got: "70 bytes",
       },
     ]);
-    expect(compareAnswer(picture({ contentType: "image/jpeg" }), bytesOnly, server)).toEqual([
+    expect(
+      compareAnswer(artifactPictureVersion({ contentType: "image/jpeg" }), bytesOnly, server)
+    ).toEqual([
       {
         route: "GET /api/v1/artifacts/{id}/versions/{number}",
         pointer: "content-type",

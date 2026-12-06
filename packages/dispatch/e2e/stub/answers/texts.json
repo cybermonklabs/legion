@@ -1365,5 +1365,15 @@
     "name": "issue-header-layout-decision-paragraph",
     "markdown": "Chosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-{{specCore1Block1}}.",
     "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-rule-requirements",
+    "markdown": "# What the review layers open\n\n:::requirement{#r1}\nEvery route of the router is reviewed, or excluded with a reason.\n:::\n\n:::requirement{#r2}\nA page is read once it is drawn, never as a loading skeleton.\n:::\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-rule-broadcast-reply",
+    "markdown": "Standing down; build is green.",
+    "reading": "DisplayBody"
   }
 ]

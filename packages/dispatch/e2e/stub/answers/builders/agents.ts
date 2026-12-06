@@ -45,3 +45,32 @@ export const agentMessages = defineTextBuilder(
   },
   []
 );
+
+/** The reader's broadcasts, none by default. */
+export const broadcasts = defineTextBuilder(
+  {
+    name: "broadcasts",
+    route: "/api/v1/broadcasts",
+    method: "GET",
+    status: 200,
+  },
+  []
+);
+
+/** One broadcast and its recipients' message threads. */
+export const broadcast = defineTextBuilder(
+  {
+    name: "broadcast",
+    route: "/api/v1/broadcasts/{id}",
+    method: "GET",
+    status: 200,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000601",
+    author: { kind: "user", id: "alice", proven: true },
+    body: "",
+    delivery: "steer",
+    created_at: "2026-01-01T00:00:00Z",
+    recipients: [],
+  }
+);

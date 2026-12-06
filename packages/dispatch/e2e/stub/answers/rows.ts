@@ -21,6 +21,7 @@ import { keyboardIssueRows } from "./rows/keyboard-issue";
 import { keyboardPaletteRows } from "./rows/keyboard-palette";
 import { layoutRows } from "./rows/layout";
 import { layoutMeasureRows } from "./rows/layout-measure";
+import { layoutRuleRows } from "./rows/layout-rule";
 import { leafMarksRows } from "./rows/leaf-marks";
 import { machinesRows } from "./rows/machines";
 import { navRows } from "./rows/nav";
@@ -78,6 +79,7 @@ export const rows: readonly RowSpec[] = [
   ...layoutMeasureRows,
   ...issueHeaderLayoutRows,
   ...inboxApprovalLayoutRows,
+  ...layoutRuleRows,
 ];
 
 /** Lookup key for one row by spec file basename and exact test title. */

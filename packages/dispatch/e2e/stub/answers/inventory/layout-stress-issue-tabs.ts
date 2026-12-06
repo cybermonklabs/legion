@@ -250,7 +250,7 @@ const TOKENS: Readonly<Record<string, string>> = {
   verificationCore1Block6: "6944cf168102e0d7f5105085948963501dc357e679ee1b79e81b5577f8d6b858",
 };
 
-const blocksOf = (ids: IdMap, slug: keyof typeof BLOCKS): Block[] =>
+export const blocksOf = (ids: IdMap, slug: keyof typeof BLOCKS): Block[] =>
   BLOCKS[slug].map(([name, type, from, to, attributes]) => ({
     id: ids[name] ?? name,
     type,
@@ -279,7 +279,7 @@ function blocksEntry(slug: "spec" | "plan" | "verification", idName: string) {
 }
 
 /** Each document's text as the page reads it (`Dispatch-Asks: 1`), at its latest version. */
-const textOf = (ids: IdMap) => ({
+export const textOf = (ids: IdMap) => ({
   spec: artifactText({
     ...withAskBlock(textWithTree("markdown", "issue-header-layout-spec-text"), ids),
     asks: [{ block_id: ids.specCore1Block2 ?? "", state: "open" as const }],

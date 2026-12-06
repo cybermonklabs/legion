@@ -1,5 +1,6 @@
 /** Builders for documents: an artifact, its blocks and its text, and the reader's read mark. */
-import { defineBuilder, defineTextBuilder } from "../answer";
+import { ONE_PIXEL_PNG } from "../../../one-pixel-png";
+import { defineBuilder, defineBytesBuilder, defineTextBuilder } from "../answer";
 import { emptyTextField } from "../trees";
 
 /** `GET /api/v1/artifacts/{id}`: by default an issue's empty spec at its first version. */
@@ -34,6 +35,29 @@ export const artifact = defineBuilder(
     ],
     approval: { state: "draft", latest_version: 1 },
   }
+);
+
+/** An agent's artifact, addressed by the session and slug rather than its artifact id. */
+export const agentArtifact = defineBuilder(
+  {
+    name: "agentArtifact",
+    route: "/api/v1/agents/{session_id}/artifacts/{slug}",
+    method: "GET",
+    status: 200,
+  },
+  artifact().body
+);
+
+/** A picture's version download: the PNG the harness uploads through `uploadAgentPicture`.
+ *  Its bytes, not a JSON description of them, are compared with the server's download. */
+export const artifactPictureVersion = defineBytesBuilder(
+  {
+    name: "artifactPictureVersion",
+    route: "/api/v1/artifacts/{id}/versions/{number}",
+    method: "GET",
+    status: 200,
+  },
+  { contentType: "image/png", base64: ONE_PIXEL_PNG }
 );
 
 export const artifactBlocks = defineBuilder(
