@@ -649,6 +649,7 @@ jobs:
         run: |
           .github/scripts/harness-pool.sh start .github/scripts/ci-scope.test.sh .github/scripts/ci-scope.test.sh
           .github/scripts/harness-pool.sh start .github/scripts/ci-pull-request-runs.test.sh .github/scripts/ci-pull-request-runs.test.sh
+          .github/scripts/harness-pool.sh start .github/scripts/ci-replacement.test.sh .github/scripts/ci-replacement.test.sh
 
       # After setup-go, which installs the Go packages/daemon/go.mod pins; go.work and
       # packages/envoy/go.work pin the same version, so the check switches no toolchain in either

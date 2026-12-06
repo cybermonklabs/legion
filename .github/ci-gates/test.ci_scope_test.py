@@ -17,6 +17,11 @@ GATE = harness("ci_scope_test", "Test the dispatch selector and the pull request
     (f"{SCRIPTS}/ci-pull-request-runs.test.sh", "the step's second harness, which sources test-lib.sh too"),
     (f"{SCRIPTS}/testdata/ci-pull-request-runs/**", "the event payloads and the runs, jobs, compare and cancel "
                                                     "answers both harnesses serve"),
-    (f"{SCRIPTS}/testdata/ci-replacement/gh", "the stand-in gh the second harness puts first on PATH, which hands "
-                                              "every other call to the first's"),
+    (f"{SCRIPTS}/testdata/ci-replacement/**", "the stand-in gh the second and third harnesses put first on PATH, "
+                                               "which hands every other call to the first's, the stand-in "
+                                               "classifier and the replaced run's answers the third serves"),
+    (f"{SCRIPTS}/ci-scope-outputs.sh", "ci-scope.sh and ci-replacement.sh write their outputs and refusals with it"),
+    (f"{SCRIPTS}/ci-replacement.sh", "ci-scope.sh hands a dispatch that names replaces-run or attempt to it, and the "
+                                     "step's third harness tests it"),
+    (f"{SCRIPTS}/ci-replacement.test.sh", "the step's third harness, which sources test-lib.sh too"),
 ])

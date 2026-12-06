@@ -1269,10 +1269,14 @@ VERDICTS_VALUE = (f"${{{{ steps.{SCOPE_STEP_ID}.outputs.every_job && '{{}}' || "
 # '"<job>"')`) and the verdict read; refusal, why a request was refused, which the verdict reads;
 # and SAME_HEAD_OUTPUT, the run whose work a pull_request run found at its head
 # (ci-pull-request-runs.sh same-head), which the skip term `!needs.changes.outputs.same_head_run`
-# of lint, priority-conflicts and the verdict job's reconcile step and the verdict read. None is a
-# filter's verdict, so no condition that tests one gates on a filter (gated_filters), and the
-# changes job must hand each on.
+# of lint, priority-conflicts and the verdict job's reconcile step and the verdict read; and
+# GROUP_BASE_OUTPUT and GROUP_EVENT_BASE_OUTPUT, the two bases the merge queue's replacement run
+# reads from its group's record (ci-replacement.sh), which the merge-group terms of rule 30 and the
+# base fallbacks read. None is a filter's verdict, so no condition that tests one gates on a filter
+# (gated_filters), and the changes job must hand each on.
 SAME_HEAD_OUTPUT = "same_head_run"
+GROUP_BASE_OUTPUT = "merge_group_base"
+GROUP_EVENT_BASE_OUTPUT = "merge_group_event_base"
 REQUEST_OUTPUTS = {
     "requested_jobs": (f"${{{{ steps.{SCOPE_STEP_ID}.outputs.requested_jobs }}}}",
                        "the closure of an accepted request, which each job's dispatch term and the verdict read, "
@@ -1283,6 +1287,13 @@ REQUEST_OUTPUTS = {
                        "the run whose work a pull_request run found at its head, which the skip term of lint, "
                        "priority-conflicts and the verdict job's reconcile step and the verdict read, empty "
                        "on every other run"),
+    GROUP_BASE_OUTPUT: (f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{GROUP_BASE_OUTPUT} }}}}",
+                        "the base_sha of the merge-group record a replacement run reads, which marks the run as "
+                        "merge-group work and which the merge-group terms and the base fallbacks read, empty on "
+                        "every other run"),
+    GROUP_EVENT_BASE_OUTPUT: (f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{GROUP_EVENT_BASE_OUTPUT} }}}}",
+                              "the event_base_sha of that record, the merge_group event's base, which "
+                              "priority-conflicts reads on a replacement run, empty on every other run"),
 }
 
 
@@ -4413,6 +4424,9 @@ def check() -> int:
     # Rule 29: a job a request may name starts on a request of it and on no other dispatch, and
     # every other job is skipped on every dispatch.
     rules.check_request_conditions(document, problems)
+    # Rule 30: a judged job or step that runs only on a merge group, and a read of the group's base,
+    # admits the merge queue's replacement run.
+    rules.check_merge_group_terms(documents, problems)
     rules.check_cache_round_trip(documents, problems)
     rules.check_race_fill_packages(data.RACE_FILLS, problems)
     rules.check_race_fill_scripts(data.RACE_FILL_SCRIPTS, problems)

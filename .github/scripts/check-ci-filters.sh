@@ -79,8 +79,9 @@
 #      test of the scope step's two request outputs, requested_jobs and refusal, which a job's
 #      dispatch term reads (`!needs.changes.outputs.requested_jobs ||
 #      contains(needs.changes.outputs.requested_jobs, '"<job>"')`), or of its same_head_run, which
-#      the skip term reads (`!needs.changes.outputs.same_head_run`): none carries a filter's
-#      verdict, as ref_is_main carries none,
+#      the skip term reads (`!needs.changes.outputs.same_head_run`), or of the replacement run's
+#      two bases, merge_group_base and merge_group_event_base, which rule 30's terms read: none
+#      carries a filter's verdict, as ref_is_main carries none,
 #   4. a run: line of a job of ci.yaml, or of a job of a workflow ci.yaml calls - which is where
 #      such a job's steps are - that starts a go command (test, vet, build, run, list, install,
 #      generate) no Run of a gate on that job claims and no exact entry's step holds, or a
@@ -365,9 +366,12 @@
 #      }}` and refusal `${{ steps.scope.outputs.refusal }}`, the scope step's values alone, which the
 #      job must hand on, since each job's dispatch term and the verdict read them; and same_head_run
 #      `${{ steps.scope.outputs.same_head_run }}`, its value alone too, which the skip term of lint,
-#      priority-conflicts and the verdict job's reconcile step and the verdict read (ref_is_main is
-#      rule 7's). The one name no filter holds that an output may read is the paths
-#      filter's own `changes`, the list of the filters that matched, in the output
+#      priority-conflicts and the verdict job's reconcile step and the verdict read; and
+#      merge_group_base `${{ steps.scope.outputs.merge_group_base }}` and merge_group_event_base
+#      `${{ steps.scope.outputs.merge_group_event_base }}`, the replacement run's two recorded
+#      bases, its values alone too, which rule 30's terms, the base fallbacks and priority-conflicts
+#      read (ref_is_main is rule 7's). The one name no filter holds that an output may read is the
+#      paths filter's own `changes`, the list of the filters that matched, in the output
 #      matched_filters alone, which must be exactly `${{ steps.scope.outputs.matched_filters ||
 #      !steps.scope.outputs.refusal && steps.generate.outputs.every_filter == 'true' && 'all' ||
 #      steps.filter.outputs.changes }}` - a list that is not `all` on a run whose filter step is
@@ -656,6 +660,18 @@
 #      lacks adds the form to the list in its own pull request. A ci.yaml whose `on:` holds neither
 #      workflow_dispatch nor workflow_call, through which a dispatched caller runs it, never runs on
 #      a dispatch, and this rule reads none of its jobs.
+#  30. a job ci-ok judges, or a step of one, in ci.yaml or a workflow its jobs call, that the merge
+#      queue's replacement run (ci-replacement.sh) would not run as its merge group's run does
+#      (ci_workflow_rules.check_merge_group_terms): a condition that runs it only on a positive
+#      `github.event_name == 'merge_group'` test without the term `|| <term> != ''`, and a read of
+#      github.event.merge_group.base_sha with no fallback `|| <term>` in the same expression,
+#      naming the job, the step and the term, which is needs.changes.outputs.merge_group_base in a
+#      job of ci.yaml, steps.scope.outputs.merge_group_base in the changes job and
+#      inputs.merge-group-base in a job of a called workflow. The rerun guard
+#      `(github.event_name != 'merge_group' || github.run_attempt == '1')` holds on a replacement
+#      and needs no term. Left out: the jobs CI_OK_EXEMPT names (ci-ok's own steps among them), the
+#      ci-ok-report action, which no workflow file holds, and the step "End this runner when the
+#      group adds the probe line" of the test job of ci-job-test.yaml, by its file, job and name.
 #
 # A branch made before the gates and the //ci: lines moved out of ci_job_reads.py keeps its old
 # RULES and GATES there, and .github/ci-filters.yaml, when it merges main: the table refuses to

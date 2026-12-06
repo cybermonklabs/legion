@@ -5,7 +5,10 @@
 # same_head_run where another run of the pull request at its head does or did its work (that
 # script's header says when; such a run starts no work job); on every other event (a merge group,
 # an approval's call) it writes nothing, and those runs, and a pull request's run with no
-# same_head_run, select through the paths filter alone.
+# same_head_run, select through the paths filter alone. A workflow_dispatch that names
+# replaces-run or attempt is the merge queue's replacement run, or one that claims to be: it hands
+# each to ci-replacement.sh before any branch below, a dispatch of main among them, and that
+# script's header says what it accepts and what an accepted one writes.
 #
 # A flag is an output of changes whose expression opens with its own scope output's term,
 # `${{ steps.scope.outputs.<name> && 'true' || ` (tool_fallback's also reads the schedule step:
@@ -64,9 +67,10 @@
 # Its environment: the step's JOB, PULL_REQUEST, HEAD_SHA, ISSUE, CHECK and TWO_BUILDS_PREVIOUS (the
 # workflow_dispatch inputs), IS_MAIN (the ref step's is_main), GH_TOKEN and STEP_TIMEOUT_MINUTES
 # (for gh-read.sh's wait), and the runner's GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA,
-# GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER and GITHUB_OUTPUT, and on a pull request its
-# GITHUB_EVENT_PATH, GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT. It reads .github/workflows/ci.yaml
-# and .github/wait-in-place-producers.yaml under its working directory.
+# GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER, GITHUB_OUTPUT and GITHUB_EVENT_PATH (a dispatch's
+# replaces-run and attempt, which it reads there alone, and a pull request's payload), and on a
+# pull request its GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT. It reads .github/workflows/ci.yaml and
+# .github/wait-in-place-producers.yaml under its working directory.
 #
 # Run from the checkout's root, as the step runs it: .github/scripts/ci-scope.sh
 # Its tests are in ci-scope.test.sh.
@@ -76,38 +80,22 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
+# put, escaped and refuse, which ci-replacement.sh writes with too.
+# shellcheck source=.github/scripts/ci-scope-outputs.sh
+source "$script_dir/ci-scope-outputs.sh"
+
+# A dispatch's inputs as its event carries them, which hold replaces-run and attempt where ci.yaml
+# declares them (the step's env: holds neither).
+if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "${GITHUB_EVENT_PATH:-}" ] &&
+  [ -n "$(jq -r '(.inputs["replaces-run"] // "") + (.inputs.attempt // "")' "$GITHUB_EVENT_PATH")" ]; then
+  exec "$script_dir/ci-replacement.sh"
+fi
 
 case $GITHUB_EVENT_NAME in
   schedule | workflow_dispatch) ;;
   pull_request) exec "$script_dir/ci-pull-request-runs.sh" same-head ;;
   *) exit 0 ;;
 esac
-
-# put <name> <value>: one output of the step, in the delimiter form.
-put() {
-  local delimiter
-  delimiter=ghadelimiter_$(< /proc/sys/kernel/random/uuid)
-  if [[ $2 == *"$delimiter"* ]]; then
-    echo "ci-scope.sh: the value of $1 holds its delimiter $delimiter" >&2
-    exit 1
-  fi
-  printf '%s<<%s\n%s\n%s\n' "$1" "$delimiter" "$2" "$delimiter" >> "$GITHUB_OUTPUT"
-}
-
-# escaped <text>: the text with `%`, CR and LF escaped, as the message of a workflow command.
-escaped() {
-  local text=${1//%/%25}
-  text=${text//$'\r'/%0D}
-  printf '%s' "${text//$'\n'/%0A}"
-}
-
-# refuse <reason>: the request is refused, and the step ends here, successfully.
-refuse() {
-  put requested_jobs '[]'
-  put refusal "$1"
-  echo "::notice title=ci request::refused: $(escaped "$1")"
-  exit 0
-}
 
 # The values a request names, as the notices print them.
 values() {

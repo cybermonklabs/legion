@@ -239,8 +239,9 @@ ask() {
 # package.json has the one workspace packages/widget, which WORKSPACES names, since rule 13 holds
 # those two lists to each other; no job here runs Bun, so that manifest is nothing the app gate
 # reads. The changes job has the scope step, every output but ref_is_main and the scope step's
-# three values (requested_jobs, refusal and same_head_run) opens with its own flag, as ci.yaml's do
-# and rule 19 requires, and the producers file is `{}`, as rule 28 asks of a tree whose jobs wait in
+# five values (requested_jobs, refusal, same_head_run, and the replacement run's two bases
+# merge_group_base and merge_group_event_base) opens with its own flag, as ci.yaml's do and rule 19
+# requires, and the producers file is `{}`, as rule 28 asks of a tree whose jobs wait in
 # place for none. Echoes the fixture root.
 fixture() {
   local root="$work/$1"
@@ -328,6 +329,8 @@ jobs:
       requested_jobs: ${{ steps.scope.outputs.requested_jobs }}
       refusal: ${{ steps.scope.outputs.refusal }}
       same_head_run: ${{ steps.scope.outputs.same_head_run }}
+      merge_group_base: ${{ steps.scope.outputs.merge_group_base }}
+      merge_group_event_base: ${{ steps.scope.outputs.merge_group_event_base }}
     steps:
       - run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"
       - uses: dorny/paths-filter@v4
@@ -9006,8 +9009,8 @@ refused_by "$root" same-head-not-true \
 # Rule 28: the producers file names, for each job, the producers its wait steps name. waits_for
 # <root> <producers> gives priority-conflicts' step, in ci.yaml's own text, the env that names them.
 waits_for() {
-  replace "$1/.github/workflows/ci.yaml" $'          GH_TOKEN: ${{ github.token }}\n        run: .github/scripts/priority-conflicts.sh' \
-    $'          GH_TOKEN: ${{ github.token }}\n          WAIT_IN_PLACE_PRODUCERS: '"$2"$'\n        run: .github/scripts/priority-conflicts.sh'
+  replace "$1/.github/workflows/ci.yaml" $'          MERGE_GROUP_BASE: ${{ needs.changes.outputs.merge_group_event_base }}\n        run: .github/scripts/priority-conflicts.sh' \
+    $'          MERGE_GROUP_BASE: ${{ needs.changes.outputs.merge_group_event_base }}\n          WAIT_IN_PLACE_PRODUCERS: '"$2"$'\n        run: .github/scripts/priority-conflicts.sh'
 }
 producers_file=.github/wait-in-place-producers.yaml
 echo "case: rule 28 passes {} beside a ci.yaml whose jobs wait in place for none"

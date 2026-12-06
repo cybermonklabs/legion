@@ -12,6 +12,14 @@
 #                          but changes, and the producers the producers file names for it, each of
 #                          those followed the same way until nothing is added. The request's
 #                          closure is $job and these.
+#   consumers($job)        the jobs a replacement of $job's work starts beside it, sorted: each job
+#                          whose `needs:` names $job, or whose entry of the producers file does,
+#                          each of those followed the same way until nothing is added, but ci-ok,
+#                          which needs every job. The replacement's requested_jobs are $job and
+#                          these.
+#   work_of($name)         the job of ci.yaml a job of a run, listed under <name>, is the work of:
+#                          the job id J for which the name is J or starts with `J / ` (a job of the
+#                          workflow J calls), or null when no job id is either.
 #   dispatch_reason($job)  why a request may not name $job, or null when it may: named_reason($job)
 #                          when it gives one. Any other job is ruled out when its `if:` admits no
 #                          workflow_dispatch, read in two forms alone, with GitHub's precedence
@@ -48,9 +56,10 @@
 #                          name outside its `if:`, in its `with:`, `env:` or steps, whether or not
 #                          some `if:` tests it too.
 #
-# Read by .github/scripts/ci-scope.sh, whose harness, ci-scope.test.sh, holds what it selects, and
-# by rule 29 of .github/scripts/check-ci-filters.sh (GRAPH_PROGRAM in ci_workflow_rules.py), so the
-# rule and the selector read one program.
+# Read by .github/scripts/ci-scope.sh and ci-replacement.sh, whose harnesses, ci-scope.test.sh
+# and ci-replacement.test.sh, hold what they select, and by rule 29 of
+# .github/scripts/check-ci-filters.sh (GRAPH_PROGRAM in ci_workflow_rules.py), so the rule and the
+# selector read one program.
 
 def _strip: sub("^\\s+"; "") | sub("\\s+$"; "");
 
@@ -64,6 +73,16 @@ def prerequisites($job):
   . as $graph
   | def grow: (. + [.[] as $member | $graph | _needs($member)[], _producers($member)[] | select(. != "changes")]) | unique;
     [$job] | until(grow == .; grow) | . - [$job];
+
+def consumers($job):
+  . as $graph
+  | def grow: . as $members
+      | (. + [$graph.workflow.jobs | keys[] | select(. != "ci-ok") | . as $other
+          | select(any($graph | _needs($other)[], _producers($other)[]; IN($members[]))) ]) | unique;
+    [$job] | until(grow == .; grow) | . - [$job];
+
+def work_of($name):
+  first(.workflow.jobs | keys[] | . as $id | select($name == $id or ($name | startswith($id + " / ")))) // null;
 
 # _split_top($operator): the input split at each $operator outside parentheses and quoted strings,
 # each part stripped.

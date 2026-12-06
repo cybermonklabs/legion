@@ -12,6 +12,8 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs and the jobs e
     (f"{SCRIPTS}/ci-job-graph.jq", "ci-scope.sh runs it for the flags, the step gates, a request's closure and its "
                                    "refusal"),
     (f"{SCRIPTS}/gh-read.sh", "ci-scope.sh sources it for its reads of the pull requests"),
+    (f"{SCRIPTS}/ci-scope-outputs.sh", "ci-scope.sh and ci-replacement.sh write their outputs with it"),
+    (f"{SCRIPTS}/ci-replacement.sh", "ci-scope.sh hands it the replacement runs the R2 cases dispatch"),
     (".github/wait-in-place-producers.yaml", "ci_router_outputs.py places it in its run root, and the inventory case "
                                              "walks each closure through it"),
     (f"{SCRIPTS}/testdata/ci-replacement/**", "the stand-in gh ci_router_outputs.py puts first on PATH, the stand-in "

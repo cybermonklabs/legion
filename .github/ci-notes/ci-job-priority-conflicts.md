@@ -20,3 +20,11 @@ arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-r
 
 The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources and the
 ci-ok-report action, so the .github cone is the whole checkout it needs.
+
+## The merge queue's replacement run
+
+`MERGE_GROUP_BASE` carries the changes job's `merge_group_event_base`, the event base the merge
+queue's replacement run reads from its group's record, and is empty on every other run. Where it
+is set, `priority-conflicts.sh` judges the run as that merge group: its queue branch is
+`GITHUB_REF` and its base that value, so the replacement checks the group's own entry as the
+group's run did (.github/ci-notes/ci-job-changes.md#a-replacement-run-and-the-merge-group-terms).

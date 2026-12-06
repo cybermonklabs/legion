@@ -21,7 +21,12 @@
 #     commit today; every commit of the range is read all the same. A commit whose subject names
 #     no pull request is refused, and so is a range that does not hold the pull request the
 #     group's branch (merge_group.head_ref) names.
-#   * any other event, a dispatched run: nothing lands from it, so it passes and reads nothing.
+#   * the merge queue's replacement run (a workflow_dispatch with MERGE_GROUP_BASE set), which
+#     reruns a merge group's work on that group's queue branch: judged as that merge group, its
+#     head_ref read from GITHUB_REF, its base_sha from MERGE_GROUP_BASE and its base branch from
+#     the queue branch's name.
+#   * any other event, another dispatched run: nothing lands from it, so it passes and reads
+#     nothing.
 #
 # What it is checked against: every open pull request labelled `priority` that is approved
 # (reviewDecision APPROVED) or in the merge queue, read through GitHub's GraphQL API, whose budget
@@ -79,6 +84,9 @@
 # Its inputs, from the step's env:
 #   GITHUB_EVENT_NAME, GITHUB_EVENT_PATH  the event and the payload Actions wrote for it.
 #   GITHUB_SHA         the run's commit: a pull request's test merge, or a merge group's head.
+#   GITHUB_REF, MERGE_GROUP_BASE  on the merge queue's replacement run: its queue branch, and the
+#                      event base its group's record gives (ci.yaml's changes output
+#                      merge_group_event_base); MERGE_GROUP_BASE is empty on every other run.
 #   GH_TOKEN           the job's github.token, with `pull-requests: read`: the label read, through
 #                      gh-read.sh's gh_read, which waits out a spent budget within the job's
 #                      JOB_TIMEOUT_MINUTES and tries twice more after any other refusal.
@@ -114,6 +122,13 @@ fail() {
 }
 
 event_name=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
+# The merge queue's replacement run, a workflow_dispatch on its group's queue branch, is judged as
+# that merge group: its ref is the group's head_ref and MERGE_GROUP_BASE the group's base.
+replacement=''
+if [ "$event_name" = workflow_dispatch ] && [ -n "${MERGE_GROUP_BASE:-}" ]; then
+  replacement=yes
+  event_name=merge_group
+fi
 if [ "$event_name" != pull_request ] && [ "$event_name" != merge_group ]; then
   echo "A $event_name run lands nothing on a branch, so it cannot land ahead of a priority pull request: nothing to check."
   exit 0
@@ -137,14 +152,21 @@ if [ "$event_name" = pull_request ]; then
   change="pull request #$number"
   remedy="merge ${target:-its base branch} into this pull request's branch and resolve the conflict there"
 else
-  head_ref=$(jq -r '.merge_group.head_ref // ""' "$event")
+  if [ -n "$replacement" ]; then
+    head_ref=${GITHUB_REF:-}
+    base=$MERGE_GROUP_BASE
+    target=${head_ref#refs/heads/gh-readonly-queue/}
+    target=${target%%/pr-*}
+  else
+    head_ref=$(jq -r '.merge_group.head_ref // ""' "$event")
+    base=$(jq -r '.merge_group.base_sha // ""' "$event")
+    target=$(jq -r '.merge_group.base_ref // "" | ltrimstr("refs/heads/")' "$event")
+  fi
   if ! [[ $head_ref =~ ^(refs/heads/)?${queue_branch}$ ]]; then
     fail "merge_group.head_ref '$head_ref' names no queued pull request (want refs/heads/gh-readonly-queue/<base>/pr-<number>-<40 hex>)"
   fi
   number=${BASH_REMATCH[2]}
-  base=$(jq -r '.merge_group.base_sha // ""' "$event")
   [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "merge_group.base_sha '$base' is no commit"
-  target=$(jq -r '.merge_group.base_ref // "" | ltrimstr("refs/heads/")' "$event")
   change="the merge group of #$number"
   remedy="merge ${target:-its base branch} into #$number's branch, resolve the conflict and queue #$number again"
 fi

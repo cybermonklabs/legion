@@ -1950,3 +1950,105 @@ def check_request_conditions(document: dict, problems: list) -> None:
                                             f"`needs.{path[0]}.result != 'skipped'`, so it starts on a dispatch "
                                             f"beside a skipped {path[0]}: rule 29 refuses it, since a job the list "
                                             f"does not reach must be skipped on every dispatch"))
+
+
+# ------------------------------------------------- the merge-group terms (rule 30)
+# The merge queue's replacement run is a workflow_dispatch that reruns a merge group's lost work
+# (.github/scripts/ci-replacement.sh), and each job and step that group's run would run must run
+# on it, with the base that run gives it. So a condition that runs a job or a step only on a
+# positive `github.event_name == 'merge_group'` test also admits a run whose changes job wrote
+# merge_group_base, and a read of github.event.merge_group.base_sha falls back to it, in the
+# spelling its place reads it in (GROUP_TERMS). The rerun guard
+# `(github.event_name != 'merge_group' || github.run_attempt == '1')` is no positive test and holds
+# on a replacement. The exceptions: a job CI_OK_EXEMPT names (outside ci-ok's accounting, it judges
+# nothing a replacement owes), ci-ok's own steps among them, the ci-ok-report action, which no
+# workflow file holds, and GROUP_TERM_PROBE, the one step of INFRA-7845 that ends its own runner on
+# a merge group, by its file, its job and its name alone.
+MERGE_GROUP_TEST = re.compile(r"github\.event_name\s*==\s*'merge_group'", re.I)
+GROUP_BASE_READ = re.compile(r"github\.event\.merge_group\.base_sha", re.I)
+# The term of each place: a job of ci.yaml reads the changes job's output, a step of changes its
+# scope step's, and a job of a workflow ci.yaml calls the input its caller fills from the output.
+GROUP_TERMS = {
+    "job": "needs.changes.outputs.merge_group_base",
+    "changes": "steps.scope.outputs.merge_group_base",
+    "called": "inputs.merge-group-base",
+}
+GROUP_TERM_PROBE = (".github/workflows/ci-job-test.yaml", "test", "End this runner when the group adds the probe line")
+
+
+def _expressions(text: str) -> list:
+    """The expressions of a value: each `${{ }}` in it, or the whole value where it holds none (a
+    bare `if:`)."""
+    found = EXPRESSION.findall(text)
+    return found if found else [text]
+
+
+def _strings(value) -> list:
+    """Every string a step or a job's value holds, at any depth."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for item in value.values() for s in _strings(item)]
+    if isinstance(value, list):
+        return [s for item in value for s in _strings(item)]
+    return []
+
+
+def _group_term_problems(file: str, where: str, holder: dict, term: str, own_if: bool, problems: list) -> None:
+    """Rule 30 for one job or step `holder` of `file`: its condition (`own_if`, a step's, or a
+    job's own) and every read of the group's base in it."""
+    condition = str(holder.get("if", "")) if own_if else ""
+    if MERGE_GROUP_TEST.search(condition) and term.lower() not in condition.lower():
+        problems.append(error(file, f"{where} runs only on a merge group (`github.event_name == 'merge_group'`) and "
+                                    f"its condition holds no term for the merge queue's replacement run: add "
+                                    f"`|| {term} != ''` beside the merge-group test, so the replacement of the "
+                                    f"group's lost work runs it as the group's run would (rule 30)"))
+    values = [condition] if own_if else []
+    values += _strings({k: v for k, v in holder.items() if k not in ("if", "steps")})
+    for value in values:
+        for expression in _expressions(value):
+            if GROUP_BASE_READ.search(expression) and term.lower() not in expression.lower():
+                problems.append(error(file, f"{where} reads github.event.merge_group.base_sha with no fallback to the "
+                                            f"replacement run's recorded base: read "
+                                            f"`github.event.merge_group.base_sha || {term}` (rule 30)"))
+                return
+
+
+def check_merge_group_terms(documents: dict, problems: list) -> None:
+    """Rule 30: in ci.yaml and each workflow its jobs call, a job ci-ok judges, or a step of one,
+    whose condition runs it only on a positive merge-group test without the replacement term, and a
+    read of github.event.merge_group.base_sha with no fallback to the recorded base, naming the job,
+    the step and the term. The exceptions are the comment's above."""
+    document = documents[WORKFLOW]
+    jobs = document.get("jobs") or {}
+    try:
+        exempt = set(json.loads(str((document.get("env") or {}).get("CI_OK_EXEMPT") or "[]")))
+    except ValueError:
+        exempt = set()
+    for job_id, job in jobs.items():
+        job = job or {}
+        if job_id in exempt:
+            continue
+        place = "changes" if job_id == "changes" else "job"
+        _group_term_problems(WORKFLOW, f"job {job_id}", job, GROUP_TERMS["job"], True, problems)
+        for step in job.get("steps") or []:
+            step = step or {}
+            _group_term_problems(WORKFLOW, f"job {job_id} step \"{step_label(step)}\"", step,
+                                 GROUP_TERMS[place], True, problems)
+    for path, callers in workflow_callers(document).items():
+        judged = [caller for caller in callers if caller not in exempt]
+        called = documents.get(path) or {}
+        for called_id, called_job in (called.get("jobs") or {}).items():
+            called_job = called_job or {}
+            owners = [owner for owner in called_job_owners(callers, str(called_id)) if owner in judged]
+            if not owners:
+                continue
+            where = f"job {owners[0]} of {WORKFLOW} (its called {path}, job {called_id})"
+            _group_term_problems(path, where, called_job, GROUP_TERMS["called"], True, problems)
+            for step in called_job.get("steps") or []:
+                step = step or {}
+                name = str(step.get("name", "")).strip()
+                if (path, str(called_id), name) == GROUP_TERM_PROBE:
+                    continue
+                _group_term_problems(path, f"{where} step \"{step_label(step)}\"", step, GROUP_TERMS["called"],
+                                     True, problems)

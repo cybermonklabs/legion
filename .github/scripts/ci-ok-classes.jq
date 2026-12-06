@@ -19,13 +19,15 @@
 # Every test of an output counts, a test that it is NOT 'true' among them: such a term skips the job
 # on a run that selects that output, where ci-ok, reading the job as selected by it or by another,
 # or as running on every change, would fail the skip (a job with such a term is CI_OK_EXEMPT's, as
-# dispatch-references is). Four outputs select no job and do not count: the list of matched
+# dispatch-references is). Six outputs select no job and do not count: the list of matched
 # filters, which gates steps, the two a request publishes, `requested_jobs`, which the dispatch
 # term of a job's `if:` reads (lint and priority-conflicts still run on every change, and the
 # fallbacks stay selected by tool_fallback), and `refusal`, and `same_head_run`, which a skip run's
 # scope step publishes and whose term `!needs.changes.outputs.same_head_run` holds lint and
-# priority-conflicts back on that run alone. ci-ok.sh judges a request by `requested_jobs` itself,
-# and a skip run by `same_head_run`.
+# priority-conflicts back on that run alone, and `merge_group_base` and `merge_group_event_base`,
+# the two bases the merge queue's replacement run reads from its group's record, whose terms
+# admit a job or step of a merge group on that run too. ci-ok.sh judges a request by
+# `requested_jobs` itself, and a skip run by `same_head_run`.
 # No reader works the classes out a second way: check-ci-filters.sh refuses each job this program
 # leaves unclassified, and ci-ok-report.test.sh holds the program to each shape of `if:`.
 #
@@ -36,7 +38,8 @@
 def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 
 # The outputs that select no job, which no class counts (the header says why).
-def unclassed: IN("matched_filters", "requested_jobs", "refusal", "same_head_run");
+def unclassed: IN("matched_filters", "requested_jobs", "refusal", "same_head_run", "merge_group_base",
+  "merge_group_event_base");
 
 def tested_outputs:
   ((.if // "") | tostring)

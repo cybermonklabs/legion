@@ -1,5 +1,5 @@
 name: CI
-run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.job && format('CI request job={0} pull-request={1} head-sha={2} issue={3} check={4}', inputs.job, inputs.pull-request, inputs.head-sha, inputs.issue, inputs.check) || '' }}
+run-name: "${{ inputs.replaces-run && format('CI replacement: run {0}, work {1}, attempt {2}, head {3}', inputs.replaces-run, inputs.job, inputs.attempt, github.sha) || github.event_name == 'workflow_dispatch' && inputs.job && format('CI request job={0} pull-request={1} head-sha={2} issue={3} check={4}', inputs.job, inputs.pull-request, inputs.head-sha, inputs.issue, inputs.check) || '' }}"
 
 # why: ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs
 
@@ -22,6 +22,14 @@ on:
         required: false
       job:
         description: The one job of this file a run off main starts, with its needs and its producers.
+        type: string
+        required: false
+      replaces-run:
+        description: The merge-group run whose lost work a replacement run reruns.
+        type: string
+        required: false
+      attempt:
+        description: Which replacement run of its work this is, 1 or 2, as the verdict's dispatch names it.
         type: string
         required: false
       pull-request:
@@ -193,6 +201,9 @@ jobs:
       refusal: ${{ steps.scope.outputs.refusal }}
       # why: ci-job-changes.md#same_head_run
       same_head_run: ${{ steps.scope.outputs.same_head_run }}
+      # why: ci-job-changes.md#a-replacement-run-and-the-merge-group-terms
+      merge_group_base: ${{ steps.scope.outputs.merge_group_base }}
+      merge_group_event_base: ${{ steps.scope.outputs.merge_group_event_base }}
     steps:
       # why: ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       - name: Read whether this run's ref is exactly refs/heads/main
@@ -249,23 +260,23 @@ jobs:
       # why: ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs && !steps.scope.outputs.merge_group_base) }}
         timeout-minutes: 3
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       # why: ci-caches.md#the-two-entries-the-changes-job-restores
-      - if: github.event.merge_group.base_sha || steps.base.outputs.sha
+      - if: github.event.merge_group.base_sha || steps.scope.outputs.merge_group_base || steps.base.outputs.sha
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
         with:
           path: ${{ runner.temp }}/ci-filters-base
-          key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
+          key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.scope.outputs.merge_group_base || steps.base.outputs.sha }}
       - name: Compute every filter from what each job reads
         id: generate
         timeout-minutes: 9
         env:
-          CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
+          CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.scope.outputs.merge_group_base || steps.base.outputs.sha }}
           CI_FILTERS_BASE_COMPUTED: ${{ runner.temp }}/ci-filters-base
         run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"
       - name: Keep the filters this run computed
@@ -281,6 +292,8 @@ jobs:
         timeout-minutes: 3
         if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs && !steps.scope.outputs.same_head_run }}
         with:
+          base: ${{ steps.scope.outputs.merge_group_base }}
+          ref: ${{ steps.scope.outputs.merge_group_base && github.sha }}
           predicate-quantifier: some-with-excludes
           filters: ${{ runner.temp }}/ci-filters.yaml
       # why: ci.md#the-changes-job-says-what-decided-each-slow-suite
@@ -308,6 +321,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       changes-result: ${{ needs.changes.result }}
       go_notices: ${{ needs.changes.outputs.go_notices }}
+      merge-group-base: ${{ needs.changes.outputs.merge_group_base }}
 
   # why: ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
   priority-conflicts:
@@ -331,6 +345,7 @@ jobs:
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
+          MERGE_GROUP_BASE: ${{ needs.changes.outputs.merge_group_event_base }}
         run: .github/scripts/priority-conflicts.sh
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -365,6 +380,7 @@ jobs:
     uses: ./.github/workflows/ci-job-tool-fallback.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      merge-group-base: ${{ needs.changes.outputs.merge_group_base }}
 
   # why: ci.md#the-arm64-half-of-the-tool-fallback-proof
   tool-fallback-arm:
@@ -764,7 +780,7 @@ jobs:
     uses: ./.github/workflows/ci-job-envoy-go-build.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
-      migration-base: ${{ inputs.migration-base }}
+      migration-base: ${{ inputs.migration-base || needs.changes.outputs.merge_group_base }}
 
   # why: ci.md#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only
   envoy-go-checks:
@@ -831,7 +847,7 @@ jobs:
     uses: ./.github/workflows/ci-job-text-checks.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
-      migration-base: ${{ inputs.migration-base }}
+      migration-base: ${{ inputs.migration-base || needs.changes.outputs.merge_group_base }}
 
   # why: ci.md#the-race-lane-what-it-runs-why-it-is-three-jobs-and-what-is-not-in-it
   envoy-go-race:
@@ -919,6 +935,7 @@ jobs:
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
       previous: ${{ inputs.two-builds-previous }}
       request: ${{ needs.changes.outputs.requested_jobs }}
+      merge-group-base: ${{ needs.changes.outputs.merge_group_base }}
 
   # why: ci.md#the-server-change-soak
   listener-server-change:

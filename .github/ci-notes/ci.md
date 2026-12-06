@@ -1674,6 +1674,10 @@ and every job's `if:` off `ci.yaml` itself (including jobs `CI_OK_EXEMPT` names,
 - `two-builds-previous` with no `job` off `main`: `dispatch_two_builds=true`,
   `dispatch_two_builds_go=true` and `two_builds_alone=true`
   (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+- the merge queue's replacement run (a dispatch that names `replaces-run` or `attempt`, handed to
+  `.github/scripts/ci-replacement.sh` before every branch here, a dispatch of `main` among them):
+  the work the replaced merge-group run lost, from its record, or a refusal
+  (.github/ci-notes/ci-job-changes.md#a-replacement-run-and-the-merge-group-terms).
 - an accepted request (any other dispatch): the flags tested by the `if:` of each job in the
   request's closure (`$job` plus `.github/scripts/ci-job-graph.jq#prerequisites`,
   walking `needs:` except `changes` and .github/wait-in-place-producers.yaml), every step gate
@@ -1692,11 +1696,12 @@ Rule 19 of `.github/scripts/check-ci-filters.sh` holds the `scope` step to runni
 `.github/scripts/ci-scope.sh`, each filter-backed output to opening with its own scope flag
 (refusing the old shared `every_job` term), and `matched_filters`, `filter_verdicts`,
 `ref_is_main`, `requested_jobs` and `refusal` to their exact expressions. The `base` step runs on
-`pull_request`, `pull_request_review`, and a `workflow_dispatch` where neither `every_job` nor
-`requested_jobs` is set (the release comparison); the `filter` step runs only when none of
-`every_job`, `two_builds_alone` or `requested_jobs` is set.
+`pull_request`, `pull_request_review`, and a `workflow_dispatch` where none of `every_job`,
+`requested_jobs` and `merge_group_base` is set (the release comparison); the `filter` step runs
+only when none of `every_job`, `two_builds_alone` or `requested_jobs` is set.
 
-Mode table (held by `.github/scripts/ci-router-outputs.test.sh` and `.github/scripts/ci-scope.test.sh`):
+Mode table (held by `.github/scripts/ci-router-outputs.test.sh` and `.github/scripts/ci-scope.test.sh`,
+and the replacement's acceptance by `.github/scripts/ci-replacement.test.sh`):
 
 | Event, ref, inputs | Jobs that start |
 | --- | --- |
@@ -1708,6 +1713,7 @@ Mode table (held by `.github/scripts/ci-router-outputs.test.sh` and `.github/scr
 | `workflow_dispatch`, `refs/heads/main`, `two-builds-previous` | `scope` exits 1; no work job; `ci-ok` fails |
 | `workflow_dispatch`, tag or branch off `main`, `two-builds-previous`, no `job` | `changes`, `lint`, `priority-conflicts`, `pr-title (dispatch)`, `dispatch-two-builds` (not `dispatch-two-builds-same`), `ci-ok (dispatch)` |
 | `workflow_dispatch`, branch or tag off `main` (including `refs/heads/Main` or `refs/tags/main`), accepted request `job=<id>` | `changes`, `<id>` and its `needs:` and wait-in-place producers (with `dispatch-two-builds-same` when `job=dispatch-two-builds`), `ci-ok (dispatch)` |
+| `workflow_dispatch` on a `gh-readonly-queue/` branch by `github-actions[bot]`, accepted replacement `replaces-run=<run>` `attempt=<n>` `job=<id>` | the replaced run's lost work: `job=changes` runs `changes` over the recorded base and every job its outputs select, as the group's run; any other `<id>` runs `<id>` and its consumers with the recorded flags; `ci-ok (dispatch)` |
 | `workflow_dispatch`, any refusal (missing `job`, unknown or non-dispatchable job, PR/SHA/issue/check missing on an open pull request's head branch or at an open pull request's head commit, a malformed PR/SHA/issue, a named PR that is not this branch's open pull request at this commit or a named SHA that is not this commit, or a pull request read that failed) | `changes`, `ci-ok (dispatch)` (fails naming the refusal) |
 | `workflow_dispatch`, any ref/inputs, `changes` does not succeed (any step failed before or after `scope`, or `changes` published no outputs) | zero work jobs; `ci-ok` (on exactly main once the ref step wrote) or `ci-ok (dispatch)` fails |
 | non-dispatch (`pull_request`, `merge_group`, `pull_request_review`, `schedule`), `changes` fails at any fault point | the fail-open set for that event and fault point (plus both fallbacks where `tool_fallback` was written before the fault, including a scheduled run after `schedule`) |
@@ -1765,7 +1771,8 @@ checks out the same merge commit
 (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head), the first parent of the
 merge commit the run checked out, which is main as GitHub merged the branch into it; and on a
 release-comparison `workflow_dispatch` (where neither `every_job` nor `requested_jobs` is set),
-its merge base with main
+its merge base with main; on the merge queue's replacement run, the base its group's record gives
+(`merge_group_base`), which skips the merge-base step
 (#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table). The step "Find the
 commit this run's change is measured against" finds the last two with
 .github/scripts/edited-migrations-base.sh, which picks the base of envoy-go-build's migration
@@ -2763,9 +2770,12 @@ passed ran all its steps. A run that held nothing back writes no summary and no 
 The filter step runs only when none of `every_job`, `two_builds_alone` or `requested_jobs` is set
 (.github/ci-notes/ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table), so no
 `workflow_dispatch` (a dispatch of `main`, the release comparison, an accepted request or a
-refusal) runs it: the step is skipped and `ci-scope.sh` selects directly. The step is handed no
-`base` and no `ref`, so on a pull request and an approval call its files come from the API, and on
-a merge group from the group's own `base_sha..head_sha`, which a `base` would override.
+refusal) runs it: the step is skipped and `ci-scope.sh` selects directly. The one dispatch that
+runs it is the merge queue's replacement of a cancelled `changes`, which hands it the recorded
+`merge_group_base` as `base` and the run's commit as `ref`
+(.github/ci-notes/ci-job-changes.md#a-replacement-run-and-the-merge-group-terms). On every other
+run the step is handed no `base` and no `ref`, so on a pull request and an approval call its files
+come from the API, and on a merge group from the group's own `base_sha..head_sha`.
 
 ## Why the lint job holds each of its scopes
 

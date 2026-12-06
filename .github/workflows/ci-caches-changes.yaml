@@ -8,7 +8,7 @@ name: CI caches (changes job)
 # ci-caches.yaml runs one at a time and a newer push replaces its waiting run, so an entry there
 # would wait for the Go fills of the push before it and a replaced commit would never get one. Rule 11 of
 # check-ci-filters.sh holds this file's saves to ci.yaml's restores as it holds ci-caches.yaml's.
-# why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
+# why: ci-caches.md#the-two-entries-the-changes-job-restores
 on:
   push:
     branches: [main]
@@ -29,7 +29,8 @@ jobs:
   # and the keys carry the architecture. changes-git is kept under refs/ci-cache/main, a ref
   # actions/checkout leaves, so the reader's fetch offers this commit and is sent only what its own
   # adds. ci-filters' lookup key is the changes job's restore key word for word, its base step here
-  # naming this commit as the base step there names a run's base.
+  # naming this commit as the base step there names a run's base, and its scope step, like a push's
+  # scope step there, naming no replacement run's recorded base.
   fill:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -48,13 +49,15 @@ jobs:
         env:
           KEY: changes-git-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         run: echo "key=$KEY" >>"$GITHUB_OUTPUT"
+      - id: scope
+        run: ":"
       - id: base
         run: echo "sha=$GITHUB_SHA" >>"$GITHUB_OUTPUT"
       - id: ci-filters
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-filters-base
-          key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
+          key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.scope.outputs.merge_group_base || steps.base.outputs.sha }}
           lookup-only: true
       - if: steps.ci-filters.outputs.cache-hit != 'true'
         timeout-minutes: 3
@@ -80,7 +83,7 @@ jobs:
   # the one saved last, whichever commit it is: the one the changes job's restore picks, as it takes
   # the newest entry by prefix. A job of its own, so the token that may delete caches is in no job
   # that builds code; it runs when the fill failed after its save too.
-  # why: .github/ci-notes/ci-caches.md#which-changes-git-entry-stays
+  # why: ci-caches.md#which-changes-git-entry-stays
   superseded:
     needs: fill
     if: ${{ !cancelled() && needs.fill.outputs.changes-git != '' }}

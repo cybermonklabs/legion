@@ -116,7 +116,11 @@ twelve seconds late, so a bound is a ceiling and not a stopwatch.
 ## Why the merge base is checked out
 
 The merge base, for the negative control the seven `base-*` steps run: a second tree of this same repository,
-whose seven installs that control drives with nowhere left to go.
+whose seven installs that control drives with nowhere left to go. On the merge queue's replacement
+run, which has no merge-group event, it is the base its group's record gives, the input
+`merge-group-base` (.github/ci-notes/ci-job-changes.md#a-replacement-run-and-the-merge-group-terms),
+read after a pull request's base and a merge group's, as rule 30 of
+`.github/scripts/check-ci-filters.sh` holds a read of the group's base.
 .github/ci-notes/ci-job-tool-fallback.md#the-negative-control-and-why-it-does-not-expire
 says what keeps this checkout here.
 

@@ -800,7 +800,11 @@ generation would write. A base no push to main left, such as a merge group's bas
 ahead of it, has no entry and is generated as before. The fill looks the exact key up first and
 computes nothing when the entry is there, as the lookups of ci-caches.yaml do. The lookup's key is
 the changes job's restore key word for word, its `steps.base.outputs.sha` this commit, which the
-fill's step of that id names, so rule 11 holds the two to one text. An entry is about 20 KB, and
+fill's step of that id names, so rule 11 holds the two to one text. Its
+`steps.scope.outputs.merge_group_base` is empty there, as on every run of the changes job but the
+merge queue's replacement run, whose restore reads its group's recorded base through it
+(.github/ci-notes/ci-job-changes.md#a-replacement-run-and-the-merge-group-terms); the fill's step
+of that id writes nothing. An entry is about 20 KB, and
 GitHub drops each after seven days unread, so they are not deleted.
 
 The comments that stood on the changes job's two restores in ci.yaml are in ci-job-changes.md:

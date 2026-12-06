@@ -20,10 +20,18 @@ each slow suite. The steps that can run on each event sum to:
 
 - a pull request and an approval's call, which run every step: 44;
 - a merge group, which skips the merge base: 41;
+- the merge queue's replacement run of `changes` (`job=changes`), which skips the merge base and
+  reads the recorded base instead, as a merge group does: 41;
 - the release comparison, which skips the paths filter and the statement: 40;
+- the merge queue's replacement run of another job (`job=<id>`), which skips the merge base, the
+  paths filter and the statement and restores the recorded base's filters: 37;
 - a scheduled run and a dispatch of `main`, which skip the merge base, the second cache restore
   and the paths filter: 35;
 - a request and a refusal, which also skip the statement: 34.
+
+A sum above 40 is no fault: the ceiling stays 40 on every event and mode, the owner's
+(dispatch://INFRA-1310/ask/8be4b3c9-459a-4af9-96e8-6bb82a1e7114), and a job stops at it only in a
+sustained outage.
 
 `.github/scripts/ci_router_outputs.py --step-limits` prints these steps for an event, each with its
 limit, and their sum, and `.github/scripts/ci-router-outputs.test.sh` holds which steps each event
@@ -91,3 +99,45 @@ advisory `changelog-fragments` still run; and `ci-ok` takes the verdict of the r
 names (.github/ci-notes/ci-job-ci-ok.md#a-skip-runs-verdict). A read GitHub refuses at every
 attempt writes no `same_head_run`, warns under the title `same-head read refused`, and fails
 nothing, so the run does its work as a pull request's run did before.
+
+## A replacement run and the merge-group terms
+
+A `workflow_dispatch` that names `replaces-run` or `attempt` is the merge queue's replacement run,
+or one that claims to be: the scope step hands it to `.github/scripts/ci-replacement.sh` before
+any other branch, a dispatch of `main` among them, and that script's header says what it accepts.
+It accepts only what the queue's verdict dispatches: `github-actions[bot]`, on the group's
+`refs/heads/gh-readonly-queue/` branch at the group's commit, naming the replaced `merge_group` run
+of `ci.yaml`, whose one `merge-group-work` record it reads, and a job whose work that run lost to a
+cancel from outside or a lost runner. A refusal writes `requested_jobs=[]` and `refusal`, as a
+refused request does, so no work job starts.
+
+An accepted one writes `merge_group_base`, the record's `base_sha`, and `merge_group_event_base`,
+its `event_base_sha` (the two are equal until INFRA-6699's selection against `main` lands). Each
+is the scope step's value alone, as rule 19 of `.github/scripts/check-ci-filters.sh` holds it, and
+`merge_group_base` being set is what marks the run as merge-group work; the group's head is the
+run's own commit, which the selector holds to the record's `head_sha`.
+
+- `job=changes`, after a cancelled `changes`: those two outputs alone. The merge-base step is
+  skipped, since a merge base with `main` is the wrong base for a replacement; the paths filter
+  diffs `base_sha..head_sha` (its `base` is `merge_group_base` and its `ref` the run's commit); the
+  generation's `CI_FILTERS_BASE` and the restore of the base's filters read the same base. So the
+  outputs, `matched_filters` among them, and every job that needs `changes`, are those the group's
+  own run of that range computes, and `ci-ok` judges the run as a merge group of its outputs.
+- `job=<id>`: `requested_jobs` is the job and its consumers (`.github/scripts/ci-job-graph.jq`,
+  each job whose `needs:`, or entry of `.github/wait-in-place-producers.yaml`, names one of them,
+  but `ci-ok`), each flag their `if:` tests and each step gate is written only where the record
+  says `'true'`, and `matched_filters` is the recorded one. The paths filter does not run, so
+  nothing is selected anew, and `ci-ok` judges the run as a request.
+
+The merge-group terms. Each job and step that the group's run would run must run on its
+replacement, with the base that run gives it: rule 30 of `.github/scripts/check-ci-filters.sh`
+refuses a judged job or step that runs only on a positive `github.event_name == 'merge_group'`
+test without `|| <term> != ''`, and a read of `github.event.merge_group.base_sha` with no fallback
+to the recorded base. In `ci.yaml` the term is `needs.changes.outputs.merge_group_base` (in
+`changes` itself, `steps.scope.outputs.merge_group_base`); a called workflow reads it from the
+input `merge-group-base`, which `lint`, `dispatch-two-builds` and `tool-fallback` pass, since rule
+23 refuses a read of the `ci-ok-changes` payload. `envoy-go-build` and `text-checks` pass it in
+`migration-base`, after a dispatch's own, for their migration checks. A step that checks the change
+reads `merge_group_base`, the base the group's selector measured against; a step about the group's
+own entry, `priority-conflicts`, reads `merge_group_event_base` as `MERGE_GROUP_BASE`.
+

@@ -55,6 +55,13 @@ on:
         type: string
         required: false
         default: ''
+      merge-group-base:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.outputs.merge_group_base`: the base a merge
+          queue's replacement run reads from its merge group's record, empty on every other run;
+          on a replacement dispatch-two-builds-same runs as on its merge group.
+        type: string
+        default: ""
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -416,12 +423,13 @@ jobs:
   # A merge-group run runs it, as a job of its own beside the one above, so the group fails before
   # the merge and its wall time does not grow; so do the approval-time run of a large pull request
   # (`pull_request_review`, .github/workflows/large-pr-lanes.yaml), which runs what the queue
-  # would, and the daily scheduled run, which audits the queue's selection. A pull-request or
-  # dispatched run does not run it, even if it selects every job. The `if:` reads the caller's
-  # event: a called workflow's `github` context is its caller's.
+  # would, and the daily scheduled run, which audits the queue's selection; so do a request of
+  # this job and the merge queue's replacement run, which reruns a group's work. A pull-request run
+  # and any other dispatch do not run it, even one that selects every job. The `if:` reads the
+  # caller's event: a called workflow's `github` context is its caller's.
   # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   dispatch-two-builds-same:
-    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule' || inputs.request != '') && inputs.dispatch_two_builds_go == 'true'
+    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule' || inputs.request != '' || inputs.merge-group-base != '') && inputs.dispatch_two_builds_go == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:

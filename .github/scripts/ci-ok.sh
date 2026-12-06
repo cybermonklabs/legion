@@ -19,7 +19,10 @@
 # there. A job of the list that ci-ok does not need, one CI_OK_EXEMPT names, gets no row: its own
 # check run carries its result, and the pass line says so. Every other dispatch, of main and the
 # release comparison, publishes no `requested_jobs` and is judged as every other run is, once its
-# `changes` succeeded.
+# `changes` succeeded. So is the merge queue's replacement run (ci-replacement.sh): one of a job
+# `job=<id>` publishes that job and its consumers in `requested_jobs` and is judged as a request,
+# and one of `changes` publishes none and is judged by its outputs, as the merge group's own run
+# is, the pull-request-only jobs unselected since EVENT is no pull_request.
 #
 # A skip run is judged apart from every other, before anything else: a pull_request run whose
 # `changes` published `same_head_run`, the id of another run of the pull request at this head that
