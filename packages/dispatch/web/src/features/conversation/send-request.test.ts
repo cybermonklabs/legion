@@ -154,11 +154,9 @@ test("an earlier Compose send says what sending it again does in its kind's word
 // the comment, whatever request that build kept. A read that holds the reader's text ends it as
 // made, one that does not ends it with the page's own word that the comment does not hold it
 // (`KeptEditNotHeldError`), and a read that fails with the word that the check failed
-// (`KeptEditUncheckedError`) - no PATCH and no PUT either way. No send of it goes out either: one
-// built from its request is refused at once, an error of the page's own. A press over it, once
-// the reader's Use my edit put it back with the comment in front of them, is the edit as its
-// composer shows it: a new save held to the ETag its editor read, under a key of its own, whatever
-// ended the kept one.
+// (`KeptEditUncheckedError`) - no PATCH and no PUT either way. A press over it, once the reader's
+// Use my edit put it back with the comment in front of them, is the edit as its composer shows it:
+// a new save held to the ETag its editor read, under a key of its own, whatever ended the kept one.
 test("an edit an older build kept only reads the comment, and a press over it is a new save held to the editor's read", async () => {
   const answer = (body: string) => ({
     answer: { blocks: [], body, id: "comment-1", indexed: false },
