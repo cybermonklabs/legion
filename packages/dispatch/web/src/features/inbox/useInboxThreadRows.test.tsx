@@ -118,9 +118,10 @@ test("the Dismissed pages are flattened once, so a second render over them sets 
 });
 
 // The Inbox read stands refused from a fetch refused after its retries until a fetch answers:
-// through a refetch still out, and through a write by hand into the read's answer, as a
-// dismiss's optimistic apply makes, which marks the query a success though no fetch answered.
-test("a refused thread read stays refused through a write by hand and a refetch, until a read answers", async () => {
+// through a refetch still out, through a write by hand into the read's answer, as a dismiss's
+// optimistic apply makes, which marks the query a success though no fetch answered, and through
+// a cancel of a refetch out under such a write, which puts the written state back as settled.
+test("a refused thread read stays refused through a write by hand, a refetch and its cancel, until a read answers", async () => {
   const refuse = () =>
     Promise.reject(new ApiError(500, { code: "TEST_REFUSED", error: "test refusal" }));
   // What the next thread read does: answer, be refused, or wait until the row answers it.
@@ -176,6 +177,25 @@ test("a refused thread read stays refused through a write by hand and a refetch,
       asked = client.refetchQueries({ queryKey });
     });
     expect(drawn()).toEqual({ refused: "true", rows: ["reply:c2"] });
+
+    // A refused dismiss's rollback writes the row back by hand while that refetch is out, and the
+    // next dismiss's apply gives the refetch up: TanStack puts back the state the write left, now
+    // settled, with nothing failed in it, though no fetch has answered.
+    act(() => {
+      client.setQueryData(queryKey, dismissedPage([replyRow("c1"), replyRow("c2")]));
+    });
+    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c1", "reply:c2"] });
+    await act(async () => {
+      await client.cancelQueries({ queryKey });
+      await asked;
+    });
+    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c1", "reply:c2"] });
+
+    held = hold();
+    await act(async () => {
+      asked = client.refetchQueries({ queryKey });
+    });
+    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c1", "reply:c2"] });
     await act(async () => {
       held.resolve(dismissedPage([replyRow("c2")]));
       await asked;

@@ -1,5 +1,13 @@
-import { type FetchStatus, useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { type RefObject, useMemo, useRef } from "react";
+import {
+  hashKey,
+  type Query,
+  type QueryClient,
+  type QueryState,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { type RefObject, useCallback, useMemo, useSyncExternalStore } from "react";
 
 import { dismissedThreadsQuery, inboxThreadsQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
@@ -37,9 +45,10 @@ export interface InboxThreadRows {
    *  cannot say which of the reader's threads it holds, and `rows` are what an earlier read
    *  answered (in the Dismissed view, the pages before a refused **Show more**), or none. A write
    *  by hand into the read's answer - a dismiss or **Mark all read**, either one's rollback, a
-   *  post's correction - changes no fetch's outcome and leaves the refusal standing, and so does
-   *  each fetch that starts after it, until one answers. False where this list reads none: asks
-   *  only, or a principal that is no person. */
+   *  post's correction - and a cancel that gives up a fetch and puts back an earlier state change
+   *  no fetch's outcome and leave the refusal standing, and so does each fetch that starts after
+   *  it, until one answers. False where this list reads none: asks only, or a principal that is
+   *  no person. */
   readonly refused: boolean;
   readonly rows: readonly InboxListRow[];
   /** Reads the next page of the Dismissed view, or undefined where there is none to read: the
@@ -49,36 +58,114 @@ export interface InboxThreadRows {
   readonly showingMore: boolean;
 }
 
+/** What picks each thread read out of a client's query cache: the Inbox read, and the Dismissed
+ *  view's paged read. */
+const THREADS_HASH = hashKey(inboxThreadsQuery().queryKey);
+const DISMISSED_HASH = hashKey(dismissedThreadsQuery().queryKey);
+const THREAD_READS: readonly string[] = [THREADS_HASH, DISMISSED_HASH];
+
 /**
- * Whether `read` stands refused, from how its fetches ended, which a write by hand into its
- * answer does not change. Such a write (`setQueryData`: a dismiss, Mark all read, either one's
- * rollback, a post's correction) marks the query a success and empties its error, but leaves its
- * `failureReason`, the error the newest fetch to settle ended in, as it was. A fetch that answers
- * empties it, one refused after its retries sets it, and one given up puts back the state from
- * before it.
+ * One client's thread reads that stand refused, kept from the outcomes of their fetches as the
+ * query cache tells them (`threadRefusalsOf`), with the hooks to tell when one of them changes.
  *
- * While a fetch is out, `failureReason` is that fetch's own: TanStack empties it as the fetch
- * starts and sets it at each try that fails before a retry. So the outcome seen while the read was
- * last idle stands until the fetch settles. It is written in render: one state writes one outcome,
- * so a render React repeats or throws away writes nothing another would not. Each read keeps its
- * own, and an observer of a read that is not asked still sees its state, so a write by hand into
- * the read of the view that is not showing leaves its refusal standing for the reader's way back.
- *
- * Where no idle state of the read was seen - the list mounted with a fetch of it out - the
- * query's own state says it: a fetched read that holds an error, or holds no data, which only a
- * refusal leaves. TanStack keeps the `error` status of a query that holds an answer while its next
- * fetch is out, and puts one that holds none back to `pending` (`fetchState`).
+ * It is kept from the cache's events, not read off the query's state, because the query's state
+ * is also what a write by hand and a cancel change, and together they can leave no word of a
+ * refusal in it though no fetch answered. A write by hand (`setQueryData`: a dismiss, Mark all
+ * read, either one's rollback, a post's correction) marks the query a success with no error. One
+ * made while a fetch is out is also the state a cancel of that fetch puts back, and that fetch's
+ * start had already emptied in it the reason the fetch before failed (`fetchFailureReason`). So
+ * where a refused dismiss's rollback lands while a read is out, and the next dismiss gives that
+ * read up before it writes, the cancel puts the query back idle as a success with nothing failed.
  */
-function useStandingRefusal(read: {
-  readonly data: unknown;
-  readonly failureReason: unknown;
-  readonly fetchStatus: FetchStatus;
-  readonly isError: boolean;
-  readonly isFetched: boolean;
-}): boolean {
-  const settled = useRef<boolean | undefined>(undefined);
-  if (read.fetchStatus === "idle") settled.current = read.failureReason !== null;
-  return settled.current ?? (read.isFetched && (read.isError || read.data === undefined));
+interface ThreadRefusals {
+  /** Told each time a thread read starts or stops standing refused. */
+  readonly listeners: Set<() => void>;
+  /** The thread reads whose newest fetch to settle was refused after its retries. Keyed by the
+   *  query itself, so a read the client drops - a sign-out, garbage collection - takes its
+   *  refusal with it. */
+  readonly refused: WeakSet<Query>;
+}
+
+/** Each client's `ThreadRefusals`, kept by the client, so they go with it, and a second client -
+ *  another case's - reads nothing of this one's. */
+const threadRefusals = new WeakMap<QueryClient, ThreadRefusals>();
+
+/** Whether a thread read's `state` holds a refusal: a fetched read that holds an error, or holds
+ *  no data, which only a refusal leaves. TanStack keeps the `error` status of a query that holds
+ *  an answer while its next fetch is out, and puts one that holds none back to `pending`
+ *  (`fetchState`). */
+function holdsRefusal({ data, dataUpdateCount, errorUpdateCount, status }: QueryState): boolean {
+  return errorUpdateCount + dataUpdateCount > 0 && (status === "error" || data === undefined);
+}
+
+/**
+ * `client`'s `ThreadRefusals`, made on first use with the one cache listener that keeps them,
+ * never removed: the client's cache holds it, so it lives as long as the client. Of the cache's
+ * updates to a thread read, a fetch refused after its retries (`error`) records the read refused,
+ * and a fetch that answered (a `success` the cache does not mark `manual`) records it not. Every
+ * other update - a fetch starting, a try that fails before a retry (`failed`), a write by hand (a
+ * `manual` success), a cancel putting back an earlier state (`setState`) - is no fetch's outcome
+ * and leaves the record as it is. Each read is kept whether its view is showing or not, so a
+ * reader who goes back to a view finds its read as its fetches left it. A thread read the cache
+ * already holds when the listener is installed is recorded refused where its state holds a
+ * refusal (`holdsRefusal`).
+ */
+function threadRefusalsOf(client: QueryClient): ThreadRefusals {
+  const existing = threadRefusals.get(client);
+  if (existing !== undefined) return existing;
+  const kept: ThreadRefusals = { listeners: new Set(), refused: new WeakSet() };
+  threadRefusals.set(client, kept);
+  const cache = client.getQueryCache();
+  for (const hash of THREAD_READS) {
+    const read = cache.get(hash);
+    if (read !== undefined && holdsRefusal(read.state)) kept.refused.add(read);
+  }
+  cache.subscribe((event) => {
+    if (event.type !== "updated" || !THREAD_READS.includes(event.query.queryHash)) return;
+    const { action, query } = event;
+    if (action.type === "error") {
+      if (kept.refused.has(query)) return;
+      kept.refused.add(query);
+    } else if (action.type === "success" && action.manual !== true) {
+      if (!kept.refused.delete(query)) return;
+    } else {
+      return;
+    }
+    for (const listener of kept.listeners) listener();
+  });
+  return kept;
+}
+
+/**
+ * Whether the thread read `hash` stands refused, from its client's `ThreadRefusals`, which this
+ * hook's subscription makes in commit, never in render. A read the cache does not hold is not
+ * refused. Until a subscription has made them - the first render of the list - the read's own
+ * state says it (`holdsRefusal`), as the listener reads a read it finds in the cache.
+ *
+ * Called before the read's observer, so its subscription comes first in the commit and the cache
+ * listener is installed before that observer subscribes and starts the read's fetch: the
+ * listener takes every update of the read from that fetch on, and no outcome of a fetch the list
+ * starts rests on the reading of the state.
+ */
+function useFetchRefusal(hash: string): boolean {
+  const client = useQueryClient();
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const { listeners } = threadRefusalsOf(client);
+      listeners.add(onChange);
+      return () => {
+        listeners.delete(onChange);
+      };
+    },
+    [client]
+  );
+  const refused = () => {
+    const read = client.getQueryCache().get(hash);
+    if (read === undefined) return false;
+    const kept = threadRefusals.get(client);
+    return kept === undefined ? holdsRefusal(read.state) : kept.refused.has(read);
+  };
+  return useSyncExternalStore(subscribe, refused);
 }
 
 /**
@@ -102,6 +189,10 @@ export function useInboxThreadRows({
   /** Which of the reader's two lists is showing. */
   show: InboxShow;
 }): InboxThreadRows {
+  // Whether each read stands refused, from the outcomes of its fetches: asked before either read's
+  // observer, so the cache listener that keeps those outcomes comes first (`useFetchRefusal`).
+  const threadsRefused = useFetchRefusal(THREADS_HASH);
+  const dismissedRefused = useFetchRefusal(DISMISSED_HASH);
   // The reader's own threads, in one unpaged read. The route needs the `person` scope, which a
   // signed-in browser holds, so the list only asks once the sign-in read says the principal is a
   // user; neither read is made for the view that is not showing.
@@ -114,8 +205,6 @@ export function useInboxThreadRows({
     ...dismissedThreadsQuery(),
     enabled: human && !asksOnly && show === "dismissed",
   });
-  const threadsRefused = useStandingRefusal(threads);
-  const dismissedRefused = useStandingRefusal(dismissed);
   const pages = dismissed.data?.pages;
   // One array per set of pages, and the same array until they change: the motion hold adopts what
   // it is given by identity (`motion-hold.ts`), so a fresh `flatMap` on every render would have it
