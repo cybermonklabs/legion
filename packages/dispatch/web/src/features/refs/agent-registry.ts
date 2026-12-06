@@ -10,7 +10,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { api, isAgentListRefilling } from "../../api/client";
 import type { Agent } from "../../api/types";
@@ -193,22 +193,31 @@ const NO_NAMES: readonly string[] = [];
 interface NamedAnswers {
   /** Whether each read, in `namedReads`' order, holds a current answer. */
   readonly answered: readonly boolean[];
+  readonly isError: boolean;
   readonly failure: Error | undefined;
   readonly rows: readonly Agent[];
 }
 
 /** One value for as long as the reads answer the same, so the rows keep one identity and the
  *  lookup built over them is built once (`registryLookup`). */
-function combineNamed(results: readonly UseQueryResult<Agent[], Error>[]): NamedAnswers {
+function combineNamed(
+  client: QueryClient,
+  hashes: readonly string[],
+  results: readonly UseQueryResult<Agent[], Error>[]
+): NamedAnswers {
   const answered: boolean[] = [];
   const rows: Agent[] = [];
   let failure: Error | undefined;
-  for (const result of results) {
+  let isError = false;
+  results.forEach((result, at) => {
     answered.push(result.isSuccess);
     for (const agent of result.data ?? []) rows.push(agent);
-    failure ??= result.error ?? undefined;
-  }
-  return { answered, failure, rows };
+    if (!result.isSuccess && result.errorUpdateCount > 0) {
+      isError = true;
+      failure ??= result.error ?? keptFailure(client, hashes[at]);
+    }
+  });
+  return { answered, failure, isError, rows };
 }
 
 /** The rows of the sessions and roles this page has named, read in one request per
@@ -221,6 +230,8 @@ function useNamedAgents(names: AgentNames | undefined): {
    *  do not list is one the registry does not list. */
   readonly asked: { readonly ids: ReadonlySet<string>; readonly roles: ReadonlySet<string> };
 } {
+  const client = useQueryClient();
+  useEffect(() => recordFailures(client), [client]);
   const reads = useSyncExternalStore(subscribeNamed, namedSnapshot, namedSnapshot);
   const ids = names?.ids ?? NO_NAMES;
   const roles = names?.roles ?? NO_NAMES;
@@ -232,14 +243,21 @@ function useNamedAgents(names: AgentNames | undefined): {
     nameAgents(ids, roles);
     return release;
   }, [asking, named]);
-  const answers = useQueries({
-    queries: reads.map((read) => ({
-      ...namedAgentsQuery(read.ids, read.roles),
-      refetchOnMount: false,
-      retryOnMount: false,
-    })),
-    combine: combineNamed,
-  });
+  const queries = useMemo(
+    () =>
+      reads.map((read) => ({
+        ...namedAgentsQuery(read.ids, read.roles),
+        refetchOnMount: false,
+        retryOnMount: false,
+      })),
+    [reads]
+  );
+  const hashes = useMemo(() => queries.map((query) => hashKey(query.queryKey)), [queries]);
+  const combine = useCallback(
+    (results: readonly UseQueryResult<Agent[], Error>[]) => combineNamed(client, hashes, results),
+    [client, hashes]
+  );
+  const answers = useQueries({ queries, combine });
   const asked = useMemo(() => {
     const askedIds = new Set<string>();
     const askedRoles = new Set<string>();
@@ -263,6 +281,8 @@ export interface RegistryRows {
   /** Whether the reads behind `agents` decide `sessionId`: under the whole list every id, once
    *  a read has answered; under the named reads, an id a read that answered named. */
   readonly decides: (sessionId: string) => boolean;
+  /** Whether a successful requested scope decides the holders of this particular role. */
+  readonly decidesRole: (role: string) => boolean;
   /** A read behind `agents` has answered, so a session it named and `agents` does not list is
    *  one the registry does not list. */
   readonly held: boolean;
@@ -370,23 +390,24 @@ const recordedClients = new WeakSet<QueryClient>();
 function recordFailures(client: QueryClient): void {
   if (recordedClients.has(client)) return;
   recordedClients.add(client);
-  const listed = client.getQueryCache().get(AGENT_LIST_HASH);
-  if (listed?.state.status === "error" && listed.state.error !== null) {
-    failures.set(listed, listed.state.error);
+  for (const query of client.getQueryCache().findAll({ queryKey: ["agents"] })) {
+    if (query.state.status === "error" && query.state.error !== null) {
+      failures.set(query, query.state.error);
+    }
   }
   client.getQueryCache().subscribe((event) => {
     if (event.type !== "updated") return;
     const { action, query } = event;
     if (action.type !== "error" && action.type !== "success") return;
-    if (query.queryHash !== AGENT_LIST_HASH) return;
+    if (query.queryKey[0] !== "agents") return;
     if (action.type === "error") failures.set(query, action.error);
     else failures.delete(query);
   });
 }
 
 /** Why `client`'s agent list query last failed, while no read of it has succeeded since. */
-function keptFailure(client: QueryClient): Error | undefined {
-  const query = client.getQueryCache().get(AGENT_LIST_HASH);
+function keptFailure(client: QueryClient, hash = AGENT_LIST_HASH): Error | undefined {
+  const query = client.getQueryCache().get(hash);
   return query === undefined ? undefined : failures.get(query);
 }
 
@@ -509,21 +530,36 @@ export function useRegistryRows(
     status: read?.status ?? "pending",
   });
   const named = answers.rows;
+  // Every reader on the page takes its named rows over the whole list's (`useAgentText` names
+  // sessions from them). A reader that names sessions also drops the whole list's row of each
+  // session and role a named read answered: an answer that leaves one out says it is not listed,
+  // so a row the cache kept from an earlier whole read no longer names it running.
   const agents = useMemo(() => {
-    if (named.length === 0) return whole;
+    if (named.length === 0 && !narrowed) return whole;
     if (whole.length === 0) return named;
     const listed = new Set(named.map((agent) => agent.session_id));
-    return [...whole.filter((agent) => !listed.has(agent.session_id)), ...named];
-  }, [named, whole]);
+    const kept = whole.filter(
+      (agent) =>
+        !listed.has(agent.session_id) &&
+        !(
+          narrowed &&
+          (asked.ids.has(agent.session_id) ||
+            (agent.roles ?? []).some((role) => asked.roles.has(role)))
+        )
+    );
+    return named.length === 0 && kept.length === whole.length ? whole : [...kept, ...named];
+  }, [asked, named, narrowed, whole]);
   const answeredAll = answers.answered.length > 0 && answers.answered.every(Boolean);
   const failure = narrowed ? answers.failure : settled.failure;
-  const isError = narrowed ? answers.failure !== undefined : settled.isError;
+  const isError = narrowed ? answers.isError : settled.isError;
   return useMemo(
     () => ({
       agents,
       current: narrowed ? answeredAll : settled.current,
       decides: (sessionId: string) =>
         narrowed ? asked.ids.has(sessionId) : settled.current || data !== undefined,
+      decidesRole: (role: string) =>
+        narrowed ? asked.roles.has(role) : settled.current || data !== undefined,
       held: narrowed ? answeredAll : data !== undefined,
       isError,
       refilling: isError && isAgentListRefilling(failure),

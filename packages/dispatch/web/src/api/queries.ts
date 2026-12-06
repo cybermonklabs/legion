@@ -261,6 +261,13 @@ export const handoffsQuery = (key: string) =>
     queryFn: () => api.listHandoffs(key),
   });
 
+/** One whole artifact, under the document editor's own key. */
+export const artifactQueryOptions = (artifactId: string) =>
+  queryOptions({
+    queryFn: () => api.getArtifact(artifactId),
+    queryKey: ["artifact", artifactId],
+  });
+
 /** The live blocks of one document (`GET /api/v1/artifacts/{id}/blocks`): the document's own
  *  reference panel and the Plan tab's task list read the same key, so a tab opened after the
  *  document finds it answered. */

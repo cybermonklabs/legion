@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, type Mock, setSystemTime, spyOn, test } f
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
@@ -23,6 +24,7 @@ import type {
   ReferenceTarget,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { IssueRoute } from "../refs/page-routes";
 import type { CitedPost } from "../refs/post-citation";
 import type { PostDeletion } from "../refs/post-marks";
 import {
@@ -37,10 +39,14 @@ import type { TreeNode } from "./issue-tree";
 import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import { presetView } from "./presets";
 import { Publisher, publishedNames } from "./projection-fixture";
+import { ProvidersSlot } from "./slots/providers";
+import { StageSlot } from "./slots/stage";
+import { AppProviders } from "./slots/stage-fixtures";
 import { firstFold, treeRows } from "./tree-fold";
 import { nodesInOrder } from "./tree-keys";
 import { type IssueTreeView, useIssueTree as useViewTree } from "./useIssueTree";
 import { type ReadsAddress, useViewReads } from "./view-reads";
+import { spyTreeReads } from "./view-reads-fixtures";
 
 /** The address these cases read the tree at: Conversation under a words filter, which reads the
  *  asks, the comments, the coverage and the results whole and names every node of the tree
@@ -2398,3 +2404,98 @@ test("Conversation's names read asks for each row the outline first draws, and f
     for (const stub of stubs) stub.mockRestore();
   }
 });
+
+test.each(["ask", "comment", "message"] as const)(
+  "an addressed %s owned by another issue follows the existing landing instead of appearing in this issue's tree",
+  async (kind) => {
+    const id = "11111111-2222-4333-8444-555555555555";
+    for (const owner of ["CORE-2", null]) {
+      const treeReads = spyTreeReads();
+      const post = { ...comment, id, issue_key: owner };
+      const own = [
+        spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
+        spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice", event_head: "0" }),
+        spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
+        spyOn(api, "getComment").mockResolvedValue({ comment: post, replies: [] } as never),
+        spyOn(api, "getAsk").mockResolvedValue({
+          ask: {
+            ...post,
+            kind: "question",
+            state: "open",
+            question: "Other issue's question.",
+            options: [],
+            multiple: false,
+            answer: null,
+            artifact_id: null,
+            block_id: null,
+          },
+        } as never),
+        spyOn(api, "getMessageThread").mockResolvedValue({
+          message: { ...post, target: null },
+          replies: [],
+        } as never),
+        spyOn(api, "getMessage").mockResolvedValue({
+          message: { ...post, target: null },
+          replies: [],
+        } as never),
+      ];
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      });
+      // An ask or a comment a narrowed view names beside it (`?ask=`, `?comment=`) is read by its
+      // own route; a message is named by its own address, whose thread Conversation reads whole.
+      const route: IssueRoute =
+        kind === "message" ? { id, key: KEY, kind: "message" } : { key: KEY, kind: "plan" };
+      const address =
+        kind === "message" ? `/issues/${KEY}/messages/${id}` : `/issues/${KEY}/plan?${kind}=${id}`;
+      function Page(): ReactNode {
+        const location = useLocation();
+        return (
+          <>
+            <output data-testid="address">{location.pathname}</output>
+            <ProvidersSlot issue={issue} route={route}>
+              <StageSlot issue={issue} route={route} />
+            </ProvidersSlot>
+          </>
+        );
+      }
+      const view = render(
+        <MemoryRouter initialEntries={[address]}>
+          <AppProviders client={client}>
+            <Page />
+          </AppProviders>
+        </MemoryRouter>
+      );
+      try {
+        if (owner === null) {
+          await view.findByRole(
+            "heading",
+            {
+              name:
+                kind === "ask"
+                  ? "Ask not found"
+                  : kind === "comment"
+                    ? "Comment not found"
+                    : "Message not found",
+            },
+            { timeout: 2_000 }
+          );
+        } else {
+          await waitFor(
+            () =>
+              expect(view.getByTestId("address").textContent).toBe(
+                `/issues/CORE-2/${kind === "ask" ? "asks" : kind === "comment" ? "comments" : "messages"}/${id}`
+              ),
+            { timeout: 2_000 }
+          );
+        }
+        expect(view.container.querySelector(`[data-node-id="${id}"]`)).toBeNull();
+      } finally {
+        view.unmount();
+        client.clear();
+        treeReads.restore();
+        for (const read of own) read.mockRestore();
+      }
+    }
+  }
+);

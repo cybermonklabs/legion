@@ -1,4 +1,4 @@
-import { type MutationKey, useQuery } from "@tanstack/react-query";
+import { type MutationKey, notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   type ReactNode,
@@ -8,10 +8,18 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
-import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "../../api/types";
+import type {
+  Actor,
+  Comment,
+  CommentRead,
+  IssueDetails,
+  MessageDelivery,
+  MessageRead,
+} from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";
@@ -295,9 +303,9 @@ const NOTHING_SENT = { comments: false, outline: false } as const;
  * by, kept fresh as its reader keeps it (`EVENT_FRESH`), and sent only where `sent` says the
  * caller's view reads it, the whole messages list never. A thread is read off the outline's
  * list where it holds it, the one Conversation keeps fresh, and else off the whole list, which
- * holds the threads the outline leaves out, the daemon's among them, so a reply in one of them
- * keeps its root's target and delivery mode (`replyTargetOf`). Undefined while no list holding
- * them has answered.
+ * holds the threads the outline leaves out, the daemon's among them. Addressed comments and
+ * message threads are also taken from their detail keys, cache-only and only for this issue,
+ * so every reply keeps its recipients, root target and delivery mode (`replyTargetOf`).
  */
 export function useHeldPosts(
   issueKey: string,
@@ -306,22 +314,128 @@ export function useHeldPosts(
   readonly comments: readonly Comment[] | undefined;
   readonly messages: readonly MessageRead[] | undefined;
 } {
-  const comments = useQuery({
+  const client = useQueryClient();
+  // An addressed comment and an addressed message's thread are read under their own keys
+  // (`useIssueTree`'s items: `commentQuery`, `messageThreadQuery`), not the lists below. Those
+  // answers are watched without an observer, so nothing here sends or changes their reads, as
+  // Pins watches the history's pages (`IssuePins.tsx`). The cache is looked through again only
+  // after one of those keys changed, not at every render of the box.
+  const details = useMemo(() => {
+    let held: readonly {
+      readonly answer: CommentRead | MessageRead;
+      readonly updatedAt: number;
+    }[] = [];
+    let changedSince = true;
+    const relevant = (key: readonly unknown[]) =>
+      (key[0] === "comment" && key.length === 2) ||
+      (key[0] === "issue-message" &&
+        key[1] === issueKey &&
+        key[2] === "thread" &&
+        key.length === 4);
+    return {
+      snapshot: () => {
+        if (!changedSince) return held;
+        changedSince = false;
+        const next = client
+          .getQueryCache()
+          .findAll({
+            predicate: (query) => relevant(query.queryKey) && query.state.data !== undefined,
+          })
+          .map((query) => ({
+            answer: query.state.data as CommentRead | MessageRead,
+            updatedAt: query.state.dataUpdatedAt,
+          }));
+        if (
+          held.length !== next.length ||
+          next.some(
+            (read, at) => read.answer !== held[at]?.answer || read.updatedAt !== held[at]?.updatedAt
+          )
+        )
+          held = next;
+        return held;
+      },
+      subscribe: (onChange: () => void) => {
+        // A key may have changed between the render and this subscription.
+        changedSince = true;
+        const changed = notifyManager.batchCalls(onChange);
+        return client.getQueryCache().subscribe((event) => {
+          if (
+            relevant(event.query.queryKey) &&
+            (event.type === "added" || event.type === "updated" || event.type === "removed")
+          ) {
+            changedSince = true;
+            changed();
+          }
+        });
+      },
+    };
+  }, [client, issueKey]);
+  const held = useSyncExternalStore(details.subscribe, details.snapshot);
+  const commentsRead = useQuery({
     ...issueCommentsQuery(issueKey),
     ...EVENT_FRESH,
     enabled: sent.comments,
-  }).data;
-  const outline = useQuery({
+  });
+  const outlineRead = useQuery({
     ...issueMessagesOutlineQuery(issueKey),
     ...EVENT_FRESH,
     enabled: sent.outline,
-  }).data;
-  const whole = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: false }).data;
+  });
+  const wholeRead = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: false });
+  const listedComments = commentsRead.data;
+  const outline = outlineRead.data;
+  const whole = wholeRead.data;
+  const comments = useMemo(() => {
+    if (held.length === 0) return listedComments;
+    const byId = new Map(
+      (listedComments ?? []).map((comment) => [
+        comment.id,
+        { comment, updatedAt: commentsRead.dataUpdatedAt },
+      ])
+    );
+    let added = false;
+    for (const { answer, updatedAt } of held) {
+      if (!("comment" in answer)) continue;
+      for (const comment of [answer.comment, ...(answer.replies ?? [])]) {
+        if (comment.issue_key !== issueKey || (byId.get(comment.id)?.updatedAt ?? -1) > updatedAt)
+          continue;
+        byId.set(comment.id, { comment, updatedAt });
+        added = true;
+      }
+    }
+    return added ? [...byId.values()].map(({ comment }) => comment) : listedComments;
+  }, [commentsRead.dataUpdatedAt, held, issueKey, listedComments]);
   const messages = useMemo(() => {
-    if (whole === undefined || outline === undefined) return outline ?? whole;
-    const drawn = new Set(outline.map((thread) => thread.message.id));
-    return [...outline, ...whole.filter((thread) => !drawn.has(thread.message.id))];
-  }, [outline, whole]);
+    const drawn = new Set((outline ?? []).map((thread) => thread.message.id));
+    const listed =
+      whole === undefined || outline === undefined
+        ? (outline ?? whole)
+        : [...outline, ...whole.filter((thread) => !drawn.has(thread.message.id))];
+    if (held.length === 0) return listed;
+    const byId = new Map(
+      (listed ?? []).map((thread) => [
+        thread.message.id,
+        {
+          thread,
+          updatedAt: drawn.has(thread.message.id)
+            ? outlineRead.dataUpdatedAt
+            : wholeRead.dataUpdatedAt,
+        },
+      ])
+    );
+    let added = false;
+    for (const { answer, updatedAt } of held) {
+      if (
+        !("message" in answer) ||
+        answer.message.issue_key !== issueKey ||
+        (byId.get(answer.message.id)?.updatedAt ?? -1) > updatedAt
+      )
+        continue;
+      byId.set(answer.message.id, { thread: answer, updatedAt });
+      added = true;
+    }
+    return added ? [...byId.values()].map(({ thread }) => thread) : listed;
+  }, [held, issueKey, outline, outlineRead.dataUpdatedAt, whole, wholeRead.dataUpdatedAt]);
   return { comments, messages };
 }
 
@@ -554,7 +668,6 @@ export function OutlineWriterProvider({
     setEditing(undefined);
     setStatement(undefined);
   }, [sendKey, setReply, store]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `setReply` is the setter `useHeldReplyTo` hands back from `useState`, one function for the provider's life, which the rule cannot see through the hook
   const writeOnIssue = useCallback(() => {
     if (store.sendingNow(sendKey)) return;
     const line = { setAnswer, setEditing, setReply, setStatement };

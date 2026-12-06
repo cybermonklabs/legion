@@ -1,11 +1,18 @@
-import { hashKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
-import { useMemo, useRef } from "react";
+import {
+  hashKey,
+  queryOptions,
+  type UseQueryResult,
+  useQueries,
+  useQuery,
+} from "@tanstack/react-query";
+import { useCallback, useMemo, useRef } from "react";
 
 import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import {
   artifactBlocksQuery,
   issueCheckResultsQuery,
+  type ReferenceTargetsAnswer,
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../api/queries";
@@ -202,18 +209,6 @@ export function nodeReferences(nodes: readonly TreeNode[], declined: readonly Vi
   return [...refs];
 }
 
-/** Every node of the tree under `root`, `root` among them, a node drawn under two parents once
- *  for each. */
-function everyNode(root: TreeNode): TreeNode[] {
-  const nodes: TreeNode[] = [];
-  const walk = (node: TreeNode): void => {
-    nodes.push(node);
-    for (const child of node.children) walk(child);
-  };
-  walk(root);
-  return nodes;
-}
-
 /**
  * The nodes `view` draws over the tree `root` before the reader acts, in and below the
  * viewport, at every width (dispatch://INFRA-6679 K5), which its names read is asked for: the
@@ -275,7 +270,7 @@ function viewReferences(
   asks: readonly ViewAsk[] = []
 ): string[] {
   if (reads.names === "none") return [];
-  if (reads.names === "every") return nodeReferences(everyNode(root), asks);
+  if (reads.names === "every") return nodeReferences(nodesInOrder(root), asks);
   const nodes = drawnNodes(root, reads.preset, reads.target, specSlug);
   const drawn = new Set(nodes.map((node) => node.reference));
   return nodeReferences(
@@ -402,6 +397,11 @@ function withWholeChecks<
 /** A check as the tree takes it from a results read, whole or narrowed. */
 type ViewCheck = NonNullable<NonNullable<IssueTreeReads["results"]>["checks"]>[number];
 
+/** Stable combiner for the per-check reads; unchanged answers keep their array identity. */
+function checkAnswers(answers: readonly { readonly data: IssueTreeReads["results"] }[]) {
+  return answers.map((answer) => answer.data);
+}
+
 /**
  * The issue's tree, from the reads its view makes (`reads`, `view-reads.ts`'s `viewReads`). This
  * hook is where the reads are; `buildIssueTree` is pure and holds none of them, so the model is
@@ -484,25 +484,30 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   // which the tree is named by beside the batched read below.
   const acts = useActReads();
   const wholeChecks = useQueries({
-    combine: (answers) => answers.map((answer) => answer.data),
+    combine: checkAnswers,
     queries: acts.checks.map((check) => ({
       ...issueCheckResultsQuery(key, { check }),
       ...EVENT_FRESH,
     })),
   });
-  const actNames = useQueries({
-    combine: (answers) => ({
+  const actNameReads = useMemo(() => {
+    const queries = acts.names.map((refs) => ({ ...referenceTargetsQuery(refs), ...EVENT_FRESH }));
+    return { hashes: queries.map((query) => hashKey(query.queryKey)), queries };
+  }, [acts.names]);
+  const combineActNames = useCallback(
+    (answers: readonly UseQueryResult<ReferenceTargetsAnswer, Error>[]) => ({
       reads: answers.map((answer, index) => ({
         errorUpdateCount: answer.errorUpdateCount,
         failing: answer.data === undefined,
-        hash: hashKey(referenceTargetsQuery(acts.names[index] ?? []).queryKey),
+        hash: actNameReads.hashes[index] ?? "",
         isFetching: answer.isFetching,
         refetch: answer.refetch,
       })),
       targets: answers.flatMap((answer) => answer.data?.targets ?? []),
     }),
-    queries: acts.names.map((refs) => ({ ...referenceTargetsQuery(refs), ...EVENT_FRESH })),
-  });
+    [actNameReads]
+  );
+  const actNames = useQueries({ combine: combineActNames, queries: actNameReads.queries });
   // What the address names beside the view's own reads (`ViewReads.items`), each read whole
   // under its own route's key, which the address's landing and Threads' lookups read it by too:
   // the ask, the comment with the replies under it and, for a reply, the thread it is in, read by
@@ -585,21 +590,25 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   const messageItem = addressedMessage.data;
   const conversation = useMemo(
     (): IssueTreeView["conversation"] => ({
-      asks: withItems(asksData, askItem === undefined ? [] : [askItem], (ask) => ask.id),
+      asks: withItems(asksData, askItem?.issue_key === key ? [askItem] : [], (ask) => ask.id),
       comments: withItems(
         commentsData,
         [headItem, commentItem].flatMap((thread) =>
-          thread === undefined ? [] : [thread.comment, ...(thread.replies ?? [])]
+          thread === undefined
+            ? []
+            : [thread.comment, ...(thread.replies ?? [])].filter(
+                (comment) => comment.issue_key === key
+              )
         ),
         (comment) => comment.id
       ),
       messages: withItems(
         messagesData,
-        messageItem === undefined ? [] : [messageItem],
+        messageItem?.message.issue_key === key ? [messageItem] : [],
         (thread: MessageRead) => thread.message.id
       ),
     }),
-    [askItem, asksData, commentItem, commentsData, headItem, messageItem, messagesData]
+    [askItem, asksData, commentItem, commentsData, headItem, key, messageItem, messagesData]
   );
   // The results as the tree takes them: the view's own, with each check an act read whole taken
   // in place of the view's row of it.

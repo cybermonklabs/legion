@@ -1,13 +1,17 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useState } from "react";
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { buildIssuePath } from "../refs/page-routes";
-import { StagedDocument } from "./StagedDocument";
+import { standsFailed } from "../refs/reference-target";
+import { DocumentStage } from "./document-stage";
+import { KEY_REPORTS } from "./page-structure";
+import { EditorBox, StagedDocument } from "./StagedDocument";
 import type { PageIssue } from "./slot-props";
+import { FailedReadLine } from "./slots/failed-read-line";
 import { useToolbarSink } from "./useDocumentToolbars";
 import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
 
@@ -41,35 +45,63 @@ export function useOutlineEditing(issue: PageIssue): {
   // its newest version alone (dispatch://INFRA-6679 K2), and the editor draws every version of
   // the document it edits. It is read under the key the editor itself reads it by
   // (`ProofDocument`'s `["artifact", <id>]`), so the panel costs no request of its own, and the
-  // panel draws nothing until it answers, as it draws nothing before the issue is read.
+  // panel waits for that answer, or offers its failed-read line on the row's stage.
   const edited = useQuery({
-    queryKey: ["artifact", editing?.artifactId],
-    queryFn: () => api.getArtifact(editing?.artifactId ?? ""),
+    ...artifactQueryOptions(editing?.artifactId ?? ""),
     enabled: editing !== undefined,
-  }).data;
+  });
   return {
     onEditing,
-    panels: (
-      <IssuePresetPanels
-        editedDocument={edited}
-        handlers={editing?.handlers}
-        isClosed={issue.closed_at !== null}
-        issueKey={issue.key}
-        onToolbarSink={toolbarSink}
-        // A version picked in the edited document's own editor opens that document at it.
-        onVersionChange={(artifact, version) =>
-          navigate(
-            buildIssuePath({
-              key: issue.key,
-              kind: "artifact",
-              slug: artifact.slug,
-              ...(version === null ? {} : { version }),
-            })
-          )
-        }
-      />
-    ),
+    panels:
+      editing !== undefined && standsFailed(edited) ? (
+        <DocumentStage artifactId={editing.artifactId}>
+          <EditorBox>
+            <EditingReadFailure read={edited} />
+          </EditorBox>
+        </DocumentStage>
+      ) : (
+        <IssuePresetPanels
+          editedDocument={edited.data}
+          handlers={editing?.handlers}
+          isClosed={issue.closed_at !== null}
+          issueKey={issue.key}
+          onToolbarSink={toolbarSink}
+          // A version picked in the edited document's own editor opens that document at it.
+          onVersionChange={(artifact, version) =>
+            navigate(
+              buildIssuePath({
+                key: issue.key,
+                kind: "artifact",
+                slug: artifact.slug,
+                ...(version === null ? {} : { version }),
+              })
+            )
+          }
+        />
+      ),
   };
+}
+
+/** The failed document read stays on the edited row until a retry answers. A failure takes
+ *  the row's focus, never a focus the reader has moved elsewhere. The surrounding stage's
+ *  existing failed-line hand-off returns it to the row as the editor starts drawing. */
+function EditingReadFailure({ read }: { read: UseQueryResult<Artifact, Error> }): ReactNode {
+  const line = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = line.current;
+    const row = element?.closest("[data-node-row]");
+    if (row?.contains(document.activeElement)) element?.querySelector("button")?.focus();
+  }, []);
+  return (
+    <div ref={line}>
+      <FailedReadLine
+        failure={read.errorUpdateCount}
+        message={KEY_REPORTS.editor_closed}
+        onRetry={() => void read.refetch({ cancelRefetch: false })}
+        retrying={read.isFetching}
+      />
+    </div>
+  );
 }
 
 /**

@@ -137,7 +137,6 @@ function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
         : tile.bar.map((part, index) => (
             <span
               className={`block h-full ${part.className}`}
-              // biome-ignore lint/suspicious/noArrayIndexKey: a bar's parts are its order and nothing else
               key={index}
               style={{ width: `${(part.count / tile.whole) * 100}%` }}
             />
@@ -301,11 +300,19 @@ export function Tiles({
     [asks, coverage, issue, results, viewer]
   );
   const [open, setOpen] = useState<Readonly<Partial<Record<TileKey, number>>>>({});
-  const drawn = tiles.flatMap((tile) => {
-    const pages = open[tile.key];
-    return pages === undefined ? [] : tileList(tile.entries, pages).shown.map((one) => one.ref);
-  });
-  useActNames(issue, names === "drawn" ? drawn : NOTHING_DRAWN);
+  const drawn = useMemo(
+    () =>
+      names === "page"
+        ? NOTHING_DRAWN
+        : tiles.flatMap((tile) => {
+            const pages = open[tile.key];
+            return pages === undefined
+              ? []
+              : tileList(tile.entries, pages).shown.map((one) => one.ref);
+          }),
+    [names, open, tiles]
+  );
+  useActNames(issue, drawn);
   return (
     <section aria-label={DASHBOARD_WORDS.parts.progress} className="space-y-2">
       <h2

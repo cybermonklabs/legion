@@ -96,7 +96,7 @@ export function useActNames(issue: PageIssue | undefined, drawn: readonly string
       const fresh = [...new Set(drawn)].filter((reference) => !asked.has(reference)).sort();
       return fresh.length === 0 ? held : [...held, fresh];
     });
-  });
+  }, [drawn]);
   const targets = useQueries({
     combine: (answers) => answers.flatMap((answer) => answer.data?.targets ?? []),
     queries: batches.map((refs) => ({ ...referenceTargetsQuery(refs), ...EVENT_FRESH })),

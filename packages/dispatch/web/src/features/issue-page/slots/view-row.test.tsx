@@ -1,32 +1,49 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the press case reads what the press drew and sent in the press's own task, before any answer resolves, which user-event's awaited click lets pass
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { api } from "../../../api/client";
+import { eventRefreshTargets } from "../../../api/event-refresh";
 import { issueResultsViewQuery, referenceTargetsQuery } from "../../../api/queries";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../../api/query-refresh";
 import type {
   ArtifactBlock,
+  Comment,
+  DispatchEvent,
+  IssueCoverage,
   MyRepliesResponse,
   MyReplyRow,
   ReferenceTarget,
 } from "../../../api/types";
-import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
+import { dashboardRepliesQuery, useWaitingItems } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/page-routes";
 import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { replyRow } from "../../threads/replies-fixture";
-import { decisionsRead, issueDetails, SPEC_SLUG } from "../decisions-filter/decisions-fixtures";
+import {
+  artifact,
+  decisionsRead,
+  entryOf,
+  issueDetails,
+  READER_ACTOR,
+  SPEC_DOCUMENT,
+  SPEC_SLUG,
+  shaped,
+  specRef,
+} from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { TWO_THREADS } from "../outline-fixtures";
 import { FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER, type Preset } from "../page-words";
 import type { Filter } from "../presets";
-import { sentTreeReads, spyTreeReads } from "../view-reads-fixtures";
+import { briefIssue, sentTreeReads, spyTreeReads } from "../view-reads-fixtures";
 import { ProvidersSlot } from "./providers";
+import { StageSlot } from "./stage";
 import { ViewRowSlot } from "./view-row";
 
 /**
@@ -783,3 +800,224 @@ test("a press from Plan on Spec, Verification, Decisions or Conversation sends t
     }
   }
 });
+
+test("a pressed view stops being busy when its first read fails, keeps unknown signals, and recovers through Retry", async () => {
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const client = newClient();
+  const reads = answerReads();
+  const first = Promise.withResolvers<never[]>();
+  reads.asks.mockReturnValue(first.promise as never);
+  function Page(): ReactNode {
+    const issue = issueDetails();
+    const route = parseIssuePath(useLocation().pathname) ?? { key: issue.key, kind: "plan" };
+    return (
+      <ProvidersSlot issue={issue} route={route}>
+        <ViewRowSlot issue={issue} route={route} />
+        <StageSlot issue={issue} route={route} />
+      </ProvidersSlot>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath(KEY, "plan")]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <Page />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => expect(drawnCounts(view.container)).toEqual(ANSWERED_COUNTS));
+    fireEvent.click(view.getByRole("button", { name: PRESET_NAMES.spec }));
+    const spec = view.getByRole("button", { name: PRESET_NAMES.spec });
+    expect(spec).toHaveAttribute("aria-busy", "true");
+    await act(async () => first.reject(new Error("asks unavailable")));
+    const retry = await view.findByRole("button", { name: "Retry" });
+    await waitFor(() => expect(spec).not.toHaveAttribute("aria-busy"));
+    expect(drawnCounts(view.container)).toEqual({});
+    const again = Promise.withResolvers<never[]>();
+    reads.asks.mockReturnValue(again.promise as never);
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
+    expect(drawnCounts(view.container)).toEqual({});
+    await act(async () => again.resolve([]));
+    await waitFor(() => expect(drawnCounts(view.container)).toEqual(ANSWERED_COUNTS));
+    expect(view.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(spec).not.toHaveAttribute("aria-busy");
+  } finally {
+    view.unmount();
+    client.clear();
+    restoreMatchMedia();
+    for (const spy of Object.values(reads)) spy.mockRestore();
+  }
+});
+
+/** A second document of the issue a decision stands in, beside the spec. */
+const NOTES = artifact("artifact-notes", "notes-md");
+
+/** The issue with its spec and `NOTES`, a decision in each, both waiting for review. */
+function twoDocumentIssue() {
+  const issue = { ...issueDetails(), artifacts: [SPEC_DOCUMENT, NOTES] };
+  const first = decision("d1", { links: [shaped(specRef("r1"))] });
+  const second = decision("d2", {
+    links: [shaped(specRef("r1"))],
+    ref: `dispatch://${KEY}/artifact/${NOTES.slug}#b-d2`,
+  });
+  const decisions = {
+    ...decisionsRead([]),
+    entries: [entryOf(first), entryOf(second, NOTES)],
+  };
+  const coverage: IssueCoverage = {
+    gaps: [],
+    has_plan: false,
+    issue: KEY,
+    requirements: [
+      { block_id: "r1", checks: 0, gaps: [], plan_tasks: 0, ref: specRef("r1"), text: "One." },
+    ],
+    spec_artifact_id: SPEC_DOCUMENT.id,
+  };
+  // The reader's Change of the second decision, anchored to its words in `NOTES`.
+  const change: Comment = {
+    ...commentDeliveryFields(),
+    anchor: {
+      artifact_id: NOTES.id,
+      block_id: null,
+      mark_id: "mark-d2",
+      orphaned: false,
+      quote: "The decision d2.",
+      version: 1,
+    },
+    ask_id: null,
+    author: READER_ACTOR,
+    body: "Say which preset.",
+    created_at: "2026-11-11T00:00:00Z",
+    edited_at: null,
+    id: "change-d2",
+    issue_key: KEY,
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  };
+  return { change, coverage, decisions, issue };
+}
+
+/** The header's count of what waits on the reader (`IssuePropertiesRow.tsx`), by its decisions. */
+function HeaderDecisions(): ReactNode {
+  const waiting = useWaitingItems(KEY, "brief").items;
+  return (
+    <output data-testid="header-decisions">
+      {waiting.filter((item) => item.kind === "decision").length}
+    </output>
+  );
+}
+
+/** How many decisions the Decisions control flags for review, or `none`. */
+function flaggedForReview(container: HTMLElement): string {
+  return (
+    container.querySelector('[data-preset-flag="to_review"] [data-author-text]')?.textContent ??
+    "none"
+  );
+}
+
+// main's decisions stand in more than one document: the Decisions view's tree reads them as one
+// answer made of each document's own read, which the header's count observes by document. A
+// Change written in the second document reaches both - by the write's own invalidations
+// (`DecisionActions.tsx`'s `ChangeComposer`: the issue's comments and that document's, exactly),
+// and by the comment's event through the page's scheduler, whichever read the cache made first
+// and whether or not the header is drawn - each document read once more and the whole comments
+// never.
+test.each([
+  ["the write's invalidations", "header"],
+  ["the comment's event", "header"],
+  ["the comment's event", "no header"],
+] as const)(
+  "a Change in the second decisions document keeps the Decisions flag and the header's count current after %s with %s",
+  async (through, header) => {
+    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+    const client = newClient();
+    const reads = answerReads();
+    const { change, coverage, decisions, issue } = twoDocumentIssue();
+    let notes: Comment[] = [];
+    reads.decisions.mockResolvedValue(decisions as never);
+    reads.coverage.mockResolvedValue(coverage as never);
+    reads.coverageWithoutWords.mockResolvedValue(coverage as never);
+    reads.comments.mockImplementation((async (_key: string, document?: string) =>
+      document === NOTES.id ? notes : []) as never);
+    const brief = spyOn(api, "getIssueBrief").mockResolvedValue(briefIssue(issue) as never);
+    const route = { key: KEY, kind: "decisions" } as const;
+    const view = render(
+      <MemoryRouter initialEntries={[presetPath(KEY, "decisions")]}>
+        <QueryClientProvider client={client}>
+          <KeymapProvider>
+            <ProvidersSlot issue={issue} route={route}>
+              <ViewRowSlot issue={issue} route={route} />
+              {header === "header" ? <HeaderDecisions /> : null}
+            </ProvidersSlot>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const documentReads = () =>
+      reads.comments.mock.calls.map(([, document]) => String(document)).sort();
+    try {
+      await waitFor(() => expect(flaggedForReview(view.container)).toBe("2"));
+      if (header === "header") {
+        await waitFor(() => expect(view.getByTestId("header-decisions")).toHaveTextContent("2"));
+      }
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(documentReads(), "each document's comments were not read once").toEqual([
+        NOTES.id,
+        SPEC_DOCUMENT.id,
+      ]);
+
+      notes = [change];
+      setSystemTime(Date.now() + MIN_REFETCH_INTERVAL_MS);
+      await act(async () => {
+        if (through === "the write's invalidations") {
+          void client.invalidateQueries({ exact: true, queryKey: ["comments", KEY] });
+          void client.invalidateQueries({
+            exact: true,
+            queryKey: ["comments", KEY, { artifact: NOTES.id }],
+          });
+        } else {
+          const event = { ...feedOf(change), type: "comment.created" } as DispatchEvent;
+          refreshQueries(client, eventRefreshTargets(event, "alice"));
+        }
+      });
+      await waitFor(() => expect(flaggedForReview(view.container)).toBe("1"));
+      if (header === "header") {
+        await waitFor(() => expect(view.getByTestId("header-decisions")).toHaveTextContent("1"));
+      }
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(drawnCounts(view.container).decisions, "the Decisions count moved").toBe("2");
+      const after = documentReads();
+      expect(after.filter((document) => document === NOTES.id).length).toBe(2);
+      expect(after.length, "a document's comments were read more than once more").toBeLessThan(5);
+      expect(after, "the issue's whole comments were read").not.toContain("undefined");
+    } finally {
+      view.unmount();
+      client.clear();
+      setSystemTime();
+      restoreMatchMedia();
+      brief.mockRestore();
+      for (const spy of Object.values(reads)) spy.mockRestore();
+    }
+  }
+);
+
+/** `comment` as its event of the feed carries it, on the issue. */
+function feedOf(comment: Comment): Omit<DispatchEvent, "type"> {
+  return {
+    actor: READER_ACTOR,
+    created_at: comment.created_at,
+    id: 9,
+    issue_key: KEY,
+    notify: true,
+    payload: { ...comment, artifact_name: NOTES.name },
+    project: "CORE",
+    seq: 9,
+  } as unknown as Omit<DispatchEvent, "type">;
+}

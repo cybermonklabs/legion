@@ -6,7 +6,9 @@ import { act, type RenderResult, render, waitFor } from "@testing-library/react"
 import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import type { Actor, Comment, IssueAskRow, IssueDetails, MessageRead } from "../../api/types";
+import { comment as storedComment } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { commentQuery } from "../refs/reference-target";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import {
   type Landing,
@@ -16,6 +18,7 @@ import {
   useOutlineWriter,
 } from "./outline-writer";
 import type { Preset } from "./page-words";
+import { messageThreadQuery } from "./threads/thread-lookup";
 import { issueMessagesOutlineQuery } from "./useIssueTree";
 import { sentTreeReads, spyTreeReads, viewOf } from "./view-reads-fixtures";
 
@@ -431,4 +434,123 @@ test("a landing's first look notes every node under it, and each later look take
     "sight" in newOwnNode(next, first.sight, [earlier, mine], "alice"),
     "a later landing went on from the last one's look"
   ).toBe(true);
+});
+
+test("Reply uses an already-held addressed comment's recipients and an addressed message thread's root delivery without any list read", async () => {
+  const page = drawWriter([], [], { preset: "spec" });
+  const reads = spyTreeReads();
+  const addressed: Comment = {
+    ...storedComment,
+    id: "addressed-comment",
+    issue_key: "CORE-1",
+    author: { id: "bob", kind: "user" },
+    mentions: [{ target: "role:reviewer" }] as Comment["mentions"],
+  };
+  const root = {
+    id: "root-message",
+    issue_key: "CORE-1",
+    target: "session:planner",
+    deliveries: [],
+  };
+  const reply = {
+    id: "reply-message",
+    issue_key: "CORE-1",
+    author: { id: "bob", kind: "user" },
+    deliveries: [{ created_at: "2026-11-06T00:00:00Z", delivery: "aside" }],
+  };
+  try {
+    await act(async () => {
+      page.client.setQueryData(commentQuery(addressed.id).queryKey, {
+        comment: addressed,
+        replies: [],
+      } as never);
+      page.client.setQueryData(messageThreadQuery("CORE-1", root.id).queryKey, {
+        message: root,
+        replies: [reply],
+      } as never);
+    });
+    act(() =>
+      page.writer()?.replyTo({
+        author: addressed.author,
+        id: addressed.id,
+        kind: "comment",
+        text: addressed.body,
+      })
+    );
+    expect(page.writer()?.reply).toMatchObject({
+      parentKind: "comment",
+      mentions: [{ target: "role:reviewer", title: "reviewer" }],
+    });
+    act(() =>
+      page
+        .writer()
+        ?.replyTo({ author: reply.author as Actor, id: reply.id, kind: "message", text: "Ready." })
+    );
+    expect(page.writer()?.reply).toMatchObject({
+      id: reply.id,
+      parentKind: "message",
+      thread: { target: root.target, delivery: "aside" },
+    });
+    expect(sentTreeReads(reads)).toEqual([]);
+  } finally {
+    page.unmount();
+    reads.restore();
+  }
+});
+
+test("held addressed posts enforce issue ownership and an older detail does not override a refreshed whole-list comment", async () => {
+  const own = {
+    ...storedComment,
+    id: "same-comment",
+    issue_key: "CORE-1",
+    author: { id: "bob", kind: "user" },
+    mentions: [{ target: "role:current" }],
+  } as Comment;
+  const page = drawWriter([own], [], { preset: "spec" });
+  const reads = spyTreeReads();
+  try {
+    await act(async () => {
+      page.client.setQueryData(
+        commentQuery(own.id).queryKey,
+        {
+          comment: { ...own, mentions: [{ target: "role:old" }] },
+          replies: [],
+        } as never,
+        { updatedAt: 1 }
+      );
+      page.client.setQueryData(commentQuery("other-comment").queryKey, {
+        comment: {
+          ...own,
+          id: "other-comment",
+          issue_key: "CORE-2",
+          mentions: [{ target: "role:foreign" }],
+        },
+        replies: [],
+      } as never);
+      page.client.setQueryData(messageThreadQuery("CORE-1", "other-message").queryKey, {
+        message: { id: "other-message", issue_key: "CORE-2", target: "session:foreign" },
+        replies: [],
+      } as never);
+    });
+    act(() =>
+      page.writer()?.replyTo({ author: own.author, id: own.id, kind: "comment", text: own.body })
+    );
+    expect(page.writer()?.reply).toMatchObject({ mentions: [{ target: "role:current" }] });
+    act(() =>
+      page
+        .writer()
+        ?.replyTo({ author: own.author, id: "other-comment", kind: "comment", text: own.body })
+    );
+    expect(page.writer()?.reply).toMatchObject({ mentions: [] });
+    act(() =>
+      page
+        .writer()
+        ?.replyTo({ author: own.author, id: "other-message", kind: "message", text: "Foreign." })
+    );
+    expect(page.writer()?.reply?.thread).toBeUndefined();
+    expect(sentTreeReads(reads)).toEqual([]);
+  } finally {
+    page.unmount();
+    reads.restore();
+  }
 });

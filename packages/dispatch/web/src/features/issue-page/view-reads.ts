@@ -136,7 +136,11 @@ const wholeComments = (key: string) =>
  *  the header's list reads them (`useWaitingItems`), since the decisions read is what names those
  *  documents. Where the decisions stand in more than one document, the view's one read holds the
  *  comments of each, each read through the client under that document's own key, so the view
- *  and the header's list read no document's comments twice. */
+ *  and the header's list read no document's comments twice. That one read follows the documents'
+ *  own (`followDocumentReads`), and a refresh of it reads each document again, joining a read of
+ *  it that is out: a refresh reaches the documents' reads too, but the cache orders the reads it
+ *  refreshes by when each was made, so this one can start while theirs still hold the answers
+ *  from before. */
 function changesComments({ changeDocuments, key }: ViewIssue): ViewRead<ViewComments> {
   const [only, ...more] = changeDocuments;
   if (only === undefined) return notSent(wholeComments(key));
@@ -144,18 +148,75 @@ function changesComments({ changeDocuments, key }: ViewIssue): ViewRead<ViewComm
     return readAs<ViewComments>(decisionChangesQuery(key, only), () => api.listComments(key, only));
   }
   return queryOptions<ViewComments>({
-    queryFn: async ({ client }) =>
-      (
+    queryFn: async ({ client, queryKey }) => {
+      followDocumentReads(client);
+      const refreshed = client.getQueryState(queryKey)?.isInvalidated === true;
+      return (
         await Promise.all(
           changeDocuments.map((artifact) =>
             client.fetchQuery({
               ...decisionChangesQuery(key, artifact),
-              staleTime: EVENT_FRESH.staleTime,
+              staleTime: refreshed ? 0 : EVENT_FRESH.staleTime,
             })
           )
         )
-      ).flat(),
+      ).flat();
+    },
     queryKey: ["comments", key, { artifacts: changeDocuments }],
+  });
+}
+
+/** The documents a read of `changesComments` over several documents holds, by its key, or none
+ *  for any other key. */
+function combinedDocuments(queryKey: QueryKey): readonly string[] | undefined {
+  const [, , scope] = queryKey;
+  if (typeof scope !== "object" || scope === null || !("artifacts" in scope)) return undefined;
+  const { artifacts } = scope;
+  return Array.isArray(artifacts) && artifacts.every((one) => typeof one === "string")
+    ? artifacts
+    : undefined;
+}
+
+/** The clients whose cache `followDocumentReads` already listens to. */
+const followingClients = new WeakSet<QueryClient>();
+
+/**
+ * Keeps each read of `changesComments` over several documents in step with those documents' own
+ * reads, which the header's list observes and a write invalidates alone (`DecisionActions.tsx`
+ * invalidates the issue's comments and the document's, exactly): a document's read that answers
+ * or is set writes the documents' answers into the combined read, which then sends no request of
+ * its own, and one marked stale marks it stale too, so it reads that document again when it is
+ * next read. One listener per client, never removed, as `recordFailures` installs its own
+ * (`refs/agent-registry.ts`).
+ */
+function followDocumentReads(client: QueryClient): void {
+  if (followingClients.has(client)) return;
+  followingClients.add(client);
+  const cache = client.getQueryCache();
+  cache.subscribe((event) => {
+    if (event.type !== "updated") return;
+    const { action, query } = event;
+    if (action.type !== "success" && action.type !== "invalidate") return;
+    const [list, key, scope] = query.queryKey;
+    if (list !== "comments" || typeof key !== "string") return;
+    if (typeof scope !== "object" || scope === null || !("artifact" in scope)) return;
+    const { artifact } = scope;
+    if (typeof artifact !== "string") return;
+    for (const combined of cache.findAll({ queryKey: ["comments", key] })) {
+      const documents = combinedDocuments(combined.queryKey);
+      if (documents === undefined || !documents.includes(artifact)) continue;
+      if (action.type === "invalidate") {
+        combined.invalidate();
+        continue;
+      }
+      if (combined.state.data === undefined) continue;
+      const answers = documents.map((document) =>
+        client.getQueryData<ViewComments>(decisionChangesQuery(key, document).queryKey)
+      );
+      if (answers.every((answer) => answer !== undefined)) {
+        client.setQueryData(combined.queryKey, answers.flat());
+      }
+    }
   });
 }
 

@@ -17,6 +17,7 @@ import {
   type AgentRegistry,
   AgentRegistryPoller,
   agentRegistryPollMs,
+  namedAgentsQuery,
   useAgentRegistry,
 } from "./agent-registry";
 import { relativeTimeLabel } from "./relative-time";
@@ -928,6 +929,121 @@ test("on the new issue page a session name reads the named sessions' rows, and a
     expect(agentNode(view.container, GONE_ID).getAttribute("data-agent-state")).toBe("not-running");
   } finally {
     view.unmount();
+    listAgents.mockRestore();
+  }
+});
+
+test("a successful named session omission removes a cached whole-list row, but an unanswered or failed read keeps its title", async () => {
+  const agent = { ...listed(LISTED_ID, "Old planner"), roles: ["planner"] };
+  const answer = Promise.withResolvers<Agent[]>();
+  const listAgents = spyOn(api, "listAgents").mockReturnValue(answer.promise);
+  const client = newClient();
+  client.setQueryData(["agents"], [agent]);
+  const names = { ids: [LISTED_ID] };
+  function Reading(): ReactNode {
+    const registry = useAgentRegistry(true, names);
+    return (
+      <p>
+        {registry.title(LISTED_ID)}: {registry.state(LISTED_ID)}
+      </p>
+    );
+  }
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MarginSlotProvider drawer={{ open: false, setOpen: () => {}, setPage: () => {} }}>
+        <Reading />
+      </MarginSlotProvider>
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
+    expect(view.getByText("Old planner: unknown")).toBeInTheDocument();
+    await act(async () => answer.reject(UNREACHABLE));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(view.getByText("Old planner: unknown")).toBeInTheDocument();
+    listAgents.mockResolvedValue([]);
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["agents"], type: "active" });
+    });
+    await waitFor(() => expect(view.getByText(": not-running")).toBeInTheDocument());
+    expect(view.queryByText(/Old planner/)).toBeNull();
+  } finally {
+    view.unmount();
+    client.clear();
+    listAgents.mockRestore();
+  }
+});
+
+test.each([
+  ["refilling", REFILLING],
+  ["unreachable", UNREACHABLE],
+] as const)(
+  "a named read stays %s through a no-data retry and a later reader, until success",
+  async (label, error) => {
+    const listAgents = spyOn(api, "listAgents").mockRejectedValue(error);
+    const client = newClient();
+    const key = namedAgentsQuery([LISTED_ID], []).queryKey;
+    function Reading({ name }: { name: string }): ReactNode {
+      const registry = useAgentRegistry(true, { ids: [LISTED_ID] });
+      return <p data-testid={name}>{registryLabel(registry)}</p>;
+    }
+    const page = (later: boolean) => (
+      <QueryClientProvider client={client}>
+        <MarginSlotProvider drawer={{ open: false, setOpen: () => {}, setPage: () => {} }}>
+          <Reading name="first" />
+          {later && <Reading name="later" />}
+        </MarginSlotProvider>
+      </QueryClientProvider>
+    );
+    const view = render(page(false));
+    try {
+      await waitFor(() => expect(view.getByTestId("first")).toHaveTextContent(label));
+      const again = Promise.withResolvers<Agent[]>();
+      listAgents.mockReturnValue(again.promise);
+      act(() => {
+        void client.refetchQueries({ queryKey: key, exact: true });
+      });
+      view.rerender(page(true));
+      await waitFor(() => expect(client.getQueryState(key)?.error).toBeNull());
+      expect(view.getByTestId("first")).toHaveTextContent(label);
+      expect(view.getByTestId("later")).toHaveTextContent(label);
+      await act(async () => again.resolve([]));
+      await waitFor(() => expect(view.getByTestId("first")).toHaveTextContent("listed"));
+      expect(view.getByTestId("later")).toHaveTextContent("listed");
+    } finally {
+      view.unmount();
+      client.clear();
+      listAgents.mockRestore();
+    }
+  }
+);
+
+// A reader that names no session (`useAgentText`) still names one from the page's named read: the
+// named rows stand over a whole list the cache kept from another page, and no whole read is sent.
+test("on the new issue page a title reader names a session from the page's named read over a cached whole list", async () => {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
+  const client = newClient();
+  client.setQueryData(["agents"], [listed(LISTED_ID, "Old planner")]);
+  function Title(): ReactNode {
+    return <p data-testid="title">{useAgentText().sessionText(LISTED_ID, undefined)}</p>;
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarginSlotProvider drawer={{ open: false, setOpen: () => {}, setPage: () => {} }}>
+          <AgentName sessionId={LISTED_ID} storedTitle={undefined} />
+          <Title />
+        </MarginSlotProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => expect(view.getByTestId("title")).toHaveTextContent("Planner"));
+    expect(view.getByTestId("title")).not.toHaveTextContent("Old planner");
+    expect(listAgents.mock.calls).toEqual([[{ id: [LISTED_ID], role: [] }]]);
+  } finally {
+    view.unmount();
+    client.clear();
     listAgents.mockRestore();
   }
 });

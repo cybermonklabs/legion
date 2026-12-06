@@ -40,6 +40,7 @@ import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
+import { commentQuery } from "../refs/reference-target";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { nodeRouteFromHref, shortForm } from "../refs/routes";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
@@ -97,6 +98,7 @@ import {
   UNASKED_SOURCES,
 } from "./page-words";
 import { offPageColours } from "./shared-controls-fixture";
+import { messageThreadQuery } from "./threads/thread-lookup";
 import { issueMessagesOutlineQuery } from "./useIssueTree";
 
 /**
@@ -3434,5 +3436,89 @@ test("on Spec the box and its writer send no comments or messages read, and on C
     ).toBe(1);
     cleanup();
     client.clear();
+  }
+});
+
+test("a Reply on a narrowed view preserves the addressed comment's recipients in the visible draft and send without a whole comments read", async () => {
+  reads.comments = [];
+  const createComment = stub(
+    spyOn(api, "createComment").mockResolvedValue(commentRecord("new-comment", ALICE, "Ready."))
+  );
+  const comments = stub(spyOn(api, "listComments").mockResolvedValue([]));
+  const page = renderPage({ preset: "spec", viewOn: true });
+  const user = userEvent.setup();
+  try {
+    await act(async () =>
+      page.client.setQueryData(commentQuery(BOBS_COMMENT.id).queryKey, {
+        comment: {
+          ...commentRecord(BOBS_COMMENT.id, BOB, BOBS_COMMENT.text),
+          mentions: [{ target: "role:reviewer" }],
+        },
+        replies: [],
+      } as never)
+    );
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    await waitFor(() => expect(writeField().value).toContain("dispatch://role/reviewer"));
+    await user.click(writeField());
+    await user.paste("Ready.");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toMatchObject({
+      reply_to: BOBS_COMMENT.id,
+      body: "[@reviewer](dispatch://role/reviewer) Ready.",
+    });
+    expect(comments).not.toHaveBeenCalled();
+  } finally {
+    page.view.unmount();
+    page.client.clear();
+  }
+});
+
+test("a reply to an already-held addressed message sends to its root target in the thread's latest delivery mode with no message list read", async () => {
+  const createMessage = stub(
+    spyOn(api, "createMessage").mockResolvedValue({ id: "new-message" } as never)
+  );
+  const messages = stub(spyOn(api, "listIssueMessages").mockResolvedValue([]));
+  const root = {
+    id: "root-message",
+    issue_key: KEY,
+    target: "session:planner-session",
+    deliveries: [],
+  };
+  const reply = {
+    id: "reply-message",
+    issue_key: KEY,
+    author: BOB,
+    deliveries: [{ created_at: "2026-11-06T00:00:00Z", delivery: "aside" }],
+  };
+  const page = renderPage({ preset: "spec", viewOn: true });
+  const user = userEvent.setup();
+  try {
+    await act(async () =>
+      page.client.setQueryData(messageThreadQuery(KEY, root.id).queryKey, {
+        message: root,
+        replies: [reply],
+      } as never)
+    );
+    act(() =>
+      page
+        .writer()
+        .replyTo({ author: BOB, id: reply.id, kind: "message", text: "Earlier message." })
+    );
+    await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
+    await user.click(writeField());
+    await user.paste("Ready.");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createMessage).toHaveBeenCalledTimes(1));
+    expect(createMessage.mock.calls[0]?.[1]).toMatchObject({
+      body: "Ready.",
+      delivery: "aside",
+      in_reply_to: reply.id,
+      target: root.target,
+    });
+    expect(messages).not.toHaveBeenCalled();
+  } finally {
+    page.view.unmount();
+    page.client.clear();
   }
 });

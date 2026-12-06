@@ -42,7 +42,8 @@ import type {
 } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import type { AgentText } from "../refs/AgentName";
+import { MarginSlotProvider } from "../issue-page/margin-slot";
+import { AgentName, type AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
@@ -5184,3 +5185,70 @@ test("a held Send comes back enabled with its error", async () => {
     createComment.mockRestore();
   }
 });
+
+test.each(["session", "role"] as const)(
+  "an outlined reply to an Aside-only named %s sends Aside before the picker ever opens on a cold whole-list cache",
+  async (kind) => {
+    const recipient: Agent = {
+      ...planner,
+      capabilities: ["aside"],
+      roles: ["reviewer"],
+      session_id: "aside-only",
+      title: "Aside worker",
+    };
+    const target = kind === "session" ? "session:aside-only" : "role:reviewer";
+    const listAgents = spyOn(api, "listAgents").mockResolvedValue([recipient]);
+    const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const user = userEvent.setup();
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <MarginSlotProvider drawer={{ open: false, setOpen: () => {}, setPage: () => {} }}>
+            <AgentName sessionId={recipient.session_id} storedTitle={recipient.title} />
+            <MentionComposer
+              box="issue-page-composer"
+              owner={{ issueKey: "CORE-1", kind: "issue" }}
+              outline={hostLook}
+              replyTo={{
+                actor: plannerAuthor,
+                excerpt: "Please review.",
+                id: "comment-9",
+                parentKind: "comment",
+                mentions: [{ target, title: kind === "session" ? recipient.title : "reviewer" }],
+              }}
+              onClose={() => {}}
+              onSent={() => {}}
+            />
+          </MarginSlotProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const field = await screen.findByLabelText<HTMLTextAreaElement>("Comment");
+      await waitFor(() =>
+        expect(field.value).toContain(
+          kind === "session" ? "dispatch://agent/aside-only" : "dispatch://role/reviewer"
+        )
+      );
+      await waitFor(() => expect(listAgents).toHaveBeenCalled());
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      await user.click(field);
+      await user.paste("Ready to review.");
+      expect(view.queryByTestId("ref-picker")).toBeNull();
+      expect(client.getQueryData(["agents"])).toBeUndefined();
+      await user.click(view.getByRole("button", { name: "Post" }));
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      expect(createComment.mock.calls[0]?.[1]).toMatchObject({ delivery: "aside" });
+      expect(createComment.mock.calls[0]?.[1].body).toContain("Ready to review.");
+      expect(listAgents.mock.calls.every(([scope]) => scope !== undefined)).toBe(true);
+    } finally {
+      view.unmount();
+      client.clear();
+      createComment.mockRestore();
+      listAgents.mockRestore();
+    }
+  }
+);

@@ -37,9 +37,9 @@ import { readsAddress, useViewPress } from "../view-reads";
  * which matches on every node's words, the asks, the coverage and the results whole and the
  * names of every node, so a filtered address keeps every count.
  *
- * A press on a view sends that view's reads from its handler (`useViewPress`), and the control it
- * turns on reads busy until the reads the view's tree is built from hold their answers
- * (`readsHeld`), as the counts wait on them (dispatch://INFRA-6679's act table).
+ * A press on a view sends that view's reads from its handler (`useViewPress`), and its control
+ * stays busy until those reads settle (`readsSettled`): a failure answers the press too, while
+ * the signals still wait for held answers.
  *
  * The Threads control's count is read off no tree (dispatch://INFRA-5704/spec#b-r-control): it is
  * the number of the rows of Waiting on me, which the row reads itself (`useWaitingCount`) over the
@@ -57,7 +57,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const { namesHeld, readsHeld, root } = useOutlineReads(
+  const { namesHeld, readsHeld, readsSettled, root } = useOutlineReads(
     issue,
     readsAddress(address, route, search)
   );
@@ -93,7 +93,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
         outline={
           paned || address.preset !== "conversation" ? undefined : <OutlineSheet slot={props} />
         }
-        readsOut={!readsHeld}
+        readsOut={!readsSettled}
         signals={signals}
         threads={threads}
       />

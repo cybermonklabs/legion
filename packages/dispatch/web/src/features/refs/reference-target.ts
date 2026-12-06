@@ -10,6 +10,7 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
+import { UNSAFE_LocationContext } from "react-router-dom";
 
 import { ApiError, api, artifactVersionPath, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
@@ -40,7 +41,7 @@ import { registeredAgent, registeredTitle, useRegistryRows } from "./agent-regis
 import { itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
-import type { IssueRoute } from "./page-routes";
+import { type IssueRoute, parseIssuePath } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
 import { linkTitleMax } from "./reference-names";
@@ -661,23 +662,20 @@ function heldSummary(
 }
 
 /**
- * What a reference to the issue `key` and to its documents shows, on the new issue page, from
- * the issue read the page holds of it (dispatch://INFRA-6679 K6): the page's own issue is read
- * whole or brief before any row cites it, so a row citing it or one of its documents names them
- * from that read and sends no summary read of its own (`heldSummary`). The read is watched and
- * never sent, so it is undefined for an issue the page holds no read of, which a reference reads
- * the summary of as it always has, and on every other page, today's issue page among them, which
- * reads the summary as it did (`useNewIssuePageFreshness`).
+ * What a reference to the current issue and its documents shows on the new issue page, from
+ * that page's brief read (dispatch://INFRA-6679 K6). An inactive whole issue left by today's
+ * page is not its answer. Neither is an inactive read of another issue: references to it keep
+ * their summary read and its event-refresh policy. The cache-only observer sends no request.
  */
 function useHeldIssueSummary(key: string | undefined): IssueReferenceSummary | undefined {
-  const watched = useNewIssuePageFreshness() === undefined ? undefined : key;
-  const whole = useReferenceQuery(
-    watched === undefined ? undefined : { ...issueQuery(watched), enabled: false }
-  );
+  const newPage = useNewIssuePageFreshness() !== undefined;
+  const location = useContext(UNSAFE_LocationContext)?.location;
+  const currentKey = location === undefined ? undefined : parseIssuePath(location.pathname)?.key;
+  const watched = newPage && currentKey === key ? key : undefined;
   const brief = useReferenceQuery(
     watched === undefined ? undefined : { ...issueBriefQuery(watched), enabled: false }
   );
-  const held = whole?.data ?? brief?.data;
+  const held = brief?.data;
   return useMemo(() => (held === undefined ? undefined : heldSummary(held)), [held]);
 }
 
@@ -831,7 +829,11 @@ export function useReferenceData(
     sessionRoute === undefined ? undefined : registeredAgent(registry.agents, sessionRoute.session);
   // The registry answered and does not list the session: only then is Dispatch's record of it
   // read, and only then can that record's answer make the reference missing.
-  const unlisted = sessionRoute !== undefined && registry.held && listed === undefined;
+  const unlisted =
+    sessionRoute !== undefined &&
+    registry.held &&
+    registry.decides(sessionRoute.session) &&
+    listed === undefined;
   const recorded = useReferenceQuery(
     unlisted ? knownSessionQuery(sessionRoute.session) : undefined
   );
@@ -846,7 +848,11 @@ export function useReferenceData(
   // role of anyone, so it is no answer about this one.
   const recordIssue = useContext(RecordIssue);
   const roleHeld = roleRoute !== undefined && roleHolders(registry.agents).has(roleRoute.role);
-  const roleUnheld = roleRoute !== undefined && registry.current && !roleHeld;
+  const roleUnheld =
+    roleRoute !== undefined &&
+    registry.current &&
+    registry.decidesRole(roleRoute.role) &&
+    !roleHeld;
   const collaborators = useReferenceQuery(
     roleUnheld && recordIssue !== undefined ? issueCollaboratorsQuery(recordIssue) : undefined
   );
