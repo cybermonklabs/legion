@@ -306,16 +306,18 @@ No pull request builds that image now.
 The router's job runs on merge groups alone ([its section](#why-the-job-runs-on-merge-groups-only)), and a merge group's build pushes nothing ([its section](#why-a-merge-group-pushes-and-attests-nothing)).
 A branch commit may have no published `sha-` tag.
 The e2e run of a kind proof makes sure a build of its own commit runs, whether or not the tag exists: it waits on a dispatched build of that commit that is queued, in progress or has succeeded, and dispatches one when there is none.
-When the select job writes head_worker_image=true, the `.github/workflows/e2e.yaml#head-worker-image` job runs `.github/scripts/dispatch-worker-image.sh`, which reads worker-image.yaml's dispatched runs of the run's commit (`github.sha`), dispatches worker-image.yaml on the run's branch (`github.ref_name`) when none of them can be reused, and waits for the run it took to complete.
+When the select job writes head_worker_image=true, the `.github/workflows/e2e.yaml#head-worker-image` job runs `.github/scripts/dispatch-worker-image.sh`, which reads worker-image.yaml's dispatched runs of the run's commit (`github.sha`), dispatches worker-image.yaml on the run's branch (`github.ref_name`) when none of them can be reused, and waits for the success of the `build` job of the run it took.
+That job builds the image, runs `legion probe-image` on it and pushes its tag.
+The script does not wait for the run's `attest` job, which gives the proof nothing it reads: the proof reads the `sha-` tag by digest and verifies no attestation.
 The proof job's `if:` is `!cancelled() && needs.select.result == 'success' && (needs.head-worker-image.result == 'success' || needs.head-worker-image.result == 'skipped')`.
-Every other proof skips that job and runs as it did, and a failure or a cancellation of that job holds the kind proof back, so it never starts on an image that no successful run of its commit built.
+Every other proof skips that job and runs as it did, and a failure or a cancellation of that job holds the kind proof back, so it never starts on an image that no successful `build` job of its commit built.
 
 Only a row that is `dispatch_only` may carry the key, and the selector refuses it on any other row.
 A label run checks out a pull request's merge commit and the nightly main's head, and neither is a branch to dispatch the build on.
 
 Before it dispatches, the script reads worker-image.yaml's runs with `event=workflow_dispatch` and `head_sha=$SHA`, every page (`--paginate`, `per_page=100`), through `.github/scripts/gh-read.sh#gh_read`.
 It waits on the first of them that is queued, in progress or completed with success, and dispatches nothing.
-A run of `$SHA` that ended any other way is not reused, since the proof starts only on an image a successful run built, and the script dispatches a new build once, as below.
+A run of `$SHA` that ended any other way is not reused, since the run whose `build` job the proof waits for must also end in success, and the script dispatches a new build once, as below.
 It prints which case it took, the reused run's id and URL or the dispatched run's, so the e2e log names the build the proof waited on.
 When GitHub refuses every read of that list, the script cannot tell whether a build of `$SHA` already runs, and exits 1 without dispatching.
 
@@ -346,7 +348,8 @@ It runs one script of the branch's `.github/scripts` and builds and runs nothing
 That script reads nothing of the tree outside `.github/scripts`, so a sparse checkout of `.github` is the whole checkout the job needs.
 The proof job runs the branch's scripts, the binaries it builds and a kind cluster, so it keeps the workflow's `contents: read`, names no token in any step, and its checkout persists none.
 
-The step's limit is 42 minutes: worker-image.yaml's build job allows 30 and its attest job 10, which leaves 2 for runners when both jobs run to their limits.
+The step's limit is 42 minutes, set while the script waited for the whole run: worker-image.yaml's build job allows 30 and its attest job 10, which left 2 for runners when both jobs ran to their limits.
+The script now waits for the build job alone, so the limit leaves 12 for runners.
 A reused run was dispatched before the step started, so waiting on it takes no longer than waiting on a run the step dispatches.
 The dispatch that captured .github/scripts/testdata/dispatch-worker-image, run 47550988866, had completed when it was read 19 minutes after it was dispatched (17:59Z and 18:18Z on 2026-12-05).
 The job's 45 minutes add the checkout's 3.
