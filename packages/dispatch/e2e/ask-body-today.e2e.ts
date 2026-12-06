@@ -1312,9 +1312,11 @@ test("today's Decisions tab and Spec margin read every statement's first line in
   }
 });
 
-/** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
- *  already use, and the one read R21 adds. In particular a document read here must be for the
- *  document actually drawn, never decisions.md on a surface that shows only a decision card. */
+/** The shell's reads and the issue, Inbox, Conversation, answer and document reads its surfaces
+ *  already use, and the one read R21 adds. The shell polls the states of the sessions a surface
+ *  draws and the Inbox's waiting count (INFRA-8052). In particular a document read here must be
+ *  for the document actually drawn, never decisions.md on a surface that shows only a decision
+ *  card. */
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
@@ -1323,11 +1325,11 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
   const askRead = (id: string) => `${api}/asks/${id}`;
   const shell = new Set([
-    `${api}/agents`,
+    `${api}/agents/states`,
     `${api}/credential-requests`,
-    `${api}/inbox`,
     `${api}/issues`,
     `${api}/me/agents/state`,
+    `${api}/me/asks/waiting-count`,
     `${api}/priorities`,
     `${api}/projects`,
     `${issue}/subscribers`,
@@ -1373,6 +1375,14 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const allowed = (path: string) => {
     const sent = new URL(path, "http://ask-body.test");
     if (shell.has(sent.pathname)) return true;
+    if (inbox && sent.pathname === `${api}/inbox`) return true;
+    // This surface opens the drawer over the Agents page, whose roster and counts stay drawn.
+    if (
+      surface === "Inbox drawer" &&
+      [`${api}/agents`, `${api}/me/asks/by-session`].includes(sent.pathname)
+    ) {
+      return true;
+    }
     if (sent.pathname === `${api}/me/replies`) {
       return (
         sent.searchParams.get("kind") === "reply,agent" ||
