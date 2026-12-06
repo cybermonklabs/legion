@@ -3052,7 +3052,7 @@ The secrets broker's runner applies every migration in one transaction, so it do
 rolling one attempt back would roll back the migrations before it too.
 On a holder Postgres does not cancel (above), its one attempt now waits two seconds, the first lock's, where it waited five.
 
-**Every session of the server's role starts at a 30-second `statement_timeout`** (`store.RoleStatementTimeout`), the default migration `20261202205755_role_statement_timeout` gives the role it runs as in the database it runs in (`alter role … in database … set`).
+**Every session of the server's role starts at a 30-second `statement_timeout`** (`store.RoleStatementTimeout`), the default migration `20261206100651_role_statement_timeout` gives the role it runs as in the database it runs in (`alter role … in database … set`).
 It reaches every session of that role there, of every process (the server, its subcommands, the census), that starts after the migration: a statement that runs or waits past it is ended with SQLSTATE 57014 and fails its caller.
 The boot that applies it keeps serving on the connections it opened before, with no bound, until pgx closes them at the end of their lifetime.
 The way back is the `.down.sql` beside it, run by hand as the same role in the same database; a rollback of the image alone leaves the setting.

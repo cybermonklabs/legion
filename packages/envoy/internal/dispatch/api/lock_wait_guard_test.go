@@ -348,8 +348,11 @@ func staleExemption(file, location string, entry lockWaitExemption) string {
 // schema `public` or none (such as `select * from f()`, `select f(); select 1`, `select f(),
 // g()`, `select pg_catalog.f()`, a quoted name, or a call inside `with` or `do`) is missed because
 // the scan checks only a single bare `select` or `perform` of an unquoted name in schema `public`
-// or none. The server's code and migrations hold none of these forms; review, not this test, holds
-// a new one to the rule.
+// or none. The server's migrations hold one of these forms: priority_members_lock_shared()
+// (20261206010100_priority_members_fields.up.sql) is a lock-only body with control flow (`if …
+// else`), and only trigger functions call it, directly or through priority_members_trigger_lock, so
+// no statement the server's Go code sends takes its lock past the helpers. The server's code holds
+// none of these forms; review, not this test, holds a new one to the rule.
 //
 // An exemption's reason is checked as far as its statement shows it (lockWaitReason.problem): a
 // row lock whose answer its caller reads selects data, neither a constant, a bare advisory lock
