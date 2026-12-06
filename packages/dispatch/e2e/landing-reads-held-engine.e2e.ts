@@ -5,23 +5,19 @@
  * document page whose comment cites an issue; and a document page with an ask, a comment and
  * Referenced by rows.
  *
- * Why this row exists. Spec v12's R9 of dispatch://INFRA-6276 says that a read that needs no other
- * read's answer goes out in the same draw as the reads beside it, so a late chunk delays a wave and
- * adds none. The tester measured, on cold loads of the Inbox opened on an unread comment thread
- * whose newest reply cites an issue's spec by its `dispatch://` address, three waves in 3 of 8
- * loads (an issue message thread: 1 of 8), with nothing held. The pane draws the thread's frame and
- * sends the reader's unread set (`GET /api/v1/me/replies?issue=<KEY>&limit=200`,
- * `useMarkThreadRead`) before the Markdown engine (`@legion/proof-editor/headless`, the
- * `lib-headless` chunk) can draw the reply's body; the read that names the issue the reply cites
- * starts only once the body is drawn, after the unread set has answered. With the engine's chunk
- * held, the two document pages draw the same way: the document's text read goes out, then the
- * read that names what the margin cites. Holding the chunk makes that order certain, so this row
- * shows on every run what the landing row (`e2e/landing-reads.e2e.ts`) shows only when its timing
- * happens to fall that way: a chunk that arrives after the landing's answer is an ordinary cold
- * load on a slow link. A reply that writes the bare key (`It is CORE-1.`, as the landing row's
- * do) drew in two waves in the same pod with the chunk held, so the replies here cite the spec.
+ * Why this row exists. A read that needs no other read's answer goes out in the same draw as the
+ * reads beside it, so a late chunk delays a wave and adds none. On a cold load of the Inbox opened
+ * on an unread thread, the pane draws the thread's frame and sends the reader's unread set
+ * (`GET /api/v1/me/replies?issue=<KEY>&limit=200`, `useMarkThreadRead`) before the Markdown engine
+ * (`@legion/proof-editor/headless`, the `lib-headless` chunk) can draw the reply's body; a read
+ * that names what the reply cites and starts only once the body is drawn starts after the unread
+ * set has answered. With the engine's chunk held, the two document pages draw the same way: the
+ * document's text read goes out, then the read that names what the margin cites. Holding the chunk
+ * makes that order certain, so this row shows on every run what the landing row
+ * (`e2e/landing-reads.e2e.ts`) shows only when its timing happens to fall that way: a chunk that
+ * arrives after the landing's answer is an ordinary cold load on a slow link.
  *
- * The landing now carries the names of the issues and project documents its texts cite
+ * The landing carries the names of the issues and project documents its texts cite
  * (`page.<page>.cited`), so those names need no read at all. A body also cites what no landing
  * part carries: a block of a document (`…#b-…`) and an ask. Their names are read from the body's
  * own text before the engine draws it (`earlyNameReads` in
@@ -32,10 +28,9 @@
  *
  * The engine's chunk is held until no read of the page has been in flight, and none has started,
  * for `QUIET_MS` after the landing answered (`holdEngine`), the rule of the structural row
- * (`e2e/landing-reads-held-chunks.e2e.ts`), rather than for a fixed time. A read that waits on
- * the engine then starts only after every other read of the page's second wave has answered, on
- * every run; with a fixed hold it did so only where the second wave answered before the hold
- * ended, so a put-back of a read that waits on the engine failed the row in some runs alone.
+ * (`e2e/landing-reads-held-chunks.e2e.ts`), rather than for a fixed time, so a read that waits on
+ * the engine starts only after every other read of the page's second wave has answered, on every
+ * run.
  *
  * What a READ and a WAVE are is what `e2e/landing-reads.e2e.ts` says they are
  * (`e2e/landing-waves.ts`): a GET whose path begins `/api/` or `/auth/`; a wave is a group of
@@ -72,9 +67,9 @@ import { isLanding } from "./landing";
 import {
   isServerPath,
   namedInMargin,
-  type Read,
   recordReads,
   WAVE_BOUND,
+  waterfall,
   wavesOf,
 } from "./landing-waves";
 import { issueReferenceName } from "./reference-surfaces";
@@ -157,18 +152,8 @@ interface Landing {
   readonly reader: string;
 }
 
-function waterfall(waves: readonly Read[][]): string {
-  return waves
-    .flatMap((wave, index) =>
-      wave.map(
-        (read) =>
-          `  wave ${index + 1}  started ${read.startedAt.toFixed(1)} ms  answered ` +
-          `${read.respondedAt.toFixed(1)} ms  GET ${read.path}`
-      )
-    )
-    .join("\n");
-}
-
+// SLOW(>=2s): five cold landings, each in a browser context of its own, each holding the Markdown
+// engine's chunk until the page's reads have been quiet for 400 ms after the landing answered.
 test("five cold landings draw in at most two waves when the Markdown engine's chunk comes after the landing", async ({
   browser,
 }) => {

@@ -1757,9 +1757,7 @@ describe("The names a body's links read, with the engine's chunk held", () => {
   // A tag of raw HTML is drawn as its characters, and an address that stands in one of its
   // attributes is linked where it stands, as any address in text is: so the link the engine draws
   // of it reads its target's name, and that read goes out before the body draws, beside the read
-  // of an address that stands in the text after the tag. The tester of INFRA-6276 drove this at
-  // dc23c6df in the Inbox, with the engine's chunk held 400 ms: the attribute's name read went
-  // out only once the body drew, a third wave, for `href`, `src` and `title`, quoted or bare.
+  // of an address that stands in the text after the tag.
   test("an address in an attribute of a tag of raw HTML reads its name before the body draws, as its link does after", async () => {
     const markdown = '<a href="dispatch://CORE-2/spec">the plan</a> and dispatch://CORE-1/spec.';
     const tree = displayTree(markdown);

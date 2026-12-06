@@ -3,24 +3,18 @@
  * landing answers, draw the page from the landing without its skeleton: the page renders in the
  * commit the landing's answer starts, so its reads and the margin's go out in one draw.
  *
- * Why this row exists. Check `3376056c` of dispatch://INFRA-6276 holds every page the landing row
- * drives to two waves of reads (R9). The tester of dispatch://INFRA-6276 measured, at `2baf5533`,
- * which loads the page and the margin through React's plain `lazy`, the two document pages of the
- * landing row (`e2e/landing-reads.e2e.ts`) and the two of `e2e/landing-reads-held-engine.e2e.ts`
- * draw in three waves in 3 of 34 cold loads with nothing held, and the page's first read after the
- * landing start 314 to 580 ms after the landing answered in every one of them. At `323e0ffb`,
- * whose dashboard rendered a chunk that had arrived without suspending (`heldLazy`), the same
- * loads drew in two waves in 12 of 12, that read starting 107 to 284 ms after the landing. A
- * `lazy` suspends once on its first render even when its module has arrived, so the page commits
- * its skeleton after the landing has answered, and React holds the next reveal up to 300 ms after
- * that commit (its fallback throttle). In the loads that drew three waves, the margin's reads went
- * out at one reveal and the document's text read 298 ms later, at the next. Holding the landing's
- * answer until the page's route chunk has arrived makes the skeleton certain where the page
- * suspends, so this row fails on every run where the landing row fails only when its timing falls
- * that way. The margin's chunk is not held for: the entry starts only the page's route chunk
- * beside the landing read of a project's document page (`preloadRouteChunk` in `web/src/app.tsx`),
- * so the page asks for the margin's chunk only once it draws, and the margin's cards start their
- * reads in the margin's place whether or not that chunk has arrived (`MarginCardReads`).
+ * Why this row exists. A `lazy` suspends once on its first render even when its module has
+ * arrived, so a page loaded through it commits its skeleton after the landing has answered, and
+ * React holds the next reveal up to 300 ms after that commit (its fallback throttle): the margin's
+ * reads go out at one reveal and the document's text read at the next, a third wave. The page and
+ * the margin render a chunk that has arrived without suspending (`heldLazy`). Holding the
+ * landing's answer until the page's route chunk has arrived makes the skeleton certain where the
+ * page suspends, so this row fails on every run where the landing row (`e2e/landing-reads.e2e.ts`)
+ * fails only when its timing falls that way. The margin's chunk is not held for: the entry starts
+ * only the page's route chunk beside the landing read of a project's document page
+ * (`preloadRouteChunk` in `web/src/app.tsx`), so the page asks for the margin's chunk only once it
+ * draws, and the margin's cards start their reads in the margin's place whether or not that chunk
+ * has arrived (`MarginCardReads`).
  *
  * What a READ and a WAVE are is what `e2e/landing-reads.e2e.ts` says they are
  * (`e2e/landing-waves.ts`). The skeleton is the route's fallback (`IssuePageFallback` in
@@ -79,6 +73,8 @@ function chunksArrived(page: Page): Promise<void> {
   return done.promise;
 }
 
+// SLOW(>=2s): two cold landings, each in a browser context of its own, each holding the landing's
+// answer until the document page's route chunk has arrived.
 test("a document page whose chunks arrived before the landing draws from it without its skeleton", async ({
   browser,
 }) => {
