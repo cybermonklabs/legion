@@ -75,11 +75,11 @@ func cleanStopPath(session string) string {
 // role's session is never the daemon's own, so a listener that holds every DELETE to the token's
 // session would refuse every clean stop a daemon makes with its broker token. A daemon's own token
 // (daemonCaller) may therefore make the conditional clean stop, if_not_registered_after present,
-// for another session, as the shared bearer may today, and nothing more: the same token's
-// unconditional DELETE of another session, a stop naming a client instance alone, and its DELETE
-// of another session's interests are each refused 403, and so is the clean stop under every token
-// that is no daemon's (notDaemonAnswers). The control is the rule as it stood: sessionNotBound
-// alone refuses the daemon's clean stop too.
+// for another session, and nothing more: the same token's unconditional DELETE of another
+// session, a stop naming a client instance alone, and its DELETE of another session's interests
+// are each refused 403, and so is the clean stop under every token that is no daemon's
+// (notDaemonAnswers). Those tokens are the control: sessionNotBound alone refuses the clean stop
+// of another session, and would refuse the daemon's too.
 func TestADaemonsTokenMakesTheCleanStopOfAnotherSession(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
@@ -169,11 +169,11 @@ func TestADaemonsTokenMakesTheCleanStopOfAnotherSession(t *testing.T) {
 
 // TestTheSenderLimitDoesNotCountTheDaemonsNotices: the Legion daemon publishes its workflow notices
 // with no source and no source_session (packages/daemon's notify.HTTPPublisher.Publish), which the
-// sender limit has never counted, since such a message has no sender. Under the daemon's own broker
+// sender limit does not count, since such a message has no sender. Under the daemon's own broker
 // token the token's session would be the sender, and the operator's limit (4 a minute in
 // production) would hold back the daemon's whole outbox; so a daemon's token (daemonCaller) is not
-// counted, whatever the burst. Every token that is no daemon's (notDaemonAnswers) is counted as
-// before: its message past the burst is refused 429 naming its session.
+// counted, whatever the burst. Every token that is no daemon's (notDaemonAnswers) is counted: its
+// message past the burst is refused 429 naming its session.
 func TestTheSenderLimitDoesNotCountTheDaemonsNotices(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)

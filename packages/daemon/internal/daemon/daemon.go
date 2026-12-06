@@ -1363,8 +1363,7 @@ func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, releas
 
 // listenerCredentialLine is the boot's one line naming the daemon's broker token as the credential
 // its calls to the Envoy listener present (listenerCredentialOf): credential=broker and the session
-// the token names. It names no token. A daemon that presents the bearer, or none, logs nothing, as
-// it never has.
+// the token names. It names no token. A daemon that presents the bearer, or none, logs nothing.
 const listenerCredentialLine = "legion daemon's Envoy listener credential"
 
 // listenerCredential is what every call of the daemon's to the Envoy listener presents: the
@@ -1378,13 +1377,13 @@ type listenerCredential struct {
 }
 
 // listenerCredentialOf is cfg's listener credential: the bearer envoyToken, which envoy_token_file
-// holds, or "" where the file names none, which a daemon has always sent as no credential at all;
+// holds, or "" where the file names none;
 // or, under runtime: kubernetes with no envoy_token_file (config.Config.ListenerPresentsBrokerToken),
 // brokerClient's token, the daemon's own pod identity traded for its session legion-daemon:<PROJECT>
 // (tradeBrokerCredential), presented as `Authorization: DPoP` beside a proof of each request's URL
 // (cipherclient.NewTokenTransport). The listener takes that token for a Legion daemon's own: it may
 // make the clean stop of another session's registration, and its notices are not counted by the
-// sender limit, as the shared bearer's were not (packages/envoy/cmd/listener's daemonCaller).
+// sender limit (packages/envoy/cmd/listener's daemonCaller).
 //
 // Under the broker the boot reads the project's controller role at the listener with that token
 // first, at the boot gate's pacing (readinessRetry), and waits out a listener that does not
@@ -1393,8 +1392,10 @@ type listenerCredential struct {
 // holder (its 404 naming the role unclaimed), or a 500, which only its route handlers write (a
 // role claim it cannot decode), and which the boot does not wait out, since asking again changes
 // nothing until an operator mends that claim. Every other answer refuses the boot, naming
-// envoy_url and ENVOY_PUBLIC_URL: a 401 or 403, which a listener that takes no broker token, or
-// one whose ENVOY_PUBLIC_URL is not envoy_url (the origin every proof names), gives every call; a
+// envoy_url and ENVOY_PUBLIC_URL: a 401 or 403, which a listener that takes no broker token and
+// has a bearer of its own, or one whose ENVOY_PUBLIC_URL is not envoy_url (the origin every proof
+// names), gives every call (an open listener, which checks no credential, admits the lookup and
+// is not caught here: docs/kubernetes.md); a
 // redirect or a body that is not the listener's (a 404 it cannot read, say), which is a server at
 // envoy_url that is not the listener; and every other status, a 408, a 501 or a 505 among them.
 // Otherwise every listener call the daemon makes would fail for ever and no line would say why. A

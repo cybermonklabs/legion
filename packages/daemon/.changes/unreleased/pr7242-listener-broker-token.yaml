@@ -1,6 +1,6 @@
 kind: Added
 custom:
-  Issue: pr4723
+  Issue: pr7242
 body: |-
   Under `runtime: kubernetes`, `envoy_token_file` may be left out where
   `runtime.kubernetes.agent_secrets.exchange_audience` is set. No pod is then handed the Envoy
@@ -10,7 +10,11 @@ body: |-
   call it makes of the listener carries `Authorization: DPoP <token>` and a proof of the call's URL:
   the outbox's publishes, the role lookups, the clean stops and the controller probe. `envoy_url`
   must therefore be the listener's `ENVOY_PUBLIC_URL`. The trade, its refusals and its renewal are
-  those of `dispatch_token_broker`; a daemon that sets both makes one trade.
+  those of `dispatch_token_broker`; a daemon that sets both makes one trade. Roll it out in this
+  order: the secrets broker (`cipherd`) of this release, then a listener of this release, then a
+  daemon with no `envoy_token_file`. A listener of an earlier release answers the boot's role
+  lookup, so the boot goes on, but it refuses every clean stop 403 and counts every notice under
+  `legion-daemon:<PROJECT>`, refusing those past the sender limit 429.
 
   After the trade, the boot reads the project's controller role at the listener with that token. It
   waits out a listener that does not answer, or answers 429, 502, 503 or 504, but a refusal of the

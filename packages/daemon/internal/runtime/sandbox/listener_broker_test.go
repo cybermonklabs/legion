@@ -75,7 +75,7 @@ func TestListenerBrokerNeedsTheExchangeIdentityAndNoBearer(t *testing.T) {
 // round replaced the pod. That launch is refused before anything of the pod is touched, with
 // runtime.ErrAwaitingPodRound naming the pod, which the supervisor waits out charging nothing, as a
 // Dispatch launch under dispatch_token_broker with no transition token is. The control is the
-// same kept pod relaunched by a daemon that still holds the bearer: it starts, as before.
+// same kept pod relaunched by a daemon that still holds the bearer: it starts.
 func TestAKeptPodWithNoEnvoyCredentialWaitsForItsRound(t *testing.T) {
 	t.Parallel()
 	t.Run("no Envoy bearer", func(t *testing.T) {

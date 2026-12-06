@@ -8,4 +8,4 @@ body: |-
   resend after a 401 carries the bearer the provider's credential middleware would set.
 time: 2026-12-05T12:16:11Z
 custom:
-    Issue: INFRA-7941
+    Issue: pr7242

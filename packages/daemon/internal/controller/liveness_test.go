@@ -122,7 +122,7 @@ func (p presenting) RoundTrip(r *http.Request) (*http.Response, error) {
 // A Prober given a Transport, the daemon's broker credential where it holds no Envoy bearer, sends
 // the lookup through it, so the listener sees what the transport sets and no bearer of the
 // Prober's own, and follows no redirect with it. The control is TestProbeIsLiveWhileTheSessionHoldsTheRole:
-// the bearer as it always was.
+// the bearer.
 func TestProbePresentsWhatItsTransportSets(t *testing.T) {
 	var log bytes.Buffer
 	l := &listener{status: http.StatusOK, body: holder("ses_ctl", probeNow)}

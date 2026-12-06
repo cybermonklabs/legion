@@ -2305,8 +2305,8 @@ func TestExchangeAudienceNeedsAgentSecrets(t *testing.T) {
 // left out only where runtime.kubernetes.agent_secrets sets exchange_audience, which gives every
 // enrolled pod an identity its sessions trade for broker tokens of their own; the daemon then
 // presents its own broker token to the listener, and no pod is handed the Envoy bearer. Without the
-// block, or with a block that sets no exchange_audience, the file is required as before, since a pod
-// would have no credential for the listener at all. A file that sets both keeps the bearer.
+// block, or with a block that sets no exchange_audience, the file is required, since a pod would
+// have no credential for the listener at all. A file that sets both keeps the bearer.
 func TestEnvoyTokenFileIsOptionalWithAgentSecrets(t *testing.T) {
 	const (
 		bearer   = "envoy_token_file: /var/run/legion/ENVOY_TOKEN\n"
@@ -2346,7 +2346,7 @@ func TestEnvoyTokenFileIsOptionalWithAgentSecrets(t *testing.T) {
 		})
 	}
 	// A tmux daemon with no envoy_token_file has no pod identity to trade, and sends the listener
-	// no credential, as it always has.
+	// no credential.
 	if (Config{Runtime: Runtime{Name: "tmux"}}).ListenerPresentsBrokerToken() {
 		t.Fatal("a tmux daemon with no envoy_token_file presents a broker token to the listener; want none: it has no pod identity to trade")
 	}

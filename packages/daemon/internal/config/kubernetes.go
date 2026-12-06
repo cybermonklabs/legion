@@ -2783,7 +2783,7 @@ func checkKubernetesKeys(file fileConfig) error {
 // loader takes only where agent_secrets sets exchange_audience (checkKubernetesKeys). The token is
 // the daemon's own pod identity traded at the secrets broker, as its Dispatch credential is under
 // dispatch_token_broker. Everywhere else the daemon sends the bearer, or no credential where it
-// has none, as it always has.
+// has none.
 func (c Config) ListenerPresentsBrokerToken() bool {
 	k := c.Runtime.Kubernetes
 	return c.EnvoyTokenFile == "" && k != nil && k.AgentSecrets != nil && k.AgentSecrets.ExchangeAudience != ""

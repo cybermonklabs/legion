@@ -25,7 +25,7 @@ func (p presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 // the clean stop — through that transport, so each carries the Authorization the transport sets and
 // no bearer of the publisher's own. It follows no redirect: a 3xx is the listener's answer, never a
 // request to another URL with the daemon's token and a proof of it. The control is New with a
-// bearer: the same four calls carry `Bearer <token>`, as they always have.
+// bearer: the same four calls carry `Bearer <token>`.
 func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 	const presented = "DPoP daemon-broker-token"
 	var mu sync.Mutex

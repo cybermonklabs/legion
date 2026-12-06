@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
@@ -222,7 +222,7 @@ func TestAPermanentBrokerRefusalRefusesTheBoot(t *testing.T) {
 			return mintsTheDaemonsToken(n)
 		})
 		dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
-		var logged bytes.Buffer
+		var logged testlog.Buffer
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		transport, err := settledDispatch(ctx, brokerConfig(dispatchServer.URL), "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
@@ -437,7 +437,7 @@ func TestTheBootLogNamesTheDispatchCredential(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged testlog.Buffer
 			dispatchToken := ""
 			if !tc.cfg.DispatchTokenBroker {
 				dispatchToken = fileToken

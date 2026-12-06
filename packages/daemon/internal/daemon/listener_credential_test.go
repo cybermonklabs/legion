@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // listenerRequest is one request as credentialListener received it.
@@ -165,14 +165,14 @@ func requireDPoP(t *testing.T, listenerURL string, request listenerRequest, toke
 // proof of each request's own URL, on every call it makes of the listener: the outbox's publish,
 // the supervisor's role lookup and clean stop, and the controller sweep's probe. The control is a
 // daemon that holds the bearer: each of the same calls carries `Bearer <the file's token>` and no
-// proof, as at the merge base, and the broker is asked nothing.
+// proof, and the broker is asked nothing.
 func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 	t.Parallel()
 	t.Run("no envoy_token_file, under exchange_audience", func(t *testing.T) {
 		broker := newCredentialBroker(t, mintsTheDaemonsToken)
 		listener := newCredentialListener(t)
 		cfg := listenerBrokerConfig(listener.URL)
-		var logged bytes.Buffer
+		var logged testlog.Buffer
 		credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
 		if err != nil {
 			t.Fatalf("settleCredentials: %v", err)
@@ -200,13 +200,13 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		listener := newCredentialListener(t)
 		cfg := listenerBrokerConfig(listener.URL)
 		cfg.EnvoyTokenFile = "/var/run/legion/ENVOY_TOKEN"
-		var logged bytes.Buffer
+		var logged testlog.Buffer
 		credentials, err := settleCredentials(t.Context(), cfg, "", "envoy-bearer", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
 		if err != nil {
 			t.Fatalf("settleCredentials: %v", err)
 		}
 		if strings.Contains(logged.String(), "Envoy listener credential") {
-			t.Fatalf("a daemon that holds the bearer logged %s, want no listener credential line, as it never logged one", logged.String())
+			t.Fatalf("a daemon that holds the bearer logged %s, want no listener credential line", logged.String())
 		}
 		callListener(t, cfg, credentials.listener)
 		for _, request := range listener.received() {
@@ -376,7 +376,7 @@ func TestTheDaemonsListenerTokenIsItsOwnDaemonToken(t *testing.T) {
 // among the secrets every launch carries, so no pod's Secret holds ENVOY_TOKEN and no container is
 // told ENVOY_TOKEN_FILE: each pod's sessions trade their own broker token with the exchange identity
 // the pod carries. The control is the same file with envoy_token_file: every launch carries the
-// bearer, as before.
+// bearer.
 func TestNoEnvoyBearerIsHandedOutWithoutTheKey(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
