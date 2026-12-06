@@ -1088,11 +1088,11 @@ func oracleOutermostContainerAt(ctx context.Context, database *store.Store, docu
 
 // The prefixed document: four paragraphs whose block ids are short ids as text.IsIDPrefix reads
 // them, two of them sharing the prefix cafe0001, and cafe0002 both a whole id and a prefix of
-// cafe0002-aa. Its second version edits A and deletes B, its third is one no block-aware build
-// indexed, and its fourth restores B, deletes D and adds prefixedE, a block whose text no version
-// before it held: the pass over the third and fourth versions records that text at the fourth
-// (textSince), after a version no block-aware build indexed, so the block is first seen there and
-// no version says who made it.
+// cafe0002-aa, and a fifth, prefixedE, whose id is no short id. Its second version edits A and
+// deletes B, its third is one no block-aware build indexed, and its fourth restores B, deletes D
+// and adds prefixedE, whose text no version before it held: the pass over the third and fourth
+// versions records that text at the fourth (textSince), after a version no block-aware build
+// indexed, so the block is first seen there and no version says who made it.
 const (
 	prefixedSlug = "prefixed"
 	prefixedA    = "cafe0001-aa"
