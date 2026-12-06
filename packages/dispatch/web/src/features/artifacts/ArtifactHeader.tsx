@@ -342,6 +342,7 @@ export function ArtifactHeader({
                 refusal={isClosed ? CLOSED_ISSUE_RENAME_REFUSAL : null}
               />
             )}
+            {/* jscpd:ignore-start: the new page's Remove, kept beside the toolbar's (R12) */}
             {issueKey === null || !removalIsOffered(artifact) ? null : (
               // Keyed by the document, and its way back taken only while the route is still the
               // removed document's (`drawn`), as the toolbar's own Remove does.
@@ -360,6 +361,7 @@ export function ArtifactHeader({
                 refusal={isClosed ? CLOSED_ISSUE_REMOVE_REFUSAL : null}
               />
             )}
+            {/* jscpd:ignore-end */}
           </div>
         ) : null}
       </header>

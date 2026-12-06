@@ -64,6 +64,8 @@ export function ItemMatches({
   );
 }
 
+// jscpd:ignore-start: the new page's match row, in the page's colours (R13); today's
+// `ItemMatchList.tsx` stays unchanged (R12)
 function ItemMatch({ candidate }: { candidate: IDCandidate }): ReactNode {
   const reference = candidate.ref === "" ? undefined : parseDispatchReference(candidate.ref);
   // An item of an issue always has a page; a reference that names none - a person (R5) - is
@@ -129,3 +131,4 @@ function ItemMatch({ candidate }: { candidate: IDCandidate }): ReactNode {
     </li>
   );
 }
+// jscpd:ignore-end

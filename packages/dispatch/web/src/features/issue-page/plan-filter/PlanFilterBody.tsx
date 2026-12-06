@@ -286,6 +286,7 @@ export function PlanFilterBody({
           is drawn in keeps the focus in the view when a line leaves with the focus in it, and
           hands a focus on the empty tree to a Retry or to the rows once they come
           (`slots/stage.tsx`). */}
+      {/* jscpd:ignore-start: the plan's failed reads, drawn as the Verification filter's are */}
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
           <FailedReadLine
@@ -296,6 +297,7 @@ export function PlanFilterBody({
           />
         </div>
       ))}
+      {/* jscpd:ignore-end */}
       {reads.state === "waiting" ? (
         <ViewLoadingLine names={waitingFor.map((read) => VIEW_LOADING_LINES.plan[read])} />
       ) : null}

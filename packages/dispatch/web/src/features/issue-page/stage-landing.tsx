@@ -16,6 +16,7 @@ import type { CommentWithTrees } from "../../api/types";
 import { pageColumn } from "../../theme/classes";
 import { useAddressedItem } from "../artifacts/ArtifactDocument";
 import { putTheBoxAt, whereTheReaderIs } from "../doc/readers-place";
+import { isItemRoute } from "../issue/useItemLanding";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { EVENT_FRESH, useWholeRouteRead } from "../refs/reference-target";
 import { firstHighlightTerm } from "../search/search-model";
@@ -43,7 +44,7 @@ import { blockNodeId } from "./statement-rules";
 import { nodeRowSelectorOf } from "./tree-focus";
 import { useDocumentToolbars } from "./useDocumentToolbars";
 import { issueCommentsQuery } from "./useIssueTree";
-import { type ItemLanding, isItemRoute, useItemLanding } from "./useItemLanding";
+import { type ItemLanding, useItemLanding } from "./useItemLanding";
 
 /**
  * What the stage draws before the outline or a view (part N's R1, R6), for what `main`'s outline

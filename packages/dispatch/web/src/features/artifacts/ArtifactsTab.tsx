@@ -636,3 +636,4 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
     </div>
   );
 }
+export { artifactPath };

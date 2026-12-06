@@ -275,6 +275,7 @@ export function AskCard({
       />
     ) : (
       <AskThread
+        // jscpd:ignore-start: AskThreadDisclosure's props; `palette` (R13) made this copy new
         ask={currentAsk}
         createReply={reply}
         currentReplyId={currentReplyId}
@@ -287,6 +288,7 @@ export function AskCard({
         threadOn={threadOn}
         unread={unreadReplies}
         uploadOwner={uploadOwner}
+        // jscpd:ignore-end
       />
     );
   // The session's handles - its ID, its title, its tmux target - folded behind the asker's

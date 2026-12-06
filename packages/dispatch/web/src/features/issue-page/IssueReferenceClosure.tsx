@@ -11,30 +11,12 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
+import { artifactPath } from "../artifacts/ArtifactsTab";
 import { AgentName } from "../refs/AgentName";
-import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
-import { buildReferencePath, documentRoute, isAgentArtifact } from "../refs/routes";
+import { isAgentArtifact } from "../refs/routes";
 import { useListPages } from "./details-leaves";
 import { authorText, pageChrome } from "./page-structure";
 import { REFERENCE_CLOSURE_WORDS } from "./page-words";
-
-function artifactPath(artifact: Artifact): string {
-  // A conversation's picture has its own page, under its agent's session.
-  if (isAgentArtifact(artifact)) {
-    return buildReferencePath(documentRoute(artifact));
-  }
-  return artifact.issue_key === null
-    ? buildProjectPath({
-        kind: "document",
-        project: artifact.project,
-        slug: artifact.slug,
-      })
-    : buildIssuePath({
-        key: artifact.issue_key,
-        kind: "artifact",
-        slug: artifact.slug,
-      });
-}
 
 /** Who owns an artifact, as a References entry names it: its issue or its project by its key, or
  *  the agent whose conversation holds it by the page's word for an agent and the agent's name.
