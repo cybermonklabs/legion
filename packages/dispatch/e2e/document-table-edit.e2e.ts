@@ -642,7 +642,7 @@ const twoColumns = rows.map((row) => row.slice(0, 2));
 const twoAlignments = alignment.slice(0, 2);
 const twoBodies = twoColumns.slice(0, 3);
 
-// SLOW(>=2s): Two offline edits reconnect, repair the table, and save a following paragraph edit.
+// SLOW(>=2s): Two offline edits reconnect, repair the table, and save a word from each reader.
 test("two readers: deleting each remaining body row keeps a table that still saves", async ({
   browser,
   page,
@@ -657,21 +657,32 @@ test("two readers: deleting each remaining body row keeps a table that still sav
       await pickTableItem(peer, "Delete row");
       await expectGrid(peer, remove(twoBodies, 2));
     });
-    let repaired = [twoBodies[0]];
+    // Each reader then holds the other's deletion, so no repair can run any more.
     await expect(async () => {
-      const [local, remote] = await Promise.all([tableGrid(page), tableGrid(peer)]);
-      expect(local.length).toBeGreaterThan(1);
-      repaired = [twoBodies[0], ...local.slice(1).map(() => emptyCells(2))];
-      expect(local).toEqual(repaired);
-      expect(remote).toEqual(repaired);
+      for (const grid of await Promise.all([tableGrid(page), tableGrid(peer)])) {
+        expect(grid.length).toBeGreaterThan(1);
+        expect(grid).toEqual([twoBodies[0], ...grid.slice(1).map(() => emptyCells(2))]);
+      }
     }).toPass(withinFive);
-    await Promise.all([expectGrid(page, repaired), expectGrid(peer, repaired)]);
+    // Both readers can repair at once and show only their own empty row for a moment, so equal
+    // grids are not yet the end state. Yjs delivers each reader's updates in order, so a word
+    // typed after a repair reaches the other reader after that repair.
+    await placeCaret(peer, "before", after);
+    await peer.keyboard.type("Peerword ");
+    await expect(documentEditor(page)).toContainText("Peerword", withinFive);
     await placeCaret(page, "before", after);
     await page.keyboard.type("Savedword ");
+    await expect(documentEditor(peer)).toContainText("Savedword", withinFive);
+    const [local, remote] = await Promise.all([tableGrid(page), tableGrid(peer)]);
+    expect(remote).toEqual(local);
+    const repaired = [twoBodies[0], ...local.slice(1).map(() => emptyCells(2))];
+    expect(local.length).toBeGreaterThan(1);
+    expect(local).toEqual(repaired);
+    await Promise.all([expectGrid(page, repaired), expectGrid(peer, repaired)]);
     await expectSaved(
       page,
       document,
-      specWithTable(repaired, twoAlignments).replace(after, `Savedword ${after}`)
+      specWithTable(repaired, twoAlignments).replace(after, `Peerword Savedword ${after}`)
     );
   });
 });
