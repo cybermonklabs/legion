@@ -801,6 +801,8 @@ export interface ListIssuesOptions {
   readonly updated_since?: string;
   /** Only open issues whose route is in this state. */
   readonly route_status?: IssueRouteStatus;
+  /** Board rank across projects, or the default status-first order. */
+  readonly order?: "status" | "rank";
 }
 
 /** The page `listIssuePage` asks for: `limit` issues from position `offset` of the listing. */
@@ -1976,7 +1978,13 @@ export class DispatchClient {
     read: AsOfRead = {}
   ): Promise<IssueSummaryPage> {
     const path = ["api", "v1", "issues"];
-    const query = { ...options, limit: page.limit, offset: page.offset };
+    const { order, ...filters } = options;
+    const query = {
+      ...filters,
+      limit: page.limit,
+      offset: page.offset,
+      ...(order === undefined ? {} : { order }),
+    };
     const answer: unknown = await this.#read(path, query, read);
     const refusal = whyNotAPage(answer);
     if (refusal === undefined) return answer as IssueSummaryPage;

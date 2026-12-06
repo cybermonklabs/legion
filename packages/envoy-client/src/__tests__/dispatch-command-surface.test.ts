@@ -624,6 +624,11 @@ const refusals: readonly RefusalCase[] = [
     call: "all beside limit and offset",
     args: { project: "PROJ", all: true, limit: 50, offset: 100 },
   },
+  {
+    tool: "dispatch_issues",
+    call: "all without a project",
+    args: { all: true },
+  },
 ];
 
 function compare(left: RecordedRun, right: RecordedRun): number {

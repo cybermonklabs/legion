@@ -80,7 +80,7 @@ const ISSUE_REFERENCE =
   "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue.";
 
 const BOARD_NEIGHBOUR_REFUSAL =
-  "The server refuses a key that does not exist, one in another project, this issue itself, an empty value, and a pair the board does not hold in that order.";
+  "The server refuses a key that does not exist or that you may not see, this issue itself, an empty value, and a pair the board does not hold in that order. An equal-rank move may be refused with 409 RANK_CONTENDED; nothing was applied and you may retry.";
 
 const OWNER_REFERENCE =
   "Exactly one of issue and project is required. An issue is a native KEY or external owner/repo#n reference; a project is a project key such as CORE and addresses an unlinked project document named by artifact.";
@@ -1340,7 +1340,7 @@ export const dispatchToolSpecs = [
       "route, set or clear its parent (--clear-parent clears it), replace the issues it is " +
       "blocked by, replace the priorities it advances, attach it to " +
       "architecture components, set the repository it targets, set or clear its due date, or move " +
-      "it on its project's board. Status is one of " +
+      "it in the board order across projects. Status is one of " +
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
       "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
       "labels replaces the whole set, so a label it does not name is removed, and the two never " +
@@ -1381,9 +1381,10 @@ export const dispatchToolSpecs = [
       "assignee: a question reaches the person it was handed to, else the issue's assignee, else " +
       "the project's default assignee, so every question reaches a person. " +
       "Set the assignee when a person said who owns the work, as you " +
-      "file the issue or hand it over. before and after move the issue on " +
-      "its project's board: before puts it above that issue, after below, and both together " +
-      "land it between them. A project's board order is one agent's to keep; in a Legion " +
+      "file the issue or hand it over. before and after move the issue in the board order " +
+      "across projects: a neighbour may be an issue of any project the caller may see. before " +
+      "puts it above that issue, after below, and both together land it between them. " +
+      `${BOARD_NEIGHBOUR_REFUSAL} A project's board order is one agent's to keep; in a Legion ` +
       "deployment that is the controller. Never reassign an issue a person holds to get a " +
       "faster answer: who holds it is their call. At least one " +
       `field besides issue is required. ${ISSUE_REFERENCE}`,
@@ -1514,13 +1515,13 @@ export const dispatchToolSpecs = [
       before: z
         .string()
         .describe(
-          `Move the issue above this issue on its project's board: an issue key in the same project. With after, the issue lands between the two. ${BOARD_NEIGHBOUR_REFUSAL}`
+          `Move the issue above this issue in the board order across projects: an issue key of any project the caller may see. With after, the issue lands between the two. ${BOARD_NEIGHBOUR_REFUSAL}`
         )
         .optional(),
       after: z
         .string()
         .describe(
-          `Move the issue below this issue on its project's board: an issue key in the same project. With before, the issue lands between the two. ${BOARD_NEIGHBOUR_REFUSAL}`
+          `Move the issue below this issue in the board order across projects: an issue key of any project the caller may see. With before, the issue lands between the two. ${BOARD_NEIGHBOUR_REFUSAL}`
         )
         .optional(),
     }),
@@ -2996,7 +2997,9 @@ export const dispatchToolSpecs = [
     name: "dispatch_issues",
     example: { project: "PROJ", limit: 250, offset: 250 },
     description:
-      "List a project's issues for a roadmap or backlog pass: every issue in one project, each carrying " +
+      "List issues for a roadmap or backlog pass. Omit project to list issues across every project " +
+      "in the one board order: rank bytes, then creation time, then key. With project, keep that " +
+      "project's status-first order. Each issue carries " +
       "its status, priority, parent, labels, open-ask count, progress (its spec's task-list items and " +
       "its direct children, each done of total, as `tasks 3/7 · children 2/5`, each only when it has " +
       "any), and route with whether it reaches anyone (a row's text names a route only when no live " +
@@ -3020,12 +3023,20 @@ export const dispatchToolSpecs = [
       "walk every matching issue. A walk is exact only while the list does not change: an issue " +
       "that enters or leaves what the filters match, or whose status or rank changes, between two " +
       "pages shifts rows across a page boundary, so one issue can come back twice and another never. " +
-      "all takes the whole filtered list in one read instead, for a caller that must not miss or " +
-      "repeat a row while other writers change the list, and especially for one whose own writes " +
-      "move issues out of what it filtered on. json prints the listing as one JSON object, for a " +
-      "program such as jq to read.",
+      "all requires project (--all needs --project) and takes the whole filtered list in one read " +
+      "instead, for a caller that must not miss or repeat a row while other writers change the " +
+      "list, and especially for one whose own writes move issues out of what it filtered on. " +
+      "Across projects, read a page at a time with limit and offset. json prints the listing as " +
+      "one JSON object, for a program such as jq to read.",
     arguments: (z) => ({
-      project: z.string().describe("Project key to list issues from."),
+      project: z
+        .string()
+        .describe(
+          "Optional project key. Omit it to list issues across every project in the one board " +
+            "order (rank bytes, then creation time, then key), paged with limit and offset " +
+            `(default ${DEFAULT_ISSUE_PAGE_LIMIT}, max ${MAX_ISSUE_PAGE_LIMIT}). --all requires --project.`
+        )
+        .optional(),
       status: z.enum(ISSUE_STATUSES).describe("Optional lifecycle status filter.").optional(),
       parent: z.string().describe("Optional parent issue key filter.").optional(),
       label: z.string().describe("Optional label filter.").optional(),
@@ -3064,14 +3075,14 @@ export const dispatchToolSpecs = [
         .boolean()
         .describe(
           "Take every matching issue in one unpaged read, so no row is missed or repeated while " +
-            "the list changes. Refused with limit or offset."
+            "the list changes. Requires project; refused with limit or offset."
         )
         .optional(),
       json: z
         .boolean()
         .describe(
           "Print the listing as one JSON object and nothing else: {issues, total, offset, limit}, " +
-            "each issue with its status, its own priority, the priority it resolves to and the " +
+            "each issue with its project, status, its own priority, the priority it resolves to and the " +
             "issue that comes from (priority, resolved_priority, priority_from), parent and labels. " +
             "The dispatch command prints it whole, also on a host that cuts long output."
         )

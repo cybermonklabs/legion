@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  dispatch_issues accepts no project to read every project's issues in board order, one page
+  at a time with limit and offset. Its all option requires project. dispatch_issue_update's
+  description and neighbour arguments accept issues of any project the caller may see and
+  describe the retryable RANK_CONTENDED refusal. The generated Go catalogue uses those specs.
+time: 2026-12-06T15:30:00Z
+custom:
+    Issue: board-rank-across-projects
