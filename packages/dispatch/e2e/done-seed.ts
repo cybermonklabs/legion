@@ -25,7 +25,9 @@ import {
   createComment,
   createIssue,
   createProject,
+  deleteComment,
   dismissInbox,
+  editComment,
   getInbox,
   handAskOn,
   listMyAnswers,
@@ -344,8 +346,9 @@ export interface Census {
    *  text with a link, under a reply of alice's with a link: main drew the options in its capped
    *  group, whose cap of ten the server's cap never reaches, and both texts' links. */
   readonly rich: string;
-  /** An answered ask whose thread alice dismissed: her own reply and four of the session's under
-   *  her answer, so the thread folds its earlier replies; its row is the thread's. */
+  /** An answered ask whose thread alice dismissed: two replies of hers, one edited and one
+   *  deleted, and four of the session's under her answer, so the thread folds its earlier
+   *  replies; its row is the thread's. */
   readonly threadAsk: string;
   /** An ask block of a spec, answered, its thread dismissed: main drew it inside its document. */
   readonly decisionAsk: string;
@@ -420,7 +423,7 @@ export async function seedCensus(): Promise<Census> {
   const words = {
     answerLink: "the runbook",
     firstSessionReply: "Census thread reply 1 from the session.",
-    ownReply: "Census thread reply of alice's own.",
+    ownReply: "Census thread reply of alice's own, rewritten.",
     replyLink: "the rota",
   };
   const options = Array.from({ length: CENSUS_OPTIONS }, (_, index) => ({
@@ -446,7 +449,16 @@ export async function seedCensus(): Promise<Census> {
   const threadIssue = await createIssue({ project: "CEN", title: "A question with a thread" });
   const threadAsk = await question(threadIssue.key, "Ship the census thread build?");
   await answerInBrowser(threadAsk, SHIP);
-  await createComment(threadIssue.key, { ask_id: threadAsk, body: words.ownReply });
+  const own = await createComment(threadIssue.key, {
+    ask_id: threadAsk,
+    body: "Census thread reply of alice's own.",
+  });
+  await editComment(own.id, { body: words.ownReply });
+  const withdrawn = await createComment(threadIssue.key, {
+    ask_id: threadAsk,
+    body: "Census thread reply alice withdraws.",
+  });
+  await deleteComment(withdrawn.id);
   for (let index = 1; index <= 4; index += 1) {
     await createComment(
       threadIssue.key,

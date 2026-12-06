@@ -1080,9 +1080,13 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       },
     },
     {
-      action: "Edit and Delete on the reader's own reply in a dismissed ask's thread",
+      // Main's Inbox panes give a reply no Edit or Delete of its own (8added0b AskThread.tsx's
+      // AskReply holds a Copy reference alone); what they draw of an edit and a deletion is the
+      // post's marks (refs/PostMarks.tsx), so those are what the head must still draw.
+      action:
+        "an edited reply's ' · edited' mark and a deleted reply's mark in a dismissed ask's thread",
       id: "T2",
-      main: "features/inbox/ThreadPane.tsx:202-204; features/inbox/AskThread.tsx",
+      main: "features/inbox/AskThread.tsx:69-117 (EditedMark, PostBody's deletion); refs/PostMarks.tsx",
       reach: async () => {
         await done();
         await selectRow(page, threadAskRow);
@@ -1090,10 +1094,8 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         // alice's reply is the thread's first, so the fold over the earlier replies holds it.
         await replies.getByRole("button", { name: /^Show \d+ earlier repl/u }).click();
         const own = replies.locator("li[data-reply]").filter({ hasText: seed.words.ownReply });
-        await own.hover();
-        await expect(own.getByRole("button", { exact: true, name: "Delete" })).toBeVisible();
-        await own.getByRole("button", { exact: true, name: "Edit" }).click();
-        await expect(own.getByRole("button", { exact: true, name: "Save" })).toBeVisible();
+        await expect(own).toContainText(/·\s*edited/u);
+        await expect(replies.locator("li[data-reply] [data-post-deleted]")).toHaveCount(1);
       },
     },
     {
