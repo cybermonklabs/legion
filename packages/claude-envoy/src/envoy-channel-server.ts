@@ -7,6 +7,7 @@ import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   legacyAgentSubject,
+  MOVED_ACCEPTED_SEND_REPLY,
   ROLE_TOPIC_PREFIX,
   zodSchemaApi,
 } from "@legion/contracts"
@@ -97,7 +98,6 @@ import {
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
-  MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"

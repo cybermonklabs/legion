@@ -17,6 +17,7 @@ import type {
   AgentStreamSettingsReported,
   AgentStreamTurnFrame,
 } from "@legion/contracts";
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import {
   IDEMPOTENCY_KEY_TTL_MS,
   LIVE_SOCKET_MAX_AGE_CLOSE,
@@ -2430,6 +2431,100 @@ test("a row drawn above a pending Send leaves the focus in the message box and t
   expect(screen.getByTestId("agent-send-held")).toBe(row);
   expect(within(row).getByText("try the other branch")).toBeTruthy();
   expect(document.activeElement).toBe(input);
+});
+
+/** Dispatch's stored read of message `id`, whose one attempt this session took as its user's own
+ *  turn and then answered with `answer`: the reply under the message, named by the attempt. */
+function answeredRead(id: string, body: string, answer: string): AgentConversationRead {
+  const read = withdrawnRead(id, body);
+  const [attempt] = read.message.deliveries ?? [];
+  if (attempt === undefined) throw new Error("Expected an accepted delivery attempt");
+  const { withdrawn_at: _withdrawnAt, ...accepted } = attempt;
+  const reply = sessionReply(id, answer);
+  return {
+    message: { ...read.message, deliveries: [{ ...accepted, reply_id: reply.id }] },
+    replies: [reply],
+  };
+}
+
+/** A steer Send that Dispatch made as message `id`, waiting for the session's turn, and the row the
+ *  session wrote after the press, drawn above the waiting Send. */
+async function waitingSteerSend(id: string, body: string) {
+  const { held } = holdSends();
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const context = "Context the session wrote before the person's turn";
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [userFrame(1, at, "Last turn before sending")],
+  });
+  const input = await modeSettled("steer");
+  await screen.findByText("Last turn before sending");
+  const user = userEvent.setup();
+  await type(user, input, body);
+  await user.keyboard("{Enter}");
+  const row = await screen.findByTestId("agent-send-held");
+  const text = within(row).getByText(body);
+  await waitFor(() => expect(held).toHaveLength(1));
+  await act(async () => {
+    held[0]?.resolve(message(id, body));
+  });
+  await waitFor(() => expect(row).toHaveAttribute("data-testid", "agent-message-user"));
+  view.frame(userFrame(2, at + 300, context));
+  const before = await screen.findByText(context);
+  expect(before.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  return { at, before, row, text, view };
+}
+
+// A Send waits as the last row for the session's tagged turn until its stored read shows that no
+// turn will come: the session's moved reply on its accepted attempt (its relay closed before the
+// host took the message), or a Stop's withdrawal of that attempt. The Send then keeps its element
+// and its press placement: the row drawn above it while it waited stays there, and a row the
+// session writes later is drawn below it.
+test.each([
+  [
+    "the session's moved reply",
+    (id: string, body: string) => answeredRead(id, body, MOVED_ACCEPTED_SEND_REPLY),
+    MOVED_ACCEPTED_SEND_REPLY,
+  ],
+  ["a Stop's withdrawal", (id: string, body: string) => withdrawnRead(id, body), "Not run"],
+] as const)("a waiting Send whose stored read shows %s stops waiting", async (_, read, shown) => {
+  const body = "try the other branch";
+  const { at, before, row, text, view } = await waitingSteerSend("ended-send", body);
+  await view.storeThread([read("ended-send", body)]);
+  await screen.findByText(shown);
+
+  view.frame(userFrame(3, at + 560, "A row the session wrote later"));
+  const later = await screen.findByText("A row the session wrote later");
+  expect(row.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(before.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(row.isConnected).toBe(true);
+  expect(screen.getAllByText(body)).toEqual([text]);
+});
+
+// A session also replies on an attempt before the turn it takes (a `/force` command's output,
+// say), so only the moved reply's own text ends the wait: after any other reply the Send stays
+// below each streamed row until its tagged turn arrives, and a row after that turn goes below it.
+test("a waiting Send that the session answered with other text waits for its tagged turn", async () => {
+  const body = "try the other branch";
+  const forced = "The forced tool ran before the turn.";
+  const { at, before, row, text, view } = await waitingSteerSend("answered-send", body);
+  await view.storeThread([answeredRead("answered-send", body, forced)]);
+  await screen.findByText(forced);
+
+  view.frame(userFrame(3, at + 560, "A row before the Send's turn"));
+  const above = await screen.findByText("A row before the Send's turn");
+  expect(above.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  view.frame(userFrame(4, at + 600, body, "answered-send"));
+  view.frame(assistantFrame(5, at + 700, "The answer to the Send"));
+  const answer = await screen.findByText("The answer to the Send");
+  expect(row.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(before.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(above.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(row.isConnected).toBe(true);
+  expect(screen.getAllByText(body)).toEqual([text]);
 });
 
 test.each(["already held", "restored after mount"] as const)(

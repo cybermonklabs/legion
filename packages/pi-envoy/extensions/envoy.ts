@@ -28,7 +28,7 @@ import {
   slackTopicChannel,
   zodSchemaApi,
 } from "@legion/contracts";
-import { shellCommandFrom } from "@legion/contracts/agent-stream";
+import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import {
   type AskgateOwner,
@@ -206,7 +206,6 @@ import {
   handledAttemptKey,
   handledAttempts,
   handledMessages,
-  MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
   slashCommandFrom,

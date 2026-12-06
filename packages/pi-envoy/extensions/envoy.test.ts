@@ -52,7 +52,7 @@ import {
   SHELL_INPUT_CAPABILITY,
   uncapturedTopicWarning,
 } from "@legion/contracts";
-import { SHELL_OUTPUT_MAX } from "@legion/contracts/agent-stream";
+import { MOVED_ACCEPTED_SEND_REPLY, SHELL_OUTPUT_MAX } from "@legion/contracts/agent-stream";
 import {
   askgateState,
   MARKER_MAX_AGE_MS,
@@ -94,11 +94,7 @@ import { runFreezeScenario } from "@legion/envoy-client/test/stall-scenario";
 import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE } from "@legion/envoy-client/transport";
-import {
-  HANDLED_ATTEMPT_ENTRY,
-  MOVED_ACCEPTED_SEND_REPLY,
-  MOVED_BTW_REFUSAL,
-} from "@legion/pi-shared/dispatch-user-turn";
+import { HANDLED_ATTEMPT_ENTRY, MOVED_BTW_REFUSAL } from "@legion/pi-shared/dispatch-user-turn";
 import { matchInjectedUserTurn, noteInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
   type EnvoyTaskSignal,

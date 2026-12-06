@@ -283,7 +283,8 @@ function holdsStreamTurns(slot: SendSlot): slot is InFlightSlot | AcknowledgedSl
 
 /** A person's Send or Aside becomes the session's own tagged user turn, and a BTW never does
  *  (`packages/pi-envoy/README.md`, "A person's message from Dispatch"). A refused Send reaches no
- *  session at all. */
+ *  session at all. A Send that takes a turn waits for it, until the turn arrives or its stored
+ *  message shows that none will (`TranscriptSend.awaitsTurn`). */
 export function takesTurn(slot: SendSlot): boolean {
   if (slot.kind === "held" && slot.send.status === "refused") return false;
   return slot.delivery === "steer" || slot.delivery === "aside";
@@ -302,7 +303,12 @@ export type TranscriptMessage = KeyedMessage & {
 
 export interface TranscriptSend {
   /** The session takes this Send as its own turn (`takesTurn`), and no turn has given it a
-   *  stream position yet. */
+   *  stream position yet. The wait ends without a turn when the Send's stored message shows that
+   *  none will come: this session's reply `MOVED_ACCEPTED_SEND_REPLY` on its accepted attempt
+   *  (its relay closed before the host took the message), or a Stop's withdrawal of its latest
+   *  attempt to this session. A Send that the session never takes and that shows neither, or
+   *  that has no stored or posted message to show them (a held Send no read has bound, or an
+   *  acknowledged one), waits on. */
   readonly awaitsTurn?: true;
   readonly message: TranscriptMessage;
   readonly restored?: true;
@@ -344,9 +350,9 @@ function anchorOf(message: TranscriptMessage | undefined): TranscriptTail | null
  *  the stored read after a reload orders it: it goes below only a Send with an earlier stored
  *  time. Every other row stays above a Send that waits for its turn (`awaitsTurn`). Against a
  *  Send that has its turn's stream position, a streamed row compares stream positions.
- *  Otherwise, and for a Send the session takes as no turn (a BTW, a refused Send, or a write
- *  that is no message to it), the press placement decides. Only `belowLostEcho` later moves a
- *  drawn row across a Send. */
+ *  Otherwise, for a Send the session takes as no turn (a BTW, a refused Send, or a write that is
+ *  no message to it), and for a Send whose wait ended with no turn (`awaitsTurn`), the press
+ *  placement decides. Only `belowLostEcho` later moves a drawn row across a Send. */
 function isAfterSend(
   row: TranscriptMessage,
   send: TranscriptSend,
@@ -403,16 +409,19 @@ function belowLostEcho(
 /** A press follows all history already drawn. A Send the session takes as its own turn (a Send
  *  or an Aside) stays the last row until that turn arrives: each streamed row drawn before it goes
  *  above the Send. The turn's stream position then settles the Send where it stands, and later
- *  rows are placed against that position. Apart from a lost echo (`belowLostEcho`), a surviving
- *  transcript row never changes sides of a surviving local Send.
+ *  rows are placed against that position. When the Send's stored message shows instead that no
+ *  turn will come (`TranscriptSend.awaitsTurn` names the two signals), the Send stays where it
+ *  stands and the press placement places later rows. A Send that shows neither and never gets its
+ *  turn stays the last row. Apart from a lost echo (`belowLostEcho`), a surviving transcript row
+ *  never changes sides of a surviving local Send.
  *
  *  A newly drawn stored row compares exact Dispatch times with every Send; it goes above a Send
- *  with no stored time. A Send with its turn's stream position, and from the press on a Send the
- *  session takes as no turn (a BTW, a refused Send, or a write that is no message to it), places
- *  other new rows so: for a streamed row, the echo's host time and first sequence take precedence
- *  over the press anchor. Without an echo, a ready press uses its visible anchor (or goes first if
- *  none); before readiness, replay and the stream position seen at the press distinguish history
- *  from new frames. */
+ *  with no stored time. A Send with its turn's stream position, from the press on a Send the
+ *  session takes as no turn (a BTW, a refused Send, or a write that is no message to it), and from
+ *  the end of its wait a Send whose turn will not come, place other new rows so: for a streamed
+ *  row, the echo's host time and first sequence take precedence over the press anchor. Without an
+ *  echo, a ready press uses its visible anchor (or goes first if none); before readiness, replay
+ *  and the stream position seen at the press distinguish history from new frames. */
 export function placeSendRows(
   previous: PlacedTranscript | null,
   candidates: readonly TranscriptMessage[],

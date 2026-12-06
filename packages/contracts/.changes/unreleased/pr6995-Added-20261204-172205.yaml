@@ -6,6 +6,9 @@ body: |-
     without changing the session. Message and tool-result frames can include `conversationSeq` so
     a viewer can apply the replacement before it receives the clear frame. Older viewers ignore
     the unknown `conversation-cleared` frame and still display other version 1 frames.
+    `agent-stream` now exports `MOVED_ACCEPTED_SEND_REPLY`, the reply a session posts when its
+    relay closes before the host takes an accepted message, so a viewer can stop waiting for that
+    message's turn.
 time: 2026-12-04T17:22:05.444839124Z
 custom:
     Issue: pr6995

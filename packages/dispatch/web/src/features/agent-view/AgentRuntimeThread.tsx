@@ -11,6 +11,7 @@ import type {
 } from "@legion/contracts";
 import {
   completedShellOutput,
+  MOVED_ACCEPTED_SEND_REPLY,
   SHELL_COMMAND_REPORT_SEPARATOR,
   shellCommandFrom,
 } from "@legion/contracts/agent-stream";
@@ -97,16 +98,48 @@ function localSendContent(
   return report === undefined ? [original] : [original, { text: report, type: "text" }];
 }
 
+/** Whether this session answered its accepted attempt of `source` with the reply it posts when its
+ *  relay closed before the host took the message (`MOVED_ACCEPTED_SEND_REPLY`): no turn of this
+ *  session follows that reply. A session also replies before a turn it does take (a `/force`
+ *  command's output, say), so only that exact text from this session to `source` counts. */
+function closedBeforeTurn(
+  source: Message,
+  storedById: ReconciledRows["storedById"],
+  sessionId: string
+): boolean {
+  return (
+    source.deliveries?.some((attempt) => {
+      if (
+        attempt.session_id !== sessionId ||
+        attempt.accepted_as !== "user_turn" ||
+        attempt.reply_id === null
+      ) {
+        return false;
+      }
+      const reply = storedById.get(attempt.reply_id);
+      return (
+        reply?.author.kind === "session" &&
+        reply.author.id === sessionId &&
+        reply.in_reply_to === source.id &&
+        reply.body === MOVED_ACCEPTED_SEND_REPLY
+      );
+    }) === true
+  );
+}
+
+/** `noTurn`: the stored message shows that no turn of the session will take this Send (the
+ *  session's moved reply, or a Stop's withdrawal), so the Send waits for none. */
 function sendRow(
   slot: SendSlot,
   message: Omit<TranscriptMessage, "id">,
   marks: DispatchMarks,
   storedAt?: string,
-  stream?: StreamPosition
+  stream?: StreamPosition,
+  noTurn = false
 ): TranscriptSend {
   const held = slot.kind === "held" || (slot.kind === "bound" && slot.held);
   return {
-    awaitsTurn: stream === undefined && takesTurn(slot) ? true : undefined,
+    awaitsTurn: stream === undefined && !noTurn && takesTurn(slot) ? true : undefined,
     message: {
       ...message,
       id: sendRowId(slot.rowKey),
@@ -286,9 +319,8 @@ function mergeTranscript(
   }
 
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
-    const sourceMarks = withdrawnFromSession(source.deliveries, sessionId)
-      ? { ...marks, withdrawnBody: source.body }
-      : marks;
+    const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
+    const sourceMarks = withdrawn ? { ...marks, withdrawnBody: source.body } : marks;
     const slot = byMessage.get(source.id);
     if (slot === undefined) {
       timeline.push({ ...message, metadata: dispatchMetadata(sourceMarks) });
@@ -301,7 +333,8 @@ function mergeTranscript(
         message,
         { ...sourceMarks, dispatchTurn: dispatchId(source.id), turn: undefined },
         source.created_at,
-        message.stream
+        message.stream,
+        withdrawn || closedBeforeTurn(source, storedById, sessionId)
       )
     );
   }

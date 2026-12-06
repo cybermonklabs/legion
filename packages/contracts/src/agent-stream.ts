@@ -530,6 +530,12 @@ export const SHELL_OUTPUT_MAX = 8_000;
 /** The reason used when the host has moved to another session, in reports and refusals. */
 export const MOVED_SESSION_REASON = "this session is no longer the one open here.";
 
+/** The reply a session posts on an accepted plain message when its relay closed before the host
+ *  took it, so the message comes back for replay: no turn of that session follows it, and the
+ *  Agents page reads it to stop waiting for that turn. */
+export const MOVED_ACCEPTED_SEND_REPLY =
+  "The session closed before the agent saw this message. The message can reach the agent if this session resumes.";
+
 const EXIT_STATUS_PREFIX = "The command ended with exit status ";
 const SIGNAL_PREFIX = "The command was killed by ";
 const TIMEOUT_PREFIX = "The command was stopped after ";
