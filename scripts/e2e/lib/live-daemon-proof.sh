@@ -5,6 +5,7 @@
 # a base branch's required checks. Sourced by the entry script, never run. The entry script sets
 # `set -euo pipefail` and
 # root, the checkout it sources this file from, and calls live_daemon_proof as its last command.
+# Some entry scripts call it in a subshell of their own instead, and those below are among them.
 # approved-version-news.sh makes this run too, but not as its last command: it calls
 # live_daemon_proof in a subshell of its own, with root set there to the tree the driver is built
 # from (its checkout, or a scratch tree of a base commit), and reads the subshell's status and the
@@ -16,6 +17,10 @@
 # busy-relaunch-delivery.sh's negative control also calls it in a subshell of its own, whose root
 # is a `git archive` of the base commit, so this run's EXIT trap is that subshell's and the script
 # goes on to read the run's proof.log.
+# look-names-its-check.sh calls it twice, each time in a subshell of its own over its checkout:
+# the proof, then its control, whose subshell exports LOOK_NAMES_ITS_CHECK_CONTROL. It hands both
+# runs the driver it built (DRIVER) and the nats-server it prepared (LEGION_E2E_NATS_BIN), and
+# reads each subshell's status afterwards, and the control run's proof.log to judge the control.
 #
 # live_daemon_proof LABEL SLUG TEST EVIDENCE [TIMEOUT [DRIVER [STAMP]]] runs four checks, each
 # printing `== <check>`, what it observed and `ok <check> (<s>s)`; the first that fails prints
