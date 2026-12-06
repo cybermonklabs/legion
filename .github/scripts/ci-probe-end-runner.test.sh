@@ -414,4 +414,59 @@ run_probe HANG_FETCH=1 PROBE_FETCH_SECONDS=1
 read_failed "bounded fetch" "^::warning::git could not fetch the group's base $base (timeout: sending signal TERM to command "
 check "it tried the base fetch once" "$(is "$(calls 'fetch ')" 1)"
 
+echo "case: probe: a line with an embedded NUL byte is not an exact probe line and sends nothing"
+fresh
+serve base .github/ci-probe "$exists"
+printf '# ci-probe:\0 end-runner\n' > "$case_dir/nul-line"
+serve head .github/ci-probe "$case_dir/nul-line"
+make_repository
+stand_in Runner.Listener
+listener=$pid
+run_probe
+check "embedded NUL: the script exits 0" "$(is "$status" 0)"
+check "embedded NUL: the listener got nothing" "$(is "$(took "$listener")" WINCH)"
+check "embedded NUL: the script did not enter sleep infinity" "$(is "$waited" "")"
+
+echo "case: probe: a directory at .github/ci-probe holding a file named like the probe line sends nothing"
+fresh
+emit_tree_saved=$(declare -f emit_tree)
+emit_tree() {
+  if [ "$1" = base ]; then
+    printf 'M 100644 inline .github/ci-probe\ndata %s\n' "$(wc -c < "$exists")"
+    cat "$exists"
+    printf '\n'
+  else
+    printf 'M 100644 inline .github/ci-probe/%s\ndata 6\nchild\n\n' "$probe_line"
+  fi
+}
+make_repository
+eval "$emit_tree_saved"
+stand_in Runner.Listener
+listener=$pid
+run_probe
+check "directory entry: the script exits 0" "$(is "$status" 0)"
+check "directory entry: the listener got nothing" "$(is "$(took "$listener")" WINCH)"
+check "directory entry: the script did not enter sleep infinity" "$(is "$waited" "")"
+
+echo "case: probe: a symlink at .github/ci-probe whose target is the probe line sends nothing"
+fresh
+emit_tree_saved=$(declare -f emit_tree)
+emit_tree() {
+  if [ "$1" = base ]; then
+    printf 'M 100644 inline .github/ci-probe\ndata %s\n' "$(wc -c < "$exists")"
+    cat "$exists"
+    printf '\n'
+  else
+    printf 'M 120000 inline .github/ci-probe\ndata %s\n%s\n' "${#probe_line}" "$probe_line"
+  fi
+}
+make_repository
+eval "$emit_tree_saved"
+stand_in Runner.Listener
+listener=$pid
+run_probe
+check "symlink target: the script exits 0" "$(is "$status" 0)"
+check "symlink target: the listener got nothing" "$(is "$(took "$listener")" WINCH)"
+check "symlink target: the script did not enter sleep infinity" "$(is "$waited" "")"
+
 summary "the probe ends the listener only on a group that adds the probe line"
