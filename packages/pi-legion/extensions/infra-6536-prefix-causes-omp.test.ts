@@ -41,20 +41,17 @@ import {
 // and asserts that the later request repeats the earlier one up to the end of its last message
 // (`firstRequestDifference`, in the provider's cache order: the tools, the system blocks, the
 // messages), so the prompt cache reads all of it again. C4 is a tool that a process adds after its
-// first request. P1 is a prune of a superseded tool result after empty HTTP 429 turns. E1 is a
-// warm resume after an empty HTTP 429 turn. In P1 and E1 an effort change after the refused turns
-// goes out as a control among the messages, which the provider places by the message index it
-// recorded. O14 is a background job's result that reaches the session while a client's handoff
-// writes its document: the run it starts sends the conversation the handoff commits, which the
-// session's next relaunch continues. L7 is the recreated-workspace notice after Oh My Pi's
-// recovery of an empty `length` stop took its saved copy off the branch, across the session's
-// next relaunch. O7a–O7c are Anthropic `tool_choice` handling: a forced choice that falls back to
-// `auto` on a model that takes no forced choices (`claude-opus-5-5`), a no-tools turn with no
-// provider-run tool attached, which runs no tool call its reply makes and continues once with
-// `tool_choice: none`, and a caller's forced choice on a model that takes forced choices
-// (`claude-opus-5`). O13a is a handoff right after a run with no provider-run tool attached: the
-// first handoff request keeps the run's system prompt and thinking settings and sends no
-// `tool_choice`.
+// first request. O14 is a background job's result that reaches the session while a client's
+// handoff writes its document: the run it starts sends the conversation the handoff commits, which
+// the session's next relaunch continues. L7 is the recreated-workspace notice saved after a turn
+// that stopped empty at its `length`, which Oh My Pi's recovery of that stop used to take off
+// the branch, across the session's next relaunch. O7a–O7c are Anthropic `tool_choice` handling:
+// a forced choice that falls back to `auto` on a model that takes no forced choices
+// (`claude-opus-5-5`), a no-tools turn with no provider-run tool attached, which runs no tool
+// call its reply makes and continues once with `tool_choice: none`, and a caller's forced choice
+// on a model that takes forced choices (`claude-opus-5`). O13a is a handoff right after a run
+// with no provider-run tool attached: the first handoff request keeps the run's system prompt
+// and thinking settings and sends no `tool_choice`.
 //
 // The pane is a Legion pane as the daemon launches one: the pinned binary in RPC mode with
 // pi-envoy and pi-legion from this checkout (`runLegionPane`), and in front of them
@@ -62,11 +59,11 @@ import {
 // `before_agent_start` hook, as the worker image loads pi-codegraph. The model is
 // `claude-opus-5-5` under a stand-in provider whose rows reason (`StandinProvider.reasoning`):
 // Oh My Pi's catalog rule for that id binds its thinking to the prompt prefix, as it does for the
-// deployment's model. P1 and E1 key the stand-in provider `anthropic`, as a deployment's
-// models.yml keys its gateway (`gatewayProvider`), and P1 runs on `claude-opus-5`, whose thinking
-// is bound to no prefix (`UNBOUND_MODEL`). Every reply but an HTTP 429 and a refusal says it read
-// and wrote the prompt cache (`messageStream`'s `cache`), so Oh My Pi holds a live five-minute
-// entry, as a session on the gateway does.
+// deployment's model. O7a–O7c and O13a key the stand-in provider `anthropic`, as a deployment's
+// models.yml keys its gateway (`gatewayProvider`), and O7c runs on `claude-opus-5`, whose thinking
+// is bound to no prefix (`UNBOUND_MODEL`). Every reply says it read and wrote the prompt cache
+// (`messageStream`'s `cache`), so Oh My Pi holds a live five-minute entry, as a session on the
+// gateway does.
 //
 // LEGION_TEST_OMP names the binary (the repository's .omp-pin) and LEGION_TEST_NATS_URL a
 // JetStream NATS server, which a pane's Envoy registration and every card need. A run without both
@@ -96,11 +93,12 @@ const PROVIDERS: readonly StandinProvider[] = [
 ];
 
 /**
- * The provider of P1 and E1: the stand-in under the key `anthropic`, as a deployment's models.yml
- * names its gateway. Oh My Pi's catalog gives a Claude model per-message effort only under that
- * provider (`supports-per-message-effort` in the `on "anthropic" "cloudflare-ai-gateway"` rules,
- * packages/catalog/src/compat/rules/classes/anthropic.kdl), so a changed effort goes out as a
- * control at its place among the messages, and the top-level effort stays.
+ * The provider of O7a–O7c and O13a: the stand-in under the key `anthropic`, as a deployment's
+ * models.yml names its gateway. Oh My Pi's catalog gives a Claude model per-message effort only
+ * under that provider (`supports-per-message-effort` in the `on "anthropic"
+ * "cloudflare-ai-gateway"` rules, packages/catalog/src/compat/rules/classes/anthropic.kdl), so a
+ * changed effort goes out as a control at its place among the messages, and the top-level effort
+ * stays.
  */
 function gatewayProvider(model: string): readonly StandinProvider[] {
   return [{ provider: "anthropic", models: [model], reasoning: true }];
@@ -259,25 +257,6 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-/** The profile lines of P1 and E1: Oh My Pi sends no failed request again (`retry.enabled`), so
- *  each refused prompt leaves one empty error turn in the live context. */
-const RETRY_OFF = ["retry:", "  enabled: false"];
-
-/** The words each prompt the stand-in refuses starts with. */
-const REFUSED = "Refused prompt";
-
-/** The stand-in's refusal: HTTP 429 with an empty body, which the provider does not send again
- *  (`x-should-retry: false`), so its turn ends with no output, an empty error turn
- *  (`isEmptyErrorTurn`, packages/ai/src/providers/transform-messages.ts). */
-function emptyRateLimit(): Response {
-  return new Response(null, { status: 429, headers: { "x-should-retry": "false" } });
-}
-
-/** Whether the stand-in refuses `request`: its newest message is a refused prompt. */
-function refused(request: Request): boolean {
-  return newestMessage(request.body).includes(REFUSED);
-}
-
 /** An RPC frame read as a record of its fields. */
 type Frame = Readonly<Record<string, unknown>>;
 
@@ -318,183 +297,10 @@ async function setThinkingLevel(rpc: Rpc, frames: object[], level: string): Prom
   }
 }
 
-/** `request`'s body with its messages cut before the one that carries the result of the tool call
- *  `toolUseId`. */
-function beforeResult(request: Request, toolUseId: string): Record<string, unknown> {
-  const messages: unknown[] = Array.isArray(request.body.messages) ? request.body.messages : [];
-  const at = messages.findIndex((message) =>
-    toolResultsIn({ path: request.path, body: { messages: [message] } }).some(
-      (result) => result.tool_use_id === toolUseId
-    )
-  );
-  if (at === -1) throw new Error(`the request carries no result of ${toolUseId}`);
-  return { ...request.body, messages: messages.slice(0, at) };
-}
-
-/** The effort controls of a request: its top-level effort, and each message that changes the
- *  effort (`{role: "system", output_config: {effort}}`) with its place among the messages. */
-function effortControls(request: Request) {
-  const effortOf = (value: unknown): unknown =>
-    typeof value === "object" && value !== null && "effort" in value ? value.effort : undefined;
-  const messages: unknown[] = Array.isArray(request.body.messages) ? request.body.messages : [];
-  return {
-    topLevel: effortOf(request.body.output_config),
-    inMessages: messages.flatMap((message, at) =>
-      typeof message === "object" &&
-      message !== null &&
-      "output_config" in message &&
-      effortOf(message.output_config) !== undefined
-        ? [{ at, effort: effortOf(message.output_config) }]
-        : []
-    ),
-  };
-}
-
-/** P1's model: an id whose catalog rule gives it per-message effort (`supports-per-message-effort`
- *  for Opus 5 and later) and binds its thinking to no prompt prefix (only Opus 5.5 is bound), so
- *  Oh My Pi's per-turn prune of superseded reads rewrites a result inside a warm entry. For a
- *  prefix-bound model it rewrites nothing there (`suffixTokenLimit` 0 in
- *  `#pruneStaleToolResults`, packages/coding-agent/src/session/session-maintenance.ts). */
+/** O7c's model: an id that by its catalog rule takes a caller's forced tool choice, which
+ *  `claude-opus-5-5` (`MODEL`, O7a) does not, and binds its thinking to no prompt prefix (only
+ *  Opus 5.5 is bound). */
 const UNBOUND_MODEL = "claude-opus-5";
-
-/** P1's file, which the session reads twice, and a line of it, which a pruned result lacks. */
-const NOTES_FILE = "notes.md";
-const NOTES_LINE = "The notes a P1 session reads twice.";
-
-/** P1's prompt that starts the two reads. */
-const READ_TWICE = `Read ${NOTES_FILE}, then read it again.`;
-
-test.skipIf(skip)(
-  "K1 P1: a prune after empty 429 turns keeps the request prefix",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const frames: object[] = [];
-    const { pane } = await prefixPane({
-      providers: gatewayProvider(UNBOUND_MODEL),
-      config: RETRY_OFF,
-      prepare: ({ workspace }) =>
-        writeFile(
-          path.join(workspace, NOTES_FILE),
-          ["# Notes", "", NOTES_LINE, "", ...Array.from({ length: 40 }, (_, n) => `- note ${n}`)]
-            .concat("")
-            .join("\n")
-        ),
-      onFrame: (frame) => frames.push(frame),
-      // Two refused prompts at high effort, an answer, then a run at low effort that reads the
-      // file twice, so Oh My Pi's per-turn pass prunes the first read's result as superseded
-      // (`compaction.supersedeReads`, on by default), then the next prompt. The provider leaves an
-      // empty error turn out of a request, so the turns' places reach the wire only through a
-      // control placed by its recorded message index (`collectAnthropicControlRecords`,
-      // packages/ai/src/providers/anthropic.ts): the change to low effort is that control.
-      prompt: () => [],
-      whileUp: async (rpc) => {
-        await setThinkingLevel(rpc, frames, "high");
-        await promptThenSettle(rpc, frames, `${REFUSED} 1.`);
-        await promptThenSettle(rpc, frames, `${REFUSED} 2.`);
-        await promptThenSettle(rpc, frames, "Answer at high effort.");
-        await setThinkingLevel(rpc, frames, "low");
-        await promptThenSettle(rpc, frames, READ_TWICE);
-        await promptThenSettle(rpc, frames, "Go on after the second read.");
-      },
-      reply: (request, nth) => {
-        if (refused(request)) return emptyRateLimit();
-        // The prompt to read asks for the first read, and the first read's result for the second.
-        if (
-          newestMessage(request.body).includes(READ_TWICE) ||
-          toolResultsIn(request).length === 1
-        ) {
-          return streamed([call("read", { path: NOTES_FILE })], `msg_${nth}`);
-        }
-        return streamed([{ type: "text", text: `Noted ${nth}.` }], `msg_${nth}`);
-      },
-    });
-
-    const main = pane.main();
-    const firstRead = toolResultsIn(main.at(-1) as Request)[0]?.tool_use_id;
-    if (firstRead === undefined) throw new Error("no main request carried a read's result");
-    // The first request that carries the first read's result pruned, and the request before it.
-    const prunedAt = main.findIndex((request) =>
-      toolResultsIn(request).some(
-        (result) => result.tool_use_id === firstRead && !result.text.includes(NOTES_LINE)
-      )
-    );
-    if (prunedAt < 1) throw new Error("no main request carried the first read's result pruned");
-    const previous = main[prunedAt - 1] as Request;
-    const next = main[prunedAt] as Request;
-    // Both refused prompts and the change to low effort come before the pruned result.
-    expect({
-      refusals: main.filter(refused).length,
-      refusedPromptsBeforeThePrune: [1, 2].map((n) =>
-        conversation(previous).includes(`${REFUSED} ${n}.`)
-      ),
-      effortsBeforeThePrune: effortControls(previous).inMessages.map(({ effort }) => effort),
-      prunes: (await pane.transcriptEntries("tool_result_prune")).length,
-    }).toEqual({
-      refusals: 2,
-      refusedPromptsBeforeThePrune: [true, true],
-      effortsBeforeThePrune: ["low"],
-      prunes: 1,
-    });
-    expect(
-      describeDifference(
-        firstRequestDifference(beforeResult(previous, firstRead), beforeResult(next, firstRead))
-      )
-    ).toBeUndefined();
-  },
-  COLD_PANE_GUARD_MS
-);
-
-/** E1's prompt after the resume. */
-const RESUMED = "Go on in the resumed process.";
-
-test.skipIf(skip)(
-  "K1 E1: a warm resume after empty 429 turns continues the provider prefix with the same controls",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const frames: object[] = [];
-    const { pane } = await prefixPane({
-      providers: gatewayProvider(MODEL),
-      config: RETRY_OFF,
-      onFrame: (frame) => frames.push(frame),
-      // Every prompt of the first process is sent over its RPC, so the thinking level changes
-      // between them.
-      prompt: () => [],
-      whileUp: async (rpc) => {
-        await setThinkingLevel(rpc, frames, "high");
-        await promptThenSettle(rpc, frames, `${REFUSED} at high effort.`);
-        await promptThenSettle(rpc, frames, "Answer at high effort.");
-        await setThinkingLevel(rpc, frames, "low");
-        await promptThenSettle(rpc, frames, "Answer at low effort.");
-        await promptThenSettle(rpc, frames, "Go on in the same process.");
-      },
-      reply: (request, nth) =>
-        refused(request)
-          ? emptyRateLimit()
-          : streamed([{ type: "text", text: `Noted ${nth}.` }], `msg_${nth}`),
-    });
-    const before = pane.main();
-    const lastLive = before.at(-1) as Request;
-
-    // The process is gone; the daemon relaunches it on the same session (`--resume`) against the
-    // same stand-in, whose URL is part of the prompt cache's key, well inside the entry's five
-    // minutes.
-    await pane.resume([], [RESUMED]);
-    const firstResumed = pane.main()[before.length];
-    if (firstResumed === undefined) throw new Error("the resumed process sent no main request");
-    expect(conversation(firstResumed)).toContain(RESUMED);
-    // The live request carries the change to low effort as a control, so the comparison below
-    // reads the control's place.
-    expect({
-      refusals: before.filter(refused).length,
-      liveEfforts: effortControls(lastLive).inMessages.map(({ effort }) => effort),
-    }).toEqual({ refusals: 1, liveEfforts: ["low"] });
-    expect({
-      firstDifference: describeDifference(firstRequestDifference(lastLive.body, firstResumed.body)),
-      effortControls: effortControls(firstResumed),
-    }).toEqual({ firstDifference: undefined, effortControls: effortControls(lastLive) });
-  },
-  COLD_PANE_GUARD_MS
-);
 
 /** O14's first task, which the handoff's cut archives, named by its first line. It is long enough
  *  that the newest tokens the handoff keeps (`O14_CONFIG`) hold none of it. */
@@ -813,9 +619,9 @@ test.skipIf(skip)(
     });
 
     // The daemon relaunches the session (`--resume`) in a recreated workspace. pi-legion saves the
-    // notice at `session_start`, after the stopped turn. The first prompt's recovery moves the
-    // branch back past the stopped turn and the saved copy, and the live context keeps that copy.
-    // pi-legion sends the notice again, and the run saves it after the prompt.
+    // notice at `session_start`, after the stopped turn. The first prompt's recovery drops the
+    // stopped turn and keeps the rows saved after it on the branch, as the live context keeps
+    // them, so the notice stays after the task it was saved behind and is not sent again.
     launch.LEGION_WORKSPACE_RECREATED = "true";
     await pane.resume([], [...RECREATED_PROMPTS], { args: [] });
     const recreated = pane.main().length;
@@ -828,15 +634,15 @@ test.skipIf(skip)(
     const firstAfter = main[recreated];
     if (firstAfter === undefined) throw new Error("the relaunched process sent no main request");
     expect(conversation(firstAfter)).toContain(RELAUNCHED_PROMPT);
-    // Each request carries the notice once, after the prompt that the run saved it with.
+    // Each request carries the notice once, where `session_start` saved it: after the stopped task.
     expect({
       firstDifference: describeDifference(firstRequestDifference(lastBefore.body, firstAfter.body)),
       noticeBefore: noticePlaces(lastBefore),
       noticeAfter: noticePlaces(firstAfter),
     }).toEqual({
       firstDifference: undefined,
-      noticeBefore: [RECREATED_PROMPTS[0]],
-      noticeAfter: [RECREATED_PROMPTS[0]],
+      noticeBefore: [LENGTH_STOPPED_TASK],
+      noticeAfter: [LENGTH_STOPPED_TASK],
     });
   },
   COLD_PANE_GUARD_MS

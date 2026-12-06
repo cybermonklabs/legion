@@ -1484,10 +1484,16 @@ At session start a Legion session's plugin reads the variable and saves one mess
 `Your workspace was recreated since your last turn: it holds what was pushed
 to legion/<KEY> (the repository's default branch if nothing was), and anything you had not pushed
 is gone. …` (`packages/pi-legion/src/workspace-recreated.ts`, a steer that starts no turn), with an id of its own process in the message's `details`.
-A prompt, the daemon's next task or a person's direct message that pi-envoy delivers as a user turn, first recovers a failed last turn, and Oh My Pi recovers an empty `length` stop by moving the branch back to that turn's parent, which takes the saved message off the branch with it.
-The plugin's `before_agent_start`, which runs after that recovery on either path, sends the message again when the branch no longer holds this process's copy, a notice an earlier recreation saved not counting, and the turn saves it after the prompt.
-The recovery leaves the first copy in the process's live context, so that process's requests keep the last copy alone, the one the turn saved after the prompt, which is where the session's next process finds it on the branch (the measurement below was made before that change), and an earlier recreation's notice stays where the history put it.
-An Envoy card, a custom message sent to start a turn, goes through neither the recovery nor `before_agent_start`, so its branch keeps the saved message.
+A prompt runs its first `before_agent_start` preparation before checking the preceding failed or length-limited turn.
+When that check discards an empty `length` stop, it removes the stopped turn from the active branch and live context.
+Later messages stay in live context, and their entries are copied onto the surviving branch in the same order.
+The startup notice stays before the new prompt, where `session_start` saved it.
+A relaunch reads one copy at that position.
+The plugin's prompt hook re-sends the notice only if the branch lacks this process's id.
+Recovery preserves that id, so it needs no re-send.
+An earlier recreation's notice has another id and stays in history.
+An Envoy card also runs `before_agent_start`, with reason `"wake"` and an empty prompt, without first checking the historical failed turn.
+On that path, Oh My Pi ignores a returned hook message but applies a returned system prompt.
 Measured on Oh My Pi `18.8.3-sami.20261009-045702`, with resumed sessions whose last turn was an ordinary reply, an empty `length` stop, or an empty `length` stop in a session already told at an earlier recreation (file storage for all three, and SQL storage for the first two):
 the notice is in the stored session before the task arrives, the task's first model request carries this process's copy once, just after the history and before the task, and after the task the stored branch holds it, so a process lost in that turn resumes with the notice already there.
 With the plugin before the re-send, the `length` case's stored branch had lost it; with the plugin before the id, so did the case of a second recreation.
@@ -1761,7 +1767,7 @@ The turn that was refused stays refused, and the session's next run, the daemon'
 The return sends the session's history to the model again, the content it refused included, so the turn may be refused again; how often is not measured.
 If it is, that model cools again.
 
-That needs an Oh My Pi build with the router, which gives extensions `ctx.models.recordFailure`; `.omp-pin` names one, `18.18.6-sami.20261206-053824`.
+That needs an Oh My Pi build with the router, which gives extensions `ctx.models.recordFailure`; `.omp-pin` names one, `18.18.6-sami.20261206-183432`.
 On a build without it, such as an older release that an operator's own `omp_invocation` names for a tmux daemon or for `legion controller start`, the plugin records nothing and logs one warning for each such refusal, and that build's own fallback is all the session has: after a refusal that lands after the text, the session's next turn goes to the model that refused.
 Before its router serves the turn on the next route, Oh My Pi sends a classifier refusal (Anthropic's `refusal` stop) to the model that refused it up to two more times, at once and inside `retry.maxRetries`; an OpenAI `cyber_policy` refusal it never sends again.
 A deployment sets its `retry.fallbackChains` where it keeps its settings (the operator's `overlay.yml`, or a `role_config_files` overlay of its own), and no `retry.fallbackRevertPolicy`: the router's build has no such setting, since its router makes every return.
@@ -14208,7 +14214,7 @@ Through such a launcher the daemon names no session and no file, and the agent's
 That launcher reads no row and tells the agent that its workspace was not recreated, so the daemon's own prompt for that launch says that the workspace may have been recreated since the session last ran.
 Where that start does not register as the recorded session, because its process ends first or the registration deadline passes, the next try forgets the session, and neither that end nor the forget is charged.
 Oh My Pi ends such a start with exit code 1 when no row holds the id, on both builds measured, `18.18.6-sami.20261117-013345` and `18.18.6-sami.20261119-162325` (dispatch://INFRA-4108/comment/c0824089-87ef-4e1b-80e2-016a08e4133f).
-The second measured build and the pinned build (`18.18.6-sami.20261206-053824`) wait up to 35 s for another process to release its lease or for the lease to expire (`main.ts`'s `claimOpenedSession` and `sql-session-storage.ts`'s `SESSION_OPEN_CLAIM_WAIT_MS`).
+The second measured build and the pinned build (`18.18.6-sami.20261206-183432`) wait up to 35 s for another process to release its lease or for the lease to expire (`main.ts`'s `claimOpenedSession` and `sql-session-storage.ts`'s `SESSION_OPEN_CLAIM_WAIT_MS`).
 If the session remains held, they exit with code 1, because the daemon sets `OMP_SESSION_EXCLUSIVE=1` on every Oh My Pi resume.
 A row whose recorded directory is gone ends such a start with exit code 1 on the first measured build only.
 In RPC mode the pinned build resumes the same row and id, uses the launch directory, and leaves the transcript at its recorded path (`SessionManager.#openWorkspace`, `main.ts`'s `keepSessionInPlace` and `switchToResumedProject`).

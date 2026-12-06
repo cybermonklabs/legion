@@ -643,15 +643,6 @@ export interface StandinProvider {
    * reads back with `prefixBinding` true, a row of `standin-model` without it.
    */
   readonly reasoning?: boolean;
-  /**
-   * The provider's models write one-hour prompt-cache entries when the session asks for long
-   * retention (`providers.cacheRetention: long`): models.yml gives the provider
-   * `compat: {supportsLongCacheRetention: true}`, as a deployment's gateway provider declares it.
-   * Without it, Oh My Pi lowers `long` to `short` for an API-key provider at a local `baseUrl`
-   * (`resolvePromptCacheTier`, packages/coding-agent/src/session/cache-warmer.ts), so its requests
-   * ask for five-minute entries. Off by default.
-   */
-  readonly longCacheRetention?: boolean;
   /** The API the provider speaks: Anthropic Messages under `${base}/anthropic` by default, or
    * OpenAI Chat Completions under `${base}/openai` (`${base}/openai/chat/completions`), the API
    * of Oh My Pi's OpenRouter and Vercel AI Gateway models, whose compat routing is the only one
@@ -699,15 +690,12 @@ export async function writeStandinProfile(
     path.join(agent, "models.yml"),
     [
       "providers:",
-      ...providers.flatMap(({ provider, models, images, reasoning, longCacheRetention, api }) => [
+      ...providers.flatMap(({ provider, models, images, reasoning, api }) => [
         `  ${provider}:`,
         `    baseUrl: ${base}/${api === "openai-completions" ? "openai" : "anthropic"}`,
         "    auth: apiKey",
         `    api: ${api ?? "anthropic-messages"}`,
         "    apiKey: standin-key",
-        ...(longCacheRetention === true
-          ? ["    compat:", "      supportsLongCacheRetention: true"]
-          : []),
         "    models:",
         ...models.flatMap((id) => [
           `      - id: ${id}`,
@@ -1042,29 +1030,26 @@ export function spawnInteractive(
  *
  * `cache` is what the reply says it did with the prompt cache: `message_start`'s usage then carries
  * `read` as `cache_read_input_tokens`, `write` as `cache_creation_input_tokens`, and `write` again as
- * the part of the split `cache_creation` that `tier` names, the five-minute part unless `tier` is
- * `1h`. The pin's Anthropic provider reads them there into the reply's `cacheRead` and
- * `cacheWrite`, and the split, through `applyAnthropicUsageExtras`, into `usage.cttl`
- * (packages/ai/src/providers/anthropic.ts); the `message_delta` carries none of them, so the
- * provider keeps those. A reply without `cache` used no cache, and Oh My Pi infers a live
- * prompt-cache entry only from a reply that read or wrote it (`scanBranchPromptCache`,
+ * the five-minute part of the split `cache_creation`. The pin's Anthropic provider reads them there
+ * into the reply's `cacheRead` and `cacheWrite`, and the split, through `applyAnthropicUsageExtras`,
+ * into `usage.cttl` (packages/ai/src/providers/anthropic.ts); the `message_delta` carries none of
+ * them, so the provider keeps those. A reply without `cache` used no cache, and Oh My Pi infers a
+ * live prompt-cache entry only from a reply that read or wrote it (`scanBranchPromptCache`,
  * packages/coding-agent/src/session/agent-session.ts), while its restore of a transcript's stored
  * prompt needs a live entry (`transcriptPromptCacheLive`, which `#restoreStoredPrompt` in
- * session/session-tools.ts asks). The split's tier must be the one the requests ask for: a split
- * of the other tier marks the entry with that tier (`observedPromptCacheTier`), a retention change
- * against the next request, which makes the entry not live (`#inferredPromptCacheEntry`). A
- * stand-in provider's requests ask for the five-minute tier: it is an API-key provider with a local
- * `baseUrl`, for which `resolvePromptCacheTier` (session/cache-warmer.ts) gives `short`, since it
- * is no OAuth seat and off Anthropic's own endpoint its models do not support long retention
- * (`resolveAnthropicPolicy`, packages/catalog/src/compat/resolve.ts). Only a provider with
- * `StandinProvider.longCacheRetention`, in a session whose `providers.cacheRetention` is `long`,
- * asks for the one-hour tier.
+ * session/session-tools.ts asks). The split is the five-minute one because the stand-in is an
+ * API-key provider with a local `baseUrl`, for which `resolvePromptCacheTier`
+ * (session/cache-warmer.ts) gives `short`: it is no OAuth seat, and off Anthropic's own endpoint
+ * its models do not support long retention (`resolveAnthropicPolicy`,
+ * packages/catalog/src/compat/resolve.ts). A one-hour split would mark the entry `long`
+ * (`observedPromptCacheTier`), a retention change against the `short` the next request asks for,
+ * which makes the entry not live (`#inferredPromptCacheEntry`).
  */
 export function messageStream(
   blocks: readonly Block[],
   id: string,
   inputTokens = 5,
-  cache?: { readonly read: number; readonly write: number; readonly tier?: "5m" | "1h" }
+  cache?: { readonly read: number; readonly write: number }
 ): string {
   const events: [string, unknown][] = [
     [
@@ -1088,8 +1073,8 @@ export function messageStream(
                   cache_read_input_tokens: cache.read,
                   cache_creation_input_tokens: cache.write,
                   cache_creation: {
-                    ephemeral_5m_input_tokens: cache.tier === "1h" ? 0 : cache.write,
-                    ephemeral_1h_input_tokens: cache.tier === "1h" ? cache.write : 0,
+                    ephemeral_5m_input_tokens: cache.write,
+                    ephemeral_1h_input_tokens: 0,
                   },
                 }),
           },
@@ -1155,7 +1140,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2354-2388` and `:3747-3757` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2379-2413` and `:3772-3782` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;

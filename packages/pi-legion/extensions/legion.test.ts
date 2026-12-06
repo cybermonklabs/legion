@@ -2821,7 +2821,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host starts a run before that run's messages (`agent_start`,
     // `packages/agent/src/agent-loop.ts:720-722, 787-798`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:6981-6987`), so the hidden
+    // the run it continues (`AgentSession`, `agent-session.ts:7072-7078`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
@@ -9046,13 +9046,13 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     message: { role, content: [{ type: "text", text }] },
   });
 
-  // The daemon's next task is an RPC prompt, and Oh My Pi first recovers a failed last turn: an
-  // empty `length` stop is dropped by moving the branch back to that turn's parent, which takes the
-  // copy saved after it off the branch. before_agent_start runs after that recovery and puts the
-  // notice into the run's messages when the branch no longer holds this process's copy; while the
-  // branch holds it, nothing is added. Once the first run starts, nothing is owed. The recovery left
-  // the saved copy in the live context, so from the re-send on each request keeps the last copy
-  // alone, the one the run saved on the branch, and before it no request is touched.
+  // The fixture's branch first holds this process's copy, saved after an empty `length` stop, and
+  // then loses it: it stands for a branch that no longer holds the copy, as one moved back to the
+  // stopped turn's parent does. It makes no claim about when the real host prepares a prompt.
+  // While the branch holds the copy, before_agent_start adds nothing; once it does not, the handler
+  // puts the notice into the run's messages. Once the first run starts, nothing is owed. The live
+  // context the fixture's requests carry still holds the saved copy, so from the re-send on each
+  // request keeps the first copy alone, and before it no request is touched.
   test("a prompt whose recovery dropped the saved notice carries it again, once", async () => {
     let branch: readonly unknown[] = [];
     const { id, pane, beforeAgentStart, requestOf, context } = await recoveryPane(() => branch);
@@ -9076,16 +9076,16 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     await pane.handlers.get("agent_start")?.({}, context);
     expect(await beforeAgentStart({ prompt: "task" }, context)).toBeUndefined();
     expect(await requestOf({ messages: [copy(id), task, copy(id)] }, context)).toEqual({
-      messages: [task, copy(id)],
+      messages: [copy(id), task],
     });
     expect(await requestOf({ messages: [copy(id), task] }, context)).toBeUndefined();
   });
 
   // A session recreated twice carries the earlier recreation's notice in its history. When the
-  // recovery drops this process's copy, that earlier notice is not it: the notice is sent again,
-  // and the request filter leaves the earlier one where the history put it, keeping this process's
-  // last copy too. The same holds when the earlier notice sits after the last good reply, as one
-  // saved by a process lost before its turn's first reply does.
+  // fixture's branch no longer holds this process's copy, that earlier notice is not it: the notice
+  // is sent again, and the request filter leaves the earlier one where the history put it, keeping
+  // this process's first copy too. The same holds when the earlier notice sits after the last good
+  // reply, as one saved by a process lost before its turn's first reply does.
   test("a notice an earlier recreation saved does not stand in for this process's", async () => {
     let branch: readonly unknown[] = [];
     const { id, beforeAgentStart, requestOf, context } = await recoveryPane(() => branch);
@@ -9101,7 +9101,7 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     }
     expect(
       await requestOf({ messages: [copy(earlier), copy(id), task, copy(id)] }, context)
-    ).toEqual({ messages: [copy(earlier), task, copy(id)] });
+    ).toEqual({ messages: [copy(earlier), copy(id), task] });
   });
 });
 

@@ -864,16 +864,19 @@ export default function legionExtension(pi: PiApi): void {
     }
   });
 
-  // A prompt (the daemon's task as an RPC `prompt`, or a person's direct message pi-envoy
-  // delivers as a user turn) first recovers a failed last turn, and Oh My Pi recovers an empty
-  // `length` stop by moving the branch back to that turn's parent, which takes the copy saved
-  // after it off the branch. before_agent_start runs after that recovery, so it puts the notice
-  // back into the run's messages when the branch no longer holds this process's copy, a notice an
-  // earlier recreation saved not counting, and the run saves it on the branch. An Envoy card,
-  // sent with triggerTurn, starts its run with no recovery, so its branch keeps the saved copy.
-  // For a run that starts from a message, Oh My Pi calls `before_agent_start` with reason "wake"
-  // and an empty prompt. It ignores a `message` returned by the handler for that wake. On a card's
-  // run, the handler finds the copy `session_start` saved on the branch and returns nothing.
+  // A prompt (the daemon's task as an RPC `prompt`, a person's direct message pi-envoy delivers
+  // as a user turn, or any visible custom message attributed to the user, which Oh My Pi starts as
+  // a prompt and not as a wake) runs its first `before_agent_start` preparation before Oh My Pi
+  // checks the session's historical failed turn. Where that check discards an empty `length`
+  // stop, it takes the stopped turn off the branch and the live context and keeps every later
+  // message on both, in order, so the copy `session_start` saved stays where it was saved. The
+  // handler sends the notice again only when the branch holds no copy with this process's id, a
+  // notice an earlier recreation saved not counting, and the run then saves it on the branch. An
+  // Envoy card attributed to an agent starts its run with a wake: Oh My Pi calls
+  // `before_agent_start` with reason "wake" and an empty prompt, ignores a `message` the handler
+  // returns, and runs no recovery of a historical failed turn, which only the prompt route runs.
+  // On a card's run, the handler finds the copy `session_start` saved on the branch and returns
+  // nothing.
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
     if (recreatedNotice === undefined) return undefined;
@@ -919,10 +922,8 @@ export default function legionExtension(pi: PiApi): void {
     stallWatch?.sessionChanged();
   });
   // The recreated-workspace notice: the recovery kept the saved copy in the process's live
-  // context, so once it is sent again every later request of this process would carry it twice.
-  // Each request keeps the last copy, the one the run saved on the branch, since the session's
-  // next process builds its requests from the branch (`withoutRepeatedWorkspaceRecreatedNotice`,
-  // src/workspace-recreated.ts).
+  // context, so once it is sent again every later request of this process would carry it twice:
+  // the first copy, where the history put it, is the one each request keeps.
   pi.on("context", async (event) => {
     if (resentNoticeId === undefined) return undefined;
     const messages = withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
