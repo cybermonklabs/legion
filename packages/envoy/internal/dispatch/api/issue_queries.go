@@ -1510,7 +1510,7 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 		return nil, err
 	}
 	rows.Close()
-	if err := maskHiddenIssues(ctx, s.deps.Store.Pool, issueSummaryParents(issues)...); err != nil {
+	if err := maskHiddenIssues(ctx, maskStore{s.deps.Store}, issueSummaryParents(issues)...); err != nil {
 		return nil, err
 	}
 	return issues, nil
@@ -1548,7 +1548,7 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 		return nil, 0, err
 	}
 	rows.Close()
-	if err := maskHiddenIssues(ctx, s.deps.Store.Pool, issueSummaryParents(issues)...); err != nil {
+	if err := maskHiddenIssues(ctx, maskStore{s.deps.Store}, issueSummaryParents(issues)...); err != nil {
 		return nil, 0, err
 	}
 	return issues, total, nil
@@ -1850,7 +1850,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
 	// A parent the reader does not see reads null, as a parent that does not exist reads.
-	if err := maskHiddenIssues(ctx, s.deps.Store.Pool, &read.issue.Parent); err != nil {
+	if err := maskHiddenIssues(ctx, maskStore{s.deps.Store}, &read.issue.Parent); err != nil {
 		return issueRead{}, err
 	}
 

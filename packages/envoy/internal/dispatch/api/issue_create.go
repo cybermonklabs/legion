@@ -890,7 +890,7 @@ func (s *server) respondWithExistingExternalIssue(
 	}, relatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	// The issue an import finds may stand under a parent its caller does not see, which its
 	// answer reads as null, as every read of the issue does.
-	maskHiddenIssuesOfAnswer(r.Context(), s.deps.Store.Pool, &existing.Parent)
+	maskHiddenIssuesOfAnswer(r.Context(), maskStore{s.deps.Store}, &existing.Parent)
 	WriteJSON(w, http.StatusOK, withSuggestions(existing, advice, suggestions))
 }
 

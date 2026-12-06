@@ -83,7 +83,7 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 	// does not exist (maskMessageDeliveryAnswer).
 	answer := message
 	answer.Deliveries = []model.MessageDelivery{attempt}
-	s.maskMessageDeliveryAnswer(r.Context(), s.deps.Store.Pool, &answer)
+	s.maskMessageDeliveryAnswer(r.Context(), maskStore{s.deps.Store}, &answer)
 	WriteJSON(w, http.StatusCreated, answer.Deliveries[0])
 }
 

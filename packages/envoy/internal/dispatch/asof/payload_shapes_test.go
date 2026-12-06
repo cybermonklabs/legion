@@ -274,8 +274,9 @@ type shapeSeed struct {
 	seq                      int
 }
 
-// seedShape opens the captured event's world: the project ACME and the row of the event's owner,
-// with values that are not the payload's.
+// seedShape opens the captured event's world: the project ACME, the row of the event's owner,
+// and each blocked_by target, with values that are not the payload's. It seeds no issue_links:
+// the shadow must take every edge from the payload.
 func seedShape(t *testing.T, w world, defaults *columnDefaults, event capturedEvent) *shapeSeed {
 	t.Helper()
 	ctx := context.Background()
@@ -291,16 +292,13 @@ func seedShape(t *testing.T, w world, defaults *columnDefaults, event capturedEv
 	switch {
 	case event.IssueKey != nil:
 		s.issue = event.IssueKey
-		key := *event.IssueKey
-		number, err := strconv.Atoi(key[strings.LastIndex(key, "-")+1:])
-		if err != nil {
-			t.Fatalf("the issue key %q: %v", key, err)
+		s.insertIssue(*event.IssueKey, made)
+		targets, _ := s.payload["blocked_by"].([]any)
+		for _, element := range targets {
+			if target, ok := element.(string); ok {
+				s.insertIssue(target, made)
+			}
 		}
-		status := otherThan([]string{"icebox", "backlog"}, s.optionalString("status"))
-		s.exec(`insert into issues (key, project_key, number, title, status, labels, rank, assignee, route,
-				created_by, created_at, updated_at, claimed_by, claimed_at)
-			values ($1, 'ACME', $2, 'The present title', $3, '{present-label}', 'present', 'present-assignee', 'role:present',
-				$4, $5, $5, $4, $5)`, key, number, status, presentActor, made)
 	case event.ArtifactID != nil:
 		s.artifact = event.ArtifactID
 		s.exec(`insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
@@ -309,6 +307,20 @@ func seedShape(t *testing.T, w world, defaults *columnDefaults, event capturedEv
 		s.project = &event.Project
 	}
 	return s
+}
+
+// insertIssue makes an issue that exists before the cut, as each blocked_by target must.
+func (s *shapeSeed) insertIssue(key string, made time.Time) {
+	s.t.Helper()
+	number, err := strconv.Atoi(key[strings.LastIndex(key, "-")+1:])
+	if err != nil {
+		s.t.Fatalf("the issue key %q: %v", key, err)
+	}
+	status := otherThan([]string{"icebox", "backlog"}, s.optionalString("status"))
+	s.exec(`insert into issues (key, project_key, number, title, status, labels, rank, assignee, route,
+			created_by, created_at, updated_at, claimed_by, claimed_at)
+		values ($1, 'ACME', $2, 'The present title', $3, '{present-label}', 'present', 'present-assignee', 'role:present',
+			$4, $5, $5, $4, $5)`, key, number, status, presentActor, made)
 }
 
 func (s *shapeSeed) exec(sql string, args ...any) {

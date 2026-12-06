@@ -1262,7 +1262,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// copy: those keep every pin, which each frame masks for its own reader (encodeFrame).
 	comment.Deliveries = attempts
 	comment.Mentions = slices.Clone(comment.Mentions)
-	maskCommentDeliveryAnswer(r.Context(), s.deps.Store.Pool, &comment)
+	maskCommentDeliveryAnswer(r.Context(), maskStore{s.deps.Store}, &comment)
 	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
 }
 

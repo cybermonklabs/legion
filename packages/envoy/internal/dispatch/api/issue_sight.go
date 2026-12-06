@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,6 +28,25 @@ import (
 //
 // The stored rows and the stored event payloads keep the true keys: a mask is applied to what one
 // reader is answered and to nothing else, and a reader who sees the issue reads the key.
+
+// maskStore reads the store's Pool field only when a mask sends a statement, which it does only
+// after it checks the viewer and the keys it must read. A Store.Pool argument dereferences Store
+// before those checks. With a store, that dereference sends no statement and has no other
+// effect. With no store, as on a route table a test builds, it panics before the mask finds that
+// it needs no read.
+type maskStore struct{ source *store.Store }
+
+func (q maskStore) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return q.source.Pool.Query(ctx, sql, args...)
+}
+
+func (q maskStore) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return q.source.Pool.QueryRow(ctx, sql, args...)
+}
+
+func (q maskStore) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return q.source.Pool.SendBatch(ctx, batch)
+}
 
 // referenceSight is which of the issues, asks and documents one answer names the request's
 // viewer does not see. Its zero value hides nothing.

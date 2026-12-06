@@ -1434,7 +1434,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	// A Retry of a mention of a session the caller does not see reads as one of a session id that
 	// does not exist (maskCommentDeliveryAnswer).
 	answer := model.Comment{Deliveries: []model.CommentDelivery{attempt}}
-	maskCommentDeliveryAnswer(r.Context(), s.deps.Store.Pool, &answer)
+	maskCommentDeliveryAnswer(r.Context(), maskStore{s.deps.Store}, &answer)
 	WriteJSON(w, http.StatusCreated, answer.Deliveries[0])
 }
 

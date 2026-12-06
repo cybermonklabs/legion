@@ -100,7 +100,7 @@ func (s *server) patchIssueAs(w http.ResponseWriter, r *http.Request, input upda
 	}
 	// The write keeps a parent its writer does not see, and its answer names it as a missing
 	// parent reads: null.
-	maskHiddenIssuesOfAnswer(r.Context(), s.deps.Store.Pool, &written.issue.Parent)
+	maskHiddenIssuesOfAnswer(r.Context(), maskStore{s.deps.Store}, &written.issue.Parent)
 	WriteJSON(w, http.StatusOK, withAdvice(written.issue, written.advice))
 }
 

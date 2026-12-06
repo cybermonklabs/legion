@@ -59,7 +59,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	}
 	// A session the caller does not see answers as a session id that does not exist: no session
 	// listens for its stop request, and none is sent (hiddenDeliverySessions).
-	hidden, err := hiddenDeliverySessions(r.Context(), s.deps.Store.Pool, []string{sessionID})
+	hidden, err := hiddenDeliverySessions(r.Context(), maskStore{s.deps.Store}, []string{sessionID})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
