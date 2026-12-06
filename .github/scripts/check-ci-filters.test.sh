@@ -4663,6 +4663,22 @@ check "passes, the command reduced to the Run's closure" "$(is "$status" 0)"
 check "counts the job's files" "$(contains "$out" '^report: app: 8 files (filter app)$')"
 check "and the step does carry the env" "$(contains "$(<"$root/.github/workflows/ci.yaml")" 'GOCACHE: \${{ runner.temp }}/go-build-app')"
 
+# NODE_OPTIONS loads the API recorder's preload into a JavaScript action's step
+# (.github/ci-notes/api-record.md#the-node-preload). around_job reads that step's env too for a
+# script's go command; node reads this name and go never does, so the command stays reduced.
+echo "case: NODE_OPTIONS in an action step's env leaves a script's go command reduced"
+root=$(fixture node-options-env)
+printf '#!/bin/sh\ngo build ./cmd/app\n' > "$root/build.sh"
+replace "$root/.github/ci-gates/app.py" 'text="go test ./cmd/app ./lib"),' \
+  'text="go test ./cmd/app ./lib"), run("mod", ["./cmd/app"], "build.sh, run by " + at("app", "Build the app") + ": go build ./cmd/app", mode="build", source="build.sh", text="go build ./cmd/app"),'
+replace "$root/.github/workflows/ci.yaml" "      - name: Test the app" \
+  $'      - name: Download the artifacts\n        uses: actions/download-artifact@v4\n        env:\n          NODE_OPTIONS: --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs\n          API_RECORD_TRACE: \'1\'\n      - name: Build the app\n        run: sh build.sh\n      - name: Test the app'
+run_check "$root"
+check "passes, the script's command reduced to the Run's closure" "$(is "$status" 0)"
+check "counts the job's files, the report naming no env that widens them" "$(contains "$out" '^report: app: 8 files (filter app)$')"
+check "and the action step does carry the env" \
+  "$(contains "$(<"$root/.github/workflows/ci.yaml")" 'NODE_OPTIONS: --require=\${{ github.workspace }}/.github/actions/api-record/preload.cjs')"
+
 echo "case: an assignment outside ENV_ALLOWED in front of a claimed simple go command"
 root=$(fixture goos-assignment)
 replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: GOOS=linux go test ./cmd/app ./lib"

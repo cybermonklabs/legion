@@ -2103,6 +2103,14 @@ ENV_ALLOWED = frozenset({
     # .github/scripts/edited-migrations-base.sh, which that step runs, reads it and hands the base
     # it picks to the command as an argument, and go reads it nowhere.
     "MIGRATION_BASE",
+    # The API recorder's Node preload (.github/actions/api-record/preload.cjs): each step that
+    # runs a JavaScript action sending GitHub API requests sets it in its own env:, after the
+    # recorder's step, as api_caller_steps.py's rule (b) requires
+    # (.github/ci-notes/api-record.md#the-node-preload). around_job reads that step's env too for
+    # go commands of a script the job runs. node reads it, and go reads it nowhere.
+    "NODE_OPTIONS",
+    # The recorder action reads this step-local trace switch; go reads it nowhere.
+    "API_RECORD_TRACE",
     "PREVIOUS_COMMIT",
     # postgres-roundtrips.sh selects measurements with these, not what go builds.
     "ROUND_TRIPS_EVERY",

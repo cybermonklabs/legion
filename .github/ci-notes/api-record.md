@@ -36,7 +36,7 @@ Existing OIDC grants for attestations and Pages deployments are retained in the 
 The two cancel jobs keep their grants and permissions unchanged, as do the credentialed release jobs and the isolated listener.
 
 In log mode each `api-record: <canonical JSON>` line is written as its record is made to the step's output pipe.
-The recorder finds the step's top-level process, the child of the nearest `Runner.Worker`, by the parent walk used by `gh-read.sh`'s `_gh_read_deadline`.
+The recorder finds the step's top-level process, the child of the nearest `Runner.Worker`, by the parent walk of `.github/scripts/gh-read.sh#_gh_read_deadline`.
 It opens `/proc/<pid>/fd/1` and checks with `fstat` before every write that the descriptor is still a pipe.
 A caller's command substitution, stderr file or `--stderr` option therefore does not capture the record line.
 A container job cannot see that runner process, and a descriptor that is no longer a pipe or a failed write leaves that record in the journal for the post part.
@@ -86,13 +86,13 @@ The e2e reachability walk includes only the `hosted` entries in `.github/e2e-scr
 | Job class | Jobs | Recorder and mode |
 | --- | --- | --- |
 | Own commit checked out at `.` first | Covered jobs not named below | The local recorder action immediately after that checkout; log now, eligible for table later |
-| CI cancel | `ci.yaml`'s `cancel-started` and `merge-group-removed.yaml`'s `cancel-removed-group` | The same action; log, with the cancel grants unchanged under R4 |
-| Container | `dispatch-browser.yaml`'s `shard` and `alone` | The same action; job start may be null and log lines may need the post part |
-| Pull-request head checked out first | `browser-image.yaml` and `worker-image.yaml`'s `build` | After the own-commit `.github` checkout, with exactly its condition, before `ci-ok-report` |
-| `pull_request_target` | `private-names.yaml`'s `private-names` | The recorder from `./trusted/.github/actions/api-record`, never the candidate head's code |
-| No checkout at present, outside release credential rules | `docs-pages.yaml`'s `deploy`; browser and worker image `attest` | A sparse own-commit checkout of the recorder, then the action |
+| CI cancel | `.github/workflows/ci.yaml#cancel-started` and `.github/workflows/merge-group-removed.yaml#cancel-removed-group` | The same action; log, with the cancel grants unchanged under R4 |
+| Container | `.github/workflows/dispatch-browser.yaml#shard` and `.github/workflows/dispatch-browser.yaml#alone` | The same action; job start may be null and log lines may need the post part |
+| Pull-request head checked out first | `.github/workflows/browser-image.yaml#build` and `.github/workflows/worker-image.yaml#build` | After the own-commit `.github` checkout, with exactly its condition, before `ci-ok-report` |
+| `pull_request_target` | `.github/workflows/private-names.yaml#private-names` | The recorder from `./trusted/.github/actions/api-record`, never the candidate head's code |
+| No checkout at present, outside release credential rules | `.github/workflows/docs-pages.yaml#deploy`; `.github/workflows/browser-image.yaml#attest` and `.github/workflows/worker-image.yaml#attest` | A sparse own-commit checkout of the recorder, then the action |
 | Credentialed release | Release `publish` and `worker_image_release`; release-envoy-listener `release_publish`, `attest` and `merge_window_attest`; release-envoy-infra `publish` | `release-push.sh api-record-open` after checkout and `api-record-close` last; log |
-| Isolated image candidate | `image-candidate.yaml`'s `listener` | Inline calls and their own close; no checkout, recorder action or changed permission |
+| Isolated image candidate | `.github/workflows/image-candidate.yaml#listener` | Inline calls and their own close; no checkout, recorder action or changed permission |
 | Release builds and listener image push/index | Jobs with only `none` rows today | No recorder until they send an API request; build restrictions still forbid writer grants |
 | Not GitHub | Proof SDK offline's fault-proxy curl | No request reaches GitHub and no recorder is needed for that stand-in |
 
@@ -111,6 +111,51 @@ The curl route is `gh_read_curl` through the socket forwarder, with `--unix-sock
 Curl retains its retries, backoff, `Retry-After` handling and timeout arguments, and the forwarder's upstream connect uses curl's `--connect-timeout`.
 A non-API host passes through unrecorded, and a test's `-D` file counts only answered attempts.
 Go uses the quality report's recording transport, and mise uses the GitHub backend's forwarded `api_url` for both install and `mise x`.
+
+## The Node preload
+
+Each covered JavaScript action loads `.github/actions/api-record/preload.cjs` through `NODE_OPTIONS` in its own step's `env:`, preserving any other Node options.
+The checkout holds that file even when the recorder's main part did not run; with no `$RUNNER_TEMP/api-record/ready`, loading it has no effect.
+The preload uses the recorder library copied into that directory by the job's main part, so it shares the job's synchronous sequence lock, journal and output channel.
+It emits no loaded, exit or per-request diagnostic lines of its own.
+Recorder write failures follow the library's collection-error and warning rules and never fail the client.
+
+The preload subscribes to undici's process-wide diagnostics channels, which Node's own undici under `fetch` publishes, and to the `http.client` channels of `node:https`.
+The preload tests prove those clients and undici's own dispatcher; they hold no copy of Octokit or of an undici an action bundles.
+The actions' own bundled clients (CodeQL's steps, `actions/attest`, `actions/configure-pages`, `actions/download-artifact` with a token, `dorny/paths-filter`) are proven only on real runs, by `c-records` of the plan task `proof-runs`.
+`undici:request:create` writes the start synchronously before undici queues the request.
+Node publishes `http.client.request.created` at the constructor's end, before attaching the request's socket on the next tick.
+The preload uses that event to install a one-call hook on that request's `_send`, the common path of `write`, `end` and `flushHeaders`.
+The hook writes the start synchronously before Node sends or queues any bytes, on a new connection and a reused keep-alive socket alike.
+It reads the final Authorization header then, including a header the caller set after construction, and removes itself before forwarding the original receiver, arguments and return value.
+An `Expect: 100-continue` head already queued by the constructor is recorded at `created`, before the socket can flush that queue.
+Array-form headers are read from the stored head because `getHeader` does not expose them.
+The later `http.client.request.start` event does not allocate another sequence for a request already started.
+The keep-alive boundary test holds and releases the recorder's sequence lock while a child sends on a reused connection.
+An independent TCP relay sees no client bytes while the start is blocked, and the TLS stand-in reads the start from the journal when the request arrives.
+The same test fails when the pre-send hook is removed and recording waits for `http.client.request.start`.
+Starts and responses share the request's sequence number; pages, retries and API redirect hops get separate numbers.
+Only the two API hosts are recorded; a blob-storage or other non-API host passes through unrecorded.
+Authorization is passed only to the recorder's in-memory credential hash.
+Response status, header-arrival time and the five rate headers come from the raw header list, not a formatted trace.
+
+Responses are written at the answer's end so a GraphQL cost can be read in memory, with a 4 MiB limit and gzip support.
+The HTTP response capture does not add a `data` listener or resume the client's stream.
+An interrupted answer retains any status and headers already received, with no cost; a transport failure before headers has null status and response time.
+An answer the client leaves unread is recorded on normal process exit.
+SIGKILL and force-cancel can still leave a start without its response, which remains incomplete coverage.
+At undici request creation, only a string or Buffer body can justify the recorder's connection-free GraphQL bound.
+Fetch supplies a stream, so its query's charge is unknown unless the answer supplies its actual cost.
+Neither request nor response bodies are persisted.
+
+Go reads neither `NODE_OPTIONS` nor the recorder action's step-local `API_RECORD_TRACE` switch.
+The filter engine therefore admits both names in `ENV_ALLOWED`, including when it reads an action step's environment around a script's Go command.
+The named `check-ci-filters.test.sh` case holds that command to its reduced closure.
+
+Run `node --test '.github/actions/api-record/test/*.test.cjs'` for the recorder and preload checks.
+The preload tests start child Node processes against a local TLS stand-in, generate its certificate with `openssl`, and trust it only in those children through `NODE_EXTRA_CA_CERTS`.
+Only with `API_RECORD_TEST=1` may `API_RECORD_TEST_HOSTS` name comma-separated `host:port` stand-ins, recorded as `api.github.com`.
+The test channel names its own pipe-owning process and never walks up to CI's real `Runner.Worker`.
 
 
 ## gh and the shared Unix-socket forwarder
@@ -158,7 +203,7 @@ The Actions run at the final tested head remains the evidence for the runner's g
 
 The research's 49 endpoint groups expand to workflow-step rows, so the two row counts are not comparable.
 At `dd5508d2` the API callers covered 93 job definitions: 45 with normal callers and 48 whose only caller is `ci-ok-report`.
-Install-jj's API install is at `action.yml` line 74 and its `mise x` at line 81, not the earlier line cited in the research.
+Install-jj sends its API requests from the step `.github/actions/install-jj/action.yml#Install the worker image's jj`, by its `mise install` of the jj tool and by the `mise x` after it; the research's line citation for the install points elsewhere and does not count the `mise x`.
 Browser-image's attest job can run on a pull request when its build publishes.
 Setup-go is a `none` row because the enforced custom Go download base and empty token avoid the manifest API.
 The tree has ten docker/login-action grants after aliases expand, not the seven in the research's first table.
@@ -180,7 +225,7 @@ Give an anonymous row the explicit anonymous label rather than inventing a per-r
 
 Place the recorder and the step-local client hook by the job class above, without changing the job's access.
 Keep an existing Node option when adding the preload.
-For a new default-token action, update `DEFAULT_ACTIONS` in `api_caller_steps.py` after checking the pinned source.
+For a new default-token action, update `.github/scripts/api_caller_steps.py#DEFAULT_ACTIONS` after checking the pinned source.
 When a workflow or step moves, migrate its rows rather than leaving aliases for the old path.
 Run `bash .github/scripts/check-workflow-files.test.sh` and `bash .github/scripts/check-workflow-files.sh`.
 The rule's fixtures cover the action, release and isolated inline routes, missing rows and each refusal from (a) through (f).
