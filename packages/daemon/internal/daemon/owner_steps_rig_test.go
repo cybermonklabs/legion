@@ -249,7 +249,8 @@ func stepPhase(t *testing.T, step string) phase.Phase {
 
 // walkSteps walks the task of the walk's issue through steps from its first, the issue standing in
 // the first already, each step's agent answering as answers says in the order the steps run
-// (answerPass where answers names nothing), then its retro and its merge (merge). A failed step
+// (answerPass where answers names nothing), then its retro and its merge (merge): the pass of the
+// last step moves the issue into the phase after it on its run's line (lastStepInto). A failed step
 // returns the task to its implementer, as the walk returns it.
 func (r *ownerStepsRig) walkSteps(steps []string, answers ...stepAnswer) {
 	r.t.Helper()
@@ -259,7 +260,7 @@ func (r *ownerStepsRig) walkSteps(steps []string, answers ...stepAnswer) {
 			answer = answers[run]
 		}
 		step := steps[place]
-		next := phase.Retro
+		next := r.lastStepInto()
 		if answer == answerFail {
 			place = slices.Index(steps, "implementer")
 			next = phase.Implementing
@@ -295,7 +296,9 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 		}
 		r.review(state, next)
 	case step == "acceptance:owner" && answer == answerPass:
-		r.signOff(r.key)
+		if into := r.signOff(r.key); into != next {
+			t.Fatalf("the architect's sign-off of %s moved it into %s, want %s", r.key, into, next)
+		}
 	default:
 		t.Fatalf("the walk has no answer %s for the step %s", answer, step)
 	}
