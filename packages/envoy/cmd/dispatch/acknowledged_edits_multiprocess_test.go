@@ -1497,6 +1497,11 @@ func closeIssueUnheard(t *testing.T, pair *dispatchPair, key string, ago time.Du
 	if err != nil || closed.RowsAffected() != 1 {
 		t.Fatalf("close %s: %v (%d rows)", key, err, closed.RowsAffected())
 	}
+	// The close queues deferred projection triggers on issues. Run them before changing the
+	// notification trigger's state, while that trigger remains off for this update.
+	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+		t.Fatalf("run the issue's deferred triggers before restoring its notification: %v", err)
+	}
 	if _, err := tx.Exec(ctx, `alter table issues enable trigger issues_open_notify`); err != nil {
 		t.Fatalf("turn the issue-open notification on again: %v", err)
 	}
