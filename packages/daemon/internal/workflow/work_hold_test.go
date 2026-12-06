@@ -1890,23 +1890,62 @@ func TestWorkHoldClosesOnTheTreeRunAfterARootsNextChange(t *testing.T) {
 	}
 }
 
-// A held issue keeps its admission slot. The hold moves no phase, so admission's pass over the held
-// tree takes no slot back.
+// The work hold changes no slot accounting: a bound issue keeps its slot past review, an
+// unbound issue there keeps none, and a parent held before its retro still gives its slot back.
 func TestWorkHoldKeepsTheIssuesSlot(t *testing.T) {
 	t.Parallel()
-	rig := newHoldRig(t)
-	engine := rig.engine(config.HoldWork)
-	rig.close(engine, 4)
-	rig.stopsMade(legionStops...)
-	admissionPass(t, rig.pool, engine)
-	var slots []record.Slot
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		var err error
-		slots, err = record.NewStore().Slots(t.Context(), tx)
-		return err
-	})
-	if !slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == "LEGION-209" }) {
-		t.Fatalf("after the pass the slots are %+v, want LEGION-209's kept while it is held", slots)
+	for _, tc := range []struct {
+		name  string
+		at    phase.Phase
+		bound bool
+		hold  *record.Hold
+		keeps bool
+	}{
+		{name: "implementing", at: phase.Implementing, keeps: true},
+		{name: "bound accepting", at: phase.Accepting, bound: true, keeps: true},
+		{name: "bound retro", at: phase.Retro, bound: true, keeps: true},
+		{name: "bound merging", at: phase.Merging, bound: true, keeps: true},
+		{name: "unbound accepting", at: phase.Accepting},
+		{name: "unbound retro", at: phase.Retro},
+		{name: "unbound merging", at: phase.Merging},
+		{name: "bound parent held before retro", at: phase.Held, bound: true,
+			hold: &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newHoldRig(t)
+			issue := storedIssue(t, rig.pool, "LEGION-209")
+			issue.Phase, issue.Status, issue.Hold = tc.at, PhaseStatus(tc.at), tc.hold
+			seedIssue(t, rig.pool, issue)
+			var binding *record.SlotBinding
+			if tc.bound {
+				binding = &record.SlotBinding{Tree: issue.Tree, Generation: issue.Generation, Task: "a",
+					PullRequest: 42, ReviewEntry: 1, Head: "approved-head", ApprovedAt: holdNow}
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					return record.NewStore().BindSlot(t.Context(), tx, issue.Key, *binding)
+				})
+			}
+			engine := rig.engine(config.HoldWork)
+			rig.close(engine, 4)
+			rig.stopsMade(legionStops...)
+			for _, opened := range []bool{false, true} {
+				if opened {
+					rig.open(engine, 4)
+				}
+				admissionPass(t, rig.pool, engine)
+				var slots []record.Slot
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					var err error
+					slots, err = record.NewStore().Slots(t.Context(), tx)
+					return err
+				})
+				if keeps := slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == issue.Key }); keeps != tc.keeps {
+					t.Fatalf("after admission (opened %v) the slots are %+v, want %s keeps slot %v", opened, slots, issue.Key, tc.keeps)
+				}
+				if got := storedIssue(t, rig.pool, issue.Key).LiveSlotBinding(); !reflect.DeepEqual(got, binding) {
+					t.Fatalf("after admission (opened %v) the binding is %+v, want %+v unchanged", opened, got, binding)
+				}
+			}
+		})
 	}
 }
 

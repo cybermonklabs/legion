@@ -39,6 +39,9 @@ body: |-
   work is told `Your phase goes on.` and is not stopped. A live merger that is not at work is
   told the close message that ends `End your turn now.` and is not stopped either. The
   architects go on.
+  The hold changes no admission slot or review-approval binding. An issue with a live binding
+  keeps its slot in `accepting`, `retro` and `merging`; without one it keeps none there, and a
+  parent held before its retro still gives its slot back while its children work.
   `work` does not hold the retro that Legion runs after an issue closes, or a production-check
   look, including while its issue waits in `verifying` before its close. Where a stop already
   began as the issue entered `verifying`, the daemon starts the current open look again with

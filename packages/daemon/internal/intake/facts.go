@@ -2017,9 +2017,7 @@ func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
 // to have died of (Claim.PodEnd), so a notice written after a daemon restart still names the cause
 // the role never chose — an eviction above all. It is the one builder of the fact from a claim:
 // the daemon's apply of a claim's failure and the boot's replay of it (the daemon's
-// applyTerminal), and the outbox's refusal of a start of the issue's phase for a claim held for
-// OpenAI's cyber-policy refusal, which tells the workflow of that failure again where it now holds
-// the issue (the daemon outbox's heldStartRefused).
+// applyTerminal).
 func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,

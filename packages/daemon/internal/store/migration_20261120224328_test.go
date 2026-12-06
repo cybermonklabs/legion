@@ -98,3 +98,84 @@ func TestTheWorkHoldSourceMigrationTakesHoldAndItsWayBackHandsTheClaimToTheOpera
 		t.Fatalf("after the roll-forward put the claim suspended by the hold: %v", err)
 	}
 }
+
+// Releasing a cyber-policy hold must leave the work hold's suspension and its session intact.
+func TestWorkHoldClaimSurvivesTheCyberPolicyRelease(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	migrateThrough(t, store, releaseHoldsVersion-1)
+	held := supervise.Claim{Token: "legion-LEGION-209-implementer", Project: "legion", Tree: "LEGION-208",
+		Issue: "LEGION-209", Role: claim.RoleImplementer, Generation: 2, State: supervise.StateSuspended,
+		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl", SuspendedBy: supervise.SuspendedByHold}
+	if err := store.PutClaim(ctx, held); err != nil {
+		t.Fatalf("store the work hold's claim before the release: %v", err)
+	}
+	const snapshot = `select row_to_json(c)::text from claims c order by token`
+	before := rowsAsText(t, store, snapshot)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the release of cyber-policy holds: %v", err)
+	}
+	if got := rowsAsText(t, store, snapshot); !reflect.DeepEqual(got, before) {
+		t.Fatalf("the work hold's claim after the release = %v, want every column unchanged: %v", got, before)
+	}
+	read, err := store.Claims(ctx)
+	if err != nil || len(read) != 1 {
+		t.Fatalf("read the work hold's claim after the release = %+v, %v, want one claim", read, err)
+	}
+	if c := read[0]; !c.WorkHeld() || c.Session != held.Session || c.SessionFile != held.SessionFile {
+		t.Fatalf("the released database reads %+v, want the work hold and its recorded session intact", c)
+	}
+	held.Token, held.Role = "legion-LEGION-209-tester", claim.RoleTester
+	if err := store.PutClaim(ctx, held); err != nil {
+		t.Fatalf("store another work-held claim after the release: %v", err)
+	}
+}
+
+// A database with slot bindings and released cyber-policy claims takes the eight earlier
+// work-hold and approval-route migrations without losing its rows or refusing the hold source.
+func TestADatabaseTodaysMainMigratedTakesTheWorkHoldMigrationsBelowItsNewest(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	upgradeFrom(t, releaseDatabase{
+		name:   "the slot-binding and cyber-policy-release baseline",
+		newest: releaseHoldsVersion,
+		lacks: []int{20261120210115, 20261120224328, 20261121000254, 20261122023421,
+			20261122072401, 20261122085244, 20261125105345, 20261128170938},
+		seed: func(t *testing.T, store *Store) {
+			if _, err := store.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation,
+				session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
+				values ('legion-LEGION-209-tester', 'legion', 'LEGION-208', 'LEGION-209', 'tester', 2,
+					'ses_tester', '/sessions/tester.jsonl', 'suspended', 0, 0, 0, 0, 'controller')`); err != nil {
+				t.Fatalf("store the controller's suspended claim: %v", err)
+			}
+			if _, err := store.pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+				slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry,
+				slot_binding_head, slot_binding_at, slot_binding_owed)
+				values ('LEGION-209', 'LEGION-208', 'LEGION', 'bound task', 'retro', 2, 'needs_review', 'V', 0,
+					'LEGION-208', 2, 'a', 42, 1, 'approved-head', now(), false)`); err != nil {
+				t.Fatalf("store the review approval's slot binding: %v", err)
+			}
+		},
+		check: func(t *testing.T, store *Store) {
+			claims, err := store.Claims(ctx)
+			if err != nil || len(claims) != 1 {
+				t.Fatalf("read the upgraded claims = %+v, %v, want the controller's one claim", claims, err)
+			}
+			if c := claims[0]; c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByController ||
+				c.Session != "ses_tester" || c.SessionFile != "/sessions/tester.jsonl" {
+				t.Fatalf("the upgraded claim = %+v, want the controller's suspension and its session unchanged", c)
+			}
+			if got := rowsAsText(t, store, `select row(slot_binding_head, slot_binding_owed)::text from issues where key = 'LEGION-209'`); !reflect.DeepEqual(got, []string{"(approved-head,f)"}) {
+				t.Fatalf("the upgraded slot binding = %v, want (approved-head,f)", got)
+			}
+			held := supervise.Claim{Token: "legion-LEGION-209-implementer", Project: "legion", Tree: "LEGION-208",
+				Issue: "LEGION-209", Role: claim.RoleImplementer, Generation: 2, State: supervise.StateSuspended,
+				Session: "ses_implementer", SuspendedBy: supervise.SuspendedByHold}
+			if err := store.PutClaim(ctx, held); err != nil {
+				t.Fatalf("write a work-held claim after applying the earlier migrations: %v", err)
+			}
+		},
+	})
+	t.Log("migration order: all 8 work-hold/approval migrations apply below 20261205174728; no migration rename needed")
+}

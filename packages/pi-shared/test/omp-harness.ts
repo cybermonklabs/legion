@@ -937,7 +937,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2173-2207` and `:3535-3545` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2190-2224` and `:3562-3572` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;
@@ -1288,10 +1288,12 @@ export interface LegionPaneOptions {
    * before those two entries. */
   readonly extensionsAfterPlugins?: readonly string[];
   /** Arguments on omp's command line in every life, after the runner's own flags and before a
-   * resume's: a `--model <selector>` (including one no model role can name, such as an
-   * aggregator's `@upstream` pin, since a configured role resolves within `enabledModels` to the
-   * model of its provider and id, `main.ts:1812-1830` of Oh My Pi at the pinned tag), or a system
-   * prompt a case appends. None by default. */
+   * resume's: a `--model <selector>` (including one that names a selection the profile's model
+   * roles do not, such as an aggregator's `@upstream` pin), or a system prompt a case appends.
+   * None by default. A configured role resolves within `enabledModels`, is held to that scope by
+   * its provider and id, and starts the session on the role's own model, its `@upstream` pin
+   * included (`main.ts:1830-1851` of Oh My Pi at the pinned tag); the build
+   * `18.18.6-sami.20261204-164134` started such a role on the scoped model, without the pin. */
   readonly args?: readonly string[];
   /** Tried first for every request the stand-in serves, with the request's headers for a case
    * that records or forwards what the host sent beside the body; `undefined` falls through to the
