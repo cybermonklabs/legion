@@ -157,6 +157,7 @@ describe.skipIf(!dispatchStackEnabled)(
         role,
         verdict: "pass",
         commit: COMMIT,
+        negative_control: "Omit the negative control and Dispatch refuses the result.",
       });
 
     beforeAll(async () => {
