@@ -587,7 +587,7 @@ type memberDraft struct {
 // change sets, or with the review history that could not say which version its agent took, or
 // told nothing, for that reason, where the reconcile raises what its agent took and sends nothing
 // (settlementOf's settleRaise): every item it is owed is recorded as changing nothing of the work
-// (record.DesignChanges.WorkUnchanged: decision blocks alone, or nothing at all), and its record
+// (record.DesignChanges.WorkUnchanged: ask blocks alone, or nothing at all), and its record
 // owes no opening. A record that owes the opening is sent a task with it, so the member is named
 // with its items and how its agent is told. An owed item the record cannot tell yet
 // (newsRecorded.change) is named by none.

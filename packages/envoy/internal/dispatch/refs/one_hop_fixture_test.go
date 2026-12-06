@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -43,6 +44,7 @@ var oneHopTables = []copyTable{
 	{"issues", []string{"key", "project_key", "number", "title", "created_by", "rank", "parent_key"}},
 	{"events", []string{"issue_key", "seq", "type", "actor", "payload", "notify", "published_at"}},
 	{"artifacts", []string{"id", "issue_key", "project_key", "slug", "name", "kind", "created_by", "ref_key"}},
+	{"artifact_retirements", []string{"artifact_id"}},
 	{"artifact_versions", []string{"artifact_id", "number", "authors"}},
 	{"document_indexed_versions", []string{"artifact_id", "version"}},
 	{"document_blocks", []string{"artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt", "changed_version", "changed_at"}},
@@ -60,6 +62,7 @@ var oneHopTables = []copyTable{
 	{"ask_block_refs", []string{"ask_id", "block_id", "from_node", "to_kind", "to_id", "kind"}},
 	{"comment_block_refs", []string{"comment_id", "block_id", "from_node", "to_kind", "to_id", "kind"}},
 	{"message_block_refs", []string{"message_id", "block_id", "from_node", "to_kind", "to_id", "kind"}},
+	{"graph_nodes", []string{"kind", "id", "supertag", "visibility", "state", "made_at", "made_by", "source_event"}},
 }
 
 // fixtureAuthors is the authors of every version of the one-hop fixture, whose rows are each made
@@ -177,8 +180,9 @@ type oneHopFixture struct {
 // requirement blocks, and 200 others write two links each. The outside graph: 10,000 issues of
 // another project with their events, 3,000 of their documents citing the targets the issue's spec
 // cites and each other, 10,000 asks, comments and messages, each with a block citing a document of
-// the first layer or another of its kind, and 10,000 components with their facts, so that every
-// table a recorded statement reads holds oneHopMinimumRows or more.
+// the first layer or another of its kind, 10,000 components with their facts, and a retired
+// document of each of those issues, so that every table a recorded statement reads holds
+// oneHopMinimumRows or more.
 func newOneHopFixture(t *testing.T) oneHopFixture {
 	t.Helper()
 	database := storetest.Open(t)
@@ -505,6 +509,18 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		}
 		add("components", "OPS", id, "Component "+strconv.Itoa(index), "prose", nullable(parent), 1, 1)
 		add("component_facts", "OPS", id, at, at)
+		// Each component a node of the store, everyone in the project's to read, so that
+		// graph_nodes, which every visibility predicate of the read reads (VisibleKind), holds
+		// oneHopMinimumRows too.
+		add("graph_nodes", "component", "OPS/"+id, "component", graphstore.VisibilityProject, graphstore.StateLive, at, edgesFixtureActor, int(graphstore.NoEvent))
+	}
+	// A retired document of each issue of the other project, with no blocks, which no link and no
+	// read of the issue reaches, so that artifact_retirements, which every read of a document
+	// probes for its retirement, holds oneHopMinimumRows too.
+	for number := 1; number <= oneHopMinimumRows; number++ {
+		owner := "OPS-" + strconv.Itoa(number)
+		retired := document(owner, "OPS", "retired", "The retired document of "+owner)
+		add("artifact_retirements", retired.id.String())
 	}
 
 	loadFixture(t, database.Pool, oneHopTables, rows)
