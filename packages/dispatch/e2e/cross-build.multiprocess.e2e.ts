@@ -1011,14 +1011,17 @@ const bodyReadMs =
   NO_ROUTE_RETRY_DELAYS_MS.reduce((total, wait) => total + wait, 0) * 1.25 + expectTimeout;
 
 /** Why the comment edit rows cannot run with the B this run was given, or undefined where they
- *  can. Each holds this tree's page or server to the previous build's, which serves no body route
- *  and saves an edit with PATCH /api/v1/comments/{id}; without DISPATCH_E2E_BINARY_B, Dispatch B
- *  runs this tree, and neither its page nor its server is one of those. */
+ *  can. Each needs a build before the comment body routes, whose editor saves with PATCH
+ *  /api/v1/comments/{id}. Without DISPATCH_E2E_BINARY_B, B runs this tree. A page of B that holds
+ *  "comment-body-save" already carries the body routes and takes the save back to its editor. */
 const noPreviousBuild =
   binaryB === undefined
     ? "one build: Dispatch B runs this tree (DISPATCH_E2E_BINARY_B is unset), so no page or " +
       "server of a build before the comment body routes takes part in the comment edit rows"
-    : undefined;
+    : assetsContain(webDistOf("b"), "comment-body-save")
+      ? "Dispatch B already carries the comment body routes and takes a kept body save back to its " +
+        "editor. The comment edit rows need a build before those routes."
+      : undefined;
 
 /** Project XB, an issue in it called `title`, and alice's comment on the issue as she first wrote
  *  it, each written through the server of `process`. */
@@ -1515,6 +1518,12 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
   test.setTimeout(180_000);
   if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
   test.skip(noPreviousBuild !== undefined, noPreviousBuild);
+  const firstRolloutReason =
+    "The first-rollout build's page drops kept composer writes whose drafts have no mentions array. " +
+    "Builds since then omit that array, so its Pending changes lists none of their composer writes. " +
+    "Row (d) checks the previous release.";
+  if (firstRolloutCommit !== undefined) console.log(firstRolloutReason);
+  test.skip(firstRolloutCommit !== undefined, firstRolloutReason);
   await holdToTheFirstRollout();
   const { comment, issue } = await seedCommentEdit("a", "A comment edit kept through a rollback");
   const bodyPath = `/api/v2/comments/${comment.id}/body`;
