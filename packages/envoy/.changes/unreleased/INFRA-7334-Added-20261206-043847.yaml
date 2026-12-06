@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+  `GET /ws/live` serves two list views, each one reader's list in the delivery views' frames:
+  `credential_requests`, the reader's own credential requests as
+  `GET /api/v1/credential-requests?approver=me` answers them (`pending`, keyed by `record_id`, at
+  most 200, `total`, and `broker`: `answered`, `unavailable` or `none`), and `inbox`, the Inbox as
+  `GET /api/v1/inbox` answers it with `Dispatch-Trees: 1` (`asks`, keyed by `id`, at most 500, and
+  `total`). Each view names its kind and nothing else and needs the `person` scope. A list view's
+  `seq` counts its subscription's frames: 1 at a snapshot, a resume's `seq` plus 1 at the one delta
+  that answers the resume on any process, and 1 more at each later delta; a resume the server
+  cannot read is answered with a snapshot of that view alone. A process reads the broker for a
+  reader's views every 15 s, and at once after a decision or a dismissal through Dispatch on any
+  process (`dispatch_credentials_decided`); it reads an Inbox view again, at most once in 2 s, when
+  a committed event can move one of its rows, which the event stream relay hands on ahead of the
+  safe horizon, or when a route its rows name changes state. `/metrics` counts the list views'
+  reads (`envoy_dispatch_list_view_reads_total{kind,source}`), their frames and bytes
+  (`envoy_dispatch_list_view_frames_total{kind,frame}`,
+  `envoy_dispatch_list_view_frame_bytes_total{kind,frame}`) and the relay's read ahead
+  (`envoy_dispatch_list_marks_ahead_total`, `envoy_dispatch_list_rows_read_ahead_total`,
+  `envoy_dispatch_list_gaps_dropped_total`). Under `DISPATCH_TEST_HOOKS=1` it also counts the
+  reads by reader and the roster refresher's reads by the age of the answer they found, and
+  `/api/v1/live/_test/list-settings`, `/api/v1/live/_test/event-holds/{name}` and
+  `POST /api/v1/live/_test/access` set the list views' settings on every process, hold an event
+  write open in its transaction, and write a project's access with its event (dispatch://INFRA-7334).
+time: 2026-12-06T04:38:47Z
+custom:
+  Issue: INFRA-7334

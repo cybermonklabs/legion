@@ -13,6 +13,7 @@ So nothing is read back in Go between the statements, and the whole append goes 
 the appended event (id, sequence, time, project) reaches the caller through a callback once the batch has run.
 `Broker.Append` is the same statements sent at once as a batch of their own.
 `LockOwners` takes the locks of several owners up front, sorted and deduplicated by lock key (`store.LockOwners`), so two transactions never take shared owners in opposite orders.
+`Broker.AfterAppend` is called with each appended event inside its batch's results, so before the transaction that inserted it commits; it holds nothing in production, and the API's event-hold test hook sets it under `DISPATCH_TEST_HOOKS=1` to park a named write there with its event id open, which holds the horizon back.
 
 `message.withdrawn` is a receipt with no message body.
 It names the message, attempt, stopped session, original target and turn.
@@ -30,7 +31,7 @@ it carries broker-produced events onward and is the client of the listener's con
 `Stream[T]` is the in-process fan-out: `Subscribe(buffer)` gives each subscriber a channel of the size it chooses, and a subscriber whose channel is full is dropped and its channel closed rather than waited for.
 `Broker` fans this process's committed events out to the outbox through one, and the API's event stream relay publishes every committed event, with its encoded frame, through another.
 The relay's is the process's one reader of the event log for live readers:
-every events subscription on a page's live socket and the Delivery page's hub take it, so the hub reads no event log of its own.
+every events subscription on a page's live socket and the Delivery page's hub take it, so the hub reads no event log of its own, and the list hub takes its mark feed (`subscribeMarks`).
 
 Since a lower id can still be open after a higher one has committed, every reader that pages the log by a global id cursor (the event stream relay, an events subscription's bounded replay and its catch-up after an overflow, `GET /api/v1/events/log`, `GET /api/v1/references?since=`, the keyword fill) reads only up to the safe horizon of the server's one `events.Horizon`, and delivers in id order.
 An observation is one transaction of its own that runs two statements: the first reads A, the newest id its snapshot sees, and X, its own transaction id, assigned after that snapshot; the second reads the oldest transaction id held by an event writer of Dispatch's database, a backend of the database that holds a lock on `events` of a mode an insert takes or a prepared transaction of the database (`oldestEventWriterSQL`).
@@ -75,6 +76,12 @@ Package `events` holds the check that tells a reset log from a quiet one, for ea
 Three callers use it, each with its own cursor:
 the event stream relay (`resetCursor` in `api/event_stream_relay.go`, both functions), an events subscription (`api/live_events.go`, `EventLogWasReset` over its own `eventSubscriptionCheck`, which reads the same two values beside its replay count), and the keyword fill (`textversions`, both functions, in each batch's transaction).
 The delivery hub is ready and takes delivery changes while the horizon is held, because its relay subscription is taken on a goroutine of its own, and it acts on events once that subscription stands.
+The list hub's mark feed carries the list views' marks, each committed event once (`listMark`), and it reads ahead of the safe horizon: while the feed stands, each read a notification woke is followed, without moving the relay's cursor, by one statement that reads the events above M, the highest id it has read ahead, at most 1,000 of them (`maxEventReplay`), and the events whose ids are in H, the open gaps, the ids between the cursor and M that no read ahead found (`relayReadAhead`, `readMarksAhead` in `api/event_stream_relay.go`).
+The relay hands each row it finds to the feed at once, whatever older event write is still open, adds each id below M it did not find to H, and drops from H each id the horizon passes; the ordered feed carries only the events the read ahead did not, so each event reaches each subscriber of the feed once.
+H holds at most 1,000 ids, a limit the list settings test hook lowers: past it the relay drops the oldest gap, whose event the ordered feed carries when the horizon passes it, which adds no read.
+`/metrics` counts the events handed on ahead (`envoy_dispatch_list_marks_ahead_total`), the rows the read ahead read (`envoy_dispatch_list_rows_read_ahead_total`) and the gaps dropped (`envoy_dispatch_list_gaps_dropped_total`).
+A gap re-read reads nothing ahead, a generation with no subscriber of the feed reads nothing ahead and forgets M and H, and a lost notification delays an event's list mark until the next notification or the horizon and loses none.
+dispatch://INFRA-7582 plans to remove the `dispatch_events` notification, and must keep a commit signal for the list marks or move them to its replacement.
 Each observation uses one transaction id; concurrent callers share one, and an idle process takes none.
 The server observes through a two-connection pool of its own (`store.Pool.Horizon`), so the horizon does not wait behind requests for a shared connection; a process whose horizon pool cannot open observes through the shared pool until it restarts, and logs that once.
 A failed observation is logged, and a reader waiting on the horizon gets the error back once every observation has failed for ten seconds, so a horizon that cannot be read never stalls a reader silently.

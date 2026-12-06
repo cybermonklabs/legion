@@ -4,15 +4,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  type FakeDispatchCall,
   type FakeDispatchServer,
   startFakeDispatch,
 } from "@legion/envoy-client/test/fake-dispatch";
 import type { ServerWebSocket } from "bun";
 
 import after from "../../../contracts/fixtures/live/after.json";
+import credentialAfter from "../../../contracts/fixtures/live/credential_requests_after.json";
+import credentialDelta from "../../../contracts/fixtures/live/credential_requests_delta.json";
+import credentialSnapshot from "../../../contracts/fixtures/live/credential_requests_snapshot.json";
 import delta from "../../../contracts/fixtures/live/delta.json";
 import error from "../../../contracts/fixtures/live/error.json";
 import heartbeat from "../../../contracts/fixtures/live/heartbeat.json";
+import inboxAfter from "../../../contracts/fixtures/live/inbox_after.json";
+import inboxDelta from "../../../contracts/fixtures/live/inbox_delta.json";
+import inboxSnapshot from "../../../contracts/fixtures/live/inbox_snapshot.json";
 import legionDelta from "../../../contracts/fixtures/live/legion_delta.json";
 import legionSnapshot from "../../../contracts/fixtures/live/legion_snapshot.json";
 import snapshot from "../../../contracts/fixtures/live/snapshot.json";
@@ -50,7 +57,8 @@ import {
 // The probe runs as an agent runs it, a process of its own, against a stand-in for Dispatch that
 // replays the frames Dispatch's own diff writes (packages/contracts/fixtures/live): a
 // timeline snapshot, the delta of a deploy, a merge and two pull requests leaving the window, a
-// heartbeat, an error, and the snapshot a page subscribing after the delta gets.
+// heartbeat, an error, and the snapshot a page subscribing after the delta gets; and each list
+// view's snapshot, its delta, and the snapshot a page subscribing after that delta gets.
 
 const held = snapshot as unknown as DeliveryLiveSnapshot;
 const change = delta as unknown as DeliveryLiveDelta;
@@ -72,6 +80,8 @@ interface Script {
   readonly onSubscribe: (socket: ServerWebSocket<undefined>, sub: string, count: number) => void;
   /** Each GET route's body, by path. */
   readonly routes?: Readonly<Record<string, unknown>>;
+  /** Answers every GET in place of `routes`, for a route whose answer reads the request. */
+  readonly handler?: (call: FakeDispatchCall) => Response;
 }
 
 interface Run {
@@ -108,9 +118,11 @@ function scratch(): string {
 const forSub = (fixture: object, sub: string) => JSON.stringify({ ...fixture, sub });
 
 /** A Dispatch the probe watches, on a loopback port of its own: the probe's bearer, the routes
- *  `--compare` reads, and `onSubscribe` answering the `count`th subscribe (from 1). */
+ *  `--compare` reads (or the handler that answers them), and `onSubscribe` answering the `count`th
+ *  subscribe (from 1). */
 function probeDispatch(script: Script): FakeDispatchServer<LiveClientFrame> {
   const dispatch = startFakeDispatch<LiveClientFrame>({
+    handler: script.handler,
     live: (socket, frame, nth) => {
       if (frame.type === "subscribe") script.onSubscribe(socket, frame.sub, nth);
     },
@@ -274,9 +286,11 @@ const comparisons = (lines: readonly ProbeLine[]) =>
 const closes = (lines: readonly ProbeLine[]) =>
   lines.filter((line): line is ProbeCloseLine => line.type === "close");
 const nothing = {
+  asks: null,
   changed_at: null,
   counts: null,
   maps: null,
+  pending: null,
   prs: null,
   runs: null,
   seq: null,
@@ -351,8 +365,9 @@ test(
           facet_counts: names(change.counts.facet_counts ?? {}),
         },
         maps: names(change.maps),
-        prs: { remove: prsChange.remove, upsert: ids(prsChange.upsert) },
-        runs: { remove: runsChange.remove, upsert: ids(runsChange.upsert) },
+        prs: { remove: prsChange.remove, upsert: prsChange.upsert.map((pr) => pr.id) },
+        // Each list's rows by their key, as a remove names them: a run by its id in decimal.
+        runs: { remove: runsChange.remove, upsert: runsChange.upsert.map((run) => String(run.id)) },
         seq: change.seq,
         set: Object.keys(change.set),
         type: "delta",
@@ -405,6 +420,7 @@ test(
         measures: allEqual,
         prs: same,
         route: "/api/v1/delivery/timeline",
+        rows: null,
         runs: same,
         status: 200,
         type: "compare",
@@ -414,6 +430,7 @@ test(
         measures: allEqual,
         prs: null,
         route: "/api/v1/delivery/measures",
+        rows: null,
         runs: null,
         status: 200,
         type: "compare",
@@ -478,9 +495,12 @@ test(
 const legionView: DeliveryLiveView = { kind: "legion", project: "ACME" };
 const legionTarget = "/api/v1/projects/ACME/legion/board";
 
+/** `args` watching `other` in place of the timeline. */
+const viewArgs = (dispatch: { readonly url: string }, other: object) =>
+  args(dispatch).map((arg) => (arg === JSON.stringify(view) ? JSON.stringify(other) : arg));
+
 /** `args` with the Legion board in place of the timeline. */
-const legionArgs = (dispatch: { readonly url: string }) =>
-  args(dispatch).map((arg) => (arg === JSON.stringify(view) ? JSON.stringify(legionView) : arg));
+const legionArgs = (dispatch: { readonly url: string }) => viewArgs(dispatch, legionView);
 
 /** Replay the Go diff's own frames, including the removed issue's null entry. */
 function sendLegionFrames(socket: ServerWebSocket<undefined>, sub: string) {
@@ -570,6 +590,185 @@ test(
   },
   // The wait for the delta line, then the wait for the exit after SIGINT.
   rowLimit("short", "short")
+);
+
+// A list view is one reader's list in the delivery views' frames: each row by its key
+// (`record_id` for a credential request, `id` for an ask), and a `seq` that counts its
+// subscription's frames, so each delta's is one more than the frame's before it.
+const credentialView = { kind: "credential_requests" } as const;
+const credentialRead = "/api/v1/credential-requests?approver=me";
+const inboxView = { kind: "inbox" } as const;
+const inboxTarget = "/api/v1/inbox";
+const rowsEqual = { differ: [], equal: true, extra: [], missing: [] };
+
+test(
+  "the probe writes one line per frame of a credential_requests view",
+  async () => {
+    const sent: string[] = [];
+    const dispatch = probeDispatch({
+      onSubscribe(socket, sub) {
+        for (const text of [forSub(credentialSnapshot, sub), forSub(credentialDelta, sub)]) {
+          sent.push(text);
+          socket.send(text);
+        }
+      },
+      // The route answers the rows in the broker's order, and the view in its own (pending
+      // before expired, each newest first, then by record id): here the two are reversed.
+      routes: {
+        "/api/v1/credential-requests": { pending: [...credentialAfter.body.pending].reverse() },
+      },
+    });
+    const bodyFile = join(scratch(), "body.json");
+    const run = runProbe([
+      ...viewArgs(dispatch, credentialView),
+      "--compare",
+      "--body-file",
+      bodyFile,
+    ]);
+    await lineBy(run, "delta line", () => run.lines.some((line) => line.type === "delta"));
+    expect(await exitAfter(run, "SIGINT"), run.stderr.join("\n")).toBe(0);
+
+    expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view: credentialView }]);
+    const bytes = sent.map((text) => Buffer.byteLength(text));
+    const pendingChange = credentialDelta.items.pending;
+    expect(
+      run.lines.filter((line) => line.type !== "compare").map(({ at: _at, ...line }) => line)
+    ).toEqual([
+      { resume: null, type: "open" },
+      {
+        ...nothing,
+        bytes: bytes[0],
+        pending: credentialSnapshot.body.pending.length,
+        seq: credentialSnapshot.seq,
+        type: "snapshot",
+      },
+      {
+        ...nothing,
+        bytes: bytes[1],
+        counts: {},
+        maps: {},
+        // Each request by its record_id, the key its remove and its revision name it by.
+        pending: {
+          remove: pendingChange.remove,
+          upsert: pendingChange.upsert.map((request) => request.record_id),
+        },
+        seq: credentialDelta.seq,
+        set: ["total"],
+        type: "delta",
+      },
+    ]);
+
+    // What the probe holds is the snapshot a page subscribing afterwards gets.
+    const applied = (await Bun.file(bodyFile).json()) as ProbeHeld;
+    const expected = credentialAfter as unknown as DeliveryLiveSnapshot;
+    expect(applied.body).toEqual(expected.body);
+    expect(applied.revs).toEqual(expected.revs);
+    expect(applied.seq).toBe(credentialDelta.seq);
+
+    // --compare reads the reader's own requests, as the page reads them.
+    expect(dispatch.reads.map((url) => url.pathname + url.search)).toEqual([credentialRead]);
+    expect(comparisons(run.lines).map(({ at: _at, ...line }) => line)).toEqual([
+      {
+        equal: true,
+        measures: null,
+        prs: null,
+        route: credentialRead,
+        rows: rowsEqual,
+        runs: null,
+        status: 200,
+        type: "compare",
+      },
+    ]);
+  },
+  // The wait for the delta line, then the wait for the exit after SIGINT.
+  rowLimit("short", "short")
+);
+
+/** `value` with every display tree left out, as Dispatch answers a request without
+ *  `Dispatch-Trees: 1`: each tree field's name ends in `_tree`, and the field is left out unless
+ *  the request asks for it. */
+function withoutTrees(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutTrees);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !key.endsWith("_tree"))
+      .map(([key, item]) => [key, withoutTrees(item)])
+  );
+}
+
+/** A Dispatch that answers the Inbox route with `rows`, their display trees only to a request
+ *  that asks for them, as the browser does, and replays the inbox view's frames. */
+function inboxDispatch(rows: readonly object[]): FakeDispatchServer<LiveClientFrame> {
+  return probeDispatch({
+    handler: (call) =>
+      call.url.pathname === inboxTarget
+        ? Response.json(call.headers.get("Dispatch-Trees") === "1" ? rows : withoutTrees(rows))
+        : Response.json({ code: "NOT_FOUND", error: call.url.pathname }, { status: 404 }),
+    onSubscribe(socket, sub) {
+      socket.send(forSub(inboxSnapshot, sub));
+      socket.send(forSub(inboxDelta, sub));
+    },
+  });
+}
+
+test(
+  "an inbox view's --compare passes when the body equals the route and fails when one row differs",
+  async () => {
+    const rows = inboxAfter.body.asks;
+    const same = inboxDispatch(rows);
+    const passing = runProbe([...viewArgs(same, inboxView), "--compare"]);
+    await lineBy(passing, "delta line", () => passing.lines.some((line) => line.type === "delta"));
+    expect(await exitAfter(passing, "SIGINT"), passing.stderr.join("\n")).toBe(0);
+    expect(same.reads.map((url) => url.pathname + url.search)).toEqual([inboxTarget]);
+    expect(
+      comparisons(passing.lines).map(({ equal, route, rows }) => ({ equal, route, rows }))
+    ).toEqual([{ equal: true, route: inboxTarget, rows: rowsEqual }]);
+
+    const [first, ...rest] = rows;
+    if (first === undefined) throw new Error("inbox_after.json holds an ask");
+    const differing = inboxDispatch([{ ...first, question: "Ship the fix on Monday?" }, ...rest]);
+    const failing = runProbe([...viewArgs(differing, inboxView), "--compare"]);
+    await lineBy(failing, "delta line", () => failing.lines.some((line) => line.type === "delta"));
+    expect(await exitAfter(failing, "SIGINT")).toBe(1);
+    expect(
+      comparisons(failing.lines).map(({ equal, route, rows }) => ({ equal, route, rows }))
+    ).toEqual([
+      {
+        equal: false,
+        route: inboxTarget,
+        rows: { differ: [`asks[${first.id}].question`], equal: false, extra: [], missing: [] },
+      },
+    ]);
+  },
+  // For each of the two probes, the wait for the delta line, then the wait for its exit.
+  rowLimit("short", "short", "short", "short")
+);
+
+test(
+  "a delta whose seq skips one fails",
+  async () => {
+    const dispatch = probeDispatch({
+      onSubscribe(socket, sub) {
+        socket.send(forSub(inboxSnapshot, sub));
+        socket.send(forSub({ ...inboxDelta, seq: "3" }, sub));
+      },
+    });
+    const run = await runProbeToEnd(viewArgs(dispatch, inboxView));
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("a delta at seq 3 after the frame at seq 1");
+    // Each frame's line names its seq, the delta that skipped one included.
+    expect(
+      linesOf(run.stdout)
+        .filter((line): line is ProbeFrameLine => line.type === "snapshot" || line.type === "delta")
+        .map((line) => [line.type, line.seq])
+    ).toEqual([
+      ["snapshot", "1"],
+      ["delta", "3"],
+    ]);
+    expect(endsOf(run.stdout), "the probe wrote an end line when a delta skipped one").toEqual([]);
+  },
+  rowLimit("short")
 );
 
 /** The probe's `MAX_TIMER_DELAY_MS`, the longest wait a timer keeps, 2^31-1 ms or about 24.8

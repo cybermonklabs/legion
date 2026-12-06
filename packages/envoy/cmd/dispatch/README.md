@@ -2121,11 +2121,14 @@ So for each surface the two builds share, this is what build N+1 may change whil
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
 
 - **Socket frames.**
-  A new member is additive: the delivery socket (`/ws/delivery`) ignores a member a frame does not declare (`decodeSocketClientFrame`).
+  A new member is additive: the live socket (`/ws/live`) ignores a member a frame does not declare (`decodeSocketClientFrame`).
   A new frame type or view kind degrades on build N, which answers it `INVALID_FRAME`:
-  the page then closes the socket and reconnects with the backoff of a lost socket (`web/src/api/delivery-live.ts`), until it reaches a process that serves the frame.
-  A subscribe frame's `resume` is the exception to the ignoring:
+  the page then closes the socket and reconnects with the backoff of a lost socket (`refused` in `web/src/api/live-socket.ts`), until it reaches a process that serves the frame.
+  For a list view (`credential_requests`, `inbox`) refused so, the page also reads the view's route once for each run of refusals in a row (`GET /api/v1/credential-requests?approver=me`, `GET /api/v1/inbox`), with no timer, so it shows the list while it reconnects; the first subscription a process takes ends the run.
+  A list view refused `OAUTH_SCOPE_REQUIRED` is never subscribed again, since no reconnect changes the credential.
+  A delivery or events view's subscribe frame's `resume` is the exception to the ignoring:
   it is the point the view restarts from, so a member the view's resume does not take is refused by name (`decodeLiveResume`) rather than dropped, which would restart the view somewhere else.
+  A list view's resume is never refused: one the list hub cannot read is answered a snapshot of that view, which restarts it from the whole list (`readListResume`).
 
 - **Response members.**
   A new member is optional to every reader: a page or command of build N+1 works when build N answers without it.
@@ -6792,7 +6795,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/ws/live` (GET; cookie, trusted header, or bearer)
 
-  One WebSocket per browser tab, serving delivery, events, and agent subscriptions.
+  One WebSocket per browser tab, serving delivery, list, events, and agent subscriptions.
   A `legion_issue` view, `{kind: "legion_issue", issue}`, names one issue and nothing else, and its snapshot and deltas carry the body of `GET /api/v1/issues/{key}/legion`, as a `legion` view's carry the body of its project's board.
   A frame that names a project, a window, an `at` or a `query` beside the issue, or names no issue, is `INVALID_FRAME`.
   The view moves when the Legion intake records a read or a batch of state events of the daemon of the issue's project, when `PUT` or `DELETE /api/v1/projects/{key}/legion/daemon` names or removes that daemon, and when a write of one of the issue's runs that stores something new commits (`dispatch_workflow_runs`).
@@ -6809,6 +6812,50 @@ Each item below names a path with its method and identity, then its purpose.
   the agent view's 8 MiB bounds only what it buffers while the socket writes slower than the session produces.
   A socket rotates with 4001 at a random age from 30 to 60 minutes, and under `DISPATCH_IDENTITY=iap` also once the IAP assertion its upgrade carried expires (reason `credential expired`, Identity, above);
   it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
+
+  - The list views are one reader's lists, each sent in the delivery views' frames (`api/live_list_hub.go`, a hub of its own beside the delivery hub): `{kind: "credential_requests"}`, the reader's own credential requests as `GET /api/v1/credential-requests?approver=me` answers them, and `{kind: "inbox"}`, the Inbox as `GET /api/v1/inbox` answers it to the browser.
+    Each view names its kind and nothing else: one that names a window, a query, an `at`, a project, an issue or a `session_id` is `INVALID_FRAME`, naming the member.
+    Both kinds need the `person` scope, as their routes do, and answer any other credential an `error` frame `OAUTH_SCOPE_REQUIRED`.
+    A snapshot holds the first rows of the list in its order, up to the kind's bound, `total`, the count of every row, those past the bound included, and a revision of each row keyed by its id field; its `changed_at` is null, since a list view reads no change log.
+    A delta holds the rows that changed, whole, the ids of the rows that left, and the fields `set` replaces.
+    The tabs of one reader on a process share one view of each kind, held under its kind, its reader and the fingerprint of what that reader may see (`listViewKey`), so one person's cookie and a narrower token of theirs hold a view each.
+
+  - A list view's cursor is its `seq` and the revisions of the rows the tab holds: it reads no event id, no owner's sequence and no change log, and moves no delivery change position.
+    `seq` counts the frames of one subscription: 1 at a snapshot, the resume's `seq` plus 1 at the delta that answers a resume, and 1 more at each later delta, so each delta follows the frame before it, and tabs that share a view keep their own counts.
+    A resume, `{seq, revs}`, is answered on any process with exactly one delta against the revisions it holds, sent even when nothing differs.
+    A resume whose `seq` is no decimal of at least 1, or whose revisions are not each 16 lowercase hex digits, is answered with a snapshot at `seq` 1: it costs the page that one view, and the socket's other views go on.
+
+  - A `credential_requests` view's body is `{pending, total, broker}`.
+    `pending` is the reader's own rows as the route answers them, keyed by `record_id`, at most 200 (`credentialRequestsBound`): pending rows, and the rows with no `state` that a broker from before states sends, before expired ones, each newest `requested_at` first, then by `record_id`.
+    `total` counts every row the broker listed, and `broker` is `answered`, `unavailable`, or `none` for a Dispatch with no broker, whose `pending` is null, as the route answers null, and which reads nothing.
+    A process keeps one broker reader for each login that holds a view on it (`api/live_list_credentials.go`), which reads the broker's list as the login's first view starts, again 15 s after each read began, and again at once after the login approves, denies or dismisses a request through Dispatch on any process.
+    That decision reaches every other process as a notification on `dispatch_credentials_decided`, which each process with a broker hears on its shared listener hub (`api.CredentialDecisions`); a `LISTEN` on a new connection of that hub reads every login's list again, since a decision announced while the hub had no connection reached nobody.
+    A read that fails keeps the rows of the read before, says `broker` `unavailable`, and logs one WARN as the broker turns unavailable.
+    A read whose rows or answer moved marks every view of its login, and the kind has no floor between two reads.
+    So a request's arrival, its expiry or a decision on the broker's own page reaches the tab within 20 s, and a decision or a dismissal through Dispatch within 3 s.
+
+  - An `inbox` view's body is `{asks, total}`.
+    `asks` is the Inbox's rows as `GET /api/v1/inbox` answers them with `Dispatch-Trees: 1`, as the browser asks, keyed by `id`, in the route's order, at most 500: the priority each ask's issue resolves to, none last, a person's turn before an agent's, the newest of the last reply and the ask itself first, then `id` descending.
+    `total` counts every row, and each row passes `access.ItemOwnerClause` over its ask's issue and document for the reader, whether or not the route applies that clause yet.
+    The view's read is the route's own statement with the bound, which takes only the id, issue, document and project of each row past it, so a write that moves a row from past the bound into the first page marks the view too, and the row it pushes out leaves.
+    An event marks a view only where it can move a row of it for its reader: an event of an ask the view lists, an ask opened or an issue reopened in a project the reader sees, a comment, follow or approval of a listed ask, an event of the issue or the document that holds a listed ask (the quiet `issue.updated` a priority above that issue writes among them), a move of the default assignee of a listed ask's project, the reader's own snooze, and a change of the reader's access (`project.access_changed`, `access_group.changed`), which marks each view of a reader whose access it moved; every other event reads nothing.
+    While a process holds an `inbox` view, one roster refresher on that process reads the stored listener answer each time that answer is 5 s old by its `sent_at` (`routeRosterTTL`), and every 5 s on its own clock where the process reads no stored answer, and marks each view one of whose rows names a route whose state moved.
+    A view reads no sooner than 2 s after its last read began, so a committed write that moves a row reaches the tab within 5 s, also while another owner's event write stays open.
+
+  - A list view reads as its first subscription comes, and again once something marks it: when no mark has come for 250 ms, or 2 s after its first mark, whichever is sooner (`viewQuiet`, `viewMaxWait`), and no sooner than its kind's floor after its last read began (`listView.dueAt`).
+    The reads run on a pool of at most four at once, apart from the delivery hub's one worker, each on a connection of its own, so the reads of the views one event marks run beside each other; a read that fails is tried again 5 s later.
+    A kind an event can move takes the event stream relay's marks at commit, whatever older event write is still open: after each `dispatch_events` notification the relay reads, ahead of the safe horizon and without moving its cursor, the events above the highest id it read ahead, at most 1,000, and the open gaps below that id, the ids it did not find, in one statement, and hands the list hub each event's mark at once (`relayReadAhead`).
+    The ordered feed marks only the events the read ahead did not, so each event marks each view at most once.
+    Past 1,000 open gaps the relay drops the oldest, and that event's mark comes when the safe horizon passes it, which adds no read; a lost notification delays a mark until the next notification or the horizon, and loses none.
+    The hub takes the marks while a view of such a kind stands, and marks each such view every time it takes the feed again, since a view read before the feed stood may have missed an event.
+
+  - `/metrics` counts the list views: `envoy_dispatch_list_view_reads_total{kind,source}`, each read of a view's list by what it read, `listener`, `broker` or `database`; `envoy_dispatch_list_view_frames_total{kind,frame}` and `envoy_dispatch_list_view_frame_bytes_total{kind,frame}`, the frames sent and their bytes as JSON, by `snapshot` or `delta`; `envoy_dispatch_list_marks_ahead_total`, the events marked ahead of the safe horizon; `envoy_dispatch_list_rows_read_ahead_total`, the rows the read ahead read; and `envoy_dispatch_list_gaps_dropped_total`, the open gaps dropped past the limit.
+    Under `DISPATCH_TEST_HOOKS=1` it also counts `envoy_dispatch_list_view_reader_reads_total{kind,source,reader}`, each read by its reader (`person:<login>`, `<kind>:<id>`, `service:<subject>`, `owner:<login>` or `shared`), since its series grow with the readers a process serves, and `envoy_dispatch_list_roster_reads_total{age}`, each roster refresher read by the age of the stored listener answer it found: `fresh` (under 1 s), `due` (at least 4.5 s), `between`, or `snapshot` for a read a view's start made.
+
+  - Three test hooks serve the list views' checks, each mounted only under `DISPATCH_TEST_HOOKS=1`.
+    `PUT /api/v1/live/_test/list-settings` takes `{inbox_bound, open_gap_limit, roster_stored}` and sets each value it names on every process: the `inbox` bound (500 by default), the limit of open gaps (1,000 by default), and whether a read of the listener's session list reads and stores the answer every process shares, whatever `DISPATCH_TEST_ROSTER_UNCACHED` set at boot; `DELETE` sets each back on every process.
+    `PUT /api/v1/live/_test/event-holds/{name}` arms a hold with `{type, issue}` on the process it reaches (`409 PAUSE_ARMED` when it is armed already): the next event write there whose appended event has that type and names that issue parks in its transaction just after its event row is inserted, so it holds the event horizon back, until `DELETE` of that hold, `DELETE /api/v1/live/_test/event-holds`, which releases every hold, or shutdown; `GET` answers `{armed, parked}` at once.
+    `POST /api/v1/live/_test/access` takes `{op, project, visibility, kind, principal, session, group, members}` and runs the access write its `op` names (`visibility`, `add`, `remove`, `session_project`, `session_projects_filled`, `group_put` or `group_delete`) on the process it reaches, writing only where the store differs, so a second copy of the request appends no second event: a project or group op appends its event, and a session op appends none and notifies `events.SessionAccessChannel`, as the store's own session writes do.
 
   - The page names its build in the query parameter `web_build`, the entry chunk its `index.html` loaded (`contracts.DashboardEntryChunkPattern`).
     Its build is retired when the value is an entry chunk of at most 256 bytes, the live server processes serve exactly one dashboard build, that build's entry chunk is another, that build first started (`dashboard_builds.first_started_at`) more than an hour ago, and no other build has been served within the hour (`retiredBuild`, `api/dashboard_builds.go`).
