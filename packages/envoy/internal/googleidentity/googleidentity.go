@@ -67,9 +67,10 @@ var client = &http.Client{Transport: &http.Transport{DialContext: func(ctx conte
 // read on that test's clock and not off how a machine routes an address no network answers.
 var dial = (&net.Dialer{}).DialContext
 
-// clk is the clock an access token's expiry is read from (metadataTokenSource): the moment the
-// token was asked for, plus the lifetime its answer gives. Only a test of this package replaces it.
-var clk clock.Clock = clock.Real()
+// expiryClock is the clock an access token's expiry is read from (metadataTokenSource): the moment
+// the token was asked for, plus the lifetime its answer gives. It is the wall clock, which
+// oauth2.Token.Valid compares Expiry with, and only a test of this package replaces it.
+var expiryClock clock.Clock = clock.Real()
 
 // tokenURL is the identity-token URL for audience, honouring MetadataHostVar.
 func tokenURL(audience string) string {
@@ -210,8 +211,8 @@ func ProbeOn(ctx context.Context, clk clock.Clock) (string, error) {
 func AccessTokenSource() oauth2.TokenSource { return AccessTokenSourceOn(clock.Real()) }
 
 // AccessTokenSourceOn is AccessTokenSource with each token read's TokenTimeout on clk, as ProbeOn
-// is Probe with its bound on clk. A token's expiry stays on the wall clock, which
-// oauth2.Token.Valid reads it against.
+// is Probe with its bound on clk. A token's expiry is read on expiryClock, never on clk: it stays
+// on the wall clock, which oauth2.Token.Valid reads it against.
 func AccessTokenSourceOn(clk clock.Clock) oauth2.TokenSource { return metadataTokenSource{clk: clk} }
 
 // metadataTokenSource is AccessTokenSourceOn's oauth2.TokenSource, whose reads' bound runs on clk.
@@ -232,9 +233,8 @@ func (s metadataTokenSource) Token() (*oauth2.Token, error) {
 		return nil, fmt.Errorf("ask %s: %w", at, redact.Class(err))
 	}
 	req.Header.Set("Metadata-Flavor", "Google")
-	// The package's clock (clk), not s.clk: oauth2.Token.Valid compares Expiry with time.Now, and
-	// clk is the wall clock in every deployment, which only this package's tests replace.
-	asked := clk.Now()
+	// expiryClock, not s.clk: oauth2.Token.Valid compares Expiry with time.Now.
+	asked := expiryClock.Now()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s could not be reached: %w", ErrNoMetadataServer, at, redact.Class(err))

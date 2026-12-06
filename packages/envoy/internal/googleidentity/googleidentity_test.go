@@ -247,7 +247,7 @@ func TestProbeRefusesAServerWithoutTheGoogleFlavor(t *testing.T) {
 // TestAccessTokenSourceReadsTheMetadataToken: the token source asks the default service
 // account's token path with the header Google requires, and answers the token the metadata
 // server handed out, expiring when that answer's expires_in says, from the moment it asked on the
-// package's clock (clk), which the row holds at a fixed moment.
+// package's expiry clock (expiryClock), which the row holds at a fixed moment.
 func TestAccessTokenSourceReadsTheMetadataToken(t *testing.T) {
 	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Metadata-Flavor", "Google")
@@ -255,9 +255,9 @@ func TestAccessTokenSourceReadsTheMetadataToken(t *testing.T) {
 		w.Write([]byte(`{"access_token":"metadata-not-a-secret","expires_in":600,"token_type":"Bearer"}`))
 	})
 	started := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
-	original := clk
-	clk = clocktest.New(started)
-	t.Cleanup(func() { clk = original })
+	original := expiryClock
+	expiryClock = clocktest.New(started)
+	t.Cleanup(func() { expiryClock = original })
 
 	token, err := AccessTokenSource().Token()
 	if err != nil {
