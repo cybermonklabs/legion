@@ -10,7 +10,7 @@ import {
   latestVersion,
 } from "./api";
 import { documentEditor, openSpec, placeCaret } from "./editor";
-import { expect, test } from "./test";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 // A table with a header row alone reads, in Go's parse and in the headless engine, as that row and
@@ -20,9 +20,11 @@ import { asUser } from "./users";
 // on a change it applies from the Yjs document (`src/table-editing.ts`), so neither writes a
 // version from the reader's editor, and the reader's first edit inside the table still repairs
 // it. The first describe opens such a document; the second sends such a table, as an agent's
-// write through the API, to a document the reader has open. The table is the one fixture table's
-// `table-header-only`, which `packages/proof-editor/tests/live-headless-parity.test.ts` loads in
-// the real editor without a browser in each of those ways.
+// write through the API, to a document the reader has open; the third presses the keys that would
+// take a cell from the unrepaired table's empty body row, whose slots no cell fills. The table is
+// the one fixture table's `table-header-only`, which
+// `packages/proof-editor/tests/live-headless-parity.test.ts` loads in the real editor without a
+// browser in each of those ways, and presses the same keys in.
 
 const entry = fixture("table-header-only");
 
@@ -38,7 +40,7 @@ async function seedSpec(spec: string, title: string) {
 test.describe("opening a document whose table has a header row alone", () => {
   // SLOW(>=2s): about 9 s in an issue pod's Chromium runs: two opens of the live document, a 5 s
   // absence window in which the first open must write nothing, a keystroke, and the poll of the
-  // stored text until the server holds the repaired table (as two rows, 6.7-7.1 s and 1.5-3.7 s).
+  // stored text until the server holds the repaired table.
   test("writes no version at the open, and the reader's first edit inside it still repairs the table", async ({
     browser,
   }) => {
@@ -111,9 +113,10 @@ test.describe("another writer's change that brings a table with a header row alo
       const version = await latestVersion(id);
       expect(version, "the other writer's change wrote no version of its own").toBe(before + 1);
       written = { text: (await getArtifactVersion(id, version)).markdown, version };
-      expect(written.text, "the other writer's version does not hold the table").toContain(
-        entry.markdown
-      );
+      expect(
+        written.text.endsWith(entry.markdown),
+        `the other writer's version does not end with the corpus's table, a header row alone with no body row under it: ${JSON.stringify(written.text)}`
+      ).toBe(true);
       // The change has reached the open editor once its table is drawn there.
       await expect(documentEditor(page).locator("table")).toHaveCount(1);
       // A reader's caret move, a transaction that is no edit. The binding writes a repair the
@@ -134,4 +137,88 @@ test.describe("another writer's change that brings a table with a header row alo
     ).toBe(written.text);
     expect(await latestVersion(id), "the open editor wrote a version").toBe(written.version);
   });
+});
+
+test.describe("the arrow keys in a table with a header row alone that an open editor holds unrepaired", () => {
+  // Under `h1` the table's grid holds a slot no cell fills. prosemirror-tables' Shift+ArrowDown
+  // took that slot for a cell and selected the whole header row with it, so Backspace deleted the
+  // table and a typed character dropped `h2` and its column. The editor now answers that key
+  // itself (`packages/proof-editor/src/table-editing.ts`): it selects `h1` alone and writes
+  // nothing, and the edit after it changes `h1` alone and repairs the table.
+  for (const { does, edit, header } of [
+    {
+      does: "Backspace empties that cell alone",
+      edit: (page: Page) => page.keyboard.press("Backspace"),
+      header: "|  | h2 |",
+    },
+    {
+      does: "a typed character replaces that cell's text alone",
+      edit: (page: Page) => page.keyboard.type("y"),
+      header: "| y | h2 |",
+    },
+  ]) {
+    // SLOW(>=2s): one open of the live document, a 1 s absence window in which the caret move and
+    // the arrow key must write nothing, the edit, and the poll of the stored text until the
+    // server holds the edited table.
+    test(`Shift+ArrowDown from h1 selects that cell alone and writes no version, and ${does}`, async ({
+      browser,
+    }) => {
+      const issue = await seedSpec(entry.markdown, "Header-only table before paragraphs");
+      const id = issue.primary_artifact_id;
+      // An agent appends the paragraphs through the API, so a block follows the table.
+      await editArtifact(
+        id,
+        { ops: [{ after: "end", markdown: paragraphs.markdown, op: "insert" }] },
+        { as: "agent" }
+      );
+      const stored = (await getArtifactText(id)).markdown;
+      const version = await latestVersion(id);
+      expect(
+        stored.startsWith(entry.markdown),
+        `the stored document does not start with the corpus's table: ${JSON.stringify(stored)}`
+      ).toBe(true);
+      expect(
+        stored.split("\n").filter((line) => /^\|(?:[ \t]*\|)+[ \t]*$/.test(line)),
+        "the stored table holds a body row of empty cells, so it is not a header row alone"
+      ).toEqual([]);
+      const afterTheTable = stored.slice(entry.markdown.length);
+      expect(afterTheTable, "no paragraph follows the stored table").toContain(
+        paragraphs.reading.paragraphs[1].text
+      );
+
+      const context = await asUser(browser, "alice");
+      try {
+        const page = await context.newPage();
+        await openSpec(page, issue.key, "h1");
+        await placeCaret(page, "after", "h1");
+        await page.keyboard.press("Shift+ArrowDown");
+        await expect(
+          documentEditor(page).locator(".selectedCell"),
+          "Shift+ArrowDown selected another thing than the one header cell"
+        ).toHaveCount(1);
+        // An absence window, in which the caret move and the arrow key must write nothing: the
+        // room settles a version 250 ms after its last update, so a version either of them wrote
+        // would land inside this second.
+        await page.waitForTimeout(1_000);
+        expect(
+          await latestVersion(id),
+          "the caret move or the arrow key, neither of them an edit, wrote a version"
+        ).toBe(version);
+        expect(
+          (await getArtifactText(id)).markdown,
+          "the caret move or the arrow key changed the stored text"
+        ).toBe(stored);
+
+        await edit(page);
+
+        // Both columns and `h2` as they were, the edit in `h1` alone, the body row the repair
+        // filled, and every paragraph after the table.
+        await expect
+          .poll(async () => (await getArtifactText(id)).markdown)
+          .toBe(`${header}\n| --- | --- |\n|  |  |\n${afterTheTable}`);
+      } finally {
+        await context.close();
+      }
+    });
+  }
 });

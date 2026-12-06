@@ -12,21 +12,27 @@ import { withDomWindow } from "./dom-window";
 
 /**
  * The keydown each chord `press` sends, as a browser reports it. A browser reports Shift+Z as key
- * "Z" with key code 90; prosemirror-keymap finds "Mod-Shift-z" through the key code.
+ * "Z" with key code 90; prosemirror-keymap finds "Mod-Shift-z" through the key code. An arrow
+ * keeps its key name with Shift held, as prosemirror-tables' keymap reads it ("Shift-ArrowDown").
  */
 const KEYS = {
   "Mod-z": { key: "z", keyCode: 90, ctrlKey: true, shiftKey: false },
   "Mod-Shift-z": { key: "Z", keyCode: 90, ctrlKey: true, shiftKey: true },
   Backspace: { key: "Backspace", keyCode: 8, ctrlKey: false, shiftKey: false },
   Enter: { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: false },
+  ArrowDown: { key: "ArrowDown", keyCode: 40, ctrlKey: false, shiftKey: false },
+  "Shift-ArrowDown": { key: "ArrowDown", keyCode: 40, ctrlKey: false, shiftKey: true },
+  ArrowUp: { key: "ArrowUp", keyCode: 38, ctrlKey: false, shiftKey: false },
+  "Shift-ArrowUp": { key: "ArrowUp", keyCode: 38, ctrlKey: false, shiftKey: true },
+  "Shift-ArrowRight": { key: "ArrowRight", keyCode: 39, ctrlKey: false, shiftKey: true },
 } as const;
 
 export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;
-  /** Presses Mod-z (undo) or Mod-Shift-z (redo), or a bare Backspace or Enter, in the editor, as a
-   *  reader does: the history keymap takes Mod-z first, and the collab keymap when that one
-   *  declines. */
+  /** Presses Mod-z (undo) or Mod-Shift-z (redo), a bare Backspace or Enter, a vertical arrow with
+   *  or without Shift, or Shift+ArrowRight, in the editor, as a reader does: the history keymap
+   *  takes Mod-z first, and the collab keymap when that one declines. */
   press(chord: keyof typeof KEYS): void;
   depths(): { history: number; yjs: number };
   readonly ydoc: Y.Doc;
@@ -35,22 +41,24 @@ export interface MarksEditor {
 /**
  * Runs `run` against the editor `createProofEditor` builds - Milkdown's presets, the collab
  * binding with both undo managers, and every plugin of the stack - in happy-dom, configured as
- * Dispatch's margin configures it, over a Y.Doc seeded with `markdown` (parsed with
- * `options.blockSchema` when given), or over `options.ydoc` as its caller seeded it, which
- * `markdown` is not written into; `options` adds to or overrides that configuration (an
- * `onMarkAction`, `access`, a `blockSchema`). The real stack matters:
- * plugins such as commonmark's hard-break mark cleaner append transactions after a mark write, and
- * only the whole stack shows what reaches each undo manager.
+ * Dispatch's margin configures it, over `seed`: a string is parsed (with `options.blockSchema`
+ * when given) into a new Y.Doc, and a Y.Doc is used as its caller seeded it. `options` adds to or
+ * overrides that configuration (an `onMarkAction`, `access`, a `blockSchema`). The real stack
+ * matters: plugins such as commonmark's hard-break mark cleaner append transactions after a mark
+ * write, and only the whole stack shows what reaches each undo manager.
  */
 export async function withMarksEditor(
-  markdown: string,
+  seed: string | Y.Doc,
   run: (editor: MarksEditor) => void | Promise<void>,
-  options: Partial<CreateProofEditorOptions> = {}
+  options: Partial<Omit<CreateProofEditorOptions, "ydoc">> = {}
 ): Promise<void> {
-  const ydoc = options.ydoc ?? new Y.Doc();
-  if (options.ydoc === undefined) {
+  let ydoc: Y.Doc;
+  if (typeof seed === "string") {
+    ydoc = new Y.Doc();
     const { parseMarkdown } = await createHeadlessProof({ blockSchema: options.blockSchema });
-    prosemirrorToYXmlFragment(parseMarkdown(markdown), ydoc.getXmlFragment("prosemirror"));
+    prosemirrorToYXmlFragment(parseMarkdown(seed), ydoc.getXmlFragment("prosemirror"));
+  } else {
+    ydoc = seed;
   }
   await withDomWindow(async (window) => {
     const root = window.document.body.appendChild(window.document.createElement("div"));
