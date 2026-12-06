@@ -1395,10 +1395,12 @@ func fillXmins(t *testing.T, fill func(ctx context.Context, db *store.Store) err
 // cursor, which must be batch 1's end (FIL-1, 2). Then it commits and the fill ends.
 //
 // The test reads pg_locks while each insert runs: an insert whose lock on events is not granted
-// waits for the batch, and the test records it as queued on events and cancels it. The 1 s
-// lock_timeout the inserts run under only ends a wait on some other lock, which the test records
-// as an insert that did not return. The writer's wait for the batch is not bounded by that
-// timeout: it is the wait the test releases, so a slow machine cannot end it early.
+// waits for the batch, and the test usually sees that wait first, records it as queued on events
+// and cancels it. The 1 s lock_timeout the inserts run under ends any lock wait over 1 s: a wait
+// on some other lock, or a wait on events that no look saw before the timeout ended it, as when
+// the looks run late on a loaded runner. The test records either as an insert that did not return.
+// The writer's wait for the batch is not bounded by that timeout: it is the wait the test
+// releases, so a slow machine cannot end it early.
 func writerBesideAStalledBatch(t *testing.T, fill func(ctx context.Context, db *store.Store) error) findings {
 	t.Helper()
 	ctx := testwait.Context(t)
