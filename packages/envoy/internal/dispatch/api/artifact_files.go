@@ -74,17 +74,19 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 
 // refuseUploadBeforeItsObject answers, from the pool and locking nothing, the refusal
 // storeArtifact's transaction would make of a file or image upload to target under name, in that
-// transaction's order: a project that does not exist, an issue's role document's name or slug
-// (fileUnderRoleNameRefusal), an artifact the name or slug finds whose kind is not kind, a new
-// artifact whose name or reference key is past its bound, and last a first upload naming a token
-// (namesToken), which storeArtifact's one statement of that rule refuses (uploadNoTokenRefusal). A
-// new artifact takes the slug nextArtifactSlug gives it, so a file named verification.md, whose
-// slug is that of the issue's Verification document, is refused here as a file under a role
-// document's name before its object is written. It reads as that transaction reads, so the two
-// refuse alike whenever nothing writes the owner's artifacts between them; the transaction's checks
-// still decide, under the owner's lock. With no refusal it answers the id of the artifact the upload
-// writes a version of, "" for a new one, for the check of the token the upload names
-// (refuseFileBase).
+// transaction's order: a project that does not exist; for an artifact the name or slug finds, an
+// issue's role document's name or slug (fileUnderRoleNameRefusal), then a retired one
+// (readRetiredDocumentRefusal), then one whose kind is not kind; for a new artifact, a name past
+// its bound, a name on an issue that is a decisions document's (decisionsAreNodes), a role
+// document's slug (fileUnderRoleNameRefusal), or a reference key past its bound; and last a first
+// upload naming a token (namesToken), which storeArtifact's one statement of that rule refuses
+// (uploadNoTokenRefusal). A new artifact takes the slug nextArtifactSlug gives it, so a file named
+// verification.md, whose slug is that of the issue's Verification document, is refused here as a
+// file under a role document's name before its object is written. It reads as that transaction
+// reads, so the two refuse alike whenever nothing writes the owner's artifacts between them; the
+// transaction's checks still decide, under the owner's lock. With no refusal it answers the id of
+// the artifact the upload writes a version of, "" for a new one, for the check of the token the
+// upload names (refuseFileBase).
 func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifactTarget, name, kind string, namesToken bool) (string, error) {
 	pool := s.deps.Store.Pool
 	if target.IssueKey == nil && target.Session == "" {
@@ -99,6 +101,9 @@ func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifac
 		if refusal := fileUnderRoleNameRefusal(target, kind, name, &artifact, ""); refusal != nil {
 			return "", refusal
 		}
+		if artifact.Retired {
+			return "", readRetiredDocumentRefusal(ctx, pool, artifact, name)
+		}
 		if artifact.Kind != kind {
 			return "", artifactKindMismatch(name, artifact, kind)
 		}
@@ -106,6 +111,9 @@ func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifac
 		return "", err
 	default:
 		if refusal := newArtifactNameRefusal(name); refusal != nil {
+			return "", refusal
+		}
+		if refusal := decisionsAreNodes(target, name); refusal != nil {
 			return "", refusal
 		}
 		slug, err := s.nextArtifactSlug(ctx, pool, target, name)

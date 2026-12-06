@@ -197,7 +197,7 @@ func TestAnAskEditByAnotherWriterIsNotAuthorBeforeAnythingElse(t *testing.T) {
 		t.Fatalf("the block ask %s is credited to %#v, want the session that wrote it", askID, author)
 	}
 	awaitNoSettlementOwed(t, database)
-	versions := specVersionCount(t, database, issue.PrimaryArtifactID)
+	versions := uploadedVersionCount(t, database, issue.PrimaryArtifactID)
 	events := eventCount(t, database, issue.Key)
 
 	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
@@ -211,7 +211,7 @@ func TestAnAskEditByAnotherWriterIsNotAuthorBeforeAnythingElse(t *testing.T) {
 	if question := readBlockAsk(t, handler, askID).Question; question != "Which transport?" {
 		t.Errorf("the refused reword left the question %q, want %q", question, "Which transport?")
 	}
-	if got := specVersionCount(t, database, issue.PrimaryArtifactID); got != versions {
+	if got := uploadedVersionCount(t, database, issue.PrimaryArtifactID); got != versions {
 		t.Errorf("the refused reword left %s's spec with %d versions, want the %d it held", issue.Key, got, versions)
 	}
 	if got := eventCount(t, database, issue.Key); got != events {
