@@ -55,12 +55,12 @@ type Admission struct {
 	// names none (config.Config.StalledTreeNotice).
 	stalledTreeNotice time.Duration
 
-	// mu guards pending, stamps, target, catchingUp, retroHeldReads, retroHeldPass and the catch-up
-	// releases, the only Admission state a caller outside its own transactions touches: the daemon's
-	// boot-owned poll calls Held on every tick, outside any transaction and the database's own
-	// advisory fact lock, concurrently with whatever release call currently holds both while it
-	// clears them, and a commit hook that runs late clears or writes them on the commit watcher's
-	// goroutine (clearReleased, rememberHeldRetro).
+	// mu guards pending, stamps, target, catchingUp, retroHeldReads, retroHeldPass, waitsLogged,
+	// waitsPass and the catch-up releases, the only Admission state a caller outside its own
+	// transactions touches: the daemon's boot-owned poll calls Held on every tick, outside any
+	// transaction and the database's own advisory fact lock, concurrently with whatever release call
+	// currently holds both while it clears them, and a commit hook that runs late clears or writes
+	// them on the commit watcher's goroutine (clearReleased, rememberHeldRetro, logWaits).
 	mu sync.Mutex
 	// pending holds, for every key Reconcile found the Dispatch consumer still needs to catch up
 	// before an admission decision on it is safe, the boot listing's own summary of that key —
@@ -107,6 +107,22 @@ type Admission struct {
 	// the hooks that write it: a hook writes only while no pass has begun after its own
 	// (rememberHeldRetro).
 	retroHeldPass uint64
+
+	// waitsLogged is, for each candidate of the waiting line that the promotion passes over because
+	// it waits on unfinished issues (blockers.LineWaitsOn), the issues the last line of that wait
+	// named (logWaits). A pass logs a candidate's wait only where the issues it waits on differ from
+	// these: the first pass that finds it waiting logs it, a pass that finds the same issues logs
+	// nothing, and a pass that finds others logs it again. The first pass that no longer finds it
+	// waiting — it is promoted, passed over for another reason, or no longer in the line — logs the
+	// end of the wait once, naming these issues, and drops its entry, so the map holds only the
+	// issues that wait now. It is this daemon run's own memory and nothing durable: a restart logs
+	// each standing wait once more. A pass rolled back writes neither its lines nor this memory
+	// (logWaits).
+	waitsLogged map[string][]string
+	// waitsPass counts the passes that read the waits of their line (readWaits). It fences the
+	// hooks that write waitsLogged: a hook writes only while no pass has begun after its own
+	// (logWaits).
+	waitsPass uint64
 
 	// openCapabilities answers the deployment capabilities with no decision, by name
 	// (capabilities.Deployment.Open), for the tick notice to carry; nil until the daemon registers
@@ -315,7 +331,8 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 		log = slog.Default()
 	}
 	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now,
-		pending: make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64), retroHeldReads: make(map[string]retroHeldRead)}
+		pending: make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64), retroHeldReads: make(map[string]retroHeldRead),
+		waitsLogged: make(map[string][]string)}
 }
 
 // Apply records root and orphan todo observations of issues handed to Legion and every newer
@@ -2709,6 +2726,105 @@ func (a *Admission) rememberHeldRetro(ctx context.Context, pass uint64, key stri
 	})
 }
 
+// passWaits is what one pass's promotion loop read of the waits of the candidates of its line,
+// which the pass's commit logs against the lines the run has written of them (logWaits,
+// waitsLogged).
+type passWaits struct {
+	// pass is the number of the pass (readWaits), which fences its hook (logWaits).
+	pass uint64
+	// on is, for each candidate the loop reached, the issues it waits on (blockers.LineWaitsOn),
+	// none where it waits on nothing. Of a candidate two rounds of the loop reached, the later
+	// round's reading stands.
+	on map[string][]string
+	// order is each candidate the loop reached, in the order it first reached it: the line's rank,
+	// which the pass's commit logs their waits in (logWaits).
+	order []string
+	// unreached is each candidate a hold kept every round of the loop from reaching (stop): the
+	// pass read nothing of its wait, so it neither logs that wait nor ends it.
+	unreached map[string]struct{}
+}
+
+// readWaits begins a pass's reading of the waits of its line, whose lines its commit writes
+// (logWaits), and numbers the pass (waitsPass), which fences the hooks of every pass before it.
+func (a *Admission) readWaits() *passWaits {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.waitsPass++
+	return &passWaits{pass: a.waitsPass, on: make(map[string][]string)}
+}
+
+// reach records the issues the candidate key waits on, none where it waits on nothing, as the
+// loop reaches it, and, the first time the loop reaches it, its place in order.
+func (w *passWaits) reach(key string, on []string) {
+	if _, reached := w.on[key]; !reached {
+		w.order = append(w.order, key)
+	}
+	w.on[key] = on
+}
+
+// stop records rest, the candidates of a round a hold stopped, from the held one on: the loop
+// reaches none of them, and of one that no earlier round reached the pass says nothing.
+func (w *passWaits) stop(rest []record.LineEntry) {
+	for _, candidate := range rest {
+		if _, reached := w.on[candidate.Issue.Key]; !reached {
+			if w.unreached == nil {
+				w.unreached = make(map[string]struct{})
+			}
+			w.unreached[candidate.Issue.Key] = struct{}{}
+		}
+	}
+}
+
+// logWaits writes the lines of the waits the pass read (waits) once the pass commits, judged
+// against the lines the run has written of them (waitsLogged), and writes that memory. Each wait
+// the memory holds that the pass found ended — its candidate reached and waiting on nothing, or
+// in no line of the pass — is logged as ended, naming the issues it waited on, and dropped; the
+// wait of a candidate a hold kept the loop from reaching stands as it was. Each wait the pass
+// read whose issues differ from the ones the memory holds for its candidate, or of a candidate
+// the memory holds nothing for, is logged and kept. The ends are logged in the order of their
+// candidates' keys and the waits in the line's rank (passWaits.order), so the lines of a pass come
+// in one order whatever the maps'. A pass rolled back writes neither lines nor memory, since its
+// hook never runs, so the next pass that commits writes those lines once. The hook writes only
+// while no later pass has begun (readWaits), as rememberHeldRetro's does: one the commit watcher
+// runs late writes nothing, since the later pass's own hook judges its lines against the memory
+// this one left unwritten.
+func (a *Admission) logWaits(ctx context.Context, waits *passWaits) {
+	store.OnCommit(ctx, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.waitsPass != waits.pass {
+			return
+		}
+		for _, key := range slices.Sorted(maps.Keys(a.waitsLogged)) {
+			if _, unreached := waits.unreached[key]; unreached || len(waits.on[key]) > 0 {
+				continue
+			}
+			a.log.Info("admission no longer waits for what this issue waited on", "issue", key, "blockers", a.waitsLogged[key])
+			delete(a.waitsLogged, key)
+		}
+		for _, key := range waits.order {
+			on := waits.on[key]
+			if logged, seen := a.waitsLogged[key]; len(on) == 0 || seen && sameIssues(logged, on) {
+				continue
+			}
+			a.log.Info("admission waits for what this issue waits on", "issue", key, "blockers", on)
+			a.waitsLogged[key] = slices.Clone(on)
+		}
+	})
+}
+
+// sameIssues says whether two lists of issue keys name the same set of issues, whatever the order
+// and however often either list names a key: a wait whose blockers Dispatch lists in another
+// order, or with a key repeated (blockers.UnfinishedOf keeps the repeats of Dispatch's
+// blocked_by), has not changed, and one that names an issue the other does not has. Each list is
+// read against the other, since a repeat lets two lists of one length name two sets.
+func sameIssues(left, right []string) bool {
+	within := func(keys, set []string) bool {
+		return !slices.ContainsFunc(keys, func(key string) bool { return !slices.Contains(set, key) })
+	}
+	return within(left, right) && within(right, left)
+}
+
 // logSlot logs a slot released or taken once the fact commits: the issue, the slots the project
 // holds after the change, and the cap.
 func (a *Admission) logSlot(ctx context.Context, change, issue string, inUse int) {
@@ -3036,6 +3152,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if a.cap <= 0 {
 		return 0, released, nil
 	}
+	// What the loop below reads of each candidate's wait is logged once the pass commits, a wait
+	// once until its issues change and its end once (logWaits, waitsLogged).
+	waits := a.readWaits()
 	admitted := 0
 	for {
 		// The holders as the cap and the P0 bound count them (record.HoldersOf), which grow with
@@ -3068,6 +3187,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			// alone, so a release bypasses the Dispatch consumer's hold and never the catch-up's.
 			if heldKeys(issue.Key) {
 				moves.pass(candidate, place, record.PassedHeldKey)
+				waits.stop(line[at:])
 				stopped = true
 				break
 			}
@@ -3077,8 +3197,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			// so the line moves on. The rule is read per kind, as the state's own `blocked`
 			// reads it (blockers.LineWaitsOn), so no issue is reported waiting on a link this
 			// loop would start anyway.
-			if waits := blockers.LineWaitsOn(rows, candidate); len(waits) > 0 {
-				a.log.Info("admission waits for what this issue waits on", "issue", issue.Key, "blockers", waits)
+			on := blockers.LineWaitsOn(rows, candidate)
+			waits.reach(issue.Key, on)
+			if len(on) > 0 {
 				moves.pass(candidate, place, record.PassedWaits)
 				continue
 			}
@@ -3356,6 +3477,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		a.judged(read, rows, facts, line, dropped)
 	}
+	a.logWaits(ctx, waits)
 	if err := a.resumeSlottedWorkers(ctx, tx, issues, slots, facts, floor); err != nil {
 		return admitted, released, err
 	}

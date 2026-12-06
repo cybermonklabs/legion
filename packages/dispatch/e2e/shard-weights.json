@@ -1066,7 +1066,7 @@
         "the first line stands above the question on every surface @phone": 29.11,
         "the first line's shape holds when the Conversation marks the issue read between its reads": 9.07,
         "the reading pane keeps its approval view and the block draws the body without its question": 10.38,
-        "today's Decisions tab and Spec margin read every statement's first line in one batch": 13.72,
+        "today's Decisions tab and Spec margin draw every statement's first line from the Decisions read alone": 15.38,
         "today's Decisions tab and the margin draw every decision with the one card": 15.29
       },
       "ask-concurrent-edit.e2e.ts": {

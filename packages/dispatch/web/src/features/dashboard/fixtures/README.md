@@ -88,12 +88,12 @@ get /api/v1/issues/ACME-1/results > results.json
 get '/api/v1/me/replies?issue=ACME-1&state=unread' > my-replies.json
 ```
 
-`changes.json` is the comments of the decisions document, the read Dashboard finds a Change in, after one Change.
+`changes.json` is the comments of the spec, the read Dashboard finds a Change in, after one Change.
 At 2026-11-25T22:25:12Z that read answered `[]`.
 At 2026-11-25T22:25:24Z the reader wrote a comment anchored on the second decision's words, as the decision card's Change writes one, and the read was made again:
 
 ```sh
-DOC=<the decisions document's id: the seed's decisionsDocumentId>
+DOC=<the spec's id: the seed's decisionsDocumentId>
 curl -sS -b "$COOKIE" -H "Origin: $BASE" -H 'Content-Type: application/json' \
   --data "{\"anchor\":{\"artifact\":\"$DOC\",\"quote\":\"Chosen so the count and the list agree.\"},\"body\":\"Count the threads apart.\"}" \
   "$BASE/api/v1/issues/ACME-1/comments"

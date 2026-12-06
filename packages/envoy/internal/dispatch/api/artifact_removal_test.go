@@ -769,6 +769,25 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	})
 }
 
+// A rolled-back server has no statement for artifact_retirements. The removal's delete of the
+// artifact row must take the retirement row with it, as it takes the other cascading rows.
+func TestAnUntouchedRetiredDocumentIsRemovedWhole(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
+	issue := createInteractionIssue(t, handler, "TEST", "An untouched retired document", "# Spec\n")
+	document := emptyDocument(t, handler, issue.Key, "Draft notes")
+	retireTestDocument(t, database, document.ID)
+
+	removedDocument(t, handler, document.ID)
+
+	var held bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select exists (select 1 from artifacts where id = $1)`, document.ID).Scan(&held); err != nil || held {
+		t.Fatalf("the removed artifact row exists: %t (%v), want false", held, err)
+	}
+	assertNoRowNamesTheDocument(t, database, document.ID)
+}
+
 // Two document services run against one database, as two Dispatch processes do, and both hold a
 // room of the same untouched document. The removal goes through the first of them, and both
 // rooms close: the removal's own transaction announces it to every process

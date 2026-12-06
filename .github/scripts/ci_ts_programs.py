@@ -20,8 +20,9 @@ The pairs are hand-kept and few; the files of each program are derived, which is
 job that typechecks a second project is a second entry (dispatch_ui's five programs, the
 dashboard's four, its app, unit tests, scripts and browser tests, which dispatch-ui-harness
 typechecks with one `tsc -b` over their solution, and the proof editor's, which dispatch-ui
-typechecks, both jobs of the file ci.yaml's dispatch-ui calls; and the tooling-checks job's five
-script directories that are no workspace).
+typechecks, both jobs of the file ci.yaml's dispatch-ui calls; and the tooling-checks job's six,
+its five script directories that are no workspace and the guide checker's project file,
+scripts/tsconfig.guide-layout.json).
 """
 
 
@@ -75,6 +76,8 @@ PROGRAMS = [
     ("conflicts_script", "scripts/conflicts", at("conflicts-script", "Typecheck the conflict measurement script")),
     ("tooling_checks", "scripts/dispatch",
      at("tooling-checks", "Typecheck the Dispatch census script (bunx tsc --noEmit -p scripts/dispatch)", "test")),
+    ("tooling_checks", "scripts/tsconfig.guide-layout.json",
+     at("tooling-checks", "Typecheck the semantic line-break scripts (bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json)", "test")),
     ("tooling_checks", "scripts/github-apps",
      at("tooling-checks", "Typecheck the GitHub App registration script (bunx tsc --noEmit -p scripts/github-apps)", "test")),
     ("tooling_checks", "scripts/sessions",
@@ -103,6 +106,10 @@ BUNDLES = [
     ("dispatch_two_builds_go", "packages/envoy-client/bin/dispatch.ts",
      at("dispatch-two-builds", "Two-build tests of the Dispatch server (`packages/envoy/cmd/dispatch/twobuild_cli_test.go#currentCLI` runs "
                                "`bun ../../../envoy-client/bin/dispatch.ts`, this tree's dispatch command)")),
+    ("envoy_go_race_api", "packages/envoy-client/bin/dispatch.ts",
+     at("envoy-go-race-api-legs", "Race-test the Dispatch API (internal/dispatch/api/decision_entries_test.go's "
+                                  "runDispatchCLI runs `bun ../../../../envoy-client/bin/dispatch.ts`, this tree's "
+                                  "dispatch command)", "envoy-go-race-api")),
     ("envoy_go_checks", "packages/envoy/scripts/approve/scan.ts",
      at("envoy-go-checks", "Scan tests of approve-check's session (bun test scripts/approve/, whose tests spawn "
                            "`bun scripts/approve/scan.ts`)")),

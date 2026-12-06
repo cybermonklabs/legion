@@ -29,6 +29,52 @@ func slotsReadingIssue() record.Issue {
 		Rank: "a", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
+// recordSlotsReadingHolder records slotsReadingIssue holding a slot taken at admitted: the slots
+// reading's own read (record.Store.HolderClaims) reads the claims of slot holders alone.
+func recordSlotsReadingHolder(t *testing.T, st *Store, admitted time.Time) {
+	t.Helper()
+	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutIssue(ctx, tx, slotsReadingIssue()); err != nil {
+			return err
+		}
+		return records.PutSlot(ctx, tx, record.Slot{Issue: "ACME-1", AdmittedAt: admitted})
+	}); err != nil {
+		t.Fatalf("record ACME-1 holding a slot: %v", err)
+	}
+}
+
+// putSlotsReadingClaim writes the claim of role on slotsReadingIssue in state, shaped by shape
+// where it is not nil, as a machine writes it, in a transaction of its own, and answers the claim
+// as the slots reading's own read reads it back (record.Store.HolderClaims) and the moment of the
+// write: the claim's updated_at, which the same statement stamps with Postgres's now().
+func putSlotsReadingClaim(t *testing.T, st *Store, role claim.Role, state supervise.ClaimState, shape func(*supervise.Claim)) (read record.HolderClaim, written time.Time) {
+	t.Helper()
+	token, err := claim.NewToken("acme", "ACME-1", role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := supervise.Claim{Token: token, Project: "acme", Tree: "ACME-1", Issue: "ACME-1", Role: role,
+		Generation: 1, TreeEpoch: 1, State: state}
+	if shape != nil {
+		shape(&c)
+	}
+	if err := st.PutClaim(t.Context(), c); err != nil {
+		t.Fatalf("record the claim %s: %v", state, err)
+	}
+	var claims []record.HolderClaim
+	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if claims, err = record.NewStore().HolderClaims(ctx, tx, "acme"); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select updated_at from claims where token = $1`, string(token)).Scan(&written)
+	}); err != nil || len(claims) != 1 {
+		t.Fatalf("read the claim back = %+v, %v", claims, err)
+	}
+	return claims[0], written
+}
+
 // 20261121103000 adds the three times the slots reading dates a holder by, and the way back, the
 // last paragraph of its header (migrations.WayBack), takes them away again with the tick notices
 // that carry a slots reading, which the release before decodes strictly and refuses at every
@@ -163,44 +209,18 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 // time is the claim's updated_at, which the same statement stamps with Postgres's now().
 func TestAClaimsStopIsStampedWhenItStops(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	st := migratedStore(t)
-	token, err := claim.NewToken("acme", "ACME-1", claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
 	base := time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)
-	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.PutIssue(ctx, tx, slotsReadingIssue()); err != nil {
-			return err
-		}
-		return records.PutSlot(ctx, tx, record.Slot{Issue: "ACME-1", AdmittedAt: base})
-	}); err != nil {
-		t.Fatalf("record ACME-1 holding a slot: %v", err)
-	}
+	recordSlotsReadingHolder(t, st, base)
 	failedAt := base.Add(9 * time.Minute)
 	stopOf := func(state supervise.ClaimState) (stopped, written time.Time) {
 		t.Helper()
-		c := supervise.Claim{Token: token, Project: "acme", Tree: "ACME-1", Issue: "ACME-1", Role: claim.RoleImplementer,
-			Generation: 1, TreeEpoch: 1, State: state}
-		if state == supervise.StateFailed {
-			c.FailedAt = failedAt
-		}
-		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatalf("record the claim %s: %v", state, err)
-		}
-		var claims []record.HolderClaim
-		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			if claims, err = record.NewStore().HolderClaims(ctx, tx, "acme"); err != nil {
-				return err
+		read, written := putSlotsReadingClaim(t, st, claim.RoleImplementer, state, func(c *supervise.Claim) {
+			if state == supervise.StateFailed {
+				c.FailedAt = failedAt
 			}
-			return tx.QueryRow(ctx, `select updated_at from claims where token = $1`, string(token)).Scan(&written)
-		}); err != nil || len(claims) != 1 {
-			t.Fatalf("read the claim back = %+v, %v", claims, err)
-		}
-		return claims[0].StoppedAt, written
+		})
+		return read.StoppedAt, written
 	}
 	// stop is the time of the write that last stopped the claim from a state that is neither
 	// suspended nor retired.

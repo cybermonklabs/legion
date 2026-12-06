@@ -341,24 +341,20 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
-    // Not shot: under "Shaped in the spec:" the panel lists every block a decision shaped, and
-    // a block the reference graph answers with no text of its own is drawn as `Block <uuid>`
-    // (`DecisionsPanel.tsx`). That id is fresh in every seeded corpus and no wait resolves it,
-    // because there is nothing for it to resolve to; a mask does not hold it either, since a
-    // uuid is a fixed count of characters and not a fixed width, so the painted rectangle
-    // moves with the glyphs. Three container runs measured it at 153, 781 and 794 pixels. A
-    // scan reads the DOM and does not care, so this page is reviewed by that layer alone.
+    // Not shot: under "Shaped:" the panel intentionally draws each shaped block link as
+    // `Block <id>` (`DecisionsPanel.tsx`, #3125), never by the block's words. That id is a
+    // minted UUID fresh in every seeded corpus; a mask does not hold it either, since a uuid is
+    // a fixed count of characters and not a fixed width, so the painted rectangle moves with the
+    // glyphs. Three container runs measured it at 153, 781 and 794 pixels. A scan reads the DOM
+    // and does not care, so this page is reviewed by that layer alone.
     layers: ["scan"],
     name: "issue-decisions",
     path: (seed) => `/issues/${seed.issue}/decisions`,
     pattern: "/issues/:key/*",
     // The panel's region, and the link to the spec block the decision shaped once the
-    // reference graph has answered. Until it does, `DecisionsPanel.tsx` draws that link as
-    // `Block <uuid>`, and a uuid is fresh in every seeded corpus - so a page read on the
-    // region alone was captured sometimes with the words and sometimes with the id. Masking
-    // the id does not settle it either: a uuid is a fixed count of characters and not a fixed
-    // width, so the painted rectangle moves with the glyphs. Waiting for the words settles it
-    // and needs no mask, because the words are the spec block `e2e/review-seed.ts` names.
+    // reference graph has answered. Until it does, the shared decision card draws the statement
+    // by its fallback word, and waiting for the spec block's words settles the card with no
+    // mask, because the words are the spec block `e2e/review-seed.ts` names.
     ready: (page) => [
       page.getByRole("region", { name: "Waiting for your review" }),
       page

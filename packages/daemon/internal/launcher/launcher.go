@@ -1305,7 +1305,8 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 }
 
 // holdRoleNamespace opens the user namespace of a microVM generation's role-init, which the
-// launcher holds for the generation's sweep (child.user). A test replaces it with one that fails.
+// launcher holds for the generation's sweep (child.user), or of a microVM pod's pack's init, held
+// for the pack's sweep (gitLockSweep.pack). A test replaces it with one that fails.
 var holdRoleNamespace = func(roleInit int) (*os.File, error) {
 	return os.Open("/proc/" + strconv.Itoa(roleInit) + "/ns/user")
 }

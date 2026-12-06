@@ -130,9 +130,6 @@ export const INBOX_FILTER_VOCABULARY: Readonly<
   urgency: INBOX_URGENCY_VALUES,
 };
 
-/** The slug of an issue's `decisions.md`, the document its Decisions tab is a view of. */
-export const DECISIONS_DOCUMENT_SLUG = "decisions-md";
-
 const issueKeyOnlyPattern = new RegExp(`^${issueKeyPattern}$`);
 const projectKeyOnlyPattern = new RegExp(`^${projectKeyPattern}$`);
 /** The slug Dispatch gives a document, the one a reference can name. */
@@ -440,14 +437,6 @@ function pageRoutes(
   if (route.kind === "threads") {
     return undefined;
   }
-  // The Decisions tab is a view of the issue's decisions.md, so its page names that document,
-  // whatever its fragment, as the server's `text` and the agent client read the page.
-  if (route.kind === "decisions") {
-    return {
-      block: undefined,
-      page: { key: route.key, kind: "artifact", slug: DECISIONS_DOCUMENT_SLUG },
-    };
-  }
   if ("slug" in route && !artifactSlugOnlyPattern.test(route.slug)) {
     return undefined;
   }
@@ -509,7 +498,8 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
   // An issue's tabs are the issue: the grammar lets only `spec`, `artifact/…`, `ask/…`,
   // `comment/…` and `message/…` follow an issue key, so the eight forms this once wrote -
   // verification, plan, steps, activity, children, artifacts, collaborators and the
-  // conversation's `log` - were references the server refused to read.
+  // conversation's `log` - were references the server refused to read. The Decisions tab, whose
+  // `decisions` the server reads as the issue, is written as the issue too.
   if (isPlainIssueRoute(route) || route.kind === "conversation") {
     return issue;
   }
@@ -524,9 +514,6 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
   // Threads' pages are the issue too, and no reference names them.
   if (route.kind === "threads") {
     return issue;
-  }
-  if (route.kind === "decisions") {
-    return `${issue}/artifact/${DECISIONS_DOCUMENT_SLUG}`;
   }
   if (route.kind === "artifact") {
     return `${issue}/artifact/${encodeURIComponent(route.slug)}${
@@ -757,8 +744,6 @@ export function shortForm(route: DispatchReferenceRoute): string {
       return `${route.key} log`;
     case "handoff":
       return `${route.key} handoff`;
-    case "decisions":
-      return `${route.key} decisions`;
     case "dashboard":
       return `${route.key} dashboard`;
     case "threads":

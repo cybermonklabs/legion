@@ -585,7 +585,7 @@ func askListOrder(sort querySort) string {
 }
 
 // askStateCondition is the condition of an ask list's state, the state written in as a literal. A
-// state is the ask's node's (askNodeStateOf), which every row the list shows carries
+// state is the ask's node's (asks.NodeStateOf), which every row the list shows carries
 // (scanAskRead), so a list by state is picked by the state it shows (R3), as the owner lists of
 // /api/v1 pick it. Only the open list across projects keeps the partial index of open asks
 // (asks_open) usable, since a generic plan reads its row's state as that literal: an open ask
@@ -599,11 +599,11 @@ func askStateCondition(state string, acrossProjects bool) string {
 		if acrossProjects {
 			return askOpenOf("a") + " and (i.key is null or i.closed_at is null)"
 		}
-		return askNodeStateOf("a") + " = '" + asks.StateOpen + "'"
+		return asks.NodeStateOf("a") + " = '" + asks.StateOpen + "'"
 	case "answered":
-		return askNodeStateOf("a") + " = '" + asks.StateAnswered + "'"
+		return asks.NodeStateOf("a") + " = '" + asks.StateAnswered + "'"
 	case "resolved":
-		return askNodeStateOf("a") + " = '" + asks.StateResolved + "'"
+		return asks.NodeStateOf("a") + " = '" + asks.StateResolved + "'"
 	}
 	return ""
 }
@@ -709,11 +709,11 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			rows, err = s.askV2Rows(r.Context(), tx, read, nil)
 			return err
 		}
-		// An open ask is counted by the state its row shows, its node's (askNodeStateOf), as the
+		// An open ask is counted by the state its row shows, its node's (asks.NodeStateOf), as the
 		// rows of a question map count it below.
 		if err := tx.QueryRow(r.Context(), `select count(*),
-				count(*) filter (where `+askNodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
-				count(*) filter (where `+askNodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
+				count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
+				count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
 			`+askReadFrom+`
 			where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
 			return fmt.Errorf("count the asks: %w", err)

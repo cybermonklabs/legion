@@ -105,6 +105,30 @@ const keptTables: readonly { table: string; why: string; writeBack?: string }[] 
     table: "embeddings_rate_limit",
     why: "The one row the embedder calls draw their tokens from (migration 0078, 200,000 at the start). The draw is an update of that row returning what it took, so with the row gone it takes nothing and every embedding waits for a refill that no row records.",
   },
+  // The question-map revisions (migration 20261203165018). A key's revision is the sum of the
+  // weights of its rows, 0 where it has none, and it only rises, also when a key is deleted and
+  // taken again, since no row is deleted but by a bump's fold. A live process's parsed-block cache
+  // and a reader's validator (a question-map poll, GET /api/v1/references/questions, answers 304
+  // from the revisions its tag names) cannot then mistake a new row for the old row under one key.
+  // The reset restarts the keys a scenario writes, so a reset that emptied these tables would
+  // start a reused key at 0 again, and a tag or a cache entry taken in an earlier scenario could
+  // read the new key as unchanged.
+  {
+    table: "question_document_revisions",
+    why: "A document's question-map revision: each write of its versions, its address, its ask blocks, the asks on its blocks and its node's visibility raises it. Kept so that it only rises across the reset (the comment above).",
+  },
+  {
+    table: "question_owner_revisions",
+    why: "The question-map revision of a source's owner, an issue or a document no issue owns. The issue keys a scenario writes are taken again by the next scenario once the reset restarts them, so a revision emptied here would start that key at 0 again (the comment above).",
+  },
+  {
+    table: "question_project_revisions",
+    why: "A project's question-map revision, raised by each write of its access rule. Scenarios take their project keys again after the reset, so it is kept for the same reason (the comment above).",
+  },
+  {
+    table: "question_version_revisions",
+    why: "One stored version's stamp, which the parsed-blocks cache of a question map reads, so that a number written again after its version's delete reads another stamp. Kept for the same reason (the comment above).",
+  },
 ];
 
 // Beside the rows a scenario itself wrote, the reset empties the tables below, and what
@@ -621,8 +645,10 @@ async function resetDatabaseOnce(): Promise<void> {
         -- document queues search_items_queue and search_term_queue, and the search coverage
         -- counts' triggers (migration 20261124011834) write a delta row into search_coverage_deltas
         -- when a delete takes an item away. So a pass that emptied a table whose deletion fires one
-        -- (pg_trigger's tgtype bit 8) probes again; none of those tables has such a trigger, so the
-        -- second pass ends them.
+        -- (pg_trigger's tgtype bit 8) probes again. refs_forms_owed is such a table too
+        -- (refs_forms_owed_decisions_relay, migration 20261126040100): its relay writes
+        -- refs_decisions_forms_owed only for a source that still exists, so once the sources are
+        -- gone a later pass empties what it wrote.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;

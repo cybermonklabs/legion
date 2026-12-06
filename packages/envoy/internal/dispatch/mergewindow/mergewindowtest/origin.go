@@ -55,6 +55,19 @@ func (o *Origin) SHA(name string) string {
 // URL is the origin server root: repo o/r is URL()+"/o/r.git".
 func (o *Origin) URL() string { return "file://" + filepath.Join(o.root, "server") }
 
+// Serve makes the origin server answer repo, an owner/name of owner o, with o/r's repository, so
+// a window of a second repository can ask the conflict worker about o/r's commits.
+func (o *Origin) Serve(t testing.TB, repo string) {
+	t.Helper()
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok || owner != "o" {
+		t.Fatalf("Serve(%q): want a repository of owner o", repo)
+	}
+	if err := os.Symlink(o.repository(), filepath.Join(o.root, "server", "o", name+".git")); err != nil {
+		t.Fatalf("Serve(%q): %v", repo, err)
+	}
+}
+
 // Clone gives the test a worktree with every named fixture commit.
 func (o *Origin) Clone(t testing.TB) string {
 	t.Helper()
