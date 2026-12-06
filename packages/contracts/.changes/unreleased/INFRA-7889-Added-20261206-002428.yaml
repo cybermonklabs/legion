@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    Dispatch's OpenAPI document describes `GET /api/v1/merge-window/rules`: each repository named
+    to the merge window with its rules observation and its coverage.
+time: 2026-12-06T00:24:28Z
+custom:
+    Issue: INFRA-7889

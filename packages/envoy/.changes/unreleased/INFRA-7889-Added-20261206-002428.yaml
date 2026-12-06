@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+    The merge window applies an issue's merge order (`merge_after`). Before a pull request
+    enters the merge queue, its `merge-window` check fails, titled `Held by <KEY> (merge order)`,
+    until each predecessor has merged and its merge work has ended (its Legion phase leaves
+    `merging`, or it is `done` where Legion does not run it); a predecessor Dispatch cannot read
+    gives `Not judged: the merge of <KEY>`. Ready work that waits for a predecessor lends it its
+    rank, through every unfinished link and across the repositories named to the window, and no
+    board rank moves; with no order every verdict is unchanged. The window reconcile records,
+    for each repository named to the window, whether GitHub requires `merge-window` on the trunk
+    and the App it binds, and the evaluator records its own App and build (store migration
+    20261205212215, table `merge_window_rules_observations`); a `merge_after` write and each
+    order judgment need that record enforced and at most 15 minutes old, else the write answers
+    409 MERGE_ORDER_UNAVAILABLE and an ordered pull request is Not judged. `GET
+    /api/v1/merge-window/rules` answers each repository's record and its coverage. A posted
+    verdict writes the dependent's merge-wait receipt and the order notices.
+time: 2026-12-06T00:24:28Z
+custom:
+    Issue: INFRA-7889
