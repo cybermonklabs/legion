@@ -794,6 +794,10 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 
 const planVersionColumns = `issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers`
 
+// planRetroBesideMerge is the run's line, which Plan and PlansOf both read, so they cannot drift.
+const planRetroBesideMerge = `coalesce((select run_retros.retro_beside_merge from run_retros
+	where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)`
+
 // AddPlanGiver adds giver to the givers of version of the plan of issue at generation
 // (PlanVersion.EarlierGivers): the giver it named moves to the end of the earlier givers, and
 // giver, at at, becomes GivenBy, which a release before this column reads as the one giver. It
@@ -818,9 +822,7 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error) {
 	describe := fmt.Sprintf("read the plan of %s at generation %d", issue, generation)
 	var besideMerge bool
-	version, err := scanPlanVersion(tx.QueryRow(ctx, "select "+planVersionColumns+`,
-		coalesce((select run_retros.retro_beside_merge from run_retros
-			where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)
+	version, err := scanPlanVersion(tx.QueryRow(ctx, "select "+planVersionColumns+", "+planRetroBesideMerge+`
 		from issue_plans where issue = $1 and generation = $2 order by version desc limit 1`, issue, int64(generation)), &besideMerge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -880,9 +882,7 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 	// version's row carries the line its run walks, its run's retro_beside_merge (false for a run
 	// with no row of run_retros), as the last column of v.
 	rows, err := tx.Query(ctx, `select v.*, `+planTaskColumns+`, steps.*, plan_tasks.task is null as no_task
-		from (select distinct on (issue) `+planVersionColumns+`,
-			coalesce((select run_retros.retro_beside_merge from run_retros
-				where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false) as retro_beside_merge
+		from (select distinct on (issue) `+planVersionColumns+", "+planRetroBesideMerge+` as retro_beside_merge
 			from issue_plans
 			where issue = any($1) and (issue, generation) in (select key, generation from issues where key = any($1))
 			order by issue, version desc) v

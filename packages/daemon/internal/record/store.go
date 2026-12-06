@@ -5826,11 +5826,7 @@ func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Toke
 		}
 		return ""
 	case OutboxKindCapPrompt:
-		payload, err := DecodeOutboxPayload(row)
-		if err != nil {
-			return ""
-		}
-		return payload.(CapPrompt).Claim
+		return named
 	default:
 		return ""
 	}

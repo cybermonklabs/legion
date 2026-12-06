@@ -237,8 +237,8 @@ func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 // startingStates are the claim states of a start under way that has not reached its agent's
 // ready, supervise's unready set (supervise.UnreadyStates), which the claim store's write of when a
 // claim's start began reads too (claims.starting_since, internal/store's upsertClaim): what
-// HolderFacts.Starting dates a claim by, from its QueuedAt or its StartingSince and the start of
-// its role on its way.
+// HolderFacts.Starting dates a claim by, from its QueuedAt or its StartingSince and what of the
+// claim is on its way: the starts that name it and the wake of a released pod coming back for it.
 var startingStates = supervise.UnreadyStates()
 
 // readyStates are the two states of a claim whose agent is up and in no turn, where a task it

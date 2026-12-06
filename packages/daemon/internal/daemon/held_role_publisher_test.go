@@ -270,9 +270,8 @@ func (l *fakeRoleListener) free(role string) {
 
 // heldTopicsOptions is how heldTopicsRig builds its daemon: launched is `controller: daemon`,
 // roleHolder the supervisor's listener lookup (nil asks none), log the outbox's (nil is quiet),
-// and controllerSession the project's registered controller session, which the rig records in a
-// store of its own and names the controller role's live holder at its publisher ("" records none,
-// and the outbox has no store).
+// and controllerSession the project's registered controller session, which the rig records in the
+// outbox's store and names the controller role's live holder at its publisher ("" records none).
 type heldTopicsOptions struct {
 	launched          bool
 	roleHolder        func(ctx context.Context, role string) (string, string, error)
@@ -302,8 +301,10 @@ func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Clai
 		}
 	}
 	publisher := &outboxPublisher{}
-	// The executors read the claim of the worker on a role's step from the record (workerToken),
-	// so the runner always has a store.
+	// The rig builds the outbox a store whatever opts says, as the daemon builds its outbox
+	// (workflowRuntime.newOutbox). The controller notices read the registered controller session
+	// from it (controllerHolds); the role messages and hook prompts these tests run read nothing
+	// from it.
 	pool, records := isolatedOutboxPool(t), record.Store(record.NewStore())
 	if opts.controllerSession != "" {
 		registerProjectControllerAs(t, pool.Config().ConnString(), "LEGION", opts.controllerSession)

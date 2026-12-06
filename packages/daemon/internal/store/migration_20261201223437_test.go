@@ -357,14 +357,16 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
 // the rows the release before cannot decode and keeps every other. Twenty migrations stand above
 // this one. The test migrates the store through 20261204000400_tree_run, so it holds sixteen of
-// them, and a rollback to a release before this one runs their ways back first, newest first:
-// those from the tree run's down to the task copies'
+// them, and a rollback to a release before this one runs their ways back first. The test runs
+// them in version order, newest first: those from the tree run's down to the task copies'
 // (runTheWaysBackFromTheTreeRunThroughTheTaskCopies), the tree run's among them giving each pod row
 // of the outbox its root's generation, 3, and then 20261201223438_merged_new_work's, which changes
-// this migration's table of defects. The store holds no migration above 20261204000400, so none of
-// the four above it, 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
-// 20261205154717_claim_starting_since and 20261205174728_release_cyber_policy_holds, whose own ways
-// back would run before theirs, newest first. Block B then leaves the store exactly as the store of
+// this migration's table of defects. The guide runs the three among them that name a claim by its
+// token first of all, since their release ships after the others. The store holds no migration
+// above 20261204000400, so none of the four above it, 20261204000500_stacked_merge_snapshots,
+// 20261204085751_cap_prompt, 20261205154717_claim_starting_since and
+// 20261205174728_release_cyber_policy_holds, whose own ways back the guide runs after those of
+// the three and before the tree run's. Block B then leaves the store exactly as the store of
 // every migration below this one, which is the store the release before boots on: each column,
 // constraint, function, index and version recorded. That includes 20261201022639's outbox check,
 // with project_controller_publish among its kinds. A difference shows what the block leaves of this

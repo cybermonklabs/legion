@@ -167,11 +167,13 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store is
 // migrated through 20261204000400_tree_run, and the ways back of the fifteen of the nineteen
-// migrations above this one that it holds run first, newest first, as a rollback past them runs
-// them (runTheWaysBackFromTheTreeRunThroughTheTaskCopies). The store holds no migration above
-// 20261204000400, so none of the four above it, 20261204000500_stacked_merge_snapshots,
-// 20261204085751_cap_prompt, 20261205154717_claim_starting_since and
-// 20261205174728_release_cyber_policy_holds, whose own ways back would run before theirs. So the
+// migrations above this one that it holds run first, in version order, newest first
+// (runTheWaysBackFromTheTreeRunThroughTheTaskCopies). The guide runs the three among them that
+// name a claim by its token first of all, since their release ships after the others. The store
+// holds no migration above 20261204000400, so none of the four above it,
+// 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
+// 20261205154717_claim_starting_since and 20261205174728_release_cyber_policy_holds, whose own
+// ways back the guide runs after those of the three and before the tree run's. So the
 // release before done-by-checks is the database of every migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped

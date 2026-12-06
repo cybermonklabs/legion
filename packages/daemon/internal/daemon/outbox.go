@@ -3061,12 +3061,9 @@ func (r *outbox) updateAskLeftRound(row record.OutboxRow, payload record.UpdateA
 // started on an earlier step of another role, so the role's own token would reach no agent or the
 // wrong one.
 //
-// Its callers read it while an outbox row runs, each with that row's own issue
-// (record.OutboxRow.Issue), for the claim the row tells: phaseEnded and updateAsk, which publish
-// to the claim's Envoy topic (publishKeptToRole and publishToRole, under
-// notify.RoleTopicPrefix); mergeQueueRemoval, for the merger's step, which delivers to that
-// topic (deliverHeld); and roleDecline, which names the claim in the role message of a workspace
-// check's decline.
+// Its one caller is mergeQueueRemoval, which reads it while a merge-queue removal row runs, with
+// that row's own issue (record.OutboxRow.Issue), for the claim of the merger's step, and delivers
+// the row's message to that claim's Envoy topic (deliverHeld).
 func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role) (claim.Token, error) {
 	token, err := store.ReadOnly(ctx, r.pool, "read the claim that works its step", func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
 		return record.ReadWorkerClaim(ctx, r.records, tx, r.project, issue, role)
@@ -6414,8 +6411,8 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 // retroHolds is whether a start of the retro Legion runs as a task of no phase (record.
 // SuperviseRequest.RetroRun) still has that retro to start: the run's record (record.RunRetro)
 // holds a retro open, opened after the close or beside the merge, its agent is agent, the claim
-// the row starts (the claim the row names, else the claim of the worker on its role's step, as
-// every supervise row's), and the issue takes the retro's task (record.RetroTaskHolds). It fences
+// the row starts (record.SuperviseRequest.ClaimOf: the claim the row names, else its role's own
+// token), and the issue takes the retro's task (record.RetroTaskHolds). It fences
 // the start of the retro's task, which the close or the move into merging queues, and the wake of
 // the retro's agent an idle release released, which carries the run too. A run with no record (an
 // earlier run's row, whose record the later run's replaced), a retro its report, its bound, a todo,

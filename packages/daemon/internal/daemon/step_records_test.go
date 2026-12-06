@@ -257,7 +257,7 @@ var stepRecordsSeven = []stepWant{
 // left. The walk stops with Dispatch down and the review sent back, so the implementer's second
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
 // count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
-// newest version first, the order this store applied its migrations in: the starting time's
+// newest version first, the reverse of the order this store applied them in: the starting time's
 // (rollBackClaimStartingSince), the stacked merge snapshots' and the tree run's
 // (rollBackStackedSnapshotsAndTreeRun), the delivery branch's (rollBackDeliveryBranch), the waited
 // starts' and the step wait's (rollBackStepWaits), then the held task's (rollBackHeldTask), then
@@ -317,11 +317,11 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The ways back run newest version first, the order this store applied its migrations in, but
-	// for two this test does not run: the release holds', which deletes only its version row, and the
-	// cap prompt's, which runs after the starting time's. So here the starting time's runs first of
-	// all, which drops claims.starting_since, which nothing below reads, then the stacked merge
-	// snapshots', which deletes only its version row, then the tree run's, which writes
+	// The ways back run newest version first, the reverse of the order this store applied them in,
+	// but for two this test does not run: the release holds', which deletes only its version row,
+	// and the cap prompt's, which runs after the starting time's. So here the starting time's runs
+	// first of all, which drops claims.starting_since, which nothing below reads, then the stacked
+	// merge snapshots', which deletes only its version row, then the tree run's, which writes
 	// step_run_witness back as the step records' release wrote it, so the witness the step records'
 	// way back keeps below is that release's; then the delivery branch's, which takes branch off each
 	// queued start and drops a column of pending_task_deliveries, then the step wait's two, which
@@ -583,9 +583,9 @@ func (r *stepRecordsRig) rollBackHeldTask() {
 // where a role stood, as an operator runs them with the daemon stopped (docs/kubernetes.md, and
 // each one's rollback file under docs/rollbacks/), newest first. This test runs them after the
 // held task's (rollBackHeldTask) and before the claim session agent's (rollBackClaimSessionAgent),
-// where their versions stand, the order this store applied them in; the guide runs them first of
-// all, since their release ships after every other this test undoes. They are the release
-// suspends claims', in the header of the migration whose name ends
+// where their versions stand, the reverse of the order this store applied them in; the guide runs
+// them first of all, since their release ships after every other this test undoes. They are the
+// release suspends claims', in the header of the migration whose name ends
 // _release_suspends_claims.up.sql, which writes each mark in flight back as the role each of its
 // tokens names and drops pod_releases.claims; the pod resume claim's, in the header of the one
 // whose name ends _pod_resume_claim.up.sql, which keys an open resume by its role again and drops

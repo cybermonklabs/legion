@@ -1020,12 +1020,12 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *test
 // this pod answers (heldMessageForNoClaimThisPodAnswers), whichever other claim holds its role or
 // works its step.
 //
-// The cases are each other's control. A predicate that matched any claim on the row's role, as the
-// predicate before an earlier one did, holds the pod where the role's own claim failed while
+// The cases are each other's control. A predicate that matched any claim on the row's role, not
+// the role's own claim alone, holds the pod where the role's own claim failed while
 // another claim of its role is idle (the first, the second and the fourth case), and holds nothing
 // where the role's own claim is idle on another role's step (the third). The last two turn on the
 // phases row of the role's step: a predicate that read the claim of the step's worker for a row
-// naming none, as the one before this did, fails both.
+// naming none, in place of the role's own claim, fails both.
 //
 // The review round cap's prompt is for the claim it carries, whatever its role's phases row and its
 // role's own claim say (record.CapPrompt.Claim, the daemon's capPrompt). Its keyed agent is the
@@ -1121,8 +1121,8 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 // `…-implementer-3`, the worker of the round the move opened or of the phase the move ended; the
 // two stand in opposite states. The row holds the pod, and cancels a release at its boundary, only
 // while the claim it names is one this pod answers (heldMessageForNoClaimThisPodAnswers). The cases
-// are each other's control: a predicate that read the step's worker, as one before did, decides
-// both the other way.
+// are each other's control: a predicate that read the claim of the step's worker in place of the
+// claim the row names decides both the other way.
 func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 	t.Parallel()
 	worker := claim.Token("legion-legion-legion-208-implementer-2")
