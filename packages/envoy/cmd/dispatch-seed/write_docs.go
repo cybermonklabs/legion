@@ -140,6 +140,14 @@ func (r *seedRun) draftDocument(index int) (documentDraft, error) {
 }
 
 // writeDocument writes one drafted document, its versions and the index of its latest version.
+//
+// A document is dated by its place in the plan (rowTime), but for one a --counts shape writes as
+// rows (shapeDates), the primary document of an issue that is no live subject issue: an issue's
+// create writes version 1 of its primary document and appends its issue.created in one
+// transaction, both at that transaction's now() (api's createIssueFrom, docs.Ledger.NextVersion),
+// and the keyword fill takes that version as the text of the issue's first version
+// (textversions' issueCreated), so the document is dated at its issue, as that issue's
+// issue.created is (writeShapeIssueEvents).
 func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, draft documentDraft) error {
 	index := draft.index
 	document := r.plan.documents[index]
@@ -151,6 +159,9 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, draft documentDr
 	}
 	projectKey := r.plan.projects[document.Project].Key
 	created := r.plan.rowTime(index, len(r.plan.documents))
+	if r.plan.shapeDates && document.Primary && document.Issue >= 0 {
+		created = r.plan.issues[document.Issue].CreatedAt
+	}
 	// The document's node goes in before its row, in its project, as the server's upload writes
 	// it (api's storeArtifact); the seed records no event of a document, so what the node write
 	// states carries the sentinel. Its version rows follow its row, in number order, in one

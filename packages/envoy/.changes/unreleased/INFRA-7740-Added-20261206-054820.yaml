@@ -7,6 +7,8 @@ body: |-
   shared 65,536-element limit divided by the seed paragraph's five elements, rounded down.
   The project count stays fixed. Every other count stays tenfold, including the total
   `document_blocks`, and `--counts` refuses a largest document above this cap before writing.
+  Each ordinary issue's primary document starts at the same time as its `issue.created`
+  event, so its first text version agrees with its creation history.
   `--counts <file> --template-on <server url> --shape <name>` finds or makes the shape's template
   on that server, a seeded clone of the server's migrated template named from the counts, the
   build and the migrations, writes its name to `--template-out <file>`, and drops the shape's

@@ -437,9 +437,9 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 
 	t.Run("every other issue holds one document of one version and its own events", func(t *testing.T) {
 		subjects := []string{subj.SubjectIssue, subj.LargestIssue, subj.Copies.MostComments, subj.Copies.MostParts, subj.Copies.P99Parts}
-		var others, documents, small, created, foreign int
+		var others, documents, small, created, foreign, undated int
 		if err := first.Pool.QueryRow(ctx, `
-			with others as (select key from issues where key <> all($1))
+			with others as (select key, created_at from issues where key <> all($1))
 			select (select count(*) from others),
 			       (select count(*) from others o where (select count(*) from artifacts a where a.issue_key = o.key) <> 1),
 			       (select count(*) from others o where not exists (
@@ -450,8 +450,13 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 			       (select count(*) from events e join others o on o.key = e.issue_key
 			         where e.type <> 'issue.created'
 			           and not (e.type = 'ask.opened' and exists (select 1 from asks a where a.id::text = e.payload->>'id' and a.issue_key = e.issue_key))
-			           and not (e.actor->>'kind' = 'session' and e.actor->>'id' = any($2)))
-		`, subjects, subj.RosterSessions, smallDocumentParagraphs).Scan(&others, &documents, &small, &created, &foreign); err != nil {
+			           and not (e.actor->>'kind' = 'session' and e.actor->>'id' = any($2))),
+			       (select count(*) from others o where not exists (
+			          select 1 from artifacts a
+			          join artifact_versions v on v.artifact_id = a.id and v.number = 1
+			          join events e on e.issue_key = o.key and e.type = 'issue.created'
+			          where a.issue_key = o.key and a.is_primary and v.created_at = o.created_at and e.created_at = o.created_at))
+		`, subjects, subj.RosterSessions, smallDocumentParagraphs).Scan(&others, &documents, &small, &created, &foreign, &undated); err != nil {
 			t.Fatalf("read the other issues' documents and events: %v", err)
 		}
 		if others == 0 {
@@ -461,6 +466,11 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		want(t, fmt.Sprintf("other issues (of %d) whose one document is not a primary document of one version in %d paragraphs", others, smallDocumentParagraphs), small, 0)
 		want(t, fmt.Sprintf("other issues (of %d) holding other than one issue.created", others), created, 0)
 		want(t, "events of the other issues that are none of their own: not their issue.created, an opening of an ask they hold or one of the day's events", foreign, 0)
+		// An issue's create writes version 1 of its primary document and appends its issue.created in
+		// one transaction, both dated at its now() (api's createIssueFrom, docs.Ledger.NextVersion),
+		// and the keyword fill takes that version as the text of the issue's first version
+		// (textversions' issueCreated), warning where the two times differ.
+		want(t, fmt.Sprintf("other issues (of %d) whose primary document's version 1 and issue.created are not both dated at the issue's created_at", others), undated, 0)
 	})
 
 	t.Run("writes the priorities", func(t *testing.T) {
