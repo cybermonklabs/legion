@@ -32,7 +32,7 @@ env:
 jobs:
   broker-multiprocess:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 60
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -51,12 +51,30 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Fetch only main's history and the tested head, never every branch or tag.
+      # git archive fetches the merge base's blobs only when the shared test builder reads them.
+      - name: Fetch main and select the lock compatibility baseline
+        timeout-minutes: 2
+        env:
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          args=(--no-tags --filter=blob:none)
+          [[ -f .git/shallow ]] && args+=(--unshallow)
+          git fetch "${args[@]}" origin "$(git rev-parse HEAD)" '+refs/heads/main:refs/remotes/origin/main'
+          if [[ -n "$MERGE_GROUP_BASE" ]]; then
+            baseline=$MERGE_GROUP_BASE
+          else
+            baseline=$(git merge-base origin/main HEAD)
+          fi
+          git cat-file -e "$baseline^{commit}"
+          echo "BASELINE_SHA=$baseline" >> "$GITHUB_ENV"
+          echo "lock/schema compatibility baseline: $baseline (not the pinned audit previous-serving image)"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
@@ -73,11 +91,33 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Test the audit harness parsers
+        run: bash packages/envoy/scripts/audit-check.test.sh
+      - name: Build the audit runtime inputs
+        run: |
+          set -o pipefail
+          bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
       - name: Two-process tests of the secrets broker
         run: |
+          while IFS='=' read -r name value; do
+            case "$name" in
+              AUDIT_BINARIES|AUDIT_DRIVER|AUDIT_PREVIOUS_BROKER|AUDIT_CONTROLS) export "$name=$value" ;;
+              *) echo "unexpected audit build output"; exit 1 ;;
+            esac
+          done < "$RUNNER_TEMP/audit-build.env"
+          [[ -n "${AUDIT_BINARIES:-}" && -n "${AUDIT_DRIVER:-}" && -n "${AUDIT_CONTROLS:-}" ]] || { echo "the audit build step gave no inputs"; exit 1; }
+          export AUDIT_EVIDENCE="$RUNNER_TEMP/audit-evidence"
           pattern=$(../../.github/scripts/go-tagged-tests.sh multiprocess ./cmd/cipherd)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl" --format standard-verbose --raw-command -- go test -json -tags multiprocess -count=1 -timeout 20m -v -run "$pattern" ./cmd/cipherd
+          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl" --format standard-verbose --raw-command -- go test -json -tags multiprocess -count=1 -timeout 45m -v -run "$pattern" ./cmd/cipherd
+          jq -se '. as $events | ["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl"
         working-directory: packages/envoy
+
+      - name: Upload the maintenance and registry runtime evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: broker-maintenance-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/audit-evidence
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran

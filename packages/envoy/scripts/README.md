@@ -1,5 +1,61 @@
 # Envoy diagnostic scripts
 
+## audit-check.sh
+
+Builds the maintenance and advisory-registry runtime inputs once, then runs the real-process
+driver against the head and each declared causal control.
+This supporting release exposes only `build`, `maintenance`, `locks` and `schema`.
+
+```bash
+bash packages/envoy/scripts/audit-check.sh build \
+  --source-root "$PWD" --head "$(git rev-parse HEAD)" --out "$TMPDIR/audit-build"
+bash packages/envoy/scripts/audit-check.sh maintenance \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/maintenance"
+```
+
+Run from a checkout that holds `BASELINE_SHA` and set `BROKER_TEST_DATABASE_URL` to PostgreSQL 18.
+`DEV_BROKER_POSTGRES_URL`, when set, supplies that test URL instead.
+All path arguments are absolute.
+The full build, cross-release rows, two-command proof, long build and control runs belong in
+`broker-multiprocess` CI, not an issue pod.
+`build --broker-only` builds the broker and agent-secrets without a driver or controls.
+
+`maintenance` proves preserved migration history and bigint/timestamp order, a real concurrent
+build active beyond 300 seconds while the prior broker serves within its unchanged startup bound,
+interruption/INVALID-index repair, real grant-log work-pool saturation and connection hooks,
+two explicit runners with idle context-aware retries, and uncertain-unlock backend disposal.
+The disposal target is a compiled test executable of the actual command source.
+It holds the command's existing result writer before deferred `Store.Close`, so outer cleanup
+cannot hide a backend incorrectly returned to a pool.
+Every mutant gets its own compiled target from its retained source, never the head driver's Store.
+
+`locks` drives each release's actual flow for all eight legacy advisory classes and proves
+`TryHold` is nonblocking on real PostgreSQL.
+The storetest-template row runs that release's real bootstrap on `postgres` under a fresh login.
+`schema` runs the merge-base broker's health, enrollment, request and renewal on the head schema.
+Both use the one `internal/testbaseline.Commit`/`releases_multiprocess_test.go` builder.
+CI selects `BASELINE_SHA` from the merge-group base or `git merge-base origin/main HEAD`.
+This lock/schema identity is separate from the shared audit harness's pinned previous-serving
+image, whose exact digest remains in `testdata/audit-previous-broker-image`.
+
+The build records each binary's digest, flags and actual source root.
+The generic runner passes head `.broker.source_root` or the control's `.binary.source_root`
+as `AUDIT_SOURCE_ROOT`; controls read their own retained source, not the driver's checkout.
+Head runs every required property of its mode.
+A control runs the same driver for its literal `must_fail` and `must_pass` properties, so an
+unrelated control does not repeat the 305-second observation.
+Each required named test must emit its own terminal event and every required property must
+have evidence; missing input, a skip or a package-only pass is unjudged.
+An unrelated failure or an unfinished scenario cannot count as a caught control.
+The uploaded evidence contains identities, counts, statuses and non-Output test2json events,
+not raw process logs, requests or credentials.
+
+Exit codes: 0 means all required observations passed and causal controls were caught;
+1 means failure; 2 means usage; 3 means unjudged work.
+`audit-check.test.sh` tests the shared parsers against the original real test2json captures
+without a broker, database or build.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs

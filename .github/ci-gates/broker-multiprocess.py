@@ -1,10 +1,46 @@
+BASELINE_STEP = "Fetch main and select the lock compatibility baseline"
+BASELINE_SCRIPT = '''\
+args=(--no-tags --filter=blob:none)
+[[ -f .git/shallow ]] && args+=(--unshallow)
+git fetch "${args[@]}" origin "$(git rev-parse HEAD)" '+refs/heads/main:refs/remotes/origin/main'
+if [[ -n "$MERGE_GROUP_BASE" ]]; then
+  baseline=$MERGE_GROUP_BASE
+else
+  baseline=$(git merge-base origin/main HEAD)
+fi
+git cat-file -e "$baseline^{commit}"
+echo "BASELINE_SHA=$baseline" >> "$GITHUB_ENV"
+echo "lock/schema compatibility baseline: $baseline (not the pinned audit previous-serving image)"'''
 # The broker_multiprocess filter's gate: what job broker-multiprocess reads.
-GATE = gate("broker_multiprocess", "broker-multiprocess", exact=[
+GATE = gate("broker_multiprocess", "broker-multiprocess", runs=[
+    run(ENVOY, ["./internal/cipher/store", "./internal/cipher/store/advisory"],
+        "runtimeTargetTests compiles the actual store/advisory test targets from each head/control source"),
+    script_run(f"{ENVOY}/scripts/audit-check.sh",
+               'if ! (cd "$module" && go build -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/head/broker" ./cmd/cipherd &&',
+               f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
+               ENVOY, ["./cmd/cipherd"], mode="build", env={"CGO_ENABLED": "0", "GOWORK": "off"}),
+    script_run(f"{ENVOY}/scripts/audit-check.sh", 'go build -trimpath -o "$out/head/agent-secrets" ./cmd/cipher); then return 1; fi',
+               f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
+               ENVOY, ["./cmd/cipher"], mode="build", env={"CGO_ENABLED": "0", "GOWORK": "off"}),
+    script_run(f"{ENVOY}/scripts/audit-check.sh", 'if ! (cd "$module" && go test -c -tags multiprocess -o "$driver" ./cmd/cipherd); then return 1; fi',
+               f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
+               ENVOY, ["./cmd/cipherd"], tags="multiprocess", env={"CGO_ENABLED": "0", "GOWORK": "off"}),
+    script_run(f"{ENVOY}/scripts/audit-check.sh",
+               '! (cd "$tree/packages/envoy" && go build -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/controls/$label/broker" ./cmd/cipherd) >>"$out/controls/$label/build.log" 2>&1; then',
+               f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
+               ENVOY, ["./cmd/cipherd"], mode="build", env={"CGO_ENABLED": "0", "GOWORK": "off"}),
+], exact=[
+    pinned_step("broker-multiprocess", BASELINE_STEP, ".", BASELINE_SCRIPT, []),
     pinned_step("broker-multiprocess", BROKER_MP_STEP, ENVOY, BROKER_MP_SCRIPT, [
         (ENVOY, ["./cmd/cipherd"], "go test -tags multiprocess ./cmd/cipherd", {"tags": "multiprocess"}),
     ]),
 ], reads=reads(
     (TAGGED_TESTS, f"{at('broker-multiprocess', BROKER_MP_STEP)} takes its -run from it"),
+    (f"{ENVOY}/scripts/audit-check.sh", at("broker-multiprocess", "Build the audit runtime inputs")),
+    (f"{ENVOY}/scripts/audit-check.test.sh", at("broker-multiprocess", "Test the audit harness parsers")),
+    (f"{ENVOY}/scripts/testdata/audit-check/**", "the shared parser regression reads the real test2json captures"),
+    (f"{ENVOY}/scripts/testdata/audit-mutants/**", "the shared core builds and judges each maintenance/R8 causal control"),
+    (f"{ENVOY}/scripts/testdata/audit-previous-broker-image", "the shared build preserves this previous-image identity separately from BASELINE_SHA"),
 ) + service_settings_reads("broker-multiprocess") + setup_go("broker-multiprocess", f"{ENVOY}/go.mod")
   + install_gotestsum("broker-multiprocess") + go_test_events("broker-multiprocess"))
 GATE = with_reads(GATE, [

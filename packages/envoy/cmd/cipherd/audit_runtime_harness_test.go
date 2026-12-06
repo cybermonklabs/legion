@@ -1,0 +1,219 @@
+//go:build multiprocess
+
+package main
+
+//ci:reads packages/envoy/scripts/audit-check.sh runAuditScenario runs the shared build, manifest and property/control runner
+//ci:reads packages/envoy/scripts/testdata/audit-mutants/*.patch runAuditScenario's build mode builds each control from its own retained source
+//ci:reads packages/envoy/scripts/testdata/audit-previous-broker-image runAuditScenario's build mode retains the pinned previous-image identity, separate from BASELINE_SHA
+//ci:builds packages/envoy ./cmd/cipherd ./cmd/cipher CGO_ENABLED=0 runAuditScenario runs the shared audit-check.sh build when CI gave no prebuilt binaries
+
+// Shared with the expansion's audit runtime harness. The parent invokes the
+// script; the child drives the supplied target binaries and writes safe evidence.
+// A child never invokes the script and cannot recursively start another parent.
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+)
+
+const (
+	auditChildEnv        = "AUDIT_CHILD"
+	auditBrokerEnv       = "AUDIT_BROKER"
+	auditAgentSecretsEnv = "AUDIT_AGENT_SECRETS"
+	auditEvidenceFileEnv = "AUDIT_EVIDENCE_FILE"
+	auditLabelEnv        = "AUDIT_LABEL"
+	auditScriptsEnv      = "AUDIT_SCRIPTS"
+	auditSourceRootEnv   = "AUDIT_SOURCE_ROOT"
+	auditBinariesEnv     = "AUDIT_BINARIES"
+	auditDriverEnv       = "AUDIT_DRIVER"
+	auditControlsEnv     = "AUDIT_CONTROLS"
+	auditEvidenceEnv     = "AUDIT_EVIDENCE"
+)
+
+func auditChild() bool { return os.Getenv(auditChildEnv) == "1" }
+
+type auditProperty string
+type auditStatus string
+
+const (
+	auditPass    auditStatus = "PASS"
+	auditFail    auditStatus = "FAIL"
+	auditUnknown auditStatus = "UNKNOWN"
+)
+
+type auditRecord struct {
+	Label    string        `json:"label"`
+	Property auditProperty `json:"property"`
+	Case     string        `json:"case"`
+	Status   auditStatus   `json:"status"`
+	Expected any           `json:"expected"`
+	Observed any           `json:"observed"`
+	At       string        `json:"at"`
+}
+
+type auditInputs struct{ broker, agentSecrets, evidence, label, scripts, source string }
+
+func childInputs(t *testing.T) auditInputs {
+	t.Helper()
+	in := auditInputs{broker: os.Getenv(auditBrokerEnv), agentSecrets: os.Getenv(auditAgentSecretsEnv), evidence: os.Getenv(auditEvidenceFileEnv), label: os.Getenv(auditLabelEnv), scripts: os.Getenv(auditScriptsEnv), source: os.Getenv(auditSourceRootEnv)}
+	for name, value := range map[string]string{auditBrokerEnv: in.broker, auditAgentSecretsEnv: in.agentSecrets, auditEvidenceFileEnv: in.evidence, auditScriptsEnv: in.scripts, auditSourceRootEnv: in.source} {
+		if !filepath.IsAbs(value) {
+			t.Fatalf("the audit child needs %s, an absolute path, and has %q", name, value)
+		}
+	}
+	if in.label == "" {
+		t.Fatalf("the audit child needs %s, the label its evidence records carry", auditLabelEnv)
+	}
+	return in
+}
+
+type auditEvidence struct {
+	t     *testing.T
+	label string
+	mu    sync.Mutex
+	file  *os.File
+}
+
+func openAuditEvidence(t *testing.T, in auditInputs) *auditEvidence {
+	t.Helper()
+	file, err := os.OpenFile(in.evidence, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatalf("open the evidence file: %v", err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	return &auditEvidence{t: t, label: in.label, file: file}
+}
+func (e *auditEvidence) record(property auditProperty, caseName string, status auditStatus, expected, observed any) {
+	e.t.Helper()
+	line, err := json.Marshal(auditRecord{Label: e.label, Property: property, Case: caseName, Status: status, Expected: expected, Observed: observed, At: time.Now().UTC().Format(time.RFC3339Nano)})
+	if err != nil {
+		e.t.Fatalf("encode evidence of %s in %s: %v", property, caseName, err)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, err := e.file.Write(append(line, '\n')); err != nil {
+		e.t.Fatalf("write evidence of %s in %s: %v", property, caseName, err)
+	}
+	if err := e.file.Sync(); err != nil {
+		e.t.Fatalf("sync evidence: %v", err)
+	}
+}
+func (e *auditEvidence) judge(property auditProperty, caseName string, ok bool, expected, observed any) {
+	e.t.Helper()
+	status := auditPass
+	if !ok {
+		status = auditFail
+		e.t.Errorf("FAIL: %s in %s: expected %v, observed %v", property, caseName, expected, observed)
+	}
+	e.record(property, caseName, status, expected, observed)
+}
+func (e *auditEvidence) unknown(property auditProperty, caseName string, expected any, why string) {
+	e.t.Helper()
+	e.t.Errorf("UNKNOWN: %s in %s: %s", property, caseName, why)
+	e.record(property, caseName, auditUnknown, expected, why)
+}
+func auditScriptsDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("..", "..", "scripts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+func runAuditScenario(t *testing.T, mode string) {
+	t.Helper()
+	if os.Getenv(storetest.DatabaseURLEnv) == "" && os.Getenv("DEV_BROKER_POSTGRES_URL") == "" {
+		t.Fatalf("audit %s requires %s; missing runtime proof cannot skip", mode, storetest.DatabaseURLEnv)
+	}
+	scripts := auditScriptsDir(t)
+	script := filepath.Join(scripts, "audit-check.sh")
+	binaries, driver, controls := os.Getenv(auditBinariesEnv), os.Getenv(auditDriverEnv), os.Getenv(auditControlsEnv)
+	switch {
+	case binaries == "" && driver == "":
+		built := runAuditBuild(t, script, filepath.Dir(filepath.Dir(filepath.Dir(scripts))))
+		binaries, driver, controls = built[auditBinariesEnv], built[auditDriverEnv], built[auditControlsEnv]
+	case binaries == "" || driver == "":
+		t.Fatalf("%s and %s must be given together", auditBinariesEnv, auditDriverEnv)
+	}
+	evidence := os.Getenv(auditEvidenceEnv)
+	if evidence == "" {
+		var err error
+		evidence, err = os.MkdirTemp("", "audit-evidence-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s evidence retained at %s", mode, evidence)
+	}
+	args := []string{script, mode, "--binaries", binaries, "--driver", driver, "--out", filepath.Join(evidence, mode)}
+	if controls != "" {
+		args = append(args, "--control-manifest", controls)
+	}
+	out, code := runAuditScript(t, args)
+	if code != 0 {
+		t.Fatalf("audit-check.sh %s exited %d; want all head properties passed and each causal control caught:\n%s", mode, code, out)
+	}
+}
+func runAuditBuild(t *testing.T, script, root string) map[string]string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := strings.TrimSpace(string(out))
+	text, code := runAuditScript(t, []string{script, "build", "--source-root", root, "--head", head, "--out", t.TempDir()})
+	if code != 0 {
+		t.Fatalf("audit-check.sh build exited %d:\n%s", code, text)
+	}
+	built := map[string]string{}
+	scanner := bufio.NewScanner(strings.NewReader(text))
+	for scanner.Scan() {
+		if name, value, ok := strings.Cut(scanner.Text(), "="); ok && strings.HasPrefix(name, "AUDIT_") {
+			built[name] = value
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if built[auditBinariesEnv] == "" || built[auditDriverEnv] == "" {
+		t.Fatalf("build printed no binaries/driver:\n%s", text)
+	}
+	return built
+}
+func runAuditScript(t *testing.T, args []string) (string, int) {
+	t.Helper()
+	cmd := exec.Command("bash", args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil && cmd.ProcessState == nil {
+		t.Fatalf("run bash %s: %v", strings.Join(args, " "), err)
+	}
+	t.Logf("$ bash %s\n%s", strings.Join(args, " "), output)
+	return string(output), cmd.ProcessState.ExitCode()
+}
+func auditWait(within time.Duration, ok func() bool) bool {
+	deadline := time.Now().Add(within)
+	for {
+		if ok() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+func fieldsOf(m map[string]any) string {
+	encoded, err := json.Marshal(m)
+	if err != nil {
+		return fmt.Sprint(m)
+	}
+	return string(encoded)
+}

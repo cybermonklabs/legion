@@ -2,10 +2,16 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -31,6 +37,12 @@ func (s *Store) migrateTransactional(ctx context.Context, migrations []pgmigrate
 		return nil, err
 	}
 	defer releaseMigrationConn(ctx, conn)
+	return s.migrateTransactionalOn(ctx, conn.Conn(), migrations)
+}
+
+// migrateTransactionalOn also serves the explicit runner, which already owns
+// its one connection. It must not borrow a second slot from a size-one pool.
+func (s *Store) migrateTransactionalOn(ctx context.Context, conn *pgx.Conn, migrations []pgmigrate.Migration) (*pgmigrate.Migration, error) {
 	beforeConnect := s.Pool.Config().BeforeConnect
 	if err := s.locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
 		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
@@ -44,7 +56,7 @@ func (s *Store) migrateTransactional(ctx context.Context, migrations []pgmigrate
 	}
 	var fixes []pgmigrate.Fix
 	var pending *pgmigrate.Migration
-	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if err := lockAndPin(ctx, s.locking, tx); err != nil {
 			return err
 		}
@@ -89,55 +101,90 @@ func (s *Store) migrateTransactional(ctx context.Context, migrations []pgmigrate
 	return pending, nil
 }
 
-func (s *Store) migrateAll(ctx context.Context, fsys fs.FS) error {
+func (s *Store) migrateAll(ctx context.Context, fsys fs.FS) (resultErr error) {
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
 	}
-	var runner *pgx.Conn
+	// Take the session class before even the transactional prefix can write
+	// versions. A competing explicit command does no migration work while waiting.
+	runner, release, err := s.migrationRunnerConnection(ctx)
+	if err != nil {
+		return err
+	}
 	defer func() {
-		if runner != nil {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), pgmigrate.LockTimeout)
-			defer cancel()
-			_ = runner.Close(cleanup)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), pgmigrate.LockTimeout)
+		err := release(cleanup)
+		cancel()
+		if err != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("unlock the migration runner: %w", err))
+			closeMigrationRunner(ctx, runner)
+			return
 		}
+		// DISCARD ALL would silently free a held lock, so reset only after
+		// PostgreSQL has explicitly acknowledged the unlock.
+		releaseMigrationConn(ctx, runner)
 	}()
 	for {
-		pending, err := s.migrateTransactional(ctx, migrations)
+		pending, err := s.migrateTransactionalOn(ctx, runner.Conn(), migrations)
 		if err != nil || pending == nil {
 			return err
 		}
-		if runner == nil {
-			runner, err = s.migrationRunnerConnection(ctx)
-			if err != nil {
-				return err
-			}
-		}
 		if err := s.locking.RetryLockTimeouts(ctx, pending.Name, func(ctx context.Context) error {
-			return s.applyNonTransactional(ctx, runner, migrations, *pending)
+			return s.applyNonTransactional(ctx, runner.Conn(), migrations, *pending)
 		}); err != nil {
 			return err
 		}
 	}
 }
 
-// migrationRunnerConnection owns the idle session used through the last build and
-// version record. This is the integration seam for the registry's named session
-// lock class "migration-runner": take that class here with client-side try-lock
-// polling before returning the connection. The registry does not exist yet, so
-// explicit runs are NOT serialized; operators must run only one at a time.
-// No substitute key or no-op lock implementation is installed here. Closing this
-// hijacked session ends its lifetime even after cancellation or failed cleanup.
-func (s *Store) migrationRunnerConnection(ctx context.Context) (*pgx.Conn, error) {
-	pooled, err := s.Pool.Acquire(ctx)
+// migrationRunnerConnection owns a dedicated session through every build and
+// version record. Each refused try finishes before the clock/context pause: no
+// advisory waiter, statement, transaction or snapshot survives between tries.
+// A blocking Hold here can deadlock with the holder's concurrent index build.
+func (s *Store) migrationRunnerConnection(ctx context.Context) (runner *pgxpool.Conn, release func(context.Context) error, err error) {
+	runner, err = s.Pool.Acquire(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if err := pgmigrate.ResetSession(ctx, pooled.Conn()); err != nil {
-		releaseMigrationConn(ctx, pooled)
-		return nil, fmt.Errorf("reset the migration runner connection: %w", err)
+	defer func(owned *pgxpool.Conn) {
+		if err != nil {
+			closeMigrationRunner(ctx, owned)
+		}
+	}(runner)
+	if err = pgmigrate.ResetSession(ctx, runner.Conn()); err != nil {
+		return nil, nil, fmt.Errorf("reset the migration runner connection: %w", err)
 	}
-	return pooled.Hijack(), nil
+	c := s.locking.Clock
+	if c == nil {
+		c = clock.Real()
+	}
+	pause := 50 * time.Millisecond
+	waited := false
+	for {
+		var acquired bool
+		release, acquired, err = advisory.TryHold(ctx, runner.Conn(), advisory.MigrationRunner())
+		if err != nil {
+			return runner, nil, fmt.Errorf("lock the migration runner: %w", err)
+		}
+		if acquired {
+			return runner, release, nil
+		}
+		if !waited {
+			waited = true
+			slog.Info("broker: another explicit migration runner holds the session class; waiting")
+		}
+		if err = c.Sleep(ctx, pause); err != nil {
+			return runner, nil, err
+		}
+		pause = min(2*pause, time.Second)
+	}
+}
+
+func closeMigrationRunner(ctx context.Context, conn *pgxpool.Conn) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), pgmigrate.LockTimeout)
+	defer cancel()
+	_ = conn.Hijack().Close(cleanup)
 }
 
 // applyNonTransactional takes the boot-compatible key only around the pre-build

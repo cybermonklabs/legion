@@ -76,11 +76,15 @@ Run `migrate` before rolling out a release with such files.
 The explicit command uses `pgmigrate.ExecNonTransactional` for concurrent indexes on an idle,
 dedicated connection; it holds no boot key `8330001` across the build.
 A failed build records no version; a retry removes its own invalid index before rebuilding it.
-For now, run only one explicit command at a time: explicit-runner serialization awaits the
-advisory registry's named `migration-runner` class.
-`Store.migrationRunnerConnection` is the connection-owning integration point for that class,
-not a substitute advisory key or a no-op lock.
-Do not deploy the concurrent-index runner until that registry integration is present.
+Explicit commands serialize before any version-table write on the canonical advisory registry's
+`MigrationRunner()` session class, `hashtextextended('cipher-migration-runner:', 0)`.
+Each attempt uses nonblocking `TryHold`, then waits on the runner's context-aware clock outside
+PostgreSQL: a waiting command keeps no statement, transaction, snapshot or advisory waiter open.
+The holder keeps the class through every concurrent build and version record, then explicitly
+unlocks before resetting its dedicated connection.
+An ambiguous acquisition or failed unlock discards that backend instead of returning it to the pool.
+The eight deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
+the storetest template still uses blocking `Hold` on the server's `postgres` database.
 
 Serving also opens one Store-owned work pool, capped at four connections, alongside its request
 pool and dedicated LISTEN connection.

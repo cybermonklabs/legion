@@ -1,0 +1,13 @@
+# check: c-ci-multiprocess
+# must fail: cross-release-lock-exclusion
+--- a/packages/envoy/internal/cipher/store/advisory/advisory.go
++++ b/packages/envoy/internal/cipher/store/advisory/advisory.go
+@@ -61,7 +61,7 @@
+ // SQL rendering. The template class deliberately keeps hashtext, not hashtextextended.
+ var classes = [...]lockClass{
+ 	migrateClass:           class("migrate", Bigint, "8330001", ""),
+-	servingClass:           class("serving", Bigint, "8330019", ""),
++	servingClass:           class("serving", Bigint, "8330020", ""),
+ 	launcherKeyClass:       class("launcher-key", Text, "hashtextextended('launcher-key ' || $1, 0)", "launcher-key "),
+ 	pendingNamesClass:      class("pending-names", JSON, "hashtextextended($1, 0)", "[\"<enrollment UUID>\","),
+ 	sessionClass:           class("session", JSON, "hashtextextended($1, 0)", "[\"session\","),

@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -290,7 +291,7 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 // the wait for an advisory lock too: a pin before the lock would make a second broker process that
 // starts while another one migrates give up after that Timeout, where it must wait its turn.
 func lockAndPin(ctx context.Context, locking pgmigrate.Locking, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, int64(8330001)); err != nil {
+	if err := advisory.Xact(ctx, tx, advisory.Migrate()); err != nil {
 		return fmt.Errorf("lock migrations: %w", err)
 	}
 	if err := locking.Pin(ctx, tx); err != nil {
@@ -322,10 +323,10 @@ func (s *Store) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, err
 // the reset. A migration's own text can run a SET without LOCAL, and its stored code can call
 // set_config(…, false). Either one stays on the session past the commit, so without the reset the
 // pool's next caller would meet it. The reset runs DISCARD ALL, which also releases the session's
-// advisory locks. The broker's lock is a transaction lock (pg_advisory_xact_lock), which the commit
-// or the rollback has already released, so no unlock has to run before the reset, as one does in
-// Dispatch's runner. The store's connection options, such as a search_path in the database URL,
-// are the values that the reset gives back.
+// advisory locks. Serving boot's transaction class has already ended with its
+// transaction. The explicit runner acknowledges its session-class unlock before
+// calling this reset; an uncertain unlock instead discards the backend.
+// Connection options such as the database URL's search_path are reset too.
 //
 // The reset and the close run on a context that a cancelled ctx does not cancel, bounded by
 // pgmigrate.LockTimeout on the wall clock whatever the Store's Locking holds. Neither is a lock
