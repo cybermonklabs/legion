@@ -52,7 +52,7 @@ var deploymentWideCoverageSequences = []string{"search_coverage_deltas_id_seq", 
 // delivery_change_log writes one log row, which the caller's rollback takes back; the three
 // recomputes are given no issue, or an issue and a session no row holds; and
 // search_coverage_issue_refresh is given a key no issue holds, so it deletes the state row it
-// made. 20261205103200_dispatch_app_role takes PUBLIC's EXECUTE from each.
+// made. 20261205112700_dispatch_app_role takes PUBLIC's EXECUTE from each.
 var ownerRunWriters = []string{
 	"select 1 from public.user_threads_record(null::uuid, null::text, null::text, null::text, null::timestamptz, null::uuid, false, null::text, null::uuid)",
 	"select 1 from public.delivery_change_log('settings', null::text, null::text, null::text, null::timestamptz, null::timestamptz)",

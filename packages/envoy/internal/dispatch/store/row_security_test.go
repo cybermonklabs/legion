@@ -689,7 +689,7 @@ func readsOnly(answers string) string {
 //
 // The rules that the policies call are here, since the read login runs every policy, and so are
 // the owner's lookups that dispatch_app calls. A function that runs as its owner and writes a
-// table loses PUBLIC's EXECUTE in 20261205103200_dispatch_app_role instead (ownerRunWriters in
+// table loses PUBLIC's EXECUTE in 20261205112700_dispatch_app_role instead (ownerRunWriters in
 // request_pool_test.go calls each), and dispatch_app is granted EXECUTE on it only where a
 // function that runs as its invoker calls it under the request role.
 var reviewedPublicCalls = map[string]string{
