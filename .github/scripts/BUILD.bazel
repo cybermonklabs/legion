@@ -1548,6 +1548,13 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_claude_envoy_names",
+    # claude-envoy's check_private_names_public runs the public private-name scan over its build.
+    srcs = ["check-private-names.sh"],
+    visibility = ["//packages/claude-envoy:__pkg__"],
+)
+
+filegroup(
     name = "reads_dispatch_harness",
     # dispatch's e2e/reference-lane.ts reads each lane's arm: e2e/__tests__/shard-split.test.ts
     # holds it, and the web lane's surface-lists.test.ts reads the references lane's files with it.

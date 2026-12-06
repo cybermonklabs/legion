@@ -128,7 +128,7 @@
         {
           "from": "proof-sdk-offline/proof-sdk-offline",
           "patterns": [
-            "//.github/ci/jobs:proof-sdk-offline_steps"
+            "//.github/ci/jobs:proof_sdk_offline_test"
           ]
         },
         {
@@ -1493,6 +1493,12 @@
             "//scripts/e2e/lib:bun_test_nats_image",
             "//scripts/e2e/lib:bun_test_worker_tar",
             "//.github/scripts:image_build_inputs_check"
+          ]
+        },
+        {
+          "from": "claude-envoy/private-names",
+          "patterns": [
+            "//packages/claude-envoy:check_private_names_public"
           ]
         }
       ]

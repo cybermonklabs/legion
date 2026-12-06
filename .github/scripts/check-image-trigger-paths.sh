@@ -2027,8 +2027,8 @@ def only_builds(workflow: Path, seen: frozenset = frozenset()) -> bool:
     """True when every job of the workflow is a job whose only purpose is an image build
     (builds_only), or transitively needs one, so whatever starts the workflow starts an image
     build and nothing else. It is builds_only's test and not a looser one of its own, because a
-    job is the same job wherever its steps are written: ci.yaml's jobs hold their steps in a
-    called workflow each (.github/workflows/ci-job-<id>.yaml), so a workflow whose one job
+    job is the same job wherever its steps are written: a job of ci.yaml may hold its steps in a
+    called workflow, so a workflow whose one job
     builds an image and then runs a suite against it would read as building only, and its
     caller's filter - which owes that suite's files - would be refused for matching them."""
     jobs = documents[workflow].get("jobs") or {}

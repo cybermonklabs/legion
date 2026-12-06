@@ -8,8 +8,8 @@
 # built from the checked dist/, packed, and its skills checked.
 #
 # It rewrites package.json, so it runs in a copy of the package (the target's). Both tarballs go
-# to <destination>, by default the target's undeclared outputs, from which the job uploads
-# claude-envoy-pr for its private-names job.
+# to <destination>, by default the target's undeclared outputs, which the job keeps with its test
+# logs.
 #
 # Usage: tests/pack-check.sh [destination]
 set -euo pipefail

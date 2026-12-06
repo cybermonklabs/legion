@@ -1,19 +1,11 @@
 #!/usr/bin/env bash
-# edited-migrations-base picks the base the edited-migrations check compares a run's tree with
-# (.github/workflows/ci-job-envoy-go-build.yaml), fetches it into the checkout, and prints its sha.
-# The pmdoc differential takes the base output of that check. actions/checkout leaves the tree
-# one commit deep, and both checks read the base's files with git, so fetch it before they run.
-# ci.yaml's changes job runs it too, on a pull request, on the approval-time run of a large pull
-# request (pull_request_review), on a merge group and on a dispatch of a branch that selects by
-# its diff, and hands the base it prints to bazel/bazel-select.sh plan as BASE, the commit
-# bazel/affected.sh compares the head with
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The text-checks job runs it
-# too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
-# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the
-# lint job's step "Find main's commit under this merge group" runs it once for the daemon API
-# contract check and the ShellCheck step, the tool-fallback job checks the base it prints out for
-# its negative control, and dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts)
-# reads the base's clone baseline.
+# edited-migrations-base picks the base a run's tree lands onto, fetches it into the checkout, and
+# prints its sha. actions/checkout leaves the tree one commit deep, and each caller reads the base's
+# files with git, so it fetches before they run. ci.yaml's changelog-fragments job runs it for
+# check-changelog-fragments.py, and dispatch's clone gate
+# (packages/dispatch/web/scripts/clone-gate.ts) runs it on a merge group for main's commit under
+# the group, whose clone baseline it reads. The base-reading targets of the shard and lint jobs
+# read CI_BASE_SHA instead (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch and merge_group: the first parent of the commit the run

@@ -19,8 +19,8 @@ branch's, so no job a pull request can change holds a secret, and every other jo
 from a GitHub Environment that admits main alone (.github/scripts/check-workflow-secrets.py
 refuses any other job that names a secret but GITHUB_TOKEN). The checks a pull request's own
 workflow files run that check private names (the lint configuration's
-`//.github/scripts:check_private_names_public`, ci.yaml's and docs-site.yaml's private-names jobs,
-ci-job-claude-envoy.yaml's private-names job, and both pr-title jobs) run the check public-only
+`//.github/scripts:check_private_names_public` and `//packages/claude-envoy:check_private_names_public`,
+ci.yaml's and docs-site.yaml's private-names jobs, and both pr-title jobs) run the check public-only
 (PRIVATE_NAME_PUBLIC_ONLY=yes): the rules the script spells, on every event, with no list.
 
 This workflow is where the list meets a pull request. GitHub takes its file, and every file it
@@ -87,7 +87,7 @@ passes. .github/scripts/private-names-sweep.sh, run with --dry-run before the ru
 name and without it right after, lists the open pull requests into main whose ready,
 same-repository head carries no `private-names` check run and edits each body once (an HTML
 comment appended, or removed where the body ends with it). That `edited` event runs this
-workflow, pr-title.yaml and large-pr-label.yaml (whose job skips), not ci.yaml, so no suite runs
+workflow and pr-title.yaml, not ci.yaml, so no suite runs
 again and no pull request leaves the queue. It passes over a pull request on a `legion/<KEY>`
 branch, the one a Legion daemon tracks, until it is approved: a new check run there wakes or
 messages that issue's Legion roles, and such a pull request takes the check at the push or edit

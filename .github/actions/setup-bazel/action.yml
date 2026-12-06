@@ -288,3 +288,22 @@ runs:
         echo "GOROOT=$goroot" >> "$GITHUB_ENV"
         echo "$goroot/bin" >> "$GITHUB_PATH"
         echo "setup-bazel: $("$goroot/bin/go" env GOVERSION) from Bazel's go_sdk at $goroot"
+
+    # The tests that run as the first process of their own unprivileged user, mount and PID
+    # namespaces (the machine watch's, disk_watch.test.sh, and the daemon launcher's role-namespace
+    # tests) fail rather than skip under GITHUB_ACTIONS. Ubuntu 24.04 restricts unprivileged user
+    # namespaces with an AppArmor sysctl, so a job that builds or tests turns it off on its
+    # throwaway runner before Bazel runs a test (`|| true`: a runner image without the key
+    # restricts nothing), and the unshare after it is the verdict that the restriction is gone. A
+    # job in a container, whose user has no sudo, changes no sysctl and runs none of those tests.
+    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'
+      name: Allow unprivileged user namespaces
+      shell: bash
+      run: |
+        set -euo pipefail
+        if sudo -n true 2>/dev/null; then
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          unshare --user --map-root-user --mount --pid --fork --mount-proc true
+        else
+          echo "setup-bazel: no passwordless sudo here, so no sysctl is changed"
+        fi

@@ -143,8 +143,8 @@
 # CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository as the lint
 # configuration's //.github/scripts:check_private_names_public and in ci.yaml's private-names job;
 # over the built site in docs-site.yaml's private-names job, which ci.yaml's docs job and
-# docs-pages.yaml's build job call; over the packed plugin in ci-job-claude-envoy.yaml's
-# private-names job; and over a pull
+# docs-pages.yaml's build job call; over the Claude Code plugin's built dist/ and legion/ as the
+# lint configuration's //packages/claude-envoy:check_private_names_public; and over a pull
 # request's text through check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request
 # that is not a draft, when a draft is marked ready and on the merge queue's group, and
 # pr-title.yaml when the pull request is edited); and in its tests, in ci.yaml's test job and its

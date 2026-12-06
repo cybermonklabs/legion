@@ -1,8 +1,9 @@
-# Notes for the envoy-go-race-docs job's steps
+# Notes for the document service's test groups
 
-The derivations and the history of `.github/workflows/ci-job-envoy-go-race-docs.yaml`, which points
-into this file. Each `# why:` line of that workflow names the section below that holds the
-derivation or the record its job or step rests on. A value's own arithmetic stays beside the value.
+The derivation of how internal/dispatch/docs's tests split into groups, measured while the
+envoy-go-race-docs job ran them in legs of its own. Its targets run in the shard jobs now, in the
+configuration arm64-race-docs of `.github/ci/configurations.json`, whose pattern set comes from
+envoy-go-race-docs/legs. A value's own arithmetic stays beside the value.
 
 ## Why the document service's tests run in three legs
 
@@ -27,11 +28,10 @@ floor of the leg that holds it. A fourth leg would move nothing.
 
 The groups are `packages/envoy/internal/dispatch/docs/test_groups.bzl#GROUPS`: each group but
 the last is a `go_test_part` target (`docs_group1_test`, `docs_group2_test`) that runs its names,
-and the package's own `docs_test` skips them and runs the last group. The job's `legs[3]` unit takes
-one target a leg. The rules the groups keep are in
-[ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs).
+and the package's own `docs_test` skips them and runs the last group. The rules the groups keep
+are in [ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs).
 
-This lane needs one thing the daemon's does not: Bazel runs each test binary under
-`.github/scripts/race_memory.py`, through `--run_under`, with `RACE_MEM_LIMIT_KB` passed by
+This configuration needs one thing the daemon's does not: Bazel runs each test binary under
+`.github/scripts/race_memory.py` (its `run_under`), with `RACE_MEM_LIMIT_KB` passed by
 `--test_env`. The sampler reads the binary's `-test.v=test2json` lines to name the tests running
-at each sample, and passes every line to the leg's `test.log` unchanged.
+at each sample, and passes every line to the target's `test.log` unchanged.

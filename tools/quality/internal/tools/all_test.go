@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -16,5 +18,19 @@ func TestAllIsEveryCensusToolInItsOrder(t *testing.T) {
 	}
 	if !slices.Equal(names, census.ToolNames) {
 		t.Fatalf("All() = %v, want %v", names, census.ToolNames)
+	}
+}
+
+// TestEachPinFileIsAFileOfTheRepository: every path pinFiles names is a file of this repository,
+// so a pin that moves to another file takes its entry along, and the summary never waits on a
+// path no change can touch.
+func TestEachPinFileIsAFileOfTheRepository(t *testing.T) {
+	for _, p := range pinFiles {
+		info, err := os.Stat(filepath.Join("..", "..", "..", "..", p))
+		if err != nil {
+			t.Errorf("pin file %s: %v", p, err)
+		} else if !info.Mode().IsRegular() {
+			t.Errorf("pin file %s is no regular file (%s)", p, info.Mode())
+		}
 	}
 }

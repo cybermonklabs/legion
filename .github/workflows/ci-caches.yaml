@@ -85,8 +85,7 @@ jobs:
       - name: Mark the restored build cache's entries unused until the go-envoy build uses them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-working-set"
 
-      # The two binaries envoy-e2e-local and envoy-session-stall build. envoy-go-build's darwin vet
-      # has a family of its own, go-envoy-darwin-vet.
+      # The listener and natsd, the two binaries the Envoy stacks start.
       - name: Build the listener and natsd of the envoy module
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
@@ -159,16 +158,12 @@ jobs:
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
-      # envoy-go's set, each binary built and started; `-run '^$'` runs no test, so no Postgres or
-      # image is needed. The jobs that restore this entry run their tests as Bazel runs, whose
-      # test binaries Bazel's caches hold, so their host go reads this build's package objects
-      # (the commands cmdtest and go build make, go run, go vet, go list -export) and, in envoy-go's
-      # skips unit, the test binaries of the five packages database-skips.test.sh runs a go test on.
-      # Whether the three counted `go test -c` readers (internal/dispatch/api, specform and pmdoc)
-      # read the test variants it compiles is not measured. A fill of only what the readers read,
-      # a plain build of the module's packages and then those five test binaries, built from
-      # nothing in 450 s in the pod, saves a download nobody has measured, so the fill stays one
-      # `go test` of every package. No natslive build: envoy-go's natslive unit is a Bazel run
+      # Each test binary of the envoy module built and started; `-run '^$'` runs no test, so no
+      # Postgres or image is needed. ci-results.yaml's go-checks job restores this entry, and its
+      # go test of a package a spec check names reads that package's test binary. A fill of only
+      # what a reader reads, a plain build of the module's packages and then five test binaries,
+      # built from nothing in 450 s in the pod, saves a download nobody has measured, so the fill
+      # stays one `go test` of every package. No natslive build: the natslive tests are Bazel runs
       # (--config=natslive), and no reader's host go builds under that tag.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
@@ -179,7 +174,7 @@ jobs:
       # TestTheAgentSecretsBinaryBuildsWithoutThePrompt's three targets, and
       # TestABuildWithoutAStoreLinksNoneOfItsSDK's linux builds, untagged and with the tag of each
       # store, read off the `//go:build !cipher_no_<id>` line of each registry file. The arm64 leg
-      # alone builds them, since the envoy-go jobs that run those tests run there. The assignment
+      # alone builds them, where the envoy-go jobs that ran those tests with the host go ran. The assignment
       # is a line of its own, so that under bash -e a failed read fails the step.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-agent-secrets
       - name: Build agent-secrets as cmd/cipher's tests build it

@@ -389,8 +389,8 @@ run_public_only() {
 public_notice='^::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only the rules this script spells'
 
 echo "case: a public-only run checks the rules this script spells on every event, with no list"
-# The lint configuration's public scan, ci.yaml's and docs-site.yaml's private-names jobs, the
-# packed plugin's check in ci-job-claude-envoy.yaml and both pr-title jobs run a pull request's
+# The lint configuration's two public scans (the repository's and the Claude Code plugin's build),
+# ci.yaml's and docs-site.yaml's private-names jobs and both pr-title jobs run a pull request's
 # own workflow files, on its events and on the merge queue's group, so they hold no secret and say
 # so; private-names.yaml's job reads the list, with the base branch's scripts.
 root=$(fixture terms-public-only)

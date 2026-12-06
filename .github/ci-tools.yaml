@@ -79,8 +79,8 @@
 # package and no vendor host serving this archive. That is what that search found and not a fact
 # about the world, which is why the claim a copy makes is the narrower one: that the package
 # holds these exact bytes, which .github/scripts/mirror-ci-tools.sh's read-back after the push
-# and the `tool-fallback` job's blob check (.github/workflows/ci-job-tool-fallback.yaml) are what
-# decide.
+# and the tool fallback proof's blob check (.github/scripts/tool-fallback-package-blobs.sh, which
+# //.github/ci/jobs:tool_fallback_test runs) are what decide.
 # helm takes a copy for the same reason, and its primary is the vendor's own host and not a
 # GitHub release: get.helm.sh is the one publisher of helm's release tarballs. Helm's GitHub
 # release holds only the .asc signatures of them, read on 2026-11-22: 33 assets at v3.20.2, and

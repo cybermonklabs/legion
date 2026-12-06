@@ -136,6 +136,6 @@ build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
 # The twobuild suite with this tree's own build as the previous build, which
 # //packages/envoy/cmd/dispatch:dispatch_test then holds in place of the previous release and the
-# first-rollout release (dispatch-two-builds-same, .github/workflows/ci-job-dispatch-two-builds.yaml).
+# first-rollout release (the x86-64-twobuild-same configuration of .github/ci/configurations.json).
 build:twobuild-same --config=twobuild
 build:twobuild-same --//packages/envoy/scripts:previous_is_head

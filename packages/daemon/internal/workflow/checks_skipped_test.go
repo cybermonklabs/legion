@@ -280,20 +280,21 @@ func TestASettlementThatOnlyNamesARunSkippedIsToldAndMovesNothing(t *testing.T) 
 
 // laneHold is the name of the check run Large PR lanes' hold job, ci-ok, leaves where it skips.
 // GitHub leaves a skipped job's name unevaluated and posts the text inside the delimiters of the
-// job's name expression (.github/workflows/large-pr-lanes.yaml, the name: line of its ci-ok job):
+// job's name expression (the name: line of the ci-ok job of large-pr-lanes.yaml, a workflow this
+// repository ran before its CI moved into Bazel's shard jobs):
 // on the head dce35fe6 of scratch pull request cybermonklabs/legion#5990, the skipped review run
 // 46121655040 left check run 140907301818 under this name.
 const laneHold = `github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && 'ci-ok' || 'large-pr-lanes (not run)'`
 
 // laneLead is the name of the check run Large PR lanes' lead job leaves where it skips, as laneHold
 // is the hold's: the text inside the delimiters of the job's name expression
-// (.github/workflows/large-pr-lanes.yaml, the name: line of its lead job). The same review run
+// (the name: line of large-pr-lanes.yaml's lead job). The same review run
 // 46121655040 left check run 140907302233 under this name.
 const laneLead = `github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && 'lead' || 'large-pr-lanes lead (not run)'`
 
 // laneLabel is the name of the check run Large PR label's job leaves where it skips, as laneHold
 // is the hold's: the text inside the delimiters of the job's name expression
-// (.github/workflows/large-pr-label.yaml, the name: of its label job), whose lines GitHub joins
+// (the name: of the label job of large-pr-label.yaml, which this repository ran then too), whose lines GitHub joins
 // with a space, as it folds a `>-` scalar. The job skips at every title or body edit, so the
 // first edit of a labelled pull request, whose push ran the job under the name label, leaves a
 // run under this name new to the head: on scratch pull request cybermonklabs/legion#5990 the

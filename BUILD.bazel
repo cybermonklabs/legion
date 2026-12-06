@@ -434,8 +434,9 @@ exports_files(
 )
 
 # Files the harnesses of .github/scripts read, each named in the data of the harness that reads it,
-# the step targets of //.github/ci/jobs, whose steps read the same files, and tools/bazelci/pins's
-# test, which holds the browser image's PGDG_KEY_SHA256 to the pgdg-key row.
+# the step targets of //.github/ci/jobs, whose steps read the same files, tools/bazelci/pins's
+# test, which holds the browser image's PGDG_KEY_SHA256 to the pgdg-key row, and the quality
+# report's test of its pin files (tools/quality/internal/tools), which holds each to a file here.
 # keep
 exports_files(
     [
@@ -455,6 +456,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//tools/bazelci/pins:__pkg__",
+        "//tools/quality/internal/tools:__pkg__",
     ],
 )
 
@@ -467,7 +469,6 @@ exports_files(
         ".dockerignore",
         ".github/actionlint.yaml",
         ".github/agent-secrets-client-targets.json",
-        ".github/ci-notes/ci-job-daemon-go.md",
         ".github/ci/configurations.json",
         ".github/envoy-infra-targets.json",
         ".github/workflows/private-names.yaml",
@@ -1170,8 +1171,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The workspace files go list reads, for the test that runs it (textcheck_go_list_test), and the
-# worker image's build, which copies them.
+# The workspace files go list reads, for the test that runs it (textcheck_go_list_test), the
+# worker image's build, which copies them, and the quality report's test of its pin files.
 # keep
 exports_files(
     [
@@ -1182,6 +1183,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
+        "//tools/quality/internal/tools:__pkg__",
     ],
 )
 

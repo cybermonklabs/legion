@@ -51,7 +51,8 @@
 # an assertion on what the report shows is a pattern it matches, never the text itself.
 #
 # Run from anywhere: .github/scripts/check-private-names-port.test.sh
-# CI runs it in ci.yaml's private-names-port job (.github/workflows/ci-job-private-names-port.yaml).
+# CI runs it as //.github/scripts:check_private_names_port_test, in the pattern set of the arm64
+# configuration (.github/ci/configurations.json) from private-names-port.
 set -euo pipefail
 shopt -s inherit_errexit
 

@@ -139,7 +139,7 @@ bun_test(
 
 # Job claude-envoy (unit claude-envoy/claude-envoy): the release's two packs, the Claude Code
 # plugin and the Codex plugin (tests/pack-check.sh), after the build they pack (_BUILT): both
-# tarballs go to the target's undeclared outputs, from which the job uploads claude-envoy-pr. The
+# tarballs go to the target's undeclared outputs, which the job keeps with its test logs. The
 # first pack runs in this package, under the root manifest, and `bun pm pack` loads each workspace
 # that manifest lists, so the target holds every workspace's fields.
 bun_script_test(
@@ -156,6 +156,28 @@ bun_script_test(
         "//:reads_claude_envoy",
         "//scripts:daemon-contract.sh",
     ],
+)
+
+# The lint configuration's public private-name scan of the plugin's build, the scan the
+# claude-envoy job's private-names job ran over the packed tarball through
+# .github/actions/private-names-packed-plugin: .github/scripts/check-private-names.sh, public-only
+# (no term list), over the build's dist/ and legion/ laid out at their repository path (_BUILT),
+# from the copy's root, so the vendored NATS client's exception, which is that path, holds. The
+# pack writes those two directories into the tarball as they are. Manual, so it runs where the
+# lint configuration names it.
+bun_script_test(
+    name = "check_private_names_public",
+    before = _BUILT,
+    command = [
+        "bash",
+        ".github/scripts/check-private-names.sh",
+        "packages/claude-envoy/dist",
+        "packages/claude-envoy/legion",
+    ],
+    data = _BUILD_DATA + ["//.github/scripts:reads_claude_envoy_names"],
+    directory = "",
+    env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
+    tags = ["manual"],
 )
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): `bun run test:stall`

@@ -51,7 +51,7 @@ import (
 // failed with on GitHub Actions (SkipOutsideCI). It is exported for the packages whose own skip
 // says the same thing (internal/daemon's testDSN). It
 // names the pgvector image CI's Postgres services run (.github/ci-images.yaml, its pgvector row):
-// PostgreSQL 18, the major version CI's daemon Go jobs run (.github/workflows/ci-job-daemon-go.yaml)
+// PostgreSQL 18, the major version of the Postgres service CI's shard jobs run (.github/workflows/ci.yaml)
 // and the version envoy-infra gives a new Cloud SQL instance, with the vector extension that
 // Dispatch's migrations need, which the daemon tests that boot a scratch Dispatch run
 // (docs/testing.md, "The server LEGION_TEST_PG_DSN names").

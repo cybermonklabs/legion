@@ -67,7 +67,7 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   It refuses `ambiguous-specifier` where a specifier's targets would move apart or the moved tree would make it name another file, `unscanned-module` for a file it cannot read to its end, and `moved-under-source` for a tree on which a moved path lands at or under a source, which a second application would move again.
 
 - `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
-  `symbols` is for references written relative to a module, as in the package arguments of `.github/workflows/ci-job-envoy-go-race-api.yaml` (`./internal/dispatch/api/`).
+  `symbols` is for references written relative to a module, as in the `go test` package arguments of a script (`./internal/dispatch/api/`).
   It never changes the text inside a relative specifier of a TypeScript or JavaScript file: only the specifier rewrite does.
 
 - `reads` and `writes` are paths or globs (`**` matches any number of segments); a path with no glob character means itself and everything under it.

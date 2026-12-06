@@ -33,7 +33,7 @@
 #
 # Which commit a pin may name - in main's history, and no older than the release
 # legion-envoy-v30.11.0 - is held where a pin is written: release-envoy-listener.yaml's
-# release_publish, and ci-job-dispatch-two-builds.yaml for a dispatch that names a previous build.
+# release_publish, and bazel-shards plan for a dispatch of ci.yaml that names a previous build.
 # That release is the oldest either two-build test can run as the earlier side: it carries
 # migration 0117, from which two builds share one database, and migration 20261111210103, after
 # which a project must name a default assignee, which an older build does not write when it creates

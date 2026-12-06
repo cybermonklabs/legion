@@ -38,17 +38,17 @@ at_least() { [ "$1" -ge "$2" ] && echo true || echo false; }
 # runner_worker_case: the case that reads the job's start off the real Runner.Worker. It holds only
 # where this harness runs under the job's Runner.Worker, on a step's own shell: a Bazel test is a
 # child of the Bazel server, not of the step that runs bazel, so no Runner.Worker is among its
-# parents. Under Bazel (TEST_SRCDIR) the case says so and passes over; the test job's step "Read
-# the job's start off the real Runner.Worker" (.github/workflows/ci-job-test.yaml) runs it with
+# parents. Under Bazel (TEST_SRCDIR) the case says so and passes over; the lint job's step "Read
+# the job's start off the real Runner.Worker" (`.github/workflows/ci.yaml#lint`) runs it with
 # --runner-worker, on its own shell, alone.
 runner_worker_case() {
   echo "case: on a GitHub runner, the job's start is read off the real Runner.Worker"
   if [ "${GITHUB_ACTIONS:-}" != true ]; then
     echo "  SKIP: not on a GitHub runner (GITHUB_ACTIONS is not true)"
   elif [ -n "${TEST_SRCDIR:-}" ]; then
-    echo "  SKIP: under Bazel no Runner.Worker is among this test's parents; the test job's step runs this case with --runner-worker"
+    echo "  SKIP: under Bazel no Runner.Worker is among this test's parents; the lint job's step runs this case with --runner-worker"
   else
-    # This harness's step runs inside ci.yaml's test job, whose limit is 30 minutes, so a job still
+    # This harness's step runs inside ci.yaml's lint job, whose limit is 30 minutes, so a job still
     # running started less than 30 minutes ago and no later than now.
     local now deadline
     now=$(date +%s)

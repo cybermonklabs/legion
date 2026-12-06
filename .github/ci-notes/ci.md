@@ -48,7 +48,7 @@ The issue's replay measures what each entry takes cold and warm (dispatch://INFR
 ## What the lint job runs
 
 The lint job's entry is the lint configurations of `.github/ci/configurations.json`, both on arm64: the configuration named `lint`, and the one named `lint-base`.
-Each check that was a step of the lint job before is a target there, tagged manual so that a wildcard run of another configuration leaves it out, and holds as data every file it reads: the whole tree (`//:tree`) where it walks the tree or asks git for every tracked file, and then reads the checkout outside the sandbox; else the files it names, in a copy of them.
+Each check that was a step of the lint job before, and the public private-name scan of the packed Claude Code plugin, is a target there, tagged manual so that a wildcard run of another configuration leaves it out, and holds as data every file it reads: the whole tree (`//:tree`) where it walks the tree or asks git for every tracked file, and then reads the checkout outside the sandbox; else the files it names, in a copy of them.
 So the remote cache serves a check's result only for the files it read, and in an audit-mode run the lint job runs every check again and compares, as the shards do.
 
 | Target | The step it was |
@@ -65,6 +65,7 @@ So the remote cache serves a check's result only for the files it read, and in a
 | `//.github/scripts:check_legion_release_paths`, `:go_release_notices` | the legion release's version paths, and the Go release archives' notices and cross builds |
 | `//.github/scripts:quality_class_check` | Check every tracked path has a quality class |
 | `//.github/scripts:check_private_names_public` | the public private-name scan, the lint job's second job before |
+| `//packages/claude-envoy:check_private_names_public` | the public private-name scan of the Claude Code plugin's built dist/ and legion/, the claude-envoy job's private-names job before, which scanned them in the packed tarball |
 | `//packages/dispatch:census_names`, `:check_editor_imports` | the names census and the editor import rule of the Dispatch web package |
 | `//.github/scripts:ci_citations_test`, `:ci_citations_check`, `:bun_lock_check`, `:biome_tree_check`, `:image_build_inputs_check`, `//scripts/e2e/lib:bun_test_nats_image`, `:bun_test_worker_tar` | the steps that ran `bazel test` already |
 | `//.github/scripts:check_daemon_api_contract`, `:shellcheck_check` (`lint-base`) | the daemon API contract, and ShellCheck over the shell files the change adds or edits |
@@ -942,8 +943,8 @@ cannot follow.
 
 ## What envoy-go-race-impossible runs in its plain run
 
-The step "Test what the race build cannot run at all or at full size" of envoy-go-race-impossible
-(.github/workflows/ci-job-envoy-go.yaml) runs the tests the race detector makes impossible that
+The pattern set from envoy-go/race-impossible (the configuration arm64-pg-stat of
+.github/ci/configurations.json) runs the tests the race detector makes impossible that
 hold no bound on the wall clock, which the race job of each of these packages therefore cannot
 make, so envoy-go keeps a plain run of exactly them: internal/bus counts HoldsSeed's allocations,
 which the race runtime's own allocations would be counted into; the API's priorities read's four
@@ -1029,26 +1030,18 @@ arm64 entry can hold that target. Its 3 minutes bound the seconds a server takes
 ## The envoy-infra module, its workspace and its live tests
 
 The envoy-infra Pulumi plugin's module (packages/envoy/infra). The root go.work binds it with
-packages/daemon, packages/envoy and tools, so every go command of ci-job-envoy-infra-go.yaml runs
+packages/daemon, packages/envoy and tools, so every go command of its targets runs
 at the one resolution of the repository, as Bazel does
 (.github/ci-notes/ci.md#the-gorillawebsocket-hold).
-envoy-infra-build checks the module's format, vets it, the files behind the live-test tags
-(pulumilive, natslive) included, as linux and as darwin compile them, and runs its unit tests
-under the race detector: builds, vets and fast tests, which a pull request runs (3.0 minutes).
-The unit tests start no container. envoy-infra-go runs the natslive files against real
-nats-server and Postgres, on testnats.Image, testnats.HubImage and testpg.Image, pulled first
-for the reason .github/actions/pull-test-images gives: a slow suite (14.0 minutes at the 90th
-percentile as the one job it was), held back behind its `envoy_infra_go` output
-(.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries). That step runs only
-the tests the tag adds, in one Bazel run of the three packages' targets: envoy-infra-build's "Vet and race-test envoy-infra" step
-runs every untagged test of core, seed and gcp, so the `envoy-infra-go` unit derives its test
-filter at run time with `.github/scripts/go-tagged-tests.sh` (reading the tests' own build tags,
-not changed paths). Each `bazel test` target gets `--test_timeout=1500` (25 m), which
-fires before the runner cancels this job at its 32-minute ceiling, so a hung test prints the dump
-that names it. The gcp natslive tests pull no image: they install helm, nats-server, the config
-reloader and the exporter with `go install`, at the versions the clustered hub runs, and render
-the bundled chart from the path in the hub's registration. The per-target compile runs in the lint
-job's notices step.
+The pattern set from envoy-infra-build (configuration arm64-race-1800) holds every target of the
+module under the race detector, its vets of the files behind the live-test tags (pulumilive,
+natslive) among them, as linux and as darwin compile them; its unit tests start no container.
+The one from envoy-infra-go (configuration arm64-natslive-infra, `--config=natslive`) runs the
+natslive files of core, seed and gcp against real nats-server and Postgres, on testnats.Image,
+testnats.HubImage and testpg.Image, with `--test_timeout=1500` (25 m), so a hung test prints the
+dump that names it. The gcp natslive tests pull no image: they install helm, nats-server, the
+config reloader and the exporter with `go install`, at the versions the clustered hub runs, and
+render the bundled chart from the path in the hub's registration.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 
@@ -1059,10 +1052,9 @@ static source checks, which read the module's own source, and the two pure pins 
 so a change anywhere runs those tests and not the rest of their package. None of them opens a
 database or starts a container, so the job carries no service and no `bun install`, and the
 three Go lanes (`daemon-go`, `envoy-go` and `envoy-infra-build`) exclude those targets from their
-units (`.github/scripts/go_name_lists.py` holds the split targets in step). Because those targets
-depend on the trees they walk, Bazel selects this job whenever a checked text changes, and on
-every change for the whole-tree tests, which is why the job is kept this cheap
-(`.github/workflows/ci-job-text-checks.yaml`'s header).
+units (`.github/scripts/go_name_lists.py` holds the split targets in step). Those targets depend
+on the trees they walk, so a change to a checked text reaches them, and every change reaches the
+whole-tree tests; they run in the pattern set from text-checks (configuration arm64-timeout-900).
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 
@@ -1257,41 +1249,6 @@ The Go suite runs once more with this tree's own build as the previous build, un
 --config=twobuild-same, whose dispatch_test holds //packages/envoy/scripts:dispatch_head_build,
 the same rule's build of this tree's own files in place of a release's archive.
 
-## Why the two-builds jobs restore go-envoy-test
-
-Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing.
-setup-go's own cache is off,
-so without a restore their Go steps start on an empty module cache and an empty build cache.
-The earlier builds are Bazel actions with caches of their own, so the ceiling step's
-`go run ./internal/dispatch/store/cmd/connections` and the twobuild test step are the first
-go commands of the job, and they download and compile the set from nothing. In the 10 green
-merge groups after 2026-11-24T08:40Z, the ceiling step (then called the sizing step, which
-also restarted the service) took 27 s, against 2 s before, when
-the previous build's compile had filled the caches first. In the dispatch-two-builds job of run
-45360231949, the two steps printed 16 and 67 `go: downloading` lines. Each push to main fills
-go-envoy-test with `go test -count=1 -run '^$' ./...` over the envoy module, which builds the
-test binary of every package and runs no test, so it holds what both steps' host go builds (the
-twobuild test step is a Bazel run, whose test binary Bazel's caches hold). The
-restore is a read of an entry that already exists: it adds no bytes to the repository's cache.
-
-## Why the envoy lanes with a database restore go-envoy-test
-
-dispatch-memory and dispatch-multiprocess restore go-envoy-test and save nothing, as the
-two-builds jobs do; envoy-go-race and envoy-go-race-api restore go-envoy-race, which holds the
-same modules, the ceiling program's objects and their race objects
-(.github/ci-notes/ci-caches.md#the-envoy-race-lanes-family). Without an entry, a ceiling step's
-`go run ./internal/dispatch/store/cmd/connections` downloads 17 modules and compiles the store
-from nothing, 19 to 20 s of the step at the median against 1 s with go-envoy-test restored. Each
-push to main fills go-envoy-test with the test binary of every package of the envoy module, so it
-holds every module those jobs' host go downloads and the objects of every package it builds
-(their own tests are Bazel runs, whose test binaries Bazel's caches hold). The restore costs the
-entry's download: 17 to 21 s in envoy-go on an arm64 runner for 676 MiB, the module zips
-included, which the fill deletes.
-envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step
-downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
-would add, so it keeps go-envoy; envoy-go-race-docs, which kept go-envoy for the same reason,
-restores go-envoy-race now.
-
 ## The server-change soak
 
 The server-change soak (packages/envoy/cmd/listener/server_change_test.go, INFRA-547): it
@@ -1436,8 +1393,8 @@ and restart), recreate-live (both shapes) and refuse.
 
 ## The four checks the ci-filters job runs
 
-Runs four workflow and repository checks as Bazel targets of the `ci-filters/ci-filters` unit
-(`.github/workflows/ci-job-ci-filters.yaml`):
+Runs four workflow and repository checks as Bazel targets of the configuration arm64-actionlint,
+whose pattern set comes from ci-filters/ci-filters:
 
 - `.github/scripts/check-workflow-files.sh` (rules 1 to 19, including `.github/scripts/ci_workflow_rules.py`),
   holding every workflow file to 64,000 bytes, valid YAML, and the router, cache, merge-group,
@@ -1453,8 +1410,9 @@ Runs four workflow and repository checks as Bazel targets of the `ci-filters/ci-
 
 The proof that no install of this repository fetches the proof editor's upstream sources over
 the network: a frozen install runs behind a proxy that answers HTTP 504 for the hosts of the
-old `github:sjawhar/proof-sdk` route, pinned to a commit, and the job fails when the proxy's log holds a
-single refusal. The steps, and why those hosts, are in the called file.
+old `github:sjawhar/proof-sdk` route, pinned to a commit, and the target fails when the proxy's log holds a
+single refusal. It is `//.github/ci/jobs:proof_sdk_offline_test`, in the arm64 configuration; its
+harness, `.github/ci/jobs/proof-sdk-offline.test.sh`, says what it runs and why those hosts.
 
 ## Why the worker-image job grants every scope the called workflow declares
 
@@ -2006,6 +1964,9 @@ Go SDK on PATH for the host go of the steps and targets that run one, and writes
 LEGION_RUNNER_TOOLS, the SHA-256 of the runner image's version lines, which `.bazelrc`'s ci
 configuration passes to every test beside LEGION_SERVICE_IMAGES, the workflows' service images
 (`.github/scripts/check-ci-images.sh`'s rule 11 holds that string to them).
+`setup-bazel` also turns Ubuntu's AppArmor restriction on unprivileged user namespaces off before
+Bazel runs a test, since the machine watch's test and the daemon launcher's role-namespace tests
+fail under GITHUB_ACTIONS where the kernel refuses one.
 
 The steps that ran a tool a job installed became targets, and stay targets:
 `//.github/actions/architecture-check:action_run` and `//.github/actions/spec-check:action_run`

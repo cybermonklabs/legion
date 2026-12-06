@@ -87,8 +87,8 @@ func goroutineTrace(id uint64) string {
 }
 
 // pastTheRun is a span longer than any run of a test binary of this package: longer than the
-// longest -timeout a command of this repository gives it (the API race step's 70 minutes,
-// .github/workflows/ci-job-envoy-go-race-api.yaml). A test sets a product's window or interval to it
+// longest -timeout a command of this repository gives it (the 70 minutes of the configuration
+// arm64-race-4200 of .github/ci/configurations.json). A test sets a product's window or interval to it
 // where the row needs that window never to close during the run (a settle it triggers itself, a
 // liveness it does not exercise), so a loaded machine cannot close it before the binary's deadline
 // ends the test.

@@ -2177,8 +2177,8 @@ BACKEND_COUNT_TARGETS = (
 BAZEL_LEG = re.compile(r"bazel-test: (\S+)/(\S+) leg (\d+) of \d+ runs (\d+) target\(s\):")
 # The BEP file's overallStatus of a test that passed.
 BAZEL_PASSED = "PASSED"
-# The job that runs forced-order.sh's proof: race leg 6 before the Bazel cutover, and
-# the forced-order job of ci-job-envoy-go-race.yaml after it.
+# The job that ran forced-order.sh's proof: race leg 6 before the Bazel cutover, and envoy-go-race's
+# forced-order job after it, until the shard jobs took its targets.
 RACE_FORCED_ORDER_JOBS = ("envoy-go-race / envoy-go-race (leg 6)", "envoy-go-race / envoy-go-race (forced-order)")
 TEST_JOB = "test / test"
 # The pool's wait step. In a base run from before the Bazel cutover it is how kept finds the

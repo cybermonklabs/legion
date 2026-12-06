@@ -98,8 +98,8 @@
 # stack it reads, so neither reads anything the other made: `stops`, the cases from (a) to (v) in
 # this file's order, and `options`, those from (h) to (p). `dev-stack.test.sh <part>` runs one
 # part, `dev-stack.test.sh` with no argument runs both, stops first, and `dev-stack.test.sh
-# --parts` prints the two names, one a line. CI runs each part as a pool entry of its own, named
-# `scripts/dev-stack.test.sh <part>` (.github/workflows/ci-job-envoy-go-checks.yaml). Some
+# --parts` prints the two names, one a line. CI runs both, as //packages/envoy/scripts:dev_stack_test.
+# Some
 # controls of the part options stand in stops: instance 1, run without --binaries, --callout or
 # --project-access, and the rows (e3), (e7) and (e9a), which run with bounds the driver takes.
 set -euo pipefail

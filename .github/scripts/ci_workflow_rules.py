@@ -144,9 +144,9 @@ def called_workflows(document: dict) -> dict:
 
 def called_job_owners(callers: list, name: str) -> list:
     """The ci.yaml jobs among `callers` that run job `name` of the workflow they call. A file one
-    job calls runs every job of it under that one. A file several call (ci-job-test.yaml, which
-    `test` and `tooling-checks` call with their own ids as `job:`) runs a job named for one of
-    them under that one alone, and any other job under every caller."""
+    job calls runs every job of it under that one. A file several call, each with its own id as
+    `job:`, runs a job named for one of them under that one alone, and any other job under every
+    caller."""
     return [name] if len(callers) > 1 and name in callers else list(callers)
 
 
@@ -271,13 +271,10 @@ def ci_only_documents(documents: dict) -> dict:
     push trigger, and that reason carries to a called file only when ci.yaml is the only way
     into it. A reusable workflow runs inside its caller's run and under its caller's event, so a
     file two workflows call is live under each caller's events, and a file with a trigger of its
-    own has runs no caller starts at all. Both cases are in this repository today:
-    .github/workflows/docs-site.yaml is called by docs-pages.yaml as well, which runs on a push
-    to main, and docs-site.yaml's cache save step carries `github.event_name == 'push'` for that
-    caller; .github/workflows/worker-image.yaml is called by release.yaml twice. The
-    .github/workflows/ci-job-*.yaml files, which hold the steps of one ci.yaml job each, are the
-    other case: nothing else calls them and they run on workflow_call alone, so a push condition
-    in one of them decides nothing, as in ci.yaml."""
+    own has runs no caller starts at all. .github/workflows/docs-site.yaml, which docs-pages.yaml
+    calls on a push to main, and .github/workflows/worker-image.yaml, which release.yaml calls
+    twice, are such files. A file that ci.yaml alone calls, and that runs on workflow_call alone,
+    is the other case: a push condition in it decides nothing, as in ci.yaml."""
     called_elsewhere: set = set()
     for path, document in directory_workflows().items():
         if path != WORKFLOW:

@@ -228,8 +228,7 @@ with every secret but the plain App behind a kind of it by its `proxy` tag, the 
 the spec writes it and its two secrets tagged and bound, one front over each pair of ports, the
 options reaching the brokers, the enrolment written beside the session key, the session's renewer,
 the usage error, and the cleanup stopping everything it started — with no real Postgres, no network
-and no Go build; CI runs it in the `envoy-go-checks` job
-(`.github/workflows/ci-job-envoy-go-checks.yaml`).
+and no Go build; CI runs it as `//packages/envoy/scripts:dev_airlock_test`.
 
 `dev-airlock-lease.test.sh` proves the renewer works on the real stack: it starts
 the stack with one broker and `BROKER_LEASE_SECONDS=91`, the shortest lease the
@@ -1170,8 +1169,8 @@ kernel chose, behind a fake `getent`, and that a `TERM` sent to the probe's
 process group during its sleep or a request, or an `INT` during its sleep,
 still ends in the summary and the verdict. Its other cases give the probe a
 `sleep` that returns at once, since no verdict depends on the time between
-ticks, and read the bounds each request is given; CI runs it in the `envoy-go-checks`
-job, whose steps are in `.github/workflows/ci-job-envoy-go-checks.yaml`.
+ticks, and read the bounds each request is given; CI runs it as
+`//packages/envoy/scripts:listener_deploy_probe_test`.
 
 ## daemon-release-gate.sh
 
@@ -1376,9 +1375,9 @@ The groups are `versions`, `listeners`, `developer-box-surfaces`, `developer-box
 `image-clients-pins`, `vm-hub`, `daemons` and `project-fields`. With no argument or an unknown
 argument, the test exits 2 before setup. Listing or running groups also exits 2 if the list and
 the case files under `lib/` name different groups.
-The `envoy-go-checks` job (`.github/workflows/ci-job-envoy-go-checks.yaml`) runs `--real-npm`
-once and exports the two paths as `DAEMON_RELEASE_GATE_TEST_REAL_NPM` before queuing the groups.
-When the variable is unset, a group finds the paths itself before its first `--clients` run.
+CI runs the groups as `//packages/envoy/scripts:daemon_release_gate_test`, which sets no
+`DAEMON_RELEASE_GATE_TEST_REAL_NPM`, so a group finds the paths itself before its first `--clients`
+run; a caller that runs `--real-npm` once may export the two paths in that variable first.
 A group with no `--clients` run does not use npm. Two controls run in CI. A copy of the gate whose
 VM leg reads an absent `listenerImage` as no hub, and one that reads pi-envoy alone in an image,
 must each open on the fixture that exists to catch it.
@@ -1840,7 +1839,7 @@ with `--go <go>` and `--bun <bun>`, and reads no git history. The browser suite'
 (`packages/dispatch/e2e/tools/retention-pair.ts`) runs it too, on the `git archive` of each release
 it builds. Which commit a pin may name is held
 where a pin is written, by `.github/workflows/release-envoy-listener.yaml`'s pin step and by
-`.github/workflows/ci-job-dispatch-two-builds.yaml`'s step for a dispatch that names a previous
+`bazel-shards plan` (`tools/bazelci/cmd/bazel-shards`) for a dispatch of `ci.yaml` that names a previous
 build: no release older than `legion-envoy-v30.11.0`, the oldest build either test can run as the
 earlier side. That release carries migration 0117, from which two builds share one database, and
 migration 20261111210103, after which every project it creates must name a default assignee

@@ -44,12 +44,17 @@ go_test(
         "unread_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "golangci.go",  # keep
+        "shellcheck.go",  # keep
+        "sqruff.go",  # keep
         "//:.dependency-cruiser.json",  # keep
+        "//:.github/ci-images.yaml",  # keep
         "//:.golangci.yml",  # keep
         "//:.markdownlint.jsonc",  # keep
         "//:.ryl.toml",  # keep
         "//:.sqruff",  # keep
         "//:bun.lock",  # keep
+        "//:go.work",  # keep
         "//tools:quality/npm/bun.lock",  # keep
         "//tools:quality/npm/package.json",  # keep
     ],

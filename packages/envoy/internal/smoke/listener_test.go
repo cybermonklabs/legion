@@ -169,8 +169,8 @@ func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 			"  ENVOY_SMOKE_IMAGE=$img go test -tags smoke -v ./internal/smoke/\n" +
 			"`-q` prints the image id, and go's test cache keys on the value of this variable, " +
 			"so rebuilding re-runs the test. A fixed tag would replay a cached PASS against an " +
-			"image that had since changed. In CI the build is a step of its own; see the " +
-			"envoy-smoke job's steps in .github/workflows/ci-job-envoy-smoke.yaml.")
+			"image that had since changed. In CI the build is a target of its own; see the " +
+			"configuration x86-64-smoke-image of .github/ci/configurations.json.")
 	}
 
 	ctx := context.Background()

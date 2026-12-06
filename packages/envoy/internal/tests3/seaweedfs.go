@@ -58,8 +58,8 @@ const (
 // port answering in this script's runs on a dev box, and 11 to 12 s after it with the volume
 // server held back 10 s. So a step still running at 6 minutes is one the script did not end, a
 // stuck docker exec among them, and it fails the test by name 14 minutes before go test's
-// -timeout in the envoy-go job (.github/workflows/ci-job-envoy-go.yaml) ends the whole package
-// with no name.
+// -timeout in CI (20 minutes, the configuration arm64-envoy of .github/ci/configurations.json) ends
+// the whole package with no name.
 const scriptDeadline = 6 * time.Minute
 
 // requestDeadline bounds one request to the server. Its answers come within a second, and a

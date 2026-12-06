@@ -363,12 +363,12 @@ itself, whose tests import its sources by relative path.
   the HOME instead: the pin loads its native through it and writes nothing there, so the result of a
   test does not depend on where the machine puts the two. The Go build and
   module caches of the `go run` in `runDaemonPane`
-  (`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`) stay for the same reason: CI's
-  `pi-legion` job restores `~/.cache/go-build` and `~/go/pkg/mod`, keyed
-  `go-daemon-<runner os>-<runner arch>-go<version>`, before it runs that scenario
-  (`.github/workflows/ci-job-pi-legion.yaml`). Those of `scripts/e2e/lib/held-port.test.ts` stay
-  there too, although the `test` job that runs it restores no Go cache now that the daemon's Go
-  suite is `daemon-go`'s. The condition is the rename: `fillNativesCache` in
+  (`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`), and those of
+  `scripts/e2e/lib/held-port.test.ts`, stay where the go command puts them, at the GOCACHE and
+  GOMODCACHE the test inherits: under `--config=ci` those are setup-bazel's fixed paths under
+  `/tmp/legion-bazel`, which `.bazelrc`'s ci configuration passes to each test, and setup-bazel
+  restores the module cache there from main's go-modules fill
+  (`.github/ci-notes/ci-caches.md#the-go-module-cache`). The condition is the rename: `fillNativesCache` in
   `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root. A directory
   rename under `$HOME` panicked the gVisor sandbox of a Legion pod and killed every role in it.
   Since legion-v19.18.1 each role's home overlay is mounted with `userxattr`, and the rename no
@@ -903,8 +903,8 @@ parallel test, and every closure its cleanups captured, until the package's last
 ends, so a document service, a room of a 400 KB document or a peer that a cleanup shuts down stays
 live for the rest of the run; `testcleanup.Add` lets go of it once the cleanup has run. Under the
 race detector every live byte costs about three (the heap and the detector's shadow of it), and
-envoy-go-race-docs fails its step when the binary passes 8 GB
-(`.github/workflows/ci-job-envoy-go-race-docs.yaml`).
+its configuration, arm64-race-docs, fails the target when the binary passes 8 GB (its
+`RACE_MEM_LIMIT_KB` in `.github/ci/configurations.json`, which `.github/scripts/race_memory.py` reads).
 
 A docs test stays serial, and says so on its first line with what it measured, when run alone it
 adds far more memory than the others: a few hundred megabytes or more of live heap after a
@@ -1097,10 +1097,10 @@ go test -timeout 20m ./internal/dispatch/api
 
 A Legion issue pod does not run that whole package: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
 
-CI runs that package under `-race` in `envoy-go-race-api`, the job that runs it by itself, which
-gives it 70 minutes (`.github/workflows/ci-job-envoy-go-race-api.yaml`, which holds that job's
-steps); `envoy-go` leaves it out of its unit legs, and `text-checks` runs its nineteen source-guard
-tests by name. `docs` runs under `-race` in `envoy-go-race-docs`, which gives it 60.
+CI runs that package under `-race` in the configuration arm64-race-4200 of
+`.github/ci/configurations.json`, whose `--test_timeout=4200` gives it 70 minutes; the pattern set
+from envoy-go/legs leaves it out, and the one from text-checks runs its nineteen source-guard
+tests by name. `docs` runs under `-race` in arm64-race-docs, which gives it 60.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own. Run it alone
 rather than beside the module's other Postgres-backed packages: together they share one database
 service and the machine's CPU, and on a small machine `api` and `docs` then each overran the default
@@ -1147,7 +1147,7 @@ A test here holds wall-clock bounds of its own besides (`ReadRetryAfter`, the cl
 NATS redelivery), so one made parallel needs its bound read again under the load of the tests
 beside it.
 
-CI's `envoy-go` unit step runs it with `-timeout 20m` (`.github/workflows/ci-job-envoy-go.yaml`),
+CI runs it in the configuration arm64-envoy of `.github/ci/configurations.json`, whose `--test_timeout=1200` gives it 20 minutes,
 and a command that runs the whole package passes the same:
 
 ```sh
@@ -1174,12 +1174,11 @@ same change, each pattern that names it by its label (such as a `-//...:all` lin
 `envoy-go/legs`). `bazel-shards plan` fails on a configuration whose patterns name no target.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package. CI runs it only
-under the race detector, once per run, over the three legs of the `daemon-go/race-daemon` unit,
-whose step is "Test internal/daemon under the race detector"
-(`.github/workflows/ci-job-daemon-go.yaml`, job `daemon-go-race-legs`). The plain unit
-`daemon-go/legs` ("Test the Go daemon") subtracts the package, and `go vet -tags e2e ./...` in the
-`typecheck` job (`//packages/daemon:go_vet_e2e`) still compiles it without the detector. The
-unit's three targets split the package's tests by name: `daemon_group1_test` and
+under the race detector, once per run, as the three targets of the pattern set
+`daemon-go/race-daemon` (the configuration x86-64-race-1800 of `.github/ci/configurations.json`).
+The plain pattern set `daemon-go/legs` subtracts the package, and `//packages/daemon:go_vet_e2e`,
+of the pattern set from typecheck, still compiles it without the detector. The
+pattern set's three targets split the package's tests by name: `daemon_group1_test` and
 `daemon_group2_test` each run one group of `packages/daemon/internal/daemon/test_groups.bzl` by
 its `-test.run`, and `daemon_test` skips those two groups, so it runs the last group and every
 test no group names. A test you add needs no edit of that file, since `daemon_test` runs it. A
@@ -1193,7 +1192,7 @@ plain step still ran it, it took at most 625 s there over the 49 green main `tes
 125688799071). Under `-race` it took up
 to 570 s over the 51 green `test` jobs of 2026-11-02 and 2026-11-03 that sjawhar/legion#2709
 measured, on main and on pull requests, and ran go test's own ten minutes out on main at
-job 125691048644 of run 41562777668; the race step gives it 30 minutes. On a busy machine it
+job 125691048644 of run 41562777668; its configuration gives it 30 minutes. On a busy machine it
 takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole
 package, alone or in a pattern that includes it, passes `-timeout 30m`:
 
@@ -1246,9 +1245,9 @@ A `runtime.AddCleanup` or `runtime.SetFinalizer` added in another package puts `
 
 ## The server `LEGION_TEST_PG_DSN` names
 
-The daemon's Go tests run against the server `LEGION_TEST_PG_DSN` names. CI's daemon-go jobs give
+The daemon's Go tests run against the server `LEGION_TEST_PG_DSN` names. CI's shard jobs give
 them the pgvector row of `.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6 with
-pgvector), the `services:` Postgres of `.github/workflows/ci-job-daemon-go.yaml`, and 18 is Cloud
+pgvector), the `services:` Postgres of the shard job of `.github/workflows/ci.yaml`, and 18 is Cloud
 SQL's major too. On a development box, start that image with the three lines the daemon's skip
 message prints (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`): a daemon
 test skips with it where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows, and its
@@ -1849,7 +1848,7 @@ So a test target or step gives its tests no secret, whether through the workflow
 
 ## The CPU time of each test binary
 
-Each `.github/actions/bazel-test` step of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) passes `go-cpu-exec: .github/scripts/go-cpu-exec.py`, so Bazel runs each test binary under `--run_under=<wrapper> --bazel` (with `GO_CPU_DIR` writable through `--sandbox_writable_path`).
+Each `.github/actions/bazel-test` step of the Go jobs of `envoy-go` passed `go-cpu-exec: .github/scripts/go-cpu-exec.py`, so Bazel ran each test binary under `--run_under=<wrapper> --bazel` (with `GO_CPU_DIR` writable through `--sandbox_writable_path`), until those jobs' targets moved into the shard jobs, which run no such wrapper; what follows is what the artifacts of those runs hold, which `go_cpu_record.py` reads.
 The wrapper runs the binary unchanged and exits as it did, and writes one JSON row for each `rules_go` test executable.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
 The artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
@@ -1895,7 +1894,6 @@ The rows hold each binary's arguments, directory, times and exit status, and not
 Of the environment, a row holds three values: `job` from `GITHUB_JOB`, `step` from `GITHUB_ACTION` (the step's `id`, or a name such as `__run_2` for a step with none) and `parent` from `GO_CPU_PARENT`.
 The artifact keeps each binary's whole argument list, anyone can download it for 90 days, and GitHub's log masking does not reach it, so a secret given to a binary as an argument would be published.
 So no binary of these jobs takes a secret in its arguments.
-`.github/workflows/ci-job-envoy-go.yaml` uses no `secrets.` context.
 
 ## What a spec costs the browser lane
 

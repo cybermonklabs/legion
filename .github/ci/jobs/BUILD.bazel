@@ -1,4 +1,4 @@
-load("//bazel/sh:defs.bzl", "job_steps_test")
+load("//bazel/sh:defs.bzl", "harness_test", "job_steps_test")
 
 # The step files of each job the run had before its checks moved into Bazel targets: one target a
 # job, //.github/ci/jobs:<job>_steps, which .github/ci/configurations.json holds among the pattern
@@ -800,20 +800,24 @@ job_steps_test(
     ],
 )
 
-# proof-sdk-offline. Its two installs read //:bun_frozen_install_inputs and run the root
-# postinstall (packages/contracts/scripts/gen-api.ts over the two OpenAPI documents,
-# //packages/contracts:api_documents), and no other target of its configuration holds them: this
-# one does, so a change to the lock, a manifest, the proof editor's tarball or the postinstall
-# inputs gives it a new key.
-job_steps_test(
-    name = "proof-sdk-offline_steps",
+# The proof-sdk-offline proof: a cold and a warm frozen install of the workspace behind a proxy that
+# refuses the old proof-sdk route's hosts (proof-sdk-offline.test.sh says what it proves). Its two
+# installs read //:bun_frozen_install_inputs and run the root postinstall
+# (packages/contracts/scripts/gen-api.ts over the two OpenAPI documents,
+# //packages/contracts:api_documents), so a change to the lock, a manifest, the proof editor's
+# tarball or the postinstall inputs runs it again. It fetches from registry.npmjs.org on purpose
+# (requires-network), and the remote cache serves its result as any target's.
+harness_test(
+    name = "proof_sdk_offline_test",
+    timeout = "long",
+    src = "proof-sdk-offline.test.sh",
     data = [
-        ":action_ci_ok_report",
-        ":action_setup_bun",
         "//:bun_frozen_install_inputs",
         "//.github/scripts:ci-fault-proxy.py",
         "//packages/contracts:api_documents",
     ],
+    tags = ["requires-network"],
+    tools = ["bun"],
 )
 
 # sessions-script.
