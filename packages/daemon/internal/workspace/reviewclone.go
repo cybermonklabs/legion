@@ -519,9 +519,10 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 var errStaleWorkingCopy = errors.New("jj could not update the review clone's stale working copy")
 
 // refreshReviewClone brings the review clone at request.Dir to the head (ProvisionReviewClone):
-// the stale locks under its git directory removed, origin set again to the shared clone, its
-// upload-pack and its refspec, or none where the daemon names no default branch, and core.abbrev
-// to the shared clone's length (restoreSharedOrigin),
+// the stale locks under its git directory and the packed-refs.new a killed git left at its top
+// removed (removeLocksUnder), since the prune of the fetch below writes packed-refs, origin set
+// again to the shared clone, its upload-pack and its refspec, or none where the daemon names no
+// default branch, and core.abbrev to the shared clone's length (restoreSharedOrigin),
 // and, under the shared clone's store lock, its history bounded again (boundReviewHistory, with at
 // most commitBound commits), which fetches origin's branches and the head again from the shared
 // clone; GitHub's remote set again (restoreGitHubRemote); then the commits whose trees jj's reads

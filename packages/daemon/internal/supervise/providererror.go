@@ -31,8 +31,8 @@ const (
 	providerErrorRunTold = 6
 )
 
-// The two classes of a failed prompt (StreamPromptResult.Code, shimwire.PromptError.Code) and of
-// a refused turn's report (RequestTurnOutcome.Code) that decide something here. Oh My Pi declares
+// The classes of a failed prompt (StreamPromptResult.Code, shimwire.PromptError.Code) and of a
+// refused turn's report (RequestTurnOutcome.Code) that decide something here. Oh My Pi declares
 // them on `RpcPromptError.code` (packages/coding-agent/src/modes/rpc/rpc-types.ts of
 // cybermonklabs/oh-my-pi at the pinned tag); pi-legion classifies a refused turn with the host's
 // own `isCyberPolicyRefusal`, the classifier that sets that code (packages/pi-legion/src/turn-outcome.ts).
@@ -60,6 +60,17 @@ const (
 	// goes on the ladder; it is named as the cause (classifyProviderError), so the controller's
 	// notice says what a person has to raise.
 	codeCostCap = "cost_cap"
+	// codeNoRoute is Oh My Pi's route stop for a turn that no model the session may use can serve,
+	// with none of them cooling: each is above the session's effort cap, or the turn holds it back
+	// (spent usage, a usage reserve that the `fail-closed` policy keeps). The run ends before its
+	// first request, with retryable false and no status. Only the result of the daemon's own prompt
+	// carries the code: the pinned Oh My Pi gives an extension no route stop, so pi-legion reports
+	// such a run as refused with no code (packages/pi-legion/src/turn-outcome.ts), and a turn that
+	// ran no prompt of the daemon's is named as a provider error. A usage limit or reserve clears
+	// with time, so it goes on the ladder and fails no claim; it is named as the cause
+	// (classifyProviderError), so the notice at providerErrorRunTold says that no model may serve
+	// the session.
+	codeNoRoute = "no_route"
 )
 
 // promptRetryDelay is the wait before the attempt-th send of a task a provider error took back,
@@ -217,9 +228,10 @@ type providerErrorClass struct {
 // class alone: the words that name it and whether it fails the claim. A new class of error is
 // added here and nowhere else.
 //
-// The words are a cyber-policy refusal or the session's cost cap by name, with the status when
-// the refusal carried one, else the HTTP status the provider answered, else nothing more than that
-// a provider failed. A refusal's own explanation is itself refused when it is sent back
+// The words are a cyber-policy refusal, the session's cost cap or a turn that no model may serve
+// by name, with the status when the refusal carried one, else the HTTP status the provider
+// answered, else nothing more than that a provider failed. A refusal's own explanation is itself
+// refused when it is sent back
 // (dispatch://INFRA-956/artifact/cause-evidence-md), so the provider's text reaches neither the
 // prompt they are written into nor the controller's notice. A content filter's refusal carries no
 // status, so it is the last of these.
@@ -237,7 +249,7 @@ type providerErrorClass struct {
 //     (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3). Failing every claim
 //     whose turn hits one is worse than sending the task again: the notice at
 //     providerErrorRunTold (tellOfProviderErrors) tells a person at six such turns in a row;
-//   - no status at all is a turn that ends with nothing but a message, three kinds among them.
+//   - no status at all is a turn that ends with nothing but a message, four kinds among them.
 //     A content-filter refusal clears because the plugin has already moved the session down its
 //     model chain, so the next prompt goes to another model. A turn whose provider key could not
 //     be read (a `!command` apiKey that printed nothing, such as `!cat` of a token file not yet
@@ -245,7 +257,9 @@ type providerErrorClass struct {
 //     serve for a while) ends with the error of its last auto-retry, `retryable` and with no
 //     status; the plugin reads it as a provider error and moves nothing, and the key, like a
 //     401 or a 403, is the fleet's to restore, so the task goes again on the same model. A
-//     session past its cost cap (codeCostCap) clears when a person raises the cap. A Claude Code
+//     session past its cost cap (codeCostCap) clears when a person raises the cap. A turn that
+//     no model the session may use can serve (codeNoRoute) sent no request, and clears when the
+//     usage that held its models back resets or a person raises the effort cap. A Claude Code
 //     worker's bridge names a status only for a result Claude Code marked api_error
 //     (internal/claudebridge's result), so its statusless turns go again here too.
 //
@@ -263,8 +277,11 @@ func classifyProviderError(status int, code string) providerErrorClass {
 		return providerErrorClass{cause: withStatus("OpenAI's cyber_policy refusal of this session's content")}
 	}
 	class := providerErrorClass{cause: withStatus("a provider error")}
-	if code == codeCostCap {
+	switch code {
+	case codeCostCap:
 		class.cause = "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)"
+	case codeNoRoute:
+		class.cause = "no model this session may use can serve its turn (no_route)"
 	}
 	if httpoutage.Is(status) {
 		return class
