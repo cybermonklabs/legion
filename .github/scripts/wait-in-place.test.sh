@@ -498,6 +498,7 @@ new_case() { # new_case <name>
   c_consumer='' c_producers='' c_args=() c_caller=dispatch-browser
   c_wait=$under_test c_env=("${under_test_env[@]}") c_bin=$work/bin-fake c_path_prefix=''
   c_classifier=$work/classify-stand-in.sh c_run=1 c_cwd=$repo_root
+  c_real_limit=900
   scen "entry $ENTRY" "repo cybermonklabs/legion"
 }
 
@@ -556,7 +557,7 @@ run_case() {
   env+=("${c_env[@]}")
   : > "$case_dir/output"
   local started=$SECONDS
-  (cd "$c_cwd" && "$real_timeout" -k 5 900 env -i "${env[@]}" setsid --wait "$work/bin/Runner.Worker" \
+  (cd "$c_cwd" && "$real_timeout" -k 5 "$c_real_limit" env -i "${env[@]}" setsid --wait "$work/bin/Runner.Worker" \
     -c '"$@"; exit $?' worker "$work/launcher" "$case_dir" "$c_wait" "${c_args[@]}") || true
   c_real_seconds=$((SECONDS - started))
   if [ -s "$case_dir/sid" ]; then
@@ -801,6 +802,51 @@ selftest() {
     "$(tf is_eq "$(rel "$(line stdout 2)")" 10)"
   expect "sleep 0.25 moves it 0.25 s ($(line stdout 3))" "$(tf is_eq "$(rel "$(line stdout 3)")" 10.25)"
   expect "and no real second passes for them (took $c_real_seconds s)" "$(tf test "$c_real_seconds" -le 5)"
+
+  # A command name need not be UTF-8. Both scans read processes outside the case's session.
+  # Keep the launch separate from the sleep: a dead clock would hide the launcher's own scan.
+  new_case "self-test: the launcher reads a non-UTF-8 name outside its session"
+  local named_pid named_sid ready=$case_dir/name-ready _
+  python3 - "$ready" << 'PY' &
+import ctypes
+import os
+import sys
+import time
+
+name = b"\xffbad\xfe"
+assert ctypes.CDLL(None).prctl(15, ctypes.c_char_p(name), 0, 0, 0) == 0
+with open(f"/proc/{os.getpid()}/stat", "rb") as handle:
+    assert b"(" + name + b")" in handle.read()
+with open(sys.argv[1], "w") as handle:
+    handle.write(str(os.getsid(0)))
+time.sleep(600)
+PY
+  named_pid=$!
+  stand_in_pids+=("$named_pid") # The exit trap must also kill this child if the harness stops early.
+  for _ in $(seq 200); do
+    [ ! -s "$ready" ] || break
+    kill -0 "$named_pid" 2> /dev/null || break
+    "$real_sleep" 0.05
+  done
+  expect "the child has a non-UTF-8 name in proc stat" "$(tf test -s "$ready")"
+  named_sid=$(cat "$ready" 2> /dev/null || echo none)
+  selftest_script 'exit 7'
+  run_case
+  expect "the child is outside the case's session" "$(tf test "$named_sid" != "$(< "$case_dir/sid")")"
+  expect_status 7
+
+  new_case "self-test: the clock reads a non-UTF-8 name outside its session"
+  # A dead clock stalls both the sleep and the launcher's STOP reply. Bound that in real time.
+  c_real_limit=30
+  selftest_script 'sleep 5; date +%s.%N'
+  run_case
+  expect_status 0
+  expect "sleep 5 returns at fake second +5 (at $(line stdout 1))" "$(tf is_eq "$(rel "$(line stdout 1)")" 5)"
+  expect "the clock prints no traceback" "$(tf test ! -s "$case_dir/stand-in.err")"
+  expect "the named child stayed alive through both scans" "$(tf kill -0 "$named_pid")"
+  kill "$named_pid" 2> /dev/null || true
+  wait "$named_pid" 2> /dev/null || true
+  unset 'stand_in_pids[-1]'
 
   new_case "self-test: a charged answer"
   selftest_jobs
