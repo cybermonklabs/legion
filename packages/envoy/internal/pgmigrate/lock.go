@@ -81,8 +81,10 @@ const FirstLockTimeout = 2 * time.Second
 // readers (cancelWaitQuery), so a concurrent build's wait for older snapshots is not cancelled
 // once its attempt would take the run past the budget: the build still makes each of its
 // remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to
-// IndexBuildLockTimeout (which the census already judges a build's holders against), and
-// Dispatch's 600 s progress deadline still fails a build that runs longer.
+// IndexBuildLockTimeout (which the census already judges a build's holders against). Nothing
+// stops a build at the Deployment's 600 s progress deadline: the deploy's apply reports a roll
+// whose build runs past it as failed, and the build goes on, up to the app container's startup
+// probe of 30 minutes (packages/envoy/infra/gcp/dispatch_kube.go).
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // IndexBuildMaintenanceWorkMem is the maintenance_work_mem a non-transactional migration's
@@ -163,12 +165,11 @@ const lockNotAvailable = "55P03"
 // Postgres give up at 1 ms while its errors said 1.5ms. One above 2147483647 ms would fail only
 // when Postgres refused it, after PinSession had already reset the session's search_path.
 //
-// A RetryBudget is zero, which is LockTimeoutRetryBudget, or else positive. BeforeStep refuses a
-// negative one with an error (errNegativeRetryBudget), and so do RetryLockTimeouts and
-// RetryVersionTableLockTimeouts before their first attempt, since each calls it, as Pin refuses a
-// Timeout, rather than read it as a budget already spent, which would end the retries at the first
-// timed-out attempt whatever the holder. budgetCut, which a run's Exec and ExecNonTransactional
-// read, does not check it.
+// A RetryBudget is zero, which is LockTimeoutRetryBudget, or else positive. RetryLockTimeouts and
+// RetryVersionTableLockTimeouts refuse a negative one with an error (errNegativeRetryBudget) before
+// their first attempt, and so does BeforeStep, as Pin refuses a Timeout, rather than read it as a
+// budget already spent, which would end the retries at the first timed-out attempt whatever the
+// holder. budgetCut, which a run's Exec and ExecNonTransactional read, does not check it.
 type Locking struct {
 	// Timeout is the lock_timeout the runner sets for each transactional migration and for its own
 	// statements, and the census for its own reads: zero is LockTimeout, and otherwise it is a
@@ -188,12 +189,11 @@ type Locking struct {
 	// it ran. ForRun shares one budget across every step of a run; where ForRun was not called,
 	// each retry call spends a budget of its own. Zero is LockTimeoutRetryBudget, and otherwise it
 	// is positive; a negative RetryBudget is refused, as the type's doc says. A step is tried again
-	// only while what the budget has spent, plus the next pause, fits within it. In a run, a step
-	// begun once the budget is spent past its end makes no attempt and fails the start
-	// (BeforeStep), every other step makes its first, and once an attempt would take the run past
-	// the budget (its cut, budgetCut), the lock watch of Exec and ExecNonTransactional cancels a
-	// wait of the runner's backend that holds readers (cancelWaitQuery) while it can read; every
-	// other wait keeps its own bound.
+	// only while what the budget has spent, plus the next pause, fits within it, and a pause that
+	// wakes past the end of the budget ends the step with its last error, so no later step of the
+	// run begins. Once an attempt would take the run past the budget (its cut, budgetCut), the lock
+	// watch of Exec and ExecNonTransactional cancels a wait of the runner's backend that holds
+	// readers (cancelWaitQuery) while it can read; every other wait keeps its own bound.
 	RetryBudget time.Duration
 	// Clock is what the runner's timers run on, and what the time the budget spends is read on;
 	// nil is clock.Real().
@@ -221,18 +221,16 @@ type runBudget struct {
 	// attempt that ended in a lock timeout, from its start to the end of the diagnosis of its
 	// holders, and the time of each pause between attempts.
 	spent time.Duration
-	// cut is when the attempt the run makes now, or the step BeforeStep last let begin, would
-	// take the run past its budget: when it began plus what was left of the budget then (begin).
-	// ForRun sets it to the run's start plus the whole budget.
+	// cut is when the attempt the run makes now, or the step no retry begins whose cut BeforeStep
+	// last set, would take the run past its budget: when it began plus what was left of the budget
+	// then (begin). ForRun sets it to the run's start plus the whole budget.
 	cut time.Time
 }
 
 // begin records that an attempt, or a step no retry begins, began at now: its cut is now plus what
-// is left of budget, which is now itself, or earlier, once the budget is spent. It answers what
-// the run had spent when it began.
-func (r *runBudget) begin(now time.Time, budget time.Duration) time.Duration {
+// is left of budget.
+func (r *runBudget) begin(now time.Time, budget time.Duration) {
 	r.cut = now.Add(budget - r.spent)
-	return r.spent
 }
 
 // spend adds d to what the run has spent, and answers the sum.
@@ -467,14 +465,15 @@ const (
 // each pause between attempts spends its own; an attempt that succeeds spends none, a concurrent
 // index build's whole run included, so a migration's own run time spends none of it unless its
 // attempt times out. After a timed-out attempt the runner tries the step again only while what the
-// run has spent, plus the pause, fits within the budget, whatever the attempt's number. A step
-// begun with the budget spent no further than its end makes its first attempt; once the budget is
-// spent, a step's first lock timeout ends the start, a step begun with the budget spent past its
-// end makes no attempt and ends it too (errRunBudgetSpent), and the next start, or the next roll,
-// goes on from that step. Within an attempt, from its cut on (when it began plus what was left of
-// the budget then, budgetCut) and while the watch can read, the lock watch cancels only a wait of
-// the runner's backend that holds readers (cancelWaitQuery states the rule and its bound, and the
-// build case that keeps its own waits up to IndexBuildLockTimeout). Each lock wait is bounded by
+// run has spent, plus the pause, fits within the budget, whatever the attempt's number, and it
+// reads the budget again once the pause has run: a pause that wakes past the end of the budget
+// ends the step with its last error and starts no further attempt, while a next attempt due
+// exactly at the budget still runs. Once the budget is spent, the step's error ends the start, no
+// later step begins, and the next start, or the next roll, goes on from that step. Within an
+// attempt, from its cut on (when it began plus what was left of the budget then, budgetCut) and
+// while the watch can read, the lock watch cancels only a wait of the runner's backend that holds
+// readers (cancelWaitQuery states the rule and its bound, and the build case that keeps its own
+// waits up to IndexBuildLockTimeout). Each lock wait is bounded by
 // its lock_timeout, not the attempt: a read of a table that an earlier statement in the
 // transaction locked waits through the later statements' lock waits, their execution and the
 // commit or rollback too; and the runner applies its migrations before the server listens, so
@@ -522,42 +521,34 @@ const deadlineInterval = 100 * time.Millisecond
 // own.
 const deadlineCleanup = deadlineCancelTimeout + watchCloseTimeout + LockTimeout + diagnosisCleanupTimeout
 
-// errNegativeRetryBudget is what BeforeStep, and so RetryLockTimeouts and
-// RetryVersionTableLockTimeouts before their first attempt, refuse a Locking whose RetryBudget is
-// negative with, so the package's tests tell that refusal from an attempt's failure.
+// errNegativeRetryBudget is what RetryLockTimeouts and RetryVersionTableLockTimeouts, before their
+// first attempt, and BeforeStep refuse a Locking whose RetryBudget is negative with
+// (retryBudgetRefusal), so the package's tests tell that refusal from an attempt's failure.
 var errNegativeRetryBudget = errors.New("a Locking's RetryBudget is zero, for LockTimeoutRetryBudget, or positive")
 
-// errRunBudgetSpent is what BeforeStep returns for a step of a run (Locking.ForRun) begun once the
-// run had spent its retry budget past its end, in attempts that timed out and the pauses between
-// them, and so what RetryLockTimeouts and RetryVersionTableLockTimeouts return before any attempt,
-// so the package's tests tell that step from one whose attempts failed. Such a step's attempt
-// would begin past its cut, and could add its own waits on top of the cut's bound (a concurrent
-// build's each up to IndexBuildLockTimeout), so the run begins none: the start fails at that
-// step, and the next start goes on from it with a budget of its own.
-var errRunBudgetSpent = errors.New("the run's retry budget was spent before it began")
-
-// BeforeStep is what a runner calls before it begins a step of its run, what name, that neither
-// RetryLockTimeouts nor RetryVersionTableLockTimeouts begins for it, such as the broker's one
-// transaction of its pending migrations; those two call it before their first attempt. Where l is
-// a run's (ForRun) whose attempts that timed out, with the pauses between them, have spent more
-// than its budget, it returns errRunBudgetSpent, naming the step, what the run spent and the
-// budget, and the runner begins nothing and returns it, so the start fails at that step and the
-// next start runs it. A step begun with the budget spent exactly still begins, as triesAgain lets
-// an attempt due exactly at the budget run. Where it lets a step of a run begin, it sets that
-// step's cut: now plus what is left of the budget, from which the lock watch of an Exec or
-// ExecNonTransactional in the step cancels a wait that holds readers (budgetCut). Where l's
-// RetryBudget is negative, it returns errNegativeRetryBudget, whether or not l is a run's. Where l
-// is no run's, or the budget is not spent past its end, it returns nil.
-func (l Locking) BeforeStep(what, name string) error {
+// retryBudgetRefusal is the refusal of what name under l, errNegativeRetryBudget, where l's
+// RetryBudget is negative, and nil otherwise.
+func (l Locking) retryBudgetRefusal(what, name string) error {
 	if l.RetryBudget < 0 {
 		return fmt.Errorf("%s %s: %w; its RetryBudget is %v", what, name, errNegativeRetryBudget, l.RetryBudget)
 	}
-	if l.run == nil {
-		return nil
+	return nil
+}
+
+// BeforeStep is what a runner calls before it begins a step of its run, what name, that no retry
+// begins for it, such as the broker's one transaction of its pending migrations. Where l is a
+// run's (ForRun), it sets that step's cut: now plus what is left of the run's budget, from which
+// the lock watch of an Exec or ExecNonTransactional in the step cancels a wait that holds readers
+// (budgetCut). Without it the step would run under the cut of the run's last attempt, which can
+// lie minutes behind: an attempt that succeeds after a long wait spends nothing, but its cut stays
+// where the attempt began. Where l's RetryBudget is negative, it returns errNegativeRetryBudget,
+// whether or not l is a run's; otherwise it returns nil.
+func (l Locking) BeforeStep(what, name string) error {
+	if err := l.retryBudgetRefusal(what, name); err != nil {
+		return err
 	}
-	budget := l.retryBudget()
-	if spent := l.run.begin(l.clock().Now(), budget); spent > budget {
-		return fmt.Errorf("%s %s did not begin: %w (the run's attempts that timed out, with the pauses between them, spent %v of its retry budget of %v), so this start fails and the next start runs it", what, name, errRunBudgetSpent, spent.Round(time.Millisecond), budget)
+	if l.run != nil {
+		l.run.begin(l.clock().Now(), l.retryBudget())
 	}
 	return nil
 }
@@ -567,17 +558,17 @@ func (l Locking) retryBudget() time.Duration { return cmp.Or(l.RetryBudget, Lock
 
 // ForRun returns a copy of l that holds the state of one migration run, which every copy of it
 // shares: what the run has spent of l's retryBudget (3 min in production) across every step of
-// the run (RetryVersionTableLockTimeouts, each RetryLockTimeouts and BeforeStep), rather than a
-// budget for each step, and the cut of the attempt or step the run makes now, which its Exec and
-// ExecNonTransactional run under (budgetCut). A runner starts its run with it before its first
-// step and calls each step's retry, Exec and ExecNonTransactional on the copy or on copies of it.
-// Only the attempts that end in a lock timeout, with their diagnoses, and the pauses between
-// attempts spend the budget; an attempt that succeeds spends none, however long it ran. So a run
-// whose steps meet holders shares one budget across them all: no attempt starts once what the run
-// has spent, plus the pause before it, would pass the budget, and once the budget is spent, a
-// step's first lock timeout ends the start, and a step begun with the budget spent past its end
-// does not begin: its retry, or BeforeStep before a step no retry begins, returns
-// errRunBudgetSpent, so the start fails and the next start goes on from that step.
+// the run (RetryVersionTableLockTimeouts and each RetryLockTimeouts), rather than a budget for
+// each step, and the cut of the attempt or step the run makes now, which its Exec and
+// ExecNonTransactional run under (budgetCut; BeforeStep sets it for a step no retry begins). A
+// runner starts its run with it before its first step and calls each step's retry, BeforeStep,
+// Exec and ExecNonTransactional on the copy or on copies of it. Only the attempts that end in a
+// lock timeout, with their diagnoses, and the pauses between attempts spend the budget; an
+// attempt that succeeds spends none, however long it ran. So a run whose steps meet holders shares
+// one budget across them all: no attempt starts once what the run has spent, plus the pause
+// before it, would pass the budget, or once that pause has woken past its end; the step then
+// returns its last error, the start fails, no later step begins, and the next start goes on from
+// that step.
 // Within an attempt, from its cut on (when it began plus what was left of the budget then) and
 // while the watch can read, the lock watch of an Exec or ExecNonTransactional on the copy cancels
 // only a wait of the runner's backend that holds readers (cancelWaitQuery states the rule, its
@@ -609,13 +600,12 @@ func RetryLockTimeouts(ctx context.Context, migration string, attempt func(conte
 // RetryLockTimeouts runs attempt, which applies the migration named migration in a transaction of
 // its own, until it succeeds, fails with anything but a *LockTimeoutError, or has timed out with
 // what its budget has spent, plus the next pause, past l's RetryBudget (LockTimeoutRetryBudget in
-// production), whatever the attempt's number. The budget is l's run's (ForRun), or one of this
-// call's own where ForRun was not called, and only the attempts that time out, with their
-// diagnoses, and the pauses spend it, on l's Clock. It makes the first attempt whatever the
-// budget, unless l's run had spent its budget past its end when it was called, and then it makes
-// none and returns BeforeStep's errRunBudgetSpent, naming the migration, so the start fails and
-// the next start runs it. Once each attempt has returned, it runs the diagnosis of the holders
-// that the attempt's *LockTimeoutError holds (DiagnoseLockTimeout), after the attempt's
+// production), or with a pause that woke past it, whatever the attempt's number. The budget is
+// l's run's (ForRun), or one of this call's own where ForRun was not called, and only the
+// attempts that time out, with their diagnoses, and the pauses spend it, on l's Clock. It makes
+// the first attempt whatever the budget: a run whose budget is spent past its end has already
+// ended at the step that spent it. Once each attempt has returned, it runs the diagnosis of the
+// holders that the attempt's *LockTimeoutError holds (DiagnoseLockTimeout), after the attempt's
 // transaction has rolled back, its connection has been returned and any session-level lock
 // around it has been released. It logs each timed-out attempt at WARN with its number, what the
 // budget has spent, the budget and its error, which names the lock, the sessions holding it and
@@ -643,11 +633,11 @@ func RetryVersionTableLockTimeouts(ctx context.Context, table string, attempt fu
 // transaction of its own (the one-time ALTER TABLE that adds the identity columns, and the reads
 // around it), as RetryLockTimeouts runs a migration: again after the same pauses on l's Clock,
 // while it fails with a lock timeout (SQLSTATE 55P03) and what its budget has spent, plus the
-// next pause, fits within l's RetryBudget, and not at all where l's run had spent its budget past
-// its end when it was called (BeforeStep). A boot that starts while a pg_dump or a census holds a
-// lock on the table then waits the holder out, within the same budget a migration has, rather
-// than fail on its first wait. The last attempt's error comes back, wrapped with the number of
-// attempts, so a timeout that persists still reads as one and not as a refusal.
+// next pause, fits within l's RetryBudget, and no pause has woken past it. A boot that starts
+// while a pg_dump or a census holds a lock on the table then waits the holder out, within the
+// same budget a migration has, rather than fail on its first wait. The last attempt's error comes
+// back, wrapped with the number of attempts, so a timeout that persists still reads as one and not
+// as a refusal.
 func (l Locking) RetryVersionTableLockTimeouts(ctx context.Context, table string, attempt func(context.Context) error) error {
 	return l.retryLockTimeouts(ctx, "a runner's step on its version table", "table", table, func(err error) bool {
 		var lockTimeout *LockTimeoutError
@@ -666,15 +656,17 @@ func (l Locking) RetryVersionTableLockTimeouts(ctx context.Context, table string
 // moves the fake past each pause once it is armed rather than waiting it out, and the attempts'
 // own real time spends none of the budget. It gives up once what the budget has spent, plus the
 // next pause, would pass the budget, whatever the attempt's number (triesAgain); a next attempt
-// due exactly at the budget still runs. Each attempt begins by setting its cut (runBudget.begin):
-// when it began plus what was left of the budget then, from which the lock watch of a run's Exec
-// or ExecNonTransactional cancels a wait that holds readers. An attempt that its cut ended
+// due exactly at the budget still runs. It reads the budget again once each pause has run, the
+// pause's own time charged: a pause that woke past the end of the budget ends the step with its
+// last error and starts no further attempt, so the caller's start fails there and no later step
+// of the run begins. Each attempt begins by setting its cut (runBudget.begin): when it began plus
+// what was left of the budget then, from which the lock watch of a run's Exec or
+// ExecNonTransactional cancels a wait that holds readers. An attempt that its cut ended
 // (LockTimeoutError.RunDeadline) took the run to its budget or past it, so it is always the last.
 //
-// In a run (ForRun), a step begun with the budget spent past its end makes no attempt: it returns
-// BeforeStep's errRunBudgetSpent, naming what it would have run, what the run spent and the
-// budget, and the caller's start fails there. Each runner calls ForRun just before its run's first
-// step, so that step always makes its first attempt.
+// ForRun starts the run with none of its budget spent, and a run whose budget is spent past its
+// end has already ended at the step that spent it, so each step that begins makes its first
+// attempt. A negative RetryBudget is refused before the first attempt (retryBudgetRefusal).
 //
 // After each attempt it runs the diagnosis that the attempt's *LockTimeoutError holds
 // (DiagnoseLockTimeout), before the WARN that prints it. Each attempt its callers pass has rolled
@@ -689,9 +681,11 @@ func (l Locking) RetryVersionTableLockTimeouts(ctx context.Context, table string
 // (the first lock's, l's IndexBuildTimeout for a non-transactional migration's build or drop, or
 // else l's Timeout, Pin's, which a migration that sets its own lock_timeout replaces for its own
 // waits), or Pin's (l's timeoutSetting) for a version table step that Postgres cancelled with a
-// bare SQLSTATE 55P03; and, on every attempt but the last, the pause before the next.
+// bare SQLSTATE 55P03; and, on every attempt but the last, the pause before the next. Where a
+// pause wakes past the end of the budget, the WARN that ends the step comes after that pause and
+// names the attempt before it.
 func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, timedOut func(error) bool, attempt func(context.Context) error) error {
-	if err := l.BeforeStep(what, name); err != nil {
+	if err := l.retryBudgetRefusal(what, name); err != nil {
 		return err
 	}
 	c, budget := l.clock(), l.retryBudget()
@@ -714,24 +708,30 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 		if errors.As(err, &lockTimeout) {
 			bound = millisecondsSetting(lockTimeout.Timeout)
 		}
-		if !triesAgain(spent, pause, budget) {
-			slog.Warn("pgmigrate: "+what+" gave up waiting for a lock on its last attempt; the next pause would take the run's timed-out attempts and pauses past its retry budget, so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "reason", err.Error())
+		giveUp := func(why string) error {
+			slog.Warn("pgmigrate: "+what+" gave up waiting for a lock on its last attempt; "+why+", so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "reason", err.Error())
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)
+		}
+		if !triesAgain(spent, pause, budget) {
+			return giveUp("the next pause would take the run's timed-out attempts and pauses past its retry budget")
 		}
 		slog.Warn("pgmigrate: "+what+" gave up waiting for a lock; the runner tries it again, since the run's timed-out attempts and pauses, the next pause included, stay within its retry budget", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "pause", pause, "reason", err.Error())
 		paused := c.Now()
 		if c.Sleep(ctx, pause) != nil {
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)
 		}
-		run.spend(c.Now().Sub(paused))
+		if spent = run.spend(c.Now().Sub(paused)); !triesAgain(spent, 0, budget) {
+			return giveUp("the pause after it took the run's timed-out attempts and pauses past its retry budget")
+		}
 		pause = nextPause(pause)
 	}
 }
 
-// triesAgain is retryLockTimeouts' rule for a step whose attempt timed out once its run had spent
-// spent of its budget, that attempt and its diagnosis included: it tries again, after pause, only
-// while the pause too fits within budget, so a next attempt due exactly at the budget still runs.
-// AttemptsWithin counts by it too.
+// triesAgain is the rule for a step's next attempt once its run has spent spent of budget: it
+// runs, after pause, only while spent plus pause fits within budget, so a next attempt due exactly
+// at the budget still runs. retryLockTimeouts asks it after each timed-out attempt, with the next
+// pause, and again once that pause has run, with its time charged and no pause; AttemptsWithin
+// counts by it too.
 func triesAgain(spent, pause, budget time.Duration) bool { return spent+pause <= budget }
 
 // nextPause is the pause after pause between a step's timed-out attempts: twice it, at most
@@ -741,9 +741,8 @@ func nextPause(pause time.Duration) time.Duration { return min(2*pause, LockTime
 // AttemptsWithin is how many attempts RetryLockTimeouts makes at a step within
 // LockTimeoutRetryBudget, under its pauses (LockTimeoutRetryPause, doubling up to
 // LockTimeoutRetryPauseMax), when every attempt spends wait on the clock and then times out, for
-// a step begun with none of the budget spent: the first attempt, which a step begun with its
-// budget not spent past its end always makes, and one more after each pause while it would start
-// within the budget (triesAgain, the loop's own rule).
+// a step begun with none of the budget spent: the first attempt, which every step makes, and one
+// more after each pause while it would start within the budget (triesAgain, the loop's own rule).
 // That is 20 where each attempt gives up at once, 19 where each waits 500 ms and 14 where each
 // waits LockTimeout, the wait of a migration that sets no lock_timeout of its own. An attempt
 // spends more than its wait where the diagnosis of its holders takes time, so the runner makes at
@@ -1357,14 +1356,13 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 // EXCLUSIVE on a committed relation — keeps its own bound (lock_timeout, or
 // IndexBuildLockTimeout): past the cut a build that the cut does not cancel still makes each of
 // its remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to
-// IndexBuildLockTimeout (which the census already judges a build's holders against), and
-// Dispatch's 600 s progress deadline still fails a build that runs longer. That is only the build
-// running at the cut: where it then times out, it has spent the budget, so its step gives up and
-// the run begins no later step, and no later build adds waits of its own; where it succeeds, it
-// spent none, and the run goes on. The read and the cancel are one statement, so the cancel goes
-// only to a backend that pg_locks shows in one of those two states as the statement reads it,
-// never to one whose wait has already ended, and only to the runner's own backend, never to
-// another session.
+// IndexBuildLockTimeout (which the census already judges a build's holders against). That is only
+// the build running at the cut: where it then times out, it has spent the budget, so its step
+// gives up and the run begins no later step, and no later build adds waits of its own; where it
+// succeeds, it spent none, and the run goes on. The read and the cancel are one statement, so the
+// cancel goes only to a backend that pg_locks shows in one of those two states as the statement
+// reads it, never to one whose wait has already ended, and only to the runner's own backend,
+// never to another session.
 // The watch signs in as the migration's connection does, so its role may signal that backend.
 //
 // The second arm joins the held lock to pg_class. Postgres takes ACCESS EXCLUSIVE on a relation

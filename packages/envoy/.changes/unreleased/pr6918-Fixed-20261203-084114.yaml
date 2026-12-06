@@ -4,15 +4,18 @@ body: |-
   waits timed out, and neither Dispatch's nor the broker's runner gives up on its step on the
   version table after three (the broker runs its migrations once, in one transaction, and retries
   only its version-table step). One migration run shares one three-minute retry budget across all
-  its steps (`pgmigrate.LockTimeoutRetryBudget`, `pgmigrate.Locking.ForRun`), and only the time
-  the run spends waiting for locks and pausing spends it: each attempt that ends in a lock timeout
-  spends the time it took, the diagnosis of its holders included, and each pause between attempts
-  spends its own. An attempt that succeeds spends none of it, however long it runs, a concurrent
-  index build's whole run included. The runner tries a step again only while what the run has
-  spent, plus the next pause, fits within the budget, with pauses doubling from 2 s up to 10 s;
-  once the budget is spent, a step's first lock timeout ends the start, a step begun with the
-  budget spent past its end (the broker's migration transaction among them) makes no attempt and
-  ends the start too (`pgmigrate.Locking.BeforeStep`), and the next start goes on from there.
+  its steps (`pgmigrate.LockTimeoutRetryBudget`, `pgmigrate.Locking.ForRun`), and only its
+  attempts that end in a lock timeout, and the pauses between attempts, spend it: each such
+  attempt spends the time it took, its statements and the diagnosis of its holders included, and
+  each pause spends its own. An attempt that succeeds spends none of it, however long it runs, a
+  concurrent index build's whole run included. The runner tries a step again only while what the
+  run has spent, plus the next pause, fits within the budget, with pauses doubling from 2 s up to
+  10 s, and it reads the budget again after each pause, with the pause's real time charged: a
+  pause that wakes past the end of the budget ends the step with its last lock timeout and starts
+  no further attempt, while a next attempt due exactly at the budget still runs. Once the budget is
+  spent, the step's lock timeout ends the start, so no later step (the broker's migration
+  transaction among them) begins, and the next start goes on from there. The broker's migration
+  transaction gets a cut of its own as it begins (`pgmigrate.Locking.BeforeStep`).
   Within each attempt, from its cut on (when it began plus what was left of the budget then), the
   lock watch reads every 100 ms at most and cancels the runner's own backend only while it waits
   for ACCESS EXCLUSIVE on a relation, or for any lock while it holds a granted ACCESS EXCLUSIVE on

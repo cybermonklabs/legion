@@ -444,24 +444,7 @@ func TestAttemptsWithinCountsTheAttemptsOfARetryThatAlwaysTimesOut(t *testing.T)
 					return timedOut
 				})
 			}()
-			// Between two attempts the retry's one timer on the fake is its pause; the test moves the
-			// fake to it, and the next attempt runs.
-			var err error
-			for returned := false; !returned; {
-				armed := testwait.Until(t, "the retry to arm its next pause or to return", func() ([]time.Time, bool) {
-					select {
-					case err = <-done:
-						returned = true
-						return nil, true
-					default:
-					}
-					armed := fake.Armed()
-					return armed, len(armed) > 0
-				})
-				if !returned {
-					fake.Set(armed[0])
-				}
-			}
+			_, err := driveRetry(t, fake, done)
 			if got, want := int(attempts.Load()), AttemptsWithin(row.wait); got != want {
 				t.Errorf("RetryLockTimeouts made %d attempts that each waited %v, want AttemptsWithin's %d", got, row.wait, want)
 			}
@@ -482,14 +465,17 @@ func TestAttemptsWithinCountsTheAttemptsOfARetryThatAlwaysTimesOut(t *testing.T)
 // makes three attempts, with pauses of 2 s and 4 s. After step 1's pauses of 2 s, 4 s, 8 s and
 // 10 s, which spend the budget exactly, step 2 makes its first attempt alone, as a next attempt
 // due exactly at the budget still runs. Where step 1's last pause wakes a second late, as a pause
-// on the wall clock wakes after its moment, that pause spends the second too, and the budget is
-// spent past its end: step 2 calls no attempt and fails with errRunBudgetSpent, naming its
-// migration, what the run spent and the budget, so the start fails and the next start applies
-// it. Where step 1's one attempt succeeds after 10 min on the clock, as a long index build does,
-// it spends nothing, and step 2 makes the five attempts of a whole budget, with pauses of 2 s,
-// 4 s, 8 s and 10 s; a budget that counted the time since the run began fails that row, since
-// step 2 would then make none. The control is the late wake's two steps under a budget for each
-// step, a Locking without ForRun: the second step then makes five attempts too.
+// on the wall clock wakes after its moment, that pause spends the second too and takes the run
+// past the end of its budget: step 1 returns its fourth attempt's lock timeout, after 4 attempts,
+// and makes no fifth, so the start fails there and no step 2 begins. Where step 1's one attempt
+// succeeds after 10 min on the clock, as a long index build does, it spends nothing, and step 2
+// makes the five attempts of a whole budget, with pauses of 2 s, 4 s, 8 s and 10 s; a budget that
+// counted the time since the run began fails that row, since step 2 would then make none. The
+// last row is the exact budget's two steps under a budget for each step, a Locking without ForRun:
+// the second step then makes five attempts.
+//
+// Control: let the retry start one more attempt after a pause that woke past the end of the
+// budget, and the late wake's row fails, since step 1's fifth attempt then runs and succeeds.
 func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 	t.Parallel()
 	spent := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}
@@ -497,22 +483,26 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 		name string
 		// forRun says the Locking runs one budget for both steps (ForRun).
 		forRun bool
-		// step1Pauses are the pauses step 1 arms before its last attempt, which succeeds;
-		// step1LateWake is how long past its moment the test wakes step 1's last pause; and
-		// step1Last is how long that last attempt takes on the clock.
+		// step1Pauses are the pauses step 1 arms after its timed-out attempts, before the attempt
+		// that succeeds where step 1 makes it; step1LateWake is how long past its moment the test
+		// wakes step 1's last pause; and step1Last is how long that succeeding attempt takes on
+		// the clock.
 		step1Pauses   []time.Duration
 		step1LateWake time.Duration
 		step1Last     time.Duration
+		// step1GivesUp says step 1's last pause takes the run past the end of its budget, so
+		// step 1 returns its last lock timeout and no step 2 begins.
+		step1GivesUp bool
 		// step2Attempts are the attempts step 2 makes, and step2Pauses the pauses it arms
 		// between them.
 		step2Attempts int
 		step2Pauses   []time.Duration
 	}{
-		{"a step begun with the budget not yet spent", true, spent[:3], 0, 0, 3, []time.Duration{2 * time.Second, 4 * time.Second}},
-		{"a step begun with the budget spent exactly", true, spent, 0, 0, 1, nil},
-		{"a step begun with the budget spent past its end", true, spent, time.Second, 0, 0, nil},
-		{"a step after a long successful step", true, nil, 0, 10 * time.Minute, 5, spent},
-		{"control: a budget for each step", false, spent, time.Second, 0, 5, spent},
+		{"a step begun with the budget not yet spent", true, spent[:3], 0, 0, false, 3, []time.Duration{2 * time.Second, 4 * time.Second}},
+		{"a step begun with the budget spent exactly", true, spent, 0, 0, false, 1, nil},
+		{"a step whose last pause wakes past the end of the budget", true, spent, time.Second, 0, true, 0, nil},
+		{"a step after a long successful step", true, nil, 0, 10 * time.Minute, false, 5, spent},
+		{"control of the budget spent exactly: a budget for each step", false, spent, 0, 0, false, 5, spent},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -525,8 +515,8 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 			pgTimeout := &pgconn.PgError{Code: lockNotAvailable}
 			lockTimeout := &LockTimeoutError{Migration: "0002_held.up.sql", Timeout: LockTimeout, Err: pgTimeout}
 
-			// Step 1 times out after each of its pauses, then succeeds on its last attempt, which
-			// moves the fake by step1Last.
+			// Step 1 times out on each attempt before a pause, then succeeds on the attempt after
+			// its last pause, where it makes one, which moves the fake by step1Last.
 			var step1Attempts atomic.Int32
 			step1Done := make(chan error, 1)
 			go func() {
@@ -547,6 +537,16 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 				}
 				fake.Set(due)
 				at = due
+			}
+			if row.step1GivesUp {
+				err := testwait.Receive(t, "step 1 to give up after its last pause", step1Done)
+				want := len(row.step1Pauses)
+				var pgErr *pgconn.PgError
+				if got := int(step1Attempts.Load()); got != want || err == nil || !strings.HasPrefix(err.Error(), "after "+attemptsMade(want)+": ") || !errors.As(err, &pgErr) || pgErr != pgTimeout {
+					t.Errorf("step 1 made %d attempts and returned %v, want %d attempts and its last lock timeout after %s", got, err, want, attemptsMade(want))
+				}
+				t.Logf("step 1 returned: %v", err)
+				return
 			}
 			if err := testwait.Receive(t, "step 1 to succeed once the holder ends", step1Done); err != nil {
 				t.Fatalf("step 1 returned %v, want nil", err)
@@ -592,14 +592,6 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 			if got := step2Attempts.Load(); got != int32(row.step2Attempts) || !slices.Equal(step2Pauses, row.step2Pauses) {
 				t.Errorf("step 2 ran %d attempts with pauses %v, want %d with pauses %v", got, step2Pauses, row.step2Attempts, row.step2Pauses)
 			}
-			if row.step2Attempts == 0 {
-				wantSpent := fmt.Sprintf("spent %v of its retry budget of %v", at.Sub(start), run.RetryBudget)
-				if !errors.Is(step2Err, errRunBudgetSpent) || !strings.Contains(step2Err.Error(), "0002_held.up.sql") || !strings.Contains(step2Err.Error(), wantSpent) {
-					t.Errorf("step 2 returned %v, want errRunBudgetSpent naming 0002_held.up.sql and saying %q", step2Err, wantSpent)
-				}
-				t.Logf("step 2 returned: %v", step2Err)
-				return
-			}
 			if prefix := "after " + attemptsMade(row.step2Attempts) + ": "; step2Err == nil || !strings.HasPrefix(step2Err.Error(), prefix) {
 				t.Errorf("step 2 returned %v, want an error starting %q", step2Err, prefix)
 			}
@@ -608,6 +600,45 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 				t.Errorf("step 2 returned %v, in which errors.As does not find %v", step2Err, lockTimeout)
 			}
 		})
+	}
+}
+
+// A timed-out attempt spends the run's budget from its start to the end of the diagnosis of its
+// holders (DiagnoseLockTimeout), which the retry runs once the attempt has returned. Here every
+// attempt of a run's step times out at once and its diagnosis takes 3 s on the Locking's fake
+// clock, under a budget of 24 s: by the end of each diagnosis the run has spent 3 s, 8 s, 15 s and
+// 26 s, the pauses of 2 s, 4 s and 8 s between them included, so the step makes four attempts and
+// the run has spent 26 s when it returns. A retry that left the diagnoses out of what the run
+// spent would make a fifth attempt, after a pause of 10 s, and return with exactly 24 s spent.
+func TestATimedOutAttemptsDiagnosisSpendsTheRunsBudget(t *testing.T) {
+	t.Parallel()
+	const diagnosis = 3 * time.Second
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	run := Locking{RetryBudget: 24 * time.Second, Clock: fake}.ForRun()
+	var attempts atomic.Int32
+	done := make(chan error, 1)
+	go func() {
+		done <- run.RetryLockTimeouts(context.Background(), "0001_held.up.sql", func(context.Context) error {
+			attempts.Add(1)
+			// Each attempt returns an error of its own: DiagnoseLockTimeout runs a diagnosis once.
+			return &LockTimeoutError{Migration: "0001_held.up.sql", Timeout: LockTimeout, Err: &pgconn.PgError{Code: lockNotAvailable},
+				diagnose: func(context.Context) []string {
+					fake.Advance(diagnosis)
+					return []string{"diagnosis of the holder"}
+				}}
+		})
+	}()
+	// The retry arms each pause once the attempt's diagnosis has moved the fake.
+	pauses, err := driveRetry(t, fake, done)
+	if want := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}; attempts.Load() != 4 || !slices.Equal(pauses, want) {
+		t.Errorf("the step made %d attempts with pauses %v, want 4 with pauses %v", attempts.Load(), pauses, want)
+	}
+	var timedOut *LockTimeoutError
+	if !errors.As(err, &timedOut) || !strings.HasPrefix(err.Error(), "after "+attemptsMade(4)+": ") || !slices.Equal(timedOut.Diagnoses, []string{"diagnosis of the holder"}) {
+		t.Errorf("the step returned %v, want the fourth attempt's *LockTimeoutError, after 4 attempts, with its diagnosis", err)
+	}
+	if got := run.run.spent; got != 26*time.Second {
+		t.Errorf("the run spent %v, want 26s: four diagnoses of 3 s and the pauses of 2 s, 4 s and 8 s", got)
 	}
 }
 
@@ -667,6 +698,31 @@ func awaitRetryPause(t *testing.T, fake *clocktest.Fake, done <-chan error, what
 		armed := fake.Armed()
 		return armed, slices.ContainsFunc(armed, at.Equal)
 	})
+}
+
+// driveRetry moves fake to each pause that a retry, run on a goroutine whose result done carries,
+// arms between two attempts, until the retry returns: between two attempts the retry's one timer
+// on the fake is its pause, and the next attempt runs once the fake reaches it. It answers each
+// pause's length, read as the fake stood when the pause was armed, and what the retry returned.
+func driveRetry(t *testing.T, fake *clocktest.Fake, done <-chan error) (pauses []time.Duration, err error) {
+	t.Helper()
+	for returned := false; !returned; {
+		armed := testwait.Until(t, "the retry to arm its next pause or to return", func() ([]time.Time, bool) {
+			select {
+			case err = <-done:
+				returned = true
+				return nil, true
+			default:
+			}
+			armed := fake.Armed()
+			return armed, len(armed) > 0
+		})
+		if !returned {
+			pauses = append(pauses, armed[0].Sub(fake.Now()))
+			fake.Set(armed[0])
+		}
+	}
+	return pauses, err
 }
 
 // A Locking's Timeout is the lock_timeout Postgres runs a transactional migration under, and its

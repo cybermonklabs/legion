@@ -562,9 +562,9 @@ func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migra
 // ExecNonTransactional cancels, from the attempt's cut on (once the attempt would take the run
 // past its retry budget), only a wait that holds readers (a wait for ACCESS EXCLUSIVE on a
 // relation, or for any lock while it holds a granted ACCESS EXCLUSIVE on a committed relation);
-// every other wait keeps its own lock_timeout. A migration begun once the run's timed-out
-// attempts and pauses have spent the budget past its end makes no attempt, and its error fails
-// the boot, so the next boot applies it.
+// every other wait keeps its own lock_timeout. Where a pause between its attempts wakes past the
+// end of the run's budget, it makes no further attempt and returns its last lock timeout, which
+// fails the boot before any later migration begins, so the next boot applies it.
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
 	return locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 		return s.applyMigrationOnce(ctx, locking, migrations, migration)

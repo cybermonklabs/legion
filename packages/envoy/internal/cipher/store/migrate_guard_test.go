@@ -486,20 +486,21 @@ func TestAGuardRowsLockWaitHoldsUpNoOtherBrokersMigration(t *testing.T) {
 	})
 }
 
-// A broker run begins its one transaction of the pending migrations only while the run's retry
-// budget is not spent past its end (pgmigrate.Locking.BeforeStep), and only the attempts of its
-// step on broker_schema_migrations that time out, with the pauses between them, spend it.
+// A broker run's step on broker_schema_migrations spends the run's retry budget only in its
+// attempts that time out and the pauses between them, a pause that wakes past the end of the
+// budget ends that step with its last error, so migrate begins no migration transaction, and the
+// migration transaction, which no retry begins, is cut at what is left of the budget when it
+// begins (pgmigrate.Locking.BeforeStep).
 //
 // In the first row a holder takes ACCESS EXCLUSIVE on an earlier runner's
 // broker_schema_migrations, so the step's ALTER TABLE times out at the Store's 100 ms
 // lock_timeout. The test moves the Store's fake clock past the pause of 2 s after the first
 // attempt, ends the holder once the second attempt has timed out too, and wakes the pause of 4 s
 // after it a second late, as a pause on the wall clock wakes after its moment. The pauses then
-// spent 7 s of the budget of 6 s, past its end, so once the third attempt has committed the step,
-// migrate begins no migration transaction, applies nothing, and fails saying the budget was spent
-// before that transaction began, with what the run spent and the budget, so the next start
-// applies the migrations: the set's table does not exist, and broker_schema_migrations records
-// nothing.
+// spent 7 s of the budget of 6 s, past its end, so the step makes no third attempt: migrate
+// returns its second attempt's lock timeout (SQLSTATE 55P03), after 2 attempts, and the next start
+// applies the migrations. The table still lacks the identity columns the ALTER adds, the set's
+// table does not exist, and broker_schema_migrations records nothing.
 //
 // In the second row a holder takes the broker's migration lock (holdMigrationLock), which the step
 // waits for without bound; once the step waits behind it, the test moves the fake clock ten
@@ -507,12 +508,25 @@ func TestAGuardRowsLockWaitHoldsUpNoOtherBrokersMigration(t *testing.T) {
 // none of the budget, however long it waited, so the migration transaction runs: migrate returns
 // nil and both tables exist. A budget that counted the time since the run began fails that row.
 //
-// Control: remove the BeforeStep call from migrate, and the first row's migration transaction
-// runs: migrate returns nil and the set's table exists.
-func TestMigrateBeginsNoMigrationTransactionOnceTheRunsBudgetIsSpent(t *testing.T) {
+// The third row begins as the second, and a reader holds ACCESS SHARE on a table pre, which the
+// set's one migration alters. The migration's ALTER, under a lock_timeout of 5 s, waits behind
+// the reader; once it does, the test moves the fake clock a second on, which fires the lock
+// watch's next reading, waits for that reading to return (the watch arms its next tick only
+// then), and ends the reader, and the ALTER applies: migrate returns nil and pre has its new
+// column. The migration transaction's cut is what is left of the budget when it begins, 6 s after
+// the ten minutes, so the watch leaves the wait alone.
+//
+// Controls: let the retry start one more attempt after a pause that woke past the end of the
+// budget, and the first row fails: the third attempt, the holder gone, adds the identity columns
+// and commits, and the migration transaction then runs, so migrate returns nil and the set's
+// table exists. Remove the BeforeStep call from migrate, and the third row fails: the transaction
+// then runs under the cut of the version-table step's attempt, ten minutes behind, and the
+// watch's reading cancels the ALTER's wait, so migrate returns the *pgmigrate.LockTimeoutError of
+// that cut.
+func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *testing.T) {
 	const budget = 6 * time.Second
 	set := fstest.MapFS{"migrations/0001_past_budget.up.sql": {Data: []byte("create table past_budget (id integer)")}}
-	t.Run("a version-table step whose timed-out attempts and pauses spent the budget past its end", func(t *testing.T) {
+	t.Run("a version-table step whose pause wakes past the end of the budget", func(t *testing.T) {
 		ctx := context.Background()
 		s := emptySchemaStore(t)
 		fake := clocktest.New(time.Unix(0, 0).UTC())
@@ -545,18 +559,21 @@ func TestMigrateBeginsNoMigrationTransactionOnceTheRunsBudgetIsSpent(t *testing.
 			t.Fatalf("end the holder's transaction: %v", err)
 		}
 		fake.Set(start.Add(7 * time.Second))
-		err = testwait.Receive(t, "migrate to return once its third attempt at the version table committed", done)
+		err = testwait.Receive(t, "migrate to return once the pause after its second attempt woke past the budget", done)
 		t.Logf("migrate returned: %v", err)
-		for _, want := range []string{
-			"the transaction that applies the migrations not recorded in broker_schema_migrations did not begin: the run's retry budget was spent before it began",
-			"spent 7s of its retry budget of 6s",
-		} {
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("migrate returned %v, want an error saying %q", err, want)
-			}
+		var pgErr *pgconn.PgError
+		if err == nil || !strings.HasPrefix(err.Error(), "after 2 attempts: ") || !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+			t.Errorf("migrate returned %v, want the second attempt's lock timeout (SQLSTATE 55P03), after 2 attempts", err)
+		}
+		columns, err := pgmigrate.VersionTableColumns(ctx, s.Pool, versionTable)
+		if err != nil {
+			t.Fatalf("read broker_schema_migrations' columns: %v", err)
+		}
+		if columns["checksum"] != "" {
+			t.Error("broker_schema_migrations has the identity columns, want none: the step made a third attempt after its pause woke past the budget")
 		}
 		if left := existingTables(t, s, "past_budget"); len(left) != 0 {
-			t.Errorf("migrate left %v, want no table of the set: its migration transaction began once the run's budget was spent", left)
+			t.Errorf("migrate left %v, want no table of the set: it began a migration transaction after the run's budget was spent", left)
 		}
 		var recorded int
 		if err := s.Pool.QueryRow(ctx, "select count(*) from broker_schema_migrations").Scan(&recorded); err != nil {
@@ -596,6 +613,87 @@ func TestMigrateBeginsNoMigrationTransactionOnceTheRunsBudgetIsSpent(t *testing.
 		}
 		if left := existingTables(t, s, "broker_schema_migrations", "past_budget"); len(left) != 2 {
 			t.Errorf("migrate left %v, want both tables: the run's budget was not spent", left)
+		}
+	})
+	t.Run("a migration transaction begun after a long successful version-table step, whose wait behind a reader ends within the budget", func(t *testing.T) {
+		ctx := context.Background()
+		s := emptySchemaStore(t)
+		fake := clocktest.New(time.Unix(0, 0).UTC())
+		s.locking = pgmigrate.Locking{Timeout: 5 * time.Second, RetryBudget: budget, Clock: fake}
+		if _, err := s.Pool.Exec(ctx, "create table pre (id integer)"); err != nil {
+			t.Fatalf("create the table the migration alters: %v", err)
+		}
+		readerConn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatalf("connect the reader: %v", err)
+		}
+		t.Cleanup(func() { readerConn.Close(context.Background()) })
+		reader, err := readerConn.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the reader's transaction: %v", err)
+		}
+		defer reader.Rollback(ctx)
+		if _, err := reader.Exec(ctx, "select count(*) from pre"); err != nil {
+			t.Fatalf("read pre: %v", err)
+		}
+		held, holderPID := holdMigrationLock(t, s.Pool.Config().ConnConfig)
+		defer held.Rollback(ctx)
+		alter := fstest.MapFS{"migrations/0001_pre_c.up.sql": {Data: []byte("alter table pre add column c integer")}}
+		done := make(chan error, 1)
+		go func() { done <- s.migrate(ctx, alter) }()
+		// waitsBehind waits until a backend waits behind pid's: the version-table step behind the
+		// migration lock's holder, then the migration's ALTER behind the reader.
+		waitsBehind := func(what string, pid uint32) {
+			testwait.Until(t, what, func() (bool, bool) {
+				select {
+				case err := <-done:
+					t.Fatalf("migrate returned before %s: %v", what, err)
+				default:
+				}
+				var waits bool
+				if err := s.Pool.QueryRow(ctx, "select exists (select from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))", int32(pid)).Scan(&waits); err != nil {
+					t.Fatalf("read the backends waiting behind pid %d: %v", pid, err)
+				}
+				return waits, waits
+			})
+		}
+		waitsBehind("the version-table step to wait behind the migration lock's holder", holderPID)
+		fake.Advance(10 * time.Minute)
+		if err := held.Rollback(ctx); err != nil {
+			t.Fatalf("end the migration lock's holder: %v", err)
+		}
+		waitsBehind("the migration's ALTER to wait behind the reader", readerConn.PgConn().PID())
+		// The move fires the lock watch's next reading. The watch arms its next tick, at most
+		// 200 ms on, only once that reading has returned, so the reader ends only after the watch
+		// has read the ALTER's wait.
+		moved := fake.Now().Add(time.Second)
+		fake.Set(moved)
+		testwait.Until(t, "the lock watch's reading after the move to return, or migrate", func() (bool, bool) {
+			select {
+			case err := <-done:
+				done <- err
+				return true, true
+			default:
+			}
+			for _, at := range fake.Armed() {
+				if at.After(moved) && !at.After(moved.Add(200*time.Millisecond)) {
+					return true, true
+				}
+			}
+			return false, false
+		})
+		if err := reader.Rollback(ctx); err != nil {
+			t.Fatalf("end the reader's transaction: %v", err)
+		}
+		if err := testwait.Receive(t, "migrate to return once the reader ended", done); err != nil {
+			t.Fatalf("migrate returned %v, want nil: the migration transaction's cut is 6 s after it began, and the ALTER's wait ended within it", err)
+		}
+		columns, err := pgmigrate.VersionTableColumns(ctx, s.Pool, "pre")
+		if err != nil {
+			t.Fatalf("read pre's columns: %v", err)
+		}
+		if columns["c"] == "" {
+			t.Errorf("pre has the columns %v, want c: the migration applied", columns)
 		}
 	})
 }
