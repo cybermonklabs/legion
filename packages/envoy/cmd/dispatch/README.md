@@ -952,7 +952,12 @@ It is the input of one build: the commit the image build stamps (`buildversion.C
 While replicas of two releases share the lease, a pass of one release after a pass of the other judges again.
 A conflict answer of another method than this build's (`conflicts.MethodVersion`) is no answer, and before a repository's first complete read, which gives the base, the worker is asked nothing.
 
-A pull request waits only while its merge would add a conflict to a ready pull request of higher delivery rank: its issue's resolved priority, then its board rank within one project; two issues of one priority in two projects rank equal, and a pull request with no issue ranks lowest.
+A pull request waits while its merge would add a conflict to a ready pull request of higher delivery rank: its issue's resolved priority, then its board rank within one project; two issues of one priority in two projects rank equal, and a pull request with no issue ranks lowest.
+A pull request that is not in the merge queue also waits while its merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until that entry leaves the queue, and the check names that entry as the holder: the queue lands the entry first, so the pull request could not merge before it, and GitHub would only take it out of the queue later for the conflict.
+The window asks the worker that question, at any rank, of each queue entry and of each pull request whose queue place it has not read, where that pull request may land on the default branch: its trunk is the default branch or was not read.
+The queue read records the head it found each entry at, and where that head differs from the pull request's head and is not the head of the asking pull request or of the layer asked about, the window asks about both heads.
+A conflict with either, or a question with no answer, about such a pull request whose queue place was not read gives no new success.
+An entry with no head commit that may land on the default branch gives no new success to any pull request outside its stack.
 A head that several pull requests share is judged at its highest-ranked ready pull request.
 If ready pull requests tie at the top, the head is held only when every tied pull request is held.
 If a pull request at that head is already in the queue, the check stays successful until it leaves the queue.
@@ -977,7 +982,7 @@ Every verdict is `completed`:
 | Held | failure | `Held by #<q>[, #<q2>...]` |
 | Not judged | failure | `Not judged: <the first fact not read>` |
 
-A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), or GitHub itself, and none of them justifies a new success.
+A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), or GitHub itself, and none of them justifies a new success.
 A stale stack says `the stack of #<n>, not up to date`.
 The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>` or `queued`), and a held line names each holder, its rank, its readiness and the files git names; it holds 60,000 bytes at most.
 

@@ -71,6 +71,17 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if notice := pr.ConflictNotice; notice != nil && (notice.Head != pr.HeadSHA || (recorded != nil && recorded.HeadSHA != pr.HeadSHA)) {
 		pr.ConflictNotice = nil
 	}
+	if recorded == nil || recorded.Number != pr.Number {
+		issue, err := e.store.Issue(ctx, tx, pr.Issue)
+		if err != nil {
+			return err
+		}
+		if issue != nil && issue.SlotBinding != nil && issue.SlotBinding.PullRequest != pr.Number {
+			if err := e.endSlotBinding(ctx, tx, issue); err != nil {
+				return err
+			}
+		}
+	}
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
@@ -897,6 +908,13 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 	row, ok := w.row(s.issue.Phase, TriggerPullRequestMerged, record.TaskPlace{}, Snapshot{Phase: s.issue.Phase, CloseWaits: !view.wait.Done()})
 	if !ok {
 		return nil
+	}
+	// The move out of merging ends the slot binding of its approval (enterVerifying ends it on the
+	// table's move, and leave on a move to done): verifying holds no slot (record.MainRule), and a
+	// binding left live there would mark a start in retro, an implementer's phase while the issue
+	// waits (phase.RoleFor), for a slot no pass gives.
+	if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
+		return err
 	}
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
