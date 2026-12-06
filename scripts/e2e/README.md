@@ -1177,7 +1177,7 @@ Dispatch's live view shows a real Oh My Pi session's current model and thinking 
 The stack is real: Oh My Pi with this checkout's Envoy plugin, an Envoy listener, NATS, Postgres, Dispatch built from the checkout, and its page driven in Chromium.
 The rig never takes the page as its own oracle.
 Each value the header shows is compared with what the session reports without the page:
-RPC `get_state` (the model) and `get_available_models`, the `Thinking:` and `Available:` lines an `/effort` prompt prints (RPC `command_output`), the session file's `model_change`, `thinking_level_change`, card and user-message entries, and Dispatch's stored messages, read with the person's header.
+RPC `get_state` (the model) and `get_available_models`, the `Thinking:` and `Available:` lines an `/effort` prompt prints (RPC `command_output`), the session file's `model_change`, `thinking_level_change`, `model-cooldown`, `entry_patch`, card and user-message entries, and Dispatch's stored messages, read with the person's header.
 
 ```bash
 LEGION_TEST_PG_DSN='postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable' \
@@ -1426,8 +1426,8 @@ Each item below names a check, then what it holds.
 - `fallback`
 
   a pick of `rig-broken/broken-model`, then a composer prompt.
-  That request fails, and the session file gains a `model_change` with role `fallback` to the first model.
-  The header shows the first model within 20 s of that entry, with no further user message.
+  That request fails, and the session file gains a `model-cooldown` for `rig-broken/broken-model` and a `retryRecovery` naming the first model, which serves the retry.
+  The header shows the first model within 20 s of the `model-cooldown` entry, with no further user message.
   The check prints how each request of the run ended, including the retry on the fallback model
 
 - `attribution`
