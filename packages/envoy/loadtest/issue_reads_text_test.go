@@ -234,3 +234,61 @@ func TestAnAskBlockOffersItsGroupsOptionsMultipleAndUrgency(t *testing.T) {
 		})
 	}
 }
+
+// TestManyAskBlocksOfManyOptionsFitTheirDocument holds structuredMarkdown to a document whose ask
+// blocks offer their census groups' options: PRJQ-1's doc-6 of rehearsal 10, 47 blocks in 21,702
+// bytes, 22 of them ask blocks of two to eight options, its largest block a table of 930 bytes.
+// The writes refused it ("the 47 blocks recorded take more than 21702 bytes as this build renders
+// them") while blockOverhead's guess for an ask block left out its attributes and its options:
+// the rendering then came out about 2,000 bytes over, and the whole difference was taken from the
+// largest block, which holds 930. Its negative control is that guess: with it the call refuses.
+func TestManyAskBlocksOfManyOptionsFitTheirDocument(t *testing.T) {
+	t.Parallel()
+	type row struct {
+		kind        string
+		bytes, rows int
+		options     int
+		multiple    bool
+		urgency     string
+	}
+	rows := []row{
+		{"paragraph", 300, 0, 0, false, ""}, {"blockquote", 321, 0, 0, false, ""}, {"heading", 27, 0, 0, false, ""},
+		{"paragraph", 319, 0, 0, false, ""}, {"ask", 726, 0, 3, false, "med"}, {"heading", 16, 0, 0, false, ""},
+		{"paragraph", 322, 0, 0, false, ""}, {"ask", 619, 0, 3, false, "med"}, {"ask", 583, 0, 4, false, "med"},
+		{"ask", 780, 0, 4, false, "med"}, {"heading", 27, 0, 0, false, ""}, {"paragraph", 166, 0, 0, false, ""},
+		{"ask", 705, 0, 2, false, "med"}, {"ask", 705, 0, 2, false, "med"}, {"heading", 31, 0, 0, false, ""},
+		{"paragraph", 237, 0, 0, false, ""}, {"ask", 844, 0, 2, false, "med"}, {"heading", 25, 0, 0, false, ""},
+		{"paragraph", 244, 0, 0, false, ""}, {"ask", 572, 0, 3, false, "med"}, {"ask", 464, 0, 3, false, "med"},
+		{"ask", 653, 0, 3, false, "med"}, {"ask", 1128, 0, 3, false, "med"}, {"ask", 886, 0, 3, true, "med"},
+		{"heading", 30, 0, 0, false, ""}, {"paragraph", 270, 0, 0, false, ""}, {"ask", 876, 0, 4, true, "med"},
+		{"heading", 32, 0, 0, false, ""}, {"paragraph", 205, 0, 0, false, ""}, {"ask", 913, 0, 4, true, "med"},
+		{"ask", 856, 0, 5, true, "med"}, {"heading", 26, 0, 0, false, ""}, {"paragraph", 78, 0, 0, false, ""},
+		{"ask", 628, 0, 6, true, "med"}, {"paragraph", 178, 0, 0, false, ""}, {"ask", 736, 0, 6, true, "med"},
+		{"heading", 15, 0, 0, false, ""}, {"paragraph", 327, 0, 0, false, ""}, {"table", 930, 21, 0, false, ""},
+		{"paragraph", 203, 0, 0, false, ""}, {"ask", 878, 0, 8, true, "med"}, {"heading", 12, 0, 0, false, ""},
+		{"paragraph", 560, 0, 0, false, ""}, {"ask", 442, 0, 2, false, "med"}, {"ask", 528, 0, 3, false, "med"},
+		{"ask", 586, 0, 3, false, "med"}, {"ask", 1693, 0, 5, false, "med"},
+	}
+	blocks := make([]writesBlock, len(rows))
+	offered := 0
+	for index, r := range rows {
+		blocks[index] = writesBlock{Type: r.kind, Bytes: r.bytes, Rows: r.rows}
+		if r.kind == "ask" {
+			blocks[index].Ask = &askOffer{Options: r.options, Multiple: r.multiple, Urgency: r.urgency}
+			offered += r.options
+		}
+	}
+	text, err := structuredMarkdown("PRJQ-1/doc-6", 21702, blocks, typedIDs("t"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(text) != 21702 {
+		t.Errorf("the text is %d bytes, want 21702", len(text))
+	}
+	if got := strings.Count(text, ":::ask{"); got != 22 {
+		t.Errorf("the text holds %d ask blocks, want 22", got)
+	}
+	if got := strings.Count(text, "\n- Option "); got != offered {
+		t.Errorf("the ask blocks offer %d options, want the %d their groups give", got, offered)
+	}
+}

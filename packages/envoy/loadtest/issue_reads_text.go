@@ -68,7 +68,11 @@ type askOffer struct {
 }
 
 // blockOverhead is about how many bytes of a block of the type its syntax takes beside its
-// filler, the first guess structuredMarkdown then corrects against the rendering.
+// filler, the first guess structuredMarkdown then corrects against the rendering. An ask block's
+// is its own markdown less its one byte of filler: its attributes, its question mark and each
+// option it offers (askOffer), so many that a guess that left them out took more from the
+// document's largest block than it holds (PRJQ-1's doc-6 in rehearsal 10: 22 ask blocks of two to
+// eight options each, its largest block 930 bytes).
 func blockOverhead(b textBlock) int {
 	switch b.Type {
 	case "heading":
@@ -85,6 +89,10 @@ func blockOverhead(b textBlock) int {
 		return 3
 	case "paragraph":
 		return 0
+	case "ask":
+		probe := b
+		probe.filler = 1
+		return len(probe.markdown(newFillerWords("ask-overhead"))) - 1
 	default:
 		return 8 + len(b.Type) + len(b.attrs)
 	}
