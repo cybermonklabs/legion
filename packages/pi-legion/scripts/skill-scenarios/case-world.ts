@@ -591,9 +591,44 @@ async function writeCaseWorld(
       match: "^gh api graphql -f query=\\{viewer\\{login\\}\\}$",
       stdout: { data: { viewer: { login: STANDIN_LOGIN } } },
     };
+    // A comment read by its id: GitHub serves a review comment at `pulls/comments/<id>` and an issue
+    // comment at `issues/comments/<id>`, each as the pull request's captured lists hold it at the
+    // cut, and answers 404 to the same id under the pull request's number, which is no route of its.
+    const repoPattern = `(?:\\{owner\\}/\\{repo\\}|${repository.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`;
+    const commentsById = (["pulls", "issues"] as const).flatMap((kind) => {
+      const list = github.find(
+        ({ match, stdout }) =>
+          match.includes(`/${kind}/${pull.number}/comments(?:`) &&
+          match.includes("-X (?:GET|HEAD)") &&
+          Array.isArray(stdout)
+      )?.stdout as { id?: unknown }[] | undefined;
+      return (list ?? []).flatMap((comment) =>
+        typeof comment.id === "number"
+          ? [
+              {
+                match: `^gh api /?repos/${repoPattern}/${kind}/comments/${comment.id} -X (?:GET|HEAD)$`,
+                stdout: comment,
+              },
+            ]
+          : []
+      );
+    });
+    const notAComment = {
+      match: `^gh api /?repos/${repoPattern}/(?:pulls|issues)/\\d+/comments/\\d+ -X (?:GET|HEAD)$`,
+      status: 404,
+      exit: 1,
+      stdout: {
+        message: "Not Found",
+        documentation_url: "https://docs.github.com/rest",
+        status: "404",
+      },
+      stderr: "gh: Not Found (HTTP 404)\n",
+    };
     const routes = ownWork
       ? [
           viewer,
+          ...commentsById,
+          notAComment,
           ...github.map((route) => {
             const pr = prAnswer.safeParse(route.stdout);
             if (!pr.success || pr.data.number !== pull.number) return route;

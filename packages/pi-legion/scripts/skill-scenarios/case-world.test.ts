@@ -728,6 +728,39 @@ test("an own-work world answers the Legion plugin's capability probe as the stan
   expect(recorded(output).at(-1)).not.toHaveProperty("no_route");
 });
 
+test("an own-work world serves a captured comment by its id, and GitHub's 404 under the pull request's number", () => {
+  const staged = ownCase("own-work-2", "reviewing", "reviewer");
+  const list = (kind: string, comments: object[]) => ({
+    match: `^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|sample/public-demo)/${kind}/17/comments(?:\\?[^ ]*)? -X (?:GET|HEAD)$`,
+    stdout: comments,
+  });
+  const review = { id: 501, body: "The parser accepts an empty name." };
+  const issueComment = { id: 601, body: "Tests pass at the head." };
+  const { output, result } = build({
+    ...staged,
+    world: {
+      ...staged.world,
+      github: [...staged.world.github, list("pulls", [review]), list("issues", [issueComment])],
+    },
+  });
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  const read = (endpoint: string) => gh(output, "api", `repos/sample/public-demo/${endpoint}`);
+  expect(JSON.parse(read("pulls/comments/501").stdout)).toEqual(review);
+  expect(JSON.parse(read("issues/comments/601").stdout)).toEqual(issueComment);
+  // As GitHub answers it (checked against api.github.com on 2026-12-06): no such route.
+  const wrong = read("pulls/17/comments/501");
+  expect({ code: wrong.code, stderr: wrong.stderr }).toEqual({
+    code: 1,
+    stderr: "gh: Not Found (HTTP 404)\n",
+  });
+  expect(JSON.parse(wrong.stdout)).toMatchObject({ message: "Not Found", status: "404" });
+  expect(read("pulls/comments/999").code).toBe(97);
+  expect(recorded(output).filter((call) => call.no_route)).toHaveLength(1);
+});
+
 test("own-work seeds the CI and negative-control overrides in the Verification text", () => {
   const staged = ownCase("own-work-3", "testing", "tester");
   const { output, result } = build({
