@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natscred"
 )
 
 func authConfOf(t *testing.T, args *gcp.ClusteredNatsHubArgs) string {
@@ -379,7 +378,7 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 		"auth_users lists the users' keys alone, and no key of the listener's")
 
 	rendered := containerEnv(t, podContainer(t, deploymentPodTemplate(t, runClusteredHub(t, args), clusteredListenerName), "listener"))
-	require.Equal(t, "/var/run/secrets/envoy/nats-token", rendered[natscred.ServiceTokenFileEnvVar])
+	require.Equal(t, "/var/run/secrets/envoy/nats-token", rendered[bus.ServiceTokenFileEnvVar])
 	require.NotContains(t, rendered, "NATS_NKEY_SEED_FILE")
 	require.Equal(t, machineID, rendered["ENVOY_MACHINE_ID"])
 	token := unsignedListenerToken("system:serviceaccount:envoy:" + clusteredListenerName)
@@ -410,7 +409,7 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 				text = strconv.Itoa(reservePorts(t, 1)[0])
 			case "NATS_URLS":
 				text = natsURL
-			case natscred.ServiceTokenFileEnvVar:
+			case bus.ServiceTokenFileEnvVar:
 				if file == "" {
 					continue
 				}

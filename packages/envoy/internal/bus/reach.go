@@ -7,10 +7,16 @@ import (
 	"github.com/sjawhar/envoy/natsurl"
 )
 
+// AllowRemoteEnvVar opts a run into remote NATS reach under natsurl's rule.
+const AllowRemoteEnvVar = natsurl.AllowRemoteEnvVar
+
+// ErrRemoteNATS is the shared refusal of a NATS server this machine does not run.
+var ErrRemoteNATS = natsurl.ErrRemoteNATS
+
 // refuseRemoteNATS reports the first of urls, the list as it was configured, that names another
 // machine, unless the run opted in through lookup (the connect's environment, WithEnvironment). An
 // empty urls is nats.go's own default, this machine's server, and passes, and so does a blank
-// entry, which the connect drops (natsurl.Check). A set natsurl.SOCKS5ProxyEnvVar is remote reach whatever
+// entry, which the connect drops (natsurl.Check). A set SOCKS5ProxyEnvVar is remote reach whatever
 // the URLs say: the proxy chooses the server a connection reaches, so a loopback URL no longer
 // names this machine's.
 //
@@ -21,18 +27,18 @@ import (
 // lets such a list through, since a later URL that carries a user name and names a NATS scheme is
 // one a person writes, and nothing that reads the head can tell it from a host.
 func refuseRemoteNATS(urls []string, lookup func(string) (string, bool)) error {
-	if allow, _ := lookup(natsurl.AllowRemoteEnvVar); allow == "1" {
+	if allow, _ := lookup(AllowRemoteEnvVar); allow == "1" {
 		return nil
 	}
-	if _, set := lookup(natsurl.SOCKS5ProxyEnvVar); set {
+	if _, set := lookup(SOCKS5ProxyEnvVar); set {
 		// Not the value: a proxy can be written with credentials, and this refusal is logged.
-		return fmt.Errorf("%w: %s is set, which sends every connection through a proxy that chooses the server (set %s=1 to reach it)", natsurl.ErrRemoteNATS, natsurl.SOCKS5ProxyEnvVar, natsurl.AllowRemoteEnvVar)
+		return fmt.Errorf("%w: %s is set, which sends every connection through a proxy that chooses the server (set %s=1 to reach it)", ErrRemoteNATS, SOCKS5ProxyEnvVar, AllowRemoteEnvVar)
 	}
 	for index, raw := range urls {
-		if strings.TrimSpace(raw) == "" || natsurl.LocalNATSURL(raw) {
+		if strings.TrimSpace(raw) == "" || LocalNATSURL(raw) {
 			continue
 		}
-		return fmt.Errorf("%w: NATS server URL %d of %d names another machine (set %s=1 to reach it)", natsurl.ErrRemoteNATS, index+1, len(urls), natsurl.AllowRemoteEnvVar)
+		return fmt.Errorf("%w: NATS server URL %d of %d names another machine (set %s=1 to reach it)", ErrRemoteNATS, index+1, len(urls), AllowRemoteEnvVar)
 	}
 	return nil
 }
@@ -49,3 +55,6 @@ func checkedNATSURLs(urls []string) ([]string, error) {
 	}
 	return trimmed, nil
 }
+
+// LocalNATSURL checks whether a URL names this machine without resolving its host.
+var LocalNATSURL = natsurl.LocalNATSURL

@@ -1,7 +1,4 @@
-// Package nkeyseed detects nkey seeds in values that must never carry a secret.
-// It has no NATS connection or credential-reader dependencies, so URL checks and credential
-// readers can both use it without importing each other.
-package nkeyseed
+package natscred
 
 import (
 	"strings"

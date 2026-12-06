@@ -1,4 +1,4 @@
-package natsurl
+package natscred
 
 import (
 	"errors"
@@ -6,8 +6,6 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
-
-	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 // SOCKS5ProxyEnvVar names the variable that sends every bus NATS connection through a SOCKS5
@@ -17,7 +15,7 @@ import (
 const SOCKS5ProxyEnvVar = "ENVOY_NATS_SOCKS5_PROXY"
 
 // CheckSOCKS5Proxy refuses a proxy address that is not host:port: one that holds an nkey seed
-// (nkeyseed.HoldsSeed), whitespace around it, a scheme, an IPv6 address with a zone (every proxy a
+// (HoldsSeed), whitespace around it, a scheme, an IPv6 address with a zone (every proxy a
 // deployment names is loopback, and a zone is free text that could carry anything), a host that is
 // neither an IP address nor a DNS name (dnsName), or a port that is not a number from 1 to 65535.
 // Its error says what is wrong with the value and never prints it, since an operator can write a
@@ -28,7 +26,7 @@ func CheckSOCKS5Proxy(value string) error {
 	if value == "" {
 		return errors.New("is empty; want host:port")
 	}
-	if nkeyseed.HoldsSeed(value) {
+	if HoldsSeed(value) {
 		return errors.New("holds an nkey seed, which is never a proxy address")
 	}
 	if strings.TrimSpace(value) != value {

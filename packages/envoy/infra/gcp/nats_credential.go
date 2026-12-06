@@ -11,14 +11,14 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // Where an Envoy container mounts its pod's NATS credential, read-only, its volume named for the
 // one file it holds: the seed, which NATS_NKEY_SEED_FILE names, the one file of the hub listener's
 // operator Secret or of Dispatch's SecretProviderClass <hostname>-nats-seed, or, with
 // natsAudience, the projected token of the pod's own ServiceAccount, which NATS_SERVICE_TOKEN_FILE
-// (natscred.ServiceTokenFileEnvVar) names. natsTokenSeconds is that token's expirationSeconds: the
+// (bus.ServiceTokenFileEnvVar) names. natsTokenSeconds is that token's expirationSeconds: the
 // kubelet rewrites the file at 80% of that life, 48 minutes, ahead of the 50 minutes at which the
 // bus moves to a later token (natscred.ServiceRenewBefore, ten minutes before the token it
 // connected with lapses), and the auth service admits a platform token that lives at most an hour
@@ -36,7 +36,7 @@ const (
 // token of the pod's own ServiceAccount for audience, which the kubelet mints into the pod and
 // rewrites in place before it lapses.
 func natsTokenCredential(audience string) (corev1.EnvVarArgs, corev1.VolumeArgs) {
-	return valueEnv(natscred.ServiceTokenFileEnvVar, natsCredentialDir+"/"+natsTokenFile),
+	return valueEnv(bus.ServiceTokenFileEnvVar, natsCredentialDir+"/"+natsTokenFile),
 		corev1.VolumeArgs{Name: pulumi.String(natsTokenFile), Projected: &corev1.ProjectedVolumeSourceArgs{Sources: corev1.VolumeProjectionArray{
 			corev1.VolumeProjectionArgs{ServiceAccountToken: &corev1.ServiceAccountTokenProjectionArgs{
 				Audience: pulumi.String(audience), ExpirationSeconds: pulumi.Int(natsTokenSeconds), Path: pulumi.String(natsTokenFile),
@@ -45,10 +45,9 @@ func natsTokenCredential(audience string) (corev1.EnvVarArgs, corev1.VolumeArgs)
 }
 
 // natsSeedEnv is the seeded mode's one variable naming its NATS credential's file,
-// NATS_NKEY_SEED_FILE (natscred.NkeySeedFileEnvVar), the seed at natsCredentialDir, whichever
-// volume of the pod holds it.
+// NATS_NKEY_SEED_FILE, the seed at natsCredentialDir, whichever volume of the pod holds it.
 func natsSeedEnv() corev1.EnvVarArgs {
-	return valueEnv(natscred.NkeySeedFileEnvVar, natsCredentialDir+"/"+natsSeedFile)
+	return valueEnv("NATS_NKEY_SEED_FILE", natsCredentialDir+"/"+natsSeedFile)
 }
 
 // natsCredentialMount is a container's read-only mount of volume, its pod's NATS credential, at

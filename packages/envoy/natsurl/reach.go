@@ -8,7 +8,7 @@ import (
 )
 
 // AllowRemoteEnvVar names the variable a run sets to "1" to reach a NATS server that is not this
-// machine's, or any NATS through a SOCKS5 proxy (SOCKS5ProxyEnvVar). Every connect refuses one
+// machine's, or any NATS through a SOCKS5 proxy (ENVOY_NATS_SOCKS5_PROXY). Every connect refuses one
 // otherwise, whether or not it owns the stream: a process that reaches another machine's bus
 // publishes into an event stream every agent consumes, and one that owns the stream reconfigures a
 // resource several deployments read.

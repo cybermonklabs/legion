@@ -259,12 +259,12 @@ func settingErrorPrefix(err error, lead string, names ...string) string {
 }
 
 func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *settingProblems) {
-	proxy, proxySet := env.lookup(natsurl.SOCKS5ProxyEnvVar)
+	proxy, proxySet := env.lookup(natscred.SOCKS5ProxyEnvVar)
 	allowRemote := env.get(natsurl.AllowRemoteEnvVar) == "1"
 	if proxySet {
-		problems.invalid(natsurl.SOCKS5ProxyEnvVar, natsurl.CheckSOCKS5Proxy(proxy))
+		problems.invalid(natscred.SOCKS5ProxyEnvVar, natscred.CheckSOCKS5Proxy(proxy))
 		if !allowRemote {
-			problems.add(natsurl.SOCKS5ProxyEnvVar, "conflict", natsurl.ErrRemoteNATS)
+			problems.add(natscred.SOCKS5ProxyEnvVar, "conflict", natsurl.ErrRemoteNATS)
 		}
 	}
 	if cfg != nil && !problems.has("NATS_URLS") {

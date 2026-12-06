@@ -4,7 +4,7 @@
 // race detector testing.AllocsPerRun no longer counts only the function under test, as the test
 // says below.
 
-package nkeyseed_test
+package natscred_test
 
 import (
 	"os"
@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/nkeyseed"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // HoldsSeed allocates at most one decoded copy per decoding, at most three in all, and nothing for
@@ -47,7 +47,7 @@ func TestHoldsSeedAllocatesAtMostOneCopyPerDecoding(t *testing.T) {
 		{"a letter percent-encoded three times", "%252553", 3},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if allocs := testing.AllocsPerRun(5, func() { nkeyseed.HoldsSeed(row.text) }); allocs > row.max {
+			if allocs := testing.AllocsPerRun(5, func() { natscred.HoldsSeed(row.text) }); allocs > row.max {
 				t.Fatalf("HoldsSeed allocated %v times, want at most %v", allocs, row.max)
 			}
 		})
@@ -56,4 +56,4 @@ func TestHoldsSeedAllocatesAtMostOneCopyPerDecoding(t *testing.T) {
 
 // allocsChildEnv marks the child process TestHoldsSeedAllocatesAtMostOneCopyPerDecoding measures
 // in: set, the test measures in its own process instead of starting one.
-const allocsChildEnv = "ENVOY_NKEYSEED_HOLDSSEED_ALLOCS_CHILD"
+const allocsChildEnv = "ENVOY_NATSCRED_HOLDSSEED_ALLOCS_CHILD"

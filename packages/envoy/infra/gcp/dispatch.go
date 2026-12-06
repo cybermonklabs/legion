@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
-	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 // dispatchType is the component's token. pulumi-go-provider derives the same one from the Dispatch
@@ -774,112 +773,112 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"apiV1End", args.ApiV1End},
 		{"consumerNames", args.ConsumerNames},
 	} {
-		if nkeyseed.HoldsSeed(value.value) {
+		if bus.HoldsSeed(value.value) {
 			return value.input, true
 		}
 	}
 	for _, f := range tailnetIdentitySeedFields(args.TailnetIdentity) {
-		if nkeyseed.HoldsSeed(f.value) {
+		if bus.HoldsSeed(f.value) {
 			return f.path, true
 		}
 	}
 	for i, tag := range args.Tags {
-		if nkeyseed.HoldsSeed(tag) {
+		if bus.HoldsSeed(tag) {
 			return fmt.Sprintf("tags[%d]", i), true
 		}
 	}
 	for i, repo := range args.MergeWindowRepos {
-		if nkeyseed.HoldsSeed(repo) {
+		if bus.HoldsSeed(repo) {
 			return fmt.Sprintf("mergeWindowRepos[%d]", i), true
 		}
 	}
 	// A key is a repository's name, so a seed there is named by the input alone, never its key.
 	for repo := range args.MergeWindowQueueCaps {
-		if nkeyseed.HoldsSeed(repo) {
+		if bus.HoldsSeed(repo) {
 			return "mergeWindowQueueCaps", true
 		}
 	}
-	if args.VerdictAppId != nil && nkeyseed.HoldsSeed(*args.VerdictAppId) {
+	if args.VerdictAppId != nil && bus.HoldsSeed(*args.VerdictAppId) {
 		return "verdictAppId", true
 	}
-	if args.DatabaseVersion != nil && nkeyseed.HoldsSeed(*args.DatabaseVersion) {
+	if args.DatabaseVersion != nil && bus.HoldsSeed(*args.DatabaseVersion) {
 		return "databaseVersion", true
 	}
-	if args.DatabaseTier != nil && nkeyseed.HoldsSeed(*args.DatabaseTier) {
+	if args.DatabaseTier != nil && bus.HoldsSeed(*args.DatabaseTier) {
 		return "databaseTier", true
 	}
-	if args.DatabaseAvailabilityType != nil && nkeyseed.HoldsSeed(*args.DatabaseAvailabilityType) {
+	if args.DatabaseAvailabilityType != nil && bus.HoldsSeed(*args.DatabaseAvailabilityType) {
 		return "databaseAvailabilityType", true
 	}
-	if args.RbacSecurityGroup != nil && nkeyseed.HoldsSeed(*args.RbacSecurityGroup) {
+	if args.RbacSecurityGroup != nil && bus.HoldsSeed(*args.RbacSecurityGroup) {
 		return "rbacSecurityGroup", true
 	}
-	if args.AppCpu != nil && nkeyseed.HoldsSeed(*args.AppCpu) {
+	if args.AppCpu != nil && bus.HoldsSeed(*args.AppCpu) {
 		return "appCpu", true
 	}
-	if args.AppMemory != nil && nkeyseed.HoldsSeed(*args.AppMemory) {
+	if args.AppMemory != nil && bus.HoldsSeed(*args.AppMemory) {
 		return "appMemory", true
 	}
-	if args.ProxyCpu != nil && nkeyseed.HoldsSeed(*args.ProxyCpu) {
+	if args.ProxyCpu != nil && bus.HoldsSeed(*args.ProxyCpu) {
 		return "proxyCpu", true
 	}
-	if args.ProxyMemory != nil && nkeyseed.HoldsSeed(*args.ProxyMemory) {
+	if args.ProxyMemory != nil && bus.HoldsSeed(*args.ProxyMemory) {
 		return "proxyMemory", true
 	}
-	if args.AppEphemeralStorage != nil && nkeyseed.HoldsSeed(*args.AppEphemeralStorage) {
+	if args.AppEphemeralStorage != nil && bus.HoldsSeed(*args.AppEphemeralStorage) {
 		return "appEphemeralStorage", true
 	}
-	if args.ProxyEphemeralStorage != nil && nkeyseed.HoldsSeed(*args.ProxyEphemeralStorage) {
+	if args.ProxyEphemeralStorage != nil && bus.HoldsSeed(*args.ProxyEphemeralStorage) {
 		return "proxyEphemeralStorage", true
 	}
-	if args.PriorityClassName != nil && nkeyseed.HoldsSeed(*args.PriorityClassName) {
+	if args.PriorityClassName != nil && bus.HoldsSeed(*args.PriorityClassName) {
 		return "priorityClassName", true
 	}
-	if args.Namespace != nil && nkeyseed.HoldsSeed(*args.Namespace) {
+	if args.Namespace != nil && bus.HoldsSeed(*args.Namespace) {
 		return "namespace", true
 	}
 	for i, namespace := range args.AllowedNamespaces {
-		if nkeyseed.HoldsSeed(namespace) {
+		if bus.HoldsSeed(namespace) {
 			return fmt.Sprintf("allowedNamespaces[%d]", i), true
 		}
 	}
 	for i, cidr := range args.LoadBalancerSourceRanges {
-		if nkeyseed.HoldsSeed(cidr) {
+		if bus.HoldsSeed(cidr) {
 			return fmt.Sprintf("loadBalancerSourceRanges[%d]", i), true
 		}
 	}
 	for i, origin := range args.ServedOrigins {
-		if nkeyseed.HoldsSeed(origin) {
+		if bus.HoldsSeed(origin) {
 			return fmt.Sprintf("servedOrigins[%d]", i), true
 		}
 	}
 	for i, origin := range args.FormerOrigins {
-		if nkeyseed.HoldsSeed(origin) {
+		if bus.HoldsSeed(origin) {
 			return fmt.Sprintf("formerOrigins[%d]", i), true
 		}
 	}
 	for i, cidr := range args.TrustedProxyRanges {
-		if nkeyseed.HoldsSeed(cidr) {
+		if bus.HoldsSeed(cidr) {
 			return fmt.Sprintf("trustedProxyRanges[%d]", i), true
 		}
 	}
-	if args.AzureFederationAudience != nil && nkeyseed.HoldsSeed(*args.AzureFederationAudience) {
+	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
-	if args.AzureChatApiVersion != nil && nkeyseed.HoldsSeed(*args.AzureChatApiVersion) {
+	if args.AzureChatApiVersion != nil && bus.HoldsSeed(*args.AzureChatApiVersion) {
 		return "azureChatApiVersion", true
 	}
-	if args.AzureChatScope != nil && nkeyseed.HoldsSeed(*args.AzureChatScope) {
+	if args.AzureChatScope != nil && bus.HoldsSeed(*args.AzureChatScope) {
 		return "azureChatScope", true
 	}
-	if args.ChatModel != nil && nkeyseed.HoldsSeed(*args.ChatModel) {
+	if args.ChatModel != nil && bus.HoldsSeed(*args.ChatModel) {
 		return "chatModel", true
 	}
 	if args.ExistingCluster != nil {
-		if nkeyseed.HoldsSeed(args.ExistingCluster.Name) {
+		if bus.HoldsSeed(args.ExistingCluster.Name) {
 			return "existingCluster.name", true
 		}
-		if nkeyseed.HoldsSeed(args.ExistingCluster.Location) {
+		if bus.HoldsSeed(args.ExistingCluster.Location) {
 			return "existingCluster.location", true
 		}
 	}
@@ -2823,7 +2822,7 @@ func mebibytes(bytes *big.Rat) string {
 func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...pulumi.ResourceOption) (*Dispatch, error) {
 	// The name is quoted in every refusal below and the component registers under it, so a seed
 	// there is refused first, as NewNatsHub refuses one in its own name.
-	if nkeyseed.HoldsSeed(name) {
+	if bus.HoldsSeed(name) {
 		return nil, fmt.Errorf("%s: %w", dispatchType, core.SeedRefusal("the component's name"))
 	}
 	s, err := newDispatchSettings(args)

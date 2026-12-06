@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/natsurl"
 )
 
 const (
@@ -279,7 +278,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide decideFunc) (
 		switch name {
 		case "NATS_NKEY_SEED_FILE":
 			return settings.SeedFile, true
-		case natsurl.AllowRemoteEnvVar:
+		case bus.AllowRemoteEnvVar:
 			return "1", true
 		}
 		return "", false

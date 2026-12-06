@@ -9,8 +9,14 @@ import (
 
 	"golang.org/x/net/proxy"
 
-	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/natscred"
 )
+
+// SOCKS5ProxyEnvVar names the setting that sends bus connections through a SOCKS5 proxy.
+const SOCKS5ProxyEnvVar = natscred.SOCKS5ProxyEnvVar
+
+// CheckSOCKS5Proxy validates a proxy address without printing its value.
+var CheckSOCKS5Proxy = natscred.CheckSOCKS5Proxy
 
 // socks5Dialer is the dialer a proxied connect's severableDialer dials through. Each dial is bounded
 // by timeout: the bus's connect timeout, or what remains of a connect's deadline when that is
@@ -71,25 +77,25 @@ func (d *socks5Dialer) Address() string {
 	return d.address
 }
 
-// socks5Proxy reads natsurl.SOCKS5ProxyEnvVar through lookup. Unset is (nil, nil): a direct dial. Set,
-// the value must be host:port (natsurl.CheckSOCKS5Proxy); anything else is an error naming the variable, before
+// socks5Proxy reads SOCKS5ProxyEnvVar through lookup. Unset is (nil, nil): a direct dial. Set, the
+// value must be host:port (CheckSOCKS5Proxy); anything else is an error naming the variable, before
 // anything dials. The *socks5Dialer it returns is the one value connectTrying takes as its
 // dialer, so the connect reads the address and the last error from it and never reads the lookup
 // itself.
 func socks5Proxy(lookup func(string) (string, bool)) (*socks5Dialer, error) {
-	address, set := lookup(natsurl.SOCKS5ProxyEnvVar)
+	address, set := lookup(SOCKS5ProxyEnvVar)
 	if !set {
 		return nil, nil
 	}
-	if err := natsurl.CheckSOCKS5Proxy(address); err != nil {
-		return nil, fmt.Errorf("%s %w", natsurl.SOCKS5ProxyEnvVar, err)
+	if err := CheckSOCKS5Proxy(address); err != nil {
+		return nil, fmt.Errorf("%s %w", SOCKS5ProxyEnvVar, err)
 	}
 	// proxy.SOCKS5 hands a host that is not an IP address to the proxy as a domain name, unresolved
 	// (AddrTypeFQDN), and its Dialer bounds the handshake by the context DialContext passes
 	// (ContextDialer), which carries the socket's slot (socketRecordingDialer) through to the dial.
 	dialer, err := proxy.SOCKS5("tcp", address, nil, &socketRecordingDialer{})
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", natsurl.SOCKS5ProxyEnvVar, err)
+		return nil, fmt.Errorf("%s: %w", SOCKS5ProxyEnvVar, err)
 	}
 	return &socks5Dialer{address: address, proxy: dialer.(proxy.ContextDialer), timeout: connectTimeout, lastErr: new(atomic.Pointer[error])}, nil
 }

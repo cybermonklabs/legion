@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 // reconnectErrClock is a clock a test moves itself, so a minute of the throttle's clock passes
@@ -172,7 +171,7 @@ func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
 			t.Errorf("reconnect failure %d carries no error", i)
 		}
 	}
-	if nkeyseed.HoldsSeed(logs.String()) {
+	if bus.HoldsSeed(logs.String()) {
 		t.Error("a captured log line holds an nkey seed")
 	}
 

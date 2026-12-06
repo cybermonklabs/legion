@@ -1,4 +1,4 @@
-package nkeyseed_test
+package natscred_test
 
 import (
 	"encoding/base32"
@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nkeys"
-	"github.com/sjawhar/envoy/nkeyseed"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // HoldsSeed finds an nkey seed of any type, in every spelling a reader or a decoder takes for the
@@ -113,7 +113,7 @@ func TestHoldsSeed(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			if got := nkeyseed.HoldsSeed(row.text); got != row.want {
+			if got := natscred.HoldsSeed(row.text); got != row.want {
 				t.Fatalf("HoldsSeed = %v, want %v", got, row.want)
 			}
 		})
@@ -134,7 +134,7 @@ func TestHoldsSeed(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s seed: %v", name, err)
 				}
-				if !nkeyseed.HoldsSeed("value " + string(generated) + " end") {
+				if !natscred.HoldsSeed("value " + string(generated) + " end") {
 					t.Fatalf("a generated %s seed is not found", name)
 				}
 			}
@@ -202,7 +202,7 @@ func TestHoldsSeedCostIsLinear(t *testing.T) {
 		t.Run(in.name, func(t *testing.T) {
 			done := make(chan bool, 1)
 			start := time.Now()
-			go func() { done <- nkeyseed.HoldsSeed(in.text) }()
+			go func() { done <- natscred.HoldsSeed(in.text) }()
 			// The bound under test, not a wait: costBound separates a linear cost from a quadratic
 			// one (above), so it stays a fixed span.
 			select {

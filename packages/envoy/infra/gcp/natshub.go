@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 // natsHubType is the component's token. pulumi-go-provider derives the same one from the NatsHub
@@ -406,7 +405,7 @@ func resolveListener(args *NatsHubArgs) (*listener, error) {
 }
 
 // seededInput names the first plain input of args that the hub itself carries and that holds an
-// nkey seed (nkeyseed.HoldsSeed: any type, either case, whole, inside a longer value, split by '.', '-',
+// nkey seed (bus.HoldsSeed: any type, either case, whole, inside a longer value, split by '.', '-',
 // '_' or whitespace, or percent-encoded), by its path and never its value: the hostname and the
 // tags, quoted by the hub's own refusals and written into the user data; the zone, the machine
 // type and the disk type, the group's and the template's inputs, the disk type also quoted by its
@@ -457,7 +456,7 @@ func seededInput(args *NatsHubArgs) (string, bool) {
 		fields = append(fields, f)
 	}
 	for _, f := range fields {
-		if nkeyseed.HoldsSeed(f.value) {
+		if bus.HoldsSeed(f.value) {
 			return f.path, true
 		}
 	}
@@ -538,7 +537,7 @@ func authorizationRefusal(err error, listenerPath string, hostnameNamesListener 
 // registered with it.
 func refuseSeed(value pulumi.StringPtrInput, hub, input string) pulumi.StringPtrOutput {
 	return value.ToStringPtrOutput().ApplyT(func(v *string) (*string, error) {
-		if v != nil && nkeyseed.HoldsSeed(*v) {
+		if v != nil && bus.HoldsSeed(*v) {
 			return nil, fmt.Errorf("%s: %w", hub, seedRefused(input))
 		}
 		return v, nil
@@ -551,7 +550,7 @@ func refuseSeed(value pulumi.StringPtrInput, hub, input string) pulumi.StringPtr
 // marks the result secret whatever value's own marking.
 func refuseSeedInSecret(value pulumi.StringInput, hub, input string) pulumi.StringOutput {
 	return pulumi.ToSecret(value.ToStringOutput().ApplyT(func(v string) (string, error) {
-		if nkeyseed.HoldsSeed(v) {
+		if bus.HoldsSeed(v) {
 			return "", fmt.Errorf("%s: %w", hub, seedRefused(input))
 		}
 		return v, nil
@@ -736,7 +735,7 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 // the network, firewall rule, health check and group after it, with a random suffix, and the
 // hostname rule keeps those names valid there.
 func NewNatsHub(ctx *pulumi.Context, name string, args *NatsHubArgs, opts ...pulumi.ResourceOption) (*NatsHub, error) {
-	if nkeyseed.HoldsSeed(name) {
+	if bus.HoldsSeed(name) {
 		return nil, fmt.Errorf("%s: %w", natsHubType, core.SeedRefusal("the component's name"))
 	}
 	s, err := newSettings(args)

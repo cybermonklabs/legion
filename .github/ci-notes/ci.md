@@ -1139,7 +1139,7 @@ The Envoy client's job (envoy-client).
 ## envoy_go_race: The shared race job: the closure of `go test -race`
 
 The shared race job: the closure of `go test -race` over delivery, the Dispatch
-store, the bus, the listener, the registry store, the session cache, kvwatch, natscred, nkeyseed,
+store, the bus, the listener, the registry store, the session cache, kvwatch, natscred,
 the NATS auth service, the sign-in code flow and the test NATS servers (`go list -deps -test -race` in
 packages/envoy). The hand-held `packages/envoy/**` read leaves out Markdown and Go test
 files. The job still selects Markdown its other reads name: tests' `//ci:reads` lines
@@ -3701,7 +3701,7 @@ to one area's code can run that area's legs:
   one step was, so more slots on one runner would add load where more runners add none.
 - envoy-go's other steps, which ran one after another before the unit step and after it, each on a
   runner of its own beside the legs: envoy-go-alone, the rows that a load on the runner can fail;
-  envoy-go-race-impossible, the rest of the plain run the race build cannot make (nkeyseed's count
+  envoy-go-race-impossible, the rest of the plain run the race build cannot make (natscred's count
   of HoldsSeed's allocations, the priorities read's four tests over its corpus of production's
   counts, the API's two counts of the work of the walks of the list of terms and its 1 MB bound on
   the read route's judgment, and the documents package's memory bounds, render storms, upload past
@@ -3712,8 +3712,8 @@ to one area's code can run that area's legs:
 - envoy-go-race's step in six legs: the listener's tests in two, a group each
   (`.github/go-legs/packages/envoy/cmd/listener.yaml`, written by `.github/scripts/go_legs_groups.py`
   as the daemon's are), the bus with the registry store, the session cache, kvwatch, the NATS
-  credentials, the nkey seed detector and the test NATS servers, Dispatch's delivery with the NATS
-  auth service and the sign-in code flow, and the
+  credentials and the test NATS servers, Dispatch's delivery with the NATS auth service and the
+  sign-in code flow, and the
   Dispatch store's tests in two more, a group each
   (`.github/go-legs/packages/envoy/internal/dispatch/store.yaml`), the last of which also runs the
   forced-order steps.
@@ -3844,7 +3844,7 @@ to the root workspace.
 The step "Test what the race build cannot run at all or at full size" of envoy-go-race-impossible
 (.github/workflows/ci-job-envoy-go.yaml) runs the tests the race detector makes impossible that
 hold no bound on the wall clock, which the race job of each of these packages therefore cannot
-make, so envoy-go keeps a plain run of exactly them: nkeyseed counts HoldsSeed's allocations,
+make, so envoy-go keeps a plain run of exactly them: natscred counts HoldsSeed's allocations,
 which the race runtime's own allocations would be counted into; the API's priorities read's four
 tests run over a corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy
 work, and the bound's test prints read times, which the detector stretches; the API's read route
@@ -4080,9 +4080,9 @@ lock and its epoch in the registry store and the watchers' completeness and resc
 expiry timer's callback as kvwatch's resume point is read while a replaced watcher still
 applies, natscred, whose service keeper probes with the connection's options while
 internal/bus may be setting its handlers (natscred/probe_race_test.go, which only the race
-build compiles, so this lane is its one run), nkeyseed, whose test of HoldsSeed's linear cost
-(TestHoldsSeedCostIsLinear) runs only here, its bound measured against the detector's slower runs,
-the NATS auth service
+build compiles, so this lane is its one run) and whose test of HoldsSeed's linear cost
+(TestHoldsSeedCostIsLinear) runs only here, with its bound measured against the detector's slower
+runs, the NATS auth service
 (internal/cipher/natscallout), which starts a goroutine per request from nats.go's delivery
 callback, counts those waiting for a decision slot and waits them out at Close, the sign-in
 code flow (internal/oidc), whose sign-ins and refreshes use one shared x/oauth2 config at the
@@ -4106,7 +4106,7 @@ the xid window rows, the API's issue-list bound and the auth service's storm, al
 and nothing else.
 
 The lane is three jobs: envoy-go-race (delivery, the Dispatch store, the bus, the listener,
-the registry store, the session cache, kvwatch, natscred, nkeyseed, the NATS auth service, the sign-in
+the registry store, the session cache, kvwatch, natscred, the NATS auth service, the sign-in
 code flow and the test NATS servers), envoy-go-race-api and envoy-go-race-docs, whose notes,
 .github/ci-notes/ci.md#why-the-document-service-runs-alone-under-the-race-detector,
 say why the document service runs alone.
@@ -4136,7 +4136,7 @@ browser editor run in envoy-go-build. The delivery, bus, natscred and auth servi
 in the test process (internal/testnats), so no job here needs a container runtime of its own.
 
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
-kvwatch, natscred, nkeyseed, the NATS auth service, the sign-in code flow and the test NATS servers share
+kvwatch, natscred, the NATS auth service, the sign-in code flow and the test NATS servers share
 this runner. The
 Dispatch store's tests take their databases from
 `packages/envoy/internal/dispatch/store/store_test.go#testDatabaseURL` and delivery's from storetest.Open
@@ -4144,7 +4144,7 @@ Dispatch store's tests take their databases from
 DISPATCH_TEST_DATABASE_URL and skips without it, and
 `packages/envoy/cmd/listener/dispatch_resolution_test.go#migratedDispatchDatabase` gets its database through internal/testpg, so the
 job carries the lane's Postgres service; the registry store itself is the NATS KV view, and
-natscred's, nkeyseed's, the auth service's, the code flow's and the test NATS servers' tests open no store,
+natscred's, the auth service's, the code flow's and the test NATS servers' tests open no store,
 so they need none.
 
 ## The mention sender's claim model alone, on a runner of its own

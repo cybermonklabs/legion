@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -105,7 +104,7 @@ func TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix(t *testing.T) {
 	}
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe}), []string{"-js"}, false)
-	t.Setenv(natscred.NkeySeedEnvVar, seed)
+	t.Setenv(bus.NkeySeedEnvVar, seed)
 	client, err := connectListenerBus(config.Service{NATSURLs: []string{uri}}, edge, listenerTryInstance, newNATSStart(listenerCredentialWait))
 	if err == nil {
 		client.Close()

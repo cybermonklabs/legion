@@ -1,4 +1,4 @@
-package natsurl
+package natscred
 
 import (
 	"strings"

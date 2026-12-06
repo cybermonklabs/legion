@@ -8,6 +8,14 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
+// Credential settings keep their bus spellings; natscred owns the environment rules.
+const (
+	nkeySeedFileVariable        = natscred.NkeySeedFileEnvVar
+	NkeySeedEnvVar              = natscred.NkeySeedEnvVar
+	ServiceTokenFileEnvVar      = natscred.ServiceTokenFileEnvVar
+	ServiceGoogleAudienceEnvVar = natscred.ServiceGoogleAudienceEnvVar
+)
+
 // credential reads the shared environment rules and runs a service's keeper beside each
 // connection. The public parser itself never starts a keeper or connects.
 func credential(lookup func(string) (string, bool)) (nats.Option, error) {
@@ -36,3 +44,6 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 		return nil
 	}
 }
+
+// HoldsSeed is natscred.HoldsSeed under the bus's name, which infra/ and internal/cipher/config read.
+var HoldsSeed = natscred.HoldsSeed

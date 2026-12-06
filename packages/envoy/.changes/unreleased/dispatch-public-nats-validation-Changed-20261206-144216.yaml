@@ -1,12 +1,10 @@
 kind: Changed
 body: |-
-  `envoy-dispatch config check` reads the NATS reach rules, proxy check and credential settings
-  from Envoy's public `natsurl` and `natscred` packages, not the internal bus package, while
-  keeping the same checks and messages. The nkey seed detector moves to public `nkeyseed`, which
-  the listener, the secrets broker and the infrastructure components share. A change to `nkeyseed`
-  releases a new Go `legion` and rebuilds the worker image, since `legion` links it through
-  `natsurl`; CI runs its tests under the race detector and its allocation test without it, as it
-  ran them when they were the internal bus package's.
+  `envoy-dispatch config check` reads the NATS reach rule from public `natsurl`, and the credential
+  settings, credential description and SOCKS5 proxy check from public `natscred`, not the internal
+  bus package. The checks and messages stay the same. The seed detector and proxy check live in
+  `natscred`, so URL-only callers do not link the seed detector. Existing listener, broker and
+  infrastructure callers keep their bus names through const/var aliases of the public definitions.
 time: 2026-12-06T14:42:16Z
 custom:
     Issue: INFRA-7368

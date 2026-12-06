@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // The waits of a start that waits out a refusal of its credential (WithCredentialWait): a second
@@ -137,3 +139,6 @@ func withLastRefusal(err, refusal error) error {
 	}
 	return fmt.Errorf("%w (last refusal of the credential: %w)", err, refusal)
 }
+
+// CredentialName names the configured credential without exposing its seed or token.
+var CredentialName = natscred.CredentialName
