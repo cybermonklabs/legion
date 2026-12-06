@@ -1,0 +1,282 @@
+{
+  "capacity_input_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "census_repository": "cybermonklabs/legion",
+  "cohort_end": "2026-11-29T00:00:00Z",
+  "cohort_from": "2026-11-22T00:00:00Z",
+  "discovery_reasons": [],
+  "discovery_status": "complete",
+  "producer_revision": "hand-written",
+  "required_check_course": {
+    "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "source": "window",
+    "status": "collected"
+  },
+  "rows": [
+    {
+      "base_at_readiness": "main",
+      "evidence": {
+        "approvals": [
+          {
+            "admission": null,
+            "basis": "write_permission",
+            "permission": {
+              "level": "maintain",
+              "read_at": "2026-12-01T09:00:00Z",
+              "timing": "current_only"
+            },
+            "review_id": "3301",
+            "reviewer": "a-maintainer",
+            "reviewer_type": "User",
+            "submitted_at": "2026-11-21T17:40:00Z"
+          }
+        ],
+        "code_owners": [],
+        "code_scanning": {
+          "app_id": "57789",
+          "check_run_id": "9001",
+          "completed_at": "2026-11-21T17:20:00Z",
+          "conclusion": "success",
+          "context": "CodeQL"
+        },
+        "queue_entries": [
+          {
+            "at": "2026-11-21T18:05:00Z",
+            "event_id": "88000"
+          }
+        ],
+        "required_approvals": 1,
+        "required_checks": [
+          {
+            "app_id": "15368",
+            "check_run_id": "9002",
+            "completed_at": "2026-11-21T18:00:00Z",
+            "conclusion": "success",
+            "context": "ci-ok"
+          },
+          {
+            "app_id": "15368",
+            "check_run_id": "9003",
+            "completed_at": "2026-11-21T17:10:00Z",
+            "conclusion": "success",
+            "context": "pr-title"
+          }
+        ]
+      },
+      "head": "6090609060906090609060906090609060906090",
+      "number": 6090,
+      "ready_at": "2026-11-21T18:00:00Z",
+      "reason": "ready_before_cohort",
+      "repository": "cybermonklabs/legion",
+      "status": "carry_in"
+    },
+    {
+      "base_at_readiness": "release-2026-11",
+      "evidence": {
+        "approvals": [],
+        "code_owners": [],
+        "code_scanning": null,
+        "queue_entries": [],
+        "required_approvals": 1,
+        "required_checks": [
+          {
+            "app_id": "15368",
+            "check_run_id": "9012",
+            "completed_at": "2026-11-24T12:00:00Z",
+            "conclusion": "success",
+            "context": "ci-ok"
+          },
+          {
+            "app_id": "15368",
+            "check_run_id": null,
+            "completed_at": null,
+            "conclusion": null,
+            "context": "pr-title"
+          }
+        ]
+      },
+      "head": "6095609560956095609560956095609560956095",
+      "number": 6095,
+      "ready_at": null,
+      "reason": "not_target_base",
+      "repository": "cybermonklabs/legion",
+      "status": "never_ready"
+    },
+    {
+      "base_at_readiness": "main",
+      "evidence": {
+        "approvals": [
+          {
+            "admission": null,
+            "basis": "write_permission",
+            "permission": {
+              "level": "write",
+              "read_at": "2026-12-01T09:00:00Z",
+              "timing": "current_only"
+            },
+            "review_id": "3401",
+            "reviewer": "a-maintainer",
+            "reviewer_type": "User",
+            "submitted_at": "2026-11-23T10:00:00Z"
+          }
+        ],
+        "code_owners": [],
+        "code_scanning": {
+          "app_id": "57789",
+          "check_run_id": "9101",
+          "completed_at": "2026-11-23T09:40:00Z",
+          "conclusion": "success",
+          "context": "CodeQL"
+        },
+        "queue_entries": [],
+        "required_approvals": 1,
+        "required_checks": [
+          {
+            "app_id": "15368",
+            "check_run_id": "9102",
+            "completed_at": "2026-11-23T09:50:00Z",
+            "conclusion": "success",
+            "context": "ci-ok"
+          },
+          {
+            "app_id": "15368",
+            "check_run_id": "9103",
+            "completed_at": "2026-11-23T09:30:00Z",
+            "conclusion": "success",
+            "context": "pr-title"
+          }
+        ]
+      },
+      "head": "6101610161016101610161016101610161016101",
+      "number": 6101,
+      "ready_at": "2026-11-23T10:00:00Z",
+      "reason": null,
+      "repository": "cybermonklabs/legion",
+      "status": "ready"
+    },
+    {
+      "base_at_readiness": "main",
+      "evidence": {
+        "approvals": [
+          {
+            "admission": "87950",
+            "basis": "queue_admission",
+            "permission": null,
+            "review_id": "3402",
+            "reviewer": "legion-reviewer[bot]",
+            "reviewer_type": "Bot",
+            "submitted_at": "2026-11-24T08:10:00Z"
+          },
+          {
+            "admission": null,
+            "basis": "write_permission",
+            "permission": {
+              "level": "admin",
+              "read_at": "2026-12-01T09:00:00Z",
+              "timing": "current_only"
+            },
+            "review_id": "3405",
+            "reviewer": "an-owner",
+            "reviewer_type": "User",
+            "submitted_at": "2026-11-24T08:15:30Z"
+          }
+        ],
+        "code_owners": [
+          {
+            "owner": "@an-owner",
+            "review_id": "3405"
+          }
+        ],
+        "code_scanning": {
+          "app_id": "57789",
+          "check_run_id": "9201",
+          "completed_at": "2026-11-24T07:55:00Z",
+          "conclusion": "neutral",
+          "context": "CodeQL"
+        },
+        "queue_entries": [
+          {
+            "at": "2026-11-24T08:20:00Z",
+            "event_id": "88001"
+          }
+        ],
+        "required_approvals": 2,
+        "required_checks": [
+          {
+            "app_id": "15368",
+            "check_run_id": "9202",
+            "completed_at": "2026-11-24T08:05:00Z",
+            "conclusion": "success",
+            "context": "ci-ok"
+          },
+          {
+            "app_id": "15368",
+            "check_run_id": "9203",
+            "completed_at": "2026-11-24T07:50:00Z",
+            "conclusion": "success",
+            "context": "pr-title"
+          }
+        ]
+      },
+      "head": "6102610261026102610261026102610261026102",
+      "number": 6102,
+      "ready_at": "2026-11-24T08:15:30Z",
+      "reason": null,
+      "repository": "cybermonklabs/legion",
+      "status": "ready"
+    },
+    {
+      "base_at_readiness": "main",
+      "evidence": {
+        "approvals": [
+          {
+            "admission": null,
+            "basis": "write_permission",
+            "permission": {
+              "level": "write",
+              "read_at": "2026-12-01T09:00:00Z",
+              "timing": "current_only"
+            },
+            "review_id": "3403",
+            "reviewer": "a-maintainer",
+            "reviewer_type": "User",
+            "submitted_at": "2026-11-23T09:58:00Z"
+          }
+        ],
+        "code_owners": [],
+        "code_scanning": {
+          "app_id": "57789",
+          "check_run_id": "9301",
+          "completed_at": "2026-11-23T09:45:00Z",
+          "conclusion": "success",
+          "context": "CodeQL"
+        },
+        "queue_entries": [],
+        "required_approvals": 1,
+        "required_checks": [
+          {
+            "app_id": "15368",
+            "check_run_id": "9302",
+            "completed_at": "2026-11-23T10:00:00Z",
+            "conclusion": "success",
+            "context": "ci-ok"
+          },
+          {
+            "app_id": "15368",
+            "check_run_id": "9303",
+            "completed_at": "2026-11-23T09:20:00Z",
+            "conclusion": "success",
+            "context": "pr-title"
+          }
+        ]
+      },
+      "head": "6103610361036103610361036103610361036103",
+      "number": 6103,
+      "ready_at": "2026-11-23T10:00:00Z",
+      "reason": null,
+      "repository": "cybermonklabs/legion",
+      "status": "ready"
+    }
+  ],
+  "schema_version": 1,
+  "window_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}

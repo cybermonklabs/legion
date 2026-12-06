@@ -4,6 +4,10 @@ body: |-
     `--census-repository` names the one repository whose every pull request the collection discovers, through a base-filtered listing and an unfiltered inventory read to its last page, by any name GitHub answers for it: `collect.json` and `raw.json` record the canonical name GitHub gives it, a resume may name it by any of its names, and a resume that adds, drops or changes it is refused and leaves the directory as it was. `--occupancy-repository` reads another repository's runs and jobs alone, with or without it.
     A refusal for now, a spent rate limit or a refused credential stops the collection and writes no file of that read, so `--resume` reads it again.
     `legion-sim capacity inputs --raw <dir> --window <file> --git-dir <clone> --out <file>` writes those facts as one strict, versioned gzip JSON file. It reads no network, refuses a window built from another raw directory, names each fact it lacks, and says whether the census repository's list of pull requests is complete.
+    `legion-sim capacity manifest --census <file> --seed <n> --target <n> --out <file>` draws an arrival manifest from a strict census reading.
+    It records final heads, recorded ready seconds, copy counts and seed provenance in canonical JSON, without network reads.
+    Each ready source gets ⌊target/N⌋ copies; a seeded PCG draw gives the remainder one extra copy each, with identities `<repository>#<number>/<k>`.
+    Incomplete discovery or rows, no ready arrivals, and a target below N are refused before a manifest is written.
     With `DISPATCH_PROXY_SOCKET` set, `collect` and `collect git-wants` read Dispatch over that Unix socket, read no token file, and never fall back to direct HTTP.
 time: 2026-12-06T22:23:35Z
 custom:

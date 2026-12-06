@@ -122,17 +122,21 @@ func discoveryFromFacts(facts raw.CapacityFacts) *PullRequestDiscovery {
 	if len(d.Reasons) > 0 {
 		d.Status = DiscoveryIncomplete
 	}
-	slices.SortFunc(d.Reasons, func(a, b DiscoveryReason) int {
-		if order := strings.Compare(a.Repository, b.Repository); order != 0 {
-			return order
-		}
-		if order := strings.Compare(a.Source, b.Source); order != 0 {
-			return order
-		}
-		return strings.Compare(a.Code, b.Code)
-	})
+	slices.SortFunc(d.Reasons, compareDiscoveryReason)
 	d.Reasons = slices.Compact(d.Reasons)
 	return d
+}
+
+// compareDiscoveryReason is the order a discovery's reasons are kept in, in the capacity
+// input and in the census reading's header: by repository, then source, then code.
+func compareDiscoveryReason(a, b DiscoveryReason) int {
+	if order := strings.Compare(a.Repository, b.Repository); order != 0 {
+		return order
+	}
+	if order := strings.Compare(a.Source, b.Source); order != 0 {
+		return order
+	}
+	return strings.Compare(a.Code, b.Code)
 }
 
 func compareDiscoveryCandidate(a, b DiscoveryCandidate) int {

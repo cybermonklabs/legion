@@ -546,6 +546,108 @@ Its `candidates` are every pull request of the census repository that the listin
 A pull request of another repository is never one, whatever its number and whatever Dispatch project its issue is in.
 An `incomplete` discovery keeps every candidate it found, and its reasons say why the list can be short.
 
+## Draw an arrival manifest
+
+An arrival manifest says which copies of each pull request that was ready in a recorded cohort arrive, and at which second, so that the cohort carries a target load: 9,440 ready pull requests for a recorded week.
+`capacity manifest` draws it from a census reading, a JSON file that says which pull requests of the census repository were ready in the cohort, and when:
+
+```sh
+"$TMPDIR/legion-sim" capacity manifest --census w1.census.json --seed 7 --target 9440 --out w1.manifest.json
+```
+
+It sends no request.
+It prints the census reading's sha256, N, the copies each source has and how many sources the remainder drew, and the manifest's sha256 and size.
+The same census reading, seed and target give the same file, byte for byte.
+`--seed` and `--target` are required: a seed is a decimal from 0 to 18446744073709551615, and 0 is a seed like any other.
+
+### The census reading
+
+No command of this build writes a census reading from a window and its capacity input.
+The readings under `packages/daemon/internal/sim/capacity/testdata/census` are written by hand.
+
+A census reading is one JSON object in canonical key order, and its digest is the sha256 of its bytes:
+
+- `schema_version`: 1.
+
+- `window_digest` and `capacity_input_digest`: the sha256 of the window and of the capacity input it was read from.
+
+- `census_repository`: the one repository whose pull requests it holds, as the capacity input names it.
+  A reading with none is refused, and so is a row or a discovery reason of any other repository.
+
+- `cohort_from` and `cohort_end`: the cohort, `[cohort_from, cohort_end)`, in UTC.
+
+- `required_check_course`: the required-check course the gates read, with its `source` and `digest`, or `status` `not_collected` with both null, which is no known empty set.
+
+- `discovery_status` and `discovery_reasons`: whether the census repository's inventory of pull requests is whole, each reason with its `code`, `repository` and `source`.
+  `complete` has no reason, a complete empty inventory included.
+  `not_collected` names `pull_request_discovery_not_collected`.
+  `incomplete` names `pull_request_discovery_incomplete` beside the reason of each gap, such as the page an unfinished chain lacks.
+
+- `producer_revision`: the commit of what wrote it.
+
+- `rows`: one for each discovered candidate whose life meets the cohort, in pull request order, whether its membership is known or not.
+
+A row has its `repository` and `number`, its final `head` (the last head pushed at or before `cohort_end`), its `base_at_readiness`, its `status`, its `ready_at`, its `reason`, and the `evidence` of each entry gate on its head.
+A value no record holds is null, never a value made up for it.
+
+- `ready`: the head met every gate at `ready_at`, a whole second of the cohort, and is an arrival.
+
+- `carry_in`: the head was ready before `cohort_from`. It is initial state, not an arrival.
+
+- `never_ready`: the head met no full set of gates in the cohort, or it is into another base (`not_target_base`, naming that base). It is no arrival.
+
+- `incomplete`: evidence the decision needs is missing, such as the base at the ready second, which no record proves (`unknown_base_at_readiness`, with `base_at_readiness` null), or a merge queue entry before the gates held (`queue_entry_before_ready`).
+
+The evidence holds each approval that counted with the rule that made it count, `required_approvals`, each code owner the head's paths required with the review that met it, each required check's `context` and App with its run, conclusion and completion, the `CodeQL` run of the code-scanning rule, and each merge queue entry of the head.
+An approval counts by `write_permission`, a `User`'s admin, maintain or write permission as the collection read it in the present (`current_only`), or by `queue_admission`, a `Bot` approval that the merge queue entry it alone admitted proves.
+A required check's `app_id` is null where no rule in force binds its context to an App and no run reported it.
+Such a check has no run, conclusion or completion, because a run names its App.
+No `ready` or `carry_in` row holds one.
+The `CodeQL` run always names its App.
+Every known id is a decimal string.
+An unknown App is null, never `0`, an empty string or another App's id.
+The `app_id` member is never left out.
+
+`capacity manifest` refuses a reading with an unknown or a missing member, a null where a value is due, another `schema_version`, a `ready` row with no `ready_at`, a `ready` row with a merge queue entry before its `ready_at`, or a discovery header its reasons do not support.
+
+### What it refuses
+
+It counts N, the `ready` rows, only once the reading can decide it, and it writes no manifest where it refuses:
+
+- discovery that is not `complete` is refused with its reasons, though the reading holds no row;
+
+- a reading with an `incomplete` row is refused, naming each such row and its reason, since a manifest without it would understate N's arrivals;
+
+- a reading with no `ready` row is refused: an empty cohort has no arrival to copy;
+
+- a target below N is refused.
+
+`carry_in` and `never_ready` rows count for nothing in N.
+
+### The manifest
+
+The manifest is one JSON object in canonical key order, and its digest is the sha256 of its bytes:
+
+- `schema_version` 1, `producer_revision`, the commit of the build that wrote it, and `source_digest`, the census reading's own sha256;
+
+- `window_digest`, `cohort_from` and `cohort_end`, as the census reading names them;
+
+- `n`, `seed`, a decimal string, and `target`;
+
+- `sources`: each `ready` row, in the order of its ready second, repository and number, with its `repository`, `number`, final `head`, `ready_at` and `copies`;
+
+- `remainder`: the sources drawn for one more copy, each as `<repository>#<number>`, in the order drawn.
+
+Each source has ⌊target/N⌋ copies, and each of the target − N·⌊target/N⌋ sources of the remainder has one more.
+The remainder is drawn without replacement from the sources in their order, by a partial Fisher–Yates shuffle whose swap i exchanges index i with index i plus a draw below N − i from `math/rand/v2`'s PCG seeded `(seed, 0)`.
+Each draw reduces the PCG's output as `Rand.IntN` does today, in code of the simulator's own, so a later Go release does not change the draw.
+Copy k of a source, k from 1, is `<repository>#<number>/<k>`, and the copies of one second come in the order of repository, number and k.
+
+The manifest names no census repository: the census reading it names by digest binds it, and every source is of the one repository that reading holds.
+Its reader refuses an unknown or a missing member, sources of two repositories or out of their order, a copy count the target and N do not give, and a remainder that is not the seed's draw.
+
+The tool reaches no network, so the person or role that runs it uploads the manifest as a Dispatch document: `dispatch artifact --issue <KEY> --name capacity-arrival-manifest.json --path w1.manifest.json`, and for a later version the same command with `--force --precondition-json '{"document":"<token>"}'`, the token of the version it replaces.
+
 ## Read a window's own measures
 
 `score` reads each measure from the record alone.

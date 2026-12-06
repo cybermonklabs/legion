@@ -1,0 +1,23 @@
+{
+  "capacity_input_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "census_repository": "cybermonklabs/legion",
+  "cohort_end": "2026-11-29T00:00:00Z",
+  "cohort_from": "2026-11-22T00:00:00Z",
+  "discovery_reasons": [
+    {
+      "code": "pull_request_discovery_not_collected",
+      "repository": "cybermonklabs/legion",
+      "source": "pull_request_discovery"
+    }
+  ],
+  "discovery_status": "not_collected",
+  "producer_revision": "hand-written",
+  "required_check_course": {
+    "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "source": "window",
+    "status": "collected"
+  },
+  "rows": [],
+  "schema_version": 1,
+  "window_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}
