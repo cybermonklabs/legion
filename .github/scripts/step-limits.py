@@ -174,14 +174,16 @@ What a reading's cache gives, read from the cache alone (but for job logs):
   rebound --limits <tsv> [--add <tsv>]
       The TSV `limits` wrote, again under the BOUNDS of the head: each row of an `in` step keeps
       what the reading gave it (its samples and longest run, its fallback and kind of no
-      successful run, its job's limit, the B of its frozen install's site) and takes its bound and
-      its limit anew by the functions `limits` sizes it with, so a change of a bound needs no new
-      reading. The `#` lines of the reading are kept, and the named steps and the counts are written
-      anew. It exits 2, naming the step, where neither the TSV nor --add holds a row of an `in`
-      step, where a frozen install's B would move (the count of its installs over B is the
-      reading's), or where a row with no successful run that does not run its bounded command alone
-      has a fallback that names no other work to size it by; 1 while a row is `unread`, `pending` or
-      `unmatched`, or a shared mapping does not fit.
+      successful run, the B of its frozen install's site), takes its job's limit from the head as
+      `limits` resolves it (the smallest of the legs the step runs on), not the TSV's job_limit,
+      and takes its bound and its limit anew by the functions `limits` sizes it with, so a change
+      of a bound or of a job's limit needs no new reading. The `#` lines of the reading are kept,
+      and the named steps and the counts are written anew. It exits 2, naming the step, where
+      neither the TSV nor --add holds a row of an `in` step, where the head leaves the step's job
+      limit unresolved (no ceiling then sizes it), where a frozen install's B would move (the
+      count of its installs over B is the reading's), or where a row with no successful run that
+      does not run its bounded command alone has a fallback that names no other work to size it
+      by; 1 while a row is `unread`, `pending` or `unmatched`, or a shared mapping does not fit.
       With --add, an `in` step the TSV holds no row of, by its key or as a renamed row, takes the
       row of its key in the --add TSV (as `limits --files` writes one) and is sized as every other
       row, the B of a frozen install's site read from that TSV's `# frozen-bun B` line. A row of
@@ -444,16 +446,19 @@ BOUNDS: dict[str, dict[str, Any]] = {
         "min_attempt_bound": 90,
         "note": "#6900's install-frozen-bun.sh <B>: 2 attempts * (B + 5 s kill grace) + 10 s wrapper",
     },
-    # install-noble-packages.sh zsh: two packages for the runner's architecture (zsh-common, zsh),
-    # each on ci_tools_curl's whole ladder with 10 s per attempt.
+    # install-noble-packages.sh zsh: two packages for the runner's architecture (zsh-common, zsh), each from up to two
+    # sources (the cloud mirror of Ubuntu's pool, then Ubuntu's own), each source on ci_tools_curl's whole ladder with
+    # 10 s per attempt. A package that one source stalls on is asked of the other, and the source that served it is
+    # asked first for the next, so a source that serves one package and stalls on the next costs every package both
+    # ladders: 2 packages x 2 sources.
     "install-zsh": {
         "kind": "action",
-        "bound_seconds": _ladders(10, 10),
-        "ladders": (10, 10),
-        "min_seconds": _second_attempts(10, 10),
+        "bound_seconds": _ladders(10, 10, 10, 10),
+        "ladders": (10, 10, 10, 10),
+        "min_seconds": _second_attempts(10, 10, 10, 10),
         "case": "other work",
-        "note": ("install-noble-packages.sh zsh (ci_tools_curl): 2 packages x (130 s of new attempts + 10 s last "
-                 "attempt) + dpkg"),
+        "note": ("install-noble-packages.sh zsh (ci_tools_curl): 2 packages x 2 sources x (130 s of new attempts + "
+                 "10 s last attempt) + dpkg"),
     },
     "install-omp": {
         "kind": "action",
@@ -463,16 +468,17 @@ BOUNDS: dict[str, dict[str, Any]] = {
         "case": "other work",
         "note": "install-omp.sh (ci_tools_curl): 130 s of new attempts + 60 s last attempt + sha256/tar unpack",
     },
-    # install-noble-packages.sh tmux: three packages for the runner's architecture (libevent-core,
-    # libutempter0, tmux), each on ci_tools_curl's whole ladder with 10 s per attempt.
+    # install-noble-packages.sh tmux: three packages for the runner's architecture (libevent-core, libutempter0, tmux),
+    # each from up to two sources as install-zsh's, each source on ci_tools_curl's whole ladder with 10 s per attempt:
+    # 3 packages x 2 sources.
     "install-tmux": {
         "kind": "action",
-        "bound_seconds": _ladders(10, 10, 10),
-        "ladders": (10, 10, 10),
-        "min_seconds": _second_attempts(10, 10, 10),
+        "bound_seconds": _ladders(10, 10, 10, 10, 10, 10),
+        "ladders": (10, 10, 10, 10, 10, 10),
+        "min_seconds": _second_attempts(10, 10, 10, 10, 10, 10),
         "case": "other work",
-        "note": ("install-noble-packages.sh tmux (ci_tools_curl): 3 packages x (130 s of new attempts + 10 s last "
-                 "attempt) + dpkg"),
+        "note": ("install-noble-packages.sh tmux (ci_tools_curl): 3 packages x 2 sources x (130 s of new attempts + "
+                 "10 s last attempt) + dpkg"),
     },
     "install-pgdg-key.sh": {
         "kind": "command",
@@ -3953,7 +3959,7 @@ ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
                "8255c2c14 put the history's fetch behind gh_read, and 0dceb4f2e asks for --unshallow in each attempt")
       for job in ("dispatch-two-builds", "dispatch-two-builds-same")),
     _by_name("dispatch-browser.yaml", "multiprocess", "Fetch main's history and the release tags, without their files",
-             "#7053 copied the two-builds job's history fetch before 8255c2c14 put it behind gh_read, and INFRA-7846 "
+             "#7053 copied the two-builds job's history fetch before 8255c2c14 put it behind gh_read, and #7157 "
              "puts the copy behind gh_read too"),
     _by_name("ci-job-lint.yaml", "lint",
              "Check every shell file the change adds or edits with ShellCheck at error severity",
@@ -3964,7 +3970,7 @@ ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
      '"pattern":"${{ matrix.artifact }}-*","run-id":"${{ github.event.workflow_run.id }}"}',
      'uses:actions/download-artifact|with={"github-token":"${{ github.token }}","merge-multiple":true,'
      '"path":"${{ runner.temp }}/oci","pattern":"${{ matrix.artifact }}-*","run-id":"${{ github.event.workflow_run.id }}"}',
-     "INFRA-7846 sets merge-multiple, so a leg's lone archive lands where the push counts it"),
+     "#7157 sets merge-multiple, so a leg's lone archive lands where the push counts it"),
     *(_by_name("release-envoy-listener.yaml", job, "Push the archive by its digest", _PUSH_READ)
       for job in ("docker_push", "merge_window_push")),
     _by_name("release.yaml", "worker_image_release", "Tag the worker image with the legion version",
@@ -3972,7 +3978,7 @@ ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
              "manifest unknown after the write"),
     # Each report step passes its install's own limit as --limit-minutes, so its case's bound follows that limit.
     *(_by_name("ci-job-tool-fallback.yaml", "tool-fallback", f"Read the {case} case",
-               "INFRA-7846 passes the install's own limit to ci-tools-proof.sh report as --limit-minutes")
+               "#7157 passes the install's own limit to ci-tools-proof.sh report as --limit-minutes")
       for case in (f"{tool}-{source}" for tool in ("jj", "crane", "changie", "bun", "elan", "uv", "pulumi-docker",
                                                    "pulumi-cli", "helm", "gotestsum")
                    for source in ("primary", "second-source"))),
@@ -5145,9 +5151,12 @@ def _limits_rows(path: Path) -> tuple[dict[str, dict[str, str]], list[str], dict
 
 def cmd_rebound(args: argparse.Namespace) -> int:
     """A limits TSV again, each row sized under the current BOUNDS from what the reading gave it, as the earlier TSV
-    holds it: its samples and longest run, its fallback and kind of no successful run, its job's limit, and the B of
-    its frozen install's site. So a change of a bound needs no new reading. With --add, an in step the TSV holds no
-    row of takes its key's row from that second TSV, such as `limits --files` writes for a step a later merge added."""
+    holds it: its samples and longest run, its fallback and kind of no successful run, and the B of its frozen install's
+    site. So a change of a bound needs no new reading. Each row is sized against its job's limit at the head, as limits
+    reads it (the smallest of the legs the step runs on), not the job_limit the earlier TSV recorded: a job's limit
+    that changed since the reading moves its steps' limits and clamps as a changed bound does, and a step whose job's
+    limit the head leaves unresolved is refused, since no ceiling sizes it. With --add, an in step the TSV holds no row
+    of takes its key's row from that second TSV, such as `limits --files` writes for a step a later merge added."""
     root = Path(args.root).resolve()
     path = Path(args.limits)
     add = Path(args.add) if args.add else None
@@ -5187,14 +5196,18 @@ def cmd_rebound(args: argparse.Namespace) -> int:
             else:
                 return refuse(r, f"{path} holds no row of it, and {len(renamed)} of its name whose key the head lacks"
                                  + (f"; {add} holds no row of its key either" if add else ""))
+        # Each row's job limit is the head's, as cmd_limits writes it: a job whose limit changed since the reading sizes
+        # its steps by its new one, and one the head leaves unresolved sizes nothing.
+        if r.job_limit_status == "unresolved" or not r.job_limits:
+            return refuse(r, "its job's timeout-minutes is unresolved at the head, so no job limit sizes it")
+        job_limit = min(r.job_limits)
         row: dict[str, Any] = {**was, "key": r.key, "workflow": r.workflow, "job": r.job_id, "step": r.step_index,
-                               "display_name": r.display_name, "identity": f"{r.identity}::{r.ordinal}"}
+                               "display_name": r.display_name, "identity": f"{r.identity}::{r.ordinal}",
+                               "job_limit": job_limit}
         rows.append(row)
         if not was["limit_minutes"].isdigit():
             status = 1
             continue
-        job_limit = int(was["job_limit"]) if was["job_limit"].isdigit() else None
-        row["job_limit"] = job_limit if job_limit is not None else was["job_limit"]
         seconds = None if was["longest_seconds"] == "-" else int(was["longest_seconds"])
         if seconds is None and (r.bound is None) == was["rule"].startswith("bounded"):
             return refuse(r, "it bounds its attempts at the head and did not in the reading's TSV, or the other way "
@@ -5391,8 +5404,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_limits.set_defaults(func=cmd_limits)
 
     p_rebound = sub.add_parser("rebound", parents=[root_parent],
-                               help="A limits TSV again, each row sized under the current BOUNDS from the reading an "
-                                    "earlier TSV holds")
+                               help="A limits TSV again, each row sized under the current BOUNDS and its job's limit "
+                                    "at the head from the reading an earlier TSV holds")
     p_rebound.add_argument("--limits", required=True, help="The limits TSV the reading gave")
     p_rebound.add_argument("--add", default=None, metavar="TSV",
                            help="A limits TSV, such as limits --files wrote, whose row of an in step --limits holds no "

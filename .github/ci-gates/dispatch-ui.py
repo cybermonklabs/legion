@@ -17,8 +17,9 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_PROGRAMS}, test, build, check:classes, check:asset-sizes and check:clones in packages/dispatch"),
     ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')}, {at('dispatch-ui', 'Check proof editor copies')} and test; build:web bundles the sources `packages/proof-editor/package.json#exports` names; {at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')} scans its src for copies of code"),
     (EDITED_MIGRATIONS_BASE, f"{at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')}: "
-                             "on a merge group the clone gate runs it for the base its ratchet reads; "
-                             "packages/dispatch/web/src/__tests__/clone-gate.test.ts copies it into its merge-group row, "
+                             "on a merge group the step runs it and passes the commit it prints to the clone gate as --base, the base its ratchet reads; "
+                             "the gate still runs it itself on a merge group that names no --base, as the merge-group row of "
+                             "packages/dispatch/web/src/__tests__/clone-gate.test.ts does with a copy of it, "
                              f"and {at('dispatch-ui', 'Test dispatch dashboard')} runs that test"),
     (".github/scripts/fetch-depth-if-shallow.sh",
      f"{at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')}: "

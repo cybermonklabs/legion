@@ -26,7 +26,7 @@ jobs:
   claude-envoy:
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-claude-envoy-frozen-bun-install-budget
-    timeout-minutes: 12 # 445 s + 420 s for Zsh + 240 s for Bun = 1,105 s > 720 s.
+    timeout-minutes: 12 # 445 s + 660 s for Zsh + 240 s for Bun = 1,345 s > 720 s.
     env:
       JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
@@ -72,8 +72,10 @@ jobs:
       # zsh, whose EQUALS option reads a bare `=word` as a path, and fails the zsh row on CI where
       # zsh is missing; the runner image has no zsh.
       - name: Install zsh
-        timeout-minutes: 7 # 280 s + 1.5 × 67 s
+        timeout-minutes: 11 # 556 s + 1.5 × 67 s
         uses: ./.github/actions/install-zsh
+        env:
+          CI_TOOLS_RETRY_WINDOW: 119 # 4 ladders × (119 + 10 + 10 s) = 556 s, so with its run it fits the job's 12 min less 1
       - name: Test Claude Envoy plugin
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/claude-envoy

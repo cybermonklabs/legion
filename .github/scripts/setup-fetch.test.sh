@@ -54,8 +54,9 @@
 #   git show main:.github/workflows/release-envoy-listener.yaml > "$TMPDIR/release-envoy-listener.yaml"
 #   RELEASE_LISTENER_WORKFLOW="$TMPDIR/release-envoy-listener.yaml" .github/scripts/setup-fetch.test.sh
 # NOBLE_INSTALLER names, the same way, the install-noble-packages.sh whose copy the zsh and tmux
-# cases run (this checkout's by default), beside this checkout's ci-tools.sh:
-#   git show main:.github/scripts/install-noble-packages.sh > "$TMPDIR/install-noble-packages.sh"
+# cases run (this checkout's by default), beside this checkout's ci-tools.sh. A negative control
+# runs the copy of commit 0444a6e5, from before the second source:
+#   git show 0444a6e5:.github/scripts/install-noble-packages.sh > "$TMPDIR/install-noble-packages.sh"
 #   NOBLE_INSTALLER="$TMPDIR/install-noble-packages.sh" .github/scripts/setup-fetch.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail

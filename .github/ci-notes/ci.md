@@ -398,9 +398,9 @@ In the throttled registry control, Bun kept complete archives but started an inc
 In the [controls for pull request #6900](https://github.com/cybermonklabs/legion/pull/6900), a slow install failed twice with a 40 s limit and passed with a 90 s limit.
 A separate control showed that the 90 s limit still cuts a stalled install and lets it retry.
 The 12-minute job limit was set to fit the measured remainder, the 60 s Zsh limit, and both 90 s Bun attempts with their 5 s kill grace: 695 s, and the 25 s left was not a limit on an individual Docker pull.
-At this head the Zsh step's own limit is 7 minutes, two whole `ci_tools_curl` ladders and its dpkg work, and the Bun install's 4 (.github/ci-notes/step-limits.md#the-reading).
-With the remainder they come to 1,105 s, above the job's 720 s, which did not rise for them, since no job's limit rises for a step: the job's limit no longer holds the remainder with those two steps at their limits.
-The job's other install and download steps carry limits of their own too, and its seven such steps' limits come to 36 minutes.
+At this head the Zsh step's own limit is 11 minutes: four `ci_tools_curl` ladders under a 119-s retry window, 556 s, plus 1.5 times its longest run of 67 s for dpkg and other work; the Bun install's limit remains 4 minutes (.github/ci-notes/step-limits.md#the-reading).
+With the remainder they come to 1,345 s, above the job's 720 s, which did not rise for them, since no job's limit rises for a step: the job's limit no longer holds the remainder with those two steps at their limits.
+The job's other install and download steps carry limits of their own too, and its seven such steps' limits come to 40 minutes.
 
 ## contracts: The Go copies its tests hold the TypeScript to
 
@@ -2768,12 +2768,13 @@ with `--norc --severity=error` over the `shell`-class files that a pull request 
 adds or changes, which the step "List the shell files the change adds or edits" lists before it:
 `git diff --no-renames --diff-filter=d` from the base commit to the checked-out commit,
 through the pathspec `:(attr:quality-class=shell)`, into a file both steps read, and the number of
-those files as the list step's output `count`. The steps are written inline, with Git, that image
-and, on a merge group, edited-migrations-base.sh, so they add no script, no harness and no gate
-file. When the change edits .gitattributes or .github/workflows/ci-job-lint.yaml, the list holds
-every `shell`-class file instead, because a reclassified file or a new ShellCheck then reaches
-files the diff does not
-list. `--norc` and no `-x` make the result for each file depend on that file alone, so once main
+those files as the list step's output `count`. The steps are written inline, so they add no
+script, no harness and no gate file: the list step uses Git, gh-read.sh's gh_read for a pull
+request's base and, on a merge group whose base step did not run, edited-migrations-base.sh, and
+the check step alone runs that image. When the change edits .gitattributes or
+.github/workflows/ci-job-lint.yaml, the list holds every `shell`-class file instead, because a
+reclassified file or a new ShellCheck then reaches files the diff does not list. `--norc` and no
+`-x` make the result for each file depend on that file alone, so once main
 holds no error, the changed files are the whole set that can hold a new one. On a pull request the
 base is `pull_request.base.sha`, which can be older than the merge ref's first parent: that only
 adds files to the set, never removes one. On a merge group it is main's commit under the group,
@@ -4838,7 +4839,7 @@ exactly the case it runs, so it is the job's last step there and the job's check
 the moment it ends; that reconcile would only set a posted ci-ok of this head to failure, which
 every ci-ok a report step posts already is.
 Its own timeout-minutes, 174, lets a run created moments before it hold for nearly the whole age, 170 minutes, and for its last pause, 30 s, and its last read, whose attempts start within two minutes, the last of them bounded at 30 s, and keeps the 30 s before the step's limit past which gh-read.sh starts no attempt and cuts any, so that read ends whole: 10,410 s, the bound of a step that runs its bounded command alone (.github/ci-notes/step-limits.md#the-reading).
-It was 175 before dispatch://INFRA-7846, when that read made three attempts in two minutes.
+It was 175 before [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157), when that read made three attempts in two minutes.
 The job's limit, 189, was set for that 175-minute hold, and stays above the 187 its steps come to with the hold at 174.
 The verdict and reconcile steps carry 10 each, the whole job's limit before this step, so their
 wait for a spent API budget is as long as it was.

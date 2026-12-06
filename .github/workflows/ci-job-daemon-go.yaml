@@ -192,7 +192,7 @@ jobs:
       # proof's boot needs (`scripts/e2e/stage1-skeleton.sh#tmux is required`).
       # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
       - name: Install tmux
-        timeout-minutes: 9 # 420 s + 1.5 × 54 s
+        timeout-minutes: 16 # 840 s + 1.5 × 54 s
         uses: ./.github/actions/install-tmux
 
       # The workspace and boundary tests drive a real jj, the one the worker image ships (its
@@ -514,7 +514,7 @@ jobs:
       # internal/daemon's tests boot the daemon on the tmux runtime, which resolves tmux.
       # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
       - name: Install tmux
-        timeout-minutes: 9 # 420 s + 1.5 × 53 s
+        timeout-minutes: 16 # 840 s + 1.5 × 53 s
         uses: ./.github/actions/install-tmux
 
       # internal/launcher's TestPGDisk tests run the worker image's real legion-testpg, each on a

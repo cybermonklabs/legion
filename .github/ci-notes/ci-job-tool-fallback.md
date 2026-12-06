@@ -50,16 +50,19 @@ among them (3), and the readings, the `ladder-report` step, the stop-fault step 
 report (1).
 That is 13, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
 limit carries nine minutes over the sum (22 minutes, unchanged).
-The first item's minute holds the base step. The set-up and the two checkouts take about 13 s.
-The base step's fetch, the first pass of edited-migrations-base.sh's, took 9 s to 20 s where the
-changes and text-checks jobs ran that pass on dispatches of four branches, the slowest in
-text-checks, whose checkout restores no cache of `.git`, as this job's restores none. A merge
-group's base needs that one pass, since the group is a few commits above main, so the item's work
-takes about half a minute. The step's own limit is two minutes: 1.5 times the slowest pass is
-30 s, under the 2-minute floor of .github/ci-notes/step-limits.md#the-reading. The step passes
-that limit as STEP_TIMEOUT_MINUTES, since the script fetches through gh-read.sh's gh_read, which
-ends its attempts by the limit less 30 s, 90 s, four and a half times the slowest pass; a fetch
-that bound ends fails the step and the job there, rather than run on into the job's limit.
+Each step's own limit is an independent ceiling, not time reserved for that step inside the job's
+unchanged 22-minute ceiling (`python3 .github/scripts/step-limits.py list` prints each step's).
+The 13-minute measured-work budget above is not the sum of those limits.
+Its first minute still holds the set-up, two checkouts and the merge group's base resolution.
+The set-up and two checkouts take about 13 s.
+The base step was added after the reading's T0, so no run of the reading holds the step itself.
+Its command is the same as that of ci.yaml's changes base step, so it takes that command's
+longest successful run. The full reading and the supplementary reading hold different runs of
+that command, and each gives 2 minutes: .github/ci-notes/step-limits.md#the-later-merges-acquisition-steps
+names both runs and their arithmetic.
+It passes the same 2 as STEP_TIMEOUT_MINUTES to gh-read.sh's gh_read, which ends attempts by
+90 s, the limit less 30 s.
+A fetch that fails ends this step and the job, rather than using the rest of the job's ceiling.
 This budget replaces 65 minutes with a limit of 75, and 45 of those 65 were the twenty-one
 steps whose primary the fault holds, allowed at 126 s each. That 126 s is what a negative
 control costs, because it drives two ladders; the other fourteen of those steps drive one

@@ -132,16 +132,17 @@ jobs:
       # finds and fetches, and not the event's base_sha, the head of the group ahead. It is found
       # once here, so the daemon API contract check and the ShellCheck step measure the group from
       # one commit even if main moves between them. The condition tests `github.event_name`, as
-      # the next step's does. Its limit is 3 minutes, which it passes as STEP_TIMEOUT_MINUTES to
+      # the next step's does. Its limit is 2 minutes, which it passes as STEP_TIMEOUT_MINUTES to
       # gh-read.sh's gh_read, through which the script fetches: gh_read ends its attempts by that
       # limit less 30 s.
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
+      # why: .github/ci-notes/ci-job-lint.md#the-merged-base-and-boundary-steps-limits
       - name: Find main's commit under this merge group
         id: base
         if: github.event_name == 'merge_group'
-        timeout-minutes: 3 # a new step with no run in the reading: the 3 minutes it came with
+        timeout-minutes: 2 # 1.5 × 19 s, the same command's longest run in the supplementary reading (ci.yaml's changes base step)
         env:
-          STEP_TIMEOUT_MINUTES: 3
+          STEP_TIMEOUT_MINUTES: 2
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -399,7 +400,7 @@ jobs:
       # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
       - name: Dispatch reaches Envoy through public packages
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
-        timeout-minutes: 5 # a new step with no run in the reading: the 5-minute fallback
+        timeout-minutes: 2 # 1.5 × 75 s
         working-directory: packages/envoy
         run: |
           version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true

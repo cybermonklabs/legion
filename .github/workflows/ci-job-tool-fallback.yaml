@@ -31,7 +31,7 @@ jobs:
       - name: Find main's commit under this merge group
         id: base
         if: github.event_name == 'merge_group'
-        timeout-minutes: 2 # 1.5 × 20 s, the slowest first pass of the base script, at the 2-minute floor
+        timeout-minutes: 2 # 1.5 × 19 s, the same command's longest run in the supplementary reading (ci.yaml's changes base step)
         env:
           STEP_TIMEOUT_MINUTES: 2
         run: |

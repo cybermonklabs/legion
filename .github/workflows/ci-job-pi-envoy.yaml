@@ -65,8 +65,10 @@ jobs:
       # the only way the place a session registers can be read from the session itself, and refuses
       # on GitHub Actions without a tmux.
       - name: Install tmux
-        timeout-minutes: 10 # 420 s + 1.5 × 118 s
+        timeout-minutes: 14 # 660 s + 1.5 × 118 s
         uses: ./.github/actions/install-tmux
+        env:
+          CI_TOOLS_RETRY_WINDOW: 90 # 6 ladders × (90 + 10 + 10 s) = 660 s, so with its run it fits the job's 15 min less 1
       - name: Run bun install --frozen-lockfile
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90

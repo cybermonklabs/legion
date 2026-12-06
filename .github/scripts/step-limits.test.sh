@@ -2034,9 +2034,19 @@ check "the wrapper's row at the head is 4, its 86-s run beside it" \
 
 echo "case: a bounded step with other work adds 1.5 times its longest run"
 check "install-omp, 120 + 60 s and 31 s, gives 4" "$(is "$(calc 'sl.bounded_limit(180, "other work", 31, 360).final')" 4)"
-check "install-zsh, 2 ladders of 140 s and 34 s, gives 6" "$(is "$(calc 'sl.bounded_limit(280, "other work", 34, 360).final')" 6)"
-check "the arithmetic it prints" "$(is "$(calc 'sl.bounded_limit(280, "other work", 34, 360).arithmetic')" "280 s + 1.5 × 34 s")"
-check "install-zsh's row of BOUNDS is those two ladders" "$(is "$(calc 'sl.BOUNDS["install-zsh"]["bound_seconds"]')" 280)"
+check "install-zsh, 4 ladders of 140 s and 34 s, gives 11" "$(is "$(calc 'sl.bounded_limit(560, "other work", 34, 360).final')" 11)"
+
+echo "case: a zsh or tmux install whose ladders do not fit below its job's limit less 1 takes the window that fits"
+# Two sources for each package, each on its own ladder: where that does not fit with the step's other work, the
+# step sets CI_TOOLS_RETRY_WINDOW to the longest window that does, which keeps more than a second attempt.
+check "a window of 119 s gives its four ladders 556 s" \
+  "$(is "$(calc "sl.match_bound('./.github/actions/install-zsh', '', None, {'CI_TOOLS_RETRY_WINDOW': 119}).bound_seconds")" 556)"
+check "which with the run fits 11 minutes, unclamped" \
+  "$(is "$(calc 'sl.bounded_limit(556, "other work", 67, 12).final, sl.bounded_limit(556, "other work", 67, 12).clamp')" "(11, None)")"
+check "a window of 90 s gives install-tmux's six ladders 660 s, which with a 118-s run fits a 15-minute job's 14" \
+  "$(is "$(calc "sl.match_bound('./.github/actions/install-tmux', '', None, {'CI_TOOLS_RETRY_WINDOW': 90}).bound_seconds") $(calc 'sl.bounded_limit(660, "other work", 118, 15).final')" "660 14")"
+check "and check holds each to its bound's minutes under that window" \
+  "$(is "$(calc "sl.match_bound('./.github/actions/install-zsh', '', None, {'CI_TOOLS_RETRY_WINDOW': 119}).least_minutes(12)") $(calc "sl.match_bound('./.github/actions/install-tmux', '', None, {'CI_TOOLS_RETRY_WINDOW': 90}).least_minutes(15)")" "10 11")"
 
 echo "case: a step that runs only a command that bounds its own run takes that bound alone"
 check "ci-filters-generate.sh: 300 s for both trees, killed 15 s later, and the base's fetch, 175 s killed 5 s later" \
@@ -2251,6 +2261,70 @@ sed 's/\tdropped-by-logs bounds\t/\tdropped-by-logs 7-minute\t/' "$work/rebound-
 reading_tool "$fixtures/heads/$h_merge" rebound --limits "$work/rebound-unknown.tsv"
 check "exits 2, prints no TSV, and names the fallback" \
   "$(is "$status|$out|$(contains "$(<"$work/stderr")" 'its fallback dropped-by-logs 7-minute names no other work')" '2||true')"
+
+echo "case: rebound sizes each row against its job's limit at the head, not the job limit its TSV recorded"
+# Two matrix jobs whose limits changed since the reading: the TSV holds each step's 400-s longest run under job
+# limits of 5 and 60 minutes. The head's smallest applicable limits are 30 and 6. 1.5 x 400 s is 10 minutes, which
+# the raised job holds and the lowered one clamps.
+root=$(fixture rebound-job-limits)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+jobs:
+  raised:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      matrix:
+        minutes: [30, 45]
+    steps:
+      - uses: actions/cache/restore@v4
+        timeout-minutes: 10
+        with:
+          path: .git
+          key: raised
+  lowered:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      matrix:
+        minutes: [6, 12]
+    steps:
+      - uses: actions/cache/restore@v4
+        timeout-minutes: 5
+        with:
+          path: .git
+          key: lowered
+YAML
+with_sl "$root" > "$work/rebound-job-limits.tsv" <<'PY'
+import sys
+
+# Each job's limit when the reading ran, and the limit and clamp the TSV wrote under it.
+was = {"raised": (5, 4, 4), "lowered": (60, 10, None)}
+print("\t".join(sl.LIMITS_COLUMNS))
+for r in sl.inventory_steps(sl.Path(sys.argv[1])):
+    if r.disposition.startswith("in:"):
+        job_limit, limit, clamp = was[r.job_id]
+        row = {"key": r.key, "limit_minutes": limit, "workflow": r.workflow, "job": r.job_id, "step": r.step_index,
+               "display_name": r.display_name, "identity": f"{r.identity}::{r.ordinal}", "samples": 3,
+               "longest_seconds": 400, "longest_run": 1, "longest_job": 2, "longest_step": 1, "rule": "1.5x",
+               "fallback": "none", "raw": "10.00", "rounded": 10, "floor": 10, "clamp": clamp, "job_limit": job_limit,
+               "arithmetic": "1.5 × 400 s"}
+        print("\t".join(sl._cell(row.get(c)) for c in sl.LIMITS_COLUMNS))
+PY
+reading_tool "$root" rebound --limits "$work/rebound-job-limits.tsv"
+check "exits 0 and makes no API call" "$(is "$status|$gh_calls" "0|")"
+check "the raised job's step takes its 10 minutes, no longer clamped, and its row the head's 30" \
+  "$(is "$(cell ci.yaml raised 1 limit_minutes)/$(cell ci.yaml raised 1 clamp)/$(cell ci.yaml raised 1 job_limit)" "10/-/30")"
+check "the lowered job's step is clamped to the head's 6 less 1" \
+  "$(is "$(cell ci.yaml lowered 1 limit_minutes)/$(cell ci.yaml lowered 1 clamp)/$(cell ci.yaml lowered 1 job_limit)" "5/5/6")"
+check "the reading's samples and longest run stay" \
+  "$(is "$(cell ci.yaml raised 1 samples)/$(cell ci.yaml lowered 1 longest_seconds)" "3/400")"
+unresolved_root=$(tree_copy rebound-unresolved-limit "$root")/rebound-job-limits
+sed -i '/^  lowered:$/,/^    steps:$/s/matrix\.minutes/inputs.minutes/' "$unresolved_root/.github/workflows/ci.yaml"
+reading_tool "$unresolved_root" rebound --limits "$work/rebound-job-limits.tsv"
+check "a job whose limit the head leaves unresolved exits 2, prints no TSV, makes no API call and names its step" \
+  "$(is "$status|$out|$gh_calls|$(contains "$(<"$work/stderr")" '^rebound: \.github/workflows/ci\.yaml#lowered step 1 .*unresolved')" '2|||true')"
 
 echo "case: audit names the step that ran past its limit"
 make_cache audit 0.5 --end 2026-12-04T12:00:00Z --files ci.yaml 47255381305 47269265955

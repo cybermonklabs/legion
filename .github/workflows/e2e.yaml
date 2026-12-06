@@ -152,7 +152,7 @@ jobs:
       - name: Install tmux
         if: contains(matrix.apt, 'tmux')
         uses: ./.github/actions/install-tmux
-        timeout-minutes: 7 # 420 s
+        timeout-minutes: 14 # 840 s
       - name: Install this proof's packages
         if: matrix.apt != '' && matrix.apt != 'tmux'
         timeout-minutes: 2 # 1.5 × 54 s

@@ -62,3 +62,22 @@ dashboard": "Check every TypeScript file is a root of exactly one program", the 
 packages/proof-editor to exactly one of the programs CI typechecks. It reads TypeScript's parse
 of each project file and compiles nothing: 0.36 s wall in an issue pod, against the 48 to 63 s
 the typecheck took in the readings above, so it leaves the balance above as it was.
+
+## The clone gate's merge-group base and step limit
+
+On a merge group, the clone-check step runs ../../.github/scripts/edited-migrations-base.sh from
+packages/dispatch and passes the returned commit to `bun run check:clones --base "$base"`.
+The helper finds and fetches main's commit under the group, not the event's `merge_group.base_sha`,
+which can be the head of the group ahead.
+The existing `--base` option takes precedence over the gate's own base resolution
+(`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`), so the gate fetches nothing a second time.
+If the helper fails, the shell fails the step before running the gate.
+Other events keep `bun run check:clones`, with the gate's existing event-specific base rules.
+The step keeps `!cancelled()`, so it resolves the base for itself even after an earlier step failed.
+
+The explicit helper call exposes the acquisition to the step and fetch inventories without a
+package-script dependency resolver.
+No revision in the reading holds that combined command, so its limit is the new-step 5-minute
+fallback, below this job's 17 minutes less 1 (.github/ci-notes/step-limits.md#the-reading).
+STEP_TIMEOUT_MINUTES is also 5, so gh-read.sh ends its attempts by the step's limit less 30 s.
+The job's 17-minute ceiling is unchanged.

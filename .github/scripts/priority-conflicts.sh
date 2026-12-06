@@ -87,16 +87,18 @@
 # A read it could not make fails the check rather than pass it, saying what it could not read: a
 # label read GitHub refused at every attempt gh-read.sh's gh_read made, an answer that is not the
 # shape asked for, a fetch of the heads refused at every attempt, a range merge-group-entries.sh
-# could not read (the base script's fetch of main gets one attempt, within the bound
-# `.github/scripts/merge-group-entries.sh#base_seconds` sets) or refused, a merge git could not run
-# or whose answer could not be read.
+# could not read (the base script's fetch of main goes through gh_read too, whose attempts end by
+# this step's limit less 30 s, before the bound `.github/scripts/merge-group-entries.sh#base_seconds`
+# sets is reached) or refused, a merge git could not run or whose answer could not be read.
 #
 # Its inputs, from the step's env:
 #   GITHUB_EVENT_NAME, GITHUB_EVENT_PATH  the event and the payload Actions wrote for it.
 #   GITHUB_SHA         the run's commit: a pull request's test merge, or a merge group's head.
 #   GH_TOKEN           the job's github.token, with `pull-requests: read`: the label read, through
-#                      gh-read.sh's gh_read, which waits out a spent budget within the job's
-#                      JOB_TIMEOUT_MINUTES and tries twice more after any other refusal.
+#                      gh-read.sh's gh_read, which waits out a spent budget within the step's and
+#                      the job's limits (STEP_TIMEOUT_MINUTES, JOB_TIMEOUT_MINUTES), stops at once
+#                      on any other 4xx, and tries again after a 5xx or a fault of the network
+#                      within its 2-minute window, until the step's limit less 30 s at the latest.
 #   GITHUB_REPOSITORY, GITHUB_SERVER_URL  as Actions sets them: the repository read and fetched.
 #   RUNNER_TEMP        where the fetch's repository is made.
 #

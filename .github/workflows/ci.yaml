@@ -317,8 +317,8 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
-      # On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base
-      # script at 180 s, and gh_read ends its fetch's attempts by this step's limit less 30 s.
+      # On a merge group, gh_read ends the base script's fetch by this step's limit less 30 s, and
+      # the limit ends the step before `.github/scripts/merge-group-entries.sh#base_seconds` can.
       - name: Check this change against every approved or queued priority pull request
         timeout-minutes: 2
         env:
@@ -1030,8 +1030,8 @@ jobs:
 
       # pr-title-check.sh checks the text of every pull request the run lands: on a merge group the
       # entries ahead of the group's own among them, which merge-group-entries.sh lists after its base
-      # script, bounded at 180 s by `.github/scripts/merge-group-entries.sh#base_seconds`, its fetch's
-      # attempts by this step's limit less 30 s. The step fails when any fails.
+      # script, whose fetch gh_read ends by this step's limit less 30 s, a limit that ends the step
+      # before `.github/scripts/merge-group-entries.sh#base_seconds` can. The step fails when any fails.
       # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews

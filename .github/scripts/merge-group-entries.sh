@@ -11,14 +11,16 @@
 # every entry ahead of it that has not merged yet, which the queue lands with this group when this
 # group passes (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Main's commit
 # under the group is what .github/scripts/edited-migrations-base.sh prints for a merge group, after
-# it fetches main into the repository. That run is bounded at `base_seconds` (below), 180 s, and
-# the fetch it makes through gh-read.sh's gh_read ends its attempts by the caller's step limit
-# less 30 s (ci.yaml's priority-conflicts and pr-title steps each pass 2 minutes as
-# STEP_TIMEOUT_MINUTES), so a fetch that hangs fails the caller's check by name and leaves its job
-# the rest of its time. Main's queue squashes each pull request into one commit whose subject ends
-# with ` (#<number>)`, so each commit of the range names its pull request there, and the queue
-# builds a group as one line of those commits, so the oldest one's parent is main's commit under
-# the group.
+# it fetches main into the repository. That fetch goes through gh-read.sh's gh_read, which ends its
+# attempts by the caller's step limit less 30 s, and the runner ends the step at that limit. In
+# ci.yaml's priority-conflicts and pr-title steps, which each pass their limit as
+# STEP_TIMEOUT_MINUTES, gh_read's deadline and the step's limit both come before the run's own
+# bound, `base_seconds` (below), so a fetch that hangs fails the caller's check by name and leaves
+# its job the rest of its time. That bound is the backstop outside those steps: a run outside
+# Actions gives gh_read no deadline, and gh_read then cuts no attempt that stalls. Main's queue
+# squashes each pull request into one commit whose subject ends with ` (#<number>)`, so each
+# commit of the range names its pull request there, and the queue builds a group as one line of
+# those commits, so the oldest one's parent is main's commit under the group.
 #
 # Three ranges are refused rather than guessed at, since a check of the wrong pull requests would
 # judge somebody else's change: one that holds no commit, one with a commit whose subject names no

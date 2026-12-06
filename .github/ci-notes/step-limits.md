@@ -4,6 +4,8 @@ The derivation of each step's own `timeout-minutes` under `.github/workflows`.
 Each workflow file whose step limits this file derives names it once, in a `# why: .github/ci-notes/step-limits.md#the-reading` line above its `jobs:` key, and each such limit line holds its own arithmetic.
 `.github/workflows/ci.yaml` alone writes its limits with no arithmetic, to keep below the 64,000 bytes of `.github/scripts/check-workflow-files.sh`, so the arithmetic of its limits is here.
 `python3 .github/scripts/step-limits.py list` prints each step with its own limit and its job's, and `python3 .github/scripts/step-limits.py check` names each install or download step whose limit is missing or does not fit.
+The evidence index of these limits is https://github.com/cybermonklabs/legion/pull/7157.
+The issue that pull request links, the linked issue below, holds the decisions this file names by number (D14, D15 and D16), the tester's measurement it cites, and each artifact it names by file name: download an artifact from there into `$TMPDIR` before the commands that read it.
 
 ## The reading
 
@@ -14,7 +16,7 @@ Where the step runs its bounded command and nothing else, its limit is its bound
 Where the step does other work beside it, its limit adds 1.5 times the step's own longest successful run to the bound, which the reading gives.
 No job's limit rises for a step.
 Where a step's limit does not fit below its job's limit less 1 minute, the step takes smaller bounds that fit, fewer attempts or a shorter window (`.github/scripts/step-limits.py#bounded_limit`), and is named below with its bounds before and after.
-A step whose smaller bounds would keep no second attempt takes the bound of one fetch's attempts where its fetches are ci_tools ladders: 1.5 times its longest successful run plus one ladder, 190 s, at least 2 minutes and at most its job's limit less 1, its fetches trying again only within that limit (D15, dispatch://INFRA-7846/comment/963d6675-4fec-45a2-b52e-862aa83d874f).
+A step whose smaller bounds would keep no second attempt takes the bound of one fetch's attempts where its fetches are ci_tools ladders: 1.5 times its longest successful run plus one ladder, 190 s, at least 2 minutes and at most its job's limit less 1, its fetches trying again only within that limit (D15).
 
 The reading ended at T0 = 2026-12-04T17:00:00Z and covers the 7 days before it: 73,563 runs, read into a cache under `$TMPDIR` that is not committed, by
 
@@ -27,9 +29,9 @@ python3 .github/scripts/step-limits.py check --limits "$TMPDIR/step-limits-2026-
 
 A run of a pull request is read at the commit its `referenced_workflows` name, the merge commit whose files it ran, and any other run at its `head_sha`.
 
-The reading's output, each step's row with its samples, its longest successful run and its rule, is `step-limits-reading.md` on INFRA-7846 (dispatch://INFRA-7846/artifact/step-limits-reading-md).
+The reading's output, each step's row with its samples, its longest successful run and its rule, is `step-limits-reading.md` on the linked issue.
 
-The complete TSV that run of `limits` wrote is `step-limits-before.tsv.gz` on INFRA-7846 (dispatch://INFRA-7846/artifact/step-limits-before-tsv-gz), and the TSV `rebound` made of it under the current bounds is `step-limits-rebounded.tsv.gz` (dispatch://INFRA-7846/artifact/step-limits-rebounded-tsv-gz).
+The complete TSV that run of `limits` wrote is `step-limits-before.tsv.gz` on the linked issue, and the TSV `rebound` made of it under the current bounds is `step-limits-rebounded.tsv.gz`.
 To apply changed bounds without reading the API again, download `step-limits-before.tsv.gz` into `$TMPDIR`, decompress it, and rebound and check it:
 
 ```sh
@@ -38,16 +40,18 @@ python3 .github/scripts/step-limits.py rebound --limits "$TMPDIR/step-limits-bef
 python3 .github/scripts/step-limits.py check --limits "$TMPDIR/step-limits-rebounded.tsv"
 ```
 
-`rebound` keeps the reading's samples, longest run, fallback inputs, job limit and frozen-install B, and calls the same limit functions as `limits`.
+`rebound` keeps the reading's samples, longest run, fallback inputs and frozen-install B, and calls the same limit functions as `limits`.
+Each row uses the current resolved job limits from the working tree, taking the smallest of the legs the step runs on, not the historical TSV's `job_limit`.
+Thus an independent job-limit change, such as `.github/workflows/dispatch-browser.yaml#shard` from 40 to 56 minutes, is preserved and moves the row's clamp where needed.
 It recomputes the smaller bounds a step takes to fit below its job's limit less 1 (`.github/scripts/step-limits.py#bounded_limit`), the bounds-only limits of D14, the one-fetch limits of D15, and the one limit of each mapping a YAML anchor shares (`.github/scripts/step-limits.py#share_limits`).
-It refuses a row with no successful run whose fallback names no other work, rather than size its limit by a guess.
-An unchanged bound produces the same TSV.
+It refuses a row with no successful run whose fallback names no other work, rather than size its limit by a guess, and a step whose job's limit the working tree leaves unresolved (an expression such as `${{ inputs.minutes }}`), since no ceiling then sizes it.
+Unchanged bounds and job limits produce the same TSV.
 
 A step that a later merge of `main` adds after the tree the reading sized takes its row from its own runs in the same window: `read --end 2026-12-04T17:00:00Z --days 7 --files <its files> --runs <run ids>` reads only the runs whose revision holds such a step, and `limits` with the same `--end`, `--files` and `--runs` writes its row (`.github/scripts/step-limits.py#cmd_limits`).
 `rebound --add <that TSV>` adds that row to the reading's TSV and sizes it as every other row, keeping the TSV's own rows and `#` lines (`.github/scripts/step-limits.py#cmd_rebound`).
 The merge of `main` at 08971c64 brought 14 such steps: the ten round-trip steps #6868 added to `.github/workflows/ci-job-envoy-go.yaml`, and the four steps #7053 copied into the `multiprocess` job of `.github/workflows/dispatch-browser.yaml`.
-Of the window's 16,024 kept runs of the workflows that call those two files, 85 held them, each read at its revision: 80 on the branch of #6868 and its scratch branches, and 5 on the branch of dispatch://INFRA-7700.
-`select-holding-runs.py` on INFRA-7846 (dispatch://INFRA-7846/artifact/select-holding-runs-py) lists them from the cached listings, and the TSV that `rebound --add` made is `step-limits-merged.tsv.gz` (dispatch://INFRA-7846/artifact/step-limits-merged-tsv-gz):
+Of the window's 16,024 kept runs of the workflows that call those two files, 85 held them, each read at its revision: 80 on the branch of #6868 and its scratch branches, and 5 on one other branch.
+`select-holding-runs.py` on the linked issue lists them from the cached listings, and the TSV that `rebound --add` made is `step-limits-merged.tsv.gz`:
 
 ```sh
 python3 select-holding-runs.py . "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" 2026-11-27T17:00:00Z 2026-12-04T17:00:00Z "$TMPDIR/step-limits-rebounded.tsv" "$TMPDIR/holding-runs.txt" ci-job-envoy-go.yaml dispatch-browser.yaml
@@ -62,7 +66,7 @@ The selection's listings are those of a `read --files ci-job-envoy-go.yaml dispa
 The three steps that pull the actionlint image, and the step of the lint job that lists the shell files before its pull, are new in this change, so no run of the window holds them.
 Their rows come from a reading of three runs inside the window, two of `ci.yaml` (47382129074 and 47381049614) and one of `workflow-files.yaml` (47380793817), which reads the definitions of the workflows the steps are in; `limits` then finds the steps in no revision of those runs, and sizes each pull from its bounds alone and the list, which no row of `.github/scripts/step-limits.py#BOUNDS` bounds, from the 5-minute fallback (`new-step`, `.github/scripts/step-limits.py#cmd_limits`).
 `rebound --add` takes from that TSV only the rows of keys the earlier TSV lacks, so the three runs change no other row.
-The TSV this made is `step-limits-round-4.tsv.gz` (dispatch://INFRA-7846/artifact/step-limits-round-4-tsv-gz):
+The TSV this made is `step-limits-round-4.tsv.gz` on the linked issue:
 
 ```sh
 printf '%s\n' 47382129074 47381049614 47380793817 > "$TMPDIR/new-pull-runs.txt"
@@ -72,12 +76,53 @@ python3 .github/scripts/step-limits.py rebound --limits "$TMPDIR/step-limits-mer
 python3 .github/scripts/step-limits.py check --limits "$TMPDIR/step-limits-round-4.tsv"
 ```
 
+### The later merge's acquisition steps
+
+The later merge adds the merge-group base steps of `ci-job-lint.yaml` and `ci-job-tool-fallback.yaml`, and lint's boundary-check install.
+The clone-check step of `ci-job-dispatch-ui.yaml` now calls edited-migrations-base.sh explicitly on a merge group and passes its commit through the gate's existing `--base` option.
+That makes its acquisition visible to the existing inventories.
+Together these add four rows to the earlier 746.
+The combined clone command is absent from the reading and runs no command another step ran, so it takes the new-step 5-minute fallback.
+The boundary check existed before T0 and takes its own joined samples, with no fallback; its derivation is in .github/ci-notes/ci-job-lint.md#the-merged-base-and-boundary-steps-limits.
+
+The two base steps were introduced after T0, so no run of the reading holds either step, and no run of the supplementary reading below does either.
+Each runs the same command as `.github/workflows/ci.yaml#changes`'s base step, so each takes that command's longest successful run (`same-command`, `.github/scripts/step-limits.py#cmd_limits`).
+The two readings hold different runs of that command, and each gives 2 minutes:
+
+- The supplementary reading, of 97 runs, holds 71 successful runs of it, the longest 19 s (run 47125522608, job 144320749858, step 9).
+  Each base step's row takes that run: `1.5 × 19 s` is 28.5 s, 1 minute rounded up, which the 2-minute floor raises to 2.
+- The full 7-day reading holds 11,941 successful runs of it, the longest 76 s (run 46356944094, job 141643135620, step 9), the run that sizes the `changes` base step itself: `1.5 × 76 s` is 114 s, 2 minutes.
+
+The supplementary reading uses the same T0 and 7-day window as the full reading, and reads 97 runs of `.github/workflows/ci.yaml`, whose ids are `step-limits-entry7-runs.txt` on the linked issue.
+Two of them are the runs 47382129074 and 47381049614 of the reading of the new pulls above.
+The other 95 are every run whose revision holds lint's boundary check, which `select-holding-runs-entry7.py` on the linked issue chose from the cached listings of a `read --files ci-job-lint.yaml ci-job-tool-fallback.yaml ci-job-dispatch-ui.yaml` of the same window.
+Given `step-limits-round-4.tsv`, the window from 2026-11-27T17:00:00Z to T0 and the files `ci-job-lint.yaml` and `ci-job-tool-fallback.yaml`, it looked for the three steps of those files that the TSV holds no row of: the two base steps and the boundary check.
+It checked all 15,958 kept runs of those listings at their 14,629 revisions, and read the 147 distinct blobs of the two files at those revisions, none of them missing.
+No revision held either base step.
+
+To recompute these rows after a command changes, download `step-limits-round-4.tsv.gz` and `step-limits-entry7-runs.txt` from the linked issue into `$TMPDIR`.
+The commands read into the cache the two readings above share, and `rebound --add` adds only the rows the earlier TSV lacks.
+The TSV this made, of 750 rows, is `step-limits-entry7.tsv.gz` on the linked issue:
+
+```sh
+gunzip "$TMPDIR/step-limits-round-4.tsv.gz"
+python3 .github/scripts/step-limits.py read --end 2026-12-04T17:00:00Z --days 7 --cache "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" --files ci-job-lint.yaml ci-job-tool-fallback.yaml ci-job-dispatch-ui.yaml --runs "$TMPDIR/step-limits-entry7-runs.txt"
+python3 .github/scripts/step-limits.py limits --end 2026-12-04T17:00:00Z --days 7 --cache "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" --files ci-job-lint.yaml ci-job-tool-fallback.yaml ci-job-dispatch-ui.yaml --runs "$TMPDIR/step-limits-entry7-runs.txt" > "$TMPDIR/step-limits-entry7-added.tsv"
+python3 .github/scripts/step-limits.py rebound --limits "$TMPDIR/step-limits-round-4.tsv" --add "$TMPDIR/step-limits-entry7-added.tsv" > "$TMPDIR/step-limits-entry7.tsv"
+python3 .github/scripts/step-limits.py check --limits "$TMPDIR/step-limits-entry7.tsv"
+```
+
+`limits` over this restricted reading can exit 1 for existing steps whose samples it does not cover.
+That is not a passing check: only its complete new rows supplement the full reading, and `rebound --add` keeps the earlier TSV's own rows instead of replacing them with pending rows.
+The final TSV must have a computed row for every current acquisition step and pass `check --limits`.
+The job and clone notes describe their current behavior: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries and .github/ci-notes/ci-job-dispatch-ui.md#the-clone-gates-merge-group-base-and-step-limit.
+
 ### The mirror-chain correction
 
 A `ghcr-mirror` second source takes three independent ladders: the token, the blob request and its redirected store request (`.github/scripts/ci-tools.sh#ci_tools__fetch_ghcr`).
 An `npm` or `pypi` source takes one.
 Each ladder uses its row's own `.github/ci-tools.yaml#max_time`.
-The tester measured 508.6 s for a primary plus mirror chain, above the former two-ladder bound of 380 s (dispatch://INFRA-7846/comment/8d4569c8-3323-4e16-bbac-c9da99872004).
+The tester measured 508.6 s for a primary plus mirror chain, above the former two-ladder bound of 380 s.
 The corrected four-ladder bound is 760 s at the current 60-s `max_time`.
 `install-jj` has seven ladders, 1,330 s; `install-model-tools` has eight, 1,520 s, or sixteen with Java, 3,040 s.
 The stage command has 33 ladders over its 11 rows, 6,270 s instead of 3,610 s.
@@ -86,7 +131,7 @@ The stage and mirror-fill limits remain 5 minutes under D15.
 
 ### The count of steps by rule
 
-Of the 746 steps, 472 take 1.5 times their longest successful run, 45 run their bounded command alone (43 of them `install-frozen-bun.sh`), and 192 bound their own attempts beside other work.
+The 746-step TSV before the later merge of `main` has 472 steps that take 1.5 times their longest successful run, 45 that run their bounded command alone (43 of them `install-frozen-bun.sh`), and 192 that bound their own attempts beside other work.
 Fourteen of them came with the merge of `main` and take the rows of their own runs: 13 the 1.5 times rule, and `Build the previous build` its bound beside other work.
 Two take the 30-day reading of `.github/workflows/ci-caches.yaml`, whose 7 days held no successful run of them.
 Two are second paths that run only after a cut, and take the step-kind rule.
@@ -100,10 +145,10 @@ Second paths that run only after their first step's limit cut it, so have no suc
 
 Steps of `.github/workflows/ci-caches.yaml` with no successful run in 7 days, from the 30-day reading: `dispatch-builds` step 10, 200 s + 1.5 × 77 s, 6 minutes; `elan` step 3, 760 s + 1.5 × 2 s, 13 minutes.
 
-The 28 installs of `.github/workflows/ci-job-tool-fallback.yaml` that run under a planted fault, whose logs show a failure even where they recover, take their ladders alone, with no 30-day read (D14, dispatch://INFRA-7846/comment/62b73c10-7bac-4397-b01e-dcc2563b2026): `setup-bun` 190 s, 4 minutes (3 steps); `install-jj` 1,260 s under its 110-s window, 21 minutes (2); primary plus ghcr-mirror installs 760 s, 13 minutes (14); other two-source installs 380 s, 7 minutes (9).
-The install of `tmux` in the `proof` job of `.github/workflows/e2e.yaml` is new in this change: its bounds, 420 s, 7 minutes.
-The three steps that pull the actionlint image through `.github/actions/pull-test-images` before a `docker run` runs it with `--pull=never` are new in this change: step 7 of `.github/workflows/ci-job-ci-filters.yaml#ci-filters`, step 4 of `.github/workflows/workflow-files.yaml#workflow-files` and step 39 of `.github/workflows/ci-job-lint.yaml#lint`; their bounds, the action's 120 s, 2 minutes each.
-Step 38 of `.github/workflows/ci-job-lint.yaml#lint`, which lists the shell files the change adds or edits so that the pull after it runs only when the list holds one, is new in this change too: no row of `.github/scripts/step-limits.py#BOUNDS` bounds it, so it takes the 5-minute fallback, 5 minutes.
+The 28 installs of `.github/workflows/ci-job-tool-fallback.yaml` that run under a planted fault, whose logs show a failure even where they recover, take their ladders alone, with no 30-day read (D14): `setup-bun` 190 s, 4 minutes (3 steps); `install-jj` 1,260 s under its 110-s window, 21 minutes (2); primary plus ghcr-mirror installs 760 s, 13 minutes (14); other two-source installs 380 s, 7 minutes (9).
+The install of `tmux` in the `proof` job of `.github/workflows/e2e.yaml` is new in this change: its bounds, 840 s for two sources of each of three packages, give 14 minutes.
+The three steps that pull the actionlint image through `.github/actions/pull-test-images` before a `docker run` runs it with `--pull=never` are new in this change: step 7 of `.github/workflows/ci-job-ci-filters.yaml#ci-filters`, step 4 of `.github/workflows/workflow-files.yaml#workflow-files` and step 41 of `.github/workflows/ci-job-lint.yaml#lint`; their bounds, the action's 120 s, 2 minutes each.
+Step 40 of `.github/workflows/ci-job-lint.yaml#lint`, which lists the shell files the change adds or edits so that the pull after it runs only when the list holds one, is new in this change too: no row of `.github/scripts/step-limits.py#BOUNDS` bounds it, so it takes the 5-minute fallback, 5 minutes.
 
 Steps whose command bounds their run by a time of its own, longer than the 1.5 rule gave them, which take that bound:
 
@@ -112,7 +157,7 @@ Steps whose command bounds their run by a time of its own, longer than the 1.5 r
 - The five steps that run `packages/envoy/scripts/forced-order.sh`: go test's 10-minute -timeout, at which the test binary prints its goroutine dump, and go test's minute before it signals a binary still running and its minute before it kills it, 720 s, + 1.5 times the step's own longest run for its download and compiles: 14 and 14 minutes in `.github/workflows/ci-job-daemon-go.yaml#daemon-go-legs` (46 and 43 s), 16, 15 and 14 in `.github/workflows/ci-job-envoy-go-race.yaml#envoy-go-race-legs` (141, 107 and 69 s), where the 1.5 rule gave 2 to 4.
 - The seven second reads of `.github/workflows/dispatch-browser.yaml`, which run `.github/scripts/dispatch-browser-fetch-artifact.sh`: its artifact list's ladder, 130 s of new attempts and one of 30 s, 160 s, + 1.5 times the step's longest run: 4 minutes for the binaries in the `shard` and `alone` jobs, 3 for the dashboard in each of the five jobs, where the 1.5 rule gave 2.
 - The 18 steps of the release workflows' publish jobs that run `.github/scripts/release-push.sh` release, release-section or push-tag, whose leak guard fetches its scanner under a ladder of 130 s and a last attempt of 120 s, 250 s, + 1.5 times the step's longest run: 5 minutes each, 12 in `.github/workflows/release.yaml#publish`, 1 in `.github/workflows/release.yaml#worker_image_release`, 2 in `.github/workflows/release-envoy-infra.yaml#publish` and 3 in `.github/workflows/release-envoy-listener.yaml#release_publish`, where the 1.5 rule gave 2.
-- `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` step 3, `.github/scripts/tool-fallback-package-blobs.sh`, which mints the package's token under one ladder: 190 s + 1.5 × 78 s, 6 minutes, where the 1.5 rule gave 2.
+- `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` step 4, `.github/scripts/tool-fallback-package-blobs.sh`, which mints the package's token under one ladder: 190 s + 1.5 × 78 s, 6 minutes, where the 1.5 rule gave 2.
 - `.github/workflows/ci-job-ci-images.yaml#ci-images` step 6, `.github/scripts/mirror-ci-tools.sh`: its token's ladder and one for each of the 20 ghcr-mirror rows it may fill, which takes one fetch's bound (D15, below), where the 1.5 rule gave 2.
 
 Steps whose 1.5 × longest is above their job's limit less 1, clamped to it, the job's limit unchanged:
@@ -125,21 +170,23 @@ Steps whose 1.5 × longest is above their job's limit less 1, clamped to it, the
 Steps whose bounds keep no second attempt below their job's limit less 1, which take one fetch's bound (D15):
 
 - `.github/workflows/browser-image.yaml#build` step 2, install-crane: four ladders, 760 s, in a 3-minute job; 190 s + 1.5 × 2 s, 2 minutes, the cap, unchanged.
-- `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` step 5, which stages the bytes of every row: 33 ladders and 11 rows, 6,270 s, in a 22-minute job; 190 s + 1.5 × 73 s, 5 minutes, unchanged.
+- `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` step 6, which stages the bytes of every row: 33 ladders and 11 rows, 6,270 s, in a 22-minute job; 190 s + 1.5 × 73 s, 5 minutes, unchanged.
 - `.github/workflows/ci-job-ci-images.yaml#ci-images` step 6, which fills the package's copy of every ghcr-mirror row: 21 ladders, 3,990 s, in a 25-minute job; 190 s + 1.5 × 71 s, 5 minutes.
-- The `install-jj` steps of `.github/workflows/ci-job-contracts.yaml#contracts` step 5, `.github/workflows/ci-job-pi-shared.yaml#pi-shared` step 5, and `.github/workflows/ci-job-text-checks.yaml#text-checks` step 7: seven ladders, 1,330 s, whose 840-s minimum leaves no room for a second attempt plus other work under jobs of 10, 11 and 15 minutes; 190 s + 1.5 times their longest runs of 10, 23 and 7 s, 4 minutes each (D16 authorizes these three sites, dispatch://INFRA-7846/comment/146e276d-7352-4ab7-886c-5cc363b334e2).
+- The `install-jj` steps of `.github/workflows/ci-job-contracts.yaml#contracts` step 5, `.github/workflows/ci-job-pi-shared.yaml#pi-shared` step 5, and `.github/workflows/ci-job-text-checks.yaml#text-checks` step 7: seven ladders, 1,330 s, whose 840-s minimum leaves no room for a second attempt plus other work under jobs of 10, 11 and 15 minutes; 190 s + 1.5 times their longest runs of 10, 23 and 7 s, 4 minutes each (D16 authorizes these three sites).
 
 Steps 4 and 8 of `.github/workflows/browser-image.yaml#build` keep their registry reads' existing smaller bounds: 20 s per attempt and no new attempt past 60 s (step 4, one read) or 40 s (step 8, two reads), fitting 2 minutes.
-Ten steps now set `CI_TOOLS_RETRY_WINDOW` to fit their corrected ladders below the unchanged job limit less 1:
+Twelve steps now set `CI_TOOLS_RETRY_WINDOW` to fit their ladders below the unchanged job limit less 1:
 
 | Workflow and job | Step | Window, s | Corrected full bound → fitted bound, s |
 | --- | --- | --- | --- |
+| `.github/workflows/ci-job-claude-envoy.yaml#claude-envoy` | 10, zsh | 119 | 560 → 556 |
 | `.github/workflows/ci-job-envoy-go-build.yaml#envoy-go-build` | 9, gotestsum | 116 | 760 → 744 |
 | `.github/workflows/ci-job-text-checks.yaml#text-checks` | 3, gotestsum | 115 | 760 → 740 |
-| `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` | 10, jj-primary | 109 | 1330 → 1253 |
-| `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` | 23, base-jj | 110 | 1330 → 1260 |
-| `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` | 39, head jj | 67 | 1330 → 959 |
-| `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` | 62, jj-second-source | 110 | 1330 → 1260 |
+| `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` | 11, jj-primary | 109 | 1330 → 1253 |
+| `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` | 24, base-jj | 110 | 1330 → 1260 |
+| `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` | 40, head jj | 67 | 1330 → 959 |
+| `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` | 63, jj-second-source | 110 | 1330 → 1260 |
+| `.github/workflows/ci-job-pi-envoy.yaml#pi-envoy` | 4, tmux | 90 | 840 → 660 |
 | `.github/workflows/e2e.yaml#proof` | 6, jj | 91 | 1330 → 1127 |
 | `.github/workflows/release-envoy-listener.yaml#release_build` | 3, changie | 64 | 760 → 536 |
 | `.github/workflows/release.yaml#pi_envoy_build` | 3, changie | 64 | 760 → 536 |
@@ -168,6 +215,33 @@ Three scripts run this checkout's wrapper in a tree that may predate it.
 `.github/scripts/ci-filters-generate.sh` runs it in the base tree, with a B cut below 90 s where two attempts would leave the base tree's generation less than 15 s of the 300 s the script gives both trees.
 `packages/envoy/scripts/build-dispatch-build.sh` runs it in the archive of the commit it builds, and `scripts/e2e/lib/live-rig.sh` in the pinned listener's tree, with that install's own arguments after the seconds.
 `bun install --lockfile-only`, which installs nothing, runs bare, and `python3 .github/scripts/step-limits.py bun-installs` fails on a frozen install that does not run the wrapper.
+
+### The two-source zsh and tmux package bounds
+
+Each pinned package can use two `ci_tools_curl` ladders, one for each of its architecture's sources.
+The source that served one package is asked first for the next, but that source can stall on the next package while the other serves it.
+Thus source preference does not reduce the worst case: zsh's two packages can use four ladders, and tmux's three can use six.
+At the default 120-s retry window and 10-s attempt bound each ladder is `120 + 10 + 10 = 140 s`, giving 560 s and 840 s.
+Each step adds 1.5 times its own longest successful run for dpkg and other work, or takes its bounds alone where it has no successful run.
+
+The two steps whose full ladders do not fit use the existing CI_TOOLS_RETRY_WINDOW, which the installer passes unchanged to each ladder.
+In claude-envoy, `560 + 1.5 × 67 = 660.5 s` exceeds the 660 s below its 12-minute job.
+A window of 119 s gives `4 × (119 + 10 + 10) = 556 s`; with 100.5 s of other work, 656.5 s rounds to 11 minutes.
+In pi-envoy, `840 + 1.5 × 118 = 1,017 s` exceeds the 840 s below its 15-minute job.
+A window of 90 s gives `6 × (90 + 10 + 10) = 660 s`; with 177 s of other work, 837 s rounds to 14 minutes.
+These are the largest whole-second windows that fit, both above the 30-s minimum, and each keeps a second attempt.
+The other five steps keep the default 120-s window.
+No job limit or frozen Bun B changes.
+
+| Workflow and job | Step | Old → current limit, min | Current arithmetic, s | Current job, min |
+| --- | --- | --- | --- | --- |
+| `.github/workflows/ci-job-claude-envoy.yaml#claude-envoy` | 10, zsh | 7 → 11 | 556 + 1.5 × 67 = 656.5 | 12 |
+| `.github/workflows/ci-job-daemon-go.yaml#daemon-go-legs` | 5, tmux | 9 → 16 | 840 + 1.5 × 54 = 921 | 88 |
+| `.github/workflows/ci-job-daemon-go.yaml#daemon-go-race-legs` | 7, tmux | 9 → 16 | 840 + 1.5 × 53 = 919.5 | 75 |
+| `.github/workflows/ci-job-dispatch-ui.yaml#dispatch-ui-harness` | 7, zsh | 7 → 12 | 560 + 1.5 × 68 = 662 | 15 |
+| `.github/workflows/ci-job-pi-envoy.yaml#pi-envoy` | 4, tmux | 10 → 14 | 660 + 1.5 × 118 = 837 | 15 |
+| `.github/workflows/dispatch-unit-repeat.yaml#repeat` | 4, zsh | 7 → 11 | 560 + 1.5 × 64 = 656 | 140 |
+| `.github/workflows/e2e.yaml#proof` | 2, tmux | 7 → 14 | 840, new-step bounds | 20 |
 
 ### The job limits set before their steps' own
 
@@ -229,29 +303,29 @@ The reading's longest run and each line's arithmetic remain in the TSV and on th
 | `ci-job-tool-fallback-arm.yaml` | tool-fallback-arm, 24, gotestsum | 7 → 13 | 380 → 760 |
 | `ci-job-tool-fallback-arm.yaml` | tool-fallback-arm, 28, jj | 15 → 28 | 570 → 1330 |
 | `ci-job-tool-fallback-arm.yaml` | tool-fallback-arm, 32, elan | 8 → 15 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 10, jj-primary | 10 → 21 | 570 → 1253 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 17, base-crane | 7 → 13 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 19, base-changie | 7 → 13 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 21, nowhere-gotestsum | 7 → 13 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 23, base-jj | 10 → 21 | 570 → 1260 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 28, base-elan | 7 → 13 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 36, head crane | 10 → 16 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 37, head changie | 7 → 13 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 38, head gotestsum | 8 → 14 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 39, head jj | 15 → 21 | 570 → 959 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 42, head elan | 7 → 14 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 46, head helm | 8 → 14 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 49, crane-primary | 7 → 13 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 52, crane-second-source | 7 → 13 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 55, changie-primary | 7 → 13 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 58, changie-second-source | 7 → 13 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 62, jj-second-source | 10 → 21 | 570 → 1260 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 74, elan-primary | 7 → 13 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 78, elan-second-source | 7 → 13 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 99, helm-primary | 7 → 13 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 102, helm-second-source | 7 → 13 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 105, gotestsum-primary | 7 → 13 | 380 → 760 |
-| `ci-job-tool-fallback.yaml` | tool-fallback, 108, gotestsum-second-source | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 11, jj-primary | 10 → 21 | 570 → 1253 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 18, base-crane | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 20, base-changie | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 22, nowhere-gotestsum | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 24, base-jj | 10 → 21 | 570 → 1260 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 29, base-elan | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 37, head crane | 10 → 16 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 38, head changie | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 39, head gotestsum | 8 → 14 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 40, head jj | 15 → 21 | 570 → 959 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 43, head elan | 7 → 14 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 47, head helm | 8 → 14 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 50, crane-primary | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 53, crane-second-source | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 56, changie-primary | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 59, changie-second-source | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 63, jj-second-source | 10 → 21 | 570 → 1260 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 75, elan-primary | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 79, elan-second-source | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 100, helm-primary | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 103, helm-second-source | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 106, gotestsum-primary | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 109, gotestsum-second-source | 7 → 13 | 380 → 760 |
 | `e2e.yaml` | proof, 6, jj | 10 → 19 | 570 → 1127 |
 | `release-envoy-listener.yaml` | release_build, 3, changie | 7 → 9 | 380 → 536 |
 | `release.yaml` | legion_build, 10, changie | 7 → 13 | 380 → 760 |

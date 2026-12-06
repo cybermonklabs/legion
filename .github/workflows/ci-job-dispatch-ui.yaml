@@ -119,13 +119,20 @@ jobs:
       - name: Check dispatch dashboard asset sizes
         run: bun run check:asset-sizes
         working-directory: packages/dispatch
-      # `!cancelled()` runs it after an earlier step failed, so it reports beside that failure. Its
-      # 4 minutes are a scan of seconds plus, on a merge group, 3 minutes for the fetch of
-      # edited-migrations-base.sh, which the gate's ratchet runs there.
+      # `!cancelled()` runs it after an earlier step failed, so it reports beside that failure.
+      # why: .github/ci-notes/ci-job-dispatch-ui.md#the-clone-gates-merge-group-base-and-step-limit
       - name: Check the dashboard and the proof editor for new copies of code
         if: ${{ !cancelled() }}
-        timeout-minutes: 4
-        run: bun run check:clones
+        timeout-minutes: 5 # a new acquisition step with no run in the reading: the 5-minute fallback
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base=$(../../.github/scripts/edited-migrations-base.sh) || exit "$?"
+            bun run check:clones --base "$base"
+          else
+            bun run check:clones
+          fi
         working-directory: packages/dispatch
       - name: Keep the bun test reports
         if: always()
@@ -146,7 +153,7 @@ jobs:
     # plus saved successful jobs from other runs. The 863 s job spent 34 s in Zsh, leaving 829 s.
     # This measurement does not guarantee future run times.
     # https://github.com/cybermonklabs/legion/actions/runs/46490968302/job/142112855767
-    timeout-minutes: 15 # 829 s + 420 s for Zsh = 1,249 s > 900 s.
+    timeout-minutes: 15 # 829 s + 720 s for Zsh = 1,549 s > 900 s.
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
@@ -211,7 +218,7 @@ jobs:
       # and name bash; each skips that row where zsh is missing, and the runner image has no zsh
       # (dash, the other shell they run under, is Ubuntu's /bin/sh).
       - name: Install zsh
-        timeout-minutes: 7 # 280 s + 1.5 × 68 s
+        timeout-minutes: 12 # 560 s + 1.5 × 68 s
         uses: ./.github/actions/install-zsh
       # The database cases of e2e/__tests__/psql-session.test.ts and harness-stacks.test.ts skip
       # themselves where LEGION_TEST_PG_DSN names no server, so in this job they do not run: it
