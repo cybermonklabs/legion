@@ -40,22 +40,25 @@ const defaultUnplaceableRetryWindow = 60 * time.Second
 //   - the window (none when it is at or below zero), the NAK delay the wait asks for: the stream
 //     redelivers no sooner;
 //   - unplaceableDeferralSlack, for the waits that follow the window whatever it is: the durable's
-//     AckWait (consumerAckWait, durable.go, 6 s) when retryAfter's fire-and-forget NAK is lost on
-//     the wire, counted from the delivery that took the slot; and this pod's: the redelivery waits
-//     in the receive loop's local queue (receive.go), kept alive by InProgress so the durable never
+//     AckWait (listenerConsumerAckWait, durable.go; consumerAckWait, 6 s, in every build but a test
+//     build that sets consumerAckWaitBuild) when retryAfter's fire-and-forget NAK is lost on the
+//     wire, counted from the delivery that took the slot; and this pod's: the redelivery waits in
+//     the receive loop's local queue (receive.go), kept alive by InProgress so the durable never
 //     redelivers it meanwhile, behind the handling of the message in hand, or behind a settle hold
 //     after a take-over (the receive config's settleCap), before the handler runs it and releases
 //     its slot.
 //
-// The slack is a figure of its own, not a sum of consumerAckWait, since the ack wait bounds nothing
-// a message waits in the local queue: 120 s leaves room for the settle hold's cap and for messages
-// queued ahead of the redelivery. A slot older than the expiry belongs to a message that is not
-// coming back here - the stream dropped or purged it, or its redelivery reached another
-// subscriber - and take reclaims it. TestUnplaceableRetryWindowFitsTheBoundsItDependsOn pins that
-// it exceeds the window, the AckWait and the settle hold's cap at every window it tries, so a
-// message that is still pending never has its slot reclaimed early.
+// The slack is a figure of its own, not a sum of listenerConsumerAckWait, since the ack wait
+// bounds nothing a message waits in the local queue: 120 s leaves room for the settle hold's cap
+// and for messages queued ahead of the redelivery. A test build whose ack wait is longer than half
+// the slack (consumerAckWaitBuild) takes twice that ack wait instead. A slot older than the expiry
+// belongs to a message that is not coming back here - the stream dropped or purged it, or its
+// redelivery reached another subscriber - and take reclaims it.
+// TestUnplaceableRetryWindowFitsTheBoundsItDependsOn pins that it exceeds the window, the AckWait
+// and the settle hold's cap at every window it tries, so a message that is still pending never has
+// its slot reclaimed early.
 func unplaceableDeferralExpiry(window time.Duration) time.Duration {
-	return max(window, 0) + unplaceableDeferralSlack
+	return max(window, 0) + max(unplaceableDeferralSlack, 2*listenerConsumerAckWait())
 }
 
 // unplaceableDeferralSlack is how long past its window a waiting message can stay pending before

@@ -385,18 +385,19 @@ func (s *SessionConsumers) NewInbox() string { return s.client.Connection().NewI
 // on the connection, and keeps the subscription across a reconnect and on a connection dialled to
 // replace a closed one (Client.SubscribeCore). It is the connection's one core subscription: a
 // second call on another subject is refused with ErrSubscriptionHeld. It returns once the server
-// holds the subscription. A subscription the server refuses under the NATS user's grant is
-// refused before the flush's PONG and recorded only as the connection's last error, so a last
-// error that changed across the flush to a refusal of subject is returned, wrapping the server's
-// violation (nats.ErrPermissionViolation); the listener's start then tries it again on a new
-// connection (cmd/listener startSessionRelays).
+// holds the subscription: its flush waits up to the client's request wait, nats.go's 10 s for a
+// client that set none (flushWithinRequestWait). A subscription the server refuses under the NATS
+// user's grant is refused before the flush's PONG and recorded only as the connection's last
+// error, so a last error that changed across the flush to a refusal of subject is returned,
+// wrapping the server's violation (nats.ErrPermissionViolation); the listener's start then tries
+// it again on a new connection (cmd/listener startSessionRelays).
 func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHandler) error {
 	before := s.client.Connection().LastError()
 	if _, err := s.client.SubscribeCore(subject, handler); err != nil {
 		return err
 	}
 	conn := s.client.Connection()
-	if err := conn.Flush(); err != nil {
+	if err := s.client.flushWithinRequestWait(conn, "the reply subscription to "+subject); err != nil {
 		return err
 	}
 	if after := conn.LastError(); !sameError(after, before) {
