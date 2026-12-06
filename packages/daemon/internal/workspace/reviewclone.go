@@ -119,8 +119,9 @@ func ReviewRootOf(dir string) (string, error) {
 // role-init is the one provision of its pod's review clone, and a git fetch reads a shared clone
 // that another role's git writes at that moment as git reads any repository it shares. Log, when
 // set, is told each stale lock a refresh removes, each review clone made again because it named
-// another object store or because its head is only at origin, and each bound past which a
-// provision fetches no tree that jj's reads of the review would read (reviewTreeCommits).
+// another object store, because its head is only at origin or because it holds more commits than
+// its bound, and each bound past which a provision fetches no tree that jj's reads of the review
+// would read (reviewTreeCommits).
 type ReviewRequest struct {
 	Clone, Dir           string
 	Repo                 ghrepo.Repository
@@ -177,10 +178,10 @@ var reviewInspectEnv = append(slices.Clone(reviewProvisionEnv), "GIT_NO_LAZY_FET
 // pack-objects reuses no object from the shared clone's packs (--no-reuse-object): a pack-objects
 // that reuses objects builds the reverse index of the pack it reuses from, two 16-byte entries
 // per object in git's radix sort where the pack has no .rev file, and a pod's shared clone has
-// none, so on a copy of a shared clone of 15.5 million objects every upload-pack cost about 500
-// MiB in pack-objects whatever it sent (494 MiB for the 15,605 trees of a head's tree, 914 MiB
-// for that head's 145,012 blobs), and the same trees took 22 MiB with no object reused and no
-// delta searched. upload-pack hands its pack-objects command line to uploadpack.packObjectsHook,
+// none, so on a copy of a shared clone of 15.5 million objects every upload-pack cost at least
+// about 500 MiB in pack-objects whatever it sent (494 MiB for the 15,605 trees of a head's tree,
+// 914 MiB for that head's 145,012 blobs), and the same trees took 22 MiB with no object reused and
+// no delta searched. upload-pack hands its pack-objects command line to uploadpack.packObjectsHook,
 // whose shell function here runs it with --no-reuse-object appended. pack.window=0 searches no
 // delta, so each object goes whole over the local transport, and pack.threads=1 packs on one
 // thread. git honours the hook only from protected configuration, which this command line's -c
@@ -213,9 +214,10 @@ const reviewStagingSuffix = ".review_"
 const oldReviewStagingPrefix = ".review-"
 
 // ProvisionReviewClone makes the reviewer's own clone at request.Dir, or brings the one there to
-// the head. A new one starts empty (`git init`), with origin the shared clone's file:// URL and
-// the clone's own remote.origin.uploadpack set to reviewUploadPack, and takes each object it holds
-// from there through git's transport. Over file:// git takes each object it reads through
+// the head. A new one starts empty (`git init`), with origin the shared clone's file:// URL, the
+// clone's own remote.origin.uploadpack set to reviewUploadPack and its one fetch refspec the
+// default branch's record at origin (restoreSharedOrigin), and takes each object it holds from
+// there through git's transport. Over file:// git takes each object it reads through
 // upload-pack and checks it against its name, rather than copying or linking the shared clone's
 // files (a clone from a plain path hard-links them, and ignores --filter), so the review clone
 // shares no object file with a clone another role writes to, and no objects/info/alternates the
@@ -226,12 +228,14 @@ const oldReviewStagingPrefix = ".review-"
 // deeper until it is whole: the merge bases the review's reads compute, every commit on a path
 // from the head or the default branch down to them, and the parents of each merge base of the
 // head and the default branch (boundReviewHistory). Below that, git and jj read the history as
-// stopping at the clone's shallow roots (.git/shallow), and `git fetch --deepen=<n> origin` in the
-// clone fetches more of it from the shared clone. No clone of a large repository's whole history
+// stopping at the clone's shallow roots (.git/shallow). `git fetch --deepen=<n> origin` in the
+// clone fetches from the shared clone the default branch's tip, by the clone's one refspec, and n
+// more commits below each shallow root, which jj reads after `jj debug reindex`: jj keeps each
+// shallow root it imported as a root until then. No clone of a large repository's whole history
 // fits beside a pod's other roles: a clone of every commit and tree (--filter=blob:none) of a
 // repository of 15 million objects peaked above 3.9 GB and the pod's memory guard ended it, and
 // on a synthetic history of 1.1 million commits a clone of the commits alone (--filter=tree:0)
-// peaked at 1112 MiB and jj's import of them at 1947 MiB. A clone that would hold more than
+// peaked at 1112 MiB and jj's import of them at 1947 MiB. A new clone that would hold more than
 // reviewCommitBound commits is refused, naming its count, rather than cut. The clone holds the
 // trees of the commits jj's reads of the review read (reviewTreeCommits), and only the blobs the
 // review reads; git fetches any other tree or blob from the shared clone, its promisor remote,
@@ -252,23 +256,27 @@ const oldReviewStagingPrefix = ".review-"
 // A clone already there is brought to the head as a fresh one would stand, at every provision, so
 // a reviewer never starts on the head its clone was first made at: the git lock files a reviewer's
 // git killed mid-write left in it are removed, since its only writer is the reviewer, which is not
-// running while its next launch provisions; origin is set again to the shared clone and its
-// upload-pack; origin's branches and the head are fetched again from the shared clone, with no
-// network, and the clone's history is bounded as a new clone's is (boundReviewHistory); the trees
-// jj's reads of the review need (fetchReviewTrees) and the blobs of the head's tree that the clone
-// lacks are fetched, each in one transfer, since jj reads no object a partial clone lacks and
-// fetches none; jj's index is built again (`jj debug reindex`), since jj reads no history that a
-// fetch added below a root it imported; and `jj new <head>` puts the working copy on the head,
-// leaving what the reviewer wrote there before in a change of its own. Two such clones are made
-// again instead, each with a line to request.Log. One whose object store names another
-// (objects/info/alternates, which on the tmux runtime any pane can write, every pane running as
-// one user; remakeNamingAnotherStore) is removed first, so it neither reaches the reviewer nor
-// stops every start of it after. One whose head the shared clone does not hold, where
-// request.Origin is to fetch it (errHeadOnlyAtOrigin), is made again beside it and replaces it once
-// whole (makeReviewClone), so that fetch, which carries a credential, reads only a configuration
-// this provision has just made, and a head that still cannot be had leaves the clone there as it
-// was. Either way the clone's HEAD is then read, and a clone that stands anywhere but the head is
-// refused, naming both commits (requireReviewHead).
+// running while its next launch provisions; origin is set again to the shared clone, its
+// upload-pack and its one refspec (restoreSharedOrigin); origin's branches and the head are
+// fetched again from the shared clone, with no network, and the clone's history is bounded as a
+// new clone's is (boundReviewHistory); the trees jj's reads of the review need (fetchReviewTrees)
+// and the blobs of the head's tree that the clone lacks are fetched, each in one transfer, since jj
+// reads no object a partial clone lacks and fetches none; jj's index is built again (`jj debug
+// reindex`), since jj reads no history that a fetch added below a root it imported; and `jj new
+// <head>` puts the working copy on the head, leaving what the reviewer wrote there before in a
+// change of its own. Three such clones are made again instead, each with a line to request.Log.
+// One whose object store names another (objects/info/alternates, which on the tmux runtime any
+// pane can write, every pane running as one user; remakeNamingAnotherStore) is removed first, so
+// it neither reaches the reviewer nor stops every start of it after. One whose head the shared
+// clone does not hold, where request.Origin is to fetch it (errHeadOnlyAtOrigin), is made again
+// beside it and replaces it once whole (makeReviewClone), so that fetch, which carries a
+// credential, reads only a configuration this provision has just made, and a head that still
+// cannot be had leaves the clone there as it was. One that holds more commits than its bound
+// (reviewCommitBound), as a clone of an earlier release's does (errOverReviewBound), is made again
+// beside it and replaces it once whole, its history bounded from its first fetch, and where the
+// new clone is over the bound too the provision is refused, leaving the clone there as it was.
+// Whichever way a clone comes to the head, its HEAD is then read, and a clone that stands anywhere
+// but the head is refused, naming both commits (requireReviewHead).
 //
 // No other role's run writes it: a fetch copies neither the shared clone's configuration nor its
 // hooks, and no normal git operation rewrites an object file of another clone's. Its init,
@@ -362,13 +370,14 @@ func sharedCloneURL(clone string) string { return "file://" + clone }
 
 // makeReviewClone makes a new review clone (ProvisionReviewClone) under a temporary sibling of
 // request.Dir and renames it into place once whole: an empty repository (`git init`) whose origin
-// is the shared clone's file:// URL with reviewUploadPack, then, under the shared clone's store
-// lock, its history bounded (boundReviewHistory, with at most commitBound commits), which reads
-// the head; GitHub's remote, origin's HEAD and the commits whose trees jj's reads of the review
-// need (reviewTreeCommits); then, in a checkout place, those trees (fetchReviewTrees), the head's
-// checkout, which fetches the head's blobs, and jj colocated with it. With replace, the clone
-// already at Dir is removed (RemoveReviewClone) only then, once the new one stands on the head, so
-// a new clone that cannot be made leaves the one there as it was.
+// is the shared clone's file:// URL with reviewUploadPack and the default branch's refspec
+// (restoreSharedOrigin), then, under the shared clone's store lock, its history bounded
+// (boundReviewHistory, with at most commitBound commits), which reads the head; GitHub's remote,
+// origin's HEAD and the commits whose trees jj's reads of the review need (reviewTreeCommits);
+// then, in a checkout place, those trees (fetchReviewTrees), the head's checkout, which fetches
+// the head's blobs, and jj colocated with it. With replace, the clone already at Dir is removed
+// (RemoveReviewClone) only then, once the new one stands on the head, so a new clone that cannot
+// be made leaves the one there as it was.
 func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, replace bool, commitBound int) error {
 	parent := filepath.Dir(request.Dir)
 	if err := os.MkdirAll(parent, 0o700); err != nil {
@@ -399,15 +408,11 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 		return fmt.Errorf("make the review clone's temporary directory: %w", err)
 	}
 	defer func() { _ = rolefile.RemoveTree(temporary) }()
-	gitDir := "--git-dir=" + filepath.Join(temporary, ".git")
-	for _, argv := range [][]string{
-		{"git", "init", "--quiet", temporary},
-		{"git", gitDir, "config", "remote.origin.url", sharedCloneURL(request.Clone)},
-		{"git", gitDir, "config", "remote.origin.uploadpack", reviewUploadPack},
-	} {
-		if _, err := RunChecked(ctx, run, argv, reviewProvisionEnv, parent); err != nil {
-			return err
-		}
+	if _, err := RunChecked(ctx, run, []string{"git", "init", "--quiet", temporary}, reviewProvisionEnv, parent); err != nil {
+		return err
+	}
+	if err := restoreSharedOrigin(ctx, run, temporary, request.Clone, request.DefaultBranch); err != nil {
+		return err
 	}
 	head, err := func() (string, error) {
 		store := &storeLock{locker: request.StoreLock}
@@ -477,15 +482,15 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 }
 
 // refreshReviewClone brings the review clone at request.Dir to the head (ProvisionReviewClone):
-// the stale locks under its git directory removed, origin set again to the shared clone and its
-// upload-pack (restoreSharedOrigin), and, under the shared clone's store lock, its history bounded
-// again (boundReviewHistory, with at most commitBound commits), which fetches origin's branches
-// and the head again from the shared clone; then the commits whose trees jj's reads of the review
-// need (reviewTreeCommits), and, in a checkout place, those trees (fetchReviewTrees) and the
-// head's blobs the clone lacks, each fetched in one transfer, jj's index built again (`jj debug
-// reindex`), and `jj new <head>` in the clone. A clone that holds more than commitBound commits,
-// as a clone of an earlier release's does, which holds every commit of the shared clone, answers
-// errOverReviewBound.
+// the stale locks under its git directory removed, origin set again to the shared clone, its
+// upload-pack and its refspec (restoreSharedOrigin), and, under the shared clone's store lock, its
+// history bounded again (boundReviewHistory, with at most commitBound commits), which fetches
+// origin's branches and the head again from the shared clone; then the commits whose trees jj's
+// reads of the review need (reviewTreeCommits), and, in a checkout place, those trees
+// (fetchReviewTrees) and the head's blobs the clone lacks, each fetched in one transfer, jj's index
+// built again (`jj debug reindex`), and `jj new <head>` in the clone. A clone that holds more than
+// commitBound commits, as a clone of an earlier release's does, which holds every commit of the
+// shared clone, answers errOverReviewBound.
 func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, commitBound int) error {
 	log := request.Log
 	if log == nil {
@@ -499,7 +504,7 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, 
 		store := &storeLock{locker: request.StoreLock}
 		store.lock()
 		defer store.unlock()
-		if err := restoreSharedOrigin(ctx, run, request.Dir, request.Clone); err != nil {
+		if err := restoreSharedOrigin(ctx, run, request.Dir, request.Clone, request.DefaultBranch); err != nil {
 			return "", err
 		}
 		return boundReviewHistory(ctx, run, request, request.Dir, false, commitBound)
@@ -543,14 +548,31 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, 
 	return requireReviewHead(ctx, run, request.Dir, head)
 }
 
-// restoreSharedOrigin sets the review clone's origin at dir to the shared clone's file:// URL and
-// its upload-pack to reviewUploadPack, each as the one value of its key, as makeReviewClone set
-// them: a refresh fetches from origin by its name, the partial clone's promisor remote, from which
-// the reviewer's git fetches each tree and blob it first reads, and the reviewer's own git, which
-// on the tmux runtime runs as every pane's user, may have written either since.
-func restoreSharedOrigin(ctx context.Context, run Runner, dir, clone string) error {
+// restoreSharedOrigin sets the review clone's origin at dir to the shared clone's file:// URL, its
+// upload-pack to reviewUploadPack and, where defaultBranch is not empty, its one fetch refspec to
+// that branch's record at origin (+refs/remotes/origin/<defaultBranch> to the same ref), each as
+// the one value of its key. makeReviewClone sets them on the new clone, and a refresh sets them
+// again: it fetches from origin by its name, the partial clone's promisor remote, from which the
+// reviewer's git fetches each tree and blob it first reads, and the reviewer's own git, which on
+// the tmux runtime runs as every pane's user, may have written any of them since; a clone of an
+// earlier release, to which `git clone` gave the refspec +refs/heads/*:refs/remotes/origin/*,
+// takes the same refspec as a new one. By that refspec a bare `git fetch [--deepen=<n>] origin` in
+// the clone fetches the shared clone's record of the default branch, whose history passes through
+// the default branch the clone holds, and deepens each shallow root. With none it would fetch the
+// shared clone's HEAD, a local branch of the issue's workspace, which can stand below the clone's
+// shallow roots, and a fetch into a shallow clone of a tip whose history passes through no commit
+// the clone holds above its shallow roots sends that tip's whole history. No fetch of a provision
+// changes with it: each names its refspec or its ids on the command line, and a configured
+// refspec only adds git's update of the ref it names where a fetch brings that ref, which
+// fetchBranches' own refspec writes alike.
+func restoreSharedOrigin(ctx context.Context, run Runner, dir, clone, defaultBranch string) error {
 	gitDir := "--git-dir=" + filepath.Join(dir, ".git")
-	for _, pair := range [][2]string{{"remote.origin.url", sharedCloneURL(clone)}, {"remote.origin.uploadpack", reviewUploadPack}} {
+	pairs := [][2]string{{"remote.origin.url", sharedCloneURL(clone)}, {"remote.origin.uploadpack", reviewUploadPack}}
+	if defaultBranch != "" {
+		branch := "refs/remotes/origin/" + defaultBranch
+		pairs = append(pairs, [2]string{"remote.origin.fetch", "+" + branch + ":" + branch})
+	}
+	for _, pair := range pairs {
 		if _, err := RunChecked(ctx, run, []string{"git", gitDir, "config", "--replace-all", pair[0], pair[1]}, reviewProvisionEnv, dir); err != nil {
 			return err
 		}
@@ -903,10 +925,10 @@ var errOverReviewBound = errors.New("the review clone holds more commits than a 
 
 // reviewHistory is the review clone at dir while boundReviewHistory brings its history to its
 // bound, under the shared clone's store lock: fresh where this provision made dir; bound the most
-// commits it may hold; head the head under review, once reviewHead has read it; shallow each
-// commit of its .git/shallow with the parents it lacks, as the last fetch left them (settle); and
-// gitHub each commit fetched from request.Origin rather than from the shared clone
-// (walkGitHubFrontier).
+// commits it may hold; head request.Head ("" where the daemon gives none) until reviewHead has
+// read the head under review, and that head after; shallow each commit of its .git/shallow with the
+// parents it lacks, as the last fetch left them (settle); and gitHub each commit fetched from
+// request.Origin rather than from the shared clone (walkGitHubFrontier).
 type reviewHistory struct {
 	ctx     context.Context
 	run     Runner
@@ -928,11 +950,15 @@ type reviewHistory struct {
 // it, each parent the shared clone lacks (walkGitHubFrontier); then the history below them that
 // the review reads (deepen): set B, the head's merge bases with the trunk and the common ancestors
 // jj merges for each merge between, every commit on a path from the head or the trunk down to B,
-// and the parents of each of the head's merge bases. Every fetch takes commits alone
-// (--filter=tree:0) and names how deep it reaches, a tip alone or deeper history below a shallow
-// root by the root's id, since a fetch into a shallow clone of a tip whose history passes through
-// no commit the clone holds above its shallow roots sends that tip's whole history; and each is
-// followed by settle, which keeps .git/shallow true and refuses a clone over its bound.
+// and the parents of each of the head's merge bases. Every fetch from the shared clone takes
+// commits alone (--filter=tree:0), and each from GitHub a commit with the objects of its tree that
+// GitHub does not find the clone to hold (--filter=blob:limit=1g, fetchFromOrigin). Every fetch
+// that brings a commit names how deep it reaches, a tip alone (--depth=1) or deeper history below
+// a shallow root by the root's id, since a fetch into a shallow clone of a tip whose history
+// passes through no commit the clone holds above its shallow roots sends that tip's whole history;
+// the branches' fetch, where the shared clone records no branch, names none and brings nothing
+// (fetchBranches). Each fetch that brings a commit is followed by settle, which keeps
+// .git/shallow true and refuses a clone over its bound.
 func boundReviewHistory(ctx context.Context, run Runner, request ReviewRequest, dir string, fresh bool, bound int) (string, error) {
 	h := &reviewHistory{ctx: ctx, run: run, request: request, dir: dir, fresh: fresh, bound: bound, head: request.Head}
 	if err := h.fetchBranches(); err != nil {
@@ -986,20 +1012,25 @@ func (h *reviewHistory) fetch(args ...string) error {
 	return h.settle()
 }
 
-// fetchCommit fetches commit from origin, the shared clone, by its id and alone (--depth=1),
-// settles the clone's history (settle), and answers whether the clone holds it then and what origin
-// said: a shared clone that does not hold it refuses the fetch, which is no failure here.
+// fetchCommit fetches commit from origin, the shared clone, by its id and alone (--depth=1), and
+// answers whether the clone holds it then and what origin said, and settles the clone's history
+// (settle) where it then holds it: a shared clone that does not hold it refuses the fetch, which
+// is no failure here, and a refused fetch writes neither .git/shallow nor a pack.
 func (h *reviewHistory) fetchCommit(commit string) (bool, string, error) {
 	argv := h.fetchArgv("--depth=1", "origin", commit)
 	result, err := runCommand(h.ctx, h.run, argv, reviewProvisionEnv, h.dir)
 	if err := answered(argv, result, err); err != nil {
 		return false, "", err
 	}
+	said := strings.TrimSpace(result.Stderr)
+	held, err := holdsCommit(h.ctx, h.run, h.dir, commit)
+	if err != nil || !held {
+		return false, said, err
+	}
 	if err := h.settle(); err != nil {
 		return false, "", err
 	}
-	held, err := holdsCommit(h.ctx, h.run, h.dir, commit)
-	return held, strings.TrimSpace(result.Stderr), err
+	return true, said, nil
 }
 
 // fetchFromGitHub fetches commit from request.Origin, the issue's repository, alone, into a clone
@@ -1140,8 +1171,8 @@ func (h *reviewHistory) walkGitHubFrontier() error {
 	}
 }
 
-// deepen fetches deeper history below each shallow root that keeps set B from holding
-// (blockingRoots) until it holds: from origin, the shared clone, by each root's id, reaching
+// deepen fetches deeper history below the shallow roots blockingRoots answers, until set B holds
+// (blockingRoots answers none): from origin, the shared clone, by each root's id, reaching
 // reviewDeepenFirst commits deep below it at first and twice as deep at each fetch after, but no
 // deeper than the bound, past which no fetch could stay. A root is named by its id and never by a
 // ref, which, where it moved since, would bring a new tip's whole history; and each fetch reaches
@@ -1170,17 +1201,27 @@ func (h *reviewHistory) deepen() error {
 	}
 }
 
-// blockingRoots is each shallow root of the clone that keeps set B from holding, none where it
-// holds. B is computed as the review's reads compute it, `git merge-base --all` of inputs answering
-// ancestors (mergeBases): the head's merge bases with the trunk; for each of those that is a merge,
-// and each merge the head reaches and none of them does, the common ancestors jj merges its
-// parents' trees over, in turn where they are more than one commit (mergeAncestors). Each such
-// computation holds where no commit of `git rev-list <inputs> --not <ancestors>` is a shallow root:
-// every root the inputs reach then lies below an answer, so no commit the clone lacks could be a
-// better common ancestor than the ones git and jj find. The head's merge bases hold too where none
+// blockingRoots is the shallow roots of the clone that the next fetch deepens for set B to hold,
+// none where it holds. B is computed as the review's reads compute it, `git merge-base --all` of
+// inputs answering ancestors (mergeBases): the head's merge bases with the trunk; for each of
+// those that is a merge, and each merge the head reaches and none of them does, the common
+// ancestors jj merges its parents' trees over, in turn where they are more than one commit
+// (mergeAncestors). Each such computation holds where no commit of `git rev-list <inputs> --not
+// <ancestors>` is a shallow root: every root the inputs reach then lies below an answer, so no
+// commit the clone lacks could be a better common ancestor than the ones git and jj find. One that
+// does not hold blocks each root that list holds and each root its answers reach (`git rev-list
+// <ancestors>`): a listed commit can lie above an answer in the whole history on a path that
+// crosses a root the answers reach, and only a fetch below that root fills the gap, where one below
+// the listed root reaches further down, away from it. The head's merge bases hold too where none
 // is itself a shallow root, so their parents, which a diff of each reads, are held. Where the
-// head's merge bases do not hold, it answers their roots alone, since B's other computations start
-// from them; and it follows no computation deeper that does not hold. With no trunk, B is empty,
+// head's merge bases do not hold, it answers the roots they block alone, since B's other
+// computations start from them; and it follows no computation deeper that does not hold. Where the
+// head and the trunk share no commit the clone holds, it answers the roots of one side alone, the
+// head's or the trunk's, whose newest root by committer date is the newer, both sides' where they
+// tie (newestSide), as git's own merge-base walk takes the newest commit first: the side that runs
+// later reaches back toward the other, whose roots can already lie below where the two meet,
+// rather than each fetch deepening both by as much. Each fetch moves that side's roots back in
+// time, so the other side is taken once its newest root is the newer. With no trunk, B is empty,
 // and every root the head reaches keeps the head's history from holding.
 func (h *reviewHistory) blockingRoots(trunk string) ([]string, error) {
 	if len(h.shallow) == 0 {
@@ -1205,11 +1246,21 @@ func (h *reviewHistory) blockingRoots(trunk string) ([]string, error) {
 			argv = slices.Concat(argv, []string{"--not"}, ancestors)
 		}
 		listed, err := inspectLines(h.ctx, h.run, h.dir, "", h.run.Timeout(), argv...)
+		if err != nil {
+			return false, err
+		}
 		reached := false
 		for _, commit := range listed {
 			reached = block(commit) || reached
 		}
-		return reached, err
+		if !reached || len(ancestors) == 0 {
+			return reached, nil
+		}
+		below, err := inspectLines(h.ctx, h.run, h.dir, "", h.run.Timeout(), slices.Concat([]string{"git", gitDir, "rev-list"}, ancestors)...)
+		for _, commit := range below {
+			block(commit)
+		}
+		return true, err
 	}
 	if trunk == "" {
 		_, err := reaches([]string{h.head}, nil)
@@ -1219,7 +1270,19 @@ func (h *reviewHistory) blockingRoots(trunk string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := reaches([]string{h.head, trunk}, bases); err != nil {
+	if len(bases) == 0 {
+		// No commit is both the head's and the trunk's, so neither is any root.
+		var sides [2][]string
+		for i, tip := range []string{h.head, trunk} {
+			if _, err := reaches([]string{tip}, nil); err != nil {
+				return nil, err
+			}
+			sides[i], roots = roots, nil
+		}
+		if len(sides[0]) > 0 || len(sides[1]) > 0 {
+			return h.newestSide(sides)
+		}
+	} else if _, err := reaches([]string{h.head, trunk}, bases); err != nil {
 		return nil, err
 	}
 	for _, base := range bases {
@@ -1244,8 +1307,10 @@ func (h *reviewHistory) blockingRoots(trunk string) ([]string, error) {
 		merges = append(baseMerges, merges...)
 	}
 	for _, line := range merges {
-		// reviewTreeCommits walks the same merges after, and tells request.Log where it follows
-		// criss-cross merges no deeper, so this walk tells it nothing.
+		// This walk tells request.Log nothing where it follows criss-cross merges no deeper:
+		// reviewTreeCommits, after it, tells it that of the merges among the commits it lists,
+		// whose trees it fetches, where this walk takes each merge the head reaches and the merge
+		// bases do not, and each merge base that is a merge.
 		err := mergeAncestors(h.ctx, h.run, h.dir, strings.Fields(line)[1:], 1, func(string) {}, func(inputs, ancestors []string) (bool, error) {
 			reached, err := reaches(inputs, ancestors)
 			return !reached, err
@@ -1255,6 +1320,40 @@ func (h *reviewHistory) blockingRoots(trunk string) ([]string, error) {
 		}
 	}
 	return roots, nil
+}
+
+// newestSide is the shallow roots blockingRoots answers where the head and the trunk share no
+// commit the clone holds, of sides, the head's roots and the trunk's: those of the side whose
+// newest root by committer date (`git rev-list --no-walk --timestamp`) is the newer, both sides'
+// where they tie. It reads commits alone and fetches nothing (inspectLines).
+func (h *reviewHistory) newestSide(sides [2][]string) ([]string, error) {
+	argv := slices.Concat([]string{"git", "--git-dir=" + filepath.Join(h.dir, ".git"), "rev-list", "--no-walk", "--timestamp"}, sides[0], sides[1])
+	lines, err := inspectLines(h.ctx, h.run, h.dir, "", h.run.Timeout(), argv...)
+	if err != nil {
+		return nil, err
+	}
+	dates := make(map[string]int64, len(lines))
+	for _, line := range lines {
+		date, commit, _ := strings.Cut(line, " ")
+		seconds, err := strconv.ParseInt(date, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("git rev-list --no-walk --timestamp of review clone %s's shallow roots answered %q", h.dir, line)
+		}
+		dates[commit] = seconds
+	}
+	newest := [2]int64{-1, -1}
+	for i, roots := range sides {
+		for _, root := range roots {
+			newest[i] = max(newest[i], dates[root])
+		}
+	}
+	switch {
+	case newest[0] > newest[1]:
+		return sides[0], nil
+	case newest[1] > newest[0]:
+		return sides[1], nil
+	}
+	return slices.Concat(sides[0], sides[1]), nil
 }
 
 // settle keeps the clone's .git/shallow true after a fetch (reconcileShallow), keeping each commit
@@ -1285,6 +1384,9 @@ func (h *reviewHistory) settle() error {
 	head := h.head
 	if head == "" {
 		head = "that the shared clone records for " + Bookmark(h.request.Issue)
+		if h.request.DefaultBranch != "" {
+			head += ", or else for " + h.request.DefaultBranch
+		}
 	}
 	return fmt.Errorf("review clone of %s at the head %s: its history holds %d commits, more than the bound of %d commits a review clone may hold, and the clone is refused rather than cut to the bound",
 		h.request.Repo, head, count, h.bound)
@@ -1377,8 +1479,9 @@ func commitParents(ctx context.Context, run Runner, dir string, commits []string
 	answer := result.Stdout
 	for _, commit := range commits {
 		header, rest, _ := strings.Cut(answer, "\n")
-		size, err := strconv.Atoi(strings.TrimPrefix(header, commit+" commit "))
-		if err != nil || !strings.HasPrefix(header, commit+" commit ") || size >= len(rest) {
+		digits, found := strings.CutPrefix(header, commit+" commit ")
+		size, err := strconv.Atoi(digits)
+		if err != nil || !found || size >= len(rest) {
 			return nil, fmt.Errorf("%s answered %q for the commit %s of review clone %s's shallow roots", strings.Join(argv, " "), header, commit, dir)
 		}
 		headers, _, _ := strings.Cut(rest[:size], "\n\n")

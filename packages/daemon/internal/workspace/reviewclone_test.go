@@ -186,12 +186,17 @@ func (f reviewFixture) mergeAs(t *testing.T, commit, message string) string {
 // each stamped now: old history that a review clone's bounded history stops in.
 func (f reviewFixture) pad(t *testing.T, n int) {
 	t.Helper()
+	f.padAt(t, n, time.Now().Unix())
+}
+
+// padAt is pad with each commit stamped at, in seconds since the epoch.
+func (f reviewFixture) padAt(t *testing.T, n int, at int64) {
+	t.Helper()
 	branch := f.setup.Run(f.origin, f.git, "symbolic-ref", "HEAD")
-	now := time.Now().Unix()
 	var stream strings.Builder
 	for i := 1; i <= n; i++ {
 		message := fmt.Sprintf("old %d\n", i)
-		fmt.Fprintf(&stream, "commit %s\ncommitter Fixture <fixture@example.com> %d +0000\ndata %d\n%s", branch, now, len(message), message)
+		fmt.Fprintf(&stream, "commit %s\ncommitter Fixture <fixture@example.com> %d +0000\ndata %d\n%s", branch, at, len(message), message)
 		if i == 1 {
 			fmt.Fprintf(&stream, "from %s^0\n", branch)
 		}
@@ -937,6 +942,147 @@ func TestAReviewClonesRefreshAcrossADeepenReadsAsAFullClone(t *testing.T) {
 	reads := f.reviewReads(t, full, mb, commits, merges)
 	if differ := differingReads(reads, f.reviewReads(t, review, mb, commits, merges)); len(differ) > 0 {
 		t.Errorf("after the refresh the reviewer's checkout reads %d of the review's %d reads otherwise than a full clone:\n%s", len(differ), len(reads), strings.Join(differ, "\n----\n"))
+	}
+}
+
+// A review clone of a pull request that forked far below the trunk's tip, and merged the trunk
+// forward near it, holds the history the review reads within its bound and reads as a full clone
+// does. Main holds old history much longer than a first deepen reaches, then fork, where the
+// branch starts, then more commits than the first two deepens reach, merged, and main's tip; the
+// branch changes a line, merges merged, and its head holds every content of f.txt (archive). The
+// first deepen leaves main cut between its roots and fork: the head reaches fork through its own
+// first commit, but its merge base with main, merged, reaches fork only across that gap, so `git
+// rev-list <head> <main> --not merged` lists fork and the old history below it, down to a root.
+// Only a fetch below the root merged reaches fills the gap; one that deepened the listed root alone
+// would go further down the old history, away from it, until the bound refused the clone. With a
+// bound of 600, under the old history's length, the provision succeeds, the clone holds fewer
+// commits than the bound and lists shallow roots, and every read of the review answers as in a full
+// clone (fullClone).
+func TestAReviewCloneOfABranchThatForkedFarBelowTheTrunksTipReadsAsAFullClone(t *testing.T) {
+	t.Parallel()
+	const bound = 600
+	f := newReviewFixture(t)
+	branch := Bookmark(f.request.Issue)
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "main")
+	f.pad(t, 1000)
+	fork := f.changeLine(t, 1, "main where the pull request forks")
+	f.pad(t, 2*reviewDeepenFirst+10)
+	merged := f.changeLine(t, 3, "main that the pull request merges")
+	f.changeLine(t, 5, "main after the pull request's merge")
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "-B", branch, fork)
+	f.changeLine(t, 7, "the pull request")
+	f.mergeAs(t, merged, "the pull request merges main")
+	f.request.Head = f.archive(t)
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+	if err := provisionReviewClone(context.Background(), f.run, f.request, bound); err != nil {
+		t.Fatalf("a provision with a bound of %d: %v", bound, err)
+	}
+	review := f.request.Dir
+	if _, err := os.Stat(filepath.Join(review, ".git", "shallow")); err != nil {
+		t.Fatalf("the review clone lists no shallow root (%v): it holds the whole history, so this fixture tests no bound", err)
+	}
+	held := f.setup.With("GIT_NO_LAZY_FETCH=1").Run(review, f.git, "rev-list", "--count", "--all")
+	if count, err := strconv.Atoi(held); err != nil || count >= bound {
+		t.Errorf("the review clone holds %q commits (%v), want fewer than the bound of %d", held, err, bound)
+	}
+	full := filepath.Join(t.TempDir(), "full")
+	f.fullClone(t, full, f.request.Head, nil)
+	mb := f.setup.Run(full, f.git, "merge-base", "HEAD", "origin/main")
+	commits := strings.Fields(f.setup.Run(full, f.git, "rev-list", mb+"..HEAD"))
+	merges := strings.Fields(f.setup.Run(full, f.git, "rev-list", "--merges", mb+"..HEAD"))
+	reads := f.reviewReads(t, full, mb, commits, merges)
+	if differ := differingReads(reads, f.reviewReads(t, review, mb, commits, merges)); len(differ) > 0 {
+		t.Errorf("the reviewer's checkout reads %d of the review's %d reads otherwise than a full clone:\n%s", len(differ), len(reads), strings.Join(differ, "\n----\n"))
+	}
+}
+
+// While the head and the trunk share no commit a review clone holds, its provision deepens only
+// the side whose newest shallow root is the newer by committer date (both sides where they tie),
+// as git's own merge-base walk takes the newest commit first, and not both sides by as much at
+// each fetch. Here main ran trunkAhead commits ahead of fork, each newer than the old history
+// below fork, and the branch is one commit off fork, newer still. The first deepen below the head
+// reaches fork and the old history below it; each fetch after deepens main alone, until it meets
+// fork. The history needs the trunkAhead commits from main's tip down to fork, fork's parent and
+// the head, and a provision with a bound of trunkAhead + 2*reviewDeepenFirst, a little above that,
+// succeeds and stands on the head; deepening both sides at each fetch would take the head's side
+// down the old history as deep as main's, past the bound.
+func TestAReviewCloneOfABranchOffATrunkFarAheadHoldsLittleMoreThanItsHistoryNeeds(t *testing.T) {
+	t.Parallel()
+	const (
+		trunkAhead = 300
+		bound      = trunkAhead + 2*reviewDeepenFirst
+	)
+	f := newReviewFixture(t)
+	now := time.Now().Unix()
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "main")
+	f.padAt(t, 2*trunkAhead, now+60)
+	fork := f.setup.Run(f.origin, f.git, "rev-parse", "HEAD")
+	f.padAt(t, trunkAhead, now+120)
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "-B", Bookmark(f.request.Issue), fork)
+	later := f
+	later.setup = f.setup.With(fmt.Sprintf("GIT_COMMITTER_DATE=%d +0000", now+180))
+	f.request.Head = later.commitFile(t, "head.txt")
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+	if err := provisionReviewClone(context.Background(), f.run, f.request, bound); err != nil {
+		t.Fatalf("a provision with a bound of %d: %v", bound, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.request.Dir, ".git", "shallow")); err != nil {
+		t.Fatalf("the review clone lists no shallow root (%v): it holds the whole history, so this fixture tests no bound", err)
+	}
+	if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != f.request.Head {
+		t.Errorf("the clone at %s stands on %s, want the head %s", f.request.Dir, at, f.request.Head)
+	}
+}
+
+// A bare `git fetch --deepen=<n> origin` in a review clone, as a reviewer runs it to read more of
+// the history below the clone's shallow roots, fetches by the clone's one refspec, the default
+// branch's record at origin: the default branch's tip, whose history passes through the commits
+// the clone holds, and n more commits below each root. With no refspec it would fetch the shared
+// clone's HEAD, a local branch of the issue's workspace: here an old commit of main, below the
+// clone's roots, as `git symbolic-ref HEAD` and `git update-ref` in the shared clone set it, whose
+// whole history a fetch into a shallow clone sends. The fetch, run with the reviewer's git
+// environment, exits 0, adds to the clone's object store at least one commit and at most n for
+// each root the clone listed, and leaves base, the first commit of main, far below the old commit,
+// absent.
+func TestADeepenFetchInAReviewCloneBringsNoHistoryOfTheSharedClonesHEAD(t *testing.T) {
+	t.Parallel()
+	const n = 3
+	f := newReviewFixture(t)
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "main")
+	f.pad(t, 3*reviewDeepenFirst)
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "-B", Bookmark(f.request.Issue))
+	f.request.Head = f.commitFile(t, "head.txt")
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+	f.provision(t, f.request)
+	review := f.request.Dir
+	noFetch := f.setup.With("GIT_NO_LAZY_FETCH=1")
+	old := f.setup.Run(f.origin, f.git, "rev-parse", "main~"+strconv.Itoa(2*reviewDeepenFirst))
+	if _, err := noFetch.Try(review, f.git, "cat-file", "-e", old+"^{commit}"); err == nil {
+		t.Fatalf("the review clone holds the old commit %s, so it stands below none of the clone's roots", old)
+	}
+	shallow, err := os.ReadFile(filepath.Join(review, ".git", "shallow"))
+	if err != nil {
+		t.Fatalf("the review clone lists no shallow root (%v): it holds the whole history, so no fetch deepens it", err)
+	}
+	roots := strings.Fields(string(shallow))
+	f.setup.Run(f.request.Clone, f.git, "update-ref", "refs/heads/stale", old)
+	f.setup.Run(f.request.Clone, f.git, "symbolic-ref", "HEAD", "refs/heads/stale")
+	// count is how many commits the clone's object store holds, reached from a ref or not: a commit
+	// fetched into FETCH_HEAD alone counts too.
+	count := func() int {
+		t.Helper()
+		return strings.Count(noFetch.Run(review, f.git, "cat-file", "--batch-all-objects", "--batch-check=%(objecttype)")+"\n", "commit\n")
+	}
+	before := count()
+	reviewer := f.setup.With(ReviewGitEnv(ReviewGitConfig())...)
+	if output, err := reviewer.Try(review, f.git, "fetch", "--deepen="+strconv.Itoa(n), "origin"); err != nil {
+		t.Fatalf("git fetch --deepen=%d origin in the review clone: %v\n%s", n, err, output)
+	}
+	if grown := count() - before; grown < 1 || grown > n*len(roots) {
+		t.Errorf("git fetch --deepen=%d origin added %d commits to the clone's object store, want at least 1 and at most %d for each of the clone's %d shallow roots", n, grown, n, len(roots))
+	}
+	if _, err := noFetch.Try(review, f.git, "cat-file", "-e", f.base+"^{commit}"); err == nil {
+		t.Errorf("after git fetch --deepen=%d origin the review clone holds base %s, the first commit of the old commit %s's history: the fetch brought the shared clone's HEAD with its whole history", n, f.base, old)
 	}
 }
 

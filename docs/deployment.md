@@ -1436,23 +1436,27 @@ the head, a clone of the issue's repository that is the reviewer's own, at
 (`git init`), with origin the issue's shared clone over that clone's `file://` URL and the upload-pack
 `git -c uploadpack.allowFilter=true -c pack.window=0 -c pack.threads=1 -c "uploadpack.packObjectsHook=f() { \"\$@\" --no-reuse-object; }; f" upload-pack`
 recorded as the clone's own `remote.origin.uploadpack` and named on the command line of every
-fetch. Over `file://` git copies each object it reads through `upload-pack` and checks it against
-its name, so the review clone shares no object file with the shared clone, which every other role
-writes; a clone from a plain path would hard-link the object files and ignore `--filter`. That
-upload-pack takes object filters, and its `pack-objects` reuses no object from the shared clone's
-packs and searches no delta: a `pack-objects` that reuses objects builds the reverse index of the
-pack it reuses from, and on a copy of a shared clone of 15.5 million objects, whose one large pack
-has no `.rev` file, that cost about 500 MiB whatever the fetch sent, where the trees of a head
-took 22 MiB without it. The review clone holds a bounded history of commits alone
+fetch from the shared clone, and with one fetch refspec, the default branch's record at origin
+(`+refs/remotes/origin/<default>:refs/remotes/origin/<default>`). Over `file://` git copies each
+object it reads through `upload-pack` and checks it against its name, so the review clone shares
+no object file with the shared clone, which every other role writes; a clone from a plain path
+would hard-link the object files and ignore `--filter`. That upload-pack takes object filters,
+and its `pack-objects` reuses no object from the shared clone's packs and searches no delta: a
+`pack-objects` that reuses objects builds the reverse index of the pack it reuses from, and on a
+copy of a shared clone of 15.5 million objects, whose one large pack has no `.rev` file, that cost
+at least about 500 MiB whatever the fetch sent, where the trees of a head took 22 MiB without it.
+The review clone holds a bounded history of commits alone
 (`--filter=tree:0`): origin's branches as the shared clone records them and the head, each tip
 fetched alone (`--depth=1`), and below them, fetched deeper by each shallow root's id until it
 is whole, the history the review reads: the head's merge bases with the default branch, the
 common ancestors jj merges for each of those that is a merge and for each merge from them to the
 head, every commit on a path from the head or the default branch down to those, and the parents
 of each of the head's merge bases. git and jj read the history as stopping at the clone's
-shallow roots (`.git/shallow`), and `git fetch --deepen=<n> origin` in the clone fetches more of
-it from the shared clone. No whole history of a large repository fits beside a pod's other
-roles: a clone of every commit and tree (`--filter=blob:none`) of a repository of 15 million
+shallow roots (`.git/shallow`). `git fetch --deepen=<n> origin` in the clone fetches from the
+shared clone the default branch's tip, by the clone's one refspec, and n more commits below each
+shallow root, which jj reads after `jj debug reindex`: jj keeps each shallow root it imported as a
+root until then. No whole history of a large repository fits beside a pod's other roles: a clone
+of every commit and tree (`--filter=blob:none`) of a repository of 15 million
 objects peaked above 3.9 GB and the pod's memory guard ended it, and on a synthetic history of
 1.1 million commits a clone of the commits alone peaked at 1112 MiB and jj's import of them at
 1947 MiB, about 1.8 KiB a commit. So a review clone holds at most 100,000 commits, about 180 MiB
