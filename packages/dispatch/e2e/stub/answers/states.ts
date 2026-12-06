@@ -1,6 +1,7 @@
 /** Aggregator of every state declared under `e2e/stub/answers/states/` (plan D5).
  *
  *  Starts empty; later workers register each family's states here as families move off recordings. */
+import { agentNameLongState, agentNameState } from "./states/agent-name";
 import {
   blockReferencesCommentState,
   blockReferencesState,
@@ -8,6 +9,7 @@ import {
 } from "./states/block-references";
 import { emphasisBesideATildeState } from "./states/emphasis-beside-a-tilde";
 import { externalLinksState } from "./states/external-links";
+import { hoverPreviewState } from "./states/hover-preview";
 import { indentedCodeWhitespaceLinesState } from "./states/indented-code-whitespace-lines";
 import { layoutState } from "./states/layout";
 import { leafMarksState } from "./states/leaf-marks";
@@ -29,6 +31,7 @@ import { specPrimaryState } from "./states/spec-primary";
 import { strikethroughState } from "./states/strikethrough";
 import { textTypedBlocksState } from "./states/text-typed-blocks";
 import { themeState } from "./states/theme";
+import { threadsOrderReadState, threadsOrderUnreadState } from "./states/threads-order";
 import { unknownDirectiveState } from "./states/unknown-directive";
 import type { IdMap, StateDefinition } from "./types";
 
@@ -63,6 +66,11 @@ export const states: readonly RegisteredState[] = [
   blockReferencesState,
   blockReferencesTwiceState,
   blockReferencesCommentState,
+  threadsOrderReadState,
+  threadsOrderUnreadState,
+  hoverPreviewState,
+  agentNameState,
+  agentNameLongState,
 ];
 
 export const statesById: ReadonlyMap<string, RegisteredState> = new Map(

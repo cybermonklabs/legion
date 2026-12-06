@@ -233,5 +233,131 @@
     "markdown": "Ship per dispatch://{{issueKey}}/artifact/plan-md#b-ship%5Fit, hold per dispatch://{{issueKey}}/artifact/plan-md#b-hold%5Fline.",
     "reading": "DisplayBody",
     "tokens": ["issueKey"]
+  },
+  {
+    "name": "threads-order-block-spec",
+    "markdown": "# Replay window\n\nThe mirror replays the ledger on a cold start.\n\n:::ask{#replay-window urgency=\"med\" multiple=\"false\"}\nWhich window does the mirror replay?\n\n- The last hour\n- The last day\n:::\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "threads-order-block-question",
+    "markdown": "Which window does the mirror replay?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "threads-order-option-hour",
+    "markdown": "The last hour",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "threads-order-option-day",
+    "markdown": "The last day",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "threads-order-ask-question",
+    "markdown": "Ship the lease handover?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "threads-order-root",
+    "markdown": "How far back does a replay go?",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "threads-order-reply-1",
+    "markdown": "Reply 1 about the replay budget.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "threads-order-reply-2",
+    "markdown": "Reply 2 about the replay budget.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "threads-order-reply-3",
+    "markdown": "Reply 3 about the replay budget.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "threads-order-reply-4",
+    "markdown": "Reply 4 about the replay budget.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "threads-order-reply-5",
+    "markdown": "Reply 5 about the replay budget.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "threads-order-reply-6",
+    "markdown": "Reply 6 about the replay budget.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "hover-preview-target-spec",
+    "markdown": "The target's spec explains what hovering should reveal about it.\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "hover-preview-comment-body",
+    "markdown": "See dispatch://{{target}} for context.",
+    "reading": "DisplayBody",
+    "tokens": ["target"]
+  },
+  {
+    "name": "agent-name-run-spec",
+    "markdown": "The running agent comments here. The stopped agent comments there.\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "agent-name-run-spec-excerpt",
+    "markdown": "The running agent comments here. The stopped agent comments there.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "agent-name-run-question",
+    "markdown": "Question from the running agent",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "agent-name-stop-question",
+    "markdown": "Question from the stopped agent",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "agent-name-run-margin",
+    "markdown": "Margin from the running agent",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "agent-name-stop-margin",
+    "markdown": "Margin from the stopped agent",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "agent-name-run-message",
+    "markdown": "Message from the running agent",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "agent-name-untitled-message",
+    "markdown": "Message from the untitled agent",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "agent-name-stop-message",
+    "markdown": "Message from the stopped agent",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "agent-name-long-root",
+    "markdown": "Root turn",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "agent-name-long-reply",
+    "markdown": "Reply turn",
+    "reading": "DisplayBody"
   }
 ]

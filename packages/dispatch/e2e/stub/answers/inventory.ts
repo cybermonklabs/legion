@@ -1,9 +1,11 @@
 /** Aggregator of every inventory entry declared under `e2e/stub/answers/inventory/` (plan D4).
  *
  *  Ids are unique across the whole inventory; later workers add each family's entries here. */
+import { agentNameInventory } from "./inventory/agent-name";
 import { blockReferencesInventory } from "./inventory/block-references";
 import { emphasisBesideATildeInventory } from "./inventory/emphasis-beside-a-tilde";
 import { externalLinksInventory } from "./inventory/external-links";
+import { hoverPreviewInventory } from "./inventory/hover-preview";
 import { indentedCodeWhitespaceLinesInventory } from "./inventory/indented-code-whitespace-lines";
 import { layoutInventory } from "./inventory/layout";
 import { leafMarksInventory } from "./inventory/leaf-marks";
@@ -18,6 +20,7 @@ import { specPrimaryInventory } from "./inventory/spec-primary";
 import { strikethroughInventory } from "./inventory/strikethrough";
 import { textTypedBlocksInventory } from "./inventory/text-typed-blocks";
 import { themeInventory } from "./inventory/theme";
+import { threadsOrderInventory } from "./inventory/threads-order";
 import { unknownDirectiveInventory } from "./inventory/unknown-directive";
 import type { InventoryEntry } from "./types";
 
@@ -40,6 +43,9 @@ export const inventory: readonly InventoryEntry[] = [
   ...specPrimaryInventory,
   ...planTabInventory,
   ...blockReferencesInventory,
+  ...threadsOrderInventory,
+  ...hoverPreviewInventory,
+  ...agentNameInventory,
 ];
 
 function buildInventoryIndex(

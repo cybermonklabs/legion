@@ -1,4 +1,202 @@
 {
+  "agent-name-long-reply": {
+    "reading": "DisplayBody",
+    "markdown": "Reply turn",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reply turn"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "agent-name-long-root": {
+    "reading": "DisplayBody",
+    "markdown": "Root turn",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Root turn"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "agent-name-run-margin": {
+    "reading": "DisplayBody",
+    "markdown": "Margin from the running agent",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Margin from the running agent"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "agent-name-run-message": {
+    "reading": "DisplayBody",
+    "markdown": "Message from the running agent",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Message from the running agent"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "agent-name-run-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Question from the running agent",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Question from the running agent"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "agent-name-run-spec": {
+    "reading": "DisplayLatest",
+    "markdown": "The running agent comments here. The stopped agent comments there.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The running agent comments here. The stopped agent comments there."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "agent-name-run-spec-excerpt": {
+    "reading": "DisplayLatest",
+    "markdown": "The running agent comments here. The stopped agent comments there.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The running agent comments here. The stopped agent comments there."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "agent-name-stop-margin": {
+    "reading": "DisplayBody",
+    "markdown": "Margin from the stopped agent",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Margin from the stopped agent"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "agent-name-stop-message": {
+    "reading": "DisplayBody",
+    "markdown": "Message from the stopped agent",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Message from the stopped agent"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "agent-name-stop-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Question from the stopped agent",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Question from the stopped agent"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "agent-name-untitled-message": {
+    "reading": "DisplayBody",
+    "markdown": "Message from the untitled agent",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Message from the untitled agent"
+            }
+          ]
+        }
+      ]
+    }
+  },
   "block-address-excerpt": {
     "reading": "DisplayLatest",
     "markdown": "Decided: dispatch://{{issueKey}}/artifact/plan-md#b-{{blockId}} holds.",
@@ -357,6 +555,43 @@
             {
               "type": "text",
               "text": "Plain *b**~~ end."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "hover-preview-comment-body": {
+    "reading": "DisplayBody",
+    "markdown": "See dispatch://{{target}} for context.",
+    "tokens": ["target"],
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "See dispatch://{{target}} for context."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "hover-preview-target-spec": {
+    "reading": "DisplayLatest",
+    "markdown": "The target's spec explains what hovering should reveal about it.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The target's spec explains what hovering should reveal about it."
             }
           ]
         }
@@ -3122,6 +3357,289 @@
             {
               "type": "text",
               "text": "Decide the rollout plan."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "threads-order-ask-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Ship the lease handover?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Ship the lease handover?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "threads-order-block-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Which window does the mirror replay?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which window does the mirror replay?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "threads-order-block-spec": {
+    "reading": "DisplayLatest",
+    "markdown": "# Replay window\n\nThe mirror replays the ledger on a cold start.\n\n:::ask{#replay-window urgency=\"med\" multiple=\"false\"}\nWhich window does the mirror replay?\n\n- The last hour\n- The last day\n:::\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Replay window"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The mirror replays the ledger on a cold start."
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "attrs": {
+            "blockId": "replay-window",
+            "multiple": false,
+            "urgency": "med"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which window does the mirror replay?"
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "The last hour"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "The last day"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "threads-order-option-day": {
+    "reading": "DisplayLatest",
+    "markdown": "The last day",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The last day"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "threads-order-option-hour": {
+    "reading": "DisplayLatest",
+    "markdown": "The last hour",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The last hour"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "threads-order-reply-1": {
+    "reading": "DisplayBody",
+    "markdown": "Reply 1 about the replay budget.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reply 1 about the replay budget."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "threads-order-reply-2": {
+    "reading": "DisplayBody",
+    "markdown": "Reply 2 about the replay budget.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reply 2 about the replay budget."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "threads-order-reply-3": {
+    "reading": "DisplayBody",
+    "markdown": "Reply 3 about the replay budget.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reply 3 about the replay budget."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "threads-order-reply-4": {
+    "reading": "DisplayBody",
+    "markdown": "Reply 4 about the replay budget.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reply 4 about the replay budget."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "threads-order-reply-5": {
+    "reading": "DisplayBody",
+    "markdown": "Reply 5 about the replay budget.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reply 5 about the replay budget."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "threads-order-reply-6": {
+    "reading": "DisplayBody",
+    "markdown": "Reply 6 about the replay budget.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reply 6 about the replay budget."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "threads-order-root": {
+    "reading": "DisplayBody",
+    "markdown": "How far back does a replay go?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "How far back does a replay go?"
             }
           ]
         }

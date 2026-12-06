@@ -3,44 +3,23 @@
  *  the width a claimed Conversation keeps, the keys and taps that open a claimed issue or its
  *  agent, and a name with no space in it.
  *
- *  Each reads what the browser does - a box, a width, an address - so each runs against a
- *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
- *  layer"). The rows that read the margin on the live document, that count the registry's reads,
- *  and that watch a rename and a stop arrive stayed in `agent-name.e2e.ts`.
+ *  Each reads what the browser does - a box, a width, an address - so a builder can state every
+ *  answer it reads and each runs against typed answers from the builders in `e2e/stub/answers/`
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  The rows that read the margin on the live document, that count the registry's reads, and that
+ *  watch a rename and a stop arrive stayed in `agent-name.e2e.ts`.
  */
 import { expect } from "@playwright/test";
-import {
-  agentIn,
-  livePath,
-  messageTurn,
-  runCurrent,
-  runId,
-  seed,
-  stopId,
-  writer,
-} from "./agent-name";
-import { setLiveSessions } from "./agents";
-import { createIssue, createMessage, createProject } from "./api";
+import { agentIn, livePath, messageTurn, runCurrent, runId, stopId } from "./agent-name";
 import { askCard } from "./inbox-pane";
+import type { AgentNameLongScene, AgentNameScene } from "./stub/answers/states/agent-name";
 import { stubbed } from "./stub/stub-test";
 
 /** The file's own three sessions: one running, one stopped, one untitled. */
-const test = stubbed(seed);
+const test = stubbed<AgentNameScene>();
 
 /** One session whose title has no space in it, on an issue of two turns. */
-const longNameTest = stubbed(async () => {
-  const title = "INFRA_440_implementer_round_2_resumed_ok";
-  await createProject({ key: "AGT", name: "Agents" });
-  const issue = await createIssue({ project: "AGT", title: "Long agent name" });
-  await setLiveSessions([{ session_id: runId, title }]);
-  const root = await createMessage(issue.key, { body: "Root turn" }, writer(runId, title));
-  const reply = await createMessage(
-    issue.key,
-    { body: "Reply turn", in_reply_to: root.id },
-    writer(runId, title)
-  );
-  return { issue: issue.key, reply: reply.id, root: root.id, title };
-});
+const longNameTest = stubbed<AgentNameLongScene>();
 
 test("on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only @pr", async ({
   page,

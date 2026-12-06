@@ -1,7 +1,8 @@
 /** One thread order everywhere (INFRA-450): the three threads the rows are read over, the parts
  *  of a collapsing thread, and the control that picks the order. Shared by
- *  `threads-order.e2e.ts` and the rows of that family which run against a recording
- *  (`threads-order.stub.e2e.ts`).
+ *  `threads-order.e2e.ts` and the rows of that family which run against the builders' answers
+ *  (`threads-order.stub.e2e.ts`, whose states write these threads again in
+ *  `e2e/stub/answers/states/threads-order.ts`).
  *
  *  Everything here is made up: this repository is public, so nothing names a real person, host
  *  or project.

@@ -3,7 +3,8 @@
  *  and which pointer gestures must not take it away.
  *
  *  Every row reads the card and the page around it against one fixed answer for the issue it
- *  previews, so each runs against a recording rather than against a harness
+ *  previews, so a builder can state every answer it reads and each runs against typed answers
+ *  from the builders in `e2e/stub/answers/` rather than against a harness
  *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The phone row stayed in
  *  `hover-preview.e2e.ts`: the `iphone` project runs no stubbed row.
  */
@@ -13,11 +14,11 @@ import {
   REF_PREVIEW_CLOSE_DELAY_MS,
   REF_PREVIEW_OPEN_DELAY_MS,
 } from "../web/src/features/refs/ref-preview-timing";
-import { seedReference } from "./hover-preview";
 import { pauseClock } from "./page-clock";
+import type { HoverPreviewScene } from "./stub/answers/states/hover-preview";
 import { stubbed } from "./stub/stub-test";
 
-const test = stubbed(seedReference);
+const test = stubbed<HoverPreviewScene>();
 
 // The reader's dwell on a turn before its read mark is written: `DWELL_MS`,
 // `web/src/features/shell/useDwell.ts`, which exports nothing a spec can import.

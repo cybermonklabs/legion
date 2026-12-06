@@ -1,6 +1,7 @@
 /** The one agent component every surface draws, and the three sessions the rows are read over.
- *  Shared by `agent-name.e2e.ts` and the rows of that family which run against a recording
- *  (`agent-name.stub.e2e.ts`). */
+ *  Shared by `agent-name.e2e.ts` and the rows of that family which run against the builders'
+ *  answers (`agent-name.stub.e2e.ts`, whose states write this seed again in
+ *  `e2e/stub/answers/states/agent-name.ts`). */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { type FakeSession, setLiveSessions, setSessionLive } from "./agents";

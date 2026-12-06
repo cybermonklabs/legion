@@ -1,9 +1,11 @@
 /** Aggregator of every stubbed row's entry list under `e2e/stub/answers/rows/` (plan D4).
  *
  *  Starts empty; later workers add each family's rows here as specs move onto builders. */
+import { agentNameRows } from "./rows/agent-name";
 import { blockReferencesRows } from "./rows/block-references";
 import { emphasisBesideATildeRows } from "./rows/emphasis-beside-a-tilde";
 import { externalLinksRows } from "./rows/external-links";
+import { hoverPreviewRows } from "./rows/hover-preview";
 import { indentedCodeWhitespaceLinesRows } from "./rows/indented-code-whitespace-lines";
 import { layoutRows } from "./rows/layout";
 import { leafMarksRows } from "./rows/leaf-marks";
@@ -17,6 +19,7 @@ import { specPrimaryRows } from "./rows/spec-primary";
 import { strikethroughRows } from "./rows/strikethrough";
 import { textTypedBlocksRows } from "./rows/text-typed-blocks";
 import { themeRows } from "./rows/theme";
+import { threadsOrderRows } from "./rows/threads-order";
 import { unknownDirectiveRows } from "./rows/unknown-directive";
 import type { RowEntryItem, RowSpec } from "./types";
 
@@ -38,6 +41,9 @@ export const rows: readonly RowSpec[] = [
   ...specPrimaryRows,
   ...planTabRows,
   ...blockReferencesRows,
+  ...threadsOrderRows,
+  ...hoverPreviewRows,
+  ...agentNameRows,
 ];
 
 /** Lookup key for one row by spec file basename and exact test title. */
