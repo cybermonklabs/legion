@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import { Chip } from "../../components/Chip";
 import { ControlRow, type ControlRowProps } from "../../components/ControlRow";
 import type { FilterChip } from "../../components/filter-chips";
+import { groupBySection } from "../../components/group-by-section";
 import { SelectionBar } from "../../components/SelectionBar";
 import { StepButton } from "../../components/StepButton";
 import { issueStatusScale } from "../../theme/classes";
@@ -217,10 +218,8 @@ export function IssueTableToolbar({
 }): ReactNode {
   const flags = useIssueFilters();
   const [openPanel, setOpenPanel] = useState<ToolbarPanel | undefined>(undefined);
-  const { globalFilter: search, grouping } = table.getState();
+  const { globalFilter: search } = table.getState();
   const setSearch = table.setGlobalFilter;
-  const setGrouping = table.setGrouping;
-  const setExpanded = table.setExpanded;
   // Unclaimed is the Claimed by column's "Nobody or lapsed", which this table writes as
   // `?unclaimed=1` under its own prefix (`issues-table-model.ts`) - the parameter the Board's
   // control row writes too - so the flag is read from and written to that column, and a table drawn
@@ -245,31 +244,8 @@ export function IssueTableToolbar({
           label: "Group by",
           onOpenChange: (open) => setOpenPanel(open ? "view" : undefined),
           open: openPanel === "view",
-          sections: [
-            {
-              id: "group",
-              label: "Group by",
-              onChange: (next) => {
-                setGrouping(next ? [next] : []);
-                setExpanded(true);
-              },
-              options: [
-                { label: "Nothing", value: "" },
-                // In the registry's order, whatever order the columns are drawn in.
-                ...table
-                  .getAllLeafColumns()
-                  .filter((column) => column.getCanGroup())
-                  .map((column) => ({
-                    label: String(column.columnDef.header),
-                    place: COLUMNS.findIndex(({ id }) => id === column.id),
-                    value: column.id,
-                  }))
-                  .sort((a, b) => a.place - b.place)
-                  .map(({ label, value }) => ({ label, value })),
-              ],
-              value: grouping[0] ?? "",
-            },
-          ],
+          // In the registry's order, whatever order the columns are drawn in.
+          sections: [groupBySection(table, COLUMNS)],
         }}
         hint={controls?.hint}
         narrowDisplayInMore={controls !== undefined}
