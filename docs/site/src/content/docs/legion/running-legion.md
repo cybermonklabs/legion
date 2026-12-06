@@ -2133,7 +2133,8 @@ It uses the worker's existing Dispatch and GitHub clients and writes nothing to 
 It reports open direct prerequisites recorded on the selected delivery issue.
 Pass `--pr https://github.com/OWNER/REPO/pull/NUMBER` to check an unfinished delivery issue's pull request.
 The command reads GitHub only if it verifies the delivery and comment, reads all direct prerequisites, and finds none open.
-It checks for merge conflicts and pending checks required by a repository ruleset that names the GitHub App.
+It checks for a merge conflict and for a pending check that a ruleset on the base branch requires from a named GitHub App.
+It does not read classic branch protection.
 Select the pull request that delivers the result, not a newer pull request for the same issue.
 Use a pull request on the issue's Legion branch in its resolved repository, or one listed in the issue's external links.
 If the branch names another issue, the command reports `unknown`.
