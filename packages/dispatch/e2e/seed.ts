@@ -292,7 +292,7 @@ const kept: Readonly<Record<string, string>> = {
   outbox_kept_expiry_cursor:
     "a cursor over the NATS stream, which a bus run keeps across every reset (e2e/harness-bus.ts): emptied, the next read would start at the stream's first notice and record it against the restarted event ids",
   block_index_event_cursors:
-    "a cursor that moves to the greater of its row and the block index's own in-memory event horizon (internal/dispatch/docs/block_index_roll.go), which only rises and which no reset of the log moves back, so a delete here would not move the tick back either",
+    "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
 };
 
 /** `value` as a SQL string literal, with every quote of its own doubled. psql interpolates no
