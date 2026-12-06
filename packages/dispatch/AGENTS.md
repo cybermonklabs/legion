@@ -1,7 +1,6 @@
 # Dispatch web app
 
 The React app for Dispatch (`web/`) and its Playwright suite (`e2e/`).
-The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 `README.md` has the commands, the local instance, and the accessibility and visual review.
 `e2e/README.md` has the end-to-end suite, its projects and its Playwright configuration.
 `e2e/acceptance/README.md` has the acceptance drivers.
@@ -13,7 +12,7 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 - Order two server timestamps with `compareTimestamps`, never as text or by `Date.parse`.
   Go writes them with no trailing fractional zeros and with microseconds, so the text does not sort and `Date.parse` drops digits.
 
-- Below 1280 px every link outside prose and every button is an inline-flex box, where `truncate` draws no ellipsis: put the text in `TruncatedText`.
+- Below 1280 px, where a pointer of the device is coarse, every link outside prose and every button is an inline-flex box, in which `truncate` draws no ellipsis: put the text in `TruncatedText`.
 
 ## Code (paths under `web/src/`)
 

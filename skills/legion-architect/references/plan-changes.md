@@ -40,7 +40,8 @@ This reference does not repeat them.
   Legion holds the parent before its retro (`phase: retro`), so that it merges after them, and starts the retro once nothing holds it any longer.
   Run each issue beneath it to done, or end it by your own status write in Dispatch, by the same rules.
   When issues beneath it or open children hold it, the notice gives those rules word for word in `end_child_rule`, and the rule for a status write the daemon has not taken yet in `status_not_taken_yet`.
-  `retry_or_escalate` refuses that hold, a retry and an escalation alike: while issues beneath it are in the workflow and not in `verifying`, `409 HELD_FOR_CHILDREN` names each of them; with none left, the answer says that its tree lingers or that its root waits in the admission line.
+  `retry_or_escalate` refuses that hold, a retry and an escalation alike, with `409 HELD_FOR_CHILDREN` naming each issue of the first of the three holds that holds it, read in this order: issues beneath it, resting roots, open children.
+  Only once none of the three holds it does the answer say instead that its tree lingers or that its root waits in the admission line.
   A `todo` on the root leaves it held.
 
 - **`plan-not-taken`:** Legion did not take a plan at the issue's first step, in one of two cases, which `why` names.
