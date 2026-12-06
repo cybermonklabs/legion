@@ -1147,6 +1147,10 @@ var teardown = context.WithValue(context.Background(), teardownKey{}, true)
 // the failure Run prints, and until it ends Run names database at its bound (shared.dropping), with
 // the drop's statement before the drop has sent one. The drop is timed as a drop span of no test's,
 // marked background since no test waits for it, which names how many statements it sent.
+//
+// Measurement only (INFRA-7830, a branch that never merges): where the span records and database
+// is a test's, it first reads what the database took in writes and puts that on the span
+// (testdb.ReadWrites); dropThenForce then drops it as it would have.
 func goDrop(database string, template bool) {
 	kind, what := "test", "isolated database"
 	if template {
@@ -1162,6 +1166,9 @@ func goDrop(database string, template bool) {
 	shared.drops.Go(func() {
 		span := testdbcost.Start(nil, "drop", "storetest.dropThenForce", testdbcost.String("database", kind),
 			testdbcost.Bool("background", true), testdbcost.DB(database))
+		if span != nil && !template {
+			span.Set(testdb.ReadWrites(teardown, shared.admin, databaseURL(shared.server, database), database)...)
+		}
 		failure, attempts := dropThenForce(database, statement, what)
 		span.Set(testdbcost.Int("attempts", attempts))
 		var failed error
