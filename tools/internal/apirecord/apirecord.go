@@ -1,6 +1,7 @@
 // Package apirecord observes a tools program's GitHub API requests through the job's
 // recorder CLI. It does not replace the real transport, read bodies, or change requests,
-// responses or transport errors. Credentials reach the recorder only on standard input.
+// responses or transport errors. The request's Authorization value goes to the recorder on
+// standard input, never in argv. The child otherwise inherits the caller's environment.
 // Each observer process runs under the request's context: a caller's cancellation or deadline
 // ends an observer that waits (for the job's recorder lock, say), so the request is bounded as
 // it is without the recorder. If cancellation prevents a terminal observation, the start stays
@@ -18,11 +19,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -98,15 +101,47 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return t.base.RoundTrip(req)
 	}
 	ctx := req.Context()
-	started := now()
-	seq := observe(ctx, dir, startDescriptor{
-		Method: req.Method, URL: req.URL.String(), Client: "go",
-		Authorization: req.Header.Get("Authorization"), StartedAt: started.wall,
-	}, started.args("start")...)
-	_, parseErr := strconv.ParseUint(seq, 10, 64)
-	// A failed observation never changes whether the real request is sent.
-	resp, err := t.base.RoundTrip(req)
-	if parseErr != nil {
+	start := func() string {
+		started := now()
+		seq := observe(ctx, dir, startDescriptor{
+			Method: req.Method, URL: req.URL.String(), Client: "go",
+			Authorization: req.Header.Get("Authorization"), StartedAt: started.wall,
+		}, started.args("start")...)
+		if _, err := strconv.ParseUint(seq, 10, 64); err != nil {
+			return ""
+		}
+		return seq
+	}
+	seq := start()
+	var mu sync.Mutex
+	gotConn := false
+	// net/http calls GotConn before each HTTP/1 write and on every HTTP/2 replay,
+	// including REFUSED_STREAM. A second connection/stream means the earlier attempt
+	// failed without a response. Publish that unknown charge and the next start before
+	// the retry can send. A pre-write failure can leave a conservative unknown attempt;
+	// neither a connection nor a start is proof that GitHub received the request.
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) {
+		mu.Lock()
+		defer mu.Unlock()
+		if gotConn {
+			if seq != "" {
+				observe(ctx, dir, nil, "error", "--seq", seq)
+			}
+			seq = start()
+		}
+		gotConn = true
+	}}
+	traced := req.WithContext(httptrace.WithClientTrace(ctx, trace))
+	// WithClientTrace composes the caller's hooks. A failed observation changes neither
+	// retries nor the transport's response or error; only the derived context is added.
+	resp, err := t.base.RoundTrip(traced)
+	arrived := now()
+	if resp != nil && resp.Request == traced {
+		resp.Request = req
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if seq == "" {
 		return resp, err
 	}
 	if err != nil || resp == nil {
@@ -114,7 +149,6 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return resp, err
 	}
 	// The base transport returns once the answer's headers have come: this is their arrival.
-	arrived := now()
 	observe(ctx, dir, responseDescriptor{
 		Status: resp.StatusCode, ResponseAt: arrived.wall,
 		Headers: rateHeaders{
@@ -135,10 +169,18 @@ func observe(ctx context.Context, dir string, descriptor any, args ...string) st
 			return ""
 		}
 	}
-	cmd := exec.CommandContext(ctx, filepath.Join(dir, "node"), append([]string{filepath.Join(dir, "recorder.cjs")}, args...)...)
-	cmd.Stdin = bytes.NewReader(input)
+	cmd := exec.CommandContext(ctx, filepath.Join(dir, "node"), append([]string{filepath.Join(dir, "cli.cjs")}, args...)...)
+	if descriptor != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	cmd.Stderr = os.Stderr
-	output, err := cmd.Output()
+	var output []byte
+	var err error
+	if len(args) > 0 && args[0] == "start" {
+		output, err = cmd.Output()
+	} else {
+		err = cmd.Run()
+	}
 	if err != nil {
 		// Never print a descriptor, a credential, an upstream error or a process's argv.
 		_, _ = os.Stderr.WriteString("::warning::API recorder: client_observation_failed\n")

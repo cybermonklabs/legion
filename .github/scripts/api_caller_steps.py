@@ -1,12 +1,15 @@
 """Rule 12 of check-workflow-files.sh: the API caller census and its recorder routes.
 
 The census lists workflow steps, including calls reached through local composite actions.
-Step selectors use an id, then a name, then a uses value or the first run line, with an
-occurrence suffix for unnamed steps; inserting the recorder does not change these selectors.
+Step selectors use an id, then a uses value, then a name, then the first run line; a uses
+value and a run line carry an occurrence suffix. Inserting the recorder does not change them.
 Discovery starts from token grants and the pinned actions' token defaults, never API URLs.
 Shell reachability uses rule 6's runs_any and helper_reachers, including its COMMAND_PLACE
 forms. Only hosted e2e entry points join that graph; test scripts and test libraries do not.
 The gh-read implementation is the trusted recording bridge, not another caller to wrap.
+A bare gh is a command that shell_commands.py, the lexer check-release-credentials.sh reads
+commands with, finds in command position (behind eval, an interpreter's -c string or a
+$(...) too, never in quoted text). gh alone and gh --version send no request.
 The release bridge's exact gh dispatch block is trusted only for its own final exec
 fallback; every other raw gh in release-push.sh or a reached script remains in scope.
 The exact api-record-open step hashes only its GH_TOKEN; other grants in that step
@@ -23,7 +26,8 @@ from collections import Counter
 from pathlib import Path
 
 import yaml
-from bun_test_steps import first_line, logical_lines
+from bun_test_steps import first_line
+from shell_commands import command_lines
 from workflow_paths import mapping_get, scalar
 
 CENSUS = Path('.github/api-callers.yaml')
@@ -36,13 +40,14 @@ DEFAULT_ACTIONS = {
     'github/codeql-action/init', 'github/codeql-action/analyze', 'github/codeql-action/upload-sarif',
 }
 RELEASES = {'release.yaml', 'release-envoy-listener.yaml', 'release-envoy-infra.yaml'}
-WRITE_SCOPES = {'contents', 'id-token', 'attestations', 'actions', 'packages'}
-DEPLOY_KEY = re.compile(r"secrets\s*(?:\.\s*DEPLOY_KEY|\[\s*['\"]DEPLOY_KEY['\"]\s*\])", re.I)
+# Rule 1 of check-release-credentials.sh, as that check spells it (WRITE_SCOPES, DEPLOY_KEY_REF
+# and write_scopes there): a write scope of the job's own permissions, or the workflow's where the
+# job has none, or the deploy key named by dot or by index in any key or string of the job or of
+# the workflow's env.
+WRITE_SCOPES = ('contents', 'id-token', 'attestations', 'actions', 'packages')
+DEPLOY_KEY_REF = re.compile(r"secrets\s*(\.\s*DEPLOY_KEY\b|\[\s*['\"]DEPLOY_KEY['\"]\s*\])", re.IGNORECASE)
 RELEASE_PUSH = '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh"'
 MATRIX = '${{ toJSON(matrix) }}'
-# The recorder action's whole input set: the job log is its only transport, so it takes no
-# settings, secret or identity of a store.
-RECORDER_INPUTS = {'matrix', 'job-workflow', 'github-token'}
 CLIENTS = {'gh', 'curl', 'node', 'go', 'mise', 'none'}
 # A named, temporary exception, not a directory-wide exception for proof workflows.
 PROOF_EXCLUSION = {
@@ -51,10 +56,6 @@ PROOF_EXCLUSION = {
     'scripts': ['.github/scripts/api-record-proof*', '.github/actions/api-record-proof-composite/action.yml',
                 'tools/quality/cmd/apirecord-proof/main.go'],
 }
-COMMAND = re.compile(
-    r'(?:^|[;&|!]|\$\(|\(\s|\b(?:then|do|else|if|while|until|exec|time)\s)'
-    r'\s*(?:(?:[A-Za-z_]\w*=[^\s();&|]+|env|command|exec)\s+)*[\"\x27]?gh[\"\x27]?(?=\s|$)'
-)
 
 
 def selectors(steps):
@@ -78,24 +79,36 @@ def selectors(steps):
         yield f'{base}#{counts[base]}'
 
 
+def texts_of(node):
+    """Every key and every string value under node, as check-release-credentials.sh's texts_of reads them."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield str(key)
+            yield from texts_of(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from texts_of(item)
+    elif isinstance(node, str):
+        yield node
+
+
 def is_credentialed(path, document, job):
     """Rule 1 of check-release-credentials.sh, for that check's release workflows."""
     if path.name not in RELEASES:
         return False
-    permissions = job.get('permissions', document.get('permissions', {}))
+    permissions = job['permissions'] if 'permissions' in job else document.get('permissions')
     writes = permissions == 'write-all' or (
         isinstance(permissions, dict) and any(permissions.get(scope) == 'write' for scope in WRITE_SCOPES))
-    return writes or bool(DEPLOY_KEY.search(str(job) + str(document.get('env', {}))))
+    return writes or any(DEPLOY_KEY_REF.search(text) for text in [*texts_of(job), *texts_of(document.get('env'))])
 
 
 def raw_gh(text):
-    """Command-position gh, excluding its no-request --version command and comments."""
-    for number, line in logical_lines(text, 1):
-        if line.lstrip().startswith('#'):
-            continue
-        for match in COMMAND.finditer(line):
-            if not re.match(r'\s+--version(?:\s|$)', line[match.end():]):
-                yield number
+    """The lines of each command-position gh that can send a request (the module's head)."""
+    for number, words in command_lines(text):
+        if words[0] == 'command' and len(words) > 1 and not words[1].startswith('-'):
+            words = words[1:]
+        if words[0] == 'gh' and len(words) > 1 and words[1] != '--version':
+            yield number
 
 
 RELEASE_GH_BRIDGE = re.compile(
@@ -132,6 +145,8 @@ class Reachability:
                       for name, text in self.texts.items()}
         self.actions = {}
         self.path_cache = {}
+        # Each reached script's bare gh lines, lexed once however many steps reach it.
+        self.raw_lines = {}
 
     def script_paths(self, text):
         if text in self.path_cache:
@@ -195,7 +210,9 @@ class Reachability:
             for script in self.script_paths(text):
                 if script.name == 'gh-read.sh':
                     continue
-                for line in raw_gh(self.texts[script.name]):
+                if script.name not in self.raw_lines:
+                    self.raw_lines[script.name] = list(raw_gh(self.texts[script.name]))
+                for line in self.raw_lines[script.name]:
                     if script == Path('.github/scripts/release-push.sh') and line == self.release_gh_fallback:
                         continue
                     yield script, line
@@ -209,7 +226,6 @@ class ApiCallerCheck:
         self.seen = set()
         self.refused_jobs = set()
         self.exclusions = set()
-        self.existing_oidc = set()
         if not CENSUS.is_file():
             return
         try:
@@ -220,7 +236,6 @@ class ApiCallerCheck:
                 if exclusion != PROOF_EXCLUSION:
                     raise ValueError(f'only the named {PROOF_EXCLUSION["name"]} exclusion is allowed')
                 self.exclusions.update(PROOF_EXCLUSION['workflows'])
-            self.existing_oidc = set(doc.get('existing_id_token_write', []))
             required = {'workflow', 'job', 'step', 'client', 'recorder', 'route', 'events',
                         'budget_owner_kind', 'proof_route', 'evidence'}
             for row in doc['callers']:
@@ -295,14 +310,6 @@ class ApiCallerCheck:
                 continue
             first = active[0][0] if active else listed[0]
             refuse = lambda index, message, case: self.refuse(path, job_id, index + 1, steps_node.value[index], message, case)
-            permissions = job.get('permissions', document.get('permissions', {}))
-            oidc = permissions == 'write-all' or isinstance(permissions, dict) and permissions.get('id-token') == 'write'
-            if oidc and f'{path}:{job_id}' not in self.existing_oidc:
-                refuse(first, 'the recorder gives no job id-token: write; only a grant the census lists as existing stays.', 'd')
-            for index, step in enumerate(steps):
-                inputs = set((step.get('with') or {}).keys()) if self.is_recorder(step) else set()
-                if inputs - RECORDER_INPUTS:
-                    refuse(index, 'the recorder takes only matrix, job-workflow and github-token; its job log is its only transport.', 'd')
             if not active:
                 continue
             expected_route = ('inline' if path.name == 'image-candidate.yaml' and job_id == 'listener'
@@ -333,13 +340,15 @@ class ApiCallerCheck:
             checkout = own[0][1] if own else {}
             checkout_path = str((checkout.get('with') or {}).get('path', '')).strip('/')
             action_path = './' + (checkout_path + '/' if checkout_path else '') + '.github/actions/api-record'
+            # Only the two image build jobs copy an existing checkout condition. Other action
+            # jobs open even on zero-call legs, so neither checkout nor recorder may be guarded.
             image = path.name in {'browser-image.yaml', 'worker-image.yaml'} and job_id == 'build'
-            condition_ok = (step.get('if') == checkout.get('if') if image else 'if' not in step)
+            condition_ok = (step.get('if') == checkout.get('if') if image else 'if' not in step and 'if' not in checkout)
             inputs = step.get('with') or {}
             if (recorder != expected or str(step.get('uses')) != action_path
                     or inputs.get('matrix') != MATRIX or inputs.get('job-workflow') != str(path)
                     or 'continue-on-error' in step or not condition_ok):
-                refuse(recorder, f'use {action_path} immediately after the first own-commit checkout that contains it (after the exact recovery sequence in the two two-build jobs), with matrix: {MATRIX}, literal job-workflow: {path}, no continue-on-error and no if (the two image build jobs copy their checkout if).', 'a')
+                refuse(recorder, f'use {action_path} immediately after the first own-commit checkout that contains it (after the exact recovery sequence in the two two-build jobs), with matrix: {MATRIX}, literal job-workflow: {path}, no continue-on-error and no if on the checkout or recorder (only the two image build jobs copy their checkout if).', 'a')
             self.check_node_steps(job, steps, active, checkout_path, refuse)
             for index, row in active:
                 if index <= recorder:

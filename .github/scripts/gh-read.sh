@@ -141,7 +141,7 @@ gh_read_curl() {
     esac
   done
   if [ -n "${RUNNER_TEMP:-}" ] && [ -f "$record/ready" ]; then
-    "$record/node" "$record/recorder.cjs" forward --curl --header-file "$header" -- "$@"
+    "$record/node" "$record/cli.cjs" forward --curl --header-file "$header" -- "$@"
   else
     [ -z "$header" ] || auth=(-H "@$header")
     curl "${auth[@]}" "$@"

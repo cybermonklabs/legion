@@ -1,6 +1,7 @@
 # Independent canonical controls
 
-These fixed vectors implement the four contract-v4 controls.
+These fixed vectors were generated for the four contract-v4 controls, which contract v8 retains unchanged.
+The current producer and consumer use the exact contract v8; the provenance and oracle bytes below are historical and unchanged.
 They use synthetic context, never an API body, credential or private writer setting.
 The canonical bytes and SHA-256 were produced with cyberphone's Go RFC 8785 reference, not with `recorder.cjs` or the reading.
 The reference commit is `32a48195b9b20fe67b1795e39e4509f14d860b45` (`v0.0.0-20261011152517-32a48195b9b2`), read from the reference repository on 2026-12-06.

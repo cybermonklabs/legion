@@ -10,12 +10,11 @@ const os = require('node:os');
 const { spawn } = require('node:child_process');
 const local = require('node:module').createRequire(__filename);
 const api = local('./recorder.cjs');
-const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 const MISE_TEMPLATE = '{"https://api.github.com":"${API_RECORD_FORWARD_URL}"}';
 
 async function command(argv, env) {
   const child = spawn(argv[0], argv.slice(1), { env, stdio: 'inherit' });
-  const handlers = SIGNALS.map(signal => [signal, () => child.kill(signal)]);
+  const handlers = api.RELAYED_SIGNALS.map(signal => [signal, () => child.kill(signal)]);
   for (const [signal, handler] of handlers) process.on(signal, handler);
   try {
     return await new Promise(resolve => {

@@ -8,13 +8,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const http = require('node:http');
+const net = require('node:net');
 const zlib = require('node:zlib');
 const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
+const readline = require('node:readline');
 const local = require('node:module').createRequire(__filename);
 const api = local('../recorder.cjs');
-const { drainedChannel } = local('./channel.cjs');
+const { drainedChannel, testChannel, outputRows } = local('./channel.cjs');
 const root = path.resolve(__dirname, '..');
 const fixtures = path.join(root, 'testdata');
 
@@ -56,23 +57,9 @@ function response(r, seq, more = {}) {
     ...r.instant(), ...more });
 }
 function rows(r) { return r.rows(); }
-function outputRows(text) { return text.split('\n').slice(0, -1).filter(x => x.startsWith('api-record: ')).map(x => JSON.parse(x.slice(12))); }
 function close(r) { let text = ''; const row = r.closeLog(line => { text += line; }); return { row, text, rows: outputRows(text) }; }
 function noSentinels(text) { for (const value of [TOKEN, REQUEST, ANSWER]) assert.equal(text.includes(value), false, 'a credential or body escaped'); }
 function readVector(name, suffix = 'input.json') { return fs.readFileSync(path.join(fixtures, 'canonical', `${name}.${suffix}`), 'utf8'); }
-async function server(t, handler) {
-  const s = http.createServer(handler); s.listen(0, '127.0.0.1'); await once(s, 'listening');
-  t.after(() => { s.closeAllConnections(); s.close(); });
-  return `http://127.0.0.1:${s.address().port}/`;
-}
-async function testChannel(t) {
-  // Node's stdio:'pipe' is a socketpair on Linux. A shell pipeline supplies a real FIFO.
-  const sink = spawn('bash', ['-c', '"$1" -e \'process.stdout.write(String(process.pid)+"\\n");process.stdin.resume()\' | cat; exit "${PIPESTATUS[0]}"', 'api-record-channel', process.execPath], { detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
-  t.after(() => { try { process.kill(-sink.pid, 'SIGTERM'); } catch { /* Already gone. */ } });
-  let seen = ''; sink.stdout.on('data', b => { seen += b; });
-  while (!seen.includes('\n')) await once(sink.stdout, 'data');
-  return { pid: Number(seen.split('\n', 1)[0]), stdout: sink.stdout, text: () => seen };
-}
 // A process whose fd 1 is a file, not a pipe: a channel write to it is refused.
 function fileSink(t, x) {
   const file = path.join(x.temp, `redirected-${crypto.randomUUID()}`); const fd = fs.openSync(file, 'w');
@@ -170,6 +157,72 @@ test('lock held + holder gone for more than 10 s: taken over, collection_error w
   assert.equal(start(x.recorder), '1'); assert.ok(rows(x.recorder).some(r => r.summary?.reason === 'stale_lock_taken_over'));
 });
 
+// Each child reports a boundary and blocks on stdin. The parent chooses the interleaving;
+// there is no scheduler-dependent sleep in these race controls.
+function lockChild(t, x, body) {
+  const script = `const fs=require('node:fs'),path=require('node:path');
+const api=require(${JSON.stringify(path.join(root, 'recorder.cjs'))}),r=new api.Recorder();
+const say=s=>fs.writeSync(1,s+'\\n'),wait=()=>fs.readSync(0,Buffer.alloc(1),0,1,null);
+${body}`;
+  const child = spawn(process.execPath, ['-e', script], { env: x.env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const ended = once(child, 'close');
+  const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  t.after(() => { child.kill('SIGKILL'); });
+  return { child, ended, next: async () => (await lines.next()).value, release: () => child.stdin.write('x') };
+}
+test('two stale-lock reclaimers never unlink a live successor or enter together', { timeout: 30000 }, async t => {
+  const x = rig(t), lock = x.recorder.file('sequence.lock');
+  fs.writeFileSync(lock, '{"pid":2147483647,"token":"dead"}');
+  const old = new Date(Date.now() - 11000); fs.utimesSync(lock, old, old);
+  const work = `r.withLock(()=>{const file=r.file('inside');
+try { fs.writeFileSync(file,String(process.pid),{flag:'wx'}); } catch { say('overlap'); return; }
+say('entered');wait();fs.unlinkSync(file);});`;
+  const b = lockChild(t, x, `const unlink=fs.unlinkSync;let held=false;
+fs.unlinkSync=function(file,...args){if(file===r.file('sequence.lock')&&!held){held=true;say('unlink');wait();}return unlink.call(this,file,...args);};
+${work}`);
+  assert.equal(await b.next(), 'unlink');
+  const a = lockChild(t, x, `const exists=fs.existsSync,open=fs.openSync;let told=false,live=false;
+fs.existsSync=function(file){const yes=exists.call(this,file);if(file===r.file('sequence.reclaim')&&yes&&!told){told=true;say('blocked');wait();}return yes;};
+fs.openSync=function(file,...args){try{return open.call(this,file,...args);}catch(error){if(file===r.file('sequence.lock')&&error.code==='EEXIST'&&!live){live=true;say('waiting-live');}throw error;}};
+${work}`);
+  // The broken stat/unlink implementation reports entered here. The corrected reclaimer
+  // reports its actual wait on B's reclamation before B is allowed to unlink.
+  const first = await a.next();
+  b.release();
+  const second = await b.next();
+  assert.equal(first, 'blocked', 'another reclaimer entered while the unlink was suspended');
+  assert.equal(second, 'entered', 'a successor lock was removed and both critical sections ran');
+  a.release(); assert.equal(await a.next(), 'waiting-live');
+  b.release(); assert.equal((await b.ended)[0], 0);
+  assert.equal(await a.next(), 'entered'); a.release(); assert.equal((await a.ended)[0], 0);
+});
+test('a process killed in reclamation leaves bounded refusal and no apparently complete close', t => {
+  const x = rig(t), lock = x.recorder.file('sequence.lock');
+  fs.writeFileSync(lock, '{"pid":2147483647,"token":"dead"}');
+  const old = new Date(Date.now() - 11000); fs.utimesSync(lock, old, old);
+  const script = `const fs=require('node:fs');const api=require(${JSON.stringify(path.join(root, 'recorder.cjs'))});const r=new api.Recorder();
+const unlink=fs.unlinkSync;fs.unlinkSync=function(file,...args){if(file===r.file('sequence.lock'))process.kill(process.pid,'SIGKILL');return unlink.call(this,file,...args);};r.withLock(()=>{});`;
+  assert.equal(spawnSync(process.execPath, ['-e', script], { env: x.env }).signal, 'SIGKILL');
+  assert.equal(fs.existsSync(x.recorder.file('sequence.reclaim')), true);
+  // Advance the injected clock across the refusal bound, not the scheduler's clock.
+  let ns = process.hrtime.bigint();
+  t.mock.method(process.hrtime, 'bigint', () => (ns += 12000000000n));
+  assert.throws(() => x.recorder.withLock(() => assert.fail('entered')), /lock unavailable/);
+  assert.equal(close(x.recorder).row, null);
+  assert.equal(rows(x.recorder).some(row => row.kind === 'job_close'), false);
+});
+test('SIGKILL during counter replacement never truncates the published sequence or reuses an id', t => {
+  const x = rig(t); assert.equal(start(x.recorder), '1');
+  const script = `const fs=require('node:fs');const api=require(${JSON.stringify(path.join(root, 'recorder.cjs'))});const r=new api.Recorder();
+const write=fs.writeFileSync;fs.writeFileSync=function(file,...args){if(file===r.file('counter')||file===r.file('counter.next')){write.call(this,file,'');process.kill(process.pid,'SIGKILL');}return write.call(this,file,...args);};
+r.start({method:'GET',url:'https://api.github.com/rate_limit'});`;
+  assert.equal(spawnSync(process.execPath, ['-e', script], { env: x.env }).signal, 'SIGKILL');
+  assert.equal(fs.readFileSync(x.recorder.file('counter'), 'utf8'), '1');
+  const lock = x.recorder.file('sequence.lock'), old = new Date(Date.now() - 11000); fs.utimesSync(lock, old, old);
+  assert.equal(start(x.recorder), '2');
+  assert.deepEqual(rows(x.recorder).filter(row => row.kind === 'request_start').map(row => row.request_seq), ['1', '2']);
+});
+
 // Requirement trace and List 4.
 test('only api.github.com and uploads.github.com are GitHub hosts', t => {
   const { recorder: r } = rig(t);
@@ -178,7 +231,7 @@ test('only api.github.com and uploads.github.com are GitHub hosts', t => {
 });
 test("every row carries each of the contract's fields but written_at, with its type and nullability", t => {
   for (const x of [rig(t), anchoredRig(t)]) {
-    const r = x.recorder; const n = start(r); response(r, n); r.collectionError('test_failure'); const c = close(r);
+    const r = x.recorder; const n = start(r); response(r, n); r.collectionError('client_observation_failed'); const c = close(r);
     for (const row of rows(r)) {
       assert.deepEqual(Object.keys(row).sort(), [...columns].sort());
       for (const [key, value] of Object.entries(row)) {
@@ -205,15 +258,20 @@ test("step_key is the sending step's GITHUB_ACTION", t => {
   assert.deepEqual(rows(r).filter(row => row.kind === 'request_start').map(row => row.step_key), ['sending-step', 'explicit-step']);
 });
 
-// Owner block R: the one shared clock anchor.
+// The one shared clock anchor.
 test("the Runner.Worker's start is O on CLOCK_MONOTONIC; with no Runner.Worker there is no origin", () => {
   const stat = (pid, name, parent, ticks) => `${pid} (${name}) S ${parent} ${Array(17).fill('0').join(' ')} ${ticks} 0`;
   const reader = files => p => { if (!(p in files)) throw new Error(); return files[p]; };
   const host = { '/proc/44/stat': stat(44, 'a (child)', 33, 1200), '/proc/33/stat': stat(33, 'Runner.Worker', 1, 1000), '/proc/stat': 'cpu 1 2\nbtime 1700000000\n', '/proc/uptime': '20.00 0.00\n' };
-  assert.deepEqual(api.runnerContext({ pid: 44, read: reader(host), ticks: 100, monotonic: 20000000000n }), { worker_start_ns: '10000000000', stepPid: 44 });
+  const order = [];
+  const read = p => { order.push(p); return reader(host)(p); };
+  const samples = [20000000000n, 20000000200n];
+  assert.deepEqual(api.runnerContext({ pid: 44, read, ticks: 100, monotonic: () => { order.push('mono'); return samples.shift(); } }),
+    { worker_start_ns: '10000000100', stepPid: 44, origin_estimate: { start_tick_ns: '10000000', uptime_resolution_ns: '10000000', sample_gap_ns: '200' } });
+  assert.deepEqual(order, ['/proc/44/stat', '/proc/33/stat', 'mono', '/proc/uptime', 'mono']);
   // A container's step process: its parent pid reads 0 inside the container's PID namespace.
   const container = { '/proc/9/stat': stat(9, 'node', 7, 50), '/proc/7/stat': stat(7, 'sh', 0, 40), '/proc/uptime': '20.00 0.00\n' };
-  assert.deepEqual(api.runnerContext({ pid: 9, read: reader(container), ticks: 100, monotonic: 20000000000n }), { worker_start_ns: null, stepPid: 7 });
+  assert.deepEqual(api.runnerContext({ pid: 9, read: reader(container), ticks: 100, monotonic: () => 20000000000n }), { worker_start_ns: null, stepPid: 7 });
   assert.deepEqual(api.processParents(9, reader(container)), { worker: null, stepPid: 7 });
   // PID 1, the container's init, is never a step, though its parent pid reads 0 too.
   const orphan = { '/proc/9/stat': stat(9, 'node', 1, 50), '/proc/1/stat': stat(1, 'tail', 0, 1) };
@@ -284,9 +342,19 @@ test('eight processes of one anchored job use the open\'s one anchor and write n
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(x.dir, 'context.json'), 'utf8')).anchor, anchor);
 });
 
-test('the recorder sends no GitHub request of its own', async t => {
-  const x = rig(t); const trap = await server(t, () => assert.fail('unexpected request'));
-  x.recorder.env.GITHUB_API_URL = trap; start(x.recorder); response(x.recorder, '1'); close(x.recorder);
+test('the recorder sends no network request from before open through close; a deliberate network variant fails outside safe', t => {
+  const attempts = [];
+  t.mock.method(net.Socket.prototype, 'connect', function (...args) {
+    attempts.push(args);
+    throw new Error('network disabled by the independent witness');
+  });
+  const x = rig(t); // The witness is already installed when openJob runs.
+  start(x.recorder); response(x.recorder, '1'); close(x.recorder);
+  const noNetwork = () => assert.equal(attempts.length, 0, 'outbound connection attempted');
+  noNetwork();
+  // safe catches the transport's throw, but cannot catch this witness's later assertion.
+  x.recorder.safe(() => net.connect({ host: 'api.github.com', port: 443 }));
+  assert.throws(noNetwork, /outbound connection attempted/);
 });
 test("a gzip GraphQL answer's cost is read and its body is not kept", t => {
   const x = rig(t); const n = start(x.recorder, { method: 'POST', url: 'https://api.github.com/graphql', body: JSON.stringify({ query: '{rateLimit{cost}}', secret: REQUEST }) });
@@ -369,16 +437,35 @@ test('a valid close over a known prior array matches the independent reference',
 });
 test('changing the prior array without its close fails the digest control', () => {
   const prior = JSON.parse(readVector('mutated-prior-array')); const c = JSON.parse(readVector('valid-close'));
+  assert.equal(api.canonical(prior.map(api.logical)), readVector('mutated-prior-array', 'canonical.json'));
   assert.equal(api.digest(prior), readVector('mutated-prior-array', 'sha256').trim()); assert.notEqual(api.digest(prior), c.summary.observation_digest);
 });
 test('canonicalization rejects invalid Unicode and nonfinite JSON and sorts UTF-16 keys', () => {
   assert.equal(api.canonical({ '\uE000': 1, '\u{1F600}': 2, '2': 3, '10': 4 }), '{"10":4,"2":3,"😀":2,"\uE000":1}');
   for (const value of [NaN, Infinity, '\uD800', undefined]) assert.throws(() => api.canonical(value));
 });
-test('GraphQL bodies are bounded, invalid gzip is dropped, and missing query text stays unknown', t => {
+test('valid GraphQL JSON at each size limit yields its bound or cost; valid oversized JSON stays unknown', t => {
   const { recorder: r } = rig(t);
-  for (const body of [undefined, Buffer.alloc(1024 * 1024 + 1, 120)]) { const n = start(r, { method: 'POST', url: 'https://api.github.com/graphql', body }); response(r, n, { headers: { 'content-encoding': 'gzip' }, body: Buffer.from('not gzip') }); assert.equal(rows(r).at(-1).charge_upper_bound, null); }
-  assert.equal(api.readGraphqlCost(zlib.gzipSync(Buffer.alloc(4 * 1024 * 1024 + 1, 32)), 'gzip'), null);
+  const sized = (object, bytes) => {
+    const empty = JSON.stringify({ ...object, padding: '' });
+    return JSON.stringify({ ...object, padding: 'x'.repeat(bytes - Buffer.byteLength(empty)) });
+  };
+  for (const [bytes, bound] of [[1024 * 1024, '1'], [1024 * 1024 + 1, null]]) {
+    const body = sized({ query: '{viewer{login}}' }, bytes);
+    assert.equal(Buffer.byteLength(body), bytes); assert.equal(JSON.parse(body).query, '{viewer{login}}');
+    const n = start(r, { method: 'POST', url: 'https://api.github.com/graphql', body });
+    response(r, n);
+    assert.equal(rows(r).at(-1).charge_upper_bound, bound);
+  }
+  for (const [bytes, cost] of [[4 * 1024 * 1024, '7'], [4 * 1024 * 1024 + 1, null]]) {
+    const body = sized({ data: { rateLimit: { cost: 7 } } }, bytes);
+    assert.equal(JSON.parse(body).data.rateLimit.cost, 7);
+    assert.equal(api.readGraphqlCost(body), cost);
+    assert.equal(api.readGraphqlCost(zlib.gzipSync(body), 'gzip'), cost);
+  }
+  const n = start(r, { method: 'POST', url: 'https://api.github.com/graphql' });
+  response(r, n, { headers: { 'content-encoding': 'gzip' }, body: Buffer.from('not gzip') });
+  assert.equal(rows(r).at(-1).charge_class, 'unknown');
 });
 test('rate_limit and authorized 304 are free; other REST charges stay bounded and missing headers null', t => {
   const { recorder: r } = rig(t);
@@ -396,7 +483,7 @@ test('main and post entrypoints never write GITHUB_ENV or GITHUB_PATH and keep c
 });
 test('a storage failure warns safely and never fails the calling command', t => {
   const x = rig(t); fs.rmSync(path.join(x.dir, 'journal.jsonl')); fs.mkdirSync(path.join(x.dir, 'journal.jsonl'));
-  const result = spawnSync(process.execPath, [path.join(root, 'recorder.cjs'), 'start'], { env: x.env, input: JSON.stringify({ method: 'GET', url: 'https://api.github.com/rate_limit', authorization: TOKEN, body: REQUEST }), encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [path.join(root, 'cli.cjs'), 'start'], { env: x.env, input: JSON.stringify({ method: 'GET', url: 'https://api.github.com/rate_limit', authorization: TOKEN, body: REQUEST }), encoding: 'utf8' });
   assert.equal(result.status, 0); assert.match(result.stderr, /::warning::/); noSentinels(result.stderr + result.stdout);
 });
 test('all action require calls name node: standard-library modules, with no package or build output', () => {
@@ -450,7 +537,7 @@ test('a too-long close leaves no close and a close_too_long error', t => {
 });
 
 test("the start and response CLI take the client's own monotonic reading and, with no anchor, its own wall times", t => {
-  const cli = (x, args, descriptor) => spawnSync(process.execPath, [path.join(root, 'recorder.cjs'), ...args], { env: x.env, input: JSON.stringify(descriptor), encoding: 'utf8' });
+  const cli = (x, args, descriptor) => spawnSync(process.execPath, [path.join(root, 'cli.cjs'), ...args], { env: { ...x.env, NODE_OPTIONS: `--require=${x.recorder.file('preload.cjs')}` }, input: JSON.stringify(descriptor), encoding: 'utf8' });
   const x = anchoredRig(t); const anchor = rows(x.recorder)[0].summary.clock_anchor;
   const origin = BigInt(anchor.offset_origin_mono_ns);
   let child = cli(x, ['start', '--mono-ns', String(origin + 123n)], { method: 'GET', url: 'https://api.github.com/rate_limit', client: 'go', authorization: TOKEN, started_at: '2001-01-01T00:00:00Z' });
@@ -469,7 +556,7 @@ test("the start and response CLI take the client's own monotonic reading and, wi
   assert.deepEqual([ys.request_started_at, ys.request_offset_ns, ya.response_at, ya.response_offset_ns], ['2026-12-06T01:02:03.000001Z', null, '2026-12-06T01:02:03.123456Z', null]);
   noSentinels(JSON.stringify(rows(x.recorder)) + JSON.stringify(rows(y.recorder)));
   // No command reads a curl header block or retries the channel: the record line is written once.
-  for (const command of ['flush', 'upload']) assert.equal(spawnSync(process.execPath, [path.join(root, 'recorder.cjs'), command], { env: x.env, encoding: 'utf8' }).stderr, '::warning::API recorder: command_failed\n');
+  for (const command of ['flush', 'upload']) assert.equal(spawnSync(process.execPath, [path.join(root, 'cli.cjs'), command], { env: x.env, encoding: 'utf8' }).stderr, '::warning::API recorder: command_failed\n');
 });
 
 test('the ASCII-only prior array matches independent canonical bytes and SHA-256', () => {

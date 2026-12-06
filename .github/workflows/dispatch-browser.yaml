@@ -130,7 +130,7 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:dfe68b2002b6c4d0e53dd51c89646ce058343f56b191a439559c0980b225d850
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-    # 2,040 + 120 + 120 + 120 + 120 + 486 + 180 + 120 = 3,306 s, 55 min 6 s, rounded up to the 56 minutes below.
+    # Pre-recorder total 3,306 s; add measured main+post R(shard), not yet measured. Existing limit unchanged.
     timeout-minutes: 56
     strategy:
       fail-fast: false
@@ -277,7 +277,7 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:dfe68b2002b6c4d0e53dd51c89646ce058343f56b191a439559c0980b225d850
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-alone-jobs-measured-steps-and-its-budget
-    # 180 + 120 + 120 + 120 + 120 + 408 = 1,068 s, 17 min 48 s, rounded up to the 18 minutes below.
+    # Pre-recorder total 1,068 s; add measured main+post R(alone), not yet measured. Existing limit unchanged.
     timeout-minutes: 18
     strategy:
       fail-fast: false
@@ -389,7 +389,7 @@ jobs:
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-two-process-jobs-measured-steps-and-its-budgets
-    # 2 + 2 + 2 + 3 + 4 + 2 + 5 + 4 + 2 min plus 280 s and 120 s = 32 min 40 s -> 33 min.
+    # Pre-recorder total 1,960 s; add measured main+post R(multiprocess), not yet measured. Limit unchanged.
     timeout-minutes: 33
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -560,7 +560,7 @@ jobs:
           path: packages/dispatch/e2e/test-results
 
   # why: .github/ci-notes/dispatch-browser.md#the-embedder-job-the-lanes-it-runs-on-and-its-budgets
-  # 4 + 4 + 2 + 2 + 2 min plus 136 s and 120 s = 18 min 16 s -> 19 min.
+  # Pre-recorder total 1,096 s; add measured main+post R(embedder), not yet measured. Existing limit unchanged.
   embedder:
     needs: dashboard
     if: inputs.lane == 'pull-request' || inputs.lane == 'full'
@@ -656,7 +656,7 @@ jobs:
           path: packages/dispatch/e2e/test-results
 
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
-  # 240 + 120 + 120 + 297 + 120 = 897 s -> 15 min.
+  # Pre-recorder total 897 s; add measured main+post R(visual), not yet measured. Existing limit unchanged.
   visual:
     needs: dashboard
     if: inputs.lane == 'full'
@@ -755,7 +755,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
-    # 240 + 37 = 277 s, which is 4 min 37 s, so 5 min.
+    # Pre-recorder total 277 s; add measured main+post R(merge), not yet measured. Existing limit unchanged.
     timeout-minutes: 5
     env:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

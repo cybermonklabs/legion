@@ -7,7 +7,7 @@
 # workflow declares, and writes one condition in a job's name and in every `if:` beside it; and
 # that no action file under .github/actions holds `${{` outside `runs`, an input's `default` and
 # an output's `value` (rule 11); and the API census's rows, action/preload route, gh reachability,
-# log-only context, release open/close route and isolated listener (rule 12, cases a-f).
+# log-only context, release open/close route and isolated listener (rule 12, cases a, b, c, e, f).
 # Rule 10, the bun test reports rule, has a harness of its own: bun_test_steps.test.sh.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
@@ -909,7 +909,7 @@ check "refuses those thirteen and nothing else" "$(contains "$out" '^13 problem(
 echo "case: a settings script that prints no command line is refused by name, and the read-back is still held"
 broken="$work/broken-scripts"
 mkdir -p "$broken"
-cp "$check_script" "$script_dir/workflow_paths.py" "$script_dir/postgres_service_steps.py" "$script_dir/bun_test_steps.py" "$script_dir/bun_test_record.py" "$script_dir/api_caller_steps.py" "$broken/"
+cp "$check_script" "$script_dir/workflow_paths.py" "$script_dir/postgres_service_steps.py" "$script_dir/bun_test_steps.py" "$script_dir/bun_test_record.py" "$script_dir/api_caller_steps.py" "$script_dir/shell_commands.py" "$broken/"
 printf '#!/usr/bin/env bash\necho "no settings here" >&2\nexit 3\n' > "$broken/postgres-service-settings.sh"
 root="$work/broken-settings"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows"
@@ -1416,11 +1416,11 @@ YAML
 
 api_action_fixture() {
   local root=$1 variant=$2 client=${3:-gh} file=${4:-api.yaml}
-  local permission='{}' container='' path='' ref='' condition='' recorder_condition=''
+  local container='' path='' ref='' condition='' recorder_condition='' guard="if: needs.fill.outputs.key != ''"
   local matrix='${{ toJSON(matrix) }}' workflow_file=".github/workflows/$file" coe=''
   local preload='--require=${{ github.workspace }}/.github/actions/api-record/preload.cjs'
   local caller='run: gh_read gh api repos/example/repository' recorder_action='./.github/actions/api-record'
-  local settings='' before='' after='' recorder row_extra='' token='${{ github.token }}'
+  local before='' after='' recorder row_extra='' token='${{ github.token }}'
   case "$variant" in
     node|missing-preload|container|container-named|trusted)
       client=node
@@ -1447,8 +1447,6 @@ api_action_fixture() {
       preload='--require=/workspace/.github/actions/api-record/preload.cjs'
       row_extra=", container_preload: '$preload'"
       ;;
-    id-token) permission='{id-token: write}' ;;
-    extra-input) settings='endpoint: example' ;;
     trusted)
       path='path: trusted'
       recorder_action='./trusted/.github/actions/api-record'
@@ -1458,6 +1456,9 @@ api_action_fixture() {
       condition='if: always()'
       recorder_condition='if: always()'
       ;;
+    guarded) condition=$guard; recorder_condition=$guard ;;
+    unguarded) condition=$guard ;;
+    mismatched) condition=$guard; recorder_condition='if: always()' ;;
     raw-gh) caller='run: gh api repos/example/repository' ;;
     version) caller='run: gh --version' ;;
     wrapper) caller=$'run: |\n          "$RUNNER_TEMP/api-record/bin/gh" api repos/example/repository' ;;
@@ -1471,7 +1472,6 @@ api_action_fixture() {
         with:
           matrix: $matrix
           job-workflow: $workflow_file
-          $settings
 YAML
 )
   if [ "$variant" = missing ]; then recorder=''; fi
@@ -1481,7 +1481,7 @@ on: push
 jobs:
   build:
     runs-on: ubuntu-latest
-    permissions: $permission
+    permissions: {}
     $container
     steps:
       - id: checkout
@@ -1511,12 +1511,13 @@ for route in gh node curl go mise wrapper wait-reset version trusted container-n
   check "the $route route passes" "$(is "$status" 0)"
 done
 
-echo "case: the two image build jobs may copy their checkout condition"
+# Only the two image build jobs retain a checkout condition and copy it exactly.
+echo "case: the two image build jobs may copy their checkout's exact condition"
 for file in browser-image.yaml worker-image.yaml; do
-  root=$(fixture "api-image-$file")
+  root=$(fixture "api-guard-$file")
   api_action_fixture "$root" image gh "$file"
   run_check "$root"
-  check "the image checkout condition passes" "$(is "$status" 0)"
+  check "the image recorder with its checkout's condition passes in $file" "$(is "$status" 0)"
 done
 
 api_checkout_recovery_fixture() {
@@ -1618,7 +1619,7 @@ for fault in early late missing-cleanup cleanup-command cleanup-api cleanup-cond
   check "names the recorder placement clause" "$(contains "$out" 'API census (a):')"
 done
 
-for fault in missing duplicate misplaced wrong-matrix wrong-workflow conditional continue wrong-ref sparse-missing; do
+for fault in missing duplicate misplaced wrong-matrix wrong-workflow conditional guarded unguarded mismatched continue wrong-ref sparse-missing; do
   echo "case: API action route refuses $fault (a)"
   root=$(fixture "api-a-$fault")
   api_action_fixture "$root" "$fault"
@@ -1684,12 +1685,22 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the workflow step and reached script" "$(contains "$out" 'job build, step 4: API census (c): bare gh at .github/scripts/inner.sh')"
 printf '%s\n' '#!/usr/bin/env bash' '# gh api is not executed' 'echo gh api' \
-  'gh --version' 'gh_read \' '  gh api repos/example/repository' \
+  "echo 'x; gh api repos/example/repository'" 'gh --version' 'gh_read \' '  gh api repos/example/repository' \
   'body=$(gh_read gh api repos/example/repository)' \
   'if ! body=$(gh_wait_reset gh api repos/example/repository); then exit 1; fi' \
+  'case "$1" in' '  gh)' '    gh_read gh "$@"' '    ;;' 'esac' \
   > "$root/.github/scripts/inner.sh"
 run_check "$root"
-check "comments, echoes, version, continuations and wrapped command substitutions pass" "$(is "$status" 0)"
+check "comments, quoted echoes, version, continuations, case labels and wrapped command substitutions pass" "$(is "$status" 0)"
+# The census reads commands with check-release-credentials.sh's lexer: a gh that an interpreter's
+# -c string or eval runs is in command position, though quoted.
+for form in "bash -c 'gh api repos/example/repository'" 'eval "gh api repos/example/repository"'; do
+  echo "case: $form runs a bare gh (c)"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo before' "$form" > "$root/.github/scripts/inner.sh"
+  run_check "$root"
+  check "exits 1" "$(is "$status" 1)"
+  check "names the reached script's line" "$(contains "$out" "bare gh at .github/scripts/inner.sh${colon}3;")"
+done
 
 echo "case: the e2e inventory follows hosted scripts and leaves elsewhere scripts out"
 root=$(fixture api-c-hosted)
@@ -1706,21 +1717,23 @@ run_check "$root"
 check "hosted raw gh is refused" "$(contains "$out" 'bare gh at scripts/e2e/hosted.sh')"
 check "elsewhere is not traversed" "$(is "$(contains "$out" 'bare gh at scripts/e2e/elsewhere.sh')" false)"
 
-for fault in id-token extra-input; do
-  echo "case: the recorder gives no job $fault (d)"
-  root=$(fixture "api-d-$fault")
-  api_action_fixture "$root" "$fault"
-  run_check "$root"
-  check "exits 1" "$(is "$status" 1)"
-  check "names clause d" "$(contains "$out" 'API census (d):')"
-done
-
-echo "case: an OIDC grant already needed for a non-writer purpose is retained"
-root=$(fixture api-d-existing)
-api_action_fixture "$root" id-token
-printf '%s\n' 'existing_id_token_write: [.github/workflows/api.yaml:build]' >> "$root/.github/api-callers.yaml"
-run_check "$root"
-check "the existing grant passes" "$(is "$status" 0)"
+echo "case: the census uses the release credential rule's scope and exact secret-name semantics"
+credential_status=0
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - <<'PY' || credential_status=$?
+from pathlib import Path
+from api_caller_steps import is_credentialed
+path = Path('.github/workflows/release.yaml')
+for ref in ('secrets.DEPLOY_KEY', "secrets['DEPLOY_KEY']", 'secrets["DEPLOY_KEY"]', 'SECRETS.deploy_key'):
+    assert is_credentialed(path, {}, {'env': {'KEY': '${{ ' + ref + ' }}'}}), ref
+    assert is_credentialed(path, {'env': {'KEY': '${{ ' + ref + ' }}'}}, {}), ref
+for ref in ('secrets.DEPLOY_KEY_X', "secrets['DEPLOY_KEY_X']"):
+    assert not is_credentialed(path, {}, {'env': {'KEY': '${{ ' + ref + ' }}'}}), ref
+assert is_credentialed(path, {'permissions': {'contents': 'write'}}, {})
+assert not is_credentialed(path, {'permissions': {'contents': 'write'}}, {'permissions': {}})
+assert not is_credentialed(path, {'permissions': 'write-all'}, {'permissions': None})
+assert not is_credentialed(Path('.github/workflows/other.yaml'), {}, {'permissions': 'write-all'})
+PY
+check "the exact deploy-key forms and inherited/overridden scopes agree" "$(is "$credential_status" 0)"
 
 api_release_fixture() {
   local root=$1 variant=$2 open='api-record-open' close='api-record-close'

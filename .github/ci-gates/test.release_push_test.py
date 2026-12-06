@@ -4,6 +4,10 @@ GATE = harness("release_push_test", "Test release scripts", f"{SCRIPTS}/release-
     (f"{SCRIPTS}/gh-read.sh", "`.github/scripts/release-push.sh#)/gh-read.sh`: restart, release and release-section source it for that "
                               "helper, which their gh calls go through; the stub gh answers them"),
     (f"{SCRIPTS}/release-bump.sh", "`.github/scripts/release-push.sh#prev_version`: its `version` command runs it on the previous version, and the version cases read its refusals"),
+    (".github/actions/api-record/*.cjs", "the recorder cases run the real release-push.sh api-record-open and "
+                                        "api-record-close, which open the recorder and copy its client entry points"),
+    (".github/actions/api-record/bin/gh", "openJob copies the real gh wrapper for those recorder cases"),
+    (f"{SCRIPTS}/api-trace-tap.cjs", "openJob copies the independent tap and the trace-on case runs it"),
     (NOTICES_LOOPS, "release-push.test.sh's go-release-notices.sh cases symlink it into a fixture and run it over an empty list, "
                     "and over legion targets with a stub go"),
     (RELEASE_BUILD_LEGION, "release-push.test.sh's go-release-notices.sh cases symlink it beside that script, which runs its "

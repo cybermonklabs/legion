@@ -4,8 +4,7 @@
 // process sends to api.github.com or uploads.github.com it writes the rows of recorder.cjs, read
 // from Node's diagnostics channels, which are process-wide: every copy of undici (Node's own under
 // fetch, and any an action bundles) publishes undici:request:*, and node:http publishes
-// http.client.*. It starts from draft cybermonklabs/legion#4950's api-request-ledger.cjs, with rows
-// in place of that draft's stderr lines.
+// http.client.*.
 //
 //   undici:request:create: the start, written synchronously through the recorder's lock, journal
 //       and channel (the lock and append are synchronous) before undici queues the request.
@@ -50,8 +49,7 @@ const path = require('node:path');
 const diagnostics = require('node:diagnostics_channel');
 const local = require('node:module').createRequire(__filename);
 
-const KEPT = new Set(['x-ratelimit-resource', 'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-used', 'x-ratelimit-reset', 'content-encoding']);
-const COST_BYTES = 4 * 1024 * 1024;
+const { ANSWER_HEADERS: KEPT, ANSWER_BODY_LIMIT: COST_BYTES } = local('./recorder.cjs');
 // A second path to this file in one NODE_OPTIONS would otherwise record each request twice.
 const LOADED = Symbol.for('api-record.preload');
 

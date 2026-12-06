@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Temporary clock checks of the API recorder proof (owner block R), removed with
+"""Temporary clock checks of the API recorder proof, removed with
 api-record-proof.yaml. It is no reader: it reads clock fields alone and decides no coverage.
 
 Usage, by the tester from the proof head, over lines taken from the proof run's job logs:
@@ -165,8 +165,10 @@ def check_job(rows):
                                 f'is not the anchor origin, {expected_start}')
         for row, kind, offset, field in events:
             if row.get(offset) is None:
+                # Contract v8 permits a wall-only event even in an anchored job. Its raw
+                # timestamp stays visible, but supplies no direct monotonic mapping to check.
                 if row.get(field) is not None:
-                    problems.append(f'{row["observation_id"]}: {field} with no {offset} in an anchored job')
+                    notes.append(f'{row["observation_id"]}: wall-only {field}; no direct {offset}')
                 continue
             try:
                 m = int64(row[offset], offset)
@@ -293,6 +295,9 @@ def self_test():
     checks += [not problems, anchored, responses == 12]
     made = controls(rows, wall_samples=lambda count: [1765000123456000000] * count)
     checks += [made is not None and all(made[1].values())]
+    wall_only = json.loads(json.dumps(rows))
+    wall_only[-1]['response_offset_ns'] = None
+    checks += [not check_job(wall_only)[0]]
     bare = [dict(base, kind='job_open', observation_id='bare/open', job_instance_id='bare', summary=None,
                  job_started_at=None),
             dict(base, kind='request_start', observation_id='bare/1/start', job_instance_id='bare',

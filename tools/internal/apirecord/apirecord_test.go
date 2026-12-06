@@ -103,6 +103,7 @@ func localTransport(t *testing.T, server *httptest.Server) *http.Transport {
 
 func TestEachRequestThroughTheTransportIsRecorded(t *testing.T) {
 	dir := recorder(t)
+	t.Setenv("NODE_OPTIONS", "--require="+filepath.Join(dir, "preload.cjs"))
 	type request struct{ method, host, uri, body, auth string }
 	var trace []request
 	var mu sync.Mutex

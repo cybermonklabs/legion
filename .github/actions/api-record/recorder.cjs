@@ -29,6 +29,9 @@ const INT64 = new Set('schema_version run_attempt request_seq request_offset_ns 
 const TIMESTAMPS = new Set('run_attempt_started_at job_started_at request_started_at response_at'.split(' '));
 const REQUIRED = 'schema_version observation_id kind repository workflow_path event_name run_id run_attempt job_instance_id job_key matrix'.split(' ');
 const RATE = { resource: 'rate_resource', limit: 'rate_limit', remaining: 'rate_remaining', used: 'rate_used', reset: 'rate_reset' };
+const REQUEST_BODY_LIMIT = 1024 * 1024;
+const ANSWER_BODY_LIMIT = 4 * 1024 * 1024;
+const ANSWER_HEADERS = new Set(['content-encoding', ...Object.keys(RATE).map(name => `x-ratelimit-${name}`)]);
 const REST_BASIS = 'https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-authenticated-users (one primary unit per REST request; endpoint charge unproven)';
 const GRAPHQL_BASIS = 'https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#primary-rate-limit (minimum one point; no connection arguments)';
 const FREE_BASIS = 'https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-when-appropriate';
@@ -166,10 +169,10 @@ function processParents(pid, read) {
   }
   return null;
 }
-// worker_start_ns is O: the nearest Runner.Worker's start on CLOCK_MONOTONIC, from its /proc start
-// ticks (USER_HZ on the boot clock, so accurate to one tick). It is null where no Runner.Worker is
-// a parent, as in a container job, whose step process the channel's walk may still find.
-function runnerContext({ pid = process.pid, read = p => fs.readFileSync(p, 'latin1'), ticks, monotonic = process.hrtime.bigint(), env = process.env } = {}) {
+// worker_start_ns is the Runner.Worker's estimated start O on CLOCK_MONOTONIC. The /proc
+// start tick and uptime's printed resolution both limit it; the adjacent monotonic readings
+// bracket the uptime read. This is not a one-tick accuracy claim.
+function runnerContext({ pid = process.pid, read = p => fs.readFileSync(p, 'latin1'), ticks, monotonic = () => process.hrtime.bigint(), env = process.env } = {}) {
   const empty = { worker_start_ns: null, stepPid: null };
   // A test never walks up to the real runner, even when it runs in Actions.
   if (env.API_RECORD_TEST === '1' && ticks === undefined) return empty;
@@ -185,10 +188,15 @@ function runnerContext({ pid = process.pid, read = p => fs.readFileSync(p, 'lati
     }
     if (!Number.isSafeInteger(ticks) || ticks <= 0) return noWorker;
     const start = BigInt(parents.worker.fields[19]) * 1000000000n / BigInt(ticks);
+    const before = monotonic();
     const uptime = read('/proc/uptime').split(/\s+/, 1)[0];
+    const after = monotonic();
     const [seconds, fraction = ''] = uptime.split('.');
     const uptimeNs = BigInt(seconds) * 1000000000n + BigInt(fraction.padEnd(9, '0').slice(0, 9));
-    return { worker_start_ns: (monotonic - uptimeNs + start).toString(), stepPid: parents.stepPid };
+    return { worker_start_ns: ((before + after) / 2n - uptimeNs + start).toString(), stepPid: parents.stepPid,
+      origin_estimate: { start_tick_ns: ((1000000000n + BigInt(ticks) - 1n) / BigInt(ticks)).toString(),
+        uptime_resolution_ns: (10n ** BigInt(Math.max(0, 9 - fraction.length))).toString(),
+        sample_gap_ns: (after - before).toString() } };
   } catch { return noWorker; }
 }
 
@@ -236,7 +244,9 @@ const ROUTES = [
 ];
 const routePatterns = ROUTES.map(route => ({ route, pattern: new RegExp(`^${route.split('/').map(part => part.startsWith('{') ? '[^/]+' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('/')}/?$`) }));
 function normalizeRoute(raw) {
-  const pathname = new URL(raw, 'https://api.github.com').pathname;
+  // GitHub's pagination Link URLs can switch from owner/name to the numeric repository alias.
+  // Normalize only that observed identity prefix, then apply the same endpoint allowlist.
+  const pathname = new URL(raw, 'https://api.github.com').pathname.replace(/^\/repositories\/[0-9]+(?=\/|$)/, '/repos/_/_');
   // Refs and comparison expressions can span path components. Do not retain any of them.
   if (/^\/repos\/[^/]+\/[^/]+\/compare\/.+/.test(pathname)) return '/repos/{owner}/{repo}/compare/{basehead}';
   if (/^\/repos\/[^/]+\/[^/]+\/git\/(ref|refs)\/.+/.test(pathname)) return `/repos/{owner}/{repo}/git/${pathname.split('/')[5]}/{ref}`;
@@ -250,7 +260,7 @@ function credentialHash(value) {
   return hash(String(value).trim().replace(/^(?:Bearer|token)\s+/i, ''));
 }
 function noConnections(body) {
-  if (!(typeof body === 'string' || Buffer.isBuffer(body)) || Buffer.byteLength(body) > 1024 * 1024) return false;
+  if (!(typeof body === 'string' || Buffer.isBuffer(body)) || Buffer.byteLength(body) > REQUEST_BODY_LIMIT) return false;
   let query = Buffer.isBuffer(body) ? body.toString('utf8') : body;
   try {
     if (query.trimStart().startsWith('{')) {
@@ -266,8 +276,8 @@ function readGraphqlCost(body, encoding = '') {
   if (!(typeof body === 'string' || Buffer.isBuffer(body))) return null;
   try {
     let bytes = Buffer.isBuffer(body) ? body : Buffer.from(body);
-    if (bytes.length > 4 * 1024 * 1024) return null;
-    if (String(encoding).toLowerCase() === 'gzip') bytes = zlib.gunzipSync(bytes, { maxOutputLength: 4 * 1024 * 1024 });
+    if (bytes.length > ANSWER_BODY_LIMIT) return null;
+    if (String(encoding).toLowerCase() === 'gzip') bytes = zlib.gunzipSync(bytes, { maxOutputLength: ANSWER_BODY_LIMIT });
     const cost = JSON.parse(bytes.toString('utf8'))?.data?.rateLimit?.cost;
     return cost == null || BigInt(decimal(cost)) < 0n ? null : decimal(cost);
   } catch { return null; }
@@ -294,6 +304,13 @@ function readText(file, fallback = '') {
   try { return fs.readFileSync(file, 'utf8'); } catch (err) { if (err.code === 'ENOENT') return fallback; throw err; }
 }
 function writeFile(file, text) { fs.writeFileSync(file, text, { mode: 0o600 }); }
+// The lock serializes replacements. A kill before rename leaves the old whole counter; a kill
+// after it can leave a sequence gap, never reuse an already published observation id.
+function replaceFile(file, text) {
+  const next = `${file}.next`;
+  try { writeFile(next, text); fs.renameSync(next, file); }
+  finally { try { fs.unlinkSync(next); } catch (err) { if (err.code !== 'ENOENT') throw err; } }
+}
 function writeStdout(text) {
   const bytes = Buffer.from(text);
   if (bytes.length >= 4096 || fs.writeSync(1, bytes, 0, bytes.length) !== bytes.length) throw new Error('log write failed');
@@ -332,26 +349,43 @@ class Recorder {
     try { return work(); } catch { this.collectionError('local_write_failed'); return fallback; }
   }
   withLock(work) {
-    const file = this.file('sequence.lock');
+    const file = this.file('sequence.lock'), reclaim = this.file('sequence.reclaim');
     const token = crypto.randomUUID();
     const deadline = process.hrtime.bigint() + 11000000000n;
     let takeover = false;
     for (;;) {
       let fd;
-      try { fd = fs.openSync(file, 'wx', 0o600); } catch (err) {
+      try {
+        // A reclaimer killed after unlink must not allow a new, apparently complete journal.
+        // This marker is never reclaimed recursively: a stranded reclamation fails closed.
+        if (fs.existsSync(reclaim)) {
+          if (process.hrtime.bigint() >= deadline) { warning('lock_reclamation_incomplete'); throw new Error('lock unavailable'); }
+          Atomics.wait(sleepWord, 0, 0, 2);
+          continue;
+        }
+        fd = fs.openSync(file, 'wx', 0o600);
+      } catch (err) {
         if (err.code !== 'EEXIST') throw err;
+        let claim;
         try {
-          const stat = fs.statSync(file);
-          if (Date.now() - stat.mtimeMs > 10000) {
-            let holder = {};
-            try { holder = JSON.parse(readText(file)); } catch { /* A dead partial lock. */ }
-            if (!alive(holder.pid)) {
-              // All contenders recheck the inode: do not unlink a successor's live lock.
-              if (fs.statSync(file).ino === stat.ino) { fs.unlinkSync(file); takeover = true; }
-              continue;
+          claim = fs.openSync(reclaim, 'wx', 0o600);
+        } catch (err) { if (err.code !== 'EEXIST') throw err; }
+        if (claim !== undefined) {
+          try {
+            const stat = fs.statSync(file);
+            if (Date.now() - stat.mtimeMs > 10000) {
+              let holder = {};
+              try { holder = JSON.parse(readText(file)); } catch { /* A dead partial lock. */ }
+              if (!alive(holder.pid)) {
+                // Only this reclaimer can remove the stale file. No normal acquirer can
+                // replace it until this unlink, so a stat/unlink race cannot remove a successor.
+                fs.unlinkSync(file);
+                takeover = true;
+              }
             }
-          }
-        } catch (err) { if (err.code !== 'ENOENT') throw err; }
+          } catch (err) { if (err.code !== 'ENOENT') throw err; }
+          finally { fs.closeSync(claim); fs.unlinkSync(reclaim); }
+        }
         if (process.hrtime.bigint() >= deadline) throw new Error('lock unavailable');
         Atomics.wait(sleepWord, 0, 0, 2);
         continue;
@@ -425,12 +459,12 @@ class Recorder {
   }
   errorLocked(reason, metadata = {}) {
     const n = BigInt(readText(this.file('error-counter'), '0').trim() || '0') + 1n;
-    writeFile(this.file('error-counter'), n.toString());
+    replaceFile(this.file('error-counter'), n.toString());
     return this.appendLocked(this.row('collection_error', `error/${n}`, { summary: { reason, ...metadata } }));
   }
   collectionError(reason) {
     // Only recorder-owned reason codes cross this boundary; callers cannot print an exception.
-    const allowed = new Set(['local_write_failed', 'stale_lock_taken_over', 'test_failure', 'client_observation_failed',
+    const allowed = new Set(['local_write_failed', 'stale_lock_taken_over', 'client_observation_failed',
       'forward_listen_failed', 'forward_tls_refused', 'forward_head_refused',
       'independent_trace_start_failed', 'independent_trace_stop_failed']);
     const code = allowed.has(reason) ? reason : 'client_observation_failed';
@@ -453,21 +487,21 @@ class Recorder {
       const boundedQuery = url.pathname === '/graphql' && noConnections(descriptor.body);
       return this.withLock(() => {
         const at = this.eventTime(descriptor.monoNs ?? process.hrtime.bigint(), descriptor.wallAt ?? (this.anchor ? null : new Date()));
-        const seq = (BigInt(readText(this.file('counter'), '0').trim() || '0') + 1n).toString();
+        const seq = (BigInt(decimal(readText(this.file('counter'), '0').trim())) + 1n).toString();
         const row = this.row('request_start', `${seq}/start`, { request_seq: seq, method, api_host: url.hostname,
           route: normalizeRoute(url.href), step_key: descriptor.step ?? this.env.GITHUB_ACTION ?? null,
           client: descriptor.client ?? null, request_started_at: at.utc, request_offset_ns: at.offset,
           budget_owner_kind: budget[0], budget_owner_id: budget[1], content_creation: ['GET', 'HEAD'].includes(method) ? false : null });
-        writeFile(this.file('counter'), seq);
+        replaceFile(this.file('counter'), seq);
         writeFile(this.file(`requests/${seq}.json`), canonical({ row, authorized, boundedQuery }));
         this.appendLocked(row);
         return seq;
       });
     });
   }
-  // The response row, written when the answer ends. Its time is the client's header-arrival
-  // observation (descriptor.monoNs, and descriptor.wallAt for a job with no anchor), never a reading
-  // taken now, at the body's end.
+  // Node and forwarding clients publish at body end; the Go client publishes at headers.
+  // In either case the time is the client's own header-arrival observation (descriptor.monoNs,
+  // and descriptor.wallAt for a job with no anchor), never a later publication-time reading.
   response(seq, descriptor = {}) {
     if (seq === null || seq === undefined || seq === '') return null;
     return this.safe(() => this.withLock(() => {
@@ -495,7 +529,7 @@ class Recorder {
   error(seq) { return this.response(seq, { status: null }); }
   summary(prior, acknowledged) {
     const accepted = prior.filter(row => acknowledged.has(row.observation_id));
-    const last = decimal(readText(this.file('counter'), '0').trim() || '0');
+    const last = decimal(readText(this.file('counter'), '0').trim());
     return { expected_request_count: last, response_count: String(new Set(prior.filter(row => row.kind === 'response').map(row => row.request_seq)).size),
       last_request_seq: last, observation_digest: digest(accepted), unacknowledged_ids: [...new Set([
         ...prior.filter(row => !acknowledged.has(row.observation_id)).map(row => row.observation_id),
@@ -549,7 +583,7 @@ function openJob({ env = process.env, sourceDir = __dirname, runner } = {}) {
   delete env['INPUT_GITHUB-TOKEN'];
   // GH_TOKEN is owned by the calling release script; do not mutate its parent environment.
   if (!fs.existsSync(path.join(dir, 'node'))) fs.symlinkSync(process.execPath, path.join(dir, 'node'));
-  for (const filename of ['recorder.cjs', 'preload.cjs', 'forward.cjs']) {
+  for (const filename of ['recorder.cjs', 'cli.cjs', 'preload.cjs', 'forward.cjs']) {
     if (fs.existsSync(path.join(sourceDir, filename))) fs.copyFileSync(path.join(sourceDir, filename), path.join(dir, filename));
   }
   // The independent tap shares no parser or module with this recorder.
@@ -578,7 +612,8 @@ function openJob({ env = process.env, sourceDir = __dirname, runner } = {}) {
   writeFile(path.join(dir, 'context.json'), canonical({ context, anchor }));
   writeFile(path.join(dir, 'counter'), '0');
   const recorder = new Recorder({ env, dir });
-  recorder.withLock(() => recorder.appendLocked(recorder.row('job_open', 'open', { summary: anchor ? { clock_anchor: anchor } : null })));
+  const summary = anchor ? { clock_anchor: anchor, ...(runner.origin_estimate ? { origin_estimate: runner.origin_estimate } : {}) } : null;
+  recorder.withLock(() => recorder.appendLocked(recorder.row('job_open', 'open', { summary })));
   if (env.API_RECORD_TRACE === '1') {
     writeFile(path.join(dir, 'trace-on'), '1\n');
     writeFile(path.join(dir, 'trace-post'), '1\n');
@@ -616,9 +651,6 @@ async function postJob({ env = process.env, print = writeStdout } = {}) {
 // to the socket) and a head that is no request close the connection with a collection_error and no
 // start.
 const HEAD_LIMIT = 64 * 1024;
-const REQUEST_BODY_LIMIT = 1024 * 1024;
-const ANSWER_BODY_LIMIT = 4 * 1024 * 1024;
-const ANSWER_HEADERS = new Set(['content-encoding', ...Object.keys(RATE).map(name => `x-ratelimit-${name}`)]);
 const HOP_HEADERS = new Set(['connection', 'keep-alive', 'proxy-connection']);
 function parseHead(text, request) {
   const [first, ...lines] = text.split('\r\n');
@@ -673,7 +705,11 @@ function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000, ap
     let head = Buffer.alloc(0), answer = Buffer.alloc(0), upstream = null, seq = null, graphql = false, finished = false;
     let status = null, headers = null, observed = null, requestChunked = false, answerChunked = false;
     let sent = { chunks: [], bytes: 0 }, kept = { chunks: [], bytes: 0 }, fromClient = null, fromUpstream = null;
-    const keep = (store, chunk, limit) => { store.bytes += chunk.length; if (store.bytes <= limit + HEAD_LIMIT) store.chunks.push(chunk); };
+    const keep = (store, chunk, limit) => {
+      store.bytes += chunk.length;
+      if (store.bytes <= limit + HEAD_LIMIT) store.chunks.push(chunk);
+      else store.chunks.length = 0;
+    };
     const body = (store, limit, chunked) => {
       if (store.bytes > limit + HEAD_LIMIT) return null;
       const bytes = Buffer.concat(store.chunks);
@@ -928,5 +964,5 @@ async function cli(argv = process.argv.slice(2), env = process.env) {
 }
 
 module.exports = { Recorder, openJob, postJob, cli, canonical, logical, digest, timestamp, utcFromNs, sampleAnchor, anchoredEvent,
-  normalizeRoute, isApiHost, processParents, runnerContext, readGraphqlCost, headersObject, forwardSocket };
-if (require.main === module) cli().catch(() => { warning('command_failed'); });
+  normalizeRoute, isApiHost, processParents, runnerContext, readGraphqlCost, forwardSocket,
+  ANSWER_BODY_LIMIT, ANSWER_HEADERS, RELAYED_SIGNALS };

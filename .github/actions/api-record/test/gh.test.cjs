@@ -215,13 +215,17 @@ test('a refused upstream connect and a reset each give a start and an error resp
   const address = await upstream(t, socket => socket.destroy(), true); x.env.API_RECORD_TEST_UPSTREAM = address;
   const listener = await api.forwardSocket(x.r, { listen: x.socket, client: 'gh' }); t.after(() => listener.close(0));
   await exchange(x.socket, wire('rest-get'));
-  x.env.API_RECORD_TEST_UPSTREAM = '127.0.0.1:1';
+  // Keep the kernel-selected port bound and never listening for the refusal's whole life.
+  const held = spawn('python3', ['-u', '-c', "import socket,sys; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1],flush=True); sys.stdin.read()"], { stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => held.kill('SIGKILL'));
+  const port = await once(held.stdout, 'data');
+  x.env.API_RECORD_TEST_UPSTREAM = `127.0.0.1:${String(port[0]).trim()}`;
   const second = await api.forwardSocket(x.r, { listen: `${x.socket}2`, client: 'gh' }); t.after(() => second.close(0));
   await exchange(`${x.socket}2`, wire('rest-get'));
   assert.equal(requests(x, 'request_start').length, 2); assert.deepEqual(requests(x, 'response').map(row => [row.status, row.response_at]), [[null, null], [null, null]]);
 });
 test('the upstream connect timeout covers a TLS handshake and the test upstream is ignored outside test mode', async t => {
-  const x = rig(t); x.r.channel = () => false; x.env.API_RECORD_TEST = '0'; x.env.API_RECORD_TEST_UPSTREAM = '127.0.0.1:1';
+  const x = rig(t); x.r.channel = () => false; x.env.API_RECORD_TEST = '0'; x.env.API_RECORD_TEST_UPSTREAM = 'not-a-test-address';
   const address = await upstream(t, socket => socket.on('data', () => {}), true); let options;
   t.mock.method(tls, 'connect', supplied => { options = supplied; return net.connect({ host: '127.0.0.1', port: Number(address.split(':')[1]) }); });
   const listener = await api.forwardSocket(x.r, { listen: x.socket, client: 'gh', connectTimeoutMs: 30 }); t.after(() => listener.close(0));
@@ -251,6 +255,15 @@ test('the gh wrapper uses API_RECORD_REAL_GH or real-gh, preserves args and stdi
     if (more.ready === false) fs.renameSync(x.r.file('not-ready'), x.r.file('ready'));
     x.env = before;
   }
+});
+test('the gh CLI runs with an already cached recorder and preserves the real client NODE_OPTIONS', async t => {
+  const x = rig(t);
+  x.env.NODE_OPTIONS = `--require=${x.r.file('preload.cjs')} --stack-trace-limit=31`;
+  fakeGh(x, `let input='';process.stdin.on('data',b=>input+=b);process.stdin.on('end',()=>{console.log(JSON.stringify({options:process.env.NODE_OPTIONS,args:process.argv.slice(2),input}));console.error('real-stderr');process.exitCode=23;});`);
+  const args = ['api', 'two words', ''];
+  const result = await child(x, args, 'input-data');
+  assert.equal(result.code, 23); assert.equal(result.stderr, 'real-stderr\n');
+  assert.deepEqual(JSON.parse(result.stdout), { options: x.env.NODE_OPTIONS, args, input: 'input-data' });
 });
 test('a fake gh speaking HTTP/1.1 uses a private socket config, copied hosts.yml and GH_TELEMETRY=false; status and bytes pass through and its directory is removed', async t => {
   const x = rig(t); fs.mkdirSync(x.env.GH_CONFIG_DIR); fs.writeFileSync(path.join(x.env.GH_CONFIG_DIR, 'hosts.yml'), 'github.com:\n  user: test\n');

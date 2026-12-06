@@ -42,13 +42,16 @@
 # read are the bytes uploaded; each of the 56 artifacts of run 46566060205, its binaries and its
 # dashboard among them, carries one.
 #
-# The step's `timeout-minutes` bounds the whole read; DISPATCH_BROWSER_FETCH_ATTEMPTS (8) attempts
-# of at most DISPATCH_BROWSER_FETCH_SPEED_TIME (10) seconds of a slow connection fit in it. The
-# three names are read for .github/scripts/dispatch-browser-fetch-binaries.test.sh, which runs
-# them at a stand-in server's scale; the workflow sets none of them.
+# The step's timeout-minutes bounds the whole read, including the list and archive requests.
+# DISPATCH_BROWSER_FETCH_ATTEMPTS (8) and the low-speed controls do not reserve time for the
+# archive: a list that consumes the step's budget can prevent any blob attempt. The three names
+# are read at a stand-in server's scale by dispatch-browser-fetch-binaries.test.sh; the workflow
+# sets none of them.
 #
-# The list retains curl's --retry 3 --retry-all-errors (four 30 s attempts plus waits of
-# 1, 2 and 4 s: 127 s, still against the caller's 2 minute step). gh_read_curl records every
+# The list retains curl's --retry 3 --retry-all-errors: four 30 s attempts plus waits of
+# 1, 2 and 4 s total 127 s, beyond the caller's hard 120 s step. That timeout can stop the fourth
+# list attempt and leave no archive time. The retry flags and step timeout are unchanged.
+# gh_read_curl records every
 # API attempt through the shared socket forwarder. Each archive attempt first reads the API's
 # 302 through that helper, then curls its Location with no credential and the same resume and
 # low-speed bounds. Blob bytes never pass through the recorder, and --location is not used.

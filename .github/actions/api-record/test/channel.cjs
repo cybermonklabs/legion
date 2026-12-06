@@ -6,6 +6,7 @@
 'use strict';
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { once } = require('node:events');
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
 function drainedChannel(t) {
@@ -18,4 +19,13 @@ function drainedChannel(t) {
     Atomics.wait(pause, 0, 0, 5);
   }
 }
-module.exports = { drainedChannel };
+// Capturing variant: a real FIFO, with every byte retained for the channel assertions.
+async function testChannel(t) {
+  const sink = spawn('bash', ['-c', '"$1" -e \'process.stdout.write(String(process.pid)+"\\n");process.stdin.resume()\' | cat; exit "${PIPESTATUS[0]}"', 'api-record-channel', process.execPath], { detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => { try { process.kill(-sink.pid, 'SIGTERM'); } catch { /* Already gone. */ } });
+  let seen = ''; sink.stdout.on('data', b => { seen += b; });
+  while (!seen.includes('\n')) await once(sink.stdout, 'data');
+  return { pid: Number(seen.split('\n', 1)[0]), stdout: sink.stdout, text: () => seen };
+}
+function outputRows(text) { return text.split('\n').slice(0, -1).filter(x => x.startsWith('api-record: ')).map(x => JSON.parse(x.slice(12))); }
+module.exports = { drainedChannel, testChannel, outputRows };

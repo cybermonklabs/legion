@@ -79,7 +79,7 @@ runs:
         esac
         mise_api() {
           if [ -f "$RUNNER_TEMP/api-record/ready" ]; then
-            "$RUNNER_TEMP/api-record/node" "$RUNNER_TEMP/api-record/recorder.cjs" forward \
+            "$RUNNER_TEMP/api-record/node" "$RUNNER_TEMP/api-record/cli.cjs" forward \
               --listen-env API_RECORD_FORWARD_URL -- "$HOME/.local/bin/mise" "$@"
           else
             env -u MISE_URL_REPLACEMENTS "$HOME/.local/bin/mise" "$@"

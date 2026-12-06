@@ -92,6 +92,40 @@ check 'all three pages were recorded against the independent stand-in log' "$(tr
 check 'three starts and three responses' "$(is "$(python3 -c 'import json,sys; r=[json.loads(s) for s in open(sys.argv[1])]; print(sum(x["kind"]=="request_start" for x in r),sum(x["kind"]=="response" for x in r))' "$RUNNER_TEMP/api-record/journal.jsonl")" '3 3')"
 finish
 
+echo 'case: real gh follows three artifact pages through the independent tap, including numeric-repository Links'
+fresh artifact-pages
+echo 3 > "$work/state/artifact-pages"
+: > "$RUNNER_TEMP/api-record/trace-on"
+GITHUB_ACTION=pagination recorded api --paginate "repos/o/r/actions/runs/123/artifacts?per_page=1" > "$RUNNER_TEMP/out" 2> "$RUNNER_TEMP/err"
+check 'the independent peer received all three real-gh requests' "$(is "$(wc -l < "$work/state/log" | tr -d ' ')" 3)"
+check 'the real client returned exactly three artifact pages' "$(jq -es '[.[].artifacts[]] | length == 3' "$RUNNER_TEMP/out")"
+pagination_status=0
+GITHUB_ACTION=pagination GITHUB_REPOSITORY=o/r node "$script_dir/api-record-proof.cjs" evidence pagination || pagination_status=$?
+check 'exactly three tap witnesses agree with recognized starts and responses' "$(is "$pagination_status" 0)"
+finish
+
+echo 'case: real gh draft creation sends the authorized main target and stays unpublished'
+fresh draft-payload
+: > "$work/state/release"
+main_commit=1111111111111111111111111111111111111111
+printf 'synthetic draft notes\n' > "$RUNNER_TEMP/notes"
+recorded release create api-record-proof-123 --repo o/r --draft --title api-record-proof-123 \
+  --target "$main_commit" --notes-file "$RUNNER_TEMP/notes" > "$RUNNER_TEMP/out" 2> "$RUNNER_TEMP/err"
+check 'the independent peer received one unpublished draft payload and no tag request' "$(python3 - "$work/state" "$main_commit" <<'PY'
+import json, pathlib, sys
+state = pathlib.Path(sys.argv[1])
+bodies = [json.loads(line) for line in (state / 'bodies').read_text().splitlines()]
+assert len(bodies) == 1
+body = bodies[0]
+assert body['draft'] is True and body['target_commitish'] == sys.argv[2]
+assert body['tag_name'] == body['name'] == 'api-record-proof-123'
+assert body['body'] == 'synthetic draft notes\n'
+assert [line.split()[1:] for line in (state / 'log').read_text().splitlines()] == [['POST', '/repos/o/r/releases']]
+print('true')
+PY
+)"
+finish
+
 echo "case: gh_read's three attempts at a refused route are three requests"
 fresh retries
 echo '404 Not Found' > "$work/state/reply"

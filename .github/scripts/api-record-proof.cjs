@@ -105,9 +105,20 @@ function requestEvidence() {
       `mise differs from the independent capture's authenticated GET ${route} ${status}`);
     }
   } else if (command === 'pagination') {
-    const starts = journal().filter(row => row.kind === 'request_start' && row.step_key === process.env.GITHUB_ACTION &&
-      row.route === '/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts');
-    assert(starts.length === 3, `the pagination case made ${starts.length} API requests rather than exactly three`);
+    const endpoint = `/repos/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/artifacts`;
+    const alias = `/repositories/${process.env.GITHUB_REPOSITORY_ID}/actions/runs/${process.env.GITHUB_RUN_ID}/artifacts`;
+    const trace = fs.readFileSync(path.join(temp, 'api-trace.tsv'), 'utf8').trimEnd().split('\n').map(line => line.split('\t'));
+    const calls = trace.filter(row => row[2] === 'api' && row[3] === 'api.github.com' &&
+      row[4] === 'GET' && [endpoint, alias].includes(row[5]));
+    assert(calls.length === 3 && calls.every(row => row[6] === '200'),
+      `the independent tap saw ${calls.length} pagination requests rather than exactly three successful pages`);
+    const starts = journal().filter(row => row.kind === 'request_start' && row.step_key === process.env.GITHUB_ACTION);
+    assert(starts.length === calls.length && starts.every(row => row.route === '/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts'),
+      'the pagination starts disagree with the independent tap or have an unrecognized route');
+    const responses = rows.filter(row => row.step_key === process.env.GITHUB_ACTION);
+    assert(responses.length === calls.length && responses.every(row => row.status === '200') &&
+      starts.every(start => responses.some(row => row.request_seq === start.request_seq)),
+      'the pagination responses disagree with the independent successful pages');
   } else if (command === 'graphql') {
     const queries = rows.filter(row => row.step_key === process.env.GITHUB_ACTION && row.route === '/graphql');
     assert(queries.some(row => row.graphql_cost !== null), 'the cost query has no graphql_cost');
@@ -215,6 +226,17 @@ function acknowledged() {
     `; channel_write_failed=${rows.filter(row => row.summary?.reason === 'channel_write_failed').length}`);
 }
 
+function draftDeletion() {
+  const id = fs.readFileSync(path.join(temp, 'api-record-proof', 'draft-release-id'), 'utf8').trim();
+  assert(/^[0-9]+$/.test(id), 'the scratch draft has no numeric release id');
+  const endpoint = `/repos/${process.env.GITHUB_REPOSITORY}/releases/${id}`;
+  const trace = fs.readFileSync(path.join(temp, 'api-trace.tsv'), 'utf8').trimEnd().split('\n').map(line => line.split('\t'));
+  const deleted = trace.filter(row => row[2] === 'api' && row[3] === 'api.github.com' &&
+    row[4] === 'DELETE' && row[5] === endpoint);
+  assert(deleted.length === 1 && deleted[0][6] === '204', 'the independent tap has no unique successful scratch-draft deletion answer');
+  console.log(`proof-draft-deleted: name=api-record-proof-${process.env.GITHUB_RUN_ID} release_id=${id} HTTP=${deleted[0][6]}`);
+}
+
 (async () => {
   switch (process.argv[2]) {
     case 'payloads': return payloads();
@@ -225,6 +247,7 @@ function acknowledged() {
     case 'cancel': return cancel();
     case 'channel': return channel();
     case 'acknowledged': return acknowledged();
+    case 'draft-deletion': return draftDeletion();
     case 'starts': return void process.stdout.write(`${journal().filter(row => row.kind === 'request_start').length}\n`);
     case 'await-start': return awaitStart(process.argv[3], Number(process.argv[4]));
     case 'curl-meta': {

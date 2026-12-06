@@ -94,9 +94,9 @@ jobs:
       # what a run pushed and nothing else, and a run that pushed nothing has an attestation of
       # that digest already, from the run that did push it.
       published: ${{ steps.decide.outputs.publish }}
-      # The attest job below holds `id-token` and `attestations: write`, so it runs no script and
-      # reads no file (.github/scripts/check-release-credentials.sh): it takes the image's
-      # repository from this output, which this job read out of .github/ci-images.yaml.
+      # The attest job below takes its image repository from this output rather than deriving
+      # it under its write grants. Its sparse checkout contains only the request recorder;
+      # .github/scripts/check-release-credentials.sh still limits the code it may run.
       registry: ${{ steps.row.outputs.registry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

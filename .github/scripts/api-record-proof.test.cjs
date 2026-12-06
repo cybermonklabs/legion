@@ -88,3 +88,35 @@ test('the clock checker requires both offsets and every job start to stay null w
   assert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
   assert.match(wrong.stdout, /non-null job_started_at in a job with no anchor/);
 });
+
+test('pagination needs exactly three independent tap witnesses and matching recognized producer rows', t => {
+  const x = rig(t), trace = [];
+  for (let page = 1; page <= 3; page++) {
+    const endpoint = page === 1 ? '/repos/example/project/actions/runs/123/artifacts' : '/repositories/42/actions/runs/123/artifacts';
+    const seq = x.recorder.start({ method: 'GET', url: `https://api.github.com${endpoint}?page=${page}`, client: 'gh' });
+    x.recorder.response(seq, { status: 200, ...x.recorder.instant() });
+    trace.push(['2026-12-06T10:00:00.000000Z', '2026-12-06T10:00:01.000000Z', 'api', 'api.github.com', 'GET', endpoint, '200', '', '', '', '', '', ''].join('\t'));
+  }
+  const traceFile = path.join(x.temp, 'api-trace.tsv');
+  fs.writeFileSync(traceFile, trace.join('\n') + '\n');
+  const check = () => spawnSync(process.execPath, [helper, 'evidence', 'pagination'], { env: x.env, encoding: 'utf8' });
+  let run = check(); assert.equal(run.status, 0, run.stderr);
+  fs.writeFileSync(traceFile, trace.slice(0, 2).join('\n') + '\n');
+  run = check(); assert.equal(run.status, 1); assert.match(run.stderr, /independent tap/);
+  fs.writeFileSync(traceFile, trace.join('\n') + '\n');
+  const rows = x.recorder.rows(); rows.find(row => row.request_seq === '2' && row.kind === 'request_start').route = '/{unrecognized}';
+  fs.writeFileSync(x.recorder.file('journal.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  run = check(); assert.equal(run.status, 1); assert.match(run.stderr, /unrecognized route/);
+});
+
+test('draft deletion evidence names its release id only with an independent HTTP 204', t => {
+  const x = rig(t), work = path.join(x.temp, 'api-record-proof');
+  fs.mkdirSync(work); fs.writeFileSync(path.join(work, 'draft-release-id'), '456\n');
+  const traceFile = path.join(x.temp, 'api-trace.tsv');
+  const row = ['2026-12-06T10:00:00.000000Z', '', 'api', 'api.github.com', 'DELETE', '/repos/example/project/releases/456', '204', '', '', '', '', '', ''];
+  const check = () => spawnSync(process.execPath, [helper, 'draft-deletion'], { env: x.env, encoding: 'utf8' });
+  fs.writeFileSync(traceFile, row.join('\t') + '\n');
+  let run = check(); assert.equal(run.status, 0, run.stderr); assert.match(run.stdout, /release_id=456 HTTP=204/);
+  row[6] = '403'; fs.writeFileSync(traceFile, row.join('\t') + '\n');
+  run = check(); assert.equal(run.status, 1); assert.match(run.stderr, /deletion answer/);
+});

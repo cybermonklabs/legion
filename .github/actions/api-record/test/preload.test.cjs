@@ -23,7 +23,7 @@ const { once } = require('node:events');
 const { setTimeout: sleep } = require('node:timers/promises');
 const local = require('node:module').createRequire(__filename);
 const api = local('../recorder.cjs');
-const { drainedChannel } = local('./channel.cjs');
+const { drainedChannel, testChannel, outputRows } = local('./channel.cjs');
 const root = path.resolve(__dirname, '..');
 const preload = path.join(root, 'preload.cjs');
 
@@ -95,16 +95,6 @@ async function child(x, port, fn, options) {
   return { code, stdout, stderr };
 }
 
-// A process whose fd 1 is a pipe, as a step's top-level process's is, for the recorder's channel.
-// Node's stdio:'pipe' is a socketpair on Linux; a shell pipeline supplies a real FIFO.
-async function testChannel(t) {
-  const sink = spawn('bash', ['-c', '"$1" -e \'process.stdout.write(String(process.pid)+"\\n");process.stdin.resume()\' | cat; exit "${PIPESTATUS[0]}"', 'api-record-channel', process.execPath], { detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
-  t.after(() => { try { process.kill(-sink.pid, 'SIGTERM'); } catch { /* Already gone. */ } });
-  let seen = ''; sink.stdout.on('data', b => { seen += b; });
-  while (!seen.includes('\n')) await once(sink.stdout, 'data');
-  return { pid: Number(seen.split('\n', 1)[0]), stdout: sink.stdout, text: () => seen };
-}
-function outputRows(text) { return text.split('\n').slice(0, -1).filter(x => x.startsWith('api-record: ')).map(x => JSON.parse(x.slice(12))); }
 
 function printed(x) { try { return fs.readFileSync(path.join(x.dir, 'printed.txt'), 'utf8').split('\n').filter(Boolean); } catch { return []; } }
 // Every file the recorder keeps for the job, its own copied sources aside.

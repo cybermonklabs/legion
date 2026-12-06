@@ -1,6 +1,6 @@
 # Input URL<TAB>normalized route<TAB>census research_rows or proof source. Query values are never retained.
 # api-callers.yaml route means wiring, not endpoint. These inputs are synthetic examples of the endpoint groups
-# established in research-evidence.md api-census rows 1-49 and pinned-action summary lines 638-651.
+# established in dispatch://INFRA-8063/artifact/research-evidence-md@v1, api-census rows 1-49 and pinned-action summary.
 # client:none rows are deliberately excluded. Repeated groups share vectors; pagination/retry never changes a route.
 # Mise group 2 endpoint sources, at v2026.8.12:
 # https://github.com/jdx/mise/blob/v2026.8.12/src/github.rs#L455-L477 (release by tag/latest)
@@ -11,7 +11,7 @@ https://api.github.com/repos/example/project/code-scanning/analysis/status	/repo
 https://api.github.com/repos/example/project/code-scanning/analysis	/repos/{owner}/{repo}/code-scanning/analysis	1 CodeQL SARIF PUT (not the documented sarifs endpoint)
 https://api.github.com/repos/example/project/code-scanning/codeql-action/features	/repos/{owner}/{repo}/code-scanning/codeql-action/features	1 CodeQL features
 https://api.github.com/repos/example/project/properties/values	/repos/{owner}/{repo}/properties/values	1 CodeQL properties
-https://uploads.github.com/repos/example/project/code-scanning/codeql/databases/javascript?name=private&commit_oid=private	/repos/{owner}/{repo}/code-scanning/codeql/databases/{language}	1 CodeQL database upload; research-evidence.md:809
+https://uploads.github.com/repos/example/project/code-scanning/codeql/databases/javascript?name=private&commit_oid=private	/repos/{owner}/{repo}/code-scanning/codeql/databases/{language}	1 CodeQL database upload; dispatch://INFRA-8063/artifact/research-evidence-md@v1
 https://api.github.com/repos/example/project/releases/tags/v1.2.3	/repos/{owner}/{repo}/releases/tags/{tag}	2,6,48 mise and release tag lookup
 https://api.github.com/repos/example/project/releases/123/assets	/repos/{owner}/{repo}/releases/{release_id}/assets	2 mise release assets
 https://api.github.com/repos/example/project/releases/assets/456	/repos/{owner}/{repo}/releases/assets/{asset_id}	2 mise asset API
@@ -56,3 +56,7 @@ https://api.github.com/rate_limit	/rate_limit	all gh-read refusal reset checks; 
 https://api.github.com/repos/example/project	/repos/{owner}/{repo}	proof single gh api and synthetic credential
 https://api.github.com/markdown	/markdown	proof body echo and forged-record negative control
 https://api.github.com/repos/example/project/actions/jobs/123/logs	/repos/{owner}/{repo}/actions/jobs/{job_id}/logs	proof readback; reading own calls
+https://api.github.com/repositories/42/actions/runs/123/artifacts?per_page=1&page=2	/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts	GitHub's numeric-repository pagination Link alias; independent host proof trace
+https://api.github.com/repositories/987654321/actions/runs/321/attempts/2/jobs	/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs	Synthetic numeric-repository alias of a known endpoint, independent of the proof repository
+https://api.github.com/repositories/42/private-synthetic-unknown	/{unrecognized}	Unknown numeric-repository paths remain scrubbed
+https://api.github.com/repositories/not-a-number/actions/runs/123/artifacts	/{unrecognized}	Only a numeric repository prefix is an alias

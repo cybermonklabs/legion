@@ -12,6 +12,14 @@ GATE = harness("check_workflow_files_test", "Test the workflow file check", f"{S
                                      "file, and the settings case copies it"),
     (f"{SCRIPTS}/bun_test_record.py", "bun_test_steps.py imports the names it holds steps to from it, and the "
                                       "settings case copies it"),
+    (f"{SCRIPTS}/api_caller_steps.py", "check-workflow-files.sh imports its rule 12 from it, beside the script's "
+                                       "own file, and the settings case copies it"),
+    (f"{SCRIPTS}/shell_commands.py", "api_caller_steps.py reads commands for a bare gh through it, and the settings "
+                                     "case copies it"),
+    (f"{SCRIPTS}/release-push.sh", "the census's release cases copy it into their fixtures, for its exact gh bridge "
+                                   "and its other gh calls"),
+    (f"{SCRIPTS}/gh-read.sh", "release-push.sh, which those cases copy, sources it"),
+    (f"{SCRIPTS}/release-bump.sh", "release-push.sh, which those cases copy, runs it from beside itself"),
     (f"{SCRIPTS}/postgres-service-settings.sh", "postgres_service_steps.py runs its --command from beside "
                                                 "check-workflow-files.sh for rule 7, and the harness runs it for "
                                                 "the command line its fixtures carry"),

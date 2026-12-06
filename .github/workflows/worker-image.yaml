@@ -154,10 +154,10 @@ jobs:
       # The image this build pushes and whose digest attest attests, derived from
       # $GITHUB_REPOSITORY rather than written here, so moving the repository to another owner or
       # name moves the image with it (.github/scripts/repo-paths.sh). It is derived here, in the
-      # build job, and not once at the workflow level, because the attest job below holds
-      # `id-token` and `attestations: write` and so runs no script at all
-      # (.github/scripts/check-release-credentials.sh); it reads the repository from this job's
-      # `image` output, or from the caller's `image` input when this job skipped. $GITHUB_ENV
+      # build job, and not once at the workflow level. The attest job's sparse checkout contains
+      # only the request recorder; it does not derive the image under its write grants.
+      # It reads the repository from this job's `image` output, or from the caller's `image`
+      # input when this job skipped. $GITHUB_ENV
       # gives the steps after this one the same `${IMAGE}` they always read.
       - name: Derive the image repository
         # The id is BUILD_PLUMBING_STEPS's key in

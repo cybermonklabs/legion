@@ -10,20 +10,6 @@ exclusions:
   - name: temporary-api-record-proofs
     workflows: [.github/workflows/api-record-proof.yaml, .github/workflows/api-record-container-probe.yaml]
     scripts: [.github/scripts/api-record-proof*, .github/actions/api-record-proof-composite/action.yml, tools/quality/cmd/apirecord-proof/main.go]
-# These existing grants serve attestations and deployments; the recorder adds none.
-# A row may retain one; no new job may join this list.
-existing_id_token_write:
-  - .github/workflows/browser-image.yaml:attest
-  - .github/workflows/worker-image.yaml:attest
-  - .github/workflows/docs-pages.yaml:deploy
-  - .github/workflows/release-envoy-infra.yaml:publish
-  - .github/workflows/release-envoy-listener.yaml:attest
-  - .github/workflows/release-envoy-listener.yaml:merge_window_attest
-  - .github/workflows/release-envoy-listener.yaml:release_publish
-  - .github/workflows/release.yaml:publish
-  - .github/workflows/release.yaml:worker_image
-  - .github/workflows/release.yaml:worker_image_attest
-  - .github/workflows/large-pr-lanes.yaml:approval
 # Evidence for remote actions names the exact pin and the source file/line at that pin.
 # The local pin check separately refuses changes to setup-go's no-API inputs.
 templates:

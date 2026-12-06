@@ -1,5 +1,5 @@
 // Command apirecord-proof is a temporary real busy.Read caller for the proof workflow.
-// Its independent outer transport counts actual requests around the production recorder adapter.
+// Its independent httptrace hook counts request-head writes, including native transport replays.
 // It writes only times, host, method, path, status and five rate headers, never a body or token.
 package main
 
@@ -7,9 +7,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/internal/apirecord"
@@ -31,28 +33,42 @@ func cell(s string) string {
 }
 
 func (t countingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	started := time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
-	resp, err := t.base.RoundTrip(req)
-	row := []string{started, "", "api", req.URL.Hostname(), req.Method, req.URL.EscapedPath(), "", "", "", "", "", "", ""}
-	if resp != nil {
-		row[1] = time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
-		row[6] = fmt.Sprint(resp.StatusCode)
-		for i, key := range []string{"limit", "remaining", "used", "reset", "resource"} {
-			row[7+i] = resp.Header.Get("X-Ratelimit-" + key)
+	var mu sync.Mutex
+	var writes []string
+	trace := &httptrace.ClientTrace{WroteHeaders: func() {
+		mu.Lock()
+		writes = append(writes, time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"))
+		mu.Unlock()
+	}}
+	traced := req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	resp, err := t.base.RoundTrip(traced)
+	if resp != nil && resp.Request == traced {
+		resp.Request = req
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for attempt, started := range writes {
+		row := []string{started, "", "api", req.URL.Hostname(), req.Method, req.URL.EscapedPath(), "", "", "", "", "", "", "transport_error"}
+		if attempt == len(writes)-1 && resp != nil {
+			row[1] = time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+			row[6] = fmt.Sprint(resp.StatusCode)
+			for i, key := range []string{"limit", "remaining", "used", "reset", "resource"} {
+				row[7+i] = resp.Header.Get("X-Ratelimit-" + key)
+			}
+			if err == nil {
+				row[12] = ""
+			}
 		}
-	}
-	if err != nil {
-		row[12] = "transport_error"
-	}
-	for i := range row {
-		row[i] = cell(row[i])
-	}
-	// One request through busy.Read is serial; no goroutine shares the trace descriptor.
-	if _, writeErr := fmt.Fprintln(t.out, strings.Join(row, "\t")); writeErr != nil && err == nil {
-		if resp != nil {
-			_ = resp.Body.Close()
+		for i := range row {
+			row[i] = cell(row[i])
 		}
-		return nil, fmt.Errorf("write independent proof trace: %w", writeErr)
+		// busy.Read is serial. A row is a write witness, not an outer-call count.
+		if _, writeErr := fmt.Fprintln(t.out, strings.Join(row, "\t")); writeErr != nil && err == nil {
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			return nil, fmt.Errorf("write independent proof trace: %w", writeErr)
+		}
 	}
 	return resp, err
 }

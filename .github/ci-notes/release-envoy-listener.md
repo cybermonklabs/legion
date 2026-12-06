@@ -408,8 +408,8 @@ workflow run ci.yaml --ref <the tag it pushed> -f two-builds-previous=<that rele
 run is at the release's own commit, the job runs whatever its filter says, and nothing else of
 ci.yaml runs but the jobs every dispatch runs. A workflow_dispatch made with release_publish's
 GITHUB_TOKEN creates a run, and actions: write lets the token make it, as for ci-caches.yaml
-above. It is the job's last step and runs once the release step succeeded, also when the
-changelog step after that failed: a refused dispatch fails the step, naming the command a person
+above. It is the job's last release operation, followed only by the always-run recorder close.
+It runs once the release step succeeded, also when the changelog step after that failed: a refused dispatch fails the step, naming the command a person
 runs, since no other run will hold the proof for this release, and the release it published stays
 whole. The first release has no release before it, so the step only warns there.
 

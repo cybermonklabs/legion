@@ -20,8 +20,8 @@ name: CodeQL
 #   * python - 8 .py files: the CI checks' engine (.github/scripts/ci_filter_coverage.py,
 #     ci_job_reads.py, ci_images.py, workflow_paths.py), two e2e helpers under scripts/e2e/lib and
 #     two media scripts under docs/site/media. Few, but each one runs in CI or in a release path;
-#   * actions - every workflow under .github/workflows and the 11 composite `action.yml` files,
-#     which run with this repository's tokens.
+#   * actions - every workflow under .github/workflows and every local action manifest,
+#     including Node and composite actions, which run with this repository's tokens.
 # The repository's shell scripts (179 .sh) and SQL migrations (403 .sql) have no CodeQL language,
 # so no analysis here covers them. All four are analysed in one job (the job's comment says why
 # and how each language's results still land in a configuration of their own).

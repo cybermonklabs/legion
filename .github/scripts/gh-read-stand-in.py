@@ -55,6 +55,9 @@ the files a case writes to <state dir>, read at each request:
   pages        N: GET /repos/o/r/pulls returns a one-item JSON list, with a Link to the next
                page through N. Its Host is kept, so a recorder's socket handles every page.
                Run/cache list cases use `body` for their normal JSON envelopes.
+  artifact-pages N: sanitized regression of run 47687637530's independently traced pagination
+               path switch: an owner/name first page, then numeric-repository Links. The
+               fixture's o/r, repository 42 and run 123 are synthetic, not captured identifiers.
 It appends `<epoch> <method> <path>` to `log` for every request it answers, and each request's
 body (gh sends one read from stdin chunked), a line of its own, to `bodies`.
 
@@ -295,6 +298,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        elif read("artifact-pages") and path in ("/repos/o/r/actions/runs/123/artifacts",
+                                                "/repositories/42/actions/runs/123/artifacts"):
+            page = int(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("page", ["1"])[0])
+            headers = []
+            if page < int(read("artifact-pages")):
+                headers.append(("Link", f'<https://api.github.com/repositories/42/actions/runs/123/artifacts?per_page=1&page={page + 1}>; rel="next"'))
+            self.answer(200, {"total_count": int(read("artifact-pages")), "artifacts": [{"id": page}]}, headers)
         elif read("pages") and path == "/repos/o/r/pulls":
             page = int(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("page", ["1"])[0])
             headers = []

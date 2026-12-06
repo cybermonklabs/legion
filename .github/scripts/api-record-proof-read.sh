@@ -5,15 +5,16 @@
 #     --start <start-UTC> --end <end-UTC> --cache-dir <dir> --log-dir <log-cache> \
 #     --api-detail-out <detail.tsv> > <reading.md>
 # The candidate owns independent inventory, run-attempt archive reads (per-job fallback only
-# when that archive is absent), timestamp stripping, canonicalization, digests, forged-line
+# where no archive holds the job), timestamp stripping, canonicalization, digests, forged-line
 # rejection, budget pacing and complete/UNKNOWN verdicts. Use its normal CLI flags unchanged.
 # Inspect report/detail against trusted per-step trace files from the run's log archive:
 # artifact list AND archive reads from each download action; concurrency complete with 200
 # starts/responses; size incomplete with refused id; self-cancel incomplete without close;
 # forged body row not counted; masked-value job invalid/incomplete. Runner setup stays UNKNOWN.
-# The clock helper checks clock fields alone, separately, never a coverage verdict. A diagnostic
-# reading is not c-reading. The parent records live outcomes, including reader identity and
-# pacing. No wrapper synthesizes records, a close or a completeness verdict.
+# The clock helper checks clock fields alone, separately, never a coverage verdict. A named
+# diagnostic kept under 20% of its identity's primary limit can satisfy this child's c-reading.
+# Only the parent's final budget check needs the reader App. The parent records live outcomes,
+# identity and pacing. No wrapper synthesizes records, a close or a completeness verdict.
 set -euo pipefail
 candidate=${1:?Pass the absolute path of the final ci-reading candidate}
 shift

@@ -11,6 +11,11 @@ A row is an inventory entry, not evidence that the recorder has already measured
 
 The recorder observes requests to `api.github.com` and `uploads.github.com`.
 It writes a start before the upstream connection and a response with the same request sequence number when the response arrives, or an error when no response arrives.
+GitHub's pagination Links can use `/repositories/<numeric id>/...` after an owner/name first page.
+The normalizer maps that identity prefix through the same known endpoint templates, never exposing the numeric id or treating an unknown path as known.
+The sanitized `artifact-pages` stand-in follows the path switch witnessed by the independent tap in run 47687637530, with synthetic repository and run ids.
+Its real plain-gh regression requires exactly three peer requests, exactly three tap witnesses and matching recognized recorder starts/responses.
+The proof compares those independent witnesses rather than trusting the recorder's route-filtered count alone.
 A retry, page or redirect to an API host is a separate request.
 All processes of one job share its sequence and job instance identity.
 The job's open and close observations let the reading check counts, missing responses, the final sequence and the observation digest.
@@ -32,7 +37,7 @@ They are not charged to the repository token.
 
 The owner declined a table and every other store outside GitHub, so each job writes its records to its own job log, as they are made, and the reading reads them back from GitHub.
 The recorder action takes only `matrix`, `job-workflow` and `github-token`; it has no uploader, settings input, secret or identity grant, and no job gains `id-token: write` for it.
-Existing OIDC grants for attestations and Pages deployments are retained in the census's explicit baseline.
+The census does not freeze OIDC grants or add a permission gate; existing CI security checks still apply.
 The two cancel jobs keep their grants and permissions unchanged, as do the credentialed release jobs and the isolated listener.
 
 Each `api-record: <canonical JSON>` line is written as its record is made to the step's output pipe.
@@ -51,6 +56,14 @@ The post part prints each unacknowledged record before the close, as raw evidenc
 A close never excuses an earlier failed write.
 Printing a job's records only at its end is a normal route only where INFRA-8063 has approved that departure for the job.
 
+All processes share the job's sequence lock and journal.
+Stale-lock removal is serialized by the exclusive `sequence.reclaim` marker, with the age and dead-holder checks repeated while that marker is held.
+A second reclaimer cannot unlink a live successor between a separate inode check and unlink.
+If a process dies in reclamation, the marker remains: later observers refuse within the existing 11-second lock bound rather than reclaiming it recursively.
+Warnings use fixed reason strings, and no close can make that stranded collection appear complete.
+Request and collection-error counters are replaced by writing a complete sibling file and renaming it under the lock.
+A process killed before rename leaves the old counter intact; one killed after rename may leave a sequence gap, never reuse a published id.
+
 Each record line, including its newline, must be fewer than 4,096 bytes and is sent in one write; a short write fails.
 A longer record is never written to the pipe or printed: a small `collection_error` with reason `record_too_long`, the refused `observation_id` and its line's `bytes` takes its place.
 The close lists that refused id in `unacknowledged_ids`, so the job reads incomplete.
@@ -64,14 +77,18 @@ The isolated listener writes its own `api-inline:` observations as each call is 
 
 Contract v8's `clock_anchor` maps the job's one monotonic clock to UTC.
 The job's open, `.github/actions/api-record/recorder.cjs#openJob`, which `release-push.sh api-record-open` runs too, samples it once: the monotonic sample M (`process.hrtime.bigint()`, `CLOCK_MONOTONIC`), then the UTC sample W (`Date.now()`, integer milliseconds times 1,000,000), then a closing monotonic sample.
-Its common zero O is the nearest `Runner.Worker`'s start on that clock, from its `/proc` start ticks, accurate to one USER_HZ tick of 10 ms.
+Its common zero O is an estimate of the nearest `Runner.Worker`'s start on that clock, from its `/proc` start ticks and uptime.
+The recorder walks parents and runs `getconf CLK_TCK` before sampling monotonic time immediately before and after reading `/proc/uptime`; it uses the midpoint, never a monotonic reading from before that work.
+`job_open.summary.origin_estimate` reports `start_tick_ns`, `uptime_resolution_ns` (from the number of printed fractional digits) and the measured `sample_gap_ns` bracketing that uptime read.
+The process-start tick, uptime quantization and sample separation all limit the origin estimate; they do not establish one-tick accuracy or bound clock skew or suspend-related differences between the kernel clocks.
 The anchor's seven fields go in the `job_open`'s `summary` and the job's shared `context.json`; every later process loads that one anchor and samples none of its own.
 `utc_resolution_ns` is `1000000`, Date.now's resolution; `sample_gap_ns` is the measured separation of M and the closing sample, not an accuracy or a tolerance, and no drift tolerance or UTC accuracy is claimed.
 For an event with monotonic reading E, the raw offset is m = E − O and the UTC field is floor-to-microsecond of W + (O − M) + m, in integer arithmetic, flooring a negative epoch toward the earlier microsecond.
 Offsets 123 ns and 987 ns apart in one microsecond keep their integer separation while sharing that stored microsecond.
 `job_started_at` is that UTC of the offset zero, and only where O is the `Runner.Worker` start.
 A request's E is read as its start is written, before its first byte leaves, or handed over by the client (the Go transport).
-A response's E is read when its headers arrive: the forwarder and the preload take their own `process.hrtime.bigint()` reading then, and the Go transport its own `CLOCK_MONOTONIC` reading, and the row written at the body's end carries it.
+A response's E is read when its headers arrive: the forwarder and the preload take their own `process.hrtime.bigint()` reading then, and the Go transport its own `CLOCK_MONOTONIC` reading.
+The forwarder and preload publish at body end with that saved reading; Go publishes when its transport returns the headers, before the body is read.
 No offset is made from a UTC time.
 An event with no direct monotonic reading keeps a null offset and its own UTC time.
 Where no `Runner.Worker` is a parent, in a container job among them, the job has no anchor, its offsets and `job_started_at` are null, and each event's UTC time is its own wall reading at the event, the headers' arrival for a response, never a reading taken when its row is written.
@@ -116,7 +133,12 @@ The e2e reachability walk includes only the `hosted` entries in `.github/e2e-scr
 | Not GitHub | Proof SDK offline's fault-proxy curl | No request reaches GitHub and no recorder is needed for that stand-in |
 
 The action route supplies `matrix: ${{ toJSON(matrix) }}` and a literal `job-workflow` equal to the file defining the job.
-It has no `continue-on-error` and no condition except the two image build jobs' copied checkout condition.
+It has no `continue-on-error`; checkout and recorder are unconditional except for the two image build jobs, which copy their existing checkout's exact condition.
+A local action whose checkout a condition skipped has no `action.yml` to load, so a recorder step that ran then would fail its job.
+The jobs `.github/workflows/ci-caches.yaml#refill-superseded`, `.github/workflows/ci-caches.yaml#envoy-infra-superseded` and `.github/workflows/ci-caches.yaml#dispatch-builds-superseded` therefore keep their existing sparse checkout but run it unconditionally before the unconditional recorder.
+Each delete/caller step keeps its original condition: a leg with no replacement still makes no delete call, but writes its open and zero-request close.
+The extra checkout is instrumentation/setup overhead, explicitly unobserved before the recorder, not zero traffic.
+The census refuses a guarded checkout or recorder outside the two image exceptions, including a matching pair that would omit zero-call jobs from coverage.
 A YAML alias of a file's anchored recorder step is allowed.
 A Node action that makes API calls gets the preload in that step's own `NODE_OPTIONS`, preserving its other options.
 The attest composite replaces `NODE_OPTIONS`, so its pinned `actions/attest` child replaces it and keeps `--max-http-header-size=32768` beside the preload.
@@ -225,7 +247,9 @@ The action copies `bin/gh` and saves the executable on its current `PATH` in `re
 `gh-read.sh` supplies its own real executable through `API_RECORD_REAL_GH`, so a test's stand-in stays the executable that runs.
 The wrapper execs that executable unchanged before `ready` exists, for a non-`github.com` `GH_HOST`, or when an upper- or lower-case `HTTP_PROXY` or `HTTPS_PROXY` is nonempty.
 Those stand-ins and proxied requests are not recorded as this job's GitHub budget.
-Otherwise it runs `recorder.cjs gh -- <args>` with the action's saved Node.
+Otherwise it runs `cli.cjs gh -- <args>` with the action's saved Node.
+`cli.cjs` explicitly calls the recorder module, even when an inherited `NODE_OPTIONS` preload has already cached that module.
+The same entry point serves Go observers, curl and mise; it does not remove or rewrite the real client's `NODE_OPTIONS`.
 The helper's free `GET /rate_limit` probe takes this route too, still bounded by `timeout 30`.
 
 Each gh command gets a mode-0700 directory containing its socket, a one-line `http_unix_socket` config and a mode-0600 copy of the caller's `hosts.yml`, when present.
@@ -276,20 +300,27 @@ The forwarder gives curl an empty reply for these failures, so a caller with `--
 Non-API hosts pass through curl unchanged with no observation.
 
 The browser artifact reader keeps its list's `--retry 3 --retry-all-errors`, `--max-time 30` and ten-second connect timeout.
-Its worst case remains four 30-second attempts plus backoffs of 1, 2 and 4 seconds: 127 seconds against the existing two-minute step.
+The list alone can take four 30-second attempts plus backoffs of 1, 2 and 4 seconds: 127 seconds, which exceeds the existing two-minute step.
+The hard 120-second step timeout can interrupt the fourth list attempt and leave no time for the archive; the retry flags and timeout are unchanged.
 Each archive attempt reads the API's 302 with the token, then reads its Location with plain curl and no credential.
 The blob read keeps `--continue-at -`, the low-speed limits and digest verification; no blob byte enters the recorder.
 The two e2e compare callers use `gh_read_curl '' -- …` and remain anonymous.
 
 The native Go adapter reads `CLOCK_MONOTONIC` itself with `golang.org/x/sys/unix.ClockGettime` (v0.50.0, the version `packages/daemon/go.mod` pins), the clock `process.hrtime.bigint()` reads, just before each API send and again when the real transport returns the answer's headers.
-It invokes the saved Node and `recorder.cjs start --mono-ns <E>` synchronously before each API send, with its descriptor and Authorization on stdin.
-After the real transport returns it invokes `response --seq <n> --mono-ns <E>` with the status and five rate fields, or `error` for a transport failure.
+It invokes the saved Node and `cli.cjs start --mono-ns <E>` synchronously before the first attempt, with its descriptor and Authorization on stdin.
+Its composed `httptrace.GotConn` hook observes native HTTP/1.1 reused-connection and HTTP/2 stream retries inside one `RoundTrip`.
+Before each retry sends, it records the previous attempt's `error` (unknown charge) and a fresh start with a new sequence.
+A connection obtained but never written can leave a conservative unknown attempt; neither a start nor a connection proves API receipt.
+After the real transport returns it invokes `response --seq <n> --mono-ns <E>` for the last attempt with the status and five rate fields, or `error` for a transport failure.
+Only `start` captures child stdout; `response` and `error` discard it, and `error` opens no stdin pipe.
+The request's Authorization value goes on stdin, not argv; the observer child otherwise inherits the caller's environment, including any credentials in it.
 Each descriptor also carries the adapter's wall time at that moment (`started_at`, `response_at`), which only a job with no anchor uses.
-It never reads a body, clones a request or response, changes headers or replaces the transport's error.
+It never reads a body, changes headers, replaces a response or changes the transport's error.
+It uses a shallow request copy only to add a composed trace context; caller trace hooks still run and the returned response keeps its original caller request identity.
 Before ready, or for a non-API host, it starts no process.
 The existing module is `tools/go.mod`, the module `github.com/sjawhar/legion/tools`, with its own `tools/go.work`; quality is not a separate module.
 
-`recorder.cjs forward --listen-env API_RECORD_FORWARD_URL -- <cmd>` opens one loopback listener for that command and relays signals and standard input, output, error and exit status.
+`cli.cjs forward --listen-env API_RECORD_FORWARD_URL -- <cmd>` opens one loopback listener for that command and relays signals and standard input, output, error and exit status.
 The jj step's own `env:` holds `MISE_GITHUB_TOKEN` and the template `MISE_URL_REPLACEMENTS='{"https://api.github.com":"${API_RECORD_FORWARD_URL}"}'`.
 The forward command expands that one template using its runtime URL only in the child environment, never in job env or `$GITHUB_ENV`.
 Both `mise install "$jj_tool"` and `mise x "$jj_tool" -- …` take this route.
@@ -332,6 +363,9 @@ Its `-D` file counts answered attempts only; the journal also holds attempts tha
 `node --test .github/actions/api-record/test/*.test.cjs` also drives the loopback command with real HTTP requests, two API paths and a separate unrecorded asset.
 Run `go -C tools test -count=1 -run '^(TestEachRequestThroughTheTransportIsRecorded|TestTransportFailuresKeepTheirStartAndAnErrorResponse|TestNonAPIHostsAndAnUnreadyRecorderPassThrough|TestACancelledRequestReturnsWithoutWaitingForTheRecorderLock|TestTheTransportsOwnClockReadingsAreMappedThroughTheJobsAnchor|TestWithNoAnchorTheResponseTimeIsTheHeadersArrivalAndOffsetsStayNull)$' ./internal/apirecord` and `go -C tools test -count=1 -run '^TestEachPageReadReadsIsARequest$' ./quality/internal/busy` for the native client, its clock readings and pagination.
 The transport is `tools/internal/apirecord`, so every program of the tools module can use it; the quality report is its first user.
+`TestHTTP1ReusedConnectionReplayRecordsEachWireAttempt` and `TestHTTP2RefusedStreamReplayRecordsEachWireAttempt` compare two caller write witnesses with two independent peer requests, and require each start before the peer receives its attempt.
+Their first attempts fail without answers, so the first terminal record must retain an unknown charge.
+The temporary Go proof likewise counts composed `httptrace.WroteHeaders` events, not calls around `RoundTrip`.
 The test job's curl gate uses the existing harness pool; text-checks already runs the tools module and now also selects on its runtime recorder files.
 
 ## Temporary real-run proofs
@@ -339,13 +373,19 @@ The test job's curl gate uses the existing harness pool; text-checks already run
 `.github/workflows/api-record-proof.yaml` runs only when a push to `legion/INFRA-8193` changes that workflow.
 Its helpers, `.github/scripts/api-record-proof*`, the local proof composite and `tools/quality/cmd/apirecord-proof` use the production recorder.
 They retain the gh, pagination, GraphQL, curl, native Go, anonymous, synthetic-credential, safe event-form, JavaScript, composite, arm64, sparse Pages, mise and release-push cases.
+At the start of the safe-forms job, after its recorder and trace open, `draft-target` snapshots the full SHA returned for `commits/main`.
+The owned scratch draft uses that already-main commit, never the implementation branch's head; it stays unpublished and creates no tag.
+Create, upload, view, section edit and delete still use their real gh/release-push client paths, with no new scope, secret or credential.
+The proof prints the non-secret release id and requires the independent tap's unique HTTP 204 deletion answer for that id.
+The superseded host run's draft creation answered 403 despite effective Contents/Actions/Checks write grants; the cause is not proven, and that run is not a pass.
 The concurrency case sends 200 calls beside an unfinished plain-output writer; the size case sends a near-PIPE_BUF record and refuses an oversized one.
 The body-forgery case prints a returned forged record under the job's own identity with its copied open summary cleared.
 The masked-value case masks an invented step-key value: the stored record lines must no longer match the close digest, and the reader must mark that job invalid or incomplete.
 The release-push job is the sole attestation proof job and keeps the scopes actions/attest needs; none serves a record writer.
 The host force-cancel job depends on every other job and runs last, with a known response and an unanswered request before it cancels only its own run.
 
-`.github/workflows/api-record-container-probe.yaml` is a separate push-only, own-path-only run on that branch, so its self-cancel cannot skip the host case.
+`.github/workflows/api-record-container-probe.yaml` is a separate push-only, own-path-only run on that branch.
+Push its trigger file separately only after the host proof has ended, so the two proofs never run together and its self-cancel cannot skip the host case.
 It uses dispatch-browser's existing public image and options.
 The image's declared tools include Node and curl, not gh; the probe uses the production `gh_read_curl` helper without installing a client.
 Its two jobs exercise command-substituted curl with redirected stderr, an echoed forged body line, and a known response followed by an own-run-only force-cancel.
@@ -356,7 +396,8 @@ No live outcome of these new workflows is claimed here.
 After each run, `.github/scripts/api-record-proof-read.sh <absolute reader path> <reader options>` invokes that exact reader with `--api-logs --api-inventory all`.
 It prints the candidate's SHA-256 and leaves inventory, run-attempt archive reads, per-job fallback, identity, pacing, log validation and coverage verdicts to the reader.
 Its independent head-only traces are read from the trace step's own archive member, not from a combined job log that a previous caller could forge.
-A diagnostic reading is not a pass of `c-reading`.
+A named diagnostic reading kept under 20% of that identity's primary limit can satisfy this child's `c-reading` under Verification v10.
+The parent's final budget check requires the separate reader App; a diagnostic does not satisfy that check.
 The existing PR workflows supply CodeQL and ordinary container observations; no duplicate security workflow is added.
 Production deployment, publication, the two cancel callers and the seven-day interval remain live acceptance surfaces.
 
@@ -399,5 +440,5 @@ Keep an existing Node option when adding the preload.
 For a new default-token action, update `.github/scripts/api_caller_steps.py#DEFAULT_ACTIONS` after checking the pinned source.
 When a workflow or step moves, migrate its rows rather than leaving aliases for the old path.
 Run `bash .github/scripts/check-workflow-files.test.sh` and `bash .github/scripts/check-workflow-files.sh`.
-The rule's fixtures cover the action, release and isolated inline routes, missing rows and each refusal from (a) through (f).
+The rule's fixtures cover the action, release and isolated inline routes, missing rows and refusals (a), (b), (c), (e) and (f).
 A source-check pass does not replace the row's real-run proof or turn unobserved setup into measured requests.

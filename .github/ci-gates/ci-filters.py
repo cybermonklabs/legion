@@ -27,6 +27,15 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     (".github/scripts/bun_test_steps.py", "check-workflow-files.sh imports its rule 10 from it"),
     (".github/scripts/bun_test_record.py", "bun_test_steps.py imports the record's names from it, and ci_job_reads.py "
                                            "imports the wrapper's path and the action"),
+    (".github/scripts/api_caller_steps.py", "check-workflow-files.sh imports its rule 12, the API caller census, "
+                                            "from it"),
+    (".github/scripts/shell_commands.py", "api_caller_steps.py reads each command of a run and of a script it "
+                                          "reaches through that lexer, for a bare gh"),
+    (".github/api-callers.yaml", "rule 12 of check-workflow-files.sh holds every workflow's token grants and API "
+                                 "callers to that census"),
+    (".github/e2e-scripts.json", "rule 12 joins the hosted scripts that list names to its shell reachability"),
+    ("scripts/e2e/*.sh", "rule 12 reads the hosted entries of .github/e2e-scripts.json among them for a bare gh "
+                         "and the scripts they run"),
     (".github/actionlint.yaml", f"{at('ci-filters', ACTIONLINT_STEP)}: actionlint reads its configuration "
                                 "from the project it runs in"),
     (".github/actions/**", f"{at('ci-filters', ACTIONLINT_STEP)}: actionlint reads the action.yml of every "
@@ -93,4 +102,9 @@ GATE = with_reads(GATE, [
     Read('**/go.work', "check-ci-filters.sh reads each workspace's go.work, whose use lines move every closure it lists"),
     Read('packages/daemon/**', "filter ci_filters held packages/daemon/** by hand before the filters were computed: it selected 808 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/**', "filter ci_filters held packages/envoy/** by hand before the filters were computed: it selected 1536 file(s) no other read of this gate declares", but=('**/*_test.go',)),
+    # Rules 6 and 12 of check-workflow-files.sh read every script of the directory but the tests and
+    # their library: which of them reach gh-read.sh, and the bare gh a step reaches through them.
+    Read('.github/scripts/*.sh', "check-workflow-files.sh's rules 6 and 12 read each script but the harnesses and "
+                                 "test-lib.sh for its gh-read.sh reach and its bare gh",
+         but=('.github/scripts/*.test.sh', '.github/scripts/test-lib*.sh')),
 ])

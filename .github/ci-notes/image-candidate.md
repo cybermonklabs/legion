@@ -64,7 +64,8 @@ Its step "Fetch the run's archives" makes the job's GitHub requests in its own `
 Each request goes through the step's one function `call`, which takes the request's number and prints `api-inline: ` and the request's start before it is sent, and its response once its body has ended, with the time its headers came.
 A request that ends with no answer or a 5xx is sent again, three tries at most with sleeps of 1 and 2 seconds, each try a request of its own.
 Each line holds one logical observation of the recorder's schema, every column of `.github/actions/api-record/recorder.cjs#COLUMNS` but `written_at` (.github/ci-notes/api-record.md#what-a-record-contains): the job's context as the recorder reads it; INT64 columns as decimal strings and times in UTC with six fractional digits; the status and the five `x-ratelimit-*` headers, null where absent.
-The job has no clock anchor (.github/ci-notes/api-record.md#the-shared-clock), so its `job_open` holds no summary, every offset is null and so is the job's start, which the reading fills from its inventory; the step reads nothing of /proc.
+The job has no clock anchor (.github/ci-notes/api-record.md#the-shared-clock), so its `job_open` holds no summary, every offset is null and so is the job's start, which the reading fills from its inventory.
+The step reads `/proc/sys/kernel/random/uuid` only for its job-instance id, not a process start or a clock anchor.
 No line holds another header, a body or the token, and nothing of the list is printed but the names of the artifacts the leg reads.
 The step writes `job_open` first, and from its EXIT trap, so on a failure too, `job_close`, whose summary holds the number of requests, of responses, the last number, the digest of the lines it printed and the ids of those it did not.
 

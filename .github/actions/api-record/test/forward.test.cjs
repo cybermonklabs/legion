@@ -82,7 +82,8 @@ test('a request through the forwarder is recorded and reaches the upstream', { t
     function get(url,auth){return new Promise((resolve,reject)=>http.get(url,{headers:auth?{Authorization:'Bearer '+process.env.MISE_GITHUB_TOKEN}:{}},res=>{let body='';res.on('data',b=>body+=b);res.on('end',()=>resolve(body));}).on('error',reject));}
     (async()=>{for(const route of ['/repos/acme/jj/releases/tags/v1','/repos/acme/jj/attestations/sha256:abc'])await get(('https://api.github.com'+route).replace('https://api.github.com',mapping['https://api.github.com']),true);
     process.stdout.write(await get(process.argv[1],false)+':'+fs.readFileSync(0,'utf8'));process.stderr.write('own-stderr\\n');process.exitCode=23;})().catch(()=>process.exitCode=91);`;
-  const result = await child(t, x, process.execPath, [x.r.file('recorder.cjs'), 'forward', '--listen-env', 'API_RECORD_FORWARD_URL', '--', process.execPath, '-e', script, `http://${asset}/asset`], 'own-stdin');
+  x.env.NODE_OPTIONS = `--require=${x.r.file('preload.cjs')}`;
+  const result = await child(t, x, process.execPath, [x.r.file('cli.cjs'), 'forward', '--listen-env', 'API_RECORD_FORWARD_URL', '--', process.execPath, '-e', script, `http://${asset}/asset`], 'own-stdin');
   assert.equal(result.code, 23, result.stderr); assert.equal(result.stdout, 'asset:own-stdin'); assert.equal(result.stderr, 'own-stderr\n');
   assert.equal(trace.length, 2); assert.ok(trace.every(r => r.host === 'api.github.com' && r.authorization === `Bearer ${TOKEN}` && r.connection === 'close'));
   assert.deepEqual(assets, [{ path: '/asset', authorization: undefined }]);
@@ -95,7 +96,7 @@ test('forward without ready runs the original command with its args, stdin, stat
   const x = rig(t); fs.unlinkSync(x.r.file('ready'));
   x.env.MISE_URL_REPLACEMENTS = '{"https://api.github.com":"${API_RECORD_FORWARD_URL}"}';
   const script = `const fs=require('node:fs');process.stdout.write(JSON.stringify([process.argv.slice(1),fs.readFileSync(0,'utf8'),process.env.MISE_URL_REPLACEMENTS??null,process.env.API_RECORD_FORWARD_URL??null]));process.stderr.write('err');process.exitCode=17;`;
-  const result = await child(t, x, process.execPath, [x.r.file('recorder.cjs'), 'forward', '--listen-env', 'API_RECORD_FORWARD_URL', '--', process.execPath, '-e', script, 'two words', ''], 'stdin');
+  const result = await child(t, x, process.execPath, [x.r.file('cli.cjs'), 'forward', '--listen-env', 'API_RECORD_FORWARD_URL', '--', process.execPath, '-e', script, 'two words', ''], 'stdin');
   assert.equal(result.code, 17); assert.equal(result.stderr, 'err'); assert.deepEqual(JSON.parse(result.stdout), [['two words', ''], 'stdin', null, null]); assert.equal(rows(x, 'request_start').length, 0);
 });
 

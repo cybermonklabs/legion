@@ -27,12 +27,12 @@ auth_file() {
 # One real curl invocation. -D is its answered-attempt oracle; stderr is kept unmodified for
 # Will retry counts. No -s: it would suppress those warnings. Signed Location is never printed.
 curl_call() {
-  local name=$1 auth=$2 url=$3 dir status=0
+  local name=$1 header_file=$2 url=$3 dir status=0
   shift 3
   dir=$work/curl-$name
   mkdir -m 700 "$dir"
   node "$script" curl-meta "$dir" "$name" "$url"
-  gh_read_curl "$auth" -- --fail --show-error --retry 3 --retry-all-errors \
+  gh_read_curl "$header_file" -- --fail --show-error --retry 3 --retry-all-errors \
     --connect-timeout 15 --max-time 30 -D "$dir/headers" -o "$dir/body" "$@" "$url" \
     2> "$dir/stderr" || status=$?
   printf '%s\n' "$status" > "$dir/exit"
@@ -216,10 +216,24 @@ case ${1:-} in
     [[ $id =~ ^[0-9]+$ ]]
     gh_wait_reset gh cache delete "$id" --repo "$repo"
     ;;
+  draft-target)
+    # Snapshot one commit already on main before this job's proof cases run. Never use the
+    # implementation branch's workflow-changing head as a draft release target.
+    gh_read gh api "repos/$repo/commits/main" --jq .sha > "$work/draft-target"
+    target=$(<"$work/draft-target")
+    [[ $target =~ ^[0-9a-f]{40}$ && $target != "$GITHUB_SHA" ]]
+    printf 'proof-draft-target: main commit %s\n' "$target"
+    ;;
   draft)
     node "$script" payloads "$work"
     tag=api-record-proof-$run
-    gh_wait_reset gh release create "$tag" --repo "$repo" --draft --title "$tag" --target "$GITHUB_SHA" --notes-file "$work/release.md"
+    target=$(<"$work/draft-target")
+    [[ $target =~ ^[0-9a-f]{40}$ && $target != "$GITHUB_SHA" ]]
+    gh_wait_reset gh release create "$tag" --repo "$repo" --draft --title "$tag" --target "$target" --notes-file "$work/release.md"
+    gh_read gh api "repos/$repo/releases/tags/$tag" --jq .id > "$work/draft-release-id"
+    id=$(<"$work/draft-release-id")
+    [[ $id =~ ^[0-9]+$ ]]
+    printf 'proof-draft-created: name=%s release_id=%s target=%s unpublished=true\n' "$tag" "$id" "$target"
     printf 'api-record-proof asset %s\n' "$run" > "$work/api-record-proof-asset.txt"
     gh_wait_reset gh release upload "$tag" "$work/api-record-proof-asset.txt" --repo "$repo"
     gh_wait_reset gh release view "$tag" --repo "$repo" --json id,isDraft,body > "$work/draft.json"
@@ -230,6 +244,7 @@ case ${1:-} in
   delete-draft)
     # Do not --cleanup-tag: creating an unpublished draft must create no repository tag.
     gh_wait_reset gh release delete "api-record-proof-$run" --repo "$repo" --yes
+    node "$script" draft-deletion
     ;;
   private-text)
     owner=${repo%%/*}

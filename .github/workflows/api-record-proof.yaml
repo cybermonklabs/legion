@@ -141,6 +141,8 @@ jobs:
       - *checkout
       - *recorder
       - *trace-on
+      - name: Snapshot an already-main commit for the unpublished scratch draft
+        run: bash .github/scripts/api-record-proof.sh draft-target
       - name: Event-specific run, compare, queue-ref and job reads
         run: bash .github/scripts/api-record-proof.sh safe-reads
       - name: Post scratch check and read head check-runs and its annotations
@@ -537,7 +539,7 @@ jobs:
               workflow_path: (env.GITHUB_WORKFLOW_REF | sub("@.*"; "") | sub("^[^/]*/[^/]*/"; "")),
               workflow_revision: env.GITHUB_WORKFLOW_SHA, event_name: env.GITHUB_EVENT_NAME,
               run_id: env.GITHUB_RUN_ID, run_attempt: env.GITHUB_RUN_ATTEMPT, run_attempt_started_at: null,
-              job_key: ".github/workflows/image-candidate.yaml:\(env.GITHUB_JOB)", job_name: null,
+              job_key: "\((env.GITHUB_WORKFLOW_REF | sub("@.*"; "") | sub("^[^/]*/[^/]*/"; ""))):\(env.GITHUB_JOB)", job_name: null,
               matrix: ($m // {}), runner_name: env.RUNNER_NAME, job_started_at: null}')
           obs '{kind: "job_open", observation_id: "\($c.job_instance_id)/open"}'
           trap close EXIT
