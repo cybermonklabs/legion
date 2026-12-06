@@ -260,7 +260,7 @@ function callArguments(args: string): unknown {
  * send. The options are the row's own choices, so every one of them is a value `/config` takes —
  * a shorter list of picks that all run beats a longer one holding a pick that cannot.
  */
-function listedModels(rows: readonly ModConfigRow[]): string[] {
+export function listedModels(rows: readonly ModConfigRow[]): string[] {
   const row = rows.find((candidate) => candidate.key === "model")
   const options = row?.options ?? []
   return options.flatMap((option) => modelReference(CLAUDE_PROVIDER, option) ?? [])

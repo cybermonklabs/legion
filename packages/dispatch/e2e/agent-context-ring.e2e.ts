@@ -1,3 +1,5 @@
+/** @stack real the ring is drawn from the context frames a session publishes, which the live relay
+ *  carries, and a frame published after load must reach the open page */
 import { type FakeSession, setLiveSessions } from "./agents";
 import { dropAgentStreamViewers, publishAgentStreamFrame } from "./api";
 import { modKey } from "./keyboard-palette";

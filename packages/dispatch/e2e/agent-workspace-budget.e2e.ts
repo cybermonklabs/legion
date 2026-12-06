@@ -1,4 +1,5 @@
-/** The Dispatch live socket answers each watch with that session's replay.
+/** @stack real
+ * The Dispatch live socket answers each watch with that session's replay.
  * The budget check counts live subscriptions while panes mount, close and reopen. */
 
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";

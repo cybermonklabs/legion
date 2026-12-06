@@ -80,9 +80,10 @@ function keyOfRow(configurations: Map<string, string>): (row: ListedRow) => stri
 
 /** Whether a project's own `testMatch` selects a wall-clock spec file, which is what makes a
  *  project a wall-clock one: these projects select by file, where `webkit` and `firefox` select
- *  by an engine tag (e2e/playwright.config.ts, above `aloneProjects`). The question is asked of
- *  the config rather than of `clockProjectNames`, because whether a project is named in that
- *  list is exactly what the test below reads this answer to check.
+ *  by an engine tag (e2e/README.md, "The Playwright configuration", the paragraph of
+ *  `aloneProjects`). The question is asked of the config rather than of `clockProjectNames`,
+ *  because whether a project is named in that list is exactly what the test below reads this
+ *  answer to check.
  *
  *  Every `testMatch` of the config is a RegExp, read at this head. A `string` is a glob, which
  *  this cannot expand and which holds no spec's own name: a glob of two stars, a slash and
@@ -196,7 +197,8 @@ test(
 // in the suite reads them: `workers: 1` and `retries: 0` are what make a reading the page's own
 // work rather than the other workers', `default: false` is what keeps clock rows out of a run that
 // names no project, and a `dependencies` is what pulled the whole suite in behind a file filter
-// until dispatch://INFRA-1280 (e2e/playwright.config.ts, above `aloneProjects`).
+// until dispatch://INFRA-1280 (e2e/README.md, "The Playwright configuration", the paragraph of
+// `aloneProjects`).
 //
 // This reads the imported configuration and no listing, so it holds in two-process mode as it
 // stands: that mode declares one project, which selects the multiprocess specs and is no
@@ -319,9 +321,9 @@ test(
 // The fields that keep the bus project's rows on a stack of their own and out of a bare run:
 // `default: false`, since a bus run is one the hook refuses to mix with any other project
 // (`busRunOf`, e2e/configurations.ts); `workers: 1`, one stack and one bus; and `retries: 0`, so
-// a copy the outbox lost once is a failure and not a flake (e2e/playwright.config.ts, above
-// `busProjects`). Two-process mode declares the multiprocess project alone, and so no bus
-// project.
+// a copy the outbox lost once is a failure and not a flake (e2e/README.md, "The Playwright
+// configuration", the paragraph of `busProjects`). Two-process mode declares the multiprocess
+// project alone, and so no bus project.
 test("each bus project is out of the default selection and runs one row at a time", () => {
   for (const name of busProjectNames) {
     const project = (realConfig.projects ?? []).find((candidate) => candidate.name === name);

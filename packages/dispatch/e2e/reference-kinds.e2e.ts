@@ -1,3 +1,5 @@
+/** @stack real each pick is read back from the stored record, whose text and resolved name the
+ *  server writes, and the party rows drive the fake registry and the fake Envoy listener */
 import { searchResponse } from "../web/src/__tests__/search-fixture";
 import { agentFilter, openAgentFilter } from "./agents";
 import {
