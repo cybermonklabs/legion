@@ -45,7 +45,8 @@ EOF
    - `<KEY>` in the PR title or body, including `Dispatch:` trailers.
    - `<KEY>` in any commit message, including a `Dispatch:` trailer.
 
-3. The repair's implementer records its URL, exact head, proof and review in an ordinary issue or task comment.
+3. Before review, the repair's implementer records its URL, exact head and proof in an ordinary issue or task comment.
+   The implementer records the review there once the reviewer gives it.
    Add no structured external link.
    After Dispatch reads the repair, that implementer runs `dispatch results --issue <KEY>`.
    It confirms the repair is absent from that issue's heads.
