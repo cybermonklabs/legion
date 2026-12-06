@@ -37,8 +37,7 @@ select to_id, count(*)::int from (select r.to_id from (select r.to_id, r.from_ki
 			from graph_tuples t
 			where t.to_kind = 'issue' and t.to_id = $1 and t.from_kind = 'block'
 			and t.kind <> 'in_document' and t.kind <> 'part_of'
-			order by t.to_id collate "C", t.kind collate "C", t.from_kind collate "C", t.from_id collate "C", t.seq desc) r where r.asserted
-		and (r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))
+			order by t.to_id collate "C", t.kind collate "C", t.from_kind collate "C", t.from_id collate "C", t.seq desc) r where r.asserted and (r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))
 		and exists (select 1 from block_refs projected
 		where projected.node_kind = 'block' and projected.node_address = r.from_id
 			and projected.kind = r.kind and projected.to_kind = r.to_kind

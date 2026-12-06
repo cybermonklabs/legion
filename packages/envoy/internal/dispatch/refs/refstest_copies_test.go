@@ -28,7 +28,7 @@ func TestTheOracleIsTheBaseStatement(t *testing.T) {
 	if !ok {
 		t.Fatal("backlinkCountSQL answers no statement for an issue's own count")
 	}
-	if oracle := refstest.Base63ade0deBacklinkCountSQL(); statement != oracle {
+	if oracle := refstest.Base760ef63cBacklinkCountSQL(); statement != oracle {
 		t.Errorf("the issue's count is not the base's statement:\nthis build's: %s\nthe base's: %s", statement, oracle)
 	}
 }
