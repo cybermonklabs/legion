@@ -66,9 +66,9 @@ type seedRun struct {
 	// set, whose documents go in as rows.
 	documents *docs.Service
 
-	// broker is the event broker the document service appends through (docs.Deps.Events), which a
-	// live subject issue's create appends its issue.created through too (createLiveDocument), as
-	// api's createIssueFrom appends through the server's; nil for the default data set.
+	// broker is the event broker the document service appends through (docs.Deps.Events), which
+	// a live subject issue's create appends its issue.created through and the shared upload
+	// writer appends a removable document's artifact.created through; nil for the default data set.
 	broker *events.Broker
 
 	// liveCreated is the issue.created payload of each live subject issue, by its key, which the

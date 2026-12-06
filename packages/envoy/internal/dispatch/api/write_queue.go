@@ -59,7 +59,7 @@ func (s *server) queueEvent(ledger *docs.Ledger, event model.Event) (*model.Even
 // left it: nothing comes between the event's insert and the stamp. An empty fromKind stamps
 // nothing.
 func (s *server) queueStampedEvent(ledger *docs.Ledger, event model.Event, fromKind, fromID string) (*model.Event, error) {
-	return s.queueLoggedEvent(ledger, event, nil, fromKind, fromID)
+	return queueLoggedEvent(ledger, s.deps.Events, event, nil, fromKind, fromID)
 }
 
 // queueLoggedEvent is queueStampedEvent for an event whose payload names thread_logins, which the
@@ -67,9 +67,18 @@ func (s *server) queueStampedEvent(ledger *docs.Ledger, event model.Event, fromK
 // queued writes, and the user_threads triggers they fire, leave, as a read after those writes
 // would see them. A nil logins names none.
 func (s *server) queueLoggedEvent(ledger *docs.Ledger, event model.Event, logins *events.Logins, fromKind, fromID string) (*model.Event, error) {
+	return queueLoggedEvent(ledger, s.deps.Events, event, logins, fromKind, fromID)
+}
+
+// queueLoggedEvent is the one step every queued event takes, on ledger through broker: the event's
+// insert with the thread_logins it reads (nil names none), then the stamp of fromKind/fromID's new
+// reference edges (none for an empty fromKind), queued together (queueLoggedEventOn). The returned
+// event is the appended one once Commit has run the write phase. The server's entry points pass
+// their own broker; CreateIssueDocument, which the seed calls too, passes the one it is given.
+func queueLoggedEvent(ledger *docs.Ledger, broker *events.Broker, event model.Event, logins *events.Logins, fromKind, fromID string) (*model.Event, error) {
 	appended := new(model.Event)
 	return appended, ledger.Queue(func(b *store.WriteBatch) error {
-		return s.queueLoggedEventOn(b, event, logins, fromKind, fromID, func(written model.Event) { *appended = written })
+		return queueLoggedEventOn(b, broker, event, logins, fromKind, fromID, func(written model.Event) { *appended = written })
 	})
 }
 
@@ -81,7 +90,15 @@ func (s *server) queueLoggedEvent(ledger *docs.Ledger, event model.Event, logins
 func (s *server) queueLoggedEventOn(
 	b *store.WriteBatch, event model.Event, logins *events.Logins, fromKind, fromID string, appended func(model.Event),
 ) error {
-	if err := s.deps.Events.QueueAppendWithLogins(b, event, logins, appended); err != nil {
+	return queueLoggedEventOn(b, s.deps.Events, event, logins, fromKind, fromID, appended)
+}
+
+// queueLoggedEventOn is the server method's step through broker, which queueLoggedEvent runs on
+// its ledger's batch.
+func queueLoggedEventOn(
+	b *store.WriteBatch, broker *events.Broker, event model.Event, logins *events.Logins, fromKind, fromID string, appended func(model.Event),
+) error {
+	if err := broker.QueueAppendWithLogins(b, event, logins, appended); err != nil {
 		return err
 	}
 	if fromKind != "" {

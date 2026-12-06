@@ -114,12 +114,14 @@ func editingClient(document documentPlan) crdt.ClientID {
 // document may (heavierThanNew), as a real document grows past that limit, and prints its
 // shape-seed-document line:
 //
-//  1. It makes the document new through the document service (createLiveDocument) with the most of
-//     its paragraphs one new document may hold (newDocumentBlocks), in one version, as an issue's
-//     create or an upload makes one.
+//  1. It makes the document new (createLiveDocument) with the most of its paragraphs one new
+//     document may hold (newDocumentBlocks), in one version: a removable document through the
+//     upload's shared writer (api.CreateIssueDocument), a spec in its issue's create, or a role
+//     document on the seed's own path. None arms a settlement while step 2 still appends.
 //  2. It adds the rest as editing-room updates (appendEditingRoomUpdates).
-//  3. It has the service settle the document (settleShapeDocuments), which mints the ids of the
-//     blocks the updates added, stores them and writes the document's version of the whole text.
+//  3. Once every update is stored, it has the service settle the document (settleShapeDocuments),
+//     which mints the ids of the blocks the updates added, stores them and writes the document's
+//     version of the whole text.
 //  4. It reads the stored state back (readGrownDocument): the blocks, the rendering and the
 //     structs, each checked against the plan.
 //

@@ -470,22 +470,24 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 	}, seedShapeDrive(t)}
 }
 
-// seedShapeSites are the sites only a --counts shape of the seed runs: its subject issues'
-// documents through the document service (createLiveDocument), its copies' files (writeShapeFiles) and
-// its answers to the question blocks of its INFRA-1196-shaped spec (answerQuestion).
+// seedShapeSites lists the writers a --counts shape drives for its subject issues' documents,
+// copies' files and question-block answers. The removable documents use api.CreateIssueDocument
+// and docs.QueueNewArtifact, which the API's upload drive also runs.
 var seedShapeSites = []string{
 	"cmd/dispatch-seed/write_docs.go#createLiveDocument",
+	"api/new_issue_document.go#CreateIssueDocument",
+	"docs/new_document.go#QueueNewArtifact",
 	"cmd/dispatch-seed/write_shape_parts.go#writeShapeFiles",
 	"cmd/dispatch-seed/write_shape_parts.go#answerQuestion",
 }
 
-// seedShapeDrive is one run of the seed over the counts of the `ci` shape
-// (cmd/dispatch-seed/testdata/counts-ci.json), on an empty database of its own, with --no-migrate,
-// storetest's database being migrated already: the drive of the three sites seedShapeSites names,
-// which no run at a scale reaches. The run writes the rest of its shape through the default data
-// set's writers too - its issues, its other documents, its asks, comments and messages - and the
-// document service settles what it wrote, so its Counts hold every kind of tuple the whole run
-// appends, each counted by the term that counts it where those writers are driven on their own.
+// seedShapeDrive runs the seed over the counts of the ci shape
+// (cmd/dispatch-seed/testdata/counts-ci.json) on its own empty database, with --no-migrate because
+// storetest migrated the database already. It drives seedShapeSites, including the shape-only
+// seed writers that a --scale run does not reach. It also runs the default data set's writers
+// for issues, other documents, asks, comments and messages, and settles its documents through the
+// document service. Counts covers every kind of tuple the run appends, using the same sizing
+// terms as the individual writer drives.
 func seedShapeDrive(t *testing.T) StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)

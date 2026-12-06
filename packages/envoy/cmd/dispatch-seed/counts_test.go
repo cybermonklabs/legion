@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -149,6 +150,50 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		want(t, "open block asks on "+subj.SubjectIssue, count(t, first, `
 			select count(*) from asks where issue_key = $1 and state = 'open' and block_id is not null
 		`, subj.SubjectIssue), ciCounts.SubjectIssue.BlockAsks)
+	})
+
+	t.Run("every removable document has its own upload create and caused node state", func(t *testing.T) {
+		rows, err := first.Pool.Query(ctx, `
+			select a.ref_key,
+			       (select count(*) from events e where e.issue_key = a.issue_key
+			          and e.type = 'artifact.created' and e.payload->'artifact'->>'id' = a.id::text),
+			       coalesce((
+			         select t.source_event <> $5 and t.to_kind = $4 and t.to_id = $1 and t.asserted
+			                and e.issue_key = a.issue_key and e.type = 'artifact.created'
+			                and e.payload->'artifact'->>'id' = a.id::text
+			                and exists (select 1 from graph_nodes n where n.kind = $2 and n.id = a.ref_key
+			                              and n.state = $1 and n.source_event = e.id)
+			         from graph_tuples t left join events e on e.id = t.source_event
+			         where t.from_kind = $2 and t.from_id = a.ref_key and t.kind = $3
+			         order by t.seq desc limit 1), false)
+			from artifacts a
+			where a.issue_key is not null and not a.is_primary and a.role is null and a.kind = 'doc'
+			order by a.ref_key
+		`, graphstore.StateLive, graphstore.KindArtifact, graphstore.AttributeState, graphstore.KindValue, graphstore.NoEvent)
+		if err != nil {
+			t.Fatalf("read the removable documents' create events and newest node states: %v", err)
+		}
+		var key string
+		var creates int
+		var caused bool
+		documents := 0
+		if _, err := pgx.ForEachRow(rows, []any{&key, &creates, &caused}, func() error {
+			documents++
+			want(t, key+"'s artifact.created events naming its id", creates, 1)
+			if !caused {
+				t.Errorf("%s's newest node state is not live under its own artifact.created (or is missing or at the sentinel)", key)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("read the removable documents: %v", err)
+		}
+		// A copy's first three documents are its spec, its Verification document and its plan, and
+		// every other is removable; no other issue of the shape holds a removable document.
+		wanted := 0
+		for _, copy := range ciCounts.Copies.each() {
+			wanted += max(copy.counts.Documents-3, 0)
+		}
+		want(t, "removable documents checked", documents, wanted)
 	})
 
 	t.Run("the subject issue's spec reads back whole through the document service", func(t *testing.T) {
@@ -943,18 +988,25 @@ type leftOutValue struct {
 	keep                        func(value any, row map[string]any) any
 }
 
-// shapeReading is what a database's rows say of who wrote them, which leftOut's rows read: the
-// documents the document service wrote (those holding a doc_updates row) with their keys and the
-// people who wrote them, the block asks its settlement opened with the issues that hold them, and,
-// by column (updated_at, last_event_at), the issues whose column holds the time of an event the
-// service appended on them; the issues whose spec the service wrote in their create
-// (liveSpecIssues), with those whose updated_at holds the time of the issue.created that create
-// appended (createDated); and the events, by id, whose created_at the comparison leaves out
-// (serviceTimed).
+// shapeReading is what a database's rows say of who wrote them, which leftOut's rows read.
 type shapeReading struct {
+	// live, liveRefKeys and liveAuthors are the documents the document service wrote (those
+	// holding a doc_updates row), by id and by ref_key, and the people who wrote them; blockAsks
+	// and blockAskIssues are the block asks its settlement opened and the issues that hold them.
 	live, liveRefKeys, liveAuthors, blockAsks, blockAskIssues map[string]bool
-	serviceDated                                              map[string]map[string]bool
-	liveSpecIssues, createDated, serviceTimed                 map[string]bool
+	// uploaded is the removable documents (an issue's, not primary, with no role, of kind doc)
+	// whose row the upload's shared writer made at the database clock (api.CreateIssueDocument),
+	// by id (uploadedDocument), and uploadedRefKeys the same documents by ref_key: the id of the
+	// node that writer states and the from_id of its statements (nodeDatedByTheServer,
+	// tupleDatedByTheServer).
+	uploaded, uploadedRefKeys map[string]bool
+	// serverDated is, by column (updated_at, last_event_at), the issues whose column holds the
+	// time of an event the server appended on them (issueDatedByTheServer).
+	serverDated map[string]map[string]bool
+	// liveSpecIssues is the issues whose spec the document service wrote in their create, and
+	// createDated those whose updated_at holds the time of the issue.created that create appended;
+	// serverTimed is the events, by id, whose created_at the comparison leaves out.
+	liveSpecIssues, createDated, serverTimed map[string]bool
 }
 
 // leftOutMark stands in a kept value for the part of it a writer makes.
@@ -967,6 +1019,8 @@ const leftOutMark = "<left out>"
 // newBlockID, a random UUID) and a version's it writes (gen_random_uuid) - are compared under
 // their natural keys wherever they stand (mintedNames), as R3 names such a row.
 var leftOut = []leftOutValue{
+	{table: "artifacts", column: "created_at", rows: uploadedDocument,
+		writer: "the upload's docs.QueueNewArtifact, which reads graphstore.StatementTime from the database clock under the issue's owner lock (api.CreateIssueDocument); the plan's id, slug, name and author remain compared"},
 	{table: "artifact_versions", column: "created_at", rows: ofLiveDocument("artifact_id"),
 		writer: "the document service's version write, dated by its ledger at the transaction's now() (docs.Ledger.QueueVersion, Ledger.NextVersion)"},
 	{table: "artifact_versions", column: "doc_update_row", rows: ofLiveDocument("artifact_id"),
@@ -998,31 +1052,31 @@ var leftOut = []leftOutValue{
 	{table: "embeddings", column: "created_at", writer: "the embedding queue's default, now()"},
 	{table: "embeddings", column: "next_attempt_at", writer: "the embedding queue's triggers, now()"},
 	{table: "embeddings", column: "pending_since", writer: "the embedding queue's triggers, now()"},
-	{table: "events", column: "created_at", rows: appendedByTheDocumentService,
-		writer: "the document service's append of a block ask's ask.opened or a version's artifact.version, at its transaction's now() (events.Broker)"},
-	{table: "events", column: "published_at", rows: appendedByTheDocumentService,
-		writer: "publishShapeEvents, which copies the created_at of the document service's append"},
-	{table: "events", column: "payload", part: "the created_at of a block ask, and of the version an artifact.version records",
-		rows: holdingAServiceTime, keep: withoutServiceTimes,
-		writer: "the settlement that opens a block ask, and the document service's version write, at their transactions' now()"},
+	{table: "events", column: "created_at", rows: appendedByTheServer,
+		writer: "the server's append of a block ask's ask.opened, a version's artifact.version or the upload's artifact.created, at its transaction's now() (events.Broker, api.CreateIssueDocument)"},
+	{table: "events", column: "published_at", rows: appendedByTheServer,
+		writer: "publishShapeEvents, which copies created_at of the server's append (events.Broker, api.CreateIssueDocument for an upload's artifact.created)"},
+	{table: "events", column: "payload", part: "the created_at of a block ask, of the version an artifact.version records, and of the artifact and version its upload creates",
+		rows: holdingAServerTime, keep: withoutServerTimes,
+		writer: "the settlement that opens a block ask, the document service's version write and the upload's docs.QueueNewArtifact, at the database clock they read (api.CreateIssueDocument)"},
 	{table: "events", column: "created_at", rows: createdWithItsLiveSpec,
 		writer: "events.Broker's append of a live subject issue's issue.created in the transaction that writes the issue's spec through the document service, at that transaction's now(), the time the spec's version 1 holds (createLiveDocument, as api's createIssueFrom appends it)"},
 	{table: "events", column: "published_at", rows: createdWithItsLiveSpec,
 		writer: "publishShapeEvents, which copies the created_at of that append of a live subject issue's issue.created"},
-	{table: "graph_nodes", column: "made_at", rows: nodeOfTheDocumentService,
-		writer: "the document service's statements of a block of a document it writes, of a block ask and of the person who first writes through it, at their statements' now()"},
-	{table: "graph_tuples", column: "at", rows: tupleOfTheBlockIndex,
-		writer: "the block index's statements of a document's blocks (refs.IndexBlocks, the server's own), and the document service's of a block ask and of the person who first writes through it, at their statements' now()"},
+	{table: "graph_nodes", column: "made_at", rows: nodeDatedByTheServer,
+		writer: "the document service's statements of a block, a block ask and a person, and the upload's docs.QueueNewArtifact for a removable document, at the database clock they read (api.CreateIssueDocument)"},
+	{table: "graph_tuples", column: "at", rows: tupleDatedByTheServer,
+		writer: "the block index's statements of a document's blocks (refs.IndexBlocks), the document service's of a block ask and a person, and the upload's new document node (docs.QueueNewArtifact, api.CreateIssueDocument), at the database clock they read"},
 	{table: "graph_tuples", column: "seq",
 		writer: "the bigserial's sequence at each append's insert, which numbers the tuples in the order the appends of the issue and document batches, committing on several connections at once, run (inPreparedBatches, shapeBatchWriters)"},
 	{table: "issue_resolved_fill", column: "completed_at",
 		writer: "the fill's last batch, which records it finished at its transaction's now() (store.Store.FillIssueResolved, store.CursorFill)"},
-	{table: "issues", column: "updated_at", rows: issueDatedByTheDocumentService("updated_at"),
-		writer: "the trigger that dates an issue's row at now() when the document service's append moves its last_seq: an issue holding a block ask, or one whose updated_at is the time of an event the document service appended on it"},
+	{table: "issues", column: "updated_at", rows: issueDatedByTheServer("updated_at"),
+		writer: "the trigger that dates an issue's row at now() when the server's append moves its last_seq (events.Broker, api.CreateIssueDocument for an upload's artifact.created): an issue holding a block ask, or one whose updated_at is the time of such an event"},
 	{table: "issues", column: "updated_at", rows: issueDatedByItsLiveCreate,
 		writer: "events.Broker's append of a live subject issue's issue.created, which moves the issue's updated_at to the event's time, its transaction's now() (createLiveDocument): an issue whose updated_at is that event's time, no later append having moved it"},
-	{table: "issues", column: "last_event_at", rows: issueDatedByTheDocumentService("last_event_at"),
-		writer: "the trigger that moves an issue's last_event_at to its newest event, where that event is one the document service appended (a version's artifact.version, a block ask's ask.opened) at its transaction's now(): the time of such an event, which a grow row's issue, holding no event of the seed's own, reads"},
+	{table: "issues", column: "last_event_at", rows: issueDatedByTheServer("last_event_at"),
+		writer: "the trigger that moves an issue's last_event_at to its newest event, where that event is the server's artifact.version, ask.opened or upload's artifact.created at its transaction's now() (events.Broker, api.CreateIssueDocument)"},
 	{table: "message_blocks", column: "created_at", writer: "the column's default, now()"},
 	{table: "priority_members_fields_fill", column: "completed_at",
 		writer: "the fill's last batch, which records it finished at its transaction's now() (store.Store.FillPriorityMembersFields, store.CursorFill)"},
@@ -1054,8 +1108,8 @@ var leftOut = []leftOutValue{
 	{table: "search_term_totals", column: "refreshed_at", writer: "the related-terms build's now() (api.RefreshEverySearchTermStats)"},
 	{table: "search_term_totals", column: "snapshot_at", writer: "the related-terms build's now() (api.RefreshEverySearchTermStats)"},
 	{table: "search_term_totals", column: "snapshot", writer: "the related-terms build, the transaction snapshot (txids) it read"},
-	{table: "search_text_versions", column: "started_at", rows: startedByAServiceTimedEvent,
-		writer: "the keyword fill, which starts a version at the time of its event (textversions.FillToHorizonUnpaced): an event whose created_at the events entries above leave out, which the document service's append or a live subject issue's create dated at its transaction's now()"},
+	{table: "search_text_versions", column: "started_at", rows: startedByAServerTimedEvent,
+		writer: "the keyword fill, which starts a version at its event's time (textversions.FillToHorizonUnpaced): an event whose created_at the entries above leave out, dated by events.Broker at its transaction's now(), including api.CreateIssueDocument's artifact.created"},
 	{table: "search_text_versions_fill", column: "reach",
 		writer: "the keyword fill's reach, the moment through which it has read the event log whole, which each batch takes from the database's clock (textversions.FillToHorizonUnpaced, advanceCursorQuery)"},
 	{table: "search_text_versions_fill", column: "updated_at",
@@ -1070,6 +1124,12 @@ func ofLiveDocument(column string) func(map[string]any, *shapeReading) bool {
 	return func(row map[string]any, reading *shapeReading) bool { return reading.live[fmt.Sprint(row[column])] }
 }
 
+// uploadedDocument picks the artifacts whose row the upload's shared writer made
+// (shapeReading.uploaded), not a spec or a role document, whose created_at the seed supplies.
+func uploadedDocument(row map[string]any, reading *shapeReading) bool {
+	return reading.uploaded[fmt.Sprint(row["id"])]
+}
+
 // ofBlockAsk picks the rows whose column names a block ask a settlement opened.
 func ofBlockAsk(column string) func(map[string]any, *shapeReading) bool {
 	return func(row map[string]any, reading *shapeReading) bool {
@@ -1077,12 +1137,12 @@ func ofBlockAsk(column string) func(map[string]any, *shapeReading) bool {
 	}
 }
 
-// appendedByTheDocumentService picks the events the document service appends: a block ask's
-// ask.opened, which its settlement appends, and an artifact.version, which a settlement that
-// writes a version appends. The seed writes neither of its own.
-func appendedByTheDocumentService(row map[string]any, _ *shapeReading) bool {
+// appendedByTheServer picks the events the server's writers append at their transaction's now():
+// a block ask's ask.opened and a version's artifact.version, which the document service appends,
+// and the artifact.created of the upload's shared writer. The seed writes none of its own.
+func appendedByTheServer(row map[string]any, _ *shapeReading) bool {
 	payload, _ := row["payload"].(map[string]any)
-	return row["type"] == "artifact.version" || (row["type"] == "ask.opened" && payload["block_id"] != nil)
+	return row["type"] == "artifact.created" || row["type"] == "artifact.version" || (row["type"] == "ask.opened" && payload["block_id"] != nil)
 }
 
 // createdWithItsLiveSpec picks the issue.created of an issue whose spec the document service wrote:
@@ -1093,24 +1153,35 @@ func createdWithItsLiveSpec(row map[string]any, reading *shapeReading) bool {
 	return row["type"] == "issue.created" && reading.liveSpecIssues[fmt.Sprint(row["issue_key"])]
 }
 
-// holdingAServiceTime picks the events whose payload holds a time the document service chose: an
-// event of a block ask, which carries the ask whole, and an artifact.version.
-func holdingAServiceTime(row map[string]any, _ *shapeReading) bool {
+// holdingAServerTime picks the events whose payload holds a time a server's writer chose: an event
+// of a block ask, which carries the ask whole, an artifact.version, and the artifact.created of
+// the upload's shared writer, which carries the new artifact and its version.
+func holdingAServerTime(row map[string]any, _ *shapeReading) bool {
 	payload, _ := row["payload"].(map[string]any)
-	return row["type"] == "artifact.version" || (strings.HasPrefix(fmt.Sprint(row["type"]), "ask.") && payload["block_id"] != nil)
+	return row["type"] == "artifact.created" || row["type"] == "artifact.version" || (strings.HasPrefix(fmt.Sprint(row["type"]), "ask.") && payload["block_id"] != nil)
 }
 
-// startedByAServiceTimedEvent picks the keyword fill's versions that start at an event whose
-// created_at the comparison leaves out (shapeReading.serviceTimed).
-func startedByAServiceTimedEvent(row map[string]any, reading *shapeReading) bool {
-	return reading.serviceTimed[fmt.Sprint(row["event_id"])]
+// startedByAServerTimedEvent picks the keyword fill's versions that start at an event whose
+// created_at the comparison leaves out (shapeReading.serverTimed).
+func startedByAServerTimedEvent(row map[string]any, reading *shapeReading) bool {
+	return reading.serverTimed[fmt.Sprint(row["event_id"])]
 }
 
-// withoutServiceTimes is an event's payload with the times the document service chose taken out.
-func withoutServiceTimes(value any, _ map[string]any) any {
+// withoutServerTimes is an event's payload with the times a server's writer chose taken out
+// (holdingAServerTime): a version's, an artifact's and each of its versions', and a block ask's.
+func withoutServerTimes(value any, _ map[string]any) any {
 	payload, _ := value.(map[string]any)
 	if version, ok := payload["version"].(map[string]any); ok {
 		version["created_at"] = leftOutMark
+	}
+	if artifact, ok := payload["artifact"].(map[string]any); ok {
+		artifact["created_at"] = leftOutMark
+		versions, _ := artifact["versions"].([]any)
+		for _, entry := range versions {
+			if version, ok := entry.(map[string]any); ok {
+				version["created_at"] = leftOutMark
+			}
+		}
 	}
 	if payload["block_id"] != nil {
 		payload["created_at"] = leftOutMark
@@ -1118,11 +1189,14 @@ func withoutServiceTimes(value any, _ map[string]any) any {
 	return value
 }
 
-// nodeOfTheDocumentService picks the nodes the document service states first: each block of a
-// document it writes, each block ask, and the person who first writes through it.
-func nodeOfTheDocumentService(row map[string]any, reading *shapeReading) bool {
+// nodeDatedByTheServer picks the nodes whose times a server's writer chose: a removable document's,
+// which the upload's shared writer states, and each block of a document the document service
+// wrote, each block ask and the person who first writes through that service.
+func nodeDatedByTheServer(row map[string]any, reading *shapeReading) bool {
 	id := fmt.Sprint(row["id"])
 	switch row["kind"] {
+	case "artifact":
+		return reading.uploadedRefKeys[id]
 	case "block":
 		document, _, _ := strings.Cut(id, "#")
 		return reading.liveRefKeys[document]
@@ -1134,11 +1208,14 @@ func nodeOfTheDocumentService(row map[string]any, reading *shapeReading) bool {
 	return false
 }
 
-// tupleOfTheBlockIndex picks the tuples the block index states of every document's blocks, and the
-// document service of a block ask and of the person who first writes through it.
-func tupleOfTheBlockIndex(row map[string]any, reading *shapeReading) bool {
+// tupleDatedByTheServer picks the tuples whose times a server's writer chose: the block index's of
+// every document's blocks, the upload's shared writer's of a removable document's node, and the
+// document service's of a block ask and of the person who first writes through it.
+func tupleDatedByTheServer(row map[string]any, reading *shapeReading) bool {
 	from := fmt.Sprint(row["from_id"])
 	switch row["from_kind"] {
+	case "artifact":
+		return reading.uploadedRefKeys[from]
 	case "block":
 		return true
 	case "ask":
@@ -1149,13 +1226,14 @@ func tupleOfTheBlockIndex(row map[string]any, reading *shapeReading) bool {
 	return false
 }
 
-// issueDatedByTheDocumentService picks the issues whose column holds a time the document service's
-// appends dated it at: an issue holding a block ask, on which the service appends, where the column
-// is updated_at, and any issue whose column holds the time of an event the service appended on it.
-func issueDatedByTheDocumentService(column string) func(map[string]any, *shapeReading) bool {
+// issueDatedByTheServer picks the issues whose column holds a time a server's append dated it at:
+// an issue holding a block ask, on which the document service appends, where the column is
+// updated_at, and any issue whose column holds the time of an event a server's writer appended on
+// it (shapeReading.serverDated).
+func issueDatedByTheServer(column string) func(map[string]any, *shapeReading) bool {
 	return func(row map[string]any, reading *shapeReading) bool {
 		key := fmt.Sprint(row["key"])
-		return (column == "updated_at" && reading.blockAskIssues[key]) || reading.serviceDated[column][key]
+		return (column == "updated_at" && reading.blockAskIssues[key]) || reading.serverDated[column][key]
 	}
 }
 
@@ -1194,11 +1272,15 @@ func readShape(t *testing.T, database *store.Store) *shapeReading {
 	t.Helper()
 	reading := &shapeReading{live: map[string]bool{}, liveRefKeys: map[string]bool{}, liveAuthors: map[string]bool{},
 		blockAsks: map[string]bool{}, blockAskIssues: map[string]bool{},
-		serviceDated:   map[string]map[string]bool{"updated_at": {}, "last_event_at": {}},
-		liveSpecIssues: map[string]bool{}, createDated: map[string]bool{}, serviceTimed: map[string]bool{}}
+		uploaded: map[string]bool{}, uploadedRefKeys: map[string]bool{},
+		serverDated:    map[string]map[string]bool{"updated_at": {}, "last_event_at": {}},
+		liveSpecIssues: map[string]bool{}, createDated: map[string]bool{}, serverTimed: map[string]bool{}}
 	rows, err := database.Pool.Query(context.Background(), `
 		select 'live', a.id::text, a.ref_key, a.created_by->>'id' from artifacts a
 		where exists (select 1 from doc_updates u where u.artifact_id = a.id)
+		union all
+		select 'uploaded', a.id::text, a.ref_key, '' from artifacts a
+		where a.issue_key is not null and not a.is_primary and a.role is null and a.kind = 'doc'
 		union all
 		select 'ask', id::text, coalesce(issue_key, ''), '' from asks where block_id is not null
 	`)
@@ -1209,6 +1291,8 @@ func readShape(t *testing.T, database *store.Store) *shapeReading {
 	if _, err := pgx.ForEachRow(rows, []any{&kind, &id, &key, &author}, func() error {
 		if kind == "live" {
 			reading.live[id], reading.liveRefKeys[key], reading.liveAuthors[author] = true, true, true
+		} else if kind == "uploaded" {
+			reading.uploaded[id], reading.uploadedRefKeys[key] = true, true
 		} else {
 			reading.blockAsks[id], reading.blockAskIssues[key] = true, true
 		}
@@ -1216,23 +1300,22 @@ func readShape(t *testing.T, database *store.Store) *shapeReading {
 	}); err != nil {
 		t.Fatalf("read who wrote the documents and the block asks: %v", err)
 	}
-	// The events the document service appends: a version's artifact.version and a block ask's
-	// ask.opened (appendedByTheDocumentService).
+	// The events a server's writer dates: a version's, a block ask's and the upload's create.
 	dated, err := database.Pool.Query(context.Background(), `
 		select i.key, bool_or(e.created_at = i.updated_at), bool_or(e.created_at = i.last_event_at)
 		from issues i join events e on e.issue_key = i.key
-		where e.type = 'artifact.version' or (e.type = 'ask.opened' and e.payload->>'block_id' is not null)
+		where e.type in ('artifact.created', 'artifact.version') or (e.type = 'ask.opened' and e.payload->>'block_id' is not null)
 		group by i.key
 	`)
 	if err != nil {
-		t.Fatalf("read the issue times the document service's events dated: %v", err)
+		t.Fatalf("read the issue times the server's events dated: %v", err)
 	}
 	var updated, lastEvent bool
 	if _, err := pgx.ForEachRow(dated, []any{&key, &updated, &lastEvent}, func() error {
-		reading.serviceDated["updated_at"][key], reading.serviceDated["last_event_at"][key] = updated, lastEvent
+		reading.serverDated["updated_at"][key], reading.serverDated["last_event_at"][key] = updated, lastEvent
 		return nil
 	}); err != nil {
-		t.Fatalf("read the issue times the document service's events dated: %v", err)
+		t.Fatalf("read the issue times the server's events dated: %v", err)
 	}
 	// The issues whose spec the document service wrote, whose create appended their issue.created
 	// in that spec's transaction (createdWithItsLiveSpec), and whether each one's updated_at is
@@ -1255,12 +1338,12 @@ func readShape(t *testing.T, database *store.Store) *shapeReading {
 		t.Fatalf("read the issues whose spec the document service wrote in their create: %v", err)
 	}
 	// The events whose created_at the comparison leaves out, picked by the same rules as those
-	// rows of events (appendedByTheDocumentService, createdWithItsLiveSpec), read whole.
+	// rows of events (appendedByTheServer, createdWithItsLiveSpec), read whole.
 	timed, err := database.Pool.Query(context.Background(), `
-		select row_to_json(e)::text from events e where e.type in ('artifact.version', 'ask.opened', 'issue.created')
+		select row_to_json(e)::text from events e where e.type in ('artifact.created', 'artifact.version', 'ask.opened', 'issue.created')
 	`)
 	if err != nil {
-		t.Fatalf("read the events the document service dated: %v", err)
+		t.Fatalf("read the events the server dated: %v", err)
 	}
 	var text string
 	if _, err := pgx.ForEachRow(timed, []any{&text}, func() error {
@@ -1270,12 +1353,12 @@ func readShape(t *testing.T, database *store.Store) *shapeReading {
 		if err := decoder.Decode(&row); err != nil {
 			return err
 		}
-		if appendedByTheDocumentService(row, reading) || createdWithItsLiveSpec(row, reading) {
-			reading.serviceTimed[fmt.Sprint(row["id"])] = true
+		if appendedByTheServer(row, reading) || createdWithItsLiveSpec(row, reading) {
+			reading.serverTimed[fmt.Sprint(row["id"])] = true
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("read the events the document service dated: %v", err)
+		t.Fatalf("read the events the server dated: %v", err)
 	}
 	return reading
 }

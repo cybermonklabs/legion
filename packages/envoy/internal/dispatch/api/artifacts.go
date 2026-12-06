@@ -920,6 +920,13 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, createRoleNameRefusal(input.name, slug, *role))
 			return
 		}
+		if kind == "doc" && target.IssueKey != nil {
+			s.storeNewIssueDocument(w, r, input, writer, tx, documentCtx, ledger, docs.NewArtifact{
+				IssueKey: target.IssueKey, Project: project, RefPrefix: target.refPrefix(),
+				Slug: slug, Name: input.name, Role: role, CreatedBy: actor,
+			}, issueStatus, answer)
+			return
+		}
 		artifact, documentNode, err = docs.QueueNewArtifact(r.Context(), ledger, docs.NewArtifact{
 			IssueKey: target.IssueKey, Project: project, Session: session, RefPrefix: target.refPrefix(),
 			Slug: slug, Name: input.name, Kind: kind, Role: role, CreatedBy: actor,

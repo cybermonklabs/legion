@@ -57,6 +57,9 @@ func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 // kind (doc, image or file), the role its slug gives it (nil for none) and who created it. The
 // row is never primary: an issue's spec is created with the issue, by the issue's own write.
 type NewArtifact struct {
+	// ID is optional: an upload leaves it empty to mint gen_random_uuid(), while a counts seed
+	// supplies the id its plan and the rows naming the document already hold.
+	ID        string
 	IssueKey  *string
 	Project   *string
 	Session   *string
@@ -84,10 +87,9 @@ func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error 
 
 // QueueNewArtifact queues, on ledger, the insert of row, an artifact the transaction creates, and
 // returns the row as the insert will leave it and the node the store holds at its address, which
-// the caller states under the event that records the creation (graphstore.QueueCaused). Its id,
-// which the document's own writes name before the row is written, is taken here
-// (gen_random_uuid, which assigns no transaction id), in the statement that reads its
-// created_at; its ref_key is the one the 0071 trigger fills in, the owner's RefPrefix and the
+// the caller states under the event that records the creation (graphstore.QueueCaused). Its id
+// is row.ID when supplied, otherwise minted here with gen_random_uuid(), which assigns no
+// transaction id. Its ref_key is the one the 0071 trigger fills in, the owner's RefPrefix and the
 // slug. The caller has taken the slug (no other artifact of the owner holds it) under the lock
 // that serialises the owner's new artifacts, and row.Role is the part the new document plays,
 // which its slug decided: the row the insert leaves carries it, so the reads this transaction
@@ -125,8 +127,11 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 	if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 		return model.Artifact{}, graphstore.Uncaused{}, fmt.Errorf("decode artifact author: %w", err)
 	}
-	if err := ledger.tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&artifact.ID); err != nil {
-		return model.Artifact{}, graphstore.Uncaused{}, err
+	artifact.ID = row.ID
+	if artifact.ID == "" {
+		if err := ledger.tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&artifact.ID); err != nil {
+			return model.Artifact{}, graphstore.Uncaused{}, err
+		}
 	}
 	if artifact.CreatedAt, err = graphstore.StatementTime(ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
 		return model.Artifact{}, graphstore.Uncaused{}, err

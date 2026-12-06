@@ -23,19 +23,25 @@ import (
 // TestTheSeedsLiveDocumentWriteTakesTheStoreLockOrder holds the seed's write of one document
 // through the document service (writeLiveSpec, the writer of a --counts shape's subject issues'
 // documents) to the lock order written on api/inbox_read.go's markInboxReadThreads, against a real
-// Postgres, for both kinds of document it writes.
+// Postgres, for each of the three kinds of document it writes.
 //
-// A document that is no issue's spec is an upload. It takes no owner lock and no owner row, as
-// writeDocument takes none: it writes the document's node through graphstore.Write, which appends
-// the base attributes that node carries right after it, and then the document's row, which names
-// the node by its ref_key, as the server's upload writes the two (api's storeArtifact). It then
-// joins the document service's ledger to its transaction and seeds the document's text, its stored
-// state in doc_updates; the ledger's write phase writes the version, whose insert writes the
-// document's revision fence row (the trigger document_block_versions_owe), and the block index's
-// plan: the fence row again, the blocks' nodes in ascending (kind, id) in one statement, and their
-// document_blocks rows, which name those nodes. Only then, once the write phase has landed
-// (Ledger.CommitReading), does it append what the index stated, under the sentinel, since no event
-// recorded the version (graphstore.Caused).
+// A removable document is made through the upload's api.CreateIssueDocument writer. It takes
+// the issue's owner lock before its document node and row, seeds its text, queues its first
+// version and block index, appends artifact.created, then appends the block index's and the
+// document node's statements under that event. It takes the issue's row in the event append,
+// after the document work, as the upload does.
+//
+// A role document (an issue's Verification document, here) keeps the seed's own path. It takes no
+// owner lock and no owner row: it writes the document's node through graphstore.Write, which
+// appends the base attributes that node carries right after it, and then the document's row, which
+// names the node by its ref_key. It then joins the document service's ledger to its transaction and
+// seeds the document's text, its stored state in doc_updates; the ledger's write phase writes the
+// version, whose insert writes the document's revision fence row (the trigger
+// document_block_versions_owe), and the block index's plan: the fence row again, the blocks' nodes
+// in ascending (kind, id) in one statement, and their document_blocks rows, which name those nodes.
+// Only then, once the write phase has landed (Ledger.CommitReading), does it append what the index
+// stated, under the sentinel, since no event recorded the version (graphstore.Caused); what it
+// commits is caused by no event (requireLiveDocumentAtTheSentinel).
 //
 // A primary document is its issue's spec, whose write is the issue's create (createLiveDocument,
 // as api's createIssueFrom): it takes the issue's owner lock first, before any row; writes the
@@ -49,8 +55,8 @@ import (
 // Each step is held, with one write of a new document per step, in a second transaction, and the
 // test reads where the write's own backend waits and which tables it has written by then, as
 // TestTheSeedsDocumentWriteTakesTheStoreLockOrder reads writeDocument. A first write of each kind
-// that nothing holds comes before its steps, so the statements are prepared on the run's
-// connection, and the upload's tells the seq the index's first tuple draws.
+// that nothing holds comes before its steps, so the statements are prepared on the connection,
+// and the role document's tells the seq its index's first tuple draws.
 func TestTheSeedsLiveDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -58,51 +64,29 @@ func TestTheSeedsLiveDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 	f.withDocumentService(t)
 
 	warm := f.nextLiveDocument()
-	before := f.lastTupleSeq(t)
 	if err := f.run.writeLiveSpec(ctx, warm); err != nil {
 		t.Fatalf("write a document nothing holds: %v", err)
 	}
-	// The tuples the write appends before the block index's: its document node's base attributes,
-	// and whatever else the document service states ahead of the index in its write phase.
-	var first int64
-	if err := f.database.Pool.QueryRow(ctx, `
-		select coalesce(min(seq), 0) from graph_tuples where seq > $1 and from_kind = $2 and from_id like $3 || '#%'
-	`, before, refs.BlockNodeKind, f.run.plan.documents[warm].RefKey).Scan(&first); err != nil {
-		t.Fatalf("read the seq of the block index's first tuple: %v", err)
-	}
-	if first == 0 {
-		t.Fatal("the write that nothing holds appended no tuple of its document's blocks")
-	}
-	ahead := first - before - 1
 	f.requireLiveDocumentWritten(t, warm)
 
-	t.Run("the write takes no owner lock and no owner row", func(t *testing.T) {
-		for _, held := range []struct {
-			name string
-			hold func(t *testing.T, holder pgx.Tx)
-		}{
-			{"the issue's owner lock", func(t *testing.T, holder pgx.Tx) {
-				if err := store.LockOwner(ctx, holder, store.IssueOwner(seedLockIssue)); err != nil {
-					t.Fatalf("hold the issue's owner lock: %v", err)
-				}
-			}},
-			{"the issue's owner row", func(t *testing.T, holder pgx.Tx) {
-				var open bool
-				if err := holder.QueryRow(ctx,
-					`select closed_at is null from issues where key = $1 for no key update`, seedLockIssue).Scan(&open); err != nil {
-					t.Fatalf("hold the issue's row: %v", err)
-				}
-			}},
-		} {
-			index := f.nextLiveDocument()
-			holder, release := beginSeedLockHolder(t, f.database)
-			held.hold(t, holder)
-			pid, done := f.startLiveDocument(t, index)
-			f.requireUnblocked(t, holder, pid, done, held.name,
-				"the seed's document write takes no owner lock or row; one that took it after its document's node took the owner out of the order")
-			release()
-			f.requireLiveDocumentWritten(t, index)
+	// The step table below holds the owner lock and finds no later write before it; this holds the
+	// issue's row, which the upload takes only in its event's append, after its block index.
+	t.Run("the upload takes its issue's row at its event's append", func(t *testing.T) {
+		index := f.nextLiveDocument()
+		holder, release := beginSeedLockHolder(t, f.database)
+		var open bool
+		if err := holder.QueryRow(ctx,
+			`select closed_at is null from issues where key = $1 for no key update`, seedLockIssue).Scan(&open); err != nil {
+			t.Fatalf("hold the issue's row: %v", err)
 		}
+		pid, done := f.startLiveDocument(t, index)
+		f.waitForHolder(t, []pgx.Tx{holder}, pid, done, "the issue's owner row")
+		if locked := seedLockWrites(t, f.database, pid); !slices.Contains(locked, "document_blocks") || slices.Contains(locked, "graph_tuples") {
+			t.Errorf("the upload waiting for its owner row holds %v: want its block index written but no caused tuples before its event", locked)
+		}
+		release()
+		requireSeedLockCommitted(t, done)
+		f.requireLiveDocumentWritten(t, index)
 	})
 
 	holdTable := func(table string) func(*testing.T, pgx.Tx, int) {
@@ -111,21 +95,6 @@ func TestTheSeedsLiveDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 			if _, err := holder.Exec(ctx, "lock table "+table+" in share mode"); err != nil {
 				t.Fatalf("hold the writes of %s: %v", table, err)
 			}
-		}
-	}
-	holdIndexTuple := func(t *testing.T, holder pgx.Tx, _ int) {
-		t.Helper()
-		var next int64
-		if err := holder.QueryRow(ctx, `
-			select coalesce(pg_sequence_last_value(pg_get_serial_sequence('graph_tuples', 'seq')::regclass), 0) + 1
-		`).Scan(&next); err != nil {
-			t.Fatalf("read the next seq of graph_tuples: %v", err)
-		}
-		if _, err := holder.Exec(ctx, `
-			insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			values ($1, 'held', 'held', 'held', 'held', 'held', $2, $3::jsonb, 0, true)
-		`, next+ahead, baseTime, seedActor); err != nil {
-			t.Fatalf("hold the seq of the block index's first tuple: %v", err)
 		}
 	}
 	type liveStep struct {
@@ -177,8 +146,12 @@ func TestTheSeedsLiveDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 		}
 	}
 	waitsAtEachStep("the write", []liveStep{
+		{"the issue's owner lock", "", lockstep.OwnerLockStatement, func(t *testing.T, holder pgx.Tx, _ int) {
+			if err := store.LockOwner(ctx, holder, store.IssueOwner(seedLockIssue)); err != nil {
+				t.Fatalf("hold the issue's owner lock: %v", err)
+			}
+		}},
 		{"the document's node", "graph_nodes", seedNodeWrite, holdTable("graph_nodes")},
-		{"the document's tuples", "graph_tuples", seedTupleAppend, holdTable("graph_tuples")},
 		{"the document's row", "artifacts", "insert into artifacts (", holdTable("artifacts")},
 		{"the document's stored state", "doc_updates", "with appended as ( insert into doc_updates", holdTable("doc_updates")},
 		// The version's insert, whose trigger writes the fence row (document_block_versions_owe).
@@ -188,8 +161,91 @@ func TestTheSeedsLiveDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 		// The live queue is also locked by refs_forms_owed's relay trigger in the preceding
 		// statement. The bootstrap queue is touched only by the decisions-forms settlement itself.
 		{"the decisions-forms settlement", "refs_decisions_forms_seed_owed", "with seed as (delete from refs_decisions_forms_seed_owed", holdTable("refs_decisions_forms_seed_owed")},
-		{"the tuple append", "graph_tuples", seedTupleAppend, holdIndexTuple},
+		{"the document's artifact.created", "events", "with appended as ( insert into events", holdTable("events")},
+		{"the tuple append", "graph_tuples", seedTupleAppend, holdTable("graph_tuples")},
 	}, func(*testing.T) int { return f.nextLiveDocument() }, f.requireLiveDocumentWritten)
+
+	// A role document keeps the seed's own path. Its first write, which nothing holds, tells the
+	// tuples it appends before the block index's: its document node's base attributes, and
+	// whatever else the document service states ahead of the index in its write phase.
+	warmRole := f.nextLiveRoleDocument(t)
+	before := f.lastTupleSeq(t)
+	if err := f.run.writeLiveSpec(ctx, warmRole); err != nil {
+		t.Fatalf("write a role document nothing holds: %v", err)
+	}
+	var first int64
+	if err := f.database.Pool.QueryRow(ctx, `
+		select coalesce(min(seq), 0) from graph_tuples where seq > $1 and from_kind = $2 and from_id like $3 || '#%'
+	`, before, refs.BlockNodeKind, f.run.plan.documents[warmRole].RefKey).Scan(&first); err != nil {
+		t.Fatalf("read the seq of the block index's first tuple: %v", err)
+	}
+	if first == 0 {
+		t.Fatal("the role document's write that nothing holds appended no tuple of its document's blocks")
+	}
+	ahead := first - before - 1
+	roleWritten := func(t *testing.T, index int) {
+		t.Helper()
+		f.requireLiveDocumentWritten(t, index)
+		f.requireLiveDocumentAtTheSentinel(t, index)
+	}
+	roleWritten(t, warmRole)
+
+	t.Run("the role document's write takes no owner lock and no owner row", func(t *testing.T) {
+		for _, held := range []struct {
+			name string
+			hold func(t *testing.T, holder pgx.Tx, issue string)
+		}{
+			{"the issue's owner lock", func(t *testing.T, holder pgx.Tx, issue string) {
+				if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
+					t.Fatalf("hold the issue's owner lock: %v", err)
+				}
+			}},
+			{"the issue's owner row", func(t *testing.T, holder pgx.Tx, issue string) {
+				var open bool
+				if err := holder.QueryRow(ctx,
+					`select closed_at is null from issues where key = $1 for no key update`, issue).Scan(&open); err != nil {
+					t.Fatalf("hold the issue's row: %v", err)
+				}
+			}},
+		} {
+			index := f.nextLiveRoleDocument(t)
+			holder, release := beginSeedLockHolder(t, f.database)
+			held.hold(t, holder, f.run.plan.issues[f.run.plan.documents[index].Issue].Key)
+			pid, done := f.startLiveDocument(t, index)
+			f.requireUnblocked(t, holder, pid, done, held.name,
+				"the seed's role document write takes no owner lock or row; one that took it after its document's node took the owner out of the order")
+			release()
+			roleWritten(t, index)
+		}
+	})
+
+	holdIndexTuple := func(t *testing.T, holder pgx.Tx, _ int) {
+		t.Helper()
+		var next int64
+		if err := holder.QueryRow(ctx, `
+			select coalesce(pg_sequence_last_value(pg_get_serial_sequence('graph_tuples', 'seq')::regclass), 0) + 1
+		`).Scan(&next); err != nil {
+			t.Fatalf("read the next seq of graph_tuples: %v", err)
+		}
+		if _, err := holder.Exec(ctx, `
+			insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ($1, 'held', 'held', 'held', 'held', 'held', $2, $3::jsonb, 0, true)
+		`, next+ahead, baseTime, seedActor); err != nil {
+			t.Fatalf("hold the seq of the block index's first tuple: %v", err)
+		}
+	}
+	waitsAtEachStep("the role document's write", []liveStep{
+		{"the document's node", "graph_nodes", seedNodeWrite, holdTable("graph_nodes")},
+		{"the document's tuples", "graph_tuples", seedTupleAppend, holdTable("graph_tuples")},
+		{"the document's row", "artifacts", "insert into artifacts (", holdTable("artifacts")},
+		{"the document's stored state", "doc_updates", "with appended as ( insert into doc_updates", holdTable("doc_updates")},
+		// The version's insert, whose trigger writes the fence row (document_block_versions_owe).
+		{"the revision fence", "document_block_versions", "with head as (", holdTable("document_block_versions")},
+		{"the block nodes", "graph_nodes", seedNodeWrite, f.holdLiveBlockNode},
+		{"the block rows", "document_blocks", "insert into document_blocks (", holdTable("document_blocks")},
+		{"the decisions-forms settlement", "refs_decisions_forms_seed_owed", "with seed as (delete from refs_decisions_forms_seed_owed", holdTable("refs_decisions_forms_seed_owed")},
+		{"the tuple append", "graph_tuples", seedTupleAppend, holdIndexTuple},
+	}, f.nextLiveRoleDocument, roleWritten)
 
 	warmSpec := f.nextLiveSpec(t)
 	if err := f.run.writeLiveSpec(ctx, warmSpec); err != nil {
@@ -435,6 +491,31 @@ func (f *seedLockFixture) nextLiveSpec(t *testing.T) int {
 	return index
 }
 
+// nextLiveRoleDocument plans one more issue of the fixture's project, written as a row of its own,
+// and that issue's Verification document, at the role's slug and name as a shape plans a copy's
+// (model.RoleDocumentSlugs, copyDocumentName), holding nextLiveDocument's requirement block, which
+// writeLiveSpec writes on the seed's own path (createLiveDocument). An issue holds one document of
+// each role, so each role document is of an issue of its own. It answers the document's index in
+// the plan.
+func (f *seedLockFixture) nextLiveRoleDocument(t *testing.T) int {
+	t.Helper()
+	number := len(f.run.plan.issues) + 1
+	key := fmt.Sprintf("%s-%d", seedLockProject, number)
+	if _, err := f.database.Pool.Exec(context.Background(), `
+		insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
+		values ($1, $2, $3, $4, $5::jsonb, $6, $7, $7)
+	`, key, seedLockProject, number, "The seed's Verification document of "+key, seedActor, fmt.Sprintf("n%d", number), baseTime); err != nil {
+		t.Fatalf("create the issue %s: %v", key, err)
+	}
+	f.run.plan.issues = append(f.run.plan.issues, issuePlan{Key: key, Project: 0, Number: number, CreatedAt: baseTime, Primary: -1})
+	index := f.nextLiveDocument()
+	document := &f.run.plan.documents[index]
+	slug := model.RoleDocumentSlugs[model.ArtifactRoleVerification]
+	document.Issue, document.Slug, document.RefKey = len(f.run.plan.issues)-1, slug, key+"/"+slug
+	document.LiveSpec.Name, document.LiveSpec.Role = "verification.md", model.ArtifactRoleVerification
+	return index
+}
+
 // requireLiveSpecCreated holds a spec's write to the create it is (createLiveDocument): its issue
 // holds one issue.created, the issue's first event (seq 1), naming the spec as the issue's primary
 // document and dated at the spec's version 1; the spec's node and each of its blocks' is there;
@@ -465,6 +546,33 @@ func (f *seedLockFixture) requireLiveSpecCreated(t *testing.T, index int) {
 	if created != 1 || first != 1 || nodes != spec.LiveSpec.Blocks+1 || uncaused != 0 {
 		t.Errorf("the create of %s left %s with %d issue.created events, %d of seq 1 naming the spec and dated at its version 1, %d nodes of the spec and its blocks and %d of those nodes and their tuples not caused by that event; want 1, 1, %d and 0",
 			spec.RefKey, key, created, first, nodes, uncaused, spec.LiveSpec.Blocks+1)
+	}
+}
+
+// requireLiveDocumentAtTheSentinel holds a write on the seed's own path, a role document's, to
+// what that path states (createLiveDocument): the document's node and each of its blocks' is
+// there, every one of those nodes and every tuple stated of them carries the sentinel
+// (graphstore.NoEvent) as its cause, and no artifact.created names the document.
+func (f *seedLockFixture) requireLiveDocumentAtTheSentinel(t *testing.T, index int) {
+	t.Helper()
+	document := f.run.plan.documents[index]
+	var nodes, caused, created int
+	if err := f.database.Pool.QueryRow(context.Background(), `
+		with stated as (
+		       select source_event from graph_nodes
+		       where (kind = $2 and id = $1) or (kind = $3 and id like $1 || '#%')
+		       union all
+		       select source_event from graph_tuples
+		       where (from_kind = $2 and from_id = $1) or (from_kind = $3 and from_id like $1 || '#%'))
+		select (select count(*) from graph_nodes where (kind = $2 and id = $1) or (kind = $3 and id like $1 || '#%')),
+		       (select count(*) from stated where source_event <> $4),
+		       (select count(*) from events where type = 'artifact.created' and payload->'artifact'->>'id' = $5)
+	`, document.RefKey, graphstore.KindArtifact, refs.BlockNodeKind, graphstore.NoEvent, document.ID).Scan(&nodes, &caused, &created); err != nil {
+		t.Fatalf("read back the causes of %s: %v", document.RefKey, err)
+	}
+	if nodes != document.LiveSpec.Blocks+1 || caused != 0 || created != 0 {
+		t.Errorf("the write of %s left %d nodes of the document and its blocks, %d of those nodes and their tuples caused by something other than the sentinel and %d artifact.created events naming it; want %d, 0 and 0",
+			document.RefKey, nodes, caused, created, document.LiveSpec.Blocks+1)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -280,12 +281,18 @@ func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 	return r.createLiveDocument(ctx, index, r.plan.documents[index].LiveSpec.Markdown)
 }
 
-// createLiveDocument writes document index new, holding markdown, in a transaction of its own,
-// through the run's document service as an issue's create writes a spec and an upload a new
-// document: the artifact's node and row, under the document's name and with the role it plays,
-// then the service's ledger joined to the transaction, which seeds the text, queues its first
-// version, records its task progress, indexes its references and commits the transaction once the
-// block index's queued writes land.
+// createLiveDocument writes document index new, holding markdown, in a transaction of its own, by
+// one of three paths. On each the document service seeds the text, queues version 1, records task
+// progress and indexes the references, and its ledger commits the queued writes together. None
+// arms the document's settlement: the seed settles each document it writes here itself, once
+// every update it plans for that document is stored (writeLiveDocuments and growAndSettle, through
+// settleShapeDocuments).
+//
+// A removable document (an issue's, not primary, with no role) is an upload: it goes through the
+// upload's own writer, api.CreateIssueDocument, under the issue's owner lock, with the plan's id
+// and slug, and the artifact.created that writer appends causes both its node's and its block
+// index's statements. The upload route schedules the document's settlement once that writer
+// returns; the seed does not, so no settlement reads a document it is still growing.
 //
 // A primary document of an issue is its spec, a live subject issue's, and its transaction is the
 // issue's create (api's createIssueFrom), of an issue whose row the seed has written already
@@ -299,9 +306,12 @@ func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 // with that event (refs.QueueStamp); and what the node write and the block index stated, under it
 // (graphstore.QueueCaused). The event's payload is the issue as its create left it, which the
 // issue events step kept (liveCreated), naming the spec as the issue's primary document and the
-// references its index moved, and its actor is the issue's author, the row's created_by. Other
-// documents keep the seed's non-primary path: no owner lock or event, with their node and what
-// their index stated carrying the sentinel.
+// references its index moved, and its actor is the issue's author, the row's created_by.
+//
+// A role document (the issue's Verification document or plan) and a document no issue owns keep
+// the seed's own path: no owner lock and no event, the document's node (graphstore.Write) and then
+// its row before the document service's work, and what the block index stated appended at the
+// sentinel once the ledger's write phase has landed (graphstore.Caused).
 func (r *seedRun) createLiveDocument(ctx context.Context, index int, markdown string) error {
 	document := r.plan.documents[index]
 	live := document.LiveSpec
@@ -320,16 +330,35 @@ func (r *seedRun) createLiveDocument(ctx context.Context, index int, markdown st
 		}
 	}
 	projectKey := r.plan.projects[document.Project].Key
-	created := r.plan.rowTime(index, len(r.plan.documents))
-	actorJSON, err := r.actorJSON(live.Actor)
-	if err != nil {
-		return fmt.Errorf("the document's author: %w", err)
-	}
 	tx, err := r.database.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if issueKey != nil && !document.Primary && live.Role == "" {
+		if err := store.LockOwners(ctx, tx, store.IssueOwner(owner)); err != nil {
+			return fmt.Errorf("lock the issue: %w", err)
+		}
+		documentCtx, ledger := r.documents.Join(ctx, tx)
+		defer ledger.Discard()
+		// The plan supplies the same slug field the upload fills with nextArtifactSlug, and
+		// fixes the id before the other rows that name this document are drawn. The author is
+		// shapeReaderActor (alice), never a roster session, so the database-clock create cannot
+		// add to the census's day_events even if the seed runs during that day.
+		// The writer commits and arms no settlement; the seed settles the document itself.
+		if _, _, _, err := api.CreateIssueDocument(documentCtx, r.documents, r.broker, ledger, docs.NewArtifact{
+			ID: document.ID, IssueKey: issueKey, Project: &projectKey, RefPrefix: owner,
+			Slug: document.Slug, Name: live.Name, CreatedBy: live.Actor,
+		}, markdown, nil, api.IssueDocumentUploadHooks{}); err != nil {
+			return fmt.Errorf("create the document through the upload's writer: %w", err)
+		}
+		return nil
+	}
+	created := r.plan.rowTime(index, len(r.plan.documents))
+	actorJSON, err := r.actorJSON(live.Actor)
+	if err != nil {
+		return fmt.Errorf("the document's author: %w", err)
+	}
 	node := graphstore.ArtifactNode(graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug), projectKey, "", live.Actor, created)
 	var nodeWrite graphstore.Uncaused
 	if creates {

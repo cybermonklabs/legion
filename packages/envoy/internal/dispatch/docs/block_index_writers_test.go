@@ -640,6 +640,15 @@ var indexPasses = map[string]string{
 	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
 	"docs/block_index.go#indexOwedDocument":         "the facts the tick's index pass stated and the event that recorded the version",
+	// A new issue document's create, which the upload route and the seed's removable documents
+	// share: the document's node write and what its index pass stated, both caused by the
+	// artifact.created it appends after them (graphstore.QueueCaused).
+	"api/new_issue_document.go#CreateIssueDocument": "the facts the new document's node write and index pass stated, and the artifact.created event it appended",
+	// The seed's write of a --counts shape's subject issues' documents (createLiveDocument), a
+	// removable one's through CreateIssueDocument above: a spec's node write and index pass, caused
+	// by the issue.created its create appends after them, and a role document's node and index
+	// pass, or those of a document no issue owns, at the sentinel, each drawn from the plan.
+	"cmd/dispatch-seed/write_docs.go#createLiveDocument": "the seed's own plan, and the facts its document's node write and index pass stated, under its spec's issue.created or at the sentinel",
 	// The seed's comments: their nodes, their author's person node and each comment's
 	// authored_by tuple, all drawn from the plan before any row is written (commentStoreWrite).
 	"cmd/dispatch-seed/write_items.go#writeComments": "the seed's own plan",
@@ -651,6 +660,12 @@ var indexPasses = map[string]string{
 	// The seed's asks: the session node of each follower the batch copies, drawn from the plan.
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "the seed's own plan",
 	"docs/block_index.go#stampVersionEvent":               "the event that recorded the version",
+	// A --counts shape's copies' files, each one's node, in its project, drawn from the plan before
+	// the batch writes its rows (writeShapeFiles); and the seed's answer to a question block's ask,
+	// what the ask's one answer writer stated (asks.Settled.Queue), caused by the ask.answered it
+	// appends (answerQuestion).
+	"cmd/dispatch-seed/write_shape_parts.go#writeShapeFiles": "the seed's own plan",
+	"cmd/dispatch-seed/write_shape_parts.go#answerQuestion":  "the ask the seed answers, read under its owner's lock, the facts its answer stated and the ask.answered event it appended",
 	// The backfill of the rows written before the store existed. Each pass reads the rows of
 	// its own kind and nothing else: a row's own content - its time, its author, the
 	// document it is in, its own source_seq - is what it writes into the store, and the

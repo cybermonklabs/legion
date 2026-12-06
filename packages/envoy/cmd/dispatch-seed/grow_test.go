@@ -11,14 +11,19 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/encoding"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // editingRoomSpan is the versions a grown document's editing-room updates were stored at, the
@@ -129,6 +134,79 @@ func TestCountsGrowsADocumentPastTheNewDocumentLimit(t *testing.T) {
 		requireGrownDocumentCompacted(t, attempt+1, each.database, each.document)
 	}
 	assertSameShapeRows(t, grows[0].database, grows[1].database, nil, nil)
+}
+
+// TestTheSeedAloneSettlesTheRemovableDocumentItGrows holds the settlement of a removable document
+// the seed grows (growAndSettle) to the seed's own step. The upload's shared writer
+// (api.CreateIssueDocument) arms no settlement of the document it creates: the upload route
+// schedules one once that writer returns, and the seed settles the document once every
+// editing-room update it plans for it is stored (settleShapeDocuments), so no settlement reads the
+// document half grown, however long its updates take to store.
+//
+// The row runs growAndSettle's three steps on the seed's own writers, over the real document
+// service and the test's Postgres, the service's timers on a fake clock at production's settle
+// delay (docs.DefaultSettle, since Deps.Settle is left zero). It makes copy document 1 new with
+// its first paragraph (createLiveDocument), stores the other two as an editing-room update
+// (appendEditingRoomUpdates), and moves the fake past the settle delay, which fires every
+// settlement a write armed for then and returns once each has run. The document must still hold
+// its one version and owe its settlement. The seed's settlement must then write version 2, the
+// whole planned text. A shared writer that armed the settlement itself fails the row at the move:
+// that settlement writes version 2 before the seed settles.
+func TestTheSeedAloneSettlesTheRemovableDocumentItGrows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newSeedLockFixture(t)
+	settles := clocktest.New(time.Now())
+	f.run.broker = events.NewBroker()
+	f.run.documents = docs.New(docs.Deps{Store: f.database, Events: f.run.broker, Origins: seedOrigins, Clock: settles})
+	f.run.editingRoom = docs.NewPgVersioned(f.database)
+	// Shutdown's drain budget runs on the fake, which nothing moves at the cleanup, so the shared
+	// wait is its one bound there.
+	t.Cleanup(func() {
+		if err := docstest.Shutdown(t, testwait.Context(t), f.run.documents); err != nil {
+			t.Errorf("shut the document service down: %v", err)
+		}
+	})
+	const number, blocks, made = 1, 3, 1
+	index := f.nextCopyDocument(number, blocks)
+	document := f.run.plan.documents[index]
+	stored := func(t *testing.T) (newest int, markdown string, owed bool) {
+		t.Helper()
+		if err := f.database.Pool.QueryRow(ctx, `
+			select coalesce(max(number), 0),
+			       coalesce((select markdown from artifact_versions where artifact_id = $1::uuid order by number desc limit 1), ''),
+			       exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)
+			from artifact_versions where artifact_id = $1::uuid
+		`, document.ID).Scan(&newest, &markdown, &owed); err != nil {
+			t.Fatalf("read the newest version of %s and whether it owes a settlement: %v", document.RefKey, err)
+		}
+		return newest, markdown, owed
+	}
+
+	if err := f.run.createLiveDocument(ctx, index, copyDocumentMarkdown(number, made)); err != nil {
+		t.Fatalf("make %s new with %d of its %d paragraphs: %v", document.RefKey, made, blocks, err)
+	}
+	grown, err := f.run.appendEditingRoomUpdates(ctx, index, made)
+	if err != nil {
+		t.Fatalf("store the rest of %s as editing-room updates: %v", document.RefKey, err)
+	}
+	if grown.Updates == 0 {
+		t.Fatalf("%s stored no editing-room update of its paragraphs %d to %d", document.RefKey, made+1, blocks)
+	}
+	t.Logf("the fake holds %v armed before it moves past the settle delay, %s", settles.Armed(), docs.DefaultSettle)
+	settles.Advance(docs.DefaultSettle + time.Nanosecond)
+	if newest, _, owed := stored(t); newest != 1 || !owed {
+		t.Fatalf("once the fake moved past the settle delay (%s), before the seed settled it, %s stands at version %d and owes a settlement: %v; want version 1, owing the settlement only the seed runs once every update is stored",
+			docs.DefaultSettle, document.RefKey, newest, owed)
+	}
+
+	if err := f.run.settleShapeDocuments(ctx, settleBound(blocks), document.ID); err != nil {
+		t.Fatalf("the seed's settlement of %s: %v", document.RefKey, err)
+	}
+	if newest, markdown, owed := stored(t); newest != 2 || markdown != document.LiveSpec.Markdown || owed {
+		t.Errorf("the seed's settlement left %s at version %d holding %q, owing a settlement: %v; want version 2 holding its whole planned text %q, owing none",
+			document.RefKey, newest, markdown, owed, document.LiveSpec.Markdown)
+	}
 }
 
 // requireGrownDocumentCompacted holds database, once its compaction ran, to no row of
