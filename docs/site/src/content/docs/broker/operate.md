@@ -293,9 +293,10 @@ replica's last list with no call, whatever that list's age. A secret made since 
 the next successful reload, not its first request. Failed reloads keep the last good policy
 and report `agent secret policy load failed; previous policy kept`. Failed List refreshes back off
 for one minute, then two, four and at most five minutes on consecutive service failures. Each
-delay starts when the failed call started, not when it returned, so call latency cannot skip
-the next five-minute reload tick. A successful refresh resets the delay to one minute for the
-next failure. Value reads past six minutes fail during that backoff rather than serve an older
+delay starts when the refresh starts, before its Postgres budget transaction and service
+calls, so neither can push the retry past the next five-minute reload tick. A successful
+refresh resets the delay to one minute for the next failure. Value reads past six minutes
+fail during that backoff rather than serve an older
 kept value. A Postgres count failure does not start that service backoff. The reread
 `agent-secrets secret` asks for after a write asks the vault, subject to the reread budget below.
 Revoking a leaked secret on this store, by archiving or deleting its item, works like this.

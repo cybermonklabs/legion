@@ -120,3 +120,38 @@ func TestSlowListFailuresDoNotSkipTheNextReloadTick(t *testing.T) {
 		})
 	}
 }
+
+type delayedBudget struct {
+	clock *clocktest.Fake
+	delay time.Duration
+}
+
+func (b delayedBudget) Spend(context.Context, onepassword.Spending, int) (bool, error) {
+	b.clock.Advance(b.delay)
+	return true, nil
+}
+
+func TestBudgetAndListLatencyDoNotSkipTheNextReloadTick(t *testing.T) {
+	for _, delay := range []time.Duration{0, 5 * time.Millisecond} {
+		t.Run(fmt.Sprintf("spend_%s", delay), func(t *testing.T) {
+			clock := clocktest.New(time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC))
+			fake := &onepasswordtest.Fake{Now: clock.Now}
+			fake.Hold(onepassword.Item{Title: testPrefix + "a-key", Credential: "v", Cipher: owned()})
+			client := &listRefusals{Client: fake, clock: clock, left: 100, delay: time.Second}
+			s := onepassword.New(client, testVault, delayedBudget{clock: clock, delay: delay}, clock.Now)
+			start := clock.Now()
+			var calls []int
+			for tick := range 8 {
+				clock.Set(start.Add(time.Duration(tick) * 5 * time.Minute))
+				if _, err := s.List(context.Background(), testPrefix, secretstore.ReadOptions{}); err == nil {
+					t.Fatal("a refused List returned no error")
+				}
+				calls = append(calls, client.calls)
+				if client.calls != tick+1 {
+					t.Errorf("tick %d made %d calls, want %d", tick+1, client.calls, tick+1)
+				}
+			}
+			t.Logf("spend=%s, List=1s; calls after each five-minute tick=%v", delay, calls)
+		})
+	}
+}

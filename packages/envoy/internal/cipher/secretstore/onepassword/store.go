@@ -141,23 +141,23 @@ func (s *Store) spend(ctx context.Context, call Spending, n int) (held bool, err
 // spends each of the two calls as call before it makes it, and answers held, changing nothing,
 // where the budget holds either. The caller holds s.refreshing.
 func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, kept Item, held bool) bool) (held bool, err error) {
-	if s.now().Before(s.retryListAt) {
+	started := s.now()
+	if started.Before(s.retryListAt) {
 		return false, s.listErr
 	}
 	// Only a failed service call starts the backoff, never a Postgres count failure
-	// or a hold. Count from the call's start so its latency cannot skip the next tick.
+	// or a hold. Count from the refresh's start, before spending, so neither the
+	// budget transaction nor the service call can push it past the next tick.
 	var serviceErr error
-	var serviceAt time.Time
 	defer func() {
 		if serviceErr != nil && !errors.Is(serviceErr, context.Canceled) {
 			s.listBackoff = min(max(2*s.listBackoff, time.Minute), 5*time.Minute)
-			s.retryListAt, s.listErr = serviceAt.Add(s.listBackoff), serviceErr
+			s.retryListAt, s.listErr = started.Add(s.listBackoff), serviceErr
 		}
 	}()
 	if held, err := s.spend(ctx, call, ListRequests); held || err != nil {
 		return held, err
 	}
-	serviceAt = s.now()
 	overviews, err := s.client.List(ctx)
 	if err != nil {
 		serviceErr = failure("list 1Password vault "+s.vault, err)
@@ -177,7 +177,6 @@ func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, k
 		if held, err := s.spend(ctx, call, GetRequests(len(ids))); held || err != nil {
 			return held, err
 		}
-		serviceAt = s.now()
 		items, err = s.client.Get(ctx, ids...)
 		if errors.Is(err, secretstore.ErrNotFound) {
 			return false, fmt.Errorf("an item of 1Password vault %s was deleted between its List and its read; a later read will retry the vault List", s.vault)
