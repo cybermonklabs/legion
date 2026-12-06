@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -98,15 +97,21 @@ type RequestTake struct {
 	t *taking
 }
 
-// TakeAdopted is the working copy's adoption a take made outside the machine's lock (Machine.Take),
-// posted back with its outcome: Err nil for an adoption the shim made, and the failure otherwise.
-// Number and Generation are the task and the launch the adoption was made for, so an adoption
-// that outlived either answers the take refused rather than accepting a task the claim no longer
-// holds that way.
+// TakeAdopted is what a take made of the working copy outside the machine's lock (Machine.Take),
+// posted back with its outcome: the start of the working copy at the issue's branch the task owed
+// (Delivery.StartAt) and the adoption, in that order (prepareWorkingCopy). Err is nil where each
+// step the take made went through, and the first failure otherwise. Number and Generation are the
+// task and the launch the adoption was made for, so an adoption that outlived either answers the
+// take refused rather than accepting a task the claim no longer holds that way.
+//
+// Started is what the runtime answered when this take started the working copy at the issue's
+// branch, nil for a take that started nothing; the take's row keeps it on the pending delivery
+// (keepTakeStarted), whatever the take is answered, since the working copy moved.
 type TakeAdopted struct {
 	Claim      claim.Token
 	Generation uint64
 	Number     uint64
+	Started    *runtime.StartedAt
 	Err        error
 	// t is the take the adoption was made for, which its rows answer (taking).
 	t *taking
@@ -156,7 +161,10 @@ const (
 	// is paused no task is taken by any role but the controller.
 	HoldProjectPaused = "project-paused"
 	// HoldAdoption is a working copy the shim did not adopt, or a role identity the daemon could
-	// not mint for it (adopt).
+	// not mint for it (adopt). It is also a start of the working copy at the issue's branch that
+	// did not go through (Delivery.StartAt): one the shim refused or the transport lost, or one
+	// whose issue mark the daemon's store could not read before it or write after it
+	// (branchStarted, markBranchStarted).
 	HoldAdoption = "adoption"
 	// HoldNotOwed is a number the claim's record does not owe it: it records nothing.
 	HoldNotOwed = "not-owed"
@@ -231,11 +239,11 @@ const (
 )
 
 // taking is a take being answered (Machine.Take): the request, what the take's rows decided of it
-// — the answer, or the adoption of the working copy the answer waits on — and the failure its
-// decision ended in. The take's two events carry it (RequestTake.t, TakeAdopted.t), so a row
-// writes what it decided on the take it decides, and Machine.Take returns it from there. done
-// closes when the answer is in, so a second take of the same claim that arrives meanwhile waits
-// for it and gets the same answer.
+// — the answer, or the start and the adoption of the working copy the answer waits on — and the
+// failure its decision ended in. The take's two events carry it (RequestTake.t, TakeAdopted.t), so
+// a row writes what it decided on the take it decides, and Machine.Take returns it from there.
+// done closes when the answer is in, so a second take of the same claim that arrives meanwhile
+// waits for it and gets the same answer.
 type taking struct {
 	request RequestTake
 	answer  TakeAnswer
@@ -244,34 +252,43 @@ type taking struct {
 	done    chan struct{}
 }
 
-// adoption is the working copy's adoption a take makes before it is answered, captured under the
-// machine's lock so the adoption acts on the claim the holds were decided against.
+// adoption is what a take makes of the working copy before it is answered (prepareWorkingCopy):
+// the start of it at the issue's branch the task owes (Delivery.StartAt), the issue's mark of that
+// start, and the adoption, captured under the machine's lock so each acts on the claim the holds
+// were decided against.
 type adoption struct {
-	number     uint64
+	// d is the pending delivery as the holds were decided against: its number, its start at the
+	// issue's branch, and its task branch (Delivery.Branch), where "" adopts the issue's own
+	// working copy.
+	d          Delivery
 	generation uint64
-	delivery   string
-	phase      phase.Phase
 	token      claim.Token
 	issue      string
 	role       claim.Role
 	loc        *runtime.Locator
-	// branch is the delivery's task branch (Delivery.Branch): "" adopts the issue's own working copy.
-	branch string
+	// adopts is whether the take hands the working copy the role's App identity (adopts). A task
+	// that adopts nothing still comes here where it starts the working copy at its issue's branch,
+	// or writes the issue's mark of a start it ran at an earlier take.
+	adopts bool
+	// holder is the claim the hooks of the issue's mark are asked with (Deps.BranchStarted,
+	// Deps.MarkBranchStarted), as startSend takes it; only a task with a start sets it.
+	holder Claim
 }
 
 // Take answers a take of the claim's task. The answer comes from the record and is applied in
-// the same decision (take), save for the one part that is no decision of the machine's own: the
-// adoption of the working copy a phase task makes for its role. That runs with the machine's lock
-// let go, because a shim's adoption can take seconds or its whole command timeout, and every other
-// event of the claim would wait behind it. Its outcome comes back as an event of its own
-// (TakeAdopted), where the generation and the number are fenced again and the take is accepted or
-// refused. Every take returns an answer with an outcome, an error, or both where the decision
-// failed after its answer (answerTake).
+// the same decision (take), save for the one part that is no decision of the machine's own: what
+// the take makes of the working copy, a start of it at the issue's branch that a task of a next
+// change owes and the adoption a phase task makes for its role (prepareWorkingCopy). That runs
+// with the machine's lock let go, because a shim's start or adoption can take seconds or its whole
+// command timeout, and every other event of the claim would wait behind it. Its outcome comes back
+// as an event of its own (TakeAdopted), where the generation and the number are fenced again and
+// the take is accepted or refused. Every take returns an answer with an outcome, an error, or both
+// where the decision failed after its answer (answerTake).
 //
-// The issue's roles share one working copy, so a take that adopts holds the issue's lock from the
-// in-turn check to its answer (Deps.LockIssue): two roles cannot both pass the check and both
-// adopt. The lock is taken before the machine's own, and never the other way round, so no machine
-// waits on an issue while holding its claim.
+// The issue's roles share one working copy, so a take that starts or adopts it holds the issue's
+// lock from the in-turn check to its answer (Deps.LockIssue): two roles cannot both pass the check
+// and both move it. The lock is taken before the machine's own, and never the other way round, so
+// no machine waits on an issue while holding its claim.
 //
 // A second take of this claim that arrives while one is being answered waits for that answer.
 // One of the same number, epoch and revision from the same process — a worker sending again a
@@ -331,13 +348,14 @@ func sameTake(a, b RequestTake) bool {
 		a.Generation == b.Generation && a.Session == b.Session
 }
 
-// answerTake decides the take, makes the adoption it waits on, and leaves its answer in t. A
-// decision that fails after the take was answered leaves that answer beside its error: the
-// worker's take was answered, and the failure is the rest of the decision's — a retirement the
-// refused adoption's charge made that the tree lifecycle refused, a claim write the store did not
-// take. That failure is logged here, since the caller answers the worker and has nothing of its
-// own to do with it. One that fails before any answer leaves none, and leaves the take refused at
-// its revision, so the value is written again for the worker to ask at (undecided).
+// answerTake decides the take, makes the start and the adoption of the working copy it waits on,
+// and leaves its answer in t. A decision that fails after the take was answered leaves that answer
+// beside its error: the worker's take was answered, and the failure is the rest of the decision's
+// — a retirement the refused adoption's charge made that the tree lifecycle refused, a claim write
+// the store did not take. That failure is logged here, since the caller answers the worker and has
+// nothing of its own to do with it. One that fails before any answer leaves none, and leaves the
+// take refused at its revision, so the value is written again for the worker to ask at
+// (undecided).
 //
 // Every take ends in an answer or in an error. Each row of the take's two events answers it,
 // sends it to its adoption, or fails (take, takeInTurn, takeNotReady, adopted, adoptedTooLate),
@@ -346,10 +364,11 @@ func sameTake(a, b RequestTake) bool {
 func (m *Machine) answerTake(ctx context.Context, t *taking) error {
 	err := m.Handle(ctx, t.request)
 	if a := t.adopt; err == nil && a != nil {
-		adoptErr := m.adoptTake(ctx, *a)
+		started, adoptErr := m.prepareWorkingCopy(ctx, *a)
 		// The answer is the claim's whatever became of ctx: a caller that hung up still leaves the
 		// adoption's outcome to record.
-		err = m.Handle(context.WithoutCancel(ctx), TakeAdopted{Claim: a.token, Generation: a.generation, Number: a.number, Err: adoptErr, t: t})
+		err = m.Handle(context.WithoutCancel(ctx), TakeAdopted{Claim: a.token, Generation: a.generation, Number: a.d.Number,
+			Started: started, Err: adoptErr, t: t})
 	}
 	if err != nil && t.answer.Outcome != "" {
 		m.log.Warn("supervise: the decision a take was answered in failed after its answer",
@@ -460,8 +479,8 @@ func (c *Claim) recordTake(take RequestTake, state TakeState) bool {
 
 // take is a take reaching a claim that is ready or idle, the one state a worker asks from. It
 // runs the holds, the three drops and the root's narrowing, in that order (takeable), and then the
-// adoption of the working copy, which goes back to Machine.Take to make; a take that adopts
-// nothing is accepted here.
+// start and the adoption of the working copy, which go back to Machine.Take to make; a take that
+// neither starts nor adopts it is accepted here.
 //
 // Four takes are answered before any of that, from the record alone. A number the claim's record
 // does not owe it — no task pending, another one pending — is refused not-owed and records
@@ -504,11 +523,18 @@ func (m *Machine) answeredFromRecord(request RequestTake) bool {
 }
 
 // takePending decides a take of the pending task, which no take has been accepted for: a hold or
-// a drop answers it here, an adoption sends it back to Machine.Take, and anything else accepts
-// it. Its contract is that the caller holds such a task, which every caller has asked first
-// (answeredFromRecord answers a take of any other, no task pending among them): it answers the
-// take on every path, so a nil check returning nothing would leave the worker unanswered and hide
-// the caller's fault.
+// a drop answers it here, a start or an adoption of the working copy sends it back to
+// Machine.Take, and anything else accepts it. Its contract is that the caller holds such a task,
+// which every caller has asked first (answeredFromRecord answers a take of any other, no task
+// pending among them): it answers the take on every path, so a nil check returning nothing would
+// leave the worker unanswered and hide the caller's fault.
+//
+// A task with a start at its issue's branch (Delivery.StartAt) goes back to Machine.Take whatever
+// adopts answers, as its send starts the working copy where no App adopts (startSend): to start
+// the working copy at the branch, or, where an earlier take of it ran that start
+// (StartAt.Started), to write the issue's mark of it again before its turn (prepareWorkingCopy).
+// What that step acts on is captured here, under the lock, the claim the mark's hooks are asked
+// with among it, as startSend captures its own.
 func (m *Machine) takePending(ctx context.Context, request RequestTake) error {
 	m.claim.recordTake(request, TakeMade)
 	hold, dropped, err := m.takeable(ctx, false)
@@ -526,11 +552,13 @@ func (m *Machine) takePending(ctx context.Context, request RequestTake) error {
 		return m.refuseTake(ctx, request, hold)
 	}
 	p := m.claim.Pending
-	if m.adopts(*p) {
-		request.t.adopt = &adoption{
-			number: p.Number, generation: m.claim.Generation, delivery: p.ID, phase: p.Phase,
-			token: m.claim.Token, issue: m.claim.Issue, role: m.claim.Role, loc: m.claim.Locator, branch: p.Branch,
+	if adopts := m.adopts(*p); adopts || p.StartAt.Set() {
+		a := &adoption{d: *p, generation: m.claim.Generation, token: m.claim.Token, issue: m.claim.Issue,
+			role: m.claim.Role, loc: m.claim.Locator, adopts: adopts}
+		if p.StartAt.Set() {
+			a.holder = m.current()
 		}
+		request.t.adopt = a
 		return nil
 	}
 	return m.accept(ctx, request)
@@ -579,17 +607,20 @@ func takeNotReady(m *Machine, ctx context.Context, ev Event) error {
 	return m.refuseTake(ctx, request, HoldNotReady)
 }
 
-// adopted is the working copy's adoption a take made, back with its outcome. The claim may have
-// moved while the adoption ran with the lock let go — a death, a suspension, a newer task — so
-// the take is decided again against the claim as it stands: a task that is no longer the one
-// the adoption was made for is refused not-owed, a hold that stands now refuses it by name, a
-// failed adoption refuses it with the adoption's own hold, and anything else accepts it.
+// adopted is what a take made of the working copy, back with its outcome. The claim may have
+// moved while the start and the adoption ran with the lock let go — a death, a suspension, a newer
+// task — so the take is decided again against the claim as it stands: a task that is no longer
+// the one the adoption was made for is refused not-owed, a hold that stands now refuses it by
+// name, a failed start or adoption refuses it with the adoption's own hold, and anything else
+// accepts it. A start that ran is kept first, whichever of those it is (keepTakeStarted), so an
+// accepted take's text begins with what moved (Delivery.message).
 //
 // A failed adoption is recorded on the delivery and charged where the shim refused it
 // (refusedAdoption).
 func adopted(m *Machine, ctx context.Context, ev Event) error {
 	a := ev.(TakeAdopted)
 	request := a.t.request
+	m.keepTakeStarted(a)
 	p := m.claim.Pending
 	if a.Generation != m.claim.Generation || p == nil || p.Number != a.Number || p.taken() {
 		m.takeAnswer(request, TakeAnswer{Outcome: TakeOutcomeRefused, Hold: HoldNotOwed})
@@ -609,10 +640,12 @@ func adopted(m *Machine, ctx context.Context, ev Event) error {
 
 // adoptedTooLate is an adoption's outcome reaching a claim that is no longer ready or idle: the
 // take is refused by the state the claim is in now, whatever the adoption did (claimHold, which
-// names a hold for every such state).
+// names a hold for every such state). A start the take ran is kept all the same where the claim
+// still holds the task (keepTakeStarted): the working copy moved.
 func adoptedTooLate(m *Machine, ctx context.Context, ev Event) error {
 	a := ev.(TakeAdopted)
 	request := a.t.request
+	m.keepTakeStarted(a)
 	hold := m.claimHold()
 	if a.Generation != m.claim.Generation {
 		m.takeAnswer(request, TakeAnswer{Outcome: TakeOutcomeRefused, Hold: hold})
@@ -621,13 +654,34 @@ func adoptedTooLate(m *Machine, ctx context.Context, ev Event) error {
 	return m.refuseTake(ctx, request, hold)
 }
 
-// refusedAdoption is a take whose adoption of the working copy failed. It is recorded on the
-// delivery (Delivery.SendFailures and its two companions), and only some failures cost budget: a
-// refused adoption is the shim's own answer about this workspace and is charged (chargeTake), so
-// it cannot repeat without bound — the third charge retires the process — while a role identity
-// the daemon could not mint and a transport that lost the call are no answer at all and charge
-// nothing. The take is refused with the adoption's hold either way; the value is written again
-// once no hold stands, at the next sweep, hello or ready (offer).
+// keepTakeStarted keeps on the pending delivery what the runtime answered when the take whose
+// outcome this is started the working copy at the issue's branch (keepStarted), where the outcome
+// is of the claim's launch and of the task it still holds pending, whatever the take is then
+// answered: accepted, refused by a hold that stands now, or refused because what followed the
+// start failed. The working copy moved either way, so the accepted take's text, this one's or a
+// later one's, says what moved (Delivery.message), and no later take of the task moves it again.
+func (m *Machine) keepTakeStarted(a TakeAdopted) {
+	if p := m.claim.Pending; a.Generation == m.claim.Generation && p != nil && p.Number == a.Number {
+		m.keepStarted(a.Started)
+	}
+}
+
+// refusedAdoption is a take whose adoption of the working copy failed, or whose start of it at
+// the issue's branch did (Delivery.StartAt). It is recorded on the delivery (Delivery.SendFailures
+// and its two companions), and only some failures cost budget: a refused adoption is the shim's
+// own answer about this workspace and is charged (chargeTake), so it cannot repeat without bound —
+// the third charge retires the process — while a role identity the daemon could not mint and a
+// transport that lost the call are no answer at all and charge nothing. The take is refused with
+// the adoption's hold either way; the value is written again once no hold stands, at the next
+// sweep, hello or ready (offer).
+//
+// A start the shim refused (runtime.ErrStartAtRefused) charges nothing either, as a send's does
+// (table.go's refused): what it waits for is a person's or the owning architect's act on the
+// branch, which a charge that failed the claim would not wait for, so the owning architect is told
+// instead, once per task, with the shim's words (tellStartRefused), and the telling's mark goes
+// with the record's write. Neither does a read or a write of the issue's mark of that start that
+// the daemon's store failed (runtime.ErrBranchStartMarkUnavailable), which is the daemon's own
+// record and no answer of the far side.
 //
 // The text is the far side's own — a refused adoption carries the wedged command's whole stderr —
 // so the delivery holds it, in memory as in the store, as the daemon keeps any far side's error
@@ -641,14 +695,19 @@ func adoptedTooLate(m *Machine, ctx context.Context, ev Event) error {
 func (m *Machine) refusedAdoption(ctx context.Context, request RequestTake, err error) error {
 	p := m.claim.Pending
 	// The outcome this failure is, and the line that names it. Whether it charges is the policy's
-	// (Charges): a refused adoption does, and an identity the daemon could not mint or a transport
-	// that lost the call does not.
+	// (Charges): a refused adoption does, and an identity the daemon could not mint, a refused
+	// start, a mark the store failed or a transport that lost the call does not.
 	o, msg := runtime.OutcomeTransportLost, "supervise: the adoption of the working copy was lost to the transport; the take is refused and the task waits"
 	switch {
 	case errors.Is(err, runtime.ErrAdoptRefused):
 		o, msg = runtime.OutcomeAdoptionRefused, "supervise: the shim refused to adopt the working copy; the take is refused"
 	case errors.Is(err, runtime.ErrIdentityUnavailable):
 		o, msg = runtime.OutcomeIdentityUnavailable, "supervise: the role's GitHub App identity could not be minted; the take is refused and the task waits"
+	case errors.Is(err, runtime.ErrStartAtRefused):
+		o, msg = runtime.OutcomeStartAtRefused, "supervise: the shim refused to start the working copy at the branch; the take is refused and the task waits"
+		m.tellStartRefused(ctx, p, err)
+	case errors.Is(err, runtime.ErrBranchStartMarkUnavailable):
+		o, msg = runtime.OutcomeBranchStartMarkUnavailable, "supervise: the daemon's store could not read or write the issue's mark of its start at the branch; the take is refused and the task waits"
 	}
 	p.SendFailures++
 	p.LastSendFailureAt = m.deps.Clock.Now()
@@ -723,7 +782,10 @@ func (m *Machine) refusedAdoption(ctx context.Context, request RequestTake, err 
 // revision instead (undecided) and the value written again for the worker to ask at. The one
 // thing done before the write that no write undoes is the adoption of the working copy a phase
 // task made first (adopted): it is the shim's, and harmless to leave, since it hands the working
-// copy the identity this same role adopts again at its next take of the task. A write whose
+// copy the identity this same role adopts again at its next take of the task. A start of the
+// working copy at the issue's branch made first is not undone either: the delivery keeps what it
+// answered (keepTakeStarted) and the issue's mark of it was written before the adoption
+// (markBranchStarted), so the next take of the task moves nothing again. A write whose
 // answer was lost may have committed. The delivery is left unsaved and a claim write is
 // owed only if the write-refusal rule classifies it as owed (claimWriteFailed). The next
 // decision writes both rows from memory over whatever it
@@ -814,7 +876,10 @@ func (m *Machine) accept(ctx context.Context, request RequestTake) error {
 // to a role and not landed (mergeForwardOwed), which refuses the take in-turn whatever role takes,
 // the asked role's own included: the merge is a role message and no take, so between two of its
 // runs, or before its first run starts, no role of the issue is in a turn, and an adoption then
-// would leave an empty commit on the merge in progress. A take that adopts nothing never reads it.
+// would leave an empty commit on the merge in progress. A task that must still start the working
+// copy at its issue's branch (Delivery.StartAt) is held by the same holds of the adoption
+// (takeAdoptionHold), whatever adopts answers, as sendPending holds its send: the start moves that
+// one working copy too. A take that neither adopts nor owes a start never reads the merge forward.
 // A read of it that fails decides nothing, and the take is undecided (undecided). Once no hold
 // stands, a phase worker's task has its working copy line written again from the repository its
 // process works (currentWorkingCopy), so a take is answered naming the workspace of the process
@@ -937,7 +1002,11 @@ func (m *Machine) takeable(ctx context.Context, owed bool) (hold string, dropped
 			"task", p.Number, "issue", m.claim.Issue, "inTurn", other)
 		return HoldIssueInTurn, false, nil
 	}
-	if m.adopts(*p) {
+	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
+	// held the same way, whatever adopts answers, as sendPending holds its send: the start moves
+	// that one working copy too, and the branch moved whether or not this daemon mints the role's
+	// identity.
+	if m.adopts(*p) || p.StartAt.owed() {
 		hold, err := m.takeAdoptionHold(ctx, p)
 		if err != nil || hold != "" {
 			return hold, false, err
@@ -950,8 +1019,9 @@ func (m *Machine) takeable(ctx context.Context, owed bool) (hold string, dropped
 }
 
 // takeAdoptionHold checks the activity report and the worker's own turn before
-// the take can adopt. Only a live connection can answer the extra turn probe;
-// an HTTP take can reach a claim while its shim is reconnecting.
+// the take can adopt the working copy or start it at the issue's branch. Only a
+// live connection can answer the extra turn probe; an HTTP take can reach a
+// claim while its shim is reconnecting.
 func (m *Machine) takeAdoptionHold(ctx context.Context, p *Delivery) (string, error) {
 	asked, merging, err := m.mergeForwardOwed(ctx)
 	if err != nil {
@@ -1083,6 +1153,47 @@ func (m *Machine) stateHold() string {
 	return ""
 }
 
+// prepareWorkingCopy makes, with the machine's lock let go, what a take does to the working copy
+// every role of the issue shares before it is answered, in startSend's order. A task that still
+// owes its start at the issue's branch (Delivery.StartAt) reads the issue's mark of the
+// generation's start first (branchStarted), and starts the working copy at the branch only where
+// the mark does not stand (startAtBranch): where it stands, another task of the generation started
+// the working copy, and a worker may have worked in it since. A task whose start ran, at this take
+// or an earlier one (StartAt.Started), writes the mark next (markBranchStarted), so the mark
+// stands before the take's turn can begin. Then a task that adopts the working copy adopts it
+// (adoptTake), since the start puts a new working copy on the branch, which the adoption then
+// gives the role's identity.
+//
+// The first failure ends the step and is its error: a start or a read of the mark that failed
+// writes no mark and adopts nothing, and a write of the mark that failed adopts nothing. What the
+// start answered is returned whatever followed it, nil for a take that started nothing, since the
+// working copy moved (keepTakeStarted).
+func (m *Machine) prepareWorkingCopy(ctx context.Context, a adoption) (*runtime.StartedAt, error) {
+	var started *runtime.StartedAt
+	if a.d.StartAt.owed() {
+		marked, err := m.branchStarted(ctx, a.holder, a.d)
+		if err != nil {
+			return nil, err
+		}
+		if !marked {
+			answer, err := m.startAtBranch(ctx, a.token, a.loc, &a.d)
+			if err != nil {
+				return nil, err
+			}
+			started = &answer
+		}
+	}
+	if started != nil || a.d.StartAt.Started != nil {
+		if err := m.markBranchStarted(ctx, a.holder, a.d); err != nil {
+			return started, err
+		}
+	}
+	if !a.adopts {
+		return started, nil
+	}
+	return started, m.adoptTake(ctx, a)
+}
+
 // adoptTake uses the claim identity captured before releasing the machine lock.
 func (m *Machine) adoptTake(ctx context.Context, a adoption) error {
 	if a.loc == nil {
@@ -1093,11 +1204,11 @@ func (m *Machine) adoptTake(ctx context.Context, a adoption) error {
 		return fmt.Errorf("%w: the git identity of %s: %w", runtime.ErrIdentityUnavailable, a.token, err)
 	}
 	started := m.deps.Clock.Now()
-	if err := m.deps.Runtime.AdoptWorkingCopy(ctx, *a.loc, id, a.branch); err != nil {
+	if err := m.deps.Runtime.AdoptWorkingCopy(ctx, *a.loc, id, a.d.Branch); err != nil {
 		return err
 	}
 	m.log.Info("supervise: the working copy was adopted for the phase task",
-		"task", a.number, "delivery", a.delivery, "phase", string(a.phase), "branch", a.branch, "identity", id.Name,
+		"task", a.d.Number, "delivery", a.d.ID, "phase", string(a.d.Phase), "branch", a.d.Branch, "identity", id.Name,
 		"took", m.deps.Clock.Now().Sub(started))
 	return nil
 }

@@ -182,6 +182,18 @@ func takeHoldCases() []takeHoldCase {
 			queueForHold(h, phase.Implementing)
 			return h, func() { hold = AdoptionBackgroundHold{}; h.advance(grace) }
 		}},
+		{"start owed, adoption background work", HoldAdoptionBackground, func(t *testing.T) (*takeHarness, func()) {
+			// No GitHub Apps, so the task adopts nothing (adopts); its start at the branch still
+			// moves the working copy, so the issue's background work holds it as it holds an
+			// adoption (takeAdoptionHold).
+			hold := AdoptionBackgroundHold{Holder: testerToken, Kinds: []string{"subagent"}, Since: epoch}
+			h := readyForHold(t, queuedClaim(), func(d *Deps) {
+				d.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) { return hold, nil }
+			})
+			h.rt.ScriptStartAtBranch(movedTo)
+			h.must(RequestDeliver{Claim: h.token, Task: "the pending task", Phase: phase.Implementing, Generation: 7, StartAt: nextChangeAt})
+			return h, func() { hold = AdoptionBackgroundHold{}; wakeHeldTake(h) }
+		}},
 		{"adoption unseen turn", HoldInTurn, func(t *testing.T) (*takeHarness, func()) {
 			h := readyForHold(t, queuedClaim(), func(d *Deps) { d.Identity = adoptingIdentity })
 			queueForHold(h, phase.Implementing)
