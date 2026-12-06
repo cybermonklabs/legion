@@ -9,7 +9,7 @@ import (
 )
 
 // recomputeBound is R8's bound on this head's median recompute of a legion view: twice `main`'s
-// median under the same load (dispatch://INFRA-2916/artifact/decisions-md, the ruling R8 cites).
+// median under the same load (dispatch://INFRA-2916, the ruling R8 cites).
 const recomputeBound = 2.0
 
 // compare judges the two arms of R8 one Job measured: this head's median recompute of the legion
