@@ -23,10 +23,8 @@ import { LEGION_ROLES } from "@legion/contracts/legion-roles";
 import legacySkills from "./legacy-skills.json" with { type: "json" };
 import table from "./role-skills.json" with { type: "json" };
 
-/** Main's complete Legion catalog, selected when a project names no rebuilt profile. */
-export const LEGACY_LEGION_SKILLS: readonly string[] = legacySkills;
-
-/** Both catalogs ship, but a session discovers only its selected catalog. */
+/** Both on-disk catalogs belong to Legion's packaging partition. Envoy must exclude the retained
+ * legacy names too, even though no session selects that catalog. */
 export function shippedLegionSkills(): readonly string[] {
   return SHIPPED_LEGION;
 }
@@ -123,7 +121,7 @@ const EVERY_ROW: RoleSkills = (() => {
 })();
 
 const SHIPPED_LEGION: readonly string[] = Object.freeze(
-  [...new Set([...LEGACY_LEGION_SKILLS, ...EVERY_ROW.legion])].sort()
+  [...new Set([...legacySkills, ...EVERY_ROW.legion])].sort()
 );
 
 /** The skills of `row`. */
@@ -131,9 +129,7 @@ export function roleSkills(row: RoleSkillRow): RoleSkills {
   return ROWS[row];
 }
 
-/** Every rebuilt row's skills, by source. shippedLegionSkills adds the legacy catalog for
- *  packaging and the boot probe. Under legacy, an ordinary session gets the legacy catalog; under
- *  rebuilt, every row's Legion skills. */
+/** Every role row's skills, by source. */
 export function everyRowSkills(): RoleSkills {
   return EVERY_ROW;
 }

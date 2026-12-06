@@ -16,19 +16,15 @@ The legacy `dispatch`, `outside-message` and `approval-review` skills remain ava
 
 The architect and the planner give each plan task that they write an estimate, as the block's `size`.
 The estimate is the task's expected working time, in minutes or hours.
-`legion-architect/references/plan.md` states this rule, and so do the two roles' prompts under `packages/daemon/internal/prompts/`.
-Those prompts are `legacy/go/architect-common.md` and `legacy/roles/planner.md`, or `roles/architect.md` and `roles/planner.md` under `rebuilt`.
-The rules against giving a person an estimated duration name that estimate as their one exception.
+The active prompts `roles/architect.md` and `roles/planner.md` under `packages/daemon/internal/prompts/` state this rule.
+The shared `roles/core/common.md` asks for no time estimate; the architect and planner name `size` as the requested field.
 An implementer bases its pull request on another open issue's branch only when its work needs that issue's code.
 That issue must be in the same repository and no issue above its own, and the implementer's task must name `acceptance:owner`.
-The implementer's prompt states this rule: `legacy/roles/core/implementer.md`, or `roles/implementer.md` under `rebuilt`.
+The implementer's prompt states this rule in `roles/implementer.md`.
 An architect accepts such stacked work only once that issue has merged and the pull request's base is the default branch.
-The architect's prompt states that rule whole, and a `base-merged` notice starts it: `legacy/go/architect-common.md`, or `roles/architect.md` under `rebuilt`.
-`legion-architect/references/acceptance.md`, "Accepting", points to that rule.
+The architect's prompt states that rule whole in `roles/architect.md`, and a `base-merged` notice starts it.
 
-The two Legion skill catalogs ship together.
-`packages/pi-shared/src/legacy-skills.json` names the legacy catalog, selected by default.
-`role-skills.json` in that package names the rebuilt per-role rows and their pinned community sources.
-The rebuilt rows also name four skills of this directory that the legacy catalog does not name: `legion-fast-feedback`, `legion-plan-review`, `legion-pr-state` and `legion-stalled-work`.
-The implementer's row names `legion-retro` too, which both catalogs ship.
-Discovery selects one catalog from the launch's project-resolved role profile without hiding repository, deployment or Envoy skills.
+`packages/pi-shared/src/role-skills.json` names the only loaded role catalog: rebuilt per-role rows and pinned community sources.
+The rows include `legion-fast-feedback`, `legion-plan-review`, `legion-pr-state` and `legion-stalled-work`; the implementer's row also names `legion-retro`.
+Discovery gives every role its row without hiding repository, deployment or Envoy skills.
+The legacy catalog, prompts and old skill directories remain on disk, unchanged and unselected, until the rollout's final deletion.

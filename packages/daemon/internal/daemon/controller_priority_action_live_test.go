@@ -65,6 +65,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -264,9 +265,6 @@ This is a scratch deployment. Its one repository is %[1]s/%[2]s.
 	p.cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	p.cfg.ControllerWakeInterval = time.Hour
 	p.cfg.AdmissionCap = 1
-	project := p.cfg.Projects[p.cfg.Project]
-	project.RoleProfile = config.RoleProfileRebuilt
-	p.cfg.Projects[p.cfg.Project] = project
 	p.note("arm %s; project %s; the repository %s/%s at %s, its GitHub %s; admission cap 1", p.arm, p.cfg.Project, paOwner, paRepoName, p.repo.Dir(), p.github)
 }
 
@@ -470,8 +468,8 @@ func (p *priorityAction) started() {
 	if !testwait.Holds(paneReady, time.Second, func() bool { pane = p.rt.current(p.token); return pane != nil }) {
 		p.fails("controller-launch", "the daemon launched no %s within %s", p.token, paneReady)
 	}
-	if got, want := pane.spec.Env[config.RoleProfileVariable], config.RoleProfileRebuilt.Word(); got != want {
-		p.fails("role-profile", "the controller's launch is told %s=%q, want %q", config.RoleProfileVariable, got, want)
+	if got, want := pane.spec.Env[runtime.RoleProfileVariable], runtime.RebuiltRoleProfile; got != want {
+		p.fails("role-profile", "the controller's launch is told %s=%q, want %q", runtime.RoleProfileVariable, got, want)
 	}
 	p.awaitReady(p.token)
 	p.session = p.claim(p.token).Session
@@ -488,7 +486,7 @@ func (p *priorityAction) started() {
 		p.fails("start-turn", "the controller's start turn did not end within 20m (claim %s, %d model requests)", p.claim(p.token).State, p.requests())
 	}
 	p.note("%s (%s=%s) is ready in session %s, which holds its role; its start turn ended after %d model request(s)",
-		p.token, config.RoleProfileVariable, pane.spec.Env[config.RoleProfileVariable], p.session, p.requests())
+		p.token, runtime.RoleProfileVariable, pane.spec.Env[runtime.RoleProfileVariable], p.session, p.requests())
 }
 
 // seeded seeds the priorities and the work as the person, and reads the world before the person's

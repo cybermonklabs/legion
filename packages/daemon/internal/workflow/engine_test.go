@@ -351,12 +351,12 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	if err := pool.QueryRow(ctx, "select payload->>'reason' from outbox where kind = 'notice' and payload->>'kind' = 'pr-blocked'").Scan(&reason); err != nil {
 		t.Fatalf("read the architect's pr-blocked notice: %v", err)
 	}
-	if reason != want {
-		t.Fatalf("the pr-blocked notice reads %q, want %q: the architect reads the same two numbers", reason, want)
+	if reason != want+" "+stalledWorkWords {
+		t.Fatalf("the pr-blocked notice reads %q, want %q", reason, want+" "+stalledWorkWords)
 	}
 
 	reviewerRequestsChanges(t, pool, engine, "4", headOne)
-	fourth := "Issue reached review_round_cap=3: 4 rounds counted, 0 conflict rounds not counted."
+	fourth := "Issue reached review_round_cap=3: 4 rounds counted, 0 conflict rounds not counted. " + stalledWorkWords
 	messages, blocked = capPosts(t, pool)
 	notices := noticesOf(t, pool, "LEGION-208", "pr-blocked")
 	if len(messages) != 1 || messages[0] != want || blocked != 2 || len(notices) != 2 || notices[1].Reason != fourth {

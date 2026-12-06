@@ -682,8 +682,8 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	}
 	path = workerbin.Path(path, r.stateDir)
 	host := Host{StateDir: r.stateDir, Legion: r.legion}
-	if profile := spec.RoleProfile(); backend == runtime.BackendOmp && profile == runtime.RebuiltRoleProfile {
-		host.AgentCatalog, err = omplaunch.InstalledAgentCatalog(paneEnvironment(), workDir, profile)
+	if backend == runtime.BackendOmp {
+		host.AgentCatalog, err = omplaunch.InstalledAgentCatalog(paneEnvironment(), workDir)
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("select the pane's agent catalog: %w", err)
 		}

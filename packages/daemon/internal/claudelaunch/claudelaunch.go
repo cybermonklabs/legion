@@ -16,7 +16,6 @@
 package claudelaunch
 
 import (
-	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -54,12 +53,8 @@ const MCPServer = "legion"
 // (capabilities.ClaudePluginFiles) hold a build to this same list.
 var rolePlugins = [...]string{"legion", "superpowers", "compound-engineering"}
 
-// RolePluginDirs selects the generated legacy plugin by default. Rebuilt selects the row's
-// plugins under legion/roles/<row>, one per rolePlugins source in that order.
-func RolePluginDirs(pluginDir string, row claim.Role, profile string) []string {
-	if cmp.Or(profile, runtime.LegacyRoleProfile) == runtime.LegacyRoleProfile {
-		return []string{filepath.Join(pluginDir, "legion")}
-	}
+// RolePluginDirs selects the role's plugins under legion/roles/<row>, one per source.
+func RolePluginDirs(pluginDir string, row claim.Role) []string {
 	dirs := make([]string, len(rolePlugins))
 	for i, plugin := range rolePlugins {
 		dirs[i] = rolePluginDir(pluginDir, row, plugin)
@@ -72,11 +67,11 @@ func rolePluginDir(pluginDir string, row claim.Role, plugin string) string {
 }
 
 // PluginFiles are the slash-separated files every Claude launch needs under the plugin root:
-// the channel server, the legacy manifest and every rebuilt role plugin's manifest.
+// the channel server and every role plugin's manifest.
 func PluginFiles() []string {
-	files := []string{"dist/envoy-channel.js", "legion/.claude-plugin/plugin.json"}
+	files := []string{"dist/envoy-channel.js"}
 	for _, role := range claim.Roles {
-		for _, dir := range RolePluginDirs("", role, runtime.RebuiltRoleProfile) {
+		for _, dir := range RolePluginDirs("", role) {
 			files = append(files, filepath.ToSlash(filepath.Join(dir, ".claude-plugin", "plugin.json")))
 		}
 	}
@@ -87,15 +82,14 @@ func PluginFiles() []string {
 // the worker's MCP document (MCPConfig's bytes), the session — Session, a fresh one's id, or with
 // Resume the one ResumeSession read — the file PromptFile the runtime wrote the system prompt to,
 // and Model, the model the launch runs (runtime.SpawnSpec.Model), "" naming none, so that Claude
-// Code runs its own default. RoleProfile selects the role's generated plugins, defaulting to legacy.
+// Code runs its own default.
 type Args struct {
-	Role        claim.Role
-	MCPConfig   string
-	Session     string
-	Resume      bool
-	PromptFile  string
-	Model       string
-	RoleProfile string
+	Role       claim.Role
+	MCPConfig  string
+	Session    string
+	Resume     bool
+	PromptFile string
+	Model      string
 }
 
 // Argv is the agent command a Legion phase worker's Claude Code runs under: `legion claude-bridge`
@@ -132,12 +126,12 @@ func Argv(paths Paths, args Args) []string {
 		"--strict-mcp-config", "--mcp-config", args.MCPConfig,
 		"--plugin-dir", paths.PluginDir,
 	}
-	if cmp.Or(args.RoleProfile, runtime.LegacyRoleProfile) != runtime.LegacyRoleProfile && claim.IsDeploymentRole(args.Role) {
+	if claim.IsDeploymentRole(args.Role) {
 		// Deployment roles have no generated row. The implementer's Legion plugin preserves the
 		// phase hooks and task agents without loading another role's community skills.
 		argv = append(argv, "--plugin-dir", rolePluginDir(paths.PluginDir, claim.RoleImplementer, "legion"))
 	} else {
-		for _, dir := range RolePluginDirs(paths.PluginDir, args.Role, args.RoleProfile) {
+		for _, dir := range RolePluginDirs(paths.PluginDir, args.Role) {
 			argv = append(argv, "--plugin-dir", dir)
 		}
 	}

@@ -17,11 +17,9 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { isLegionRole } from "@legion/contracts";
-import { type RoleProfile, roleProfile } from "@legion/pi-shared/role-profile";
 import {
   COMMUNITY_PACKAGES,
   everyRowSkills,
-  LEGACY_LEGION_SKILLS,
   type RoleSkills,
   roleSkills,
   SKILL_SOURCES,
@@ -42,16 +40,11 @@ function legionOnly(legion: readonly string[]): RoleSkills {
 }
 
 /**
- * Legacy sessions get the complete legacy Legion catalog and no community skills. Rebuilt
- * sessions get their role's row: the controller's in either launch form, the architect's for
+ * Sessions get their role's row: the controller's in either launch form, the architect's for
  * either architect, and each phase worker's own role's. A deployment-defined role gets the generic
- * step's Legion skills and no community row. Other rebuilt sessions get rebuilt Legion skills only.
+ * step's Legion skills and no community row. Other sessions get Legion skills only.
  */
-export function sessionSkills(
-  kind: LegionSessionKind,
-  profile: RoleProfile = roleProfile()
-): SessionSkills {
-  if (profile === "legacy") return { key: "legacy", skills: legionOnly(LEGACY_LEGION_SKILLS) };
+export function sessionSkills(kind: LegionSessionKind): SessionSkills {
   switch (kind.kind) {
     case "controller":
       return { key: "controller", skills: roleSkills("controller") };

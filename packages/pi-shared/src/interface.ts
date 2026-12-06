@@ -69,9 +69,8 @@ export interface EnvoyPluginInterface {
   /**
    * The session whose first turn is the Legion controller's start turn, and when its start was
    * sent (ms since epoch), `sentAt` undefined while the start is due but not sent yet; undefined
-   * while there is none. A daemon controller under `role_profile: rebuilt` marks the start due at
-   * `session_start` and sent before `claims/ready`; a legacy one marks only the send, before
-   * `claims/ready`. After that ready the daemon sends its prompt.
+   * while there is none. A daemon controller marks the start due at `session_start` and sent
+   * before `claims/ready`. After that ready the daemon sends its prompt.
    * The operator's controller marks the start due at `session_start` if it has a start message,
    * then claims from `/legion-controller-start` after Oh My Pi's startup.
    * A claim that sends it a start message to an idle session marks it sent before the send. A start

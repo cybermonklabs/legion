@@ -277,7 +277,6 @@ async function releaseCheck(
 
 const generated = [
   "package/dist/envoy-channel.js",
-  "package/legion/.claude-plugin/plugin.json",
   ...ROLE_SKILL_ROWS.flatMap((role) =>
     SKILL_SOURCES.map(
       (plugin) => `package/legion/roles/${role}/${plugin}/.claude-plugin/plugin.json`,

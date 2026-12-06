@@ -1477,7 +1477,7 @@ type plan struct {
 	reviewHead func(ctx context.Context, issue string) (string, error)
 	// roleFile is a repository's role file for a role at a branch, and controllerRoleFile the
 	// controller's, from the project's default repository (workflowRuntime.roleFiles: the reads of
-	// repositoryRoles), which a launch under `role_profile: rebuilt` composes after Legion's role
+	// repositoryRoles), which every launch composes after Legion's role
 	// text (specs.repositoryRole) and the controller secret route answers `legion controller
 	// start` with (api.Options.ControllerRoleFile); both nil without a workflow.
 	roleFile           func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (string, error)
@@ -1843,7 +1843,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return plan{}, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
 	}
-	composer, err := prompts.New(cfg.StateDir, cfg.Projects[cfg.Project].RoleProfile)
+	composer, err := prompts.New(cfg.StateDir)
 	if err != nil {
 		return plan{}, fmt.Errorf("construct role prompts: %w", err)
 	}
@@ -2713,9 +2713,8 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, p.alertTopic)
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
-		roleOf:      cfg.RoleOf,
-		roleProfile: cfg.Projects[cfg.Project].RoleProfile,
-		identity:    p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
+		roleOf:   cfg.RoleOf,
+		identity: p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: controllerWatched,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
@@ -3691,7 +3690,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var keeper *controllerKeeper
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
-		keeper.roleProfile = cfg.Projects[cfg.Project].RoleProfile
 		keeper.recordLaunchesIn(s.runtime, st)
 	}
 	// The readiness latch the API's /readyz answers from. It is built here, unset: by the time
@@ -3719,7 +3717,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Controller:         st,
 		Steps:              cfg.Gates.Steps(),
 		WatchedWorkflows:   controllerWatched,
-		RoleProfile:        cfg.Projects[cfg.Project].RoleProfile,
 		ControllerRoleFile: p.controllerRoleFile,
 		ControllerLaunched: keeper != nil,
 		PluginRelaunchable: p.pluginRelaunchable,

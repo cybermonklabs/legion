@@ -1,12 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import * as path from "node:path";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
-import {
-  everyRowSkills,
-  LEGACY_LEGION_SKILLS,
-  roleSkills,
-  shippedLegionSkills,
-} from "@legion/pi-shared/role-skills";
+import { everyRowSkills, roleSkills, shippedLegionSkills } from "@legion/pi-shared/role-skills";
 import {
   type Cleanup,
   type LegionPane,
@@ -154,12 +149,10 @@ test.skipIf(guard.skip)(
     const personBody = JSON.stringify(person.body);
     expect(personBody).toContain(SUPERPOWERS_START_MARKER);
     expect(personBody).toContain(DISPATCH_FIRST_MARKER);
-    expect(listedSkills(person).filter((name) => ours.has(name))).toEqual([
-      ...LEGACY_LEGION_SKILLS,
-    ]);
+    expect(listedSkills(person).filter((name) => ours.has(name))).toEqual([...every.legion]);
     // Not vacuous: the other source lists skills of its own.
     expect(theirs(person)).toContain("dispatch-first");
-    expect(taskCatalog(person)).toContain("plan-gap-analyst");
+    expect(taskCatalog(person)).not.toContain("plan-gap-analyst");
     expect(taskCatalog(person)).not.toContain("spec-reviewer");
 
     for (const role of ["architect", "tester"] as const) {

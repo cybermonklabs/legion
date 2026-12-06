@@ -62,12 +62,7 @@ import type {
   SessionContext,
   ZodNumberProperty,
 } from "@legion/pi-shared/pi-types";
-import {
-  everyRowSkills,
-  LEGACY_LEGION_SKILLS,
-  roleSkills,
-  shippedLegionSkills,
-} from "@legion/pi-shared/role-skills";
+import { everyRowSkills, roleSkills } from "@legion/pi-shared/role-skills";
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import {
@@ -6660,12 +6655,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
   });
 
-  // Only a controller with a start message of its own to send has a start turn to keep first: the
-  // daemon's controller is marked sent at its ready (whatever start message it inherited), and
-  // registers with no mark before that; a controller session with no start message sends none;
-  // and a hand-started takeover's session, which is no controller (it claims from
-  // `/legion-claim-controller`), has none either. Each row's marks are the ones read as each claim
-  // request reached the daemon.
+  // Every daemon-launched controller reserves its start turn before registration. An operator
+  // controller with no start message and a hand-started takeover reserve no start turn.
   for (const [name, arrange, marks] of [
     [
       "the daemon-launched controller",
@@ -6677,7 +6668,10 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         process.env.LEGION_SLACK_CHANNELS = "";
       },
       [
-        { path: "/legion/v1/claims/register", mark: undefined },
+        {
+          path: "/legion/v1/claims/register",
+          mark: { session: "ses_no_pending_mark", sentAt: undefined },
+        },
         {
           path: "/legion/v1/claims/ready",
           mark: { session: "ses_no_pending_mark", sentAt: expect.any(Number) },
@@ -6700,7 +6694,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       [],
     ],
   ] as const) {
-    test(`${name} marks no unsent start turn at session_start`, async () => {
+    test(`${name} marks its startup turn according to its launch form`, async () => {
       const marksAtRequest: { path: string; mark: EnvoyPluginInterface["startupTurn"] }[] = [];
       const controller = await launchedController({
         sessionId: "ses_no_pending_mark",
@@ -10103,7 +10097,7 @@ describe("the skills of the session's row", () => {
   };
 
   test("a tester discovers the tester's row: ce-dogfood, and no brainstorming", async () => {
-    process.env.LEGION_ROLE_PROFILE = "rebuilt";
+    delete process.env.LEGION_ROLE_PROFILE;
     process.env.LEGION_ROLE = "tester";
     process.env.LEGION_TREE = "OMP-1";
     process.env.LEGION_ISSUE = "OMP-2";
@@ -10114,7 +10108,7 @@ describe("the skills of the session's row", () => {
   });
 
   test("a root architect discovers the architect's row, brainstorming among it", async () => {
-    process.env.LEGION_ROLE_PROFILE = "rebuilt";
+    process.env.LEGION_ROLE_PROFILE = "legacy";
     process.env.LEGION_ROLE = "architect";
     process.env.LEGION_TREE = "OMP-1";
     process.env.LEGION_ISSUE = "OMP-1";
@@ -10124,7 +10118,7 @@ describe("the skills of the session's row", () => {
   });
 
   test("a person's own session discovers Legion's own skills and no community skill", async () => {
-    expect(entries(await discovered("ses_person_skills"))).toEqual([...LEGACY_LEGION_SKILLS]);
+    expect(entries(await discovered("ses_person_skills"))).toEqual([...everyRowSkills().legion]);
   });
 
   test("the load marker hands the daemon's probe every row's skills", async () => {
@@ -10136,8 +10130,6 @@ describe("the skills of the session's row", () => {
     }
     const every = marker.everyRowSkills;
     if (typeof every !== "function") throw new Error("the marker's everyRowSkills is no function");
-    expect(entries(every())).toEqual(
-      [...new Set([...Object.values(everyRowSkills()).flat(), ...shippedLegionSkills()])].sort()
-    );
+    expect(entries(every())).toEqual([...new Set(Object.values(everyRowSkills()).flat())].sort());
   });
 });

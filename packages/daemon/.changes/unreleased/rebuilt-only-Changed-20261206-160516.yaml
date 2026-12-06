@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Always launch rebuilt role prompts, skills, task agents and controller input policy under
+  tmux and Kubernetes, including Claude Code and operator-started controllers. The retained
+  role_profile project key is accepted and ignored. New launch records name rebuilt; existing
+  legacy and unknown records keep their historical values. Legacy source files remain on disk
+  for the rollout's final deletion.
+time: 2026-12-06T16:05:16Z
+custom:
+  Issue: rebuilt-only

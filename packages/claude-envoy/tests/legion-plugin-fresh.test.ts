@@ -2,12 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { exists, lstat, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
-import {
-  LEGACY_LEGION_SKILLS,
-  ROLE_SKILL_ROWS,
-  roleSkills,
-  SKILL_SOURCES,
-} from "@legion/pi-shared/role-skills"
+import { ROLE_SKILL_ROWS, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { buildLegionPlugins, claudeAgent } from "../scripts/build"
 
 // The daemon's boot requires legion/roles/<role>/<plugin>/.claude-plugin/plugin.json under
@@ -28,20 +23,14 @@ afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 }, 120_000)
 
-test("legacy and rebuilt generated plugins expose only their selected catalogs", async () => {
-  expect((await readdir(join(scratch, "skills"))).sort()).toEqual([...LEGACY_LEGION_SKILLS])
-  const legacyAgents = await readdir(join(scratch, "agents"))
-  expect(legacyAgents).toContain("plan-gap-analyst.md")
-  expect(legacyAgents).not.toContain("spec-reviewer.md")
+test("generated plugins expose only rebuilt task agents", async () => {
+  expect(await exists(join(scratch, "skills"))).toBe(false)
+  expect(await exists(join(scratch, "agents"))).toBe(false)
   for (const row of ROLE_SKILL_ROWS) {
     const rebuiltAgents = await readdir(join(scratch, "roles", row, "legion", "agents"))
     expect(rebuiltAgents).toContain("spec-reviewer.md")
     expect(rebuiltAgents).not.toContain("plan-gap-analyst.md")
     expect(rebuiltAgents).not.toContain("oracle.md")
-    // The one skill both catalogs ship is legion-retro, which the implementer's row offers for
-    // the retro; no other legacy skill reaches a rebuilt role.
-    const legacy = roleSkills(row).legion.filter((name) => LEGACY_LEGION_SKILLS.includes(name))
-    expect(legacy, row).toEqual(row === "implementer" ? ["legion-retro"] : [])
   }
 })
 

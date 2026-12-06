@@ -90,10 +90,9 @@ type recordedAddress struct {
 // also hold the project's watched workflows (watchedWorkflowsAddress), which no variable carries:
 // its plugin reads them from its registration's answer, which a generation is given once, so a
 // changed list relaunches it the same way and the new generation's registration answers the new
-// list. They hold its role profile too (runtime.RoleProfileVariable), which its launch carries in
-// its spec's environment and which picks its prompt, its start message and its inbound filter, so
-// a changed `role_profile` relaunches it the same way, once its turn is over
-// (runtime.Observation.AfterTurn), and the new generation runs the new profile's roles. enrolled
+// list. They also hold the launch's historical catalog (runtime.RoleProfileVariable), which is
+// compared with rebuilt so an old controller is relaunched after its turn ends
+// (runtime.Observation.AfterTurn). enrolled
 // is the one enrollment decision for the generation (Runtime.enrollsIn), which decides its
 // AGENT_SECRETS_URL exactly as it decides the two variables mainEnvironment sets.
 func (r *Runtime) environmentAddresses(role claim.Role, enrolled bool) []handedAddress {
@@ -102,7 +101,7 @@ func (r *Runtime) environmentAddresses(role claim.Role, enrolled bool) []handedA
 		addresses = append(addresses,
 			handedAddress{slackChannelsVariable, r.slackChannelsValue()},
 			handedAddress{watchedWorkflowsAddress, r.controllerWatchedWorkflows},
-			handedAddress{runtime.RoleProfileVariable, r.controllerRoleProfile})
+			handedAddress{runtime.RoleProfileVariable, runtime.RebuiltRoleProfile})
 	}
 	return addresses
 }
@@ -337,10 +336,8 @@ func waitsForTurn(moved []movedAddress) bool {
 // record without the watched workflows was written by a daemon before the list, which gave its
 // controller none: it moved nothing while the project watches none, so an upgrade relaunches no
 // controller for a list it does not need, and moved once the project watches one. A record
-// without the role profile was written by a daemon before `role_profile`, whose controller ran
-// today's roles: it reads as runtime.LegacyRoleProfile, so a project with no setting relaunches
-// no controller at the upgrade, and one whose setting is `rebuilt` relaunches it once. The
-// record's confirmation (addressRecord.Confirmed) is no address, and nothing here reads it.
+// without a role profile predates the setting and ran legacy; it is relaunched once on rebuilt.
+// The record's confirmation (addressRecord.Confirmed) is no address.
 //
 // dispatchToken is, from the same read, whether the generation's start carried DISPATCH_TOKEN
 // (recordedDispatchToken), which no comparison here reads: a generation with no record of its
@@ -364,9 +361,7 @@ func (r *Runtime) movedEnvironment(s *sandbox, pod *corev1.Pod, role claim.Role,
 			// A record from before the list, and no list now: the controller was given none.
 		case i < 0 && a.name == runtime.RoleProfileVariable:
 			// A record from before the profile: the controller ran the legacy roles.
-			if a.value != runtime.LegacyRoleProfile {
-				moved = append(moved, movedAddress{a.name, runtime.LegacyRoleProfile, r.addressName(a)})
-			}
+			moved = append(moved, movedAddress{a.name, runtime.LegacyRoleProfile, r.addressName(a)})
 		case i < 0:
 			moved = append(moved, movedAddress{a.name, "(unrecorded)", r.addressName(a)})
 		case record.Addresses[i].SHA256 != addressDigest(a.value):

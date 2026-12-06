@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
@@ -56,7 +55,6 @@ type Parts struct {
 type Composer struct {
 	dir       string
 	assembled map[rolePromptKey]string
-	legacy    *legacyComposer
 }
 
 // eachPart calls visit with every role prompt part, by its path under roles/, in lexical order.
@@ -84,30 +82,11 @@ func RoleReferences() promptrefs.Names {
 	}); err != nil {
 		panic(fmt.Sprintf("prompts: read the embedded role prompts: %v", err))
 	}
-	names.Merge(legacyReferences())
 	return names
 }
 
-// New snapshots the selected role catalog. Omission and explicit legacy preserve main's roles.
-// Each profile has its own snapshots, so changing the setting in either direction is reversible.
-func New(stateDir string, profiles ...config.RoleProfile) (*Composer, error) {
-	profile := config.RoleProfileLegacy
-	if len(profiles) > 1 {
-		return nil, fmt.Errorf("role prompt: expected one profile")
-	}
-	if len(profiles) == 1 {
-		profile = config.RoleProfile(profiles[0].Word())
-	}
-	if profile == config.RoleProfileLegacy {
-		legacy, err := newLegacy(stateDir)
-		if err != nil {
-			return nil, err
-		}
-		return &Composer{legacy: legacy}, nil
-	}
-	if profile != config.RoleProfileRebuilt {
-		return nil, fmt.Errorf("role prompt: unsupported profile %q", profile)
-	}
+// New snapshots the rebuilt role catalog for every launch.
+func New(stateDir string) (*Composer, error) {
 	dir := filepath.Join(stateDir, "prompts", partsDir)
 	c := &Composer{dir: dir}
 	source := make(map[string][]byte)
@@ -147,9 +126,6 @@ func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
 	}
-	if c.legacy != nil {
-		return c.legacy.controller(headless), nil
-	}
 	variant := terminalController
 	if headless {
 		variant = headlessController
@@ -159,9 +135,6 @@ func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 
 // Part returns a snapshot path for an extra backend instruction file.
 func (c *Composer) Part(name string) string {
-	if c.legacy != nil {
-		return filepath.Join(c.legacy.goDir, name)
-	}
 	return filepath.Join(c.dir, name)
 }
 
@@ -214,9 +187,6 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
-	if c.legacy != nil {
-		return c.legacy.compose(role, isRoot), nil
-	}
 	variant := workerRole
 	if role == claim.RoleArchitect && isRoot {
 		variant = rootArchitect
@@ -244,9 +214,6 @@ func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
 		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is %s or %s",
 			role, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
 	}
-	if c.legacy != nil {
-		return c.legacy.subOwner(role), nil
-	}
 	return c.prompt(role, subOwnerRole), nil
 }
 
@@ -262,13 +229,9 @@ func (c *Composer) prompt(role claim.Role, variant roleVariant) Parts {
 	return Parts{RolePromptPaths: []string{c.assembled[rolePromptKey{role, variant}]}}
 }
 
-// ComposeStep puts a deployment-defined role's own prompt between its profile's shared guidance:
-// headless mechanics and worker-common under legacy, pod and common under rebuilt.
+// ComposeStep puts a deployment-defined role's prompt between the shared pod and common guidance.
 // The runtime adds addressing and deployment instructions.
 func (c *Composer) ComposeStep(promptFile string) Parts {
-	if c.legacy != nil {
-		return c.legacy.step(promptFile)
-	}
 	return Parts{RolePromptPaths: []string{
 		c.Part(podPart),
 		promptFile,

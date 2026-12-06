@@ -64,22 +64,6 @@ func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 	}
 }
 
-// The engine reads its own project's `role_profile` (config.Project.RoleProfile), which decides
-// what a rebuilt role reads from the workflow: the pr-blocked notice's words, the design-approved
-// notice and resume that say the architect owns the work, and the controller's wake at a sign_off.
-// A project that names none runs legacy, as the zero value reads.
-func TestTheProjectsRoleProfileReachesTheEngine(t *testing.T) {
-	t.Parallel()
-	cfg := config.Config{Project: "DEMO", Projects: map[string]config.Project{"DEMO": {RoleProfile: config.RoleProfileRebuilt}, "ACME": {}}}
-	if got := engineConfig(cfg, "legion-reviewer[bot]", nil).RoleProfile; got != config.RoleProfileRebuilt {
-		t.Fatalf("the engine's role profile = %q, want DEMO's rebuilt", got)
-	}
-	cfg.Project = "ACME"
-	if got := engineConfig(cfg, "legion-reviewer[bot]", nil).RoleProfile; got.Word() != config.RoleProfileLegacy.Word() {
-		t.Fatalf("the engine's role profile for ACME, which names none = %q, want legacy", got)
-	}
-}
-
 // loginTokens answers each App role's lease, and its login, with the bot login named for it.
 type loginTokens map[appauth.AppRole]string
 

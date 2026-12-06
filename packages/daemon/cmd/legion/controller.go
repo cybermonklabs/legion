@@ -121,7 +121,7 @@ func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 // prompt is written to (`<state_dir>/secrets/<controller claim>-<run>-system-prompt.md`, this
 // run's own, removed when Oh My Pi exits), and the one
 // positional word daemon.ControllerStartCommand, no `--resume`, no `--mode rpc`, and
-// daemon.ControllerStartForProfile's selected message as LEGION_CONTROLLER_START_MESSAGE for that
+// daemon.ControllerStartMessage as LEGION_CONTROLLER_START_MESSAGE for that
 // pi-legion command to send as the first turn — in the foreground with that environment, and
 // answer its exit code. A refusal before the secret is written removes the directories made for
 // the probe, so the state directory is as it was. attempts is the stderr each foreground attempt
@@ -279,21 +279,14 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		return 0, err
 	}
 
-	profile := config.RoleProfile(answer.RoleProfile)
-	if !profile.Known() {
-		removeDirs(created)
-		return 0, fmt.Errorf("controller secret answered an unsupported role profile")
-	}
-	env[config.RoleProfileVariable] = profile.Word()
-	env["LEGION_CONTROLLER_START_MESSAGE"] = daemon.ControllerStartForProfile(profile)
-	agentCatalog, err := omplaunch.InstalledAgentCatalog(env, controllerDir, profile.Word())
+	env[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
+	env["LEGION_CONTROLLER_START_MESSAGE"] = daemon.ControllerStartMessage
+	agentCatalog, err := omplaunch.InstalledAgentCatalog(env, controllerDir)
 	if err != nil {
 		removeDirs(created)
 		return 0, fmt.Errorf("select the controller's agent catalog: %w", err)
 	}
-	if agentCatalog != "" {
-		invocation += " --extension " + shellprefix.Word(agentCatalog)
-	}
+	invocation += " --extension " + shellprefix.Word(agentCatalog)
 	if _, err := runtime.WriteSecretFile(stateDir, token, controllerSecretVariable, answer.Secret); err != nil {
 		return 0, fmt.Errorf("write the controller secret: %w", err)
 	}
@@ -305,7 +298,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if defaultOwner != "" {
 		env["GH_CONFIG_DIR"] = ghconfig.Dir(controllerGHDir(stateDir), defaultOwner)
 	}
-	composer, err := prompts.New(stateDir, profile)
+	composer, err := prompts.New(stateDir)
 	if err != nil {
 		return 0, fmt.Errorf("snapshot controller role prompts: %w", err)
 	}
@@ -345,10 +338,9 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// is what a turn an Envoy card starts still reads after a compaction. The list this process
 	// starts with is the one its prompt names; a list changed since reaches the controller at its
 	// next start.
-	// The repository role file the daemon answered (api.ControllerSecretResponse.RepositoryRole:
-	// its project's default repository's `.legion/roles/controller.md` under `role_profile:
-	// rebuilt`) comes after the role text and before the addressing, as in the prompt of the
-	// controller the daemon launches; an answer without it, an older daemon's among them, adds none.
+	// The repository role file the daemon answered (api.ControllerSecretResponse.RepositoryRole)
+	// comes after the role text and before the addressing, as in the controller the daemon launches;
+	// an answer without it, an older daemon's among them, adds none.
 	// The start message travels as LEGION_CONTROLLER_START_MESSAGE (controllerEnvironment) and the
 	// command line ends with the word daemon.ControllerStartCommand, whose doc says why.
 	addressing := daemon.DesignGateFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
@@ -407,9 +399,8 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 // GitHub and Dispatch settings every pane carries, PI_SHELL_PREFIX, which keeps this state
 // directory's bin (the legion launcher, the gh wrapper and, where Install writes one, the git
 // wrapper) first in the agent's bash tool as on every pane, and
-// LEGION_ROLE_PROFILE and LEGION_CONTROLLER_START_MESSAGE, legacy placeholders for the pre-mint
-// probe. controllerStart replaces both with the daemon's answered profile and
-// daemon.ControllerStartForProfile's message, which the pi-legion extension's
+// LEGION_ROLE_PROFILE=rebuilt for the pre-mint probe. controllerStart supplies
+// daemon.ControllerStartMessage as LEGION_CONTROLLER_START_MESSAGE, which pi-legion's
 // daemon.ControllerStartCommand sends as the session's first turn. LEGION_GH_OWNERS_DIR names
 // `<state_dir>/gh`, the gh bundle controllerStartGitHubCredential writes and keeps fresh, and
 // LEGION_GH_PATH gh, the real gh the wrapper runs; GH_CONFIG_DIR names the bundle's root here, an
@@ -434,7 +425,7 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 	env := [][2]string{
 		{"LEGION_CONTROLLER", "1"},
 		{"LEGION_ROLE", "controller"},
-		{config.RoleProfileVariable, config.RoleProfileLegacy.Word()},
+		{runtime.RoleProfileVariable, runtime.RebuiltRoleProfile},
 		{"LEGION_DAEMON_URL", cfg.DaemonURL},
 		{"LEGION_PROJECT", cfg.Project},
 		{"LEGION_STATE_DIR", stateDir},

@@ -60,9 +60,11 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 ## Role prompts
 
-- The daemon embeds the rebuilt role prompts under `internal/prompts/roles` and the legacy catalog under `internal/prompts/legacy`; `projects.<KEY>.role_profile` selects them at boot (`prompts.New`).
+- The daemon embeds and composes only the rebuilt role prompts under `internal/prompts/roles` (`prompts.New`).
+  `projects.<KEY>.role_profile` is accepted and ignored while deployments remove the key.
+  The old files under `internal/prompts/legacy` remain on disk but are not embedded or read.
 
-- Under `rebuilt`, a repository's role file, `.legion/roles/<role>.md`, comes between the role prompt and the addressing.
+- A repository's role file, `.legion/roles/<role>.md`, comes between the role prompt and the addressing.
 
 - A prompt names its task agents and skills in the forms `skills/AGENTS.md`, "Links and names", gives, and the boot gate (`internal/daemon/bootgate.go`) checks that Oh My Pi resolves each of them.
   Each ships where the root `ARCHITECTURE.md` says, in the item "Skills, in `skills/`".

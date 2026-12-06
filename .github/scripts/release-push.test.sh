@@ -80,15 +80,12 @@
 # nor the class that matched it, and two drive the rule file itself, absent and
 # unparseable, each of which refuses the write as a setup failure of its own.
 # The `check-built` cases pack a tar as a build job packs it (`tar -cf … -C
-# <tree> dist legion`) from a tree each one may doctor, which holds both
-# layouts of the Legion plugins a build ships (the legacy plugin at legion/ and
-# each role's under legion/roles/<role>/), and run it from an empty directory
-# outside any repository with an empty TMPDIR, checking it writes nothing there
-# or beside the tars. A tar holding both layouts passes. Each refusal — a
-# symlink, a hard link, a `..`, an absolute path, a member outside dist/ and
-# legion/ or with another character, a member under legion/ that neither
-# layout ships, an executable member (a skill script among them), a missing
-# bundle, manifest or agent of either layout, a tar that is not there and a
+# <tree> dist legion`) from a tree each one may doctor, holding the rebuilt plugins
+# under legion/roles/<role>/, and run it from an empty directory outside any repository
+# with an empty TMPDIR, checking it writes nothing there or beside the tars.
+# A rebuilt-only tar passes. Each refusal — a symlink, hard link, '..', absolute path,
+# member outside dist/ and legion/, invalid character, retired root plugin member,
+# executable member, missing bundle, manifest or agent, nonexistent tar and a
 # second argument — is named. The `extract-built` case runs it from inside a checkout
 # whose two directories, which nothing tracks, carry a file the build lacks:
 # on a refused tar nothing changes, and on a good one the directories become
@@ -1653,18 +1650,16 @@ pb="$work/built"
 tars="$pb/trees"
 mkdir -p "$tars"
 # plugin_tree <dir> <marker>: the files a build of the plugin holds, under <dir>/dist and
-# <dir>/legion, each naming itself and <marker>. The legacy plugin is legion/ itself: its manifest,
-# a skill, its agents and its hooks. Each row of the role skill table has its generated plugins
-# under legion/roles/<role>: Legion's own, with its agents and hooks, and superpowers' and
-# compound-engineering's, each with its LICENSE. The implementer's superpowers plugin holds
+# <dir>/legion, each naming itself and <marker>. Each row has its generated plugins under
+# legion/roles/<role>: Legion's own with agents and hooks, plus superpowers and
+# compound-engineering with their LICENSE. The implementer's superpowers plugin holds
 # executing-plans and subagent-driven-development, whose scripts a skill runs by their path, so
 # those alone are executable.
 plugin_tree() {
   local dir=$1 marker=$2 file role plugin
   local helpers=legion/roles/implementer/superpowers/skills
   local files=(dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js
-    dist/THIRD_PARTY_NOTICES legion/.claude-plugin/plugin.json legion/skills/legion-worker/SKILL.md
-    legion/agents/oracle.md legion/agents/deep-worker.md legion/hooks/hooks.json)
+    dist/THIRD_PARTY_NOTICES)
   for role in architect planner implementer tester reviewer merger controller; do
     for plugin in legion superpowers compound-engineering; do
       files+=("legion/roles/$role/$plugin/.claude-plugin/plugin.json")
@@ -1721,22 +1716,19 @@ check_refused() {
 built_tar good rebuilt
 check_built "$tars/good.tar"
 check "check-built, a good build: exits 0, printing nothing and writing nothing" "$(is "$rc|$out|$written" "0||0|true")"
-# Every build ships both layouts (packages/claude-envoy/scripts/build.ts, buildLegionPlugins): the
-# legacy plugin at legion/, which a legacy project's roles load, and each row's plugins under
-# legion/roles/<role>/, which a rebuilt project's roles load. A skill is copied whole, so the
-# legacy plugin's skills/ holds files below a skill's SKILL.md too.
-built_tar both rebuilt 'mkdir legion/skills/legion-worker/references && printf "x\n" > legion/skills/legion-worker/references/phases.md'
-both_listing=$(tar -tf "$tars/both.tar")
-check "the both-layouts tar holds the legacy plugin's manifest, nested skill file, agent and hooks, and a role's plugin" \
-  "$(is "$(contains "$both_listing" '^legion/\.claude-plugin/plugin\.json$')|$(contains "$both_listing" '^legion/skills/legion-worker/references/phases\.md$')|$(contains "$both_listing" '^legion/agents/oracle\.md$')|$(contains "$both_listing" '^legion/hooks/hooks\.json$')|$(contains "$both_listing" '^legion/roles/architect/legion/\.claude-plugin/plugin\.json$')" "true|true|true|true|true")"
-check_built "$tars/both.tar"
-check "check-built, a build holding both layouts: exits 0, printing nothing and writing nothing" "$(is "$rc|$out|$written" "0||0|true")"
+# A role's skill is copied whole, including files nested below its SKILL.md.
+built_tar nested rebuilt 'mkdir -p legion/roles/implementer/legion/skills/legion-pr-state/references && printf "x\n" > legion/roles/implementer/legion/skills/legion-pr-state/references/phases.md'
+nested_listing=$(tar -tf "$tars/nested.tar")
+check "the rebuilt-only tar holds a nested skill file, agents, hooks and a role manifest" \
+  "$(is "$(contains "$nested_listing" '^legion/roles/implementer/legion/skills/legion-pr-state/references/phases\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/agents/spec-reviewer\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/hooks/hooks\.json$')|$(contains "$nested_listing" '^legion/roles/architect/legion/\.claude-plugin/plugin\.json$')" "true|true|true|true")"
+check_built "$tars/nested.tar"
+check "check-built, rebuilt plugins with nested skill files: exits 0, printing nothing and writing nothing" "$(is "$rc|$out|$written" "0||0|true")"
 built_tar legacy-commands rebuilt 'mkdir legion/commands && printf "x\n" > legion/commands/run.md'
 check_built "$tars/legacy-commands.tar"
-check_refused "a member under legion/ that neither layout ships" "member legion/commands/ of .* is no part of a role's generated plugins.*; nor of the legacy plugin, legion/"
-built_tar legacy-hook rebuilt 'printf "{}\n" > legion/hooks/session.json'
-check_built "$tars/legacy-hook.tar"
-check_refused "a hook file of the legacy plugin other than hooks.json" "member legion/hooks/session\.json of .* is no part of a role's generated plugins"
+check_refused "a member under legion/ that no role loads" "member legion/commands/ of .* is no part of a role's generated plugins"
+built_tar stray-hook rebuilt 'printf "{}\n" > legion/roles/tester/legion/hooks/session.json'
+check_built "$tars/stray-hook.tar"
+check_refused "an extra hook file in a role's Legion plugin" "member legion/roles/tester/legion/hooks/session\.json of .* is no part of a role's generated plugins"
 built_tar symlink rebuilt 'ln -s envoy-channel.js dist/link.js'
 check_built "$tars/symlink.tar"
 check_refused "a symlink member" "member dist/link\.js of .*symlink\.tar is a symlink"
@@ -1771,9 +1763,6 @@ check_refused "an executable member" "member dist/envoy-channel\.js of .*executa
 built_tar skill-script rebuilt 'chmod 755 legion/roles/tester/superpowers/skills/systematic-debugging/find-polluter.sh'
 check_built "$tars/skill-script.tar"
 check_refused "an executable skill script no skill runs by its path" "member legion/roles/tester/superpowers/skills/systematic-debugging/find-polluter\.sh of .* has the mode -rwxr-xr-x, with an execute"
-built_tar legacy-skill-script rebuilt 'mkdir legion/skills/legion-worker/scripts && printf "x\n" > legion/skills/legion-worker/scripts/x.sh && chmod 755 legion/skills/legion-worker/scripts/x.sh'
-check_built "$tars/legacy-skill-script.tar"
-check_refused "an executable skill script of the legacy plugin" "member legion/skills/legion-worker/scripts/x\.sh of .* has the mode -rwxr-xr-x, with an execute"
 built_tar helper-group-write rebuilt 'chmod 775 legion/roles/implementer/superpowers/skills/executing-plans/scripts/task-start'
 check_built "$tars/helper-group-write.tar"
 check_refused "a script a skill runs by its path, writable by its group" "member legion/roles/implementer/superpowers/skills/executing-plans/scripts/task-start of .* has the mode -rwxrwxr-x, with an execute"
@@ -1801,15 +1790,11 @@ check_refused "a tar missing a role's plugin manifest" ".*no-manifest\.tar lacks
 built_tar no-agents rebuilt 'rm -r legion/roles/planner/legion/agents'
 check_built "$tars/no-agents.tar"
 check_refused "a tar with no file under a role's agents/" ".*no-agents\.tar holds no file under legion/roles/planner/legion/agents/"
-built_tar no-legacy-manifest rebuilt 'rm legion/.claude-plugin/plugin.json'
-check_built "$tars/no-legacy-manifest.tar"
-check_refused "a tar missing legion/.claude-plugin/plugin.json" ".*no-legacy-manifest\.tar lacks legion/\.claude-plugin/plugin\.json, a file every build of the plugin holds"
-built_tar no-legacy-skills rebuilt 'rm -r legion/skills'
-check_built "$tars/no-legacy-skills.tar"
-check_refused "a tar with no file under legion/skills/" ".*no-legacy-skills\.tar holds no file under legion/skills/"
-built_tar no-legacy-agents rebuilt 'rm -r legion/agents'
-check_built "$tars/no-legacy-agents.tar"
-check_refused "a tar with no file under legion/agents/" ".*no-legacy-agents\.tar holds no file under legion/agents/"
+for legacy_dir in .claude-plugin skills agents hooks; do
+  built_tar "legacy-$legacy_dir" rebuilt "mkdir -p legion/$legacy_dir && printf 'x\n' > legion/$legacy_dir/retired"
+  check_built "$tars/legacy-$legacy_dir.tar"
+  check_refused "a tar retaining the legacy $legacy_dir directory" "member legion/$legacy_dir/ of .* is no part of a role's generated plugins"
+done
 check_built "$tars/no-such.tar"
 check_refused "a tar that does not exist" "listing .*no-such\.tar failed"
 check_built "$tars/good.tar" extra

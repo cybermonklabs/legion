@@ -109,14 +109,13 @@ export type LegionRoleClaimBridge = {
    * session's stored row at each registration, so a restored one would refuse the role claim and
    * every other topic while the edge cannot read the project's repositories, and the controller
    * hears its watched workflows only through the subscriptions its role owns, which it never
-   * registers. Under `role_profile: rebuilt`, `controllerProcess` drops every GitHub topic, these
-   * among them.
+   * registers. `controllerProcess` drops every GitHub topic, these among them.
    */
   watchedWorkflowsRoleOwned: boolean;
   /**
-   * Whether this process is a Legion controller, of either launch form, under `role_profile:
-   * rebuilt`: the Legion entry's factory sets it from its environment, in that process alone, so it
-   * is the same in every instance; false in any other process, a legacy controller's included. A
+   * Whether this process is a Legion controller, of either launch form: the Legion entry's factory
+   * sets it from its environment, in that process alone, so it is the same in every instance;
+   * false in any other process. A
    * `task` subagent registers no Envoy session, so every delivery of such a process is the
    * controller session's. While it is true, the Envoy entry:
    *

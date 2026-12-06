@@ -1295,7 +1295,7 @@ const (
 	// step that would free a stuck tool call (`POST /legion/v1/stall/stopped`): Role is the
 	// architect, and Reason the daemon's own sentence built from the report's typed fields.
 	StallStoppedNotice NoticeKind = "stall-stopped"
-	// IssueAcceptedNotice tells a project's controller under `role_profile: rebuilt` that an
+	// IssueAcceptedNotice tells a project's controller that an
 	// architect's sign_off moved an issue into its retro or its merge (workflow's tellAccepted):
 	// Role is the architect, and Reason the daemon's sentence naming the issue, the phase and its
 	// pull request, so the controller keeps the top P0's approved pull request at the front of the
@@ -4757,7 +4757,7 @@ const (
 // (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), an issue whose next changes
 // reached a multiple of the round cap, where the controller decides whether the work goes on
 // (`next-change-count`, workflow's tellChangeCount), and an architect's sign_off that moved an
-// issue into its retro or its merge under `role_profile: rebuilt`, where the controller keeps the
+// issue into its retro or its merge, where the controller keeps the
 // top P0's pull request at the front of the merge queue (IssueAcceptedNotice). An escalation is an
 // architect's hand-off: the escalated hold (`held`, workflow's retryOrEscalate) and the
 // architect's own escalation (ArchitectEscalationNotice). An alert is a fault of the deployment

@@ -678,9 +678,7 @@ func (l launch) agentArgv(agent []string) []string {
 		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slot), l.spec.Generation))
 	}
 	argv := slices.Clone(agent)
-	if catalog := omplaunch.AgentCatalogRoot(legion, l.spec.RoleProfile()); catalog != "" {
-		argv = append(argv, "--extension", catalog)
-	}
+	argv = append(argv, "--extension", omplaunch.AgentCatalogRoot(legion))
 	argv = append(argv, "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
 	switch {
 	case l.spec.ResumeSession != "":
@@ -706,13 +704,12 @@ func (l launch) claudeArgv() []string {
 	claude := claudeCodeBinary(roleStateHome(slot), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
 	return claudelaunch.Argv(paths, claudelaunch.Args{
-		Role:        l.spec.Role,
-		RoleProfile: l.spec.RoleProfile(),
-		MCPConfig:   generationDir(l.spec.Generation) + "/" + claudeMCPFile,
-		Session:     l.claude.session,
-		Resume:      l.claude.resume,
-		PromptFile:  systemPromptPath(l.spec.Generation),
-		Model:       l.spec.Model,
+		Role:       l.spec.Role,
+		MCPConfig:  generationDir(l.spec.Generation) + "/" + claudeMCPFile,
+		Session:    l.claude.session,
+		Resume:     l.claude.resume,
+		PromptFile: systemPromptPath(l.spec.Generation),
+		Model:      l.spec.Model,
 	})
 }
 

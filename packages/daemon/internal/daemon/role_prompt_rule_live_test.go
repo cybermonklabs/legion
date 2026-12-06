@@ -65,7 +65,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -409,7 +408,7 @@ func (r *rolePromptRuleLive) carriesItsComposition(seeded ruleRole) int {
 
 func roleProofComposer(t *testing.T) *prompts.Composer {
 	t.Helper()
-	return roleProfileComposer(t, config.RoleProfileLegacy)
+	return roleProfileComposer(t)
 }
 
 func roleProofText(t *testing.T, c *prompts.Composer, role claim.Role, root bool) string {

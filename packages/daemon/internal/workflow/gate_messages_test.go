@@ -66,51 +66,37 @@ func TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened(t *tes
 	assertOutboxCount(t, pool, "design_changes", 1)
 }
 
-// The design-approved notice of a root is its architect's switch from writing the spec to owning
-// the work. Under `role_profile: rebuilt` it says so (ownsTheWork), both where a person's approval
-// of the registered version opens the gate (tellArtifactOpening) and where the registration carries
-// that approval (tellOpened); under legacy, and with no setting, it carries no reason, as on main.
-// The test reads which branch the notice took, and leaves the message's words to the constant.
+// The design-approved notice always tells the root architect it owns the work, both when
+// approval opens the registered gate and when registration carries that approval.
 func TestTheDesignApprovedNoticeTellsARebuiltArchitectItOwnsTheWork(t *testing.T) {
 	t.Parallel()
 	alice := dispatch.Actor{Kind: "user", ID: "alice"}
-	for _, tc := range []struct {
-		name    string
-		profile config.RoleProfile
-		reason  string
+	for _, opening := range []struct {
+		name  string
+		facts []intake.Fact
 	}{
-		{name: "no setting"},
-		{name: "legacy", profile: config.RoleProfileLegacy},
-		{name: "rebuilt", profile: config.RoleProfileRebuilt, reason: ownsTheWork},
+		{name: "an approval of the registered version", facts: []intake.Fact{
+			intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4},
+			stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}),
+		}},
+		{name: "a registration that carries the approval", facts: []intake.Fact{
+			intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, ApprovedVersion: 4, ReviewedBy: alice},
+		}},
 	} {
-		for _, opening := range []struct {
-			name  string
-			facts []intake.Fact
-		}{
-			{name: "an approval of the registered version", facts: []intake.Fact{
-				intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4},
-				stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}),
-			}},
-			{name: "a registration that carries the approval", facts: []intake.Fact{
-				intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, ApprovedVersion: 4, ReviewedBy: alice},
-			}},
-		} {
-			t.Run(tc.name+": "+opening.name, func(t *testing.T) {
-				pool := migratedPool(t)
-				engine := testEngine(config.DesignGateRootIssues, nil)
-				engine.cfg.RoleProfile = tc.profile
-				apply := applyFacts(t, pool, engine)
-				seedGatedTree(t, pool)
-				for i, fact := range opening.facts {
-					apply(fmt.Sprintf("fact-%d", i), fact)
-				}
+		t.Run(opening.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			apply := applyFacts(t, pool, engine)
+			seedGatedTree(t, pool)
+			for i, fact := range opening.facts {
+				apply(fmt.Sprintf("fact-%d", i), fact)
+			}
 
-				approved := noticesOfKind(t, pool, gatedRoot, "design-approved")
-				if len(approved) != 1 || approved[0].Version != 4 || approved[0].Actor != "user:alice" || approved[0].Reason != tc.reason {
-					t.Fatalf("design-approved notices = %#v, want one of version 4 by user:alice whose reason is %q", approved, tc.reason)
-				}
-			})
-		}
+			approved := noticesOfKind(t, pool, gatedRoot, "design-approved")
+			if len(approved) != 1 || approved[0].Version != 4 || approved[0].Actor != "user:alice" || approved[0].Reason != ownsTheWork {
+				t.Fatalf("design-approved notices = %#v, want one of version 4 by user:alice whose reason is %q", approved, ownsTheWork)
+			}
+		})
 	}
 }
 

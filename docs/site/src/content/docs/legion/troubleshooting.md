@@ -778,12 +778,9 @@ The daemon [sends it to the alert topic or the controller](/legion/legion/runnin
 A refusal of the controller's own claim is told to nobody. Its log lines are the whole record.
 A second refusal of the same claim at the same generation with the same SQLSTATE and constraint
 tells nobody, even after a restart. The architect acts only when the role stays stuck for more
-than one probe interval (`probe_interval_seconds`). Under the default `legacy` profile, it then
-sends the claim and the notice to the controller in a comment that mentions the controller's
-role, and the controller files the defect of the daemon as it files a clear defect. Under
-`role_profile: rebuilt`, the architect takes it as a defect of the daemon, as its own role text
-says for a defect. Either way the report names the claim, its two log lines, the SQLSTATE and
-the constraint.
+than one probe interval (`probe_interval_seconds`).
+The architect treats it as a defect of the daemon, as its role text says for a defect.
+The report names the claim, its two log lines, the SQLSTATE and the constraint.
 
 **When the memory guard of the controller's own pod ends one of the controller's programs**, the
 controller is told of that kill, as `memory-guard-kill on <PROJECT>`, under the project key as a
@@ -916,10 +913,8 @@ rest on its approval or its open Dispatch children, and the refusal names which)
 and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
-controller under the default `legacy` profile restarts the tree when it finds no cause or the
-cause is gone, and asks a person whether to park it when the cause stays. Under
-`role_profile: rebuilt`, it relaunches the architect with `retry`, which keeps its session, and
-asks a person whether to park the tree when the failure's cause stays. A child's own architect
+controller relaunches the architect with `retry`, which keeps its session, and asks a person
+whether to park the tree when the failure's cause stays. A child's own architect
 that failed holds nothing and wakes no controller: the architect above it is told with a
 `worker-died` and takes the child's notices, and the child's next phase start starts it again.
 What brings a root's architect back depends on where its tree stands:

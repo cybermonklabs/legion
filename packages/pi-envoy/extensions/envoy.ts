@@ -821,7 +821,7 @@ function envoySkillsDirectory(): string {
   if (SKILLS_DIRECTORY === PACKED_SKILLS_DIRECTORY) return PACKED_SKILLS_DIRECTORY;
   if (checkoutEnvoySkills !== undefined) return checkoutEnvoySkills;
 
-  // A source checkout holds both partitions. Only pi-legion selects role skills.
+  // Exclude both on-disk Legion partitions, including retained legacy names that no role loads.
   const legion = new Set(shippedLegionSkills());
   const directory = mkdtempSync(join(tmpdir(), "envoy-skills-"));
   try {

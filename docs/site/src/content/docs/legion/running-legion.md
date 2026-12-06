@@ -616,50 +616,31 @@ What each part is for:
   read for nothing: the loader warns once per project that sets it, `legion start` logs each
   warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
-- **`projects.<KEY>.role_profile`** (optional) selects the project's built-in role prompts, Legion
-  skills, task agents and controller input policy. A project that names no key gets `legacy`, which
-  keeps today's roles; `rebuilt` selects the rebuilt roles:
+- **`projects.<KEY>.role_profile`** is accepted and ignored while deployments remove it.
+  Every project runs rebuilt prompts, role skill rows, task agents and controller input policy,
+  whether the key is omitted, `rebuilt` or `legacy`.
 
-  ```yaml
-  projects:
-    WIDGETS:
-      role_profile: rebuilt
-  ```
+  Every built-in role reads its repository's `.legion/roles/<role>.md` when that file exists.
+  Workers read their issue's repository at the default branch the issue records, never the issue's
+  branch; the controller reads its project's default repository in Dispatch at its default branch.
+  `legion controller start` gets the controller's file from the daemon.
+  [Guides for your repository](/legion/legion/repository-guides/#a-file-for-each-of-legions-roles)
+  describes these files.
 
-  Only `rebuilt` reads a repository's role file, `.legion/roles/<role>.md`, and puts it after
-  Legion's own role text. The architect, planner, implementer, tester, reviewer and merger read
-  the file of their issue's repository at the default branch the issue records, never at the
-  issue's branch. The controller reads the file of the project's default repository in Dispatch
-  at that repository's default branch, and `legion controller start` gets it from the daemon. No
-  key names the file, and a repository without one gives the role Legion's text alone
-  ([Guides for your repository](/legion/legion/repository-guides/#a-file-for-each-of-legions-roles)
-  says what the file is for).
+  A controller still running legacy is relaunched in its session after its turn ends.
+  Its historical profile comes from the Sandbox's `legion.dev/addresses-controller` annotation
+  or its tmux launch row in `claim_launches`; an older record with no profile counts as legacy.
+  Ready confirms only its own generation's record, never a later launch.
+  Phase workers are not stopped for this upgrade.
+  Their next launch runs rebuilt; Oh My Pi resumes its session with the current prompt.
+  A Claude Code worker whose transcript ran legacy starts a fresh session, because `--resume`
+  would retain its old system prompt.
+  Its architect gets a `session-lost` notice and its first task names the session left behind.
+  Restart an operator-launched controller to give it rebuilt resources.
 
-  The daemon reads the setting when it starts, so restart the daemon after you change it. Then:
-
-  - The controller the daemon runs (`controller: daemon`) is relaunched once, in its own session,
-    after the turn it is in, with the new profile's prompt, start message and inbound filter. A
-    restart that leaves the setting as it was relaunches nothing. Under Kubernetes the daemon
-    reads the profile the running controller was launched on from the Sandbox annotation
-    `legion.dev/addresses-controller`, whose `LEGION_ROLE_PROFILE` entry names it; under tmux,
-    from the controller's row in the store's `claim_launches` table. A controller started by a
-    release before the setting has no profile in either record, and counts as `legacy`. Once
-    the relaunched controller says it is ready, the record of that launch is confirmed: the
-    annotation gains `"confirmed": {"generation": <n>}`, and under tmux the row's
-    `confirmed_at` is set. A ready of an earlier launch never confirms the record of a later one.
-  - Phase workers keep the profile they were started on until their next launch, and no worker
-    is stopped for the change. At that launch a worker on Oh My Pi resumes its session with the
-    new profile's prompt, which Oh My Pi reads at every launch. A worker on Claude Code starts a
-    fresh session instead, since a resumed Claude Code session keeps the system prompt of its
-    earlier launch: the launch's line in the daemon's log names both profiles, the issue's
-    architect gets a `session-lost` notice, and the worker's first task names the session it left
-    behind. A launch recorded before the setting counts as `legacy` here too.
-  - A controller you start yourself (`legion controller start`) reads the setting from the daemon
-    when it starts, so start it again.
-
-  Every launch records the profile it ran: its `claim_launches` row, the `launchProfile` of its
-  claim in `legion state --json` and `legion claims list --json`, and, for a step's agent, the
-  `profile` of the step's record, which `dispatch steps` prints.
+  Every new launch records `rebuilt` in `claim_launches.role_profile`, `launchProfile` on the claim
+  and `profile` on its step record, which `dispatch steps` prints.
+  Existing legacy and unknown records keep their historical values.
 - **`projects.<KEY>.memory`** (optional) decides what each tree that project opens runs with.
   The block **is** the experiment named `memory` (`projects.<KEY>.experiments` below): the daemon
   reads it as an experiment of unit `tree` whose arms are `memory`, carrying the block's

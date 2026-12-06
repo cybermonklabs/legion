@@ -179,9 +179,9 @@ Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEG
 set, to CI. It names no other whole-package
 `(cd packages/<package> && bun run typecheck && bun run test)`, whose test run is a whole-package
 suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It leaves the
-place of those heavy runs to the project's deployment instructions. Under
-`role_profile: rebuilt`, the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`)
-gives a role the same limits. These whole runs leave the
+place of those heavy runs to the project's deployment instructions.
+The shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) gives every role
+the same limits. These whole runs leave the
 pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
 back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
 jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change

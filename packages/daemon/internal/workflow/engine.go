@@ -73,13 +73,6 @@ type Config struct {
 	Steps          []record.DesignStep
 	ReviewRoundCap int
 	Linger         time.Duration
-	// RoleProfile is the project's `role_profile` (config.Project.RoleProfile), which decides what
-	// a role on the rebuilt text reads from the workflow and nothing of which phase a move enters:
-	// under rebuilt the pr-blocked notice names skill://legion-stalled-work (recordRound), the
-	// design-approved notice of a root and the resume that stands for it tell its architect that it
-	// now owns the work (ownsTheWork), and an architect's sign_off into the retro or the merge wakes
-	// the controller (tellAccepted). The zero value is legacy, which keeps main's texts.
-	RoleProfile config.RoleProfile
 	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
 	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
 	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
@@ -3824,7 +3817,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	return nil
 }
 
-// tellAccepted wakes the controller of a project under `role_profile: rebuilt` with one
+// tellAccepted wakes the controller with one
 // issue-accepted notice (record.IssueAcceptedNotice, a wake) where an architect's sign_off moved
 // issue's task, of walk w, into its retro or its merge (into): the acceptance after which the
 // merger enqueues the issue's pull request, which the rebuilt controller keeps at the front of the
@@ -3832,10 +3825,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 // task as every notice of a task does (taskLabel), the issue, the phase and pr, the scope's pull
 // request, where there is one. A sign_off its plan moves to a later step accepts nothing yet and
 // wakes nobody, and so does a sign_off a hold keeps before its retro (holdBeforeRetro), which
-// returns before the move. A legacy project's controller is told nothing, as before the rebuilt
-// roles.
+// returns before the move.
 func (e *Engine) tellAccepted(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, into phase.Phase, pr *record.PullRequest) error {
-	if e.cfg.RoleProfile != config.RoleProfileRebuilt || (into != phase.Retro && into != phase.Merging) {
+	if into != phase.Retro && into != phase.Merging {
 		return nil
 	}
 	reason := fmt.Sprintf("%s%s's architect signed it off, which moved it to %s.", taskLabel(w), issue.Key, into)

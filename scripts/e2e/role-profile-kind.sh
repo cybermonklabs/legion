@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# The role-profile live proof on a throwaway kind cluster: every role the daemon starts on its
-# Sandbox runtime gets the prompt, the skill row, the task agents and the tools its project's
-# role_profile selects, read from each launch's first model request. The whole daemon, booted as
-# `legion start` boots it (its loader,
-# boot's own Sandbox runtime factory and image probe), runs a project with role_profile omitted,
-# then one with role_profile: rebuilt, then that project again with role_profile: legacy, each
-# launch a pod Agent Sandbox v1.0.3's controller runs under gVisor on the worker image of this
+# The rebuilt-only launch proof on a throwaway kind cluster: every role the daemon starts on its
+# Sandbox runtime gets rebuilt prompts, skill rows, task agents and controller input policy.
+# The whole daemon boots a project with role_profile omitted, retained as rebuilt and retained as
+# legacy; each first model request proves the same rebuilt resources in every case. Each
+# launch is a pod Agent Sandbox v1.0.3's controller runs under gVisor on the worker image of this
 # checkout's commit, every role on Oh My Pi. Every model request reaches the driver's own Anthropic
 # stand-in, which records each request whole; the issues' repository is a public one cloned by
 # git, with GitHub's API stood in by the driver, which also serves the repository's own

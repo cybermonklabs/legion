@@ -89,8 +89,6 @@ func (g Gates) Steps() []record.DesignStep {
 // daemon takes each issue's repository from Dispatch, which resolves it from the issue, its
 // ancestors or the project, and never from this file.
 type Project struct {
-	// RoleProfile is role_profile. An omitted setting retains the legacy role catalog.
-	RoleProfile RoleProfile
 	// SlackChannels are `slack_channels`, the Slack channel ids whose app mentions the project's
 	// controller subscribes to, in the file's order; nil when the file names none.
 	SlackChannels []string
@@ -328,16 +326,6 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 		warnings = []string{fmt.Sprintf("%s.deploys is set and ignored: the daemon no longer wakes a production check from a deploy run, so the workflows this key names configure nothing; remove it from the deployment's legion.yaml", key)}
 	}
 	var project Project
-	if profile := fields["role_profile"]; profile != nil {
-		word, err := stringOf(profile, key+".role_profile")
-		if err != nil {
-			return Project{}, nil, err
-		}
-		if word == "" || !RoleProfile(word).Known() {
-			return Project{}, nil, fmt.Errorf("%s.role_profile must be legacy or rebuilt", key)
-		}
-		project.RoleProfile = RoleProfile(word)
-	}
 	if channels := fields["slack_channels"]; channels != nil {
 		if project.SlackChannels, err = readSlackChannels(channels, key+".slack_channels"); err != nil {
 			return Project{}, nil, err

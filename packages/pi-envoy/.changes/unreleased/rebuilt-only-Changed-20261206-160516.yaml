@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Apply the rebuilt inbound policy to every Legion controller through the shared role bridge.
+  Source-checkout discovery continues to exclude retained legacy Legion skills, without making
+  them available as a fallback when a launch omits its former role-profile setting.
+time: 2026-12-06T16:05:16Z
+custom:
+  Issue: rebuilt-only

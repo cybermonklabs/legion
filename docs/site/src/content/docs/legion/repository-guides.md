@@ -102,8 +102,8 @@ Read the [reference Legion's agents follow](https://github.com/cybermonklabs/leg
 
 ## A file for each of Legion's roles
 
-On a project whose `legion.yaml` sets `role_profile: rebuilt`, a repository can hold one file for
-each of Legion's roles, at `.legion/roles/<role>.md`: `architect.md`, `planner.md`,
+Every project can hold one file for each of Legion's roles in its repository,
+at `.legion/roles/<role>.md`: `architect.md`, `planner.md`,
 `implementer.md`, `tester.md`, `reviewer.md`, `merger.md` and `controller.md`. The daemon reads the
 file from GitHub each time it launches the role and puts it in the role's instructions after
 Legion's own role text. For that repository's work the file applies over Legion's text, except where
@@ -118,7 +118,6 @@ it would change the role's task, its handoff or its `legion` commands. No settin
   The controller you start with `legion controller start` gets the file from the daemon.
 - A repository without the file for a role gives that role Legion's text alone. A role your
   deployment defines in `roles` reads no file.
-- A project without `role_profile: rebuilt` reads no role file.
 - If GitHub does not answer a read, the launch uses the copy the daemon last read, and the daemon
   logs a warning naming the repository and the role. If the daemon has no earlier copy, the launch
   fails and the daemon retries it.

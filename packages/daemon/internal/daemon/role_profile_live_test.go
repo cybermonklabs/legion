@@ -6,19 +6,10 @@
 // under the Agent Sandbox runtime and gVisor, on the worker image of the checkout's own commit.
 // Each script builds it with `-tags e2e` and names its runtime in LEGION_E2E_ROLE_RUNTIME.
 //
-// What it proves, for every role the daemon starts: the first main model request each role sends
-// carries the prompt, the skills, the task agents and the tools its project's role_profile selects.
-// It boots the whole daemon (run, the function `legion start` calls, startDaemonLoggingFor) three
-// times, four under tmux, each on a legion.yaml the loader `legion start` runs reads
-// (role_profile_config_test.go):
-//
-//   - `omitted`: a project whose file sets no role_profile;
-//   - `main` (tmux alone): a second project whose file sets no role_profile, its panes on main's
-//     plugins, the launches compareWithMain holds `omitted`'s to (role_profile_compare_live_test.go);
-//   - `rebuilt`: a project whose file sets `role_profile: rebuilt`;
-//   - `legacy-after-rebuilt`: the rebuilt project's own state directory and claims, booted again on
-//     a file that now sets `role_profile: legacy`, each claim relaunched: the switch back, named
-//     explicitly.
+// Every first model request must hold rebuilt prompts, role skill rows and task agents.
+// The whole daemon boots with role_profile omitted, retained as rebuilt, and retained as legacy;
+// the retained key never selects a different runtime. The last boot reuses the rebuilt project's
+// state and claims to prove that retaining legacy does not switch it back.
 //
 // Each fresh leg seeds one tree through the daemon's own start path (startRoles, the
 // workflow engine's StartArchitect and StartPromotedWorker, as admission's promotion starts them):
@@ -45,26 +36,18 @@
 //
 // What each launch's first main request is held to:
 //
-//   - its system prompt holds runtime.ComposePrompt of the selected composer's parts for the role
-//     (prompts.New on the leg's profile), the backend's part after them, the launch's addressing
-//     and the deployment's instructions, byte for byte, and does not hold the other profile's
-//     composition; the harness's own text around it is reported and compared with nothing;
-//   - under rebuilt it holds its repository's .legion/roles/<role>.md, which the stand-in GitHub
-//     serves for every role but the merger, after Legion's role text and before its addressing,
-//     and under legacy no part of any (role_profile_compare_live_test.go);
-//   - the skills it lists that are Legion's or a community package's are exactly the role's row
-//     (rebuilt) or the legacy catalog (legacy), less each skill whose SKILL.md hides it; each other
-//     skill is the same across the run's launches of one harness;
-//   - its task tool offers each agent definition the profile selects, known by the description of
-//     the file it is read from, and no definition the profile leaves out;
+//   - its prompt holds runtime.ComposePrompt of the rebuilt role parts, backend part,
+//     repository role file, addressing and deployment instructions, byte for byte;
+//   - its visible skills match its rebuilt row, less skills hidden by frontmatter, and skills
+//     from other sources stay visible;
+//   - its task agents are the rebuilt overrides on shared definitions, with legacy-only tasks hidden;
 //   - it offers no `ask` (Oh My Pi) or `AskUserQuestion` (Claude Code), holds no superpowers start
-//     text, and holds the dispatch-first text under each profile.
+//     text, and holds the dispatch-first text for every retained-key case.
 //
 // And beyond those: the reviewer loads thermonuclear-code-quality through its own `read` tool in
 // its launched session, the stand-in answering its first turn with that call; a peer message sent
-// through the real listener from another role's session to the controller reaches a legacy
-// controller's model and is dropped by a rebuilt one, which a person's message sent after it on
-// the same route does reach; legacy and rebuilt offer each role the same tools; and, under tmux,
+// through the real listener is dropped by the controller, while a person's message reaches it;
+// retained and omitted settings offer the same tools; and under tmux,
 // two controls show the reads are not blind: an ordinary session with superpowers' own extension
 // holds its start text, and a session with the default tools in a terminal offers `ask`.
 package daemon
@@ -147,25 +130,20 @@ const roleProfileStructureAudit = "thermonuclear-code-quality"
 // creation, its workspace-init and its launcher's start of the role on a kind node.
 var roleProfileFirstRequest = map[string]time.Duration{"tmux": 6 * time.Minute, "kubernetes": 15 * time.Minute}
 
-// roleProfileLegSpec is one boot of the daemon: the setting its file names ("" leaves the key
-// out), the catalog that setting selects, and, for the switch back, the leg whose project, state
-// and claims it boots again.
+// roleProfileLegSpec is one boot: the retained setting ("" omits it), the rebuilt catalog,
+// and the earlier leg whose project and claims it restarts, where after names one.
 type roleProfileLegSpec struct {
 	name                   string
 	setting                string
-	profile                config.RoleProfile
+	profile                string
 	after                  string
 	switchCheck, loadSkill bool
-	// main runs the leg's launches on main's plugins rather than this checkout's (tmux alone): the
-	// launches compareWithMain reads as main's.
-	main bool
 }
 
 var roleProfileLegs = []roleProfileLegSpec{
-	{name: "omitted", profile: config.RoleProfileLegacy, switchCheck: true, loadSkill: true},
-	{name: "main", profile: config.RoleProfileLegacy, main: true},
-	{name: "rebuilt", setting: "rebuilt", profile: config.RoleProfileRebuilt, switchCheck: true, loadSkill: true},
-	{name: "legacy-after-rebuilt", setting: "legacy", profile: config.RoleProfileLegacy, after: "rebuilt"},
+	{name: "omitted", profile: "rebuilt", switchCheck: true, loadSkill: true},
+	{name: "rebuilt", setting: "rebuilt", profile: "rebuilt", switchCheck: true, loadSkill: true},
+	{name: "legacy-after-rebuilt", setting: "legacy", profile: "rebuilt", after: "rebuilt", switchCheck: true},
 }
 
 // roleProfileRole is one launch of a leg: its name in the report, the issue it is on (1 is the
@@ -199,17 +177,11 @@ func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
 	defer r.writeReport()
 	legs := map[string]*roleProfileLeg{}
 	for _, spec := range roleProfileLegs {
-		if spec.main && !r.tmux {
-			continue
-		}
 		leg := r.newLeg(spec, legs[spec.after])
 		legs[spec.name] = leg
 		leg.drive()
 	}
-	if main := legs["main"]; main != nil {
-		r.check("omitted-launch-inputs-are-main-but-the-changed-part-lines", func(c *roleProfileCheck) { r.compareWithMain(c, legs["omitted"], main) })
-	}
-	r.check("legacy-and-rebuilt-offer-each-role-the-same-tools", func(c *roleProfileCheck) { r.toolParity(c, legs["omitted"], legs["rebuilt"]) })
+	r.check("retained-and-omitted-settings-offer-the-same-tools", func(c *roleProfileCheck) { r.toolParity(c, legs["omitted"], legs["rebuilt"]) })
 	r.check("every-other-source-gives-each-launch-the-same-skills", r.otherSkills)
 	if r.tmux {
 		r.check("the-start-text-and-ask-reads-see-what-a-control-holds", r.controls)
@@ -264,10 +236,6 @@ type roleProfileRun struct {
 	// Claude Code pane's `legion claude-bridge` binds below it (legion-claude-<n>/inbox.sock),
 	// which the run's own work directory, deep under the test's temporary directory, is not.
 	paneTmp string
-	// main's launches (tmux alone): the tree of this checkout's fork point from main, a work
-	// directory of their own, the Oh My Pi home holding main's two plugins, and main's
-	// claude-envoy plugins.
-	mainTree, mainWork, mainHome, mainClaudePlugins string
 	// Under kubernetes: the cluster and the head's worker image, and the session database's URL
 	// every pod's Oh My Pi opens.
 	kubeconfig, kubeContext, image, sessionDSN string
@@ -553,17 +521,6 @@ func (r *roleProfileRun) prepareTmux() {
 	r.expect.readClaude(t, r.claudePlugins)
 	fmt.Printf("   Oh My Pi %s with this checkout's plugins in profile %s; Claude Code %s, its plugins %s, model %s\n",
 		r.omp, r.profile, r.claude, r.claudePlugins, r.claudeModel)
-	// main's launches: main's pi-envoy and pi-legion, packed from main's tree as this checkout's
-	// are, in a home of their own under the same profile name, and main's claude-envoy build.
-	r.mainTree, r.mainClaudePlugins = roleProfileEnv(t, "LEGION_E2E_MAIN_TREE"), roleProfileEnv(t, "LEGION_E2E_MAIN_CLAUDE_PLUGIN_DIR")
-	r.mainWork = filepath.Join(r.work, "main")
-	r.mainHome = filepath.Join(r.mainWork, "omp-home")
-	if err := os.MkdirAll(r.mainWork, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	installProofPlugins(t, r.mainTree, r.mainWork, r.mainHome, r.profile, r.omp)
-	r.writeProfile(r.mainHome)
-	fmt.Printf("   main's tree %s: its plugins in %s, its claude-envoy plugins %s\n", r.mainTree, r.mainHome, r.mainClaudePlugins)
 }
 
 // writeProfile writes the run's Oh My Pi profile files into home: the stand-in's providers and
@@ -717,8 +674,8 @@ type roleProfileLeg struct {
 	cfg      config.Config
 	d        *daemon
 	claims   []*roleProfileClaim
-	// expected is the composer of the leg's profile, other the other profile's.
-	expected, other *prompts.Composer
+	// expected is the rebuilt composer used by every launch.
+	expected *prompts.Composer
 
 	mu       sync.Mutex
 	released map[string]bool
@@ -727,8 +684,7 @@ type roleProfileLeg struct {
 	// misses counts the launches in a row that sent no first request, so a leg whose launches all
 	// fail stops waiting for each in turn.
 	misses int
-	// home is the Oh My Pi home the leg's panes run in and claudePlugins its claude-envoy
-	// plugins: this checkout's, or main's for the main leg.
+	// home and claudePlugins hold this checkout's plugins for the leg's panes.
 	home, claudePlugins string
 	// instructions is the deployment's instructions as the daemon copies them for the leg's
 	// project (config.WriteDeploymentInstructions: a heading naming the project, a blank line and
@@ -787,9 +743,6 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec, before *roleProfileLeg)
 		l.project, l.stateDir, l.board = before.project, before.stateDir, before.board
 	}
 	l.home, l.claudePlugins = r.home, r.claudePlugins
-	if spec.main {
-		l.home, l.claudePlugins = r.mainHome, r.mainClaudePlugins
-	}
 	var err error
 	if l.ptoken, err = claim.ProjectToken(l.project); err != nil {
 		t.Fatal(err)
@@ -801,7 +754,7 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec, before *roleProfileLeg)
 	l.deployment = strings.TrimRight(fmt.Sprintf("# Deployment instructions (%s)\n\n%s", l.project, text), "\n")
 	l.instructions = config.DeploymentInstructionsCopy(l.dir)
 	writeProofFile(t, l.instructions, l.deployment+"\n")
-	l.expected, l.other = roleProfileComposer(t, spec.profile), roleProfileComposer(t, otherProfile(spec.profile))
+	l.expected = roleProfileComposer(t)
 	for _, role := range roleProfileRoles {
 		c := &roleProfileClaim{leg: l, roleProfileRole: role, tree: l.issue(1), backend: runtime.BackendOmp}
 		if role.role == claim.RoleController {
@@ -816,7 +769,7 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec, before *roleProfileLeg)
 			}
 		}
 		c.result = &roleProfileResult{
-			Leg: spec.name, Setting: spec.setting, Profile: spec.profile.Word(), Slug: role.slug, Role: string(role.role),
+			Leg: spec.name, Setting: spec.setting, Profile: spec.profile, Slug: role.slug, Role: string(role.role),
 			Row: role.row, Backend: string(c.backend), Claim: string(c.token), Issue: c.issue, Runtime: r.runtime,
 		}
 		r.results = append(r.results, c.result)
@@ -825,13 +778,12 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec, before *roleProfileLeg)
 	return l
 }
 
-// roleProfileComposer is the composer of profile over a snapshot directory of its own: the same
-// embedded parts the daemon's boot snapshots (prompts.New), read apart from the daemon's.
-func roleProfileComposer(t *testing.T, profile config.RoleProfile) *prompts.Composer {
+// roleProfileComposer snapshots the same rebuilt parts the daemon composes.
+func roleProfileComposer(t *testing.T) *prompts.Composer {
 	t.Helper()
-	c, err := prompts.New(t.TempDir(), profile)
+	c, err := prompts.New(t.TempDir())
 	if err != nil {
-		t.Fatalf("snapshot the %s catalog: %v", profile.Word(), err)
+		t.Fatalf("snapshot the rebuilt catalog: %v", err)
 	}
 	return c
 }
@@ -855,12 +807,6 @@ func (l *roleProfileLeg) drive() {
 	r := l.run
 	name := l.spec.name
 	r.check(name+"-boot", l.boot)
-	if l.spec.main {
-		// main's launches are read against this checkout's by compareWithMain alone.
-		l.captureFresh()
-		l.stop()
-		return
-	}
 	if l.spec.after == "" {
 		l.captureFresh()
 	} else {
@@ -905,11 +851,8 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 	}
 	path := writeRoleProfileConfig(t, f)
 	l.cfg = loadRoleProfileConfig(t, path)
-	if got := l.cfg.Projects[l.cfg.Project].RoleProfile.Word(); got != l.spec.profile.Word() {
-		c.fail("%s loads the %s catalog, where its role_profile %q names %s", path, got, l.spec.setting, l.spec.profile.Word())
-	}
 	c.note("project %s, role_profile %q in %s, which the loader reads as the %s catalog; state %s",
-		l.project, l.spec.setting, path, l.cfg.Projects[l.cfg.Project].RoleProfile.Word(), l.stateDir)
+		l.project, l.spec.setting, path, runtime.RebuiltRoleProfile, l.stateDir)
 	r.front.use(l.board, l.project)
 	if l.spec.after == "" {
 		l.seed(c)
@@ -1327,7 +1270,7 @@ func (l *roleProfileLeg) listed(token claim.Token) map[string]any {
 // It runs after the launch's first real model request, not against a constructed response.
 func (l *roleProfileLeg) checkLaunchProfile(c *roleProfileCheck, w *roleProfileClaim) {
 	held := l.listed(w.token)
-	want := l.spec.profile.Word()
+	want := runtime.RebuiltRoleProfile
 	profile, _ := held["launchProfile"].(string)
 	var generation int64
 	var stored string
@@ -1438,7 +1381,7 @@ func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *
 	c.note("sent the controller (session %s) a peer message from %s's session %s, then a person's message on the same route: %v", target, source.token, from, sent)
 	deadline := time.Now().Add(4 * time.Minute)
 	var shownPerson, shownPeer *roleProfileRequest
-	for time.Now().Before(deadline) && (shownPerson == nil || (l.spec.profile == config.RoleProfileLegacy && shownPeer == nil)) {
+	for time.Now().Before(deadline) && shownPerson == nil {
 		for _, request := range r.standin.requestsSince(mark) {
 			r.mu.Lock()
 			isController := request.claim == controller
@@ -1466,12 +1409,8 @@ func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *
 	switch {
 	case shownPerson == nil:
 		c.failFor(controller, "no request of the controller's model showed the person's message %s within 4m, so the probe that orders the read reached nothing", person)
-	case l.spec.profile == config.RoleProfileLegacy && shownPeer == nil:
-		c.failFor(controller, "the legacy controller's model was never shown the peer message %s, which a controller of today's roles hears", peer)
-	case l.spec.profile == config.RoleProfileRebuilt && shownPeer != nil:
+	case shownPeer != nil:
 		c.failFor(controller, "the rebuilt controller's model was shown the peer message %s in request #%d (%s), which its inbound filter drops", peer, shownPeer.seq, shownPeer.file)
-	case l.spec.profile == config.RoleProfileLegacy:
-		c.note("the legacy controller's model was shown the peer message in request #%d and the person's in #%d", shownPeer.seq, shownPerson.seq)
 	default:
 		c.note("the rebuilt controller's model was shown the person's message in request #%d and no request of it, that one included, holds the peer message", shownPerson.seq)
 	}
@@ -1615,29 +1554,26 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 		}
 		paths := l.rolePaths(w, l.expected)
 		// What the daemon composes, as the launch's harness puts it in its request (sent).
-		rolePart, otherPart := w.sent(l.composed(paths)), w.sent(l.composed(l.rolePaths(w, l.other)))
+		rolePart := w.sent(l.composed(paths))
 		blocks := first.req.systemBlocks()
 		found, err := locateContribution(blocks, rolePart, w.sent(l.deployment), l.addressingPrefix(w))
 		w.result.Prompt = map[string]any{"systemBlocks": len(blocks), "roleBytes": len(rolePart), "roleSHA256": textDigest(rolePart), "parts": paths}
 		if err != nil {
-			c.failFor(w, "%s's first request does not carry the %s composition of the %s: %v", w.token, l.spec.profile.Word(), w.slug, err)
+			c.failFor(w, "%s's first request does not carry the rebuilt composition of the %s: %v", w.token, w.slug, err)
 			switch daemon := l.composed(paths); {
 			case w.promptFile == "":
 				c.note("%s: the daemon's prompt file for this launch could not be read", w.slug)
 			case strings.Contains(w.promptFile, daemon):
-				c.note("%s: the daemon's prompt file for this launch holds the %s composition; the harness's request does not", w.slug, l.spec.profile.Word())
+				c.note("%s: the daemon's prompt file holds the rebuilt composition; the harness's request does not", w.slug)
 			default:
-				c.note("%s: the daemon's prompt file for this launch holds no %s composition either", w.slug, l.spec.profile.Word())
-			}
-			if otherPart != rolePart && strings.Contains(first.req.systemText(), otherPart) {
-				c.failFor(w, "%s's first request carries the %s composition, the other profile's", w.token, l.otherWord())
+				c.note("%s: the daemon's prompt file holds no rebuilt composition either", w.slug)
 			}
 			continue
 		}
 		// Under rebuilt the daemon composes the repository's role file in (runtime.PromptParts's
 		// RepositoryRole); under legacy it reads none.
 		var repositoryRole string
-		if body, held := r.repoRole(w.role); held && l.spec.profile == config.RoleProfileRebuilt {
+		if body, held := r.repoRole(w.role); held {
 			repositoryRole = body
 		}
 		composed, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths, RepositoryRole: repositoryRole, Addressing: found.addressing, DeploymentInstructionsPath: l.instructions})
@@ -1649,27 +1585,12 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 		if want != found.text {
 			c.failFor(w, "%s's prompt is not runtime.ComposePrompt of its parts, its repository role file, its addressing and the instructions: they part at byte %d", w.token, commonReach(found.text, want))
 		}
-		if otherPart != rolePart && strings.Contains(first.req.systemText(), otherPart) {
-			c.failFor(w, "%s's first request carries the %s composition too", w.token, l.otherWord())
-		}
 		w.result.Prompt["block"], w.result.Prompt["at"], w.result.Prompt["contributionBytes"] = found.block, found.at, len(found.text)
 		w.result.Prompt["contributionSHA256"], w.result.Prompt["addressing"] = textDigest(found.text), found.addressing
 		w.result.Prompt["harnessBefore"], w.result.Prompt["harnessAfter"] = found.before, found.after
 		c.note("%s: system block %d, bytes %d-%d are the daemon's (%s composition %s, addressing, instructions); the harness's own %d bytes before and %d after are compared with nothing",
-			w.slug, found.block, found.at, found.at+len(found.text), l.spec.profile.Word(), textDigest(rolePart)[:12], found.before, found.after)
+			w.slug, found.block, found.at, found.at+len(found.text), runtime.RebuiltRoleProfile, textDigest(rolePart)[:12], found.before, found.after)
 	}
-}
-
-// otherWord is the profile the leg does not select.
-func (l *roleProfileLeg) otherWord() string {
-	return otherProfile(l.spec.profile).Word()
-}
-
-func otherProfile(profile config.RoleProfile) config.RoleProfile {
-	if profile == config.RoleProfileRebuilt {
-		return config.RoleProfileLegacy
-	}
-	return config.RoleProfileRebuilt
 }
 
 // checkSkills holds the skills each first request lists that are Legion's or a community
@@ -1688,21 +1609,21 @@ func (l *roleProfileLeg) checkSkills(c *roleProfileCheck) {
 				c.failFor(w, "%s's request holds no Claude Code skill listing", w.token)
 				continue
 			}
-			ours, want = intersect(listed, e.claudeUniverse), e.claudeRow(l.spec.profile, w.role)
+			ours, want = intersect(listed, e.claudeUniverse), e.claudeRow(w.role)
 		} else {
 			var found bool
 			if listed, found = ompListedSkills(first.req.systemText()); !found {
 				c.failFor(w, "%s's system prompt holds no <skills> block", w.token)
 				continue
 			}
-			ours, want = intersect(listed, e.ours), e.ompRow(l.spec.profile, w.row)
+			ours, want = intersect(listed, e.ours), e.ompRow(w.row)
 		}
 		w.result.Skills = map[string]any{"listed": listed, "selected": ours, "want": want, "others": subtract(listed, ours)}
 		if !slices.Equal(ours, want) {
-			c.failFor(w, "%s lists %v of Legion's and the community packages' skills, where the %s %s row is %v", w.token, ours, l.spec.profile.Word(), w.row, want)
+			c.failFor(w, "%s lists %v of Legion's and community skills, where the rebuilt %s row is %v", w.token, ours, w.row, want)
 			continue
 		}
-		c.note("%s lists the %s %s row %v, and %d skills of other sources", w.slug, l.spec.profile.Word(), w.row, ours, len(listed)-len(ours))
+		c.note("%s lists the rebuilt %s row %v, and %d skills of other sources", w.slug, w.row, ours, len(listed)-len(ours))
 	}
 }
 
@@ -1735,10 +1656,10 @@ func (l *roleProfileLeg) checkAgents(c *roleProfileCheck) {
 		if first == nil {
 			continue
 		}
-		selected, left := e.ompAgents(l.spec.profile)
+		selected, left := e.ompAgents()
 		catalog := ""
 		if w.backend == runtime.BackendClaude {
-			selected, left = e.claudeAgents(l.spec.profile, w.role)
+			selected, left = e.claudeAgents(w.role)
 			// Claude Code lists the agent types its Agent tool offers in its session start's
 			// system reminders (latestSessionText), not in the tool's description.
 			catalog = latestSessionText(first.req)
@@ -1762,11 +1683,11 @@ func (l *roleProfileLeg) checkAgents(c *roleProfileCheck) {
 		}
 		for _, agent := range left {
 			if agent.describes() != "" && strings.Contains(catalog, agent.describes()) {
-				c.failFor(w, "%s's task agents offer %s as %s defines it, which the %s profile leaves out", w.token, agent.name, agent.path, l.spec.profile.Word())
+				c.failFor(w, "%s's task agents offer %s as %s defines it, which rebuilt leaves out", w.token, agent.name, agent.path)
 			}
 		}
 		w.result.Agents = offered
-		c.note("%s offers %d task agents of the %s selection, each by its definition's own description", w.slug, len(offered), l.spec.profile.Word())
+		c.note("%s offers %d rebuilt task agents, each by its definition's own description", w.slug, len(offered))
 	}
 }
 
@@ -2253,8 +2174,8 @@ func newRoleProfileExpectations(t *testing.T, root string) *roleProfileExpectati
 			e.auditLines = append(e.auditLines, line)
 		}
 	}
-	for _, profile := range []config.RoleProfile{config.RoleProfileLegacy, config.RoleProfileRebuilt} {
-		paths, err := roleProfileComposer(t, profile).ControllerPromptPaths(true)
+	{
+		paths, err := roleProfileComposer(t).ControllerPromptPaths(true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2280,32 +2201,23 @@ func readJSON(t *testing.T, path string, into any) {
 	}
 }
 
-// ompRow is the skills of Legion's and the community packages' that an Oh My Pi launch of row
-// lists under profile: the legacy catalog, or the row's skills of every source, less the hidden.
-func (e *roleProfileExpectations) ompRow(profile config.RoleProfile, row string) []string {
+// ompRow is the role's rebuilt skill row, less hidden skills.
+func (e *roleProfileExpectations) ompRow(row string) []string {
 	var names []string
-	if profile == config.RoleProfileLegacy {
-		names = slices.Clone(e.legacy)
-	} else {
-		for _, skills := range e.rows[row] {
-			names = append(names, skills...)
-		}
+	for _, skills := range e.rows[row] {
+		names = append(names, skills...)
 	}
 	names = slices.DeleteFunc(names, func(name string) bool { return e.hidden[name] })
 	slices.Sort(names)
 	return slices.Compact(names)
 }
 
-// ompAgents is the task agent definitions an Oh My Pi launch is offered under profile, and those
-// it is not: legacy offers pi-legion's agents; rebuilt offers them with the rebuilt profile's in
-// the place of each it names, less the legacy-only agents.
-func (e *roleProfileExpectations) ompAgents(profile config.RoleProfile) (selected, left []roleProfileAgent) {
+// ompAgents overlays rebuilt agents on shared ones and excludes legacy-only tasks.
+func (e *roleProfileExpectations) ompAgents() (selected, left []roleProfileAgent) {
 	chosen := maps.Clone(e.base)
-	if profile == config.RoleProfileRebuilt {
-		maps.Copy(chosen, e.rebuilt)
-		for _, name := range e.legacyOnly {
-			delete(chosen, name)
-		}
+	maps.Copy(chosen, e.rebuilt)
+	for _, name := range e.legacyOnly {
+		delete(chosen, name)
 	}
 	for _, defined := range []map[string]roleProfileAgent{e.base, e.rebuilt} {
 		for name, agent := range defined {
@@ -2326,7 +2238,6 @@ func (e *roleProfileExpectations) readClaude(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	roots = append(roots, filepath.Join(dir, "legion"))
 	for _, root := range roots {
 		skills, err := claudeSkills(root)
 		if err != nil {
@@ -2378,11 +2289,10 @@ func claudeSkills(root string) ([]roleProfileSkill, error) {
 	return skills, nil
 }
 
-// claudeRow is the `<plugin>:<skill>` names a Claude Code launch of role lists under profile:
-// every skill of the plugins the launch loads (claudelaunch.RolePluginDirs) that none hides.
-func (e *roleProfileExpectations) claudeRow(profile config.RoleProfile, role claim.Role) []string {
+// claudeRow is the visible skill names of the role's generated plugins.
+func (e *roleProfileExpectations) claudeRow(role claim.Role) []string {
 	var names []string
-	for _, dir := range claudelaunch.RolePluginDirs(e.claudePlugins, role, profile.Word()) {
+	for _, dir := range claudelaunch.RolePluginDirs(e.claudePlugins, role) {
 		skills, _ := claudeSkills(dir)
 		for _, skill := range skills {
 			if !skill.hidden {
@@ -2394,21 +2304,16 @@ func (e *roleProfileExpectations) claudeRow(profile config.RoleProfile, role cla
 	return names
 }
 
-// claudeAgents is the task agent definitions a Claude Code launch of role is offered under
-// profile, the generated plugins' own, and those of the other profile it is not.
-func (e *roleProfileExpectations) claudeAgents(profile config.RoleProfile, role claim.Role) (selected, left []roleProfileAgent) {
-	read := func(p config.RoleProfile) map[string]roleProfileAgent {
-		agents := map[string]roleProfileAgent{}
-		for _, dir := range claudelaunch.RolePluginDirs(e.claudePlugins, role, p.Word()) {
-			found, err := readAgents(filepath.Join(dir, "agents"))
-			if err == nil {
-				maps.Copy(agents, found)
-			}
+// claudeAgents reads the rebuilt generated agents and checks the excluded base definitions.
+func (e *roleProfileExpectations) claudeAgents(role claim.Role) (selected, left []roleProfileAgent) {
+	chosen := map[string]roleProfileAgent{}
+	for _, dir := range claudelaunch.RolePluginDirs(e.claudePlugins, role) {
+		found, err := readAgents(filepath.Join(dir, "agents"))
+		if err == nil {
+			maps.Copy(chosen, found)
 		}
-		return agents
 	}
-	chosen, others := read(profile), read(otherProfile(profile))
-	for name, agent := range others {
+	for name, agent := range e.base {
 		if chosen[name].describes() != agent.describes() {
 			left = append(left, agent)
 		}

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Generate and load only rebuilt per-role Legion plugins, overlaying rebuilt task agents and
+  excluding legacy-only names. Deployment-defined roles retain the implementer's Legion hooks
+  and agents without a community skill row. Release checks now require the rebuilt-only layout
+  and reject the retired root plugin layout; legacy source skills and agents remain on disk.
+time: 2026-12-06T16:05:16Z
+custom:
+  Issue: rebuilt-only

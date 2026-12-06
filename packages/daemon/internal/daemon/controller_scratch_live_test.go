@@ -66,6 +66,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -627,9 +628,6 @@ func (c *controllerScratch) setup() {
 
 	c.cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	c.cfg.ControllerWakeInterval = time.Hour
-	project := c.cfg.Projects[c.cfg.Project]
-	project.RoleProfile = config.RoleProfileRebuilt
-	c.cfg.Projects[c.cfg.Project] = project
 	c.issue = c.cfg.Project + "-1"
 	c.architect = c.rig.token(c.issue, claim.RoleArchitect)
 	c.stand.script("architect", func(got *csRequest) bool { return got.seen.prompt && got.carrying("ARCHITECT-START") }, csSay("READY"))
@@ -639,7 +637,7 @@ func (c *controllerScratch) setup() {
 	// which the alert's subject names, so the scratch channel's post of this run's alert says so.
 	writeProofFile(t, filepath.Join(c.evidence, "run-marker.txt"), c.cfg.Project+"\n")
 	c.note("arm %s: role_profile %s; the controller's tool-call bound %s; the alert topic %s", c.arm,
-		c.cfg.Projects[c.cfg.Project].RoleProfile.Word(), c.bound, os.Getenv(alertline.TopicVariable))
+		runtime.RebuiltRoleProfile, c.bound, os.Getenv(alertline.TopicVariable))
 	c.projectsFront()
 }
 
@@ -725,9 +723,9 @@ func (c *controllerScratch) started() {
 	if !testwait.Holds(paneReady, time.Second, func() bool { pane = c.rt.current(c.token); return pane != nil }) {
 		c.fails("controller-launch", "the daemon launched no %s within %s", c.token, paneReady)
 	}
-	want := config.RoleProfileRebuilt.Word()
-	if got := pane.spec.Env[config.RoleProfileVariable]; got != want {
-		c.fails("role-profile", "the controller's launch is told %s=%q, want %q", config.RoleProfileVariable, got, want)
+	want := runtime.RebuiltRoleProfile
+	if got := pane.spec.Env[runtime.RoleProfileVariable]; got != want {
+		c.fails("role-profile", "the controller's launch is told %s=%q, want %q", runtime.RoleProfileVariable, got, want)
 	}
 	if got := pane.spec.Env[csCallBoundEnv]; got != os.Getenv(csCallBoundEnv) {
 		c.fails("call-bound", "the controller's launch is told %s=%q, want the daemon's %q", csCallBoundEnv, got, os.Getenv(csCallBoundEnv))
@@ -742,7 +740,7 @@ func (c *controllerScratch) started() {
 	}
 	c.awaitReady(c.architect)
 	c.jobLine = c.jobOf(pane)
-	start := ControllerStartForProfile(c.cfg.Projects[c.cfg.Project].RoleProfile)
+	start := ControllerStartMessage
 	var first *csRequest
 	if !testwait.Holds(paneReady, time.Second, func() bool {
 		for _, got := range c.stand.since("controller", "turn", 0) {
@@ -757,7 +755,7 @@ func (c *controllerScratch) started() {
 	}
 	c.awaitQuiet("the start turn")
 	c.note("%s (%s=%s, %s=%s) is ready in session %s, which holds its role; its start turn is request %d (%s); its job line: %q",
-		c.token, config.RoleProfileVariable, pane.spec.Env[config.RoleProfileVariable], csCallBoundEnv, pane.spec.Env[csCallBoundEnv],
+		c.token, runtime.RoleProfileVariable, pane.spec.Env[runtime.RoleProfileVariable], csCallBoundEnv, pane.spec.Env[csCallBoundEnv],
 		c.session, first.n, filepath.Base(first.file), c.jobLine)
 }
 
@@ -1147,7 +1145,7 @@ func (c *controllerScratch) restart() {
 	c.awaitReady(c.token)
 	session := c.claim(c.token).Session
 	c.holds(session == c.session, "same-session", "the restarted controller runs session %s, not %s", session, c.session)
-	start := ControllerStartForProfile(c.cfg.Projects[c.cfg.Project].RoleProfile)
+	start := ControllerStartMessage
 	var first *csRequest
 	if !testwait.Holds(5*time.Minute, time.Second, func() bool {
 		turns := c.stand.since("controller", "turn", mark)

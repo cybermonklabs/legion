@@ -48,8 +48,7 @@ import type {
   SessionStopEventResult,
 } from "@legion/pi-shared/pi-types";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
-import { rebuiltRoles } from "@legion/pi-shared/role-profile";
-import { everyRowSkills, shippedLegionSkills } from "@legion/pi-shared/role-skills";
+import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import {
   asyncJobKinds,
   reportActivityBetweenTurns,
@@ -228,8 +227,7 @@ export default function legionExtension(pi: PiApi): void {
       path.resolve(import.meta.dir, "..", "profiles", "rebuilt"),
       path.resolve(import.meta.dir, ".."),
     ],
-    everyRowSkills: () =>
-      skillCollections.collection("every", { ...everyRowSkills(), legion: shippedLegionSkills() }),
+    everyRowSkills: () => skillCollections.collection("every", everyRowSkills()),
   };
   // The skills of the session's row (src/role-skills.ts), which Oh My Pi asks for after
   // session_start and on every reload, for a `task` subagent's session too. A session whose
@@ -250,9 +248,8 @@ export default function legionExtension(pi: PiApi): void {
   // Whether this is the daemon-launched controller, whose Slack subscriptions its role owns, and
   // whether it is a controller of either launch form. For a controller the Envoy entry drops its
   // watched workflows' default-branch topics from a resumed session's registered interests
-  // (`watchedWorkflowsRoleOwned`). Under `role_profile: rebuilt` alone, `controllerProcess` is set
-  // too, and with it the Envoy entry tells the session only daemon wakes, escalations and a
-  // person's input, checks a person's targeted Dispatch request against the copy Dispatch stored,
+  // (`watchedWorkflowsRoleOwned`). `controllerProcess` also makes the Envoy entry deliver only
+  // daemon wakes, escalations and a person's input, check targeted Dispatch requests against the stored copy,
   // and drops every GitHub topic from those interests before it restores the rest. Set here, at
   // load, because that recovery runs in the Envoy entry's session_start, before this entry's claim.
   if (daemonLaunchedController(process.env)) {
@@ -260,7 +257,7 @@ export default function legionExtension(pi: PiApi): void {
   }
   if (controllerProcess(process.env)) {
     legionRoleClaimBridge().watchedWorkflowsRoleOwned = true;
-    legionRoleClaimBridge().controllerProcess = rebuiltRoles();
+    legionRoleClaimBridge().controllerProcess = true;
   }
 
   // Gates session_start and the session-change re-claim below, one call per hook; its settled
@@ -733,7 +730,6 @@ export default function legionExtension(pi: PiApi): void {
     if (subagentEvent(context)) return;
     stallWatch?.callRequested(event);
     if (
-      rebuiltRoles() &&
       limits.callBoundMs > 0 &&
       controllerSession.isClaimedSession(context.sessionManager.getSessionId())
     ) {
@@ -1046,8 +1042,7 @@ export default function legionExtension(pi: PiApi): void {
     context: SessionContext
   ): Promise<unknown[] | undefined> => {
     const sessionID = context.sessionManager.getSessionId();
-    if (!rebuiltRoles() || subagentEvent(context) || !controllerSession.isClaimedSession(sessionID))
-      return undefined;
+    if (subagentEvent(context) || !controllerSession.isClaimedSession(sessionID)) return undefined;
     const project = process.env.LEGION_PROJECT?.trim().toUpperCase();
     if (project === undefined || project === "") return undefined;
     return await rereadRecords(

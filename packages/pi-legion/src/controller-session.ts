@@ -22,7 +22,6 @@ import {
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
-import { rebuiltRoles } from "@legion/pi-shared/role-profile";
 import {
   clearStartupTurn,
   markStartupTurnPending,
@@ -468,13 +467,11 @@ export function createControllerSession(
     // the role claim below opens the role's lane, so no notice that lane carries reaches a
     // session with no reader of this registration (pi-envoy's `controllerInbound`). Both launch
     // forms claim here.
-    legionRoleClaimBridge().readControllerNotice = rebuiltRoles()
-      ? controllerNoticeReader({
-          daemon: client,
-          grant: mint,
-          pluginContract: PLUGIN_CONTRACT,
-        })
-      : undefined;
+    legionRoleClaimBridge().readControllerNotice = controllerNoticeReader({
+      daemon: client,
+      grant: mint,
+      pluginContract: PLUGIN_CONTRACT,
+    });
     controllerSessionID = sessionID;
     controllerTranscript = launched ? sessionFile : undefined;
     progress.registered = true;
@@ -717,7 +714,7 @@ export function createControllerSession(
     }
     const sessionID = context.sessionManager.getSessionId();
     if (controllerSessionID === undefined || controllerSessionID === sessionID) {
-      if (rebuiltRoles()) markStartupTurnPending(sessionID);
+      markStartupTurnPending(sessionID);
       await queueClaim(context, { registered: false }, "daemon");
     }
   };

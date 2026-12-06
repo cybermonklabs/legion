@@ -28,7 +28,7 @@ func startTaskNow(ctx context.Context, tx pgx.Tx, records record.Store, key stri
 	if start.Awaiting == nil {
 		return start.Task, nil
 	}
-	return workflow.ResumeAwaitedRootTask(ctx, tx, records, key, *start.Awaiting, steps, "")
+	return workflow.ResumeAwaitedRootTask(ctx, tx, records, key, *start.Awaiting, steps)
 }
 
 // resumeDocument is the primary document of mainPathRoot these tests register its gate on.

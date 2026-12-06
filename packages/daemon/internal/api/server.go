@@ -120,14 +120,12 @@ type Options struct {
 	// and the controller secret route answers `legion controller start`
 	// (watchedWorkflowsContract). None watches nothing.
 	WatchedWorkflows []config.WatchedWorkflow
-	// RoleProfile is the project's selected role catalog, including its controller policy.
-	RoleProfile config.RoleProfile
 	// ControllerRoleFile is the text of the controller's repository role file,
 	// `.legion/roles/controller.md` of the project's default repository at its default branch, ""
 	// where that repository holds none or the project names no default repository (the daemon's
 	// repositoryRoles.controller, which answers a failed read from the copy it last read). The
-	// controller secret route reads it under `role_profile: rebuilt` alone, before it mints, and
-	// answers it as repositoryRole. Nil reads none.
+	// controller secret route reads it before it mints and answers it as repositoryRole.
+	// Nil reads none.
 	ControllerRoleFile func(ctx context.Context) (string, error)
 	// ControllerLaunched is the daemon launching the project's controller itself (`controller:
 	// daemon`): one controller runs per project, so the controller secret route refuses the operator
@@ -422,7 +420,6 @@ type server struct {
 	// watchedWorkflows is Options.WatchedWorkflows as the controller's answers carry it
 	// (WatchedWorkflowsOf), nil never.
 	watchedWorkflows []WatchedWorkflow
-	roleProfile      config.RoleProfile
 	// controllerRoleFile is Options.ControllerRoleFile.
 	controllerRoleFile func(ctx context.Context) (string, error)
 	// controllerLaunched is Options.ControllerLaunched.
@@ -551,7 +548,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		steps:               opts.Steps,
 		deployment:          opts.Deployment,
 		watchedWorkflows:    WatchedWorkflowsOf(opts.WatchedWorkflows),
-		roleProfile:         opts.RoleProfile,
 		controllerRoleFile:  opts.ControllerRoleFile,
 		controllerLaunched:  opts.ControllerLaunched,
 		pluginRelaunchable:  opts.PluginRelaunchable,

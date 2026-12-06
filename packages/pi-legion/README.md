@@ -52,14 +52,13 @@ The legacy `dispatch`, `outside-message` and `approval-review` skills remain the
 Cross-plugin links use names such as `skill://using-dispatch`, which resolve once both plugins are installed.
 
 The manifest names no `omp.skills`, because Oh My Pi gives every session each skill such a
-directory holds. The extension's `resources_discover` hook selects from `LEGION_ROLE_PROFILE`:
-omission or `legacy` gives the complete legacy Legion catalog and no community skills;
-`rebuilt` gives the role's row from `packages/pi-shared/src/role-skills.json`.
-The daemon resolves the project setting and sends it at launch. Its operator-controller API
-does the same for `legion controller start`. Ordinary installs retain the legacy agents and skills.
+directory holds. The extension's `resources_discover` hook always gives the role its rebuilt row
+from `packages/pi-shared/src/role-skills.json`; it reads no role-profile setting.
+Every daemon launch overlays `profiles/rebuilt/agents/` on shared agents and disables legacy-only
+task names. Other sessions get the rebuilt Legion skills without a community row.
 The hook adds links to selected skill directories and runs no community extension or start text.
 Skills from pi-envoy, the repository and the deployment remain visible.
-`legion.skills: ["dist/skills"]` tells the boot gate where both catalogs ship.
+`legion.skills: ["dist/skills"]` tells the boot gate where the rebuilt Legion skills ship.
 
 The tarball also ships `preload/not-dumpable.ts`, which a microVM pod's `legion worker-shim` names
 in its agent's `BUN_OPTIONS` (`--preload=/opt/legion/pi-legion/preload/not-dumpable.ts`) beside

@@ -432,19 +432,16 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		// The controller this runtime launches is told the project's channels, and is relaunched
 		// when they change (sandbox's address record).
 		ControllerSlackChannels: cfg.Projects[cfg.Project].SlackChannels,
-		// Its address record names the role profile its launch ran, and a daemon restarted under
-		// the other profile relaunches it in its session once its turn is over.
-		ControllerRoleProfile: cfg.Projects[cfg.Project].RoleProfile.Word(),
-		Tools:                 workerImageTools,
-		Pod:                   sandbox.Pod(k.Pod),
-		RoleConfigFiles:       cfg.RoleConfigFiles,
-		ProviderKeys:          providerSecretKeys(cfg.ProviderKeys),
-		LaunchSecrets:         launchSecretNames(cfg, lookup),
-		ProvidersSecrets:      providersSecrets(cfg, lookup),
-		SessionStore:          k.SessionStore,
-		Setup:                 k.Setup,
-		TestPostgres:          k.TestPostgres,
-		TestPostgresDisk:      testPostgresDisk,
+		Tools:                   workerImageTools,
+		Pod:                     sandbox.Pod(k.Pod),
+		RoleConfigFiles:         cfg.RoleConfigFiles,
+		ProviderKeys:            providerSecretKeys(cfg.ProviderKeys),
+		LaunchSecrets:           launchSecretNames(cfg, lookup),
+		ProvidersSecrets:        providersSecrets(cfg, lookup),
+		SessionStore:            k.SessionStore,
+		Setup:                   k.Setup,
+		TestPostgres:            k.TestPostgres,
+		TestPostgresDisk:        testPostgresDisk,
 		// The guard's settings reach an accepted launcher on the answer to its hello (sandbox
 		// Runtime.LauncherResolver), each pod kind's from its own block: an issue pod's launchers
 		// runtime.kubernetes.memory_guard.issue_pods, the controller pod's launcher

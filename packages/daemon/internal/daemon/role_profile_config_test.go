@@ -179,11 +179,9 @@ func loadRoleProfileConfig(t testing.TB, path string) config.Config {
 	return cfg
 }
 
-// Each file the two proofs write passes the loader `legion start` runs, under each runtime, and
-// selects the role catalog its setting names: legacy where the key is left out and where it says
-// legacy, rebuilt where it says rebuilt. The daemon launches its controller itself, and under tmux
-// worker_backends puts the implementer on Claude Code.
-func TestTheRoleProfileProofsFilesSelectTheCatalogTheirSettingNames(t *testing.T) {
+// Each proof file passes the real loader, with or without the ignored profile key.
+// The daemon launches its controller itself; tmux puts the implementer on Claude Code.
+func TestTheRoleProfileProofsFilesAlwaysLoadRebuilt(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	for _, name := range []string{"envoy-token", "operator-token", "dispatch-token", "kubeconfig"} {
@@ -200,7 +198,7 @@ func TestTheRoleProfileProofsFilesSelectTheCatalogTheirSettingNames(t *testing.T
 		t.Fatal(err)
 	}
 	for _, kind := range []string{"tmux", "kubernetes"} {
-		for setting, want := range map[string]string{"": "legacy", "legacy": "legacy", "rebuilt": "rebuilt"} {
+		for setting, want := range map[string]string{"": "rebuilt", "legacy": "rebuilt", "rebuilt": "rebuilt"} {
 			t.Run(kind+"/"+want+"/"+strconv.Quote(setting), func(t *testing.T) {
 				t.Parallel()
 				f := roleProfileFile{
@@ -223,9 +221,6 @@ func TestTheRoleProfileProofsFilesSelectTheCatalogTheirSettingNames(t *testing.T
 					}
 				}
 				cfg := loadRoleProfileConfig(t, writeRoleProfileConfig(t, f))
-				if got := cfg.Projects[cfg.Project].RoleProfile.Word(); got != want {
-					t.Errorf("role_profile %q loads the %s catalog, want %s", setting, got, want)
-				}
 				if cfg.Runtime.Name != kind {
 					t.Errorf("the file loads the %q runtime, want %q", cfg.Runtime.Name, kind)
 				}

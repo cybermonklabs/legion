@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -19,12 +18,8 @@ func issueAcceptedReasons(t *testing.T, pool *pgxpool.Pool, key string) []string
 		string(record.IssueAcceptedNotice)+"' and issue = $1 order by id", key)
 }
 
-// An architect's sign_off that moves an issue into its retro or its merge wakes a rebuilt
-// project's controller with one issue-accepted notice (record.IssueAcceptedNotice, a wake), so it
-// can put the top P0's approved pull request at the front of the merge queue (c-p0-front). The
-// notice names the issue, the phase the sign_off moved it into and its pull request. A sign_off its
-// plan moves to a later step moves into neither and wakes nobody, and a legacy project's controller,
-// or one of a project with no setting, is told nothing, as on main.
+// An architect's sign_off into retro or merging always wakes the controller with the issue,
+// phase and pull request. A sign_off to a later step wakes nobody.
 func TestASignOffIntoRetroOrMergingWakesARebuiltController(t *testing.T) {
 	t.Parallel()
 	const (
@@ -33,9 +28,8 @@ func TestASignOffIntoRetroOrMergingWakesARebuiltController(t *testing.T) {
 	)
 	last := []string{"implementer", "reviewer", "acceptance:owner"}
 	for _, tc := range []struct {
-		name    string
-		profile config.RoleProfile
-		steps   []string
+		name  string
+		steps []string
 		// todaysLine marks the run as one of today's line, whose sign_off moves into the retro, where
 		// a run of the retro beside the merge moves into merging.
 		todaysLine bool
@@ -43,21 +37,16 @@ func TestASignOffIntoRetroOrMergingWakesARebuiltController(t *testing.T) {
 		place      record.TaskPlace
 		want       []string
 	}{
-		{name: "rebuilt, into merging", profile: config.RoleProfileRebuilt, steps: last,
+		{name: "into merging", steps: last,
 			into: phase.Merging, place: record.TaskPlace{Kind: record.PlaceMerge}, want: []string{"task a: " + toMerging}},
-		{name: "rebuilt, into its retro", profile: config.RoleProfileRebuilt, steps: last, todaysLine: true,
+		{name: "into its retro", steps: last, todaysLine: true,
 			into: phase.Retro, place: record.TaskPlace{Kind: record.PlaceRetro}, want: []string{"task a: " + toRetro}},
-		{name: "rebuilt, to a later step", profile: config.RoleProfileRebuilt, steps: []string{"implementer", "acceptance:owner", "reviewer"},
+		{name: "to a later step", steps: []string{"implementer", "acceptance:owner", "reviewer"},
 			into: phase.Reviewing, place: record.TaskPlace{Kind: record.PlaceStep, Position: 3}},
-		{name: "legacy, into merging", profile: config.RoleProfileLegacy, steps: last,
-			into: phase.Merging, place: record.TaskPlace{Kind: record.PlaceMerge}},
-		{name: "no setting, into its retro", steps: last, todaysLine: true,
-			into: phase.Retro, place: record.TaskPlace{Kind: record.PlaceRetro}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := stepEngine(nil)
-			engine.cfg.RoleProfile = tc.profile
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})

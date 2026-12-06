@@ -32,7 +32,7 @@ const claudeCodePartCeiling = 2779
 
 // Each composed role text holds at most its ceiling. The test reads sizes only.
 func TestEachComposedRoleTextHoldsItsCeiling(t *testing.T) {
-	composer, err := New(t.TempDir(), "rebuilt")
+	composer, err := New(t.TempDir())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

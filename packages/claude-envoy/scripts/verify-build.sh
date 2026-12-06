@@ -28,8 +28,8 @@
 #   2. `tar -cf <tar>` of the first build's dist/ and legion/, the tar the build job extracts;
 #   3. `.github/scripts/release-push.sh check-built <tar>`, the member checks: no symlink, no
 #      executable file but the scripts a skill runs by its path, no name outside letters, digits,
-#      '.', '_' and '-', no member of legion/ outside the legacy plugin at legion/ and a role's
-#      generated plugins under legion/roles/, and every bundle and file a build holds.
+#      '.', '_' and '-', no member of legion/ outside the rebuilt role plugins under legion/roles/,
+#      and every bundle and file a build holds.
 # Any failure exits non-zero.
 #
 # The private-name check of the build is not here. Every job that runs this script runs

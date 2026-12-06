@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Always give roles their rebuilt skill row and disable legacy-only task agents, preserving
+  the operator's other disabled agents. Both controller launch forms always enable inbound
+  filtering, notice read-back, startup-turn ordering, open-record refresh and tool-call bounds.
+  A retained LEGION_ROLE_PROFILE value no longer selects a different runtime.
+time: 2026-12-06T16:05:16Z
+custom:
+  Issue: rebuilt-only

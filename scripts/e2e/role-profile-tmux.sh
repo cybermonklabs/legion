@@ -1,27 +1,17 @@
 #!/usr/bin/env bash
-# The role-profile live proof under tmux: every role the daemon starts gets the prompt, the skill
-# row, the task agents and the tools its project's role_profile selects, read from each launch's
-# first model request. The whole daemon,
-# booted as `legion start` boots it, runs a project with role_profile omitted, then one with
-# role_profile: rebuilt, then that project again with role_profile: legacy, each under runtime:
-# tmux on a private tmux server, the implementer on Claude Code through worker_backends and every
-# other role on Oh My Pi with this checkout's pi-envoy and pi-legion. Between the first two it runs
-# the project with no setting once more on main's pi-envoy, pi-legion and claude-envoy, built from
-# the tree of this checkout's fork point from main, and holds each launch of the first leg to it
-# line by line (a-repo-roles). Every model request reaches the driver's own Anthropic stand-in,
-# which records each request whole; the issues' repository is a public one cloned by git, with
-# GitHub's API stood in by the driver, which also serves the repository's own
-# .legion/roles/<role>.md for every role but the merger. The driver is
-# packages/daemon/internal/daemon/role_profile_live_test.go (-tags e2e), run through
-# lib/live-daemon-proof.sh, which starts the run's nats-server and requires the driver's own
-# `--- PASS` line; scripts/e2e/README.md lists its checks.
-# After each first request, the driver also compares the operator listing's launchProfile with
-# the immutable launch row; the root architect's state answer must agree, and the controller's
-# answer is read through that listing. This includes omitted, rebuilt and switch-back launches.
+# The rebuilt-only launch proof under tmux: every role gets the rebuilt prompt, skill row,
+# task agents and controller input policy, with role_profile omitted, retained as rebuilt,
+# and retained as legacy. The daemon boots as `legion start` boots it, on a private tmux server.
+# The implementer runs Claude Code through worker_backends; every other role runs Oh My Pi.
+# Every model request reaches the driver's Anthropic stand-in and is recorded whole.
+# GitHub's API is stood in by the driver, which serves .legion/roles/<role>.md for every role
+# but the merger. Each launch's immutable profile row and operator/state answers name rebuilt.
+# The driver is packages/daemon/internal/daemon/role_profile_live_test.go (-tags e2e), run through
+# lib/live-daemon-proof.sh, which requires the driver's own --- PASS line.
 #
 # Run it from a checkout in a Legion issue pod, or a devbox, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     bash scripts/e2e/role-profile-tmux.sh [--control hidden-skill|unread-setting]
+#     bash scripts/e2e/role-profile-tmux.sh [--control hidden-skill|wrong-composition]
 # on an amd64 (x86_64) Linux host with go, git, jj 0.38 or later, bun, npm, jq, awk, tar, python3
 # and tmux (built under TMPDIR by lib/build-tmux.sh where none is on PATH). No model route and no
 # secret: every model is the stand-in.
@@ -35,21 +25,14 @@
 #   its settings name, which the stand-in answers as any other.
 # - LEGION_E2E_REPOSITORY (default octocat/Hello-World) is the issues' repository, whose default
 #   branch and head `git ls-remote` reads.
-# - LEGION_E2E_MAIN_COMMIT (default the fork point of the working copy and main@origin under jj,
-#   else `git merge-base HEAD origin/main`) is main's commit, whose tree `git archive` takes from
-#   this checkout's own store.
 # - LEGION_E2E_NATS_BIN names a nats-server; with none, lib/live-daemon-proof.sh installs the
 #   pinned one.
 # - ROLE_PROFILE_TMUX_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed) keeps
-#   the transcripts, every build's log, the driver's output, every captured request, each leg's
-#   daemon log and diffs against main, and report.json.
-# --control runs a negative control, which must fail at its own check: hidden-skill hides the
-# structure audit's SKILL.md from the reviewer's catalog, so the reviewer's load of it fails
-# (omitted-the-reviewer-loads-the-structure-audit-through-its-own-tool); unread-setting builds the
-# driver from a scratch copy of the checkout whose loader drops role_profile, so the rebuilt project
-# gets today's roles (rebuilt-each-prompt-is-the-selected-composition). Every directory the run
-# makes is under TMPDIR and removed on any exit, and every process carrying the run's mark
-# (LEGION_E2E_RUN) is killed then, a tmux server a timed-out driver left among them.
+#   the transcripts, every build's log, every captured request, each leg's daemon log and report.json.
+# --control must fail at its own check: hidden-skill hides the structure audit from the reviewer;
+# wrong-composition gives the tester the merger's role prompt in a scratch copy of the launch code.
+# Every scratch directory the run makes is under TMPDIR and removed on any exit; processes carrying
+# the run's mark (LEGION_E2E_RUN) are killed then, including a tmux server a timed-out driver left.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -60,12 +43,12 @@ expected_failure=''
 while [ $# -gt 0 ]; do
   case $1 in
     --control)
-      [ $# -ge 2 ] || { echo "--control names hidden-skill or unread-setting" >&2; exit 2; }
+      [ $# -ge 2 ] || { echo "--control names hidden-skill or wrong-composition" >&2; exit 2; }
       control=$2
       shift 2
       ;;
     *)
-      echo "unknown argument '$1'; the script takes --control hidden-skill|unread-setting alone" >&2
+      echo "unknown argument '$1'; the script takes --control hidden-skill|wrong-composition alone" >&2
       exit 2
       ;;
   esac
@@ -73,9 +56,9 @@ done
 case $control in
   '') ;;
   hidden-skill) expected_failure=omitted-the-reviewer-loads-the-structure-audit-through-its-own-tool ;;
-  unread-setting) expected_failure=rebuilt-each-prompt-is-the-selected-composition ;;
+  wrong-composition) expected_failure=omitted-each-prompt-is-the-selected-composition ;;
   *)
-    echo "--control names hidden-skill or unread-setting, not '$control'" >&2
+    echo "--control names hidden-skill or wrong-composition, not '$control'" >&2
     exit 2
     ;;
 esac
@@ -183,65 +166,16 @@ export LEGION_E2E_CLAUDE_MODEL=${LEGION_E2E_CLAUDE_MODEL:-claude-sonnet-4-5}
 note "this checkout's listener and claude-envoy; Claude Code $installed, model $LEGION_E2E_CLAUDE_MODEL; bun $LEGION_E2E_BUN_PATH"
 pass
 
-begin main-tree
-# main's launches run main's plugins: the tree of main's commit, from this checkout's own store,
-# with its node_modules, which pack-plugin.sh packs its pi-envoy and pi-legion from (the driver
-# installs them), and its claude-envoy built as this checkout's is.
-if jj -R "$root" --ignore-working-copy root >/dev/null 2>&1; then
-  git_dir=$(jj -R "$root" --ignore-working-copy git root) || fail "jj git root failed in $root"
-  main_commit=${LEGION_E2E_MAIN_COMMIT:-$(jj -R "$root" log --ignore-working-copy --no-graph -r 'fork_point(@ | main@origin)' -T 'commit_id ++ "\n"')} ||
-    fail "jj names no fork point of the working copy and main@origin in $root; name main's commit in LEGION_E2E_MAIN_COMMIT"
-else
-  git_dir=$(git -C "$root" rev-parse --absolute-git-dir) || fail "$root is neither a jj nor a git checkout"
-  main_commit=${LEGION_E2E_MAIN_COMMIT:-$(git -C "$root" merge-base HEAD origin/main)} ||
-    fail "git names no merge base of HEAD and origin/main in $root; name main's commit in LEGION_E2E_MAIN_COMMIT"
-fi
-[[ $main_commit =~ ^[0-9a-f]{40}$ ]] || fail "main's commit is '$main_commit', which is no full commit id"
-mkdir -p "$prep/main"
-git --git-dir="$git_dir" archive "$main_commit" | tar -x -C "$prep/main" || fail "git archive of $main_commit from $git_dir failed"
-# This checkout's daemon relaunches every process whose plugin speaks a daemon contract number
-# other than its own ("the process speaks another plugin contract"), and a pack writes the number
-# its tree's contract fixtures count (scripts/daemon-contract.sh, claude-envoy's build.ts). main's
-# tree takes this checkout's fixtures, the one input of that number, so main's plugins are packed
-# with this checkout's number and run under its daemon; what they send a model is main's.
-contract_fixtures=packages/contracts/fixtures/daemon-api
-rm -rf "$prep/main/$contract_fixtures/contracts"
-cp -a "$root/$contract_fixtures/contracts" "$prep/main/$contract_fixtures/contracts" &&
-  cp "$root/$contract_fixtures/released-contracts.json" "$prep/main/$contract_fixtures/released-contracts.json" ||
-  fail "could not give main's tree this checkout's contract fixtures"
-contract=$(cd "$root" && bash scripts/daemon-contract.sh) || fail "scripts/daemon-contract.sh failed in $root"
-[ "$(cd "$prep/main" && bash scripts/daemon-contract.sh)" = "$contract" ] ||
-  fail "main's tree counts another daemon contract than this checkout's after taking its fixtures"
-note "main's plugins are packed with this checkout's daemon contract $contract"
-(cd "$prep/main" && bun install --frozen-lockfile) >"$evidence/logs/main-bun-install.log" 2>&1 ||
-  fail "bun install in main's tree failed; see $evidence/logs/main-bun-install.log"
-(cd "$prep/main" && bun packages/claude-envoy/scripts/build.ts --out "$prep/main-claude-envoy") >"$evidence/logs/main-build-claude-envoy.log" 2>&1 ||
-  fail "main's packages/claude-envoy did not build; see $evidence/logs/main-build-claude-envoy.log"
-# This checkout's daemon refuses a plugin directory without the per-role plugins of the rebuilt
-# rows (legion/roles/<role>/<source>/), which main's build predates. A project with no setting
-# loads legion/ alone (claudelaunch.RolePluginDirs), which Claude Code reads without a roles/
-# directory inside it, so main's Claude Code launch gets main's plugin with this checkout's
-# per-role plugins beside it, unread.
-if [ ! -e "$prep/main-claude-envoy/legion/roles" ]; then
-  cp -a "$prep/claude-envoy/legion/roles" "$prep/main-claude-envoy/legion/roles" ||
-    fail "could not put this checkout's per-role Claude Code plugins beside main's"
-  note "main's claude-envoy build has no legion/roles/; this checkout's per-role plugins stand beside it, unread by a project with no setting"
-fi
-export LEGION_E2E_MAIN_TREE=$prep/main LEGION_E2E_MAIN_CLAUDE_PLUGIN_DIR=$prep/main-claude-envoy
-note "main's tree at $main_commit in $prep/main, its claude-envoy plugins in $prep/main-claude-envoy"
-pass
-
 begin driver
 driver=$prep/role-profile.test
-if [ "$control" = unread-setting ]; then
-  # The negative control's driver: a scratch copy of the checkout whose loader reads role_profile
-  # and drops it, so every project loads as one with no setting.
+if [ "$control" = wrong-composition ]; then
+  # Change only the daemon's launch path, never the expectation's prompt composer.
   mkdir "$prep/reverted"
   tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum packages/daemon packages/envoy | tar -C "$prep/reverted" -xf -
-  read_file=$prep/reverted/packages/daemon/internal/config/stage3.go
-  sed -i 's|^\t\t\tproject.RoleProfile = RoleProfile(word)$|\t\t\t_ = word // the negative control: the setting is read and dropped|' "$read_file"
-  grep -qF '_ = word // the negative control' "$read_file" || fail "the scratch copy's config/stage3.go has no role_profile assignment to drop"
-  note "reverted: $(diff "$root/packages/daemon/internal/config/stage3.go" "$read_file" | tr '\n' ' ')"
+  read_file=$prep/reverted/packages/daemon/internal/daemon/specs.go
+  sed -i '/spec.Env\[runtime.RoleProfileVariable\] = runtime.RebuiltRoleProfile/a\
+\tif c.Role == claim.RoleTester { parts, _ := s.prompts.Compose(claim.RoleMerger, false); spec.Prompt.RolePromptPaths = parts.RolePromptPaths } // negative control' "$read_file"
+  grep -qF '// negative control' "$read_file" || fail "the scratch launch code has no composition control"
   go -C "$prep/reverted/packages/daemon" test -c -tags e2e -o "$driver" ./internal/daemon || fail "the negative control's driver did not build"
 else
   build_daemon_driver "$driver" || fail "the driver did not build"
