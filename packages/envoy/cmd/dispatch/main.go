@@ -198,8 +198,8 @@ type bootConfig struct {
 	SignInGroup        string
 	SignInDomain       string
 	// SignInWorkspaceDomains is DISPATCH_SIGNIN_WORKSPACE_DOMAINS, the other domains the Google
-	// Workspace of SignInDomain owns, each as its A-labels (parseWorkspaceDomains); nil for none, and
-	// under any sign-in but Google's with a domain (checkSignInSettings refuses it there).
+	// Workspace of SignInDomain owns, each as its A-labels (oidc.ParseWorkspaceDomains); nil for
+	// none, and under any sign-in but Google's with a domain (checkSignInSettings refuses it there).
 	SignInWorkspaceDomains []string
 	NATSDisabled           bool
 	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the stream and the
@@ -2469,7 +2469,7 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	default:
 		return bootConfig{}, fmt.Errorf("DISPATCH_PARENT_STATUS_RULE=%q (expected on, off or unset)", rule)
 	}
-	if boot.SignInWorkspaceDomains, err = parseWorkspaceDomains(env.get("DISPATCH_SIGNIN_WORKSPACE_DOMAINS")); err != nil {
+	if boot.SignInWorkspaceDomains, err = oidc.ParseWorkspaceDomains("DISPATCH_SIGNIN_WORKSPACE_DOMAINS", env.get("DISPATCH_SIGNIN_WORKSPACE_DOMAINS")); err != nil {
 		return bootConfig{}, err
 	}
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))

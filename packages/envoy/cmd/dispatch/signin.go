@@ -192,33 +192,6 @@ func parseOriginList(name, value string) ([]string, error) {
 	return origins, nil
 }
 
-// parseWorkspaceDomains reads value, DISPATCH_SIGNIN_WORKSPACE_DOMAINS, as parseOriginList reads a
-// list: each comma-separated entry, trimmed, as oidc.WorkspaceDomainALabel writes it, the A-label
-// form the sign-in rule compares an address's domain in (oidc.OnWorkspaceDomain). A value of
-// nothing but whitespace is unset. It refuses an empty entry, and one oidc.WorkspaceDomainALabel
-// does not take, naming the entry by its position and never its value (oidc.DomainNameRefusal);
-// nil for none. Which sign-in takes the list is checkSignInSettings'.
-func parseWorkspaceDomains(value string) ([]string, error) {
-	const name = "DISPATCH_SIGNIN_WORKSPACE_DOMAINS"
-	if strings.TrimSpace(value) == "" {
-		return nil, nil
-	}
-	entries := strings.Split(value, ",")
-	domains := make([]string, len(entries))
-	for index, entry := range entries {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			return nil, fmt.Errorf("%s entry %d of %d is empty", name, index+1, len(entries))
-		}
-		alabels, ok := oidc.WorkspaceDomainALabel(entry)
-		if !ok {
-			return nil, oidc.DomainNameRefusal(fmt.Sprintf("%s entry %d of %d", name, index+1, len(entries)), entry)
-		}
-		domains[index] = alabels
-	}
-	return domains, nil
-}
-
 // parseAddressLists reads DISPATCH_SERVED_ORIGINS and DISPATCH_FORMER_ORIGINS from env, each list
 // as parseOriginList reads it, for main's boot (resolveBootConfig) and rebuild-refs
 // (rebuildRefsOrigins) alike.

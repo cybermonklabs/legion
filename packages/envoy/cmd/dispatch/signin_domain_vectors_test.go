@@ -72,11 +72,11 @@ func TestCheckDomainShapeTakesTheSharedSignInDomainVectors(t *testing.T) {
 // Dispatch's boot takes exactly the workspaceDomains entries of testdata/signin-domain-vectors.json
 // in DISPATCH_SIGNIN_WORKSPACE_DOMAINS under Google sign-in with a domain, through
 // resolveBootConfig, which trims each entry and holds it to oidc.WorkspaceDomainALabel
-// (parseWorkspaceDomains). Each vector is the list's second entry, after one the boot takes: an
-// entry taken is held as its A-labels, the form the sign-in rule compares an address's domain in;
-// an entry refused refuses the boot naming "entry 2 of 2", and never the entry. A vector holding a
-// comma, which the component's rule refuses, is no single entry of a list the boot splits at each
-// comma: the boot takes its pieces as entries of their own.
+// (oidc.ParseWorkspaceDomains). Each vector is the list's second entry, after one the boot takes:
+// an entry taken is held as its A-labels, the form the sign-in rule compares an address's domain
+// in; an entry refused refuses the boot naming "entry 2 of 2", and never the entry. A vector
+// holding a comma, which the component's rule refuses, is no single entry of a list the boot splits
+// at each comma: the boot takes its pieces as entries of their own.
 func TestTheWorkspaceDomainsTakeTheSharedVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readSignInDomainVectors(t)

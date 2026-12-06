@@ -42,6 +42,35 @@ func DomainNameRefusal(setting, value string) error {
 	return fmt.Errorf("%s must be a lowercase domain name such as example.com; got a value of %d characters", setting, utf8.RuneCountInString(value))
 }
 
+// ParseWorkspaceDomains reads value, which setting names, as a list of the Workspace's other
+// domains, the one form Dispatch's DISPATCH_SIGNIN_WORKSPACE_DOMAINS and the secrets broker's
+// BROKER_SIGNIN_WORKSPACE_DOMAINS each take: entries separated by commas, each trimmed of
+// surrounding whitespace and answered as WorkspaceDomainALabel writes it, the A-label form
+// OnWorkspaceDomain compares an address's domain in. A value blank once trimmed lists none, and is
+// answered nil. It refuses an empty entry, and an entry WorkspaceDomainALabel does not take
+// (DomainNameRefusal), naming setting and the entry by its position ("entry 2 of 3"), and never
+// quoting the entry.
+func ParseWorkspaceDomains(setting, value string) ([]string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	entries := strings.Split(value, ",")
+	domains := make([]string, len(entries))
+	for index, entry := range entries {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			return nil, fmt.Errorf("%s entry %d of %d is empty", setting, index+1, len(entries))
+		}
+		alabels, ok := WorkspaceDomainALabel(entry)
+		if !ok {
+			return nil, DomainNameRefusal(fmt.Sprintf("%s entry %d of %d", setting, index+1, len(entries)), entry)
+		}
+		domains[index] = alabels
+	}
+	return domains, nil
+}
+
 // OnWorkspaceDomain reports whether at, an address's domain, is one the Google Workspace owns or a
 // subdomain of one: one of workspace, the Workspace's domains, each a lowercase DNS name with an
 // internationalized label written as its A-label. It is the rule the secrets broker's edge reads
