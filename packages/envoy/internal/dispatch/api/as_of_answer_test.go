@@ -60,7 +60,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time())
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Yes"}}, "alice")
-	publishGatedSteps(t, handler, project, []string{model.GatedStepDecisions, model.GatedStepSpec})
+	publishGatedSteps(t, handler, project, []string{model.GatedStepCriteria, model.GatedStepSpec})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "- [x] A task the spec gained after the cut.\n"}},
 		"summary": "The spec after the cut",

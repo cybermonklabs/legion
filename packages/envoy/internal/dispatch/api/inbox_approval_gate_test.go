@@ -16,9 +16,9 @@ import (
 )
 
 type gateSeed struct {
-	project, parent               string
-	gated                         bool   // the issue is a root of a project with all three steps
-	spec, verification, decisions string // empty means no document (except the spec, always present)
+	project, parent    string
+	gated              bool   // the issue is a root of a project with both steps
+	spec, verification string // empty means no document (except the spec, always present)
 }
 
 type gateSeededLine struct {
@@ -62,7 +62,6 @@ func seedGateIssue(t *testing.T, handler http.Handler, seed gateSeed, title stri
 		return line
 	}
 	verification := document(model.GatedStepCriteria, "verification.md", seed.verification)
-	decisions := document(model.GatedStepDecisions, "decisions.md", seed.decisions)
 	primary := document(model.GatedStepSpec, "", seed.spec)
 	if seed.spec == "awaiting" {
 		response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
@@ -73,7 +72,7 @@ func seedGateIssue(t *testing.T, handler http.Handler, seed gateSeed, title stri
 		createIssueAsk(t, handler, issue.Key, "What does the reader need to check for "+title+"?")
 	}
 	if seed.gated {
-		return gateSeeded{issue: issue, lines: []gateSeededLine{verification, decisions, primary}}
+		return gateSeeded{issue: issue, lines: []gateSeededLine{primary, verification}}
 	}
 	primary.step = ""
 	return gateSeeded{issue: issue, lines: []gateSeededLine{primary}}
@@ -201,7 +200,7 @@ func createGateProjects(t *testing.T, handler http.Handler) {
 	t.Helper()
 	createReferenceAPIProject(t, handler, "GATE")
 	// Deliberately differ from GatedStepsKnown so the reads must keep the stored order.
-	publishGatedSteps(t, handler, "GATE", []string{model.GatedStepCriteria, model.GatedStepDecisions, model.GatedStepSpec})
+	publishGatedSteps(t, handler, "GATE", []string{model.GatedStepSpec, model.GatedStepCriteria})
 	createReferenceAPIProject(t, handler, "FREE")
 }
 
@@ -226,7 +225,7 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 		return key
 	}
 	add(gateSeed{project: "FREE", spec: "approved"}, "An approved spec", "comment")
-	root := add(gateSeed{project: "GATE", gated: true, spec: "awaiting", verification: "awaiting", decisions: "approved"},
+	root := add(gateSeed{project: "GATE", gated: true, spec: "awaiting", verification: "awaiting"},
 		"A root under request", "ask")
 	add(gateSeed{project: "GATE", parent: root, spec: "changes_requested"}, "A child sent back", "message")
 
@@ -299,12 +298,12 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 	add(gateSeed{project: "FREE", spec: "draft"}, "A spec nobody asked about", "comment")
 	add(gateSeed{project: "FREE", spec: "awaiting", verification: "draft"}, "An ungated spec under request", "ask")
 	add(gateSeed{project: "FREE", spec: "changes_requested", verification: "approved"}, "An ungated spec sent back", "message")
-	add(gateSeed{project: "GATE", gated: true, spec: "draft", verification: "draft"}, "A root nobody asked about", "comment")
-	add(gateSeed{project: "GATE", gated: true, spec: "approved", verification: "approved", decisions: "approved"}, "A root approved on all steps", "ask")
-	add(gateSeed{project: "GATE", gated: true, spec: "awaiting", verification: "approved", decisions: "draft"}, "A root whose spec waits", "message")
+	add(gateSeed{project: "GATE", gated: true, spec: "draft"}, "A root nobody asked about", "comment")
+	add(gateSeed{project: "GATE", gated: true, spec: "approved", verification: "approved"}, "A root approved on all steps", "ask")
+	add(gateSeed{project: "GATE", gated: true, spec: "awaiting", verification: "approved"}, "A root whose spec waits", "message")
 	add(gateSeed{project: "GATE", gated: true, spec: "stale", verification: "changes_requested"}, "A root changed after approval", "comment")
 	add(gateSeed{project: "GATE", parent: root, spec: "approved"}, "An approved child", "ask")
-	add(gateSeed{project: "GATE", parent: root, spec: "draft", verification: "draft", decisions: "draft"}, "A child nobody asked about", "message")
+	add(gateSeed{project: "GATE", parent: root, spec: "draft", verification: "draft"}, "A child nobody asked about", "message")
 	twelve := read()
 	for target, small := range three {
 		large := twelve[target]
@@ -338,8 +337,8 @@ func TestTheInboxGateReadsOneReviewPerDocumentWithHistory(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createGateProjects(t, handler)
 	seeded := seedGateIssue(t, handler, gateSeed{
-		project: "GATE", gated: true, spec: "draft", verification: "draft", decisions: "draft",
-	}, "Three gate documents with review histories")
+		project: "GATE", gated: true, spec: "draft", verification: "draft",
+	}, "Two gate documents with review histories")
 	documents := make([]string, 0, len(seeded.lines))
 	for _, line := range seeded.lines {
 		documents = append(documents, line.document)
@@ -462,7 +461,7 @@ func TestAnIssueUnderAnIssueOfAnotherProjectIsARootOfItsOwnProjectsGate(t *testi
 	handler := newTestHandler(t)
 	createGateProjects(t, handler)
 	elsewhere := seedGateIssue(t, handler, gateSeed{project: "FREE", spec: "approved"}, "A parent in another project")
-	own := seedGateIssue(t, handler, gateSeed{project: "GATE", gated: true, spec: "approved", verification: "approved", decisions: "draft"}, "A parent in its own project")
+	own := seedGateIssue(t, handler, gateSeed{project: "GATE", gated: true, spec: "approved", verification: "approved"}, "A parent in its own project")
 	cases := []gateSeeded{
 		elsewhere, own,
 		seedGateIssue(t, handler, gateSeed{project: "GATE", parent: elsewhere.issue.Key, gated: true, spec: "awaiting", verification: "draft"}, "A root under another project's issue"),
@@ -559,7 +558,7 @@ func TestMyRepliesApprovalGatesUseThePageSnapshot(t *testing.T) {
 	seedGateReply(t, handler, seeded.issue.Key, "comment")
 	commits.Arm(func() {
 		if _, err := database.Pool.Exec(t.Context(), `update projects set gated_steps = $1 where key = $2`,
-			[]string{model.GatedStepDecisions}, project); err != nil {
+			[]string{model.GatedStepCriteria}, project); err != nil {
 			t.Fatalf("change the gate after reading the reply row: %v", err)
 		}
 	})
@@ -577,6 +576,38 @@ func TestMyRepliesApprovalGatesUseThePageSnapshot(t *testing.T) {
 		t.Fatal("the gate update did not commit between the page read and its gate read")
 	}
 	requireSeededGate(t, "read that started before the gate changed", seeded, during)
-	seeded.lines = []gateSeededLine{{step: model.GatedStepDecisions}}
+	seeded.lines = []gateSeededLine{{step: model.GatedStepCriteria}}
 	requireSeededGate(t, "next read", seeded, read())
+}
+
+// A stored list that holds the retired `decisions` step reads without it in the gate, as every
+// read of a stored list does (gatedStepsWithout): the issue read and the Inbox draw no line of
+// that step, and a list of that step alone gates the spec.
+func TestTheApprovalGateReadsAStoredListWithoutTheDecisionsStep(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	for _, held := range []struct {
+		project string
+		stored  []string
+	}{
+		{"GATEHELD", []string{retiredDecisionsStep, model.GatedStepSpec, model.GatedStepCriteria}},
+		{"GATEALONE", []string{retiredDecisionsStep}},
+	} {
+		createReferenceAPIProject(t, handler, held.project)
+		if _, err := database.Pool.Exec(t.Context(), `update projects set gated_steps = $1 where key = $2`, held.stored, held.project); err != nil {
+			t.Fatalf("store %v on %s as the release before published it: %v", held.stored, held.project, err)
+		}
+		seeded := seedGateIssue(t, handler, gateSeed{project: held.project, gated: true, spec: "draft", verification: "draft"},
+			"A root of a project that stores "+strings.Join(held.stored, ", "))
+		if len(held.stored) == 1 {
+			seeded.lines = seeded.lines[:1]
+		}
+		requireSeededGate(t, "issue detail", seeded, readIssueApprovalGate(t, handler, seeded.issue.Key))
+		rows := gateRows(t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice"), "/api/v1/inbox")
+		row := slices.IndexFunc(rows, func(row gateReadRow) bool { return row.Issue != nil && row.Issue.Key == seeded.issue.Key })
+		if row < 0 {
+			t.Fatalf("the Inbox holds no row of %s: %+v", seeded.issue.Key, rows)
+		}
+		requireSeededGate(t, "Inbox", seeded, rows[row].Gate)
+	}
 }

@@ -200,9 +200,9 @@ func TestResponseShapes(t *testing.T) {
 			}{ArtifactID: artifact.ID, Approval: approval},
 		},
 		{
-			name:   "ApprovalGateLine (missing decisions document)",
-			named:  model.ApprovalGateLine{Step: model.GatedStepDecisions},
-			before: json.RawMessage(`{"step":"decisions","artifact_id":null,"approval":null}`),
+			name:   "ApprovalGateLine (missing Verification document)",
+			named:  model.ApprovalGateLine{Step: model.GatedStepCriteria},
+			before: json.RawMessage(`{"step":"criteria","artifact_id":null,"approval":null}`),
 		},
 		{
 			name: "approvalRequestResponse",

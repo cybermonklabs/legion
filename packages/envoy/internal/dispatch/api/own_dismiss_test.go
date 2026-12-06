@@ -377,7 +377,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			}},
 		{name: "system message", site: systemMessageSite, route: "no HTTP route",
 			reason: "the internal system-message publisher starts a thread as a system actor"},
-		{name: "ask catch-up", site: "docs/decision_step.go#applyCaughtUpEvent asks.Recorded", route: "no HTTP route",
+		{name: "ask catch-up", site: "docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded", route: "no HTTP route",
 			reason: "the boot step replays another build's settled ask rather than accepting an answer"},
 		{name: "ask backfill", site: "graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts", route: "no HTTP route",
 			reason: "the backfill states the facts an older ask row already holds; it writes no answer to that row"},

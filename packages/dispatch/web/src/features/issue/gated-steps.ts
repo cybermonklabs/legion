@@ -1,12 +1,14 @@
-import { GATED_STEPS } from "@legion/contracts/legion-roles";
+import { DESIGN_GATE_STEPS } from "@legion/contracts/legion-roles";
 
-import type { ArtifactWithTrees, GatedStep, IssueDetails } from "../../api/types";
+import type { ArtifactWithTrees, IssueDetails } from "../../api/types";
+
+/** A design-gate step this build draws: the steps a deployment gates. */
+type DesignGateStep = (typeof DESIGN_GATE_STEPS)[number];
 
 /** What the page calls the document each design-gate step reviews: Dispatch's own name for that
  *  document, so a reader is told which document waits rather than the enumeration's word for the
  *  step (`criteria` names the Verification document). */
-export const STEP_LABELS: Record<GatedStep, string> = {
-  decisions: "Decisions",
+export const STEP_LABELS: Record<DesignGateStep, string> = {
   criteria: "Verification",
   spec: "Spec",
 };
@@ -16,7 +18,7 @@ export const STEP_LABELS: Record<GatedStep, string> = {
  *  the step nobody has written yet. The document is the issue details' own row, so its approval
  *  carries the tree of its review reason. */
 export interface StepEntry {
-  step: GatedStep;
+  step: DesignGateStep;
   label: string;
   document: ArtifactWithTrees | undefined;
 }
@@ -25,12 +27,15 @@ export interface StepEntry {
  * The issue's named gate steps in the server's order. Each uses the actual document row so
  * review actions and reason trees still use its full metadata. An unnamed primary-document
  * line or an older reply without `approval_gate` leaves the header's single chip in place.
+ *
+ * A step word this build does not draw is left out rather than drawn without a name: a Dispatch
+ * newer than this build may gate another step.
  */
 export function gatedStepEntries(issue: IssueDetails | undefined): StepEntry[] {
   if (issue?.approval_gate === undefined) return [];
   const entries: StepEntry[] = [];
   for (const { artifact_id, step } of issue.approval_gate) {
-    if (step === undefined || !isGatedStep(step)) continue;
+    if (step === undefined || !isDesignGateStep(step)) continue;
     const document =
       artifact_id === null
         ? undefined
@@ -40,11 +45,14 @@ export function gatedStepEntries(issue: IssueDetails | undefined): StepEntry[] {
   return entries;
 }
 
-/** The page's label for a gate line, if this build knows its step. */
+/** The page's label for a gate line, if this build draws its step. */
 export function gateStepLabel(step: string | undefined): string | undefined {
-  return step !== undefined && isGatedStep(step) ? STEP_LABELS[step] : undefined;
+  return step !== undefined && isDesignGateStep(step) ? STEP_LABELS[step] : undefined;
 }
 
-function isGatedStep(step: string): step is GatedStep {
-  return (GATED_STEPS as readonly string[]).includes(step);
+/** Whether this build draws a step word. A gate line's step is a plain string in the generated
+ *  document, because a Dispatch newer than this build may gate another step, so this is where one
+ *  it does not draw is left out rather than drawn without a name. */
+function isDesignGateStep(step: string): step is DesignGateStep {
+  return (DESIGN_GATE_STEPS as readonly string[]).includes(step);
 }

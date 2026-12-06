@@ -8418,7 +8418,7 @@ test("a stale approval moves no approval control", async () => {
   const stale: IssueDetails = {
     ...issue,
     approval_gate: [
-      { approval: null, artifact_id: null, step: "decisions" },
+      { approval: null, artifact_id: null, step: "criteria" },
       { approval, artifact_id: specArtifact.id, step: "spec" },
     ],
     artifacts: [{ ...specArtifact, approval }],
@@ -8438,7 +8438,7 @@ test("a stale approval moves no approval control", async () => {
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "spec"]);
+    ).toEqual(["criteria", "spec"]);
     expect(within(steps).getByText("Not requested")).not.toBeNull();
     // The Repository control still reads the shared project list; Approval takes no second read.
     expect(api.listProjects).toHaveBeenCalledTimes(1);

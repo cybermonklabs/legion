@@ -14,8 +14,14 @@ import (
 // does not put the issue under that project's gate or remove it from its own.
 const gateRoot = `(i.parent_key is null or split_part(i.parent_key, '-', 1) <> i.project_key)`
 
-// issueGateSteps is the project's stored list for a root and no steps for a child.
-const issueGateSteps = `case when ` + gateRoot + ` then p.gated_steps else '{}'::text[] end`
+// gateStoredSteps is the project's stored list without the retired `decisions` step, as every
+// read of a stored list reads it (gatedStepsWithout): a list of that step alone is [spec].
+// kept for one release: check-narrowings
+const gateStoredSteps = `case when p.gated_steps = array['` + retiredDecisionsStep + `']::text[] then array['` + model.GatedStepSpec + `']::text[] ` +
+	`else array_remove(p.gated_steps, '` + retiredDecisionsStep + `') end`
+
+// issueGateSteps is that list for a root and no steps for a child.
+const issueGateSteps = `case when ` + gateRoot + ` then ` + gateStoredSteps + ` else '{}'::text[] end`
 
 // issueGatedStepsStatement reads the steps in the first issue-detail batch. At a cut,
 // unqualified projects and issues resolve to their shadows.
@@ -34,7 +40,7 @@ func scanIssueGatedSteps(rows pgx.Rows) ([]string, error) {
 }
 
 type approvalGateDocuments struct {
-	primary, verification, decisions model.ApprovalGateLine
+	primary, verification model.ApprovalGateLine
 }
 
 // approvalGate builds the same lines for an issue and its Inbox rows. Missing documents
@@ -46,8 +52,6 @@ func approvalGate(steps []string, documents approvalGateDocuments) []model.Appro
 	lines := make([]model.ApprovalGateLine, len(steps))
 	for index, step := range steps {
 		switch step {
-		case model.GatedStepDecisions:
-			lines[index] = documents.decisions
 		case model.GatedStepCriteria:
 			lines[index] = documents.verification
 		case model.GatedStepSpec:
@@ -71,26 +75,23 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 	documents := approvalGateDocuments{primary: line(issue.PrimaryArtifactID)}
 	if len(steps) != 0 {
 		documents.verification = line(issue.VerificationArtifactID)
-		documents.decisions = line(issue.DecisionsArtifactID)
 	}
 	return approvalGate(steps, documents)
 }
 
 // gateArtifactsTerms resolves only the artifacts selected by the stored steps, using the
 // issue read's role predicates. All three statements in the batch take the same issue keys:
-// pgx needs their arguments before it reads any result. The version probe appears only in the
-// last statement, not in either lookup of review or request ids.
+// pgx needs their arguments before it reads any result. The version probe and the retirement
+// probe appear only in the last statement, not in either lookup of review or request ids.
 var gateArtifactsTerms = `
 	with gate_issues as (
 		select i.key, ` + issueGateSteps + ` as steps
 		from issues i join projects p on p.key = i.project_key where i.key = any($1::text[])
 	), gate_artifacts as (
-		select i.key, a.id, a.kind, a.is_primary,
-		       ` + aliasedVerificationRole + ` as is_verification, ` + aliasedDecisionsRole + ` as is_decisions
+		select i.key, a.id, a.kind, a.is_primary, ` + aliasedVerificationRole + ` as is_verification
 		from gate_issues i join artifacts a on a.issue_key = i.key
 		where (a.is_primary and (cardinality(i.steps) = 0 or '` + model.GatedStepSpec + `' = any(i.steps)))
 		   or (` + aliasedVerificationRole + ` and '` + model.GatedStepCriteria + `' = any(i.steps))
-		   or (` + aliasedDecisionsRole + ` and '` + model.GatedStepDecisions + `' = any(i.steps))
 	)
 `
 
@@ -113,11 +114,14 @@ var gateReviewsStatement = gateArtifactsTerms + `
 var gateOpenAsksStatement = gateArtifactsTerms + openApprovalAsksFor(gateDocumentTextIDs)
 var gateOpenAsksAtCutStatement = gateArtifactsTerms + openApprovalAsksAtCutFor(gateDocumentTextIDs)
 
+// gateVersionsStatement reads each selected document's latest version number and whether it is
+// retired, the two facts applyApprovals takes beside the reviews and requests. The retirement is
+// read as docs.ArtifactColumns reads it for an artifact read (model.Artifact.Retired).
 var gateVersionsStatement = gateArtifactsTerms + `
-	select i.key, i.steps, d.id::text, coalesce(d.is_primary, false),
-	       coalesce(d.is_verification, false), coalesce(d.is_decisions, false),
+	select i.key, i.steps, d.id::text, coalesce(d.is_primary, false), coalesce(d.is_verification, false),
 	       case when d.kind = 'doc' then greatest(0,
-	           (select max(v.number) from artifact_versions v where v.artifact_id = d.id)) end
+	           (select max(v.number) from artifact_versions v where v.artifact_id = d.id)) end,
+	       exists (select 1 from artifact_retirements r where r.artifact_id = d.id)
 	from gate_issues i left join gate_artifacts d on d.key = i.key
 `
 
@@ -141,9 +145,9 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 			var key string
 			var steps []string
 			var id *string
-			var primary, verification, decisions bool
+			var primary, verification, retired bool
 			var latest *int
-			if err := rows.Scan(&key, &steps, &id, &primary, &verification, &decisions, &latest); err != nil {
+			if err := rows.Scan(&key, &steps, &id, &primary, &verification, &latest, &retired); err != nil {
 				return err
 			}
 			input := inputs[key]
@@ -153,16 +157,13 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 			}
 			line := model.ApprovalGateLine{ArtifactID: id}
 			if latest != nil {
-				line.Approval = applyApprovals(*id, *latest, facts)
+				line.Approval = applyApprovals(*id, *latest, retired, facts)
 			}
 			if primary {
 				input.documents.primary = line
 			}
 			if verification {
 				input.documents.verification = line
-			}
-			if decisions {
-				input.documents.decisions = line
 			}
 		}
 		if err := rows.Err(); err != nil {
