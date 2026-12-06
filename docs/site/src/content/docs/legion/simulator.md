@@ -447,8 +447,15 @@ Each takes the same parameters:
 - `limit.idle`, `limit.queue`, `limit.provider`, `limit.kills` and `limit.approvals` are those limits, one for each signal.
   A limit with `signals=off` is refused, so a run that sets one says `signals=ceiling` too.
 
-Under `main` a link wait gives the slot back and the work goes on.
+Under `main` a link wait gives the slot back and the work goes on, except in accepting, retro and merging, where no wait on another issue gives a slot back.
 Only a wait on open children stops the phase, and what is left of that phase starts again where it stopped when the issue comes back.
+
+Under `main` an issue keeps its slot in accepting, retro and merging only while the approving review of its head binds it.
+The run writes that binding at the end of a review the record shows ending in the approval, and gives the issue a slot then, outside the cap, where it holds none.
+The merge, a leave, a pull request of another number for the issue and a new generation end the binding; a push and a dismissed review end nothing.
+A window records no plan change and no stop of a task, so the run ends no binding for either (assumption 33).
+Under `main` the pass of a task's last step starts the merge with the retro beside it, so the run moves a recorded retro off the path to the merge.
+Each recorded release keeps no slot past the review and runs its retro on the path to the merge.
 
 Under every rule, an open child holds an admitted parent's first worker phase while its tree's design gate stands open.
 The parent's tree is the tree named by its recorded entry.
@@ -457,6 +464,7 @@ Under each recorded release, an open child holds nothing of a parent whose phase
 The parent keeps the slot its phase keeps and starts later work when it is due.
 Under `main`, an open child also stops a started parent in planning through accepting, whatever its tree's gate shows.
 It stops no retro and no merging.
+Under `main`, a child that stands open when a parent's last step passes holds the parent before its merge and its retro, with no slot, until the last such child closes; its release starts both and gives the slot of its approval back outside the cap.
 
 A tree's architect must register a row for every step the deployment gates.
 Where the deployment gates no step, the spec row is still required.
@@ -479,8 +487,9 @@ It comes back at its next daemon entry.
 
 - `github-queue` is GitHub's merge queue: entries in order, each group built on the entries ahead of it, merges in batches.
 
-- `merge-window` is the merge window's order of entry in front of GitHub's queue: a conflict with ready work of higher rank, or an explicit predecessor, holds entry.
-  It follows the merge window's spec, version 25.
+- `merge-window` is the merge window's order of entry in front of GitHub's queue: a conflict with ready work of higher rank, a conflict with an entry already in the queue at any rank, or an explicit predecessor, holds entry.
+  It follows the merge window's spec as the window's code runs it: R1 to R4, R6 and R16 to R18 as version 25 states them, and R25, the hold behind an entry in the queue, as version 37 states it.
+  Version 37's cap on the queue's entries (R26) and its one order of rank across projects (R1) are parts the window's code does not run yet, so the rule models neither.
 
 `github-queue` and `merge-window` take `order=<fifo|arrival>`, `build=<n>` and `merge=<n>`: the order of the queue, how many group runs it builds at once and how many entries it merges at once, the last two over the window's own settings.
 
@@ -821,3 +830,11 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   If it is wrong, `slotHours`: The slot of an issue that is done or leaves the workflow inside a pause counts until the first pass after the resume, as the daemon held it.
   If it is wrong, `done`: An issue whose work a rule moves into a pause is done too early, and one whose work it moves out of a pause too late.
   The reading that would test it: Read the work segments that hold a pause against the same phase's segments that hold none, and the first start after each resume, over a window with pauses.
+
+- **33.** Under a rule that binds a slot past the review, the binding of an issue's slot to the approval of its head ends only at a fact the window records: the merge, a leave, a pull request of another number and a new generation; and a parent is held before its merge and its retro only for a child of it that stood open when its last step passed.
+  Evidence: The daemon also ends the binding at a plan version that changes or removes the bound task and at a stop of that task (workflow's plan_given.go and plan_stop.go), and holds a parent for a root of another tree resting on its approval (workflow's acceptanceHeld).
+  A window records none of the three.
+  If it is wrong, every measure: An issue whose binding the daemon would have ended, or whose hold the run does not see, keeps its slot past its review in the run, which holds back the work behind it and disfavours a rule that keeps a slot past the review.
+  If it is wrong, `pastReview`: The issues past their review that hold a slot are overstated, and those that hold none understated, by each such issue.
+  If it is wrong, `slotHours`: Slot-hours are overstated by the time each such issue keeps its slot past its review.
+  The reading that would test it: Read the daemon's own lines of each binding it ended and each parent it held before its retro, over a window collected while the daemon binds a slot past the review, against the facts the window records at those moments.

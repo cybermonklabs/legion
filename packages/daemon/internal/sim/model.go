@@ -36,7 +36,8 @@ const (
 	// phase of an issue standing at admitted under its tree's open gate, under every rule
 	// (run.firstPhaseHold), and the phase of planning through accepting a parent whose phases
 	// have started stands in or starts, under a rule whose children wait stops the phase
-	// (run.startedHold).
+	// (run.startedHold), and the merge and the retro of a parent past its last step, under a
+	// rule whose open children hold its acceptance (run.retroHold).
 	WaitChildren = window.WaitChildren
 	// WaitPerson is an ask of the issue that stands unanswered.
 	WaitPerson = window.WaitPerson
@@ -65,6 +66,13 @@ type piece struct {
 	// a send-back loop, which runs until the issue comes back into that phase (run.openRound).
 	back     string
 	backFrom phase.Phase
+	// approved says the piece is a review the record shows ending in the reviewer's approval
+	// of the head, the move the daemon binds the issue's slot at (workflow's oweSlot), and
+	// merged that it is a stretch in merging the record shows ending in the merge, the move out
+	// of merging that ends the binding (workflow's closeMerged and enterVerifying). Work a rule
+	// or a model moves carries both with the piece that ends in that move (run.bindAt).
+	approved bool
+	merged   bool
 }
 
 // mark is one fact of an issue's work that the run places where the work puts it: a child filed
@@ -77,6 +85,9 @@ type mark struct {
 	entry *queueEntry
 	read  *window.MergeStateRead
 	ready bool
+	// pull says the fact is the opening of a pull request of the issue, which ends a binding
+	// written before it (run.readOpenings).
+	pull bool
 }
 
 // disposition says what ends a stage, independently of the amount of work observed in it.
@@ -172,6 +183,13 @@ type issueRun struct {
 	// ready says the merger has marked the work the issue runs in merging ready: the mark the
 	// record holds inside that work, placed where the run's own work puts it.
 	ready bool
+	// bound says the issue holds a live binding of the approving review of its head under a
+	// rule that binds a slot past the review (run.bindAt), owed that the binding owes it a slot
+	// at the next pass, and retroHeld that the last pass read it held before its retro, which
+	// owes the slot again at its release (run.accountBindings).
+	bound     bool
+	owed      bool
+	retroHeld bool
 	// slot says the issue holds one of the cap's slots and slotSince when it took it; forWait
 	// says the run took its slot back while a wait on another issue stood over it, as the
 	// daemon marks such a release (record.Issue.ReleasedForWaitAt), so that an issue whose
@@ -328,6 +346,8 @@ func stagesOf(in *window.Issue, arrival time.Time, end time.Time, turns []window
 			recEnd:   segment.Start.Add(length),
 			length:   length,
 			turns:    stretchesIn(turns, segment.Start, segment.Start.Add(length)),
+			approved: segment.Phase == string(phase.Reviewing) && segment.Outcome == string(raw.TriggerReviewApproved),
+			merged:   segment.Phase == string(phase.Merging) && segment.Outcome == string(raw.TriggerPullRequestMerged),
 		})
 		stage := stages[at]
 		stage.terminal, stage.exit = unfinished, time.Time{}

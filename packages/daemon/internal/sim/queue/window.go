@@ -13,16 +13,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
-// WindowRule is the merge window's order of entry in front of GitHub's queue, as the merge
-// window's spec, version 25, states it: a pull request's delivery rank is the place the run's
-// priority rule gives its issue (R1); it is ready while an approving review stands on its head
-// with no required check failed there, or while it stands in the queue (R2); a pull request
-// whose merge would add a conflict to ready work of higher effective rank waits, and work of
-// equal or lower rank holds nothing (R3); the window holds the entry to the queue alone, so a
+// WindowRule is the merge window's order of entry in front of GitHub's queue, as the window's code
+// at this release runs it: R1 to R4, R6 and R16 to R18 as the merge window's spec, version 25,
+// states them, and R25 as its version 37 states it. A pull request's delivery rank is the place
+// the run's priority rule gives its issue (R1); it is ready while an approving review stands on
+// its head with no required check failed there, or while it stands in the queue (R2); a pull
+// request whose merge would add a conflict to ready work of higher effective rank waits, and
+// ready work of equal or lower rank outside the queue holds nothing (R3); a pull request whose
+// merge would add a conflict to an entry already in the queue waits, whatever that entry's rank,
+// until the entry leaves the queue (R25); the window holds the entry to the queue alone, so a
 // queued pull request lands (R4); an explicit predecessor holds entry until it merges (R16) and
 // takes the rank of the ready work that waits on it, through every unfinished link (R17); and
 // the pull requests that share a head enter under one check, which applies the orders of each
-// of them and reads the head at the best rank of the ready ones (R18, R6).
+// of them and reads the head at the best rank of the ready ones (R18, R6). Version 37's cap on
+// the queue's entries (R26) and its one order of rank across projects (R1) are parts the
+// window's code does not run yet, and the rule models neither.
 //
 // Behind the window stands GitHub's own queue, which takes the same parameters.
 type WindowRule struct {
@@ -198,6 +203,7 @@ type pullState struct {
 	inHeads bool
 	rank    int
 	merged  bool
+	queued  bool
 	preds   []int
 	ready   bool
 	stamp   uint64
@@ -424,6 +430,7 @@ func (r *reading) readPull(place int, at time.Time, waits map[int]bool, waitHead
 	pull, state := r.pulls[place], &r.states[place]
 	fresh := !state.read
 	headMoved, mergedMoved, rankMoved := state.head != pull.Head, state.merged != pull.Merged, state.rank != pull.Rank
+	queuedMoved := state.queued != r.queued[pull.Number]
 	predsMoved := !slices.Equal(state.preds, pull.Predecessors)
 	oldHead := state.head
 	inHeads := pull.Head != "" && !pull.Merged
@@ -436,6 +443,7 @@ func (r *reading) readPull(place int, at time.Time, waits map[int]bool, waitHead
 		r.heads[pull.Head] = slices.Insert(share, at, place)
 	}
 	state.read, state.head, state.inHeads, state.merged, state.rank = true, pull.Head, inHeads, pull.Merged, pull.Rank
+	state.queued = r.queued[pull.Number]
 	if predsMoved {
 		if len(state.preds) > 0 {
 			r.ordering--
@@ -457,7 +465,7 @@ func (r *reading) readPull(place int, at time.Time, waits map[int]bool, waitHead
 	}
 	isReady := r.readyOf[pull.Number]
 	lendMoved = r.ordering > 0 && (fresh || predsMoved || mergedMoved || rankMoved || readyMoved)
-	holdsMoved = fresh || predsMoved || wasReady != isReady ||
+	holdsMoved = fresh || predsMoved || queuedMoved || wasReady != isReady ||
 		((wasReady || isReady) && (rankMoved || headMoved)) ||
 		(waits[pull.Number] && (rankMoved || headMoved || mergedMoved)) ||
 		((headMoved || mergedMoved) && (waitHeads[oldHead] || waitHeads[pull.Head])) ||
@@ -532,7 +540,8 @@ func (r *reading) lend(from, rank int) {
 // holds says whether the window holds the pull request out of the queue: an explicit
 // predecessor of a pull request at its head has still to merge, or the window cannot read one
 // (R16, R18), or its merge would add a conflict to ready work ranking above the best ready rank
-// at its head (R3, R6). The hold is kept with what it read (keptHold).
+// at its head (R3, R6) or to an entry already in the queue at any rank (R25). The hold is kept
+// with what it read (keptHold).
 func (r *reading) holds(q sim.Queue, number int, at time.Time) bool {
 	kept := r.readHold(q, number, at)
 	r.held[number] = kept
@@ -584,7 +593,9 @@ func (r *reading) readHold(q sim.Queue, number int, at time.Time) keptHold {
 		if !r.unique || len(r.lent) > 0 {
 			rank = r.rankOf(other.Number)
 		}
-		if rank >= place {
+		// A ready pull request of equal or lower rank holds nothing outside the queue (R3), and
+		// an entry in the queue holds whatever its rank (R25).
+		if rank >= place && !r.queued[other.Number] {
 			continue
 		}
 		// Where no number has two places, the ready place is its number's last.

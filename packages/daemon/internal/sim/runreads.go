@@ -586,6 +586,7 @@ func sameState(a, b IssueState) bool {
 		a.RootRank == b.RootRank && a.Arrived == b.Arrived && a.Due == b.Due &&
 		a.Returned == b.Returned && a.Waiting == b.Waiting && a.WaitKind == b.WaitKind &&
 		a.Ready == b.Ready && a.Slot == b.Slot && a.Since == b.Since && a.TreeStopped == b.TreeStopped &&
+		a.Bound == b.Bound && a.HeldForChildren == b.HeldForChildren &&
 		slices.EqualFunc(a.Blocking, b.Blocking, sameState)
 }
 

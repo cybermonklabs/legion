@@ -32,7 +32,11 @@ import (
 // candidate offered a slot, so a slot released at a pass is free at that pass. What a started
 // issue gives its slot back for follows record.NeedsSlot, whose tree terms every rule shares,
 // and blockers' waitsOf, and what the cap and the P0 bound let through follows admit's capHold
-// with record's StartsOutsideCap and CapCounted.
+// with record's StartsOutsideCap and CapCounted. Under a rule that binds a slot past the review,
+// as the daemon's own does, an issue keeps a slot in accepting, retro and merging only on a live
+// binding of the approving review of its head and not while it is held before its retro
+// (record.SlotRule.KeepsSlotAt), and no wait on a blocked_by link stands over it there
+// (blockers' waitsOf).
 
 // conflictPath is what a head that conflicts with its base does under a rule: the choice a
 // release made, which the moves its record holds show.
@@ -80,12 +84,19 @@ const (
 	// alwaysMergesForward: a head that conflicts with its base keeps its phase while the base is
 	// merged forward (workflow's merge_forward.go, classify's decisions.go).
 	alwaysMergesForward = conflictMergeForward
-	// neverReleasesAtReady: no slot goes back at the merger's ready mark, because the daemon
-	// keeps no slot in merging at all (record.MainRule.KeepsSlotIn leaves merging out).
+	// neverReleasesAtReady: no slot goes back at the merger's ready mark. The daemon keeps a
+	// slot in merging only on the binding of the approval of the issue's head, which the merge
+	// ends and the mark does not (record.SlotRule.KeepsSlotAt, workflow's closeMerged and
+	// enterVerifying).
 	neverReleasesAtReady = false
 	// alwaysRetroAfterClose: the close of an issue whose newest run started and had no retro
 	// opens that retro after the close (workflow's retroAtClose, in retro.go and linger.go).
 	alwaysRetroAfterClose = true
+	// alwaysRetroBesideMerge: the pass of a task's last step moves the issue into merging and
+	// starts the merger, and the retro runs beside it as a task of no phase, which neither the
+	// merge nor the close waits for (#6689: workflow's giveRetroBesideMerge and
+	// Walk.RetroBesideMerge, record.RunRetro.RetroBesideMerge).
+	alwaysRetroBesideMerge = true
 	// alwaysDefersConflictForRound: a confirmed conflict in testing or reviewing leaves the
 	// round to go on at the conflicting head (classify's ConflictDefersForRound).
 	alwaysDefersConflictForRound = true
@@ -131,6 +142,14 @@ type slotRule struct {
 	// keepsSlotIn is every phase in which an issue the daemon has started keeps its slot. A
 	// phase it leaves out holds none, and a start of such a phase waits for no slot.
 	keepsSlotIn []phase.Phase
+	// bindsPastReview says whether an issue keeps its slot in accepting, retro and merging only
+	// on a live binding of the approving review of its head, and none while it is held before
+	// its retro, with no wait on a blocked_by link standing over it in those phases
+	// (record.SlotRule.BindsPastReview, KeepsSlotAt; blockers' waitsOf). The run writes the
+	// binding at the end of a review the record shows ending in that approval, owes the slot
+	// then and again at the release of a parent held before its retro, and ends the binding at
+	// the merge, at a leave and at a pull request of another number (run.bindAt).
+	bindsPastReview bool
 	// linkWaitGivesBack says whether a started issue that waits on an unfinished blocked_by link
 	// gives its slot back for the wait, and childrenWaitGivesBack whether a started parent that
 	// waits on its open children does.
@@ -165,10 +184,13 @@ type slotRule struct {
 	// limits how many P0 issues hold a slot at once.
 	startsNow bool
 	// retroAfterClose says whether the close of an issue whose newest run started and had no
-	// retro opens that retro after the close, and conflictDefersForRound whether a conflict in
-	// testing or reviewing leaves the round to go on at the conflicting head. The run reads the
-	// work the record shows, so each says which choice that record was written under.
+	// retro opens that retro after the close, retroBesideMerge whether the pass of a task's
+	// last step starts the merge with the retro beside it rather than on its path, and
+	// conflictDefersForRound whether a conflict in testing or reviewing leaves the round to go
+	// on at the conflicting head. The run reads the work the record shows, so each says which
+	// choice that record was written under.
 	retroAfterClose        bool
+	retroBesideMerge       bool
 	conflictDefersForRound bool
 	// readmissionReleasesTree says whether the re-admission of a tree's own root while the
 	// project is paused gives back every slot of its tree at once, rather than leaving the tree
@@ -198,6 +220,28 @@ func (r slotRule) LineOrder() string { return r.order }
 // keepsSlot says whether an issue standing at at keeps one of the cap's slots under r.
 func (r slotRule) keepsSlot(at phase.Phase) bool { return slices.Contains(r.keepsSlotIn, at) }
 
+// keepsSlotAt says whether the issue state keeps one of the cap's slots where it stands under r:
+// its phase keeps one, and, under a rule that binds a slot past the review, in accepting, retro
+// and merging only a live binding of the approval of its head does, which a parent held before
+// its retro keeps none for (record.SlotRule.KeepsSlotAt).
+func (r slotRule) keepsSlotAt(state IssueState) bool {
+	if !r.keepsSlot(state.Phase) {
+		return false
+	}
+	if !r.bindsPastReview || !record.PastReviewSlotPhase(state.Phase) {
+		return true
+	}
+	return state.Bound && !state.HeldForChildren
+}
+
+// linkWaitHolds says whether a wait on an unfinished blocked_by link stands over an issue that
+// stands at at under r: under a rule that binds a slot past the review, none does in accepting,
+// retro and merging, where the daemon judges a started issue to wait on nothing
+// (blockers' waitsOf), so it neither gives a slot back for one nor holds a start.
+func (r slotRule) linkWaitHolds(at phase.Phase) bool {
+	return !r.bindsPastReview || !record.PastReviewSlotPhase(at)
+}
+
 // WaitStopsPhase answers whether a wait of the kind wait stops the work under way under r. An
 // open child of a started parent does under a rule that says so, by the move into
 // awaiting_children; no other wait of any rule does, because the daemon stops no work for them
@@ -211,11 +255,13 @@ func (r slotRule) WaitStopsPhase(wait string) bool {
 // the line is walked and each candidate offered a slot against the holders that are left.
 //
 // A holder gives its slot back where its tree has stopped (IssueState.TreeStopped, record's
-// NeedsSlot, whose tree terms every rule shares), where it stands in a phase the rule keeps
-// none in, where the rule gives it back at the merger's ready mark and the mark has come, or
-// where it waits on another issue through a wait the rule gives the slot back for. A candidate
-// that holds a slot already, or that stands in a phase keeping none, takes nothing from the cap
-// and so is never held by it. Any other candidate the line reads as P0 starts outside the cap
+// NeedsSlot, whose tree terms every rule shares), where it stands where the rule keeps it none
+// (keepsSlotAt: a phase keeping none, or, under a rule that binds a slot past the review, a
+// phase past the review with no live binding or a parent held before its retro), where the
+// rule gives it back at the merger's ready mark and the mark has come, or where it waits on
+// another issue through a wait the rule gives the slot back for. A candidate that holds a slot
+// already, or that stands where it would keep none, takes nothing from the cap and so is never
+// held by it. Any other candidate the line reads as P0 starts outside the cap
 // under a rule that says so, while fewer P0 issues than the bound in force hold a slot, or
 // always where no bound is in force. Every other candidate starts while the holders the cap
 // counts leave a slot free, which under a rule that admits by signals is the ceiling, with each
@@ -244,7 +290,7 @@ func (r slotRule) Pass(p Pass) Decision {
 	var snapshot signals.Snapshot
 	read, decided, lets := false, -1, false
 	for _, state := range p.Line {
-		takes := !state.Slot && r.keepsSlot(state.Phase)
+		takes := !state.Slot && r.keepsSlotAt(state)
 		switch {
 		case !takes:
 		case r.startsOutsideCap(state):
@@ -271,14 +317,16 @@ func (r slotRule) Pass(p Pass) Decision {
 
 // recordedChoices is the choices of the rule's own record that the loop does not act on: an
 // open child holding the issue's acceptance, the path a head that conflicts with its base
-// takes, a close opening the retro after it, and a conflict in testing or reviewing leaving
-// the round to go on. The run plays the phase moves the record shows, so each of these says
-// which choice that record was written under, and a run's output names them (R3).
+// takes, a close opening the retro after it, the retro running beside the merge, and a conflict
+// in testing or reviewing leaving the round to go on. The run plays the phase moves the record
+// shows, so each of these says which choice that record was written under, and a run's output
+// names them (R3).
 func (r slotRule) recordedChoices() []RecordedChoice {
 	return []RecordedChoice{
 		{Choice: "openChildHoldsAcceptance", Value: strconv.FormatBool(r.openChildHoldsAcceptance)},
 		{Choice: "conflictPath", Value: string(r.conflict)},
 		{Choice: "retroAfterClose", Value: strconv.FormatBool(r.retroAfterClose)},
+		{Choice: "retroBesideMerge", Value: strconv.FormatBool(r.retroBesideMerge)},
 		{Choice: "conflictDefersForRound", Value: strconv.FormatBool(r.conflictDefersForRound)},
 	}
 }
@@ -308,15 +356,16 @@ func (r slotRule) NextDeadline(p Pass) time.Time {
 	return earliest.At
 }
 
-// givesBack says whether the slot of the holder state comes back at the pass.
+// givesBack says whether the slot of the holder state comes back at the pass. A link wait gives
+// none back where no such wait stands under r (linkWaitHolds), whatever the run read.
 func (r slotRule) givesBack(state IssueState) bool {
 	switch {
-	case state.TreeStopped, !r.keepsSlot(state.Phase):
+	case state.TreeStopped, !r.keepsSlotAt(state):
 		return true
 	case r.releaseAtReady && state.Phase == phase.Merging && state.Ready:
 		return true
 	case state.WaitKind == WaitLink:
-		return r.linkWaitGivesBack
+		return r.linkWaitGivesBack && r.linkWaitHolds(state.Phase)
 	case state.WaitKind == WaitChildren:
 		return r.childrenWaitGivesBack
 	}
@@ -429,6 +478,7 @@ func windowTwoRule() slotRule {
 		name:                     "legion-v19.57.3",
 		order:                    lineByRank,
 		keepsSlotIn:              everyWorkflowPhase(),
+		bindsPastReview:          false,
 		linkWaitGivesBack:        false,
 		childrenWaitGivesBack:    false,
 		childrenWaitStopsPhase:   false,
@@ -438,6 +488,7 @@ func windowTwoRule() slotRule {
 		releaseAtReady:           true,
 		startsNow:                false,
 		retroAfterClose:          false,
+		retroBesideMerge:         false,
 		conflictDefersForRound:   false,
 		readmissionReleasesTree:  false,
 	}
@@ -453,6 +504,7 @@ func windowOneRule() slotRule {
 		name:                     "legion-v20.42.5",
 		order:                    lineByRank,
 		keepsSlotIn:              beforeTheStepPhase(),
+		bindsPastReview:          false,
 		linkWaitGivesBack:        true,
 		childrenWaitGivesBack:    true,
 		childrenWaitStopsPhase:   false,
@@ -462,6 +514,7 @@ func windowOneRule() slotRule {
 		releaseAtReady:           false,
 		startsNow:                false,
 		retroAfterClose:          false,
+		retroBesideMerge:         false,
 		conflictDefersForRound:   false,
 		readmissionReleasesTree:  false,
 	}
@@ -478,6 +531,7 @@ func windowThreeRule() slotRule {
 		name:                     "legion-v22.14.1",
 		order:                    lineByRank,
 		keepsSlotIn:              beforeTheStepPhase(),
+		bindsPastReview:          false,
 		linkWaitGivesBack:        true,
 		childrenWaitGivesBack:    true,
 		childrenWaitStopsPhase:   false,
@@ -487,16 +541,18 @@ func windowThreeRule() slotRule {
 		releaseAtReady:           false,
 		startsNow:                false,
 		retroAfterClose:          false,
+		retroBesideMerge:         false,
 		conflictDefersForRound:   false,
 		readmissionReleasesTree:  false,
 	}
 }
 
 // mainRuleFrom is the daemon's own rule as the simulator runs it, read from the value the daemon
-// is built with: the phases that keep a slot, whether a link wait gives the slot back, whether a
-// P0 issue starts outside the cap and the mode it admits by signals in are read from main
-// itself, so a change of any of them in the daemon changes the rule the simulator runs; every
-// other choice is one the daemon now always makes, stated above as a constant with the code that
+// is built with: the phases that keep a slot, whether an issue keeps one past the review only on
+// the binding of an approval of its head, whether a link wait gives the slot back, whether a P0
+// issue starts outside the cap and the mode it admits by signals in are read from main itself,
+// so a change of any of them in the daemon changes the rule the simulator runs; every other
+// choice is one the daemon now always makes, stated above as a constant with the code that
 // makes it.
 //
 // The order of the line that main also names (record.SlotRule.Order, the work that came back
@@ -509,6 +565,7 @@ func mainRuleFrom(main record.SlotRule) slotRule {
 		name:                     main.Name,
 		order:                    lineByPriorityFirst,
 		keepsSlotIn:              slices.Clone(main.KeepsSlotIn),
+		bindsPastReview:          main.BindsPastReview,
 		linkWaitGivesBack:        main.LinkWaitGivesBack,
 		childrenWaitGivesBack:    alwaysChildrenWaitGivesBack,
 		childrenWaitStopsPhase:   alwaysChildrenWaitStopsPhase,
@@ -518,6 +575,7 @@ func mainRuleFrom(main record.SlotRule) slotRule {
 		releaseAtReady:           neverReleasesAtReady,
 		startsNow:                main.StartsNow,
 		retroAfterClose:          alwaysRetroAfterClose,
+		retroBesideMerge:         alwaysRetroBesideMerge,
 		conflictDefersForRound:   alwaysDefersConflictForRound,
 		readmissionReleasesTree:  alwaysReadmissionReleasesTree,
 		signals:                  main.Signals,

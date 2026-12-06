@@ -56,10 +56,11 @@ func TestEveryRecordedReleaseIsARuleValue(t *testing.T) {
 // admission that release ran and not the daemon's of today.
 func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 	t.Parallel()
-	// The phases the daemon keeps a slot in today, and the phases release 19.57.3 kept one in:
-	// every phase of the workflow until the merger's ready mark in merging.
+	// The phases the daemon keeps a slot in today, those past the review on the binding of an
+	// approval alone, and the phases release 19.57.3 kept one in: every phase of the workflow
+	// until the merger's ready mark in merging.
 	today := []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing,
-		phase.Testing, phase.Reviewing, phase.Step, phase.Held}
+		phase.Testing, phase.Reviewing, phase.Step, phase.Accepting, phase.Retro, phase.Merging, phase.Held}
 	beforeStep := []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing,
 		phase.Testing, phase.Reviewing, phase.Held}
 	everyPhase := []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing,
@@ -101,10 +102,10 @@ func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 			// always makes.
 			name: "main",
 			want: slotRule{
-				name: "main", order: lineByPriorityFirst, keepsSlotIn: today,
+				name: "main", order: lineByPriorityFirst, keepsSlotIn: today, bindsPastReview: true,
 				linkWaitGivesBack: true, childrenWaitGivesBack: true, childrenWaitStopsPhase: true,
 				criteriaJoinsGate: true, openChildHoldsAcceptance: true, conflict: conflictMergeForward,
-				startsNow: true, retroAfterClose: true, conflictDefersForRound: true,
+				startsNow: true, retroAfterClose: true, retroBesideMerge: true, conflictDefersForRound: true,
 				readmissionReleasesTree: true,
 			},
 		},
@@ -131,18 +132,23 @@ func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 // simulator runs, in its fields and in what a pass under it decides.
 func TestTheMainRuleReadsTheKeptFieldsOfRecordMainRule(t *testing.T) {
 	t.Parallel()
-	// A holder standing in reviewing, the phase the rows below take out of the daemon's rule.
-	reviewing := Pass{
-		At: at(t, "10:00"), Kind: PassArrival, Cap: 2,
-		Holding: []IssueState{{Key: "ACME-1", Phase: phase.Reviewing, Slot: true}},
+	// A pass with one holder standing in the phase given: reviewing, the phase the rows below
+	// take out of the daemon's rule, or accepting with no approval bound to its head, which the
+	// daemon's rule keeps a slot in only with one (record.MainRule.BindsPastReview).
+	holding := func(stands phase.Phase) Pass {
+		return Pass{
+			At: at(t, "10:00"), Kind: PassArrival, Cap: 2,
+			Holding: []IssueState{{Key: "ACME-1", Phase: stands, Slot: true}},
+		}
 	}
 	for _, row := range []struct {
 		name string
 		// change is what the test makes of record.MainRule before the simulator reads it.
 		change func(record.SlotRule) record.SlotRule
 		// reads says what the reading must then hold, and releases whether a pass under it
-		// takes the slot of a holder in reviewing back.
+		// takes back the slot of a holder standing in holder.
 		reads    func(slotRule) bool
+		holder   phase.Phase
 		releases bool
 	}{
 		{
@@ -152,6 +158,14 @@ func TestTheMainRuleReadsTheKeptFieldsOfRecordMainRule(t *testing.T) {
 				return slices.Equal(r.keepsSlotIn, record.MainRule.KeepsSlotIn) && r.linkWaitGivesBack &&
 					r.startsNow && r.signals == record.MainRule.Signals
 			},
+			holder: phase.Reviewing,
+		},
+		{
+			name:     "the daemon's own value past the review with no approval",
+			change:   func(r record.SlotRule) record.SlotRule { return r },
+			reads:    func(r slotRule) bool { return slices.Contains(r.keepsSlotIn, phase.Accepting) },
+			holder:   phase.Accepting,
+			releases: true,
 		},
 		{
 			name: "a phase the daemon's rule no longer keeps a slot in",
@@ -162,7 +176,17 @@ func TestTheMainRuleReadsTheKeptFieldsOfRecordMainRule(t *testing.T) {
 				return r
 			},
 			reads:    func(r slotRule) bool { return !slices.Contains(r.keepsSlotIn, phase.Reviewing) },
+			holder:   phase.Reviewing,
 			releases: true,
+		},
+		{
+			name: "a slot kept past the review with no approval bound to it",
+			change: func(r record.SlotRule) record.SlotRule {
+				r.BindsPastReview = false
+				return r
+			},
+			reads:  func(r slotRule) bool { return !r.bindsPastReview },
+			holder: phase.Accepting,
 		},
 		{
 			name: "a link wait that keeps the slot",
@@ -170,7 +194,8 @@ func TestTheMainRuleReadsTheKeptFieldsOfRecordMainRule(t *testing.T) {
 				r.LinkWaitGivesBack = false
 				return r
 			},
-			reads: func(r slotRule) bool { return !r.linkWaitGivesBack },
+			reads:  func(r slotRule) bool { return !r.linkWaitGivesBack },
+			holder: phase.Reviewing,
 		},
 		{
 			name: "no P0 issue started outside the cap",
@@ -178,7 +203,8 @@ func TestTheMainRuleReadsTheKeptFieldsOfRecordMainRule(t *testing.T) {
 				r.StartsNow = false
 				return r
 			},
-			reads: func(r slotRule) bool { return !r.startsNow },
+			reads:  func(r slotRule) bool { return !r.startsNow },
+			holder: phase.Reviewing,
 		},
 		{
 			name: "admission by signals turned on in the daemon's own rule",
@@ -186,7 +212,8 @@ func TestTheMainRuleReadsTheKeptFieldsOfRecordMainRule(t *testing.T) {
 				r.Signals = signals.Ceiling
 				return r
 			},
-			reads: func(r slotRule) bool { return r.signals == signals.Ceiling },
+			reads:  func(r slotRule) bool { return r.signals == signals.Ceiling },
+			holder: phase.Reviewing,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -195,9 +222,9 @@ func TestTheMainRuleReadsTheKeptFieldsOfRecordMainRule(t *testing.T) {
 			if !row.reads(rule) {
 				t.Errorf("the simulator's main reads %+v, which does not follow the changed record.MainRule", rule)
 			}
-			released := rule.Pass(reviewing).Release
+			released := rule.Pass(holding(row.holder)).Release
 			if gave := len(released) > 0; gave != row.releases {
-				t.Errorf("a pass under it gives back %v; want the slot of a holder in reviewing back: %v", released, row.releases)
+				t.Errorf("a pass under it gives back %v; want the slot of a holder in %s back: %v", released, row.holder, row.releases)
 			}
 		})
 	}
@@ -575,8 +602,9 @@ func TestTheSlotGoesBackAtTheReadyMarkUnderLegionV19573(t *testing.T) {
 			},
 		},
 		{
-			// The daemon's own rule keeps no slot in merging at all, so the slot comes back when
-			// the issue reaches merging and the mark decides nothing.
+			// The daemon's own rule keeps a slot in merging only on the binding of an approval of
+			// the issue's head, which this record holds none of, so the slot comes back when the
+			// issue reaches merging and the mark decides nothing.
 			name: "the daemon's own rule keeps no slot in merging", marked: true, admission: "main+cap=1",
 			want: map[string]IssueResult{
 				"ACME-1": ran(t, "10:00", []string{"10:00-11:00"}, "14:00"),
@@ -805,7 +833,8 @@ func TestALinkWaitLeavesThePhaseRunningAndGivesTheSlotBackToWorkUnderWay(t *test
 // (SlotRule.PriorityFirst at their tags), which the `rank` rule this runs under holds.
 func TestTheLineOffersWorkThatCameBackBeforeWorkThatNeverStarted(t *testing.T) {
 	t.Parallel()
-	// ACME-1 plans for an hour, stands in accepting for half of one, which keeps no slot, and
+	// ACME-1 plans for an hour, stands in accepting for half of one, which keeps it no slot with
+	// no approval of its head bound to one, and
 	// its implementing falls due at 12:00; ACME-2 takes the slot its acceptance freed and is
 	// done at 12:00; ACME-3 reaches the line at 11:30 and has never started. Its board rank
 	// stands above ACME-1's, so only the line's two parts can decide the slot at 12:00.

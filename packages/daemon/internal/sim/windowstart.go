@@ -131,6 +131,7 @@ func (r *run) enterStage(iss *issueRun) {
 		}
 		r.placeMarks(iss, r.now, until, r.now, 0, false)
 	}
+	r.bindEntered(iss, stage.pieces[:iss.piece])
 	r.enterSlot(iss)
 	r.touch(iss)
 	// Assumption 6's fallback is confined to initialization: all observed work ended

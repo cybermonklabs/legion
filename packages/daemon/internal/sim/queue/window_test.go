@@ -156,8 +156,9 @@ func TestTheWindowReadsAnApprovalWhereTheWorkStands(t *testing.T) {
 	}
 }
 
-// R3 of the merge window's spec, version 25: a pull request of equal or lower effective rank
-// holds nothing for conflict, so the pull request it conflicts with enters at once.
+// R3 of the merge window's spec, version 25: a ready pull request of equal or lower effective
+// rank that stands outside the merge queue holds nothing for conflict, so the pull request it
+// conflicts with enters at once.
 func TestTheMergeWindowHoldsNothingForEqualOrLowerRank(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -177,6 +178,34 @@ func TestTheMergeWindowHoldsNothingForEqualOrLowerRank(t *testing.T) {
 			d.run(at(t, "20:00"))
 			requireEntering(t, d.entering(), map[int]string{2: "10:00:00"})
 			requireLeaving(t, d.leaving(), map[int]string{2: "10:10:23.5 merged"})
+		})
+	}
+}
+
+// R25 of the merge window's spec, version 37: a pull request whose merge would add a conflict to
+// an entry already in the merge queue waits, whatever that entry's rank, until the entry leaves
+// the queue. #1 enters at 10:00 and merges at 10:10:23.5; #2, which ranks above it and asks at
+// 10:05, waits for it, enters in that instant and merges when its own group has passed.
+func TestTheMergeWindowHoldsAPullRequestBehindAConflictingEntryInTheQueueAtAnyRank(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		rank int
+	}{
+		{name: "an entry of equal rank", rank: 1},
+		{name: "an entry of lower rank", rank: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pulls := []pull{
+				{number: 1, rank: row.rank, head: "a1", approved: "09:00"},
+				{number: 2, rank: 1, head: "b2", approved: "09:00"},
+			}
+			stays := []stay{{pull: 1, asks: "10:00"}, {pull: 2, asks: "10:05"}}
+			d := newWindowDriver(t, pulls, conflicts{{2, 1}: true}, stays)
+			d.run(at(t, "20:00"))
+			requireEntering(t, d.entering(), map[int]string{1: "10:00:00", 2: "10:10:23.5"})
+			requireLeaving(t, d.leaving(), map[int]string{1: "10:10:23.5 merged", 2: "10:20:47 merged"})
 		})
 	}
 }

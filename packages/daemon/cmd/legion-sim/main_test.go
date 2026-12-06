@@ -248,7 +248,10 @@ func TestLegionSimBuildWritesAWindowAndPrintsSha256AndSize(t *testing.T) {
 // its issues; with --json it writes the run's result as a value that reads back as one. The
 // window of testdata holds two issues that reach the line at the same moment and plan for two
 // hours each, so a cap of one makes the second wait for the first's slot and a cap of two does
-// not: the rule the caller names decides what the command prints.
+// not: the rule the caller names decides what the command prints. Its record closes each issue
+// as its planning ends, since a run gives an issue's slot back and counts it done only at an
+// exit its record shows (the change of e9c740e4): the record of window.json shows none, so its
+// first issue would hold its slot to the window's end.
 func TestLegionSimRunRunsAWindowUnderTheRulesItIsGiven(t *testing.T) {
 	t.Parallel()
 	binary := buildLegionSim(t)
@@ -269,7 +272,7 @@ func TestLegionSimRunRunsAWindowUnderTheRulesItIsGiven(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			args := []string{
-				"run", "--window", filepath.Join("testdata", "window.json"),
+				"run", "--window", filepath.Join("testdata", "closed-window.json"),
 				"--admission", row.admission, "--merge", "recorded", "--priority", "rank", "--seed", "1",
 			}
 			text := runLegionSim(t, binary, args...)

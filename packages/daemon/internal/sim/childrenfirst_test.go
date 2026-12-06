@@ -281,11 +281,13 @@ func TestChildrenFirstReadsTheGateOfTheTreeTheEntryNames(t *testing.T) {
 }
 
 // Under the daemon's own rule an open child holds a started parent only in the phases whose start
-// it holds (record.OpenChildHolds: planning to accepting): a parent in merging, or whose next
-// start is merging, is neither stopped nor held, as the daemon's StopForChildren leaves a parent
-// in retro or merging alone and its transition guard holds no start of either. ACME-1 plans from
-// 10:00 to 11:00 and merges, which keeps no slot under the daemon's own rule; ACME-2, a child
-// the run runs no work of, hangs under it for the span the row names.
+// it holds (record.OpenChildHolds: planning to accepting), and before its merge and its retro
+// only where it stood open when the parent's last step passed: a parent in merging, or whose
+// next start is merging and under which the child came after that pass, is neither stopped nor
+// held, as the daemon's StopForChildren leaves a parent in retro or merging alone and the pass of
+// its last step held nothing. ACME-1 plans from 10:00 to 11:00 and merges, which keeps it no slot
+// under the daemon's own rule with no approval bound to its head; ACME-2, a child the run runs no
+// work of, hangs under it for the span the row names.
 func TestAnOpenChildHoldsNoStartedParentInAPhaseTheDaemonHoldsNone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

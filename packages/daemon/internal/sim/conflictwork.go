@@ -67,11 +67,13 @@ func (r *run) recordedAt(at time.Time) (slotRule, bool) {
 
 // shapeWork puts the choices of the run's rule that shape recorded work into the work the run
 // will run, where the record was written under a rule that made another choice: a close that
-// opens the retro after it moves each retro of a stage past the work that follows it, and a
-// close that does not moves it back before the merge. The pieces from the first one moved run
-// back to back from its own moment, since the record's own gaps between them are of the order
-// the record ran. A stage whose work began before the window's start keeps the order the
-// record ran it in: the run enters it at the place the record shows it at there (run.enter).
+// opens the retro after it, and a last step that starts the merge with the retro beside it
+// (#6689), each move each retro of a stage off the path to the merge, past the work that follows
+// it, and a rule that does not make a choice the record was written under moves the retro back
+// before the merge. The pieces from the first one moved run back to back from its own moment,
+// since the record's own gaps between them are of the order the record ran. A stage whose work
+// began before the window's start keeps the order the record ran it in: the run enters it at
+// the place the record shows it at there (run.enter).
 func (r *run) shapeWork() {
 	if !r.shaped {
 		return
@@ -83,10 +85,15 @@ func (r *run) shapeWork() {
 				continue
 			}
 			recorded, known := r.recordedAt(stage.recBase)
-			if !known || recorded.retroAfterClose == r.rule.retroAfterClose {
+			if !known {
 				continue
 			}
-			moveRetro(stage, r.rule.retroAfterClose)
+			if recorded.retroAfterClose != r.rule.retroAfterClose {
+				moveRetro(stage, r.rule.retroAfterClose)
+			}
+			if recorded.retroBesideMerge != r.rule.retroBesideMerge {
+				moveRetro(stage, r.rule.retroBesideMerge)
+			}
 		}
 	}
 }
@@ -280,6 +287,13 @@ func (r *run) placeConflictLoop(iss *issueRun, at time.Time) bool {
 		due += time.Duration(length)
 	}
 	added = append(added, loopPiece(in, stage.pieces[place].recEnd, time.Duration(loop.Return), due))
+	// The piece under way ends in the loop's return: the approval or the merge the record shows
+	// at its end comes at the end of that return.
+	if iss.running {
+		ended := &stage.pieces[place]
+		added[len(added)-1].approved, added[len(added)-1].merged = ended.approved, ended.merged
+		ended.approved, ended.merged = false, false
+	}
 	stage.pieces = slices.Insert(stage.pieces, place+1, added...)
 
 	switch {
@@ -370,6 +384,14 @@ func (r *run) dropConflictLoop(iss *issueRun) bool {
 	}
 	if last <= place+1 {
 		return true
+	}
+	// The sent piece is the forward visit again, and ends in what the return the record shows
+	// ended in; a piece already ended takes that end now.
+	if returned := stage.pieces[last-1]; last-1 > place && returned.phase == in {
+		sent.approved, sent.merged = returned.approved, returned.merged
+		if !iss.running {
+			r.bindAt(iss, *sent)
+		}
 	}
 	stage.pieces = slices.Delete(stage.pieces, place+1, last)
 	r.touch(iss)

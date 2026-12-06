@@ -3,6 +3,8 @@ package sim
 import (
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -26,7 +28,7 @@ type Direction struct {
 // Assumption is one assumption the simulator makes about a window under another rule.
 type Assumption struct {
 	// Number is the assumption's number: 1 to 18 are the list of the spec's Design, in its
-	// order, and 19 to 32 the ones the simulator adds of its own.
+	// order, and 19 to 33 the ones the simulator adds of its own.
 	Number int `json:"number"`
 	// Text is what the simulator assumes.
 	Text string `json:"text"`
@@ -38,13 +40,15 @@ type Assumption struct {
 	Reading string `json:"reading"`
 	// applies answers whether a run of w rests on the assumption; nil is an assumption every
 	// run of every window rests on. drawn says only a run that draws its outcomes from the
-	// models rests on it (Options.Lengths).
+	// models rests on it (Options.Lengths), and binds only a run under a rule that binds a slot
+	// past the review to the approval of the issue's head (slotRule.bindsPastReview).
 	applies func(w window.Window) bool
 	drawn   bool
+	binds   bool
 }
 
 // Assumptions is every assumption the simulator makes, by number, in order: the eighteen of
-// the spec's Design in its order, then the fourteen the simulator adds of its own. A run names
+// the spec's Design in its order, then the fifteen the simulator adds of its own. A run names
 // the ones its own window and rules rest on (AssumptionsOf).
 var Assumptions = []Assumption{
 	{
@@ -388,6 +392,32 @@ var Assumptions = []Assumption{
 		Reading: "Read the work segments that hold a pause against the same phase's segments that hold none, and the first start after each resume, over a window with pauses.",
 		applies: func(w window.Window) bool { return len(w.Pauses) > 0 },
 	},
+	{
+		Number:   33,
+		Text:     "Under a rule that binds a slot past the review, the binding of an issue's slot to the approval of its head ends only at a fact the window records: the merge, a leave, a pull request of another number and a new generation; and a parent is held before its merge and its retro only for a child of it that stood open when its last step passed.",
+		Evidence: "The daemon also ends the binding at a plan version that changes or removes the bound task and at a stop of that task (workflow's plan_given.go and plan_stop.go), and holds a parent for a root of another tree resting on its approval (workflow's acceptanceHeld). A window records none of the three.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "An issue whose binding the daemon would have ended, or whose hold the run does not see, keeps its slot past its review in the run, which holds back the work behind it and disfavours a rule that keeps a slot past the review."},
+			{Measure: "pastReview", Moves: "The issues past their review that hold a slot are overstated, and those that hold none understated, by each such issue."},
+			{Measure: "slotHours", Moves: "Slot-hours are overstated by the time each such issue keeps its slot past its review."},
+		},
+		Reading: "Read the daemon's own lines of each binding it ended and each parent it held before its retro, over a window collected while the daemon binds a slot past the review, against the facts the window records at those moments.",
+		applies: hasApproval,
+		binds:   true,
+	},
+}
+
+// hasApproval says whether a work segment of w is a review that ends in the approval of its
+// head, which binds a slot under a rule that binds one past the review (assumption 33).
+func hasApproval(w window.Window) bool {
+	for _, in := range w.Issues {
+		if slices.ContainsFunc(in.Timeline.Segments, func(s window.WorkSegment) bool {
+			return s.Phase == string(phase.Reviewing) && s.Outcome == string(raw.TriggerReviewApproved)
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasRebuiltPriority says whether any issue of w takes a resolved priority the reader rebuilt
@@ -438,12 +468,14 @@ func ClassifiedRemovals(w window.Window) int {
 }
 
 // AssumptionsOf is the number of each assumption a run of w rests on, in order: every
-// assumption but those whose window holds nothing for them to bear on, and, for a run that
-// keeps the record's own outcomes, drawn being false, those of a run that draws them.
-func AssumptionsOf(w window.Window, drawn bool) []int {
+// assumption but those whose window holds nothing for them to bear on, those of a run that draws
+// its outcomes for a run that keeps the record's own, drawn being false, and those of a rule
+// that binds a slot past the review for a run under one that does not, binds being false.
+func AssumptionsOf(w window.Window, drawn, binds bool) []int {
 	numbers := make([]int, 0, len(Assumptions))
 	for _, assumption := range Assumptions {
-		if (assumption.applies != nil && !assumption.applies(w)) || (assumption.drawn && !drawn) {
+		if (assumption.applies != nil && !assumption.applies(w)) || (assumption.drawn && !drawn) ||
+			(assumption.binds && !binds) {
 			continue
 		}
 		numbers = append(numbers, assumption.Number)
