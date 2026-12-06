@@ -1,10 +1,20 @@
-import { documentFromJSON } from "@legion/proof-editor/document-json";
+import {
+  DISPLAY_HIGHLIGHT_MARK,
+  DOMSerializer,
+  documentFromJSON,
+  type RenderSpecWithAttrs,
+  Schema,
+} from "@legion/proof-editor/display";
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
-import { DOMSerializer, Schema } from "prosemirror-model";
 
-import type { MarkdownEngine, RenderSpecWithAttrs } from "./markdown-engine";
-import type { DocumentJSON } from "./markdown-parse.worker";
-import { buildDispatchReference, pictureReference, referenceHref } from "./routes";
+import type { MarkdownEngine } from "./markdown-engine";
+import {
+  buildDispatchReference,
+  pendingPictureSpec,
+  pictureReference,
+  referenceHref,
+} from "./routes";
 import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
 
 /**
@@ -31,6 +41,7 @@ import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
  * (`useRenderedMarkdown`). One that names something other than an artifact is a reference like
  * any other and becomes a link `collectReferenceAnchors` titles. A picture on another website, or
  * an address that is no reference, is serialized as Proof serializes it.
+ * A pending picture instead draws its caption in a placeholder with no image source to load.
  */
 function pictureSerializer(schema: Schema): DOMSerializer {
   const base = DOMSerializer.fromSchema(schema);
@@ -42,6 +53,8 @@ function pictureSerializer(schema: Schema): DOMSerializer {
     {
       ...base.nodes,
       image: (node) => {
+        const pending = pendingPictureSpec(node.attrs);
+        if (pending !== undefined) return pending;
         const picture = pictureReference(node.attrs);
         if (picture === undefined) {
           return image(node);
@@ -67,11 +80,6 @@ function pictureSerializer(schema: Schema): DOMSerializer {
     base.marks
   );
 }
-
-/** The mark Go puts over the words a search matched in a snippet's tree
- *  (`pmdoc.DisplayHighlightMark`). It is a mark of the display tree alone: no document stores
- *  it, no write accepts it, and Proof's own schema therefore has no node for it. */
-const DISPLAY_HIGHLIGHT_MARK = "searchHighlight";
 
 /** Proof's schema with the search highlight beside its own marks, which is what a tree the
  *  server sent is drawn into: a snippet's tree carries that mark over every run the search
