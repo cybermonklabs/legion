@@ -1,6 +1,7 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import { inboxQuery, projectsQuery } from "../../api/queries";
+import { replaceQueryData } from "../../api/query-client";
 import type { Ask } from "../../api/types";
 import { askArtifactId } from "./ask-comment";
 
@@ -16,6 +17,21 @@ export function ownerReadKeys(ask: Ask): QueryKey[] {
     keys.push(["asks", ask.issue_key], ["issue", ask.issue_key], ["issues"]);
   }
   return keys;
+}
+
+/** Puts `landed`, the ask as Dispatch answered a write of it, in place of its row in its owner's
+ *  ask list - its issue's, or that of the project document it is written on, which the margin
+ *  reads its open asks from (`useAnsweredAsks`) - over any read of that list still out
+ *  (`replaceQueryData`). A row keeps the fields only the list carries, such as an issue's
+ *  `last_reply`. */
+export function writeOwnerAsk(queryClient: QueryClient, landed: Ask): void {
+  const list =
+    landed.issue_key === null
+      ? ["artifact", askArtifactId(landed), "asks"]
+      : ["asks", landed.issue_key];
+  replaceQueryData<readonly Ask[]>(queryClient, list, (rows) =>
+    rows?.map((row) => (row.id === landed.id ? { ...row, ...landed } : row))
+  );
 }
 
 /**

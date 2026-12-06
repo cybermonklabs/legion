@@ -23,6 +23,7 @@ import type { CarriedBlockIds } from "../conversation/send-request";
 import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useProjectArtifact } from "../document/useProjectArtifact";
+import { useAsksTakenOut } from "../inbox/outstanding-answers";
 import { isDecisionEntry } from "../issue/decision-entries";
 import {
   type ConversationPinKind,
@@ -477,14 +478,23 @@ export function useMarginItems(
     });
   }, [answeredAsks.all, comments.data, pinnedMarkers, pinnedMessages.data]);
   // Needs-you cards use Inbox order, not anchor order. Closed issues have no Inbox entries,
-  // so their margin retains the visible document's order instead.
+  // so their margin retains the visible document's order instead. An ask the reader's answer or
+  // decline has taken out of the Inbox leaves Needs you while that press is out, as it leaves
+  // the Inbox, unless it is one of the visible document's asks: that card stays where the reader
+  // is, and moves to the decided asks in place once its list holds the ask answered.
   const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
+  const takenOut = useAsksTakenOut();
   const needsYou = useMemo<Ask[]>(() => {
     const shown = (ask: Ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId);
-    return everyOpenAsk
-      ? inInboxOrder(answeredAsks.all.filter(shown), comments.data ?? [])
-      : answeredAsks.asks.filter(shown);
-  }, [answeredAsks.all, answeredAsks.asks, blockFilterId, comments.data, everyOpenAsk]);
+    if (!everyOpenAsk) return answeredAsks.asks.filter(shown);
+    const visible = new Set(answeredAsks.asks.map((ask) => ask.id));
+    return inInboxOrder(
+      answeredAsks.all.filter(
+        (ask) => shown(ask) && (visible.has(ask.id) || !takenOut.has(ask.id))
+      ),
+      comments.data ?? []
+    );
+  }, [answeredAsks.all, answeredAsks.asks, blockFilterId, comments.data, everyOpenAsk, takenOut]);
   const openAskCount = needsYou.length;
   const anchoredAsks = useMemo(
     () =>

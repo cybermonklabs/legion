@@ -1,4 +1,4 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutationState, useQueryClient } from "@tanstack/react-query";
 import {
   type Context,
   createContext,
@@ -13,11 +13,22 @@ import {
 
 import type { WriteBounds, WriteMethod } from "../../api/client";
 import { inboxQuery, myAsksKey } from "../../api/queries";
-import type { InboxRow } from "../../api/types";
+import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { SendStoppedError } from "../writes/keyed-write";
-import { type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
+import { type KeyedPress, type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AskPress, pressAsk, useAskWrites } from "./ask-writes";
+import { writeOwnerAsk } from "./owner-reads";
+
+/** The mutation key of every answer, decline, question back and reply, by whichever surface it is
+ *  pressed (`outstandingAnswerWrite`), which `useAsksTakenOut` reads the presses by. */
+const OUTSTANDING_ANSWER_KEY = ["outstanding-answer"];
+
+/** Whether `data`, the answer to a write of the ask `id`, is that ask's record: what an answer, a
+ *  decline and an approval land with. */
+function isLandedAsk(data: unknown, id: string): data is Ask {
+  return typeof data === "object" && data !== null && "id" in data && data.id === id;
+}
 
 /** The rows the Inbox read held before the write took its ask's row out, kept so a refused write
  *  puts them back. Undefined where the write left the Inbox alone - a change to an answer the
@@ -89,6 +100,7 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
       keys: removes(press) ? [inboxQuery().queryKey] : [],
     }),
     inline: true,
+    mutationKey: OUTSTANDING_ANSWER_KEY,
     label: (press) => surfaceOf(press).label(press),
     method: (press) => surfaceOf(press).method,
     write: (press, bounds) => surfaceOf(press).write(press, bounds),
@@ -112,7 +124,16 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
       surfaceOf(press).onSettled?.();
     },
-    onSuccess: (data, press) => surfaceOf(press).onSuccess?.(data, press),
+    // A press that took the row out lands with the ask as Dispatch now holds it - an answer's,
+    // a decline's and an approval's data is the ask's record - which takes the open ask's place
+    // in its owner's list at once: a list that left the ask out while the press was out
+    // (`useAsksTakenOut`) does not draw it open again while that list is read afresh.
+    onSuccess: (data, press, before) => {
+      if (before !== undefined && isLandedAsk(data, press.ask.id)) {
+        writeOwnerAsk(queryClient, data);
+      }
+      surfaceOf(press).onSuccess?.(data, press);
+    },
   };
 }
 
@@ -247,6 +268,25 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
     }),
     [draw, made, writes]
   );
+}
+
+/**
+ * The asks a press of the reader's has taken out of the Inbox's read - an answer, a decline -
+ * while that press is out, from its press until its landing or refusal is handled
+ * (`outstandingAnswerWrite`). A surface that lists the reader's open asks from another read, as
+ * the margin's Needs you does from its owner's list, leaves these out as the Inbox does. A press
+ * that took nothing out has no `onMutate` result, so it is not one of them.
+ */
+export function useAsksTakenOut(): ReadonlySet<string> {
+  const taken = useMutationState({
+    filters: { exact: true, mutationKey: OUTSTANDING_ANSWER_KEY, status: "pending" },
+    select: (mutation) =>
+      mutation.state.context === undefined
+        ? undefined
+        : (mutation.state.variables as KeyedPress<AskPress> | undefined)?.variables.ask.id,
+  });
+  const ids = taken.filter((id) => id !== undefined).join("\n");
+  return useMemo(() => new Set(ids === "" ? [] : ids.split("\n")), [ids]);
 }
 
 /** The reader's answers in the Inbox around a card (`useOutstandingAnswerWrites`). Each Inbox
