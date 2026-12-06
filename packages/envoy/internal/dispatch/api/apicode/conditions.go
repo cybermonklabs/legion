@@ -396,6 +396,13 @@ var (
 	EditPreconditionMalformed = Condition{"edit precondition malformed"}
 	// ConditionalEditsQueued is a conditional edit while the document's queue of them is full.
 	ConditionalEditsQueued = Condition{"conditional edits queued"}
+	// DocumentIsRetired is a write of new text into a retired document (docs.RetireDocument) that is
+	// no issue's decisions document, such as a new quote or mark anchor in it, or the accept or the
+	// reject of a suggestion in it (api's documentRetiredRefusal).
+	DocumentIsRetired = Condition{"document retired"}
+	// IssueDecisionsDocumentIsRetired is a write of new text into an issue's decisions document once
+	// it is retired, which is refused as a new decisions document is (api's decisionsAreNodes).
+	IssueDecisionsDocumentIsRetired = Condition{"issue decisions document retired"}
 )
 
 // The conditions of an issue's write and of the members of an issue's body.

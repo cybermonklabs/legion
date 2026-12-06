@@ -104,6 +104,15 @@ var (
 	editLostRefusal              = apicode.Refusal{Condition: apicode.EditLost, Code: apicode.EditLostToConcurrentChange}
 )
 
+// The refusals of a write of new text into a retired document, which retiredDocumentRefusal
+// answers: an issue's decisions document is refused as a new one is (decisionsAreNodes), and any
+// other DOCUMENT_RETIRED (documentRetiredRefusal). The comment routes that answer them list them on
+// their own rows, rather than through a family that other routes take too.
+var (
+	retiredDocumentWriteRefusal = apicode.Refusal{Condition: apicode.DocumentIsRetired, Code: apicode.DocumentRetired}
+	retiredDecisionsRefusal     = apicode.Refusal{Condition: apicode.IssueDecisionsDocumentIsRetired, Code: apicode.DecisionsAreNodes}
+)
+
 // markdownWriteRefusals are the refusals of markdown a write puts into a document whole or in
 // part, after more, the route's own: markdown that is no Proof document or names a block it may
 // not, an ask block that does not read or an open one it changes, a check block breaking a rule
