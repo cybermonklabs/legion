@@ -1,5 +1,7 @@
 package main
 
+// Temporary CI timing control.
+
 import (
 	"context"
 	"encoding/json"
