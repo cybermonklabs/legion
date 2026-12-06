@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for ci-ok-replace.sh: the rule that classes an ended job of a run (rows CL1 to CL10 of
-# .github/ci-notes/ci.md#the-classification-rule), its `classify` mode, and the inventories of the
-# workflow files it reads.
+# .github/ci-notes/ci-job-ci-ok.md#the-classification-rule), its `classify` mode, and the
+# inventories of the workflow files it reads.
 #
 # Every `class:` and `classify:` case runs the real script's `classify` mode on a jobs file and
 # asserts its stdout, its exit status, and the class line it prints on stderr, which names the row.
@@ -15,8 +15,8 @@
 # copies of the workflow files under a scratch tree, through CI_OK_WORKFLOW: the checkout's files
 # hold no wait step that writes the marker, so the copies give a job such a wait step, and the tree
 # a .github/wait-in-place-producers.yaml (each waiting ci.yaml job id mapped to the producer job
-# ids it waits for), as .github/ci-notes/ci.md#the-classification-rule reads them. Every other case
-# reads the checkout's own workflow files.
+# ids it waits for), as .github/ci-notes/ci-job-ci-ok.md#the-classification-rule reads them. Every
+# other case reads the checkout's own workflow files.
 #
 # No capture records the first lost-runner form: each of the probe's three captures, F-q, records
 # form 2. So form 1's cases take runner-shutdown.sh's two lines of it with job 145045733165's log,

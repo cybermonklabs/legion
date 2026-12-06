@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The runner-loss probe: a merge group can lose a runner on purpose, for the live check of the
-# replacement of a job that lost its runner (.github/ci-notes/ci.md#the-workflows-parts). The step
+# replacement of a job that lost its runner
+# (.github/ci-notes/ci-job-test.md#end-this-runner-when-the-group-adds-the-probe-line). The step
 # "End this runner when the group adds the probe line", the second step of the test job of
 # .github/workflows/ci-job-test.yaml, runs it right after the checkout that holds it, on a merge
 # group alone (the step's `if:`). When the group's diff against its base adds the line

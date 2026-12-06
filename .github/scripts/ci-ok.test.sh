@@ -35,7 +35,8 @@
 # side by side there), and the two files exist only for the one run a case writes them for: each
 # run removes them, so every other case is judged with neither file, as a run with no replacement
 # is. Most replacement cases write the lines ci-ok-replace.sh writes for each state of
-# .github/ci-notes/ci.md#the-work-and-its-states; the unknown-base cases run the real producer.
+# .github/ci-notes/ci-job-ci-ok.md#the-work-and-its-states; the unknown-base cases run the real
+# producer.
 # Each asserts whether ci-ok.sh passes, the result it prints for the job, and its error.
 #
 # Run from anywhere: .github/scripts/ci-ok.test.sh
@@ -1174,8 +1175,8 @@ done
 
 # The replacement cases. Each is a merge-group run on which a job was cancelled from outside its
 # run, or ended by a lost runner, and the lines are those ci-ok-replace.sh's last `wait` leaves for
-# the state the case names (rows WK1 to WK22 of .github/ci-notes/ci.md#the-work-and-its-states);
-# ids from 4711 up are replacement runs.
+# the state the case names (rows WK1 to WK22 of
+# .github/ci-notes/ci-job-ci-ok.md#the-work-and-its-states); ids from 4711 up are replacement runs.
 saved_selected_by=$selected_by
 saved_pull_request_only=$pull_request_only
 

@@ -5,7 +5,7 @@
 # removing the group's entry; every other ended job keeps the result it ended with.
 #
 # The rule. Each job of a jobs file that has ended is classed by the first of these rows that fits,
-# in this order (.github/ci-notes/ci.md#the-classification-rule). The class line names the
+# in this order (.github/ci-notes/ci-job-ci-ok.md#the-classification-rule). The class line names the
 # row and its kind; `classify` answers the kind as success, outside or failure.
 #
 #   CL1   the job has not ended                                    unfinished: no class

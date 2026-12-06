@@ -1554,7 +1554,7 @@ for the change that broke it still runs, at main's tip, within a day: it is the 
 selection, and a job it fails that the merge groups before it skipped points at a read missing
 from that job's gate under .github/ci-gates.
 
-The cancel step of `changes` makes no call on a scheduled run, which replaces no merge group.
+What it does not run: the cancel step of `changes`, which cancels the runs of the groups the queue replaced, while a scheduled run replaces none.
 
 Its hour, 16:37 UTC, and the reading it rests on: 2,564 merge-group runs of ci.yaml were created in
 one week before this trigger was added (`gh api
@@ -1773,9 +1773,7 @@ priority pull requests (#why-a-change-that-conflicts-with-a-priority-pull-reques
 pr-title, whose find-pr-payload.sh hands check-pr-text.sh every pull request of the range
 (#the-pr-title-job-what-it-checks-and-why-it-posts-nothing); those two read the range through
 .github/scripts/merge-group-entries.sh, its one reader.
-Each job finds it for itself: lint, text-checks, priority-conflicts and pr-title run when the changes job failed too, so none of them can count on an output of changes.
-The changes job hands its base step's commit on as its output `base` for one reader, the record of a merge group's work that a replacement of the group's lost work reads (#the-callers-contract).
-That output is no filter's verdict and selects no job, and `.github/scripts/check-ci-filters.sh` holds it to exactly `${{ steps.base.outputs.sha }}`; every other output of changes is a filter verdict or `ref_is_main`.
+Each job finds it for itself: lint, text-checks, priority-conflicts and pr-title run when the changes job failed too, and a changes output carries only filter verdicts, `ref_is_main` and the `base` that the record of a merge group's work reads (`.github/scripts/check-ci-filters.sh`, .github/ci-notes/ci-job-changes.md#the-changes-jobs-output-base).
 The ci-ok job's hold and ci-ok's report keep the event's `base_sha`: they are the queue's
 mechanics, not checks of the change. The hold waits until the queue's branch is at the group's
 parent, and the report (.github/actions/ci-ok-report) names the group's parent and the queue's
@@ -1849,8 +1847,6 @@ and find-pr-payload.sh read, and neither of the two above, since it posts nothin
 priority-conflicts (its read of the priority pull requests beside the ci-ok-report step's two),
 ci-images (the ghcr.io push its copy makes) and worker-image (the image
 push and its attestation's scopes). docs-pages.yaml publishes the site to GitHub Pages.
-`changes` and `ci-ok` also override `actions` with `write`: the cancel step and the replacement dispatch need that scope.
-The token stays in each script step's own environment, not the job's.
 
 ## ci-ok's classes are read off each job's if
 
@@ -2566,9 +2562,10 @@ dispatch-browser-pr and the dispatch-references preview on a pull request, so an
 skips all three, and each ran at the same head on that head's push run; worker-image runs on a
 pull request alone, so an approval's run skips it as a merge group does; ci-ok's step "Refuse a
 draft pull request" runs on a draft's run alone, and an approval's run is of a pull request that
-is no draft, so it skips that step as a merge group does; the cancel step of `changes`, ci-ok's steps "Refuse a
-re-run attempt of a merge-group run", the replacement observer and "Hold a failing verdict until this group is the front of
-the queue", and every ci-ok-report post are merge-group mechanics; ci-ok's step "Set every other
+is no draft, so it skips that step as a merge group does; the cancel step of `changes` and its step "Keep the base this run measures against", the test job's step "End this runner when the group adds the probe line", ci-ok's steps "Refuse a
+re-run attempt of a merge-group run" and "Hold a failing verdict until this group is the front of
+the queue" with the replacement wait before it, and every ci-ok-report post are merge-group mechanics;
+the last step of `changes`, which keeps its outputs, runs on an approval's run as on a merge group's, and on no pull request's; ci-ok's step "Set every other
 ci-ok on this head to this job's conclusion" runs on an approval's run, as on a pull request's;
 and two payload reads take the pull request's values on an approval's run, where a merge group's
 take the group's: browser-image.yaml's BUILT_SHA
@@ -3287,21 +3284,10 @@ CancelAndKillProcessTree). An INT stops the wait: it names each harness still ru
 log so far and exits 1. A TERM that reaches the wait while it still waits ends it at once, with
 status 143 and no report, as a TERM ends the shell of a plain step; once the report has begun,
 the wait ignores INT and TERM. The runner records no exit status for a step it stopped itself,
-so .github/scripts/runner-shutdown.sh reads the job object, annotations and, when needed, the log together.
-It recognizes three lost-runner forms:
-
-- A shutdown-and-143 pair, with one exit-143 line for each failed step and no other error.
-  The step times must assign each line to exactly one failed step, and no later step could have written it.
-
-- A shutdown with only a cancellation annotation and no failed step.
-
-- Lost communication with no failed step, including a job that lists no steps.
-
-Trapping TERM and exiting 1 would lose the first form's exit-143 witness.
-The other forms do not require an exit-code line.
-The pool's report states how many harnesses had already failed before printing their logs, so a shutdown during the wait cannot hide a completed harness's failure.
-A job cancelled before the wait began runs "Name the script harnesses a cancelled job left" (`wait --now`, which exits 1) instead.
-A recorder killed
+so the exit-143 line of the first of .github/scripts/runner-shutdown.sh's lost-runner forms (.github/ci-notes/ci-job-ci-ok.md#the-lost-runner-forms) is written, during the wait as during any step, only where a TERM from outside the runner ended the step before the runner cancelled it.
+A wait that trapped that TERM would report and exit 1, which loses that line, and the shutdown of a job whose suites the pool runs would read as a failure of the change.
+A job cancelled before the wait began runs "Name the
+script harnesses a cancelled job left" (`wait --now`, which exits 1) instead. A recorder killed
 before its harness ended is a failure, and the pool ends that harness's session before its slot
 goes to another. `start
 --minutes <n>` bounds one harness as a step's timeout-minutes did and hands it
@@ -4644,14 +4630,12 @@ pull request out and rebuilds the groups above it. That removal deletes the grou
 .github/workflows/merge-group-removed.yaml force-cancels the removed group's own run, and the groups
 built on the failed one keep their runners until the queue rebuilds them.
 
-The cancel step of `changes`, right after its checkout, cancels the groups of the same pull request the queue has replaced, which test a tree that will not land.
-It is a step of `changes` and no job of its own, so a group starts no job for it and the cancel waits for no runner beyond the one `changes` already needs.
-It does not shorten the wait before `changes` starts.
-A concurrency key cannot replace this act: the event names the pull request inside its queue ref, `gh-readonly-queue/<base>/pr-<n>-<parent sha>`, which GitHub's expressions cannot split.
-The full head message can exceed GitHub's 400-character bound for a concurrency key.
-The script .github/scripts/merge-group-cancels.sh decides from the ref and run list which runs to cancel.
-It makes no GitHub call and prints one `cancel <run id>` line per run to force-cancel, in the order to act on them.
-In the started mode only an unfinished older run of the same pull request is cancelled, and nothing is cancelled until the list holds the asking run.
+The cancel step of `changes` runs at the start of every merge-group run, right after that job's checkout, and it has one act there: it cancels the groups of the same pull request the queue has replaced, which test a tree that will not land.
+Its own queue branch names that
+pull request (`gh-readonly-queue/<base>/pr-<n>-<parent sha>`), and
+.github/scripts/merge-group-cancels.sh decides from it and the run list which runs those
+are: the script makes no GitHub call and prints one `cancel <run id>` line per run to
+force-cancel, in the order to act on them; its header says what it reads and why.
 
 Each cancel is `POST /repos/{owner}/{repo}/actions/runs/{id}/force-cancel`, acted on in that
 order. A force-cancel bypasses `if: always()` — the step of a running job is left skipped,
@@ -4672,41 +4656,7 @@ the run and holds a failing one until the group is the front, for the same reaso
 ends, the entry leaves at the run's end, or when a later job of the run fails once the group is
 the front, rather than the moment the groups in front end.
 
-The step follows these rules:
-
-- The step requires a `refs/heads/gh-readonly-queue/` ref.
-  On `workflow_dispatch` it also requires both a non-empty `attempt` and a non-empty `replaces-run`.
-  Pull requests, reviews, schedules, ordinary branch dispatches and queue dispatches missing either replacement input skip it.
-  The script chooses the started act on a merge group or the replacement's own check on a dispatch that names `replaces-run`.
-  A replacement is force-cancelled only after the script verifies the bot actor, its replacement title and the named merge-group run at the same branch and head, then finds that branch gone or moved.
-
-- The job declares `contents: read`, `actions: write` and `checks: write`, since a job's block replaces the workflow's.
-  The step passes `GH_TOKEN` from `github.token` in its own `env:`, never the job's.
-  The checkout keeps no credential (`persist-credentials: false`).
-  Each step of `changes` that names the token must be a SHA-pinned action or precede the first install step.
-  This hygiene rule permits an unpinned token reference before installation even without a pull-request condition; the cancel step's own condition is checked separately.
-  The cancel step also precedes the Go install, Bun setup and dependency install.
-  Three pinned actions receive the token by their own defaults: checkout, setup-bun's pinned action and paths-filter.
-  Dependency code can still read a token from runner memory, so the order alone does not remove that risk.
-  The job holds `actions: write` with that risk, since the force-cancel needs it.
-  The grant is accepted for a bounded time (dispatch://INFRA-7845/comment/fc93febf-9894-446b-901b-62fe8a18c2bd): `actions: write` leaves `changes` once the cancel from GitHub's `merge_group` webhook (dispatch://INFRA-7879) passes its production check.
-
-- Its limit is 2 minutes, with `STEP_TIMEOUT_MINUTES: 2` for gh-read.sh.
-  The job keeps its 40-minute limit, with `JOB_TIMEOUT_MINUTES: 40` for gh-read.sh, and that limit binds: the limits of the steps that run on an event may sum to more, and no setup limit is shortened to fund the cancel.
-  The sums, read through ci_router_outputs.py's reader of each step's condition: a pull request 39, and an approval's `pull_request_review` run 40, where the output record runs.
-  A merge group 43: the base-finding step's 3, the cancel's 2, the base capture's 1 and the output record's 1 all run.
-  A scheduled run, a dispatch of main and an `every-job` dispatch each sum to 31.
-  A dispatch of another branch that selects by its diff sums to 41.
-  A queue dispatch that names `attempt` and no `replaces-run` skips the cancel, 41.
-  The router's harness holds that guard: a copy without the `replaces-run` term runs the cancel step there.
-  A replacement queue dispatch sums to 43: the base-finding step, the cancel, the base capture and the output record all run.
-  The output-record call has a 1-minute limit and `continue-on-error`, so a slow write or upload cannot consume the whole job.
-  No replacement run is made while ci.yaml declares no `replaces-run` or `job` input: WK1 refuses each dispatch.
-  The captured merge-group job 144766717418 ran for 53 seconds, with 2 seconds each for Go and Bun setup, 6 for dependency installation and 30 for filter generation.
-  That one run is not evidence for shortening setup recovery: the Go installer alone allows about 45 seconds for its listing fetch and 105 for its archive fetch before unpacking.
-  `continue-on-error: true` keeps a refused list, a refused force-cancel or the step's limit from failing `changes`, so the cancel never fails the verdict.
-  It runs the checkout's own scripts before installing dependencies.
-  A successful force-cancel writes `cancelled <run id>` into the newer run's `changes` log.
+The rules the step follows, the scopes of its job and its limit are in .github/ci-notes/ci-job-changes.md#cancel-replaced-runs.
 
 A force-cancel that fails leaves a warning rather than a red job: the run it names may have
 completed between the list and the call, and an act that reclaims nothing is no failure of
@@ -4714,11 +4664,11 @@ the run it runs in.
 
 The act reads its run list through .github/scripts/gh-read.sh's gh_read, three attempts, so a
 refusal GitHub lifts by itself is read again: merge-group run 45467602844 (pull request #5331's
-second group) went red whole when that list answered HTTP 500 once, in job 138706588845. A list
-still refused after the three attempts fails the step; `continue-on-error` keeps `changes` successful.
-From 2026-11-24T22:00Z to 2026-11-27, 1,212 merge-group runs ran, 90 failed, and the former cancel-started job succeeded in all 90.
-That history gives no reason to distinguish refusal status codes here.
-The removal act of .github/workflows/merge-group-removed.yaml reads through the same ladder, and a read still refused there ends its job red with nothing cancelled.
+second group) went red whole when that list answered HTTP 500 once, in job 138706588845.
+A list still refused after the three attempts fails the step, which `continue-on-error` keeps from failing `changes`.
+That is the whole of the protection, on purpose: from 2026-11-24T22:00Z to 2026-11-27, 1,212 merge-group runs ran, 90 failed, and the job that then ran the act succeeded in all 90, so the act's refusals are not told apart by status.
+The removal act of .github/workflows/merge-group-removed.yaml reads through the same
+ladder, and a read still refused there ends its job red with nothing cancelled.
 
 ## The verdict, one of the checks main's ruleset requires of this router
 
@@ -4770,17 +4720,13 @@ On a draft, the required test jobs skip. The draft-refusal step fails so the dra
 carry a passing ci-ok. Marking the pull request ready for review starts a run that selects tests
 by the same diff and gives a verdict.
 
-`checks: write` and `actions: write`: the shared runner-shutdown reader consumes job objects, their annotations and any logs needed to distinguish three lost-runner forms from genuine failures.
-The replacement observer reads jobs and artifacts and dispatches replacement runs with `actions: write`.
-The hold reads this run's creation time with that scope too, and the reconcile step reads and PATCHes this head's ci-ok check runs with `checks: write`.
-The checkout needs no `contents: read`: this repository is public, and GitHub serves its git data to any valid token.
-The hold step's `git ls-remote` of the queue's refs needs no token at all.
+`checks: write` and `actions: write`: the verdict step reads this run's jobs, their annotations and, where a lost-runner form needs it, their logs, to tell a job a runner shutdown killed from one the change broke (ci-ok.sh's call of runner_shutdown_kills, runner-shutdown.sh); the annotations take the `checks: read` that the `checks: write` here carries, and the reconcile step reads this head's ci-ok check runs and PATCHes them with that scope.
+`actions: write` carries the `actions: read` of the jobs and logs and of the hold step's one read of this run's creation time, and the replacement wait dispatches with it (.github/ci-notes/ci-job-ci-ok.md#the-ci-ok-jobs-step-that-uses-githubactionsci-ok-replace).
+The checkout needs no `contents: read` — this repository is public, and GitHub serves a public repository's git data to any valid token, as `git ls-remote` over https against a public repository the token holds no grant on at all showed — and the hold step's `git ls-remote` of the queue's refs needs no token at all.
 
-## What the ci-ok job checks out
+## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh and
 
-The job reads its verdict, classes, hold, reconciliation and replacement scripts, their helpers and the workflow files that define the jobs.
-It also reads .github/actions/ci-ok-replace for the replacement wait and upload.
-All those files are under .github, so that cone is the whole checkout it needs.
+The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq, ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), and the gh-read.sh and runner-shutdown.sh they source, with the replacement wait's .github/actions/ci-ok-replace, ci-ok-replace.sh, the ci-ok-replace-work.sh it sources, the workflow files ci.yaml calls and .github/wait-in-place-producers.yaml, so the .github cone is the whole checkout it needs.
 
 ## Why a draft pull request is refused in a step
 
@@ -4812,208 +4758,15 @@ and what a dead group must get is a verdict, so the job runs and a step of it fa
 It comes after the checkout because the reconciliation step, "Set every other ci-ok on this head to this job's conclusion", runs under `always()`
 and reads ci-ok-reconcile.sh out of the tree.
 
-## A job cancelled from outside its run, and its replacement run
-
-A merge-group job cancelled from outside its run, or ended by a lost runner, has no result.
-The verdict must neither pass that unfinished work nor remove an entry that the work did not fail.
-The replacement reader classes ended jobs and dispatches the lost work on the group's own branch while the queue still holds that head.
-A genuine failure, a job's own limit, a cancelled whole run and a third outside cancel do not become passes.
-A replacement that cannot be made fails the group and names why.
-
-### The classification rule
-
-`ci-ok-replace.sh` applies the first matching row, using the group's workflow tree, the job record, its annotations and, where needed, its log.
-A refused read is no class, not evidence of runner loss.
-
-| Row | Evidence | Result |
-| --- | --- | --- |
-| CL1 | The job has not completed. | No class or state line. |
-| CL2 | It succeeded. | `success`. |
-| CL3 | It was skipped. | Skipped; `classify` returns `failure`. |
-| CL4 | The service cancelled the whole run, or a workflow-level `ci-` concurrency group replaced it. | Keep its own result; replace no work of that run. |
-| CL5 | A cancelled job has the service's own-limit annotation. | Failure. |
-| CL6 | A cancelled job ran on a runner and reached its own limit. | Failure. |
-| CL6b | A cancelled job has no known limit. | Failure. |
-| CL6c | A cancelled job has evidence of failure before cancellation, other than a valid upstream marker. | Failure. |
-| CL7 | A cancelled job is below its known limit and no preceding row applies. | `outside`. |
-| CL8 | A failed job matches a shared lost-runner form in `runner-shutdown.sh`. | `outside`. |
-| CL9 | Only its wait failed, its marker names a producer it waits for, and that producer is `outside` in the same run. | `outside`. |
-| CL9b | A merge job runs after a failed need, and every failed step follows only from lost producer work. | `outside`. |
-| CL10 | No preceding row applies. | Failure. |
-
-A cancelled job's run time ends when its first cancelled step ended, not when its cleanup ended.
-With no cancelled step, use the job's end; the early reporter uses the current clock only while that end is absent.
-The limit comes from `timeout-minutes`, or the platform default of 360, never from `JOB_TIMEOUT_MINUTES`.
-Queue time alone does not reach a job's limit.
-Before cancellation, an error line, a failing Bun summary or a failed step is evidence of failure.
-So is a failure line of a test runner that a required job runs, read after the time GitHub puts before each line: Bun's `(fail)` line; the `--- FAIL:`, `=== FAIL:` and `FAIL<tab><package>` lines of go test and gotestsum, and gotestsum's `DONE` line with 1 or more failures; Playwright's `✘` line and its summary of 1 or more failed; and a pytest or vitest summary with 1 or more failed.
-A count of 0, or a test name that holds the word FAIL, is no such line.
-`runner-shutdown.sh` holds these markers, and a test runner that a later change adds to a required job needs its own marker there, or its failure before a cancel reads as no failure.
-The pool's failed-count lines also count during cleanup, because they describe harnesses that had ended before the report.
-Its three stopped-harness messages are cancellation evidence only inside its wait step.
-An empty log of a cancelled job that ran, or a log with no cancel line in the seconds of its first cancelled step, is evidence of failure too: such a log shows no proof that nothing failed, as a 404 log does not.
-Lost-runner forms 1 and 2 read the test runners' lines and the pool's failed counts before the log's first shutdown line, and a marker there keeps the job a failure rather than CL8.
-They read no marker after that line, since a shutdown that ends a test or a harness can make it print a failure.
-
-The marker is exactly `cancelled from outside, upstream: <producer job>`.
-The failed wait step's definition must name that producer's job id as a word in `run:`, `with:` or `env:`.
-For a producer in another caller, `.github/wait-in-place-producers.yaml` must also list the producer for the waiting caller.
-A completed consumer's log must tie the marker to its only failed step; an annotation alone names no step.
-The early reporter cannot read its own final log, so it uses the optional `upstream` input, its failed-step record and the same definition rule.
-Its decision to post nothing is not a pass; the verdict later reads the completed job.
-
-### The work and its states
-
-A called job belongs to its caller's work, which also owes its consumers through `needs:`, the producer map and accepted markers.
-Lost `changes` owns all judged work.
-Each job has one owner; when a lost producer is found after a consumer was dispatched, that consumer folds into the producer's work.
-The folded run must still finish, and its failure still fails the group.
-
-| Row | Event | Decision |
-| --- | --- | --- |
-| WK19 | The whole original run was cancelled. | No state lines or dispatch. |
-| WK2 | Another judged original job failed, or `pr-title` failed: main's ruleset requires it, though no work owes it. | Fail the group with `the group fails already: <job> failed`; dispatch nothing. A `pr-title` that succeeded, was skipped or still runs stops nothing, and one cancelled from outside is WK18's. |
-| WK1 | The tree declares no `replaces-run`, `job` or `attempt` input. | Name the missing inputs and make no request. |
-| WK3 | The queue branch no longer names the recorded head. | Make no request. |
-| WK4 | Original `changes` succeeded without its attempt-1 output artifact, or that artifact holds no base output (missing or empty); or it did not succeed, and its `changes-base` is in one of four unknown states: the read of the run's artifact list failed, a listed `changes-base` cannot be downloaded (expired or no URL, with no request; failed at every attempt; or no zip), its zip holds no `changes-base.txt`, or that file holds no commit sha. | Fail with that state's own cause: the missing artifact, the missing output base, the failed list read, the unavailable or failed download, the missing base file or the missing sha; write no record. |
-| WK5–WK6 | The record needs uploading, or its upload failed. | Request the upload; on failure, fail without a dispatch. |
-| WK7 | The upload succeeded and the dispatch returns a run id. | Record one request and wait for that run. |
-| WK8–WK10 | The answer has no id, is 5xx or is lost. | Wait for the matching bot-created run; never repeat the request. A 4xx refusal is terminal. |
-| WK11 | The replacement is queued or running without lost work. | Keep its jobs `replacing`. |
-| WK12 | It completed, its own `changes` succeeded, and every owed original instance and covering run ended. | Use the replacement's results. |
-| WK12b | An original instance, a spent or folded run, or an accepted dispatch is outstanding. | Keep `replacing`, even after the current replacement passes. |
-| WK12c–WK12d | Replacement `changes` is absent or did not succeed, or its run was cancelled whole (a CL4 job in it). | Fail with that cause. |
-| WK13 | A required lost instance is absent or skipped in the replacement. | Fail and name the instance. |
-| WK13b | Recovered `changes` has no attempt-1 output artifact. | Fail; write no recovered-selection file. |
-| WK14 | Replacement 1 loses owed work or its own `changes`. | Dispatch attempt 2 at once; leave attempt 1 running. |
-| WK14b–WK14c | Either replacement reports a genuine failure, including one hidden by a later GitHub re-run. | Fail the group; read GitHub attempt 1 only. |
-| WK15 | Replacement 2 loses owed work. | Fail on the third outside cancellation of that work. |
-| WK16–WK17 | Different works, or several lost leaves of one work. | One request per work and attempt; one shared record upload. |
-| WK18 | An exempt job ended. | No replacement. Only `pr-title` gets a diagnostic class; it remains a separate required check. |
-| WK20 | Original `changes` is lost. | One `changes` work owns every judged job. |
-| WK21 | The group's age bound ends the wait. | Unfinished lines stay `replacing` and the verdict fails them. |
-| WK22 | Original or replacement evidence decides the group as failed. | Stop dispatching; make each ended owed job `no-replacement`. Never overwrite a genuine original failure. |
-
-A replacement's conclusion `cancelled` alone is no whole cancel: GitHub concludes a run `cancelled` when one job of it was cancelled and none failed.
-A CL7 or CL8 job of the replacement that the work owes is one more outside cancel of that work, under WK14 and WK15.
-One that the work does not owe, such as the replacement's own `pr-title (dispatch)`, counts nothing, and the owed jobs' results decide.
-The replacement's own `ci-ok` is never classed and counts nothing: it is in `CI_OK_EXEMPT`, of which the verdict classes `pr-title` alone (WK18).
-
-An owed job's original run must end before a line can claim that job ended.
-A caller skipped whole can be represented by its replacement's concrete leaves.
-Conversely, a lost leaf whose caller the replacement skipped whole, under outputs that do not select that caller, takes the caller's skip.
-A caller that the outputs select and the replacement skipped whole still fails as not run (WK13).
-A bare matrix entry can be represented by all its legs; a missing required leg never passes beside its siblings.
-For recovered `changes`, selection comes from its replacement's outputs and `ci-ok.jq`, not from the original run's missing selection.
-A skip otherwise counts as GitHub counts it.
-
-### The caller's contract
-
-`classify <jobs file> <producer name>` prints `<producer name>\t<success|outside|failure>` and makes no dispatch or upload.
-The jobs file is one JSON array, including the steps, not the API wrapper object.
-`verdict <jobs file>` prints a diagnostic class for each ended job on stderr and tab-separated states on stdout:
-
-- `<job>\tupload\t<directory>` requests the group-record upload.
-- `<job>\treplacing\t<run id or pending>` says this work has not ended.
-- `<job>\treplaced\t<conclusion>\t<run id>` gives the completed replacement's result.
-- `<job>\tno-replacement\t<cause>` fails this work with a one-line cause.
-
-Exit 0 means the script could classify every ended job it read; any other status is a refused read.
-The caller does not parse stderr.
-The state directory lasts for the whole verdict job and records requests so another call cannot repeat them.
-One call works on it at a time: each holds a `flock` lock on its file `replace/lock` from its first read of the state to the write of its last record, so two calls made at once make one dispatch, and the second reads what the first wrote.
-A call takes a free lock at once.
-It waits for a lock another call holds until a minute before the earlier of the job's and the step's limits (`JOB_TIMEOUT_MINUTES` and `STEP_TIMEOUT_MINUTES`, read as `.github/scripts/gh-read.sh#_gh_read_deadline` reads them), and as long as the other call holds it where it can read no limit: none named, a value that is no whole number, or no Runner.Worker among its parents.
-A call that has not taken the lock by then, or whose `flock` fails, exits 1, as a refused read does, and leaves the state as it is.
-Every file under the state directory is written under a unique temporary name in its own directory and then moved into place, so no reader sees part of one.
-A pending dispatch is matched by workflow, branch, head, original actor and exact replacement title, never by `triggering_actor`.
-Each replacement read uses `actions/runs/<id>/attempts/1` and its jobs, so a later re-run cannot erase its first result.
-A `changes-outputs` artifact counts for attempt 1 only when its creation time is inside that attempt's `changes` interval.
-`merge-group-work.json` holds `base_sha`, `base_source`, `event_base_sha`, `head_sha` and `changes.result`, with `changes.outputs` only when that result was `success`.
-`base_sha` is the commit against which the original `changes` measured the change, the sha of its `base` step (#the-commit-a-change-is-measured-against), and `base_source` names where the script read it:
-
-- `changes-outputs` where the original `changes` succeeded: its nonempty output `base`, which the artifact `changes-outputs` carries.
-- `changes-base` where it did not succeed: the commit that its artifact `changes-base` holds, which the step right after its `base` step uploads (below).
-- `none`, with a null `base_sha`, where a complete read of the run's artifact list holds no `changes-base`, including an upload that failed before publishing: `changes` published no base, even if it found and used one, and the script finds no base of its own.
-
-A successful `changes` whose `changes-outputs` holds no `base`, missing or empty, is unknown too: the script writes no record and makes no dispatch, and the work's lines are `no-replacement` with the cause `changes succeeded on run <id> with no base output, so the base it measured against is unknown` (WK4).
-It never writes a null `base_sha` with `base_source` `changes-outputs`.
-
-The script reads `changes-base` only where `changes` did not succeed, once, before it writes the record.
-The list is the boundary: a `changes-base` that a complete read of the run's artifact list holds is the committed base, whenever it was made and whatever the step that uploads it concluded, and the script reads neither that step's conclusion nor the artifact's time.
-Where the list holds several, which attempt 1 does not make, the newest by `created_at` is read.
-An expired one, or one with no download URL, counts as listed too: the script requests no download and gives the `base-download` cause.
-Four states are unknown, and none of them proves that `changes` committed no base:
-
-- the read of the run's artifact list failed at every attempt, with the cause `the read of run <id>'s artifacts failed, so whether changes committed its base is unknown`;
-- a listed `changes-base` is expired or has no download URL (no download is requested), its download failed at every attempt, or its zip is no zip, with the cause `the download of run <id>'s changes-base artifact failed, so the base changes committed is unknown`;
-- its zip holds no `changes-base.txt`, with the cause `run <id>'s changes-base artifact holds no changes-base.txt, so the base changes committed is unknown`;
-- that file holds no commit sha, anything but exactly one 40-character lower-case hex sha with an optional newline after it, with the cause `the changes-base.txt of run <id> holds no commit sha, so the base changes committed is unknown`.
-
-Each is a cause of no replacement (WK4), never a refused read and never `none`: the script writes no record and makes no dispatch, and each of the work's lines is `no-replacement` with that cause.
-`event_base_sha` is always the event's own `merge_group.base_sha`, and never null.
-For a group behind the queue's front that is the head of the group ahead, which `changes` does not measure against (#the-commit-a-change-is-measured-against).
-The probe always uses the event's own base and head, so a prior group's probe line cannot kill a later group's runner.
-
-### The workflow's parts
-
-- `attempt` is an optional string input with no default, the replacement number 1 or 2 for one work (WK7 and WK14).
-  It is not GitHub's `run_attempt`, which counts re-runs of one run id.
-  ci.yaml declares neither `replaces-run` nor `job`, so WK1 refuses every dispatch.
-
-- The replacement branch of `run-name` comes first.
-  It writes `CI replacement: run <replaces-run>, work <job>, attempt <attempt>, head <sha>`, which the replacement reader and removal act both parse.
-  Every other run's run name is an empty string.
-  The run name and key read the payload through `fromJSON(toJSON(github.event.inputs))`.
-  This preserves its values while removing the static input shape that actionlint 1.7.12 otherwise checks even through `github.event.inputs`.
-  ci.yaml declares no selector input, and nothing bypasses WK1: GitHub refuses a dispatch input the workflow does not declare.
-
-- A dispatch that names `job` uses `ci-run-<run id>` as its concurrency key.
-  Its `two-builds-previous` suffixes are disabled, so no second dispatch can displace its pending run.
-  All other keys and `cancel-in-progress` keep their existing meaning.
-  Duplicate replacements are prevented by the work state, not by a shared concurrency key (WK11, WK14 and WK15).
-
-- The step right after the `base` step of `changes` uploads that step's sha as the artifact `changes-base`, kept one day, on each merge group and each dispatch whose `base` step found a sha.
-  It runs on no pull-request run: neither on `pull_request` nor on `pull_request_review`, the event a large pull request's approval calls ci.yaml under.
-  The `base` step writes the sha to `changes-base.txt` under the runner's temporary directory, beside its output `sha`.
-  The upload comes before every step that selects on that base: the cache restore keyed on it, the filter generation and the filter step.
-  Publication commits the base: once the run's artifact list holds `changes-base`, a lost `changes` leaves that base for the record even without `changes-outputs`, whose upload is its last step (#the-callers-contract).
-  The step has a 1-minute timeout and `continue-on-error: true`: its conclusion or position alone proves no publication, and a later step can use the base even if the upload failed before publishing.
-  For `changes` that did not succeed, a complete artifact list with no `changes-base` gives the record `base_source` `none`; the failed upload never fails `changes`.
-
-- The last step of `changes`, after the slow-suite statement, calls .github/actions/changes-outputs on every event but `pull_request`.
-  Its environment is a YAML alias of the job's output map, so GitHub evaluates the same expressions over the same preceding steps.
-  The action writes every output as a string, including empty strings, to `changes-outputs.json` and uploads it as `changes-outputs` for one day.
-  The calling step has a 1-minute timeout and `continue-on-error: true`; a missing artifact refuses replacement (WK4), rather than failing the router or pretending it selected nothing.
-
-- The step between the classes read and the verdict calls .github/actions/ci-ok-replace only on a merge group's first GitHub attempt.
-  The job grants `actions: write` for the replacement dispatch.
-  The action calls the reader in `wait` mode, uploads `merge-group-work` when requested (WK5), then calls `wait` again with the upload outcome.
-  The upload has `continue-on-error: true`, and a failed upload becomes WK6 without a dispatch.
-  Both waits share a state directory under the runner's temporary directory.
-  The last wait writes `ci-ok-replace/replacements` and, for a replaced router, `ci-ok-replace/replaced-changes.json` under that temporary directory for the verdict.
-  Its 170-minute step limit matches `STEP_TIMEOUT_MINUTES`; its wait and the later hold share the group's age bound of 10,200 seconds.
-  So the job's limit of 189 minutes, whose sum ci.yaml writes beside it, adds the hold's 175 and not the wait's 170 as well.
-
-- The second step of the called `test` job is the probe, after checkout and before setup.
-  Only a `merge_group` event runs it, with that event's base and head and no token.
-  The script reads .github/ci-probe from git at the head in the checkout, then, only if the head holds the probe line, fetches the base by sha through .github/scripts/fetch-depth-if-shallow.sh and reads it there.
-  A commit with no such path holds no lines; a failed fetch or read warns and ends no runner.
-  The fetch has a 60-second bound and prints its wall time in seconds on success.
-  The script ends the listener only when the head holds more exact probe lines than the base.
-  The repository's file contains explanation only; a probe pull request adds the line.
-  A diff of that file alone selects `test`, and a replacement dispatch skips the probe.
-
 ## NEEDS is `toJSON(needs)`: `changes`' result and outputs with every other job's result
 
-`NEEDS` is `toJSON(needs)`: the result and outputs of `changes`, with every other job's result.
-The verdict reads those results, the class maps and, when the replacement wait wrote them, the replacement lines and the recovered router's result and outputs.
-A failure here fails the job, whose own check run is the verdict.
-`GH_TOKEN` authenticates reads of this run's jobs, annotations and any log the shared runner-shutdown reader needs.
-The reader uses the job object and its annotations together, and reads the log only for a form that needs it; it recognizes all three lost-runner forms without a commit-wide check-run guess.
-`RUNNER_SHUTDOWN_CACHE` names the directory where the replacement action's two waits keep the annotations and logs of the ended jobs they read, so the reader takes each from there and reads it once for the job; on a run with no wait it starts empty.
-The reconciliation step separately reads and updates this head's ci-ok check runs.
-`GITHUB_REPOSITORY` and `GITHUB_RUN_ID` are the runner's own environment variables.
+NEEDS is `toJSON(needs)`: `changes`' result and outputs with every other job's result,
+which is the shape ci-ok.sh takes. A failure here fails the job, and the job's check run
+is the verdict.
+GH_TOKEN is what that script asks GitHub with: a job of this run that ended `failure` is read by its record, its annotations and, where a lost-runner form needs it, its log, which tell a job the platform killed from one the change broke (runner-shutdown.sh, .github/ci-notes/ci-job-ci-ok.md#the-lost-runner-forms).
+Those reads are this job's `actions: write` and `checks: write`, which carry the `actions: read` and `checks: read` they need; the reconcile step, "Set every other ci-ok on this head to this job's conclusion", reads this head's check runs with the same token.
+RUNNER_SHUTDOWN_CACHE, and the replacement lines the verdict reads beside NEEDS, are the replacement wait's (.github/ci-notes/ci-job-ci-ok.md#what-the-verdict-step-reads-beside-needs).
+GITHUB_REPOSITORY and GITHUB_RUN_ID, the rest of what it reads, are Actions' own.
 
 ## Why a failing verdict of a group behind the front waits for the front
 

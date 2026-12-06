@@ -1,5 +1,5 @@
 name: CI
-# why: .github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+# why: .github/ci-notes/ci-job-ci-ok.md#the-run-name-of-a-replacement-run
 run-name: "${{ fromJSON(toJSON(github.event.inputs))['replaces-run'] != '' && format('CI replacement: run {0}, work {1}, attempt {2}, head {3}', fromJSON(toJSON(github.event.inputs))['replaces-run'], fromJSON(toJSON(github.event.inputs)).job, inputs.attempt, github.sha) || '' }}"
 
 # why: .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs
@@ -32,7 +32,7 @@ on:
           the previous build. release-envoy-listener.yaml names the release before each one it tags.
         type: string
         required: false
-      # why: .github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+      # why: .github/ci-notes/ci-job-ci-ok.md#the-attempt-input
       attempt:
         description: Which replacement run of its work this is, 1 or 2, as the verdict's dispatch names it.
         type: string
@@ -54,7 +54,7 @@ on:
 
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
 # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-# why: .github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+# why: .github/ci-notes/ci-job-ci-ok.md#the-concurrency-key-of-a-replacement-run
 concurrency:
   group: ci-${{ fromJSON(toJSON(github.event.inputs)).job != '' && format('run-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ !fromJSON(toJSON(github.event.inputs)).job && inputs.two-builds-previous && '-' || '' }}${{ !fromJSON(toJSON(github.event.inputs)).job && inputs.two-builds-previous || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
@@ -82,7 +82,7 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
+    # why: .github/ci-notes/ci-job-changes.md#the-changes-jobs-timeout-minutes
     timeout-minutes: 40
     env:
       JOB_TIMEOUT_MINUTES: 40
@@ -178,7 +178,7 @@ jobs:
       filter_verdicts: ${{ steps.scope.outputs.every_job && '{}' || toJSON(steps.filter.outputs) }}
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
-      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
+      # why: .github/ci-notes/ci-job-changes.md#the-changes-jobs-output-base
       base: ${{ steps.base.outputs.sha }}
     steps:
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
@@ -220,7 +220,7 @@ jobs:
         timeout-minutes: 3
         with:
           persist-credentials: false
-      # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
+      # why: .github/ci-notes/ci-job-changes.md#cancel-replaced-runs
       - name: Cancel replaced runs
         if: ${{ startsWith(github.ref, 'refs/heads/gh-readonly-queue/') && (github.event_name != 'workflow_dispatch' || inputs.attempt != '' && fromJSON(toJSON(github.event.inputs))['replaces-run'] != '') }}
         timeout-minutes: 2
@@ -251,7 +251,7 @@ jobs:
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "$sha" > "$RUNNER_TEMP/changes-base.txt"
-      # why: .github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+      # why: .github/ci-notes/ci-job-changes.md#keep-the-base-this-run-measures-against
       - name: Keep the base this run measures against
         if: steps.base.outputs.sha && github.event_name != 'pull_request' && github.event_name != 'pull_request_review'
         continue-on-error: true
@@ -306,7 +306,7 @@ jobs:
           FILTER: ${{ toJSON(steps.filter.outputs) }}
           FILTERS_FILE: ${{ runner.temp }}/ci-filters.yaml
         run: .github/scripts/lane-verdicts.py
-      # why: .github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+      # why: .github/ci-notes/ci-job-changes.md#the-changes-jobs-step-that-uses-githubactionschanges-outputs
       - uses: ./.github/actions/changes-outputs
         if: github.event_name != 'pull_request'
         continue-on-error: true
@@ -1184,7 +1184,7 @@ jobs:
       actions: write
       checks: write
     steps:
-      # why: .github/ci-notes/ci.md#what-the-ci-ok-job-checks-out
+      # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-classessh-and
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -1212,7 +1212,7 @@ jobs:
         timeout-minutes: 1
         run: .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> "$GITHUB_OUTPUT"
 
-      # why: .github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+      # why: .github/ci-notes/ci-job-ci-ok.md#the-ci-ok-jobs-step-that-uses-githubactionsci-ok-replace
       - if: github.event_name == 'merge_group' && github.run_attempt == '1'
         id: replace
         uses: ./.github/actions/ci-ok-replace

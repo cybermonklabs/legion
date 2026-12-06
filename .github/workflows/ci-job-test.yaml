@@ -110,7 +110,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # why: .github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+      # why: .github/ci-notes/ci-job-test.md#end-this-runner-when-the-group-adds-the-probe-line
       - name: End this runner when the group adds the probe line
         if: github.event_name == 'merge_group'
         env:

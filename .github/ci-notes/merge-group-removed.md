@@ -72,10 +72,7 @@ An ordinary dispatch, a title naming another run, a matching dispatch from anoth
 The merged-head and two-ref-read rules above apply to replacements too.
 
 A replacement can be missing from all three lists if GitHub lists it late.
-At its start, the cancel step of its own `changes` reads its own run by id and the merge-group run its title names, then reads its queue branch once.
-If that branch is gone or names another head, it force-cancels its own run, including its `always()` steps.
-If the branch names its head, it runs on.
-A refused read or force-cancel warns and exits 0, so that fault does not fail `changes` and the group (WK12c).
+The cancel step of its own `changes` then ends it when its queue branch is gone or names another head, as .github/ci-notes/ci-job-changes.md#the-cancel-step-on-a-replacement-run says.
 The removal report below still counts merge-group runs alone; it does not count replacement runs or their self-cancels.
 
 It holds `actions: write`, for the run list and the force-cancel, and `contents: read`, for the

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The `verdict` and `wait` modes of ci-ok-replace.sh: what happens to the work of a merge-group job
 # that was cancelled from outside its run, or ended by a lost runner (rows WK1 to WK22 of
-# .github/ci-notes/ci.md#the-work-and-its-states), and the observer that the ci-ok job runs.
+# .github/ci-notes/ci-job-ci-ok.md#the-work-and-its-states), and the observer that the ci-ok job
+# runs.
 #
 # Sourced, never run: ci-ok-replace.sh sources it after its rule that classes an ended job, and
 # its `_replace_main` runs `replace_verdict` and `replace_wait`. Sourcing defines functions and
@@ -72,7 +73,7 @@
 # The state directory, $CI_OK_REPLACE_STATE, every file of which is written under a name of its
 # own in its directory (mktemp) and then moved into place, so no reader sees part of one:
 #   merge-group-work/merge-group-work.json  the record of the group
-#                        (.github/ci-notes/ci.md#the-callers-contract):
+#                        (.github/ci-notes/ci-job-ci-ok.md#the-callers-contract):
 #                        {"base_sha", "base_source", "event_base_sha", "head_sha", "changes":
 #                        {"result", "outputs"}}, `outputs` only for a changes that succeeded,
 #                        whole from its changes-outputs.json. `base_sha` is the commit the run
@@ -505,9 +506,9 @@ _replace_work_classes() {
 #                    strings, or `null` where the file is missing or holds no such object.
 #   changes-base     any one the complete list holds, whenever it was made and whatever the step
 #                    that uploads it concluded, which is never read: the list is the boundary
-#                    (.github/ci-notes/ci.md#the-callers-contract). It takes no job. An expired one
-#                    or one with no URL gives return 3 without a download request; otherwise it
-#                    prints the commit its changes-base.txt holds, as a JSON string.
+#                    (.github/ci-notes/ci-job-ci-ok.md#the-callers-contract). It takes no job. An
+#                    expired one or one with no URL gives return 3 without a download request;
+#                    otherwise it prints the commit its changes-base.txt holds, as a JSON string.
 # Returns 1 when GitHub refused the list at every attempt gh-read.sh made, and 3 when it refused
 # the zip at every attempt, the zip is no zip that could be read, or a listed changes-base is
 # expired or has no download URL; for changes-base, 4 when the zip holds no changes-base.txt,
@@ -923,8 +924,8 @@ _replace_work_verdict() {
   fi
 
   # Each active work, in the order of its first lost job: the rows of
-  # .github/ci-notes/ci.md#the-work-and-its-states. A dispatch this read would make waits in
-  # `posts` until every work has been read, so that a cause found for one work stops every
+  # .github/ci-notes/ci-job-ci-ok.md#the-work-and-its-states. A dispatch this read would make waits
+  # in `posts` until every work has been read, so that a cause found for one work stops every
   # dispatch of this read (WK22).
   : > "$_rw_tmp/results"
   local -a posts=()

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The `work:` cases of ci-ok-replace.sh's verdict for the instances of a job and for the lost jobs
-# of a work across two replacement runs (.github/ci-notes/ci.md#the-work-and-its-states): three
-# instance cases on F-u (WK12b), an original leaf that GitHub lists late (WK12b), a lost leg that
-# its replacement skipped (WK13), a leg that replacement 1 lost (WK14), and the builds of the
+# of a work across two replacement runs (.github/ci-notes/ci-job-ci-ok.md#the-work-and-its-states):
+# three instance cases on F-u (WK12b), an original leaf that GitHub lists late (WK12b), a lost leg
+# that its replacement skipped (WK13), a leg that replacement 1 lost (WK14), and the builds of the
 # job-level group browser-image-<sha> that two replacements of one work keep, with the displaced
 # build of a third (WK14, WK15).
 #

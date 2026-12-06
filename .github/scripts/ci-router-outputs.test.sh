@@ -796,10 +796,10 @@ done
 
 echo "case: changes-base: the step after the base step keeps its commit on a merge group and a dispatch that found one, and on no pull request or review"
 # A merge group's verdict takes the record's base_sha from that artifact where changes did not
-# succeed (.github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run), so
-# the step runs on a merge group and on a dispatch whose base step wrote a sha, right after that
-# step and so before every step that selects on it; a merge group or a dispatch whose base step
-# wrote none, a pull request and an approval's run (pull_request_review) upload nothing.
+# succeed (.github/ci-notes/ci-job-changes.md#keep-the-base-this-run-measures-against), so the
+# step runs on a merge group and on a dispatch whose base step wrote a sha, right after that step
+# and so before every step that selects on it; a merge group or a dispatch whose base step wrote
+# none, a pull request and an approval's run (pull_request_review) upload nothing.
 keep_base="Keep the base this run measures against"
 printf 'sha=%s\n' "$merge_base" > "$work/base.out"
 printf 'sha=\n' > "$work/no-base.out"
@@ -1635,9 +1635,9 @@ before_secret=$(copy_with "$work/secret-before-install" ci.yaml '      - name: I
 echo "case: ci.yaml: a token reference before the first install is allowed without a pull-request guard"
 check "github.token before install" "$(is "$(token_reach "$before_token")" "")"
 check "secrets.GITHUB_TOKEN before install" "$(is "$(token_reach "$before_secret")" "")"
-checkout_text=$'        with:\n          persist-credentials: false\n      # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top'
+checkout_text=$'        with:\n          persist-credentials: false\n      # why: .github/ci-notes/ci-job-changes.md#cancel-replaced-runs'
 kept=$(copy_with "$work/token-credential" ci.yaml "$checkout_text" \
-  '      # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top')
+  '      # why: .github/ci-notes/ci-job-changes.md#cancel-replaced-runs')
 for pair in "late:$late" "job-env:$job_token" "github.token:$read_token" "secrets.GITHUB_TOKEN:$read_secret" "credential:$kept"; do
   echo "case: token row negative control ${pair%%:*}: the token row is red"
   status=0

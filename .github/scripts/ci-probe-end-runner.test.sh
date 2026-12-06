@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for ci-probe-end-runner.sh, the probe that ends a merge group's runner
-# (.github/ci-notes/ci.md#the-workflows-parts).
+# (.github/ci-notes/ci-job-test.md#end-this-runner-when-the-group-adds-the-probe-line).
 # Each case builds a bare origin with git fast-import and clones its head one commit deep over file://.
 # The real script reads those commits and fetches the base through fetch-depth-if-shallow.sh.
 # A recording git delegates to real git, except for the stated read fault and hanging-fetch cases.

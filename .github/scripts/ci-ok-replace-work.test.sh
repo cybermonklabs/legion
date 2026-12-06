@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Tests for the `verdict` and `wait` modes of ci-ok-replace.sh (ci-ok-replace-work.sh): what happens
 # to the work of a merge-group job cancelled from outside its run or ended by a lost runner (the rows
-# WK1 to WK22 of .github/ci-notes/ci.md#the-work-and-its-states), the record merge-group-work.json,
-# the replacement runs read at GitHub's run attempt 1, the files the wait writes, and the
-# inventories of works and causes.
+# WK1 to WK22 of .github/ci-notes/ci-job-ci-ok.md#the-work-and-its-states), the record
+# merge-group-work.json, the replacement runs read at GitHub's run attempt 1, the files the wait
+# writes, and the inventories of works and causes.
 #
 # Every `work:` case runs the real script, `ci-ok-replace.sh verdict <jobs file>`, as separate
 # processes 60 stand-in seconds apart on one CI_OK_REPLACE_STATE, as the merge-group verdict calls
@@ -876,8 +876,9 @@ wk_case "work: WK13 a recovered changes that skips a caller whole replaces its l
 # own id, skipped, as it lists every caller whose `if:` skipped it whole (run 47608327730 lists
 # `daemon-go` and `dispatch-browser` that way, read 2026-12-06): a stated mutation of wk_run's list,
 # which lists test / test. For the work changes, a job that the replacement's outputs do not select
-# may end skipped (WK13 of .github/ci-notes/ci.md#the-work-and-its-states), so the lost leaf takes
-# that skip; with no line for it, ci-ok.sh judges its cancel in the run before and fails the group.
+# may end skipped (WK13 of .github/ci-notes/ci-job-ci-ok.md#the-work-and-its-states), so the lost
+# leaf takes that skip; with no line for it, ci-ok.sh judges its cancel in the run before and fails
+# the group.
 wk_changes_lost 'set("test / test"; $fc)' --argjson fc "$(wk_record $wk_fc '.name = "test / test"')"
 wk_serve $wk_fc
 wk_answer 1 200 $wk_r1
