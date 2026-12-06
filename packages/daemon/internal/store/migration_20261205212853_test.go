@@ -21,9 +21,12 @@ const claimLaunchFailureTimesRelease = "the release that holds a claim to its fa
 // of a claim it already holds names the columns it writes, so it leaves the moments this release
 // recorded as they stand.
 //
-// The way back, the last paragraph of the migration's header (migrations.WayBack), drops the column
-// and deletes the version row, and runs again with no error; the roll forward then runs the
-// migration again, which gives every claim the empty array.
+// The way back, the last paragraph of the migration's header (migrations.WayBack), takes the key
+// `readmitted` of a re-admission's start (record.SuperviseRequest.Readmitted), which the release
+// before decodes strictly and knows nothing of, off each queued supervise row and leaves every
+// other key and every other kind's row, drops the column and deletes the version row, and runs
+// again with no error; the roll forward then runs the migration again, which gives every claim the
+// empty array.
 func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -62,6 +65,18 @@ func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 		t.Fatalf("the claim the release before inserted after the upgrade counts %v, want no failed launch", got)
 	}
 
+	const start = `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","task":"Build it.","readmitted":true}`
+	const notice = `{"kind":"task-stopped","role":"implementer","readmitted":true}`
+	ids := map[string]int64{}
+	for kind, payload := range map[string]string{"supervise": start, "notice": notice} {
+		var id int64
+		if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+			values ($1, 'LEGION-208', $2, 0, now(), '', '') returning id`, kind, payload).Scan(&id); err != nil {
+			t.Fatalf("queue the %s row: %v", kind, err)
+		}
+		ids[kind] = id
+	}
+
 	for run := 1; run <= 2; run++ {
 		exec(wayBackOf(t, claimLaunchFailureTimesVersion, claimLaunchFailureTimesRelease))
 		if columns := rowsAsText(t, store, `select column_name::text from information_schema.columns
@@ -70,6 +85,13 @@ func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 		}
 		if got := timesRecorded(t, store, claimLaunchFailureTimesVersion); got != 0 {
 			t.Fatalf("the version rows of the migration after way back run %d = %d, want none", run, got)
+		}
+		if got := rowsAsText(t, store, `select (payload ? 'readmitted')::text || ' ' || coalesce(payload->>'task', '') from outbox where id = $1`,
+			ids["supervise"]); !reflect.DeepEqual(got, []string{"false Build it."}) {
+			t.Fatalf("the start after way back run %d = %v, want the key readmitted taken off and its task kept", run, got)
+		}
+		if got := rowsAsText(t, store, `select (payload ? 'readmitted')::text from outbox where id = $1`, ids["notice"]); !reflect.DeepEqual(got, []string{"true"}) {
+			t.Fatalf("the notice after way back run %d = %v, want it as it was: the way back takes the key off supervise rows alone", run, got)
 		}
 	}
 

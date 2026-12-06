@@ -4186,12 +4186,14 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		for _, other := range standing.roles {
 			// No claim row, so the role has never run: there is no session to bring back and no
 			// task this start could carry, and the one it would make could only ever be woken by
-			// a message.
+			// a message. Each start is the re-admission's, which a person's or the controller's todo
+			// made, so it is marked readmitted and starts the hour of the claim's failed launches
+			// over (record.SuperviseRequest.Readmitted, dispatch://INFRA-8048 R3).
 			if slices.Contains(standing.owners, other.role) || runs[other.token].Claim == nil {
 				continue
 			}
 			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role,
-				Generation: member.GenerationOf("start", other.role), Phase: member.Phase}, now); err != nil {
+				Generation: member.GenerationOf("start", other.role), Phase: member.Phase, Readmitted: true}, now); err != nil {
 				return err
 			}
 		}

@@ -3446,10 +3446,14 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 // the issue's architect decided the start (record.SuperviseRequest.Decided: the held phase's retry
 // and the start of a promoted root's architect). Every other start of such a claim is one the
 // daemon makes by itself, which the machine refuses for a claim held for OpenAI's cyber-policy
-// refusal (supervise.ErrHeldForCyberPolicy, heldStartRefused). The retry carries the phase and run
-// the row was queued for (work, supervise.StartWork), which the machine judges again under its lock.
+// refusal (supervise.ErrHeldForCyberPolicy, heldStartRefused). A start a re-admission of the tree
+// wrote (record.SuperviseRequest.Readmitted) starts the hour of the claim's failed launches over
+// (supervise.RequestRetry.Readmitted, dispatch://INFRA-8048 R3). The retry carries the phase and
+// run the row was queued for (work, supervise.StartWork), which the machine judges again under its
+// lock.
 func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork) supervise.RequestRetry {
-	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession, Decided: payload.Decided, Start: work}
+	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession, Decided: payload.Decided,
+		Readmitted: payload.Readmitted, Start: work}
 }
 
 // retryRefused is a start row's answer to the machine's refusal of its retry (startRetry): the
@@ -3987,7 +3991,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			case payload.RetroWake:
 				reason = fmt.Sprintf("start row %d of %s (a finding of a retro after a close in its tree)", row.ID, issue.Key)
 			}
-			if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason, Start: work}); err != nil {
+			// A start a re-admission of the tree wrote starts the hour of the claim's failed
+			// launches over (record.SuperviseRequest.Readmitted, dispatch://INFRA-8048 R3).
+			if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason, Start: work,
+				Readmitted: payload.Readmitted}); err != nil {
 				brought = fmt.Errorf("resume claim %s: %w", token, err)
 			}
 		case supervise.StateFailed:

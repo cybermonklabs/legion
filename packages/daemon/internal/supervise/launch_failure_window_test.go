@@ -235,6 +235,56 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		}
 	})
 
+	// A person's re-admission of the claim's issue, a move of its tree's root back to todo, is a
+	// person's retry (dispatch://INFRA-8048 R3, spec v7): the start the re-admission writes carries
+	// its mark (record.SuperviseRequest.Readmitted) to the retry of a failed claim and to the resume
+	// of one the tree's park suspended, and each launches the claim at once with its count started
+	// over. A start the workflow writes for any other reason carries none and is held.
+	t.Run("a person's re-admission of a failed claim's issue launches it at once with its count started over", func(t *testing.T) {
+		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
+
+		h.must(RequestRetry{Claim: h.token, Readmitted: true})
+
+		h.wantStarts(h.token, 1)
+		h.wantState(StateLaunching)
+		h.wantBudgets(Budgets{})
+		if stored := h.store.load(h.token); len(stored.LaunchFailureTimes) != 0 {
+			t.Fatalf("the store counts the failed launches %v, want none", stored.LaunchFailureTimes)
+		}
+	})
+
+	// parkedWhileHeld is a claim whose launch waits out the hour of its failed launches, suspended
+	// by its tree's park, as the park's suspend of a held claim decides it at once.
+	parkedWhileHeld := func(t *testing.T) *harness {
+		t.Helper()
+		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
+		h.must(RequestRetry{Claim: h.token})
+		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
+		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-209 is parked", By: SuspendedByDaemon})
+		h.wantState(StateSuspended)
+		return h
+	}
+
+	t.Run("a person's re-admission of a claim's issue its tree's park suspended while it waited out the hour launches it at once", func(t *testing.T) {
+		h := parkedWhileHeld(t)
+
+		h.must(RequestRuleResume{Claim: h.token, Reason: "the re-admission's start", Readmitted: true})
+
+		h.wantStarts(h.token, 1)
+		h.wantState(StateLaunching)
+		if times := h.claim().LaunchFailureTimes; len(times) != 0 {
+			t.Fatalf("the re-admitted claim counts the failed launches %v, want none", times)
+		}
+	})
+
+	t.Run("a resume by rule no re-admission wrote waits out the hour", func(t *testing.T) {
+		h := parkedWhileHeld(t)
+
+		h.must(RequestRuleResume{Claim: h.token, Reason: "a phase start"})
+
+		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
+	})
+
 	// A death's launch-failure charge is written with its moment and died pending before its
 	// relaunch parks in the pacing, which writes nothing over the process the claim records: so a
 	// restart's replay of the death finds it charged, charges nothing, and keeps its moment.

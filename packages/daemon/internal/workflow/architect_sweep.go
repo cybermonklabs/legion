@@ -326,21 +326,22 @@ func (e *Engine) StartArchitect(ctx context.Context, tx pgx.Tx, root record.Issu
 }
 
 // StartPromotedArchitect is StartArchitect for admission's promotion of a queued root, whose start
-// is marked decided (record.SuperviseRequest.Decided). A root reaches the line only by a person's
-// or the controller's todo on it, which hands it to Legion or opens its tree again — the
-// controller's restart of a tree, a backlog and then a todo on its root, among them — so the start
-// of its architect is theirs, as the held phase's retry is (restart). It is the one start that
-// brings back a root architect held for OpenAI's cyber-policy refusal, which it starts in a new
-// session (supervise's freshSession): an ordinary restart of the tree, which asks nothing of the
-// agent that makes it but the restart. A root admitted for the first time has no claim, and the
-// mark changes nothing for it.
+// is marked decided (record.SuperviseRequest.Decided) and readmitted (Readmitted). A root reaches
+// the line only by a person's or the controller's todo on it, which hands it to Legion or opens its
+// tree again — the controller's restart of a tree, a backlog and then a todo on its root, among
+// them — so the start of its architect is theirs, as the held phase's retry is (restart). It is the
+// one start that brings back a root architect held for OpenAI's cyber-policy refusal, which it
+// starts in a new session (supervise's freshSession): an ordinary restart of the tree, which asks
+// nothing of the agent that makes it but the restart. And it starts the hour of the architect's
+// failed launches over, as a person's retry does (dispatch://INFRA-8048 R3). A root admitted for
+// the first time has no claim, and neither mark changes anything for it.
 func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	return e.startArchitect(ctx, tx, root, true)
 }
 
-// startArchitect is StartArchitect's and StartPromotedArchitect's one body, decided being the mark
-// the start carries.
-func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, decided bool) error {
+// startArchitect is StartArchitect's and StartPromotedArchitect's one body, promoted being whether
+// the start carries the promotion's two marks.
+func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, promoted bool) error {
 	task, kept, err := e.architectStartWork(ctx, tx, root)
 	if err != nil {
 		return err
@@ -351,7 +352,7 @@ func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issu
 			return err
 		}
 	}
-	return e.enqueueArchitectStart(ctx, tx, root, task, kept, entry, decided)
+	return e.enqueueArchitectStart(ctx, tx, root, task, kept, entry, promoted)
 }
 
 // architectStartWork is the task a root architect's start carries, derived from the record as it
@@ -372,11 +373,13 @@ func (e *Engine) architectStartWork(ctx context.Context, tx pgx.Tx, root record.
 }
 
 // enqueueArchitectStart writes the start row of root's architect for entry, carrying task and
-// claiming the kept decisions that task names in this same transaction, marked decided where a
-// person or the controller asked for it (StartPromotedArchitect).
+// claiming the kept decisions that task names in this same transaction, marked decided and
+// readmitted where it is the promotion's, which a person's or the controller's todo brings
+// (StartPromotedArchitect).
 func (e *Engine) enqueueArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, task string,
-	kept *record.KeptDecisions, entry int64, decided bool,
+	kept *record.KeptDecisions, entry int64, promoted bool,
 ) error {
 	return e.EnqueueNaming(ctx, tx, root.Key, root.Tree, record.SuperviseRequest{Op: "start", Tree: root.Tree,
-		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Task: task, Entry: entry, Kept: kept, Decided: decided}, kept, e.now())
+		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Task: task, Entry: entry, Kept: kept,
+		Decided: promoted, Readmitted: promoted}, kept, e.now())
 }

@@ -1069,8 +1069,9 @@ What each part is for:
   (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2). `launch_failure_limit` also
   bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
   more, and takes no turn of the wake pacing, until the oldest of them is an hour old, whatever the
-  workflow retries, unless the agent comes up ready or a person or the controller retries the
-  claim ([Supervision](/legion/legion/concepts/#supervision)).
+  workflow retries, unless the agent comes up ready, a person or the controller retries the claim,
+  or a person re-admits its issue, a move of its root back to `todo`
+  ([Supervision](/legion/legion/concepts/#supervision)).
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
@@ -1980,7 +1981,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
   moves it later. A `launch-held` wake holds no place: its `due` is the moment the oldest of those
   failures is an hour old, when the daemon launches the claim again, and a retry by a person or
-  the controller (`legion claims retry`) launches the claim sooner.
+  the controller (`legion claims retry`), or a person's re-admission of the issue, launches the
+  claim sooner.
   Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
   ordinary read has no such line.
   It is what says whether a wave is still going out, and the latest `due` of its paced wakes is

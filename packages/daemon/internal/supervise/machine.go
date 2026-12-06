@@ -357,10 +357,12 @@ type Claim struct {
 	// launch_failure_limit of them: the window a claim's launches are held to
 	// (dispatch://INFRA-8048 R3). A claim whose window holds the limit is launched no more until
 	// the oldest of them is an hour old (launchFailuresFull, waitOutLaunchFailures). It goes where
-	// Budgets.LaunchFailures goes at the agent's ready (ready, dropOutlivedRelaunch) and at a retry
-	// a person or the controller asks (RequestAskedRetry), and nowhere else: the workflow's own
-	// retry of a failed claim, which starts the budget over, leaves it, which is what kept
-	// infra-898-reviewer launching 39 times in one hour on 2026-12-05 with a limit of 20. It is
+	// Budgets.LaunchFailures goes at the agent's ready (ready, dropOutlivedRelaunch), at a retry
+	// a person or the controller asks (RequestAskedRetry, ForgetLaunchFailures) and at the start a
+	// re-admission of its tree writes (RequestRetry.Readmitted, RequestRuleResume.Readmitted), and
+	// nowhere else: the workflow's every other retry of a failed claim, which starts the budget
+	// over, leaves it, which is what kept infra-898-reviewer launching 39 times in one hour on
+	// 2026-12-05 with a limit of 20. It is
 	// persisted (claims.launch_failure_times), so a daemon restart reads the window the daemon
 	// before it left.
 	LaunchFailureTimes []time.Time

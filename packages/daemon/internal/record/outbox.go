@@ -1656,6 +1656,20 @@ type SuperviseRequest struct {
 	// to the claim's retry, which forgets the session inside that one decision (supervise's
 	// RequestRetry), so a start that never ran leaves the session where it was.
 	FreshSession bool `json:"freshSession,omitempty"`
+	// Readmitted marks a start the re-admission of the issue's tree writes: admission's start of
+	// the promoted root's architect (workflow.Engine.StartPromotedArchitect) and every start its
+	// return of the tree's mid-phase members writes (admit's startMidPhaseMembers: each phase
+	// worker's, workflow.Engine.StartPromotedWorker, and each other role's that has run). A root
+	// stands in the line only by a person's or the controller's todo on it, so such a start is
+	// theirs, and it starts the hour of its claim's failed launches over
+	// (supervise.Claim.LaunchFailureTimes, dispatch://INFRA-8048 R3): the outbox hands the mark to
+	// the decision that brings the claim back (supervise.RequestRetry.Readmitted,
+	// RequestRuleResume.Readmitted), so that start launches the claim without waiting out the hour.
+	// A start for any other reason carries none and leaves the hour. A root admitted for the first
+	// time has no claim, and the mark changes nothing for it. A release before this field refuses a
+	// row that carries it (DisallowUnknownFields), so the way back of
+	// 20261205212853_claim_launch_failure_times takes the key off every supervise row.
+	Readmitted bool `json:"readmitted,omitempty"`
 	// Agent is the agent of the step the start is a run of, in the identity plan.Agent.ID gives
 	// (plan.AgentID): `key:<key>` for the agent of a key, `step:<place>:<task>` for the agent of a
 	// step with no key, or empty, a start that names none. Of a start that names none, of a claim

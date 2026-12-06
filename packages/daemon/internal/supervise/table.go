@@ -698,6 +698,12 @@ type RequestRuleResume struct {
 	// it names a step's agent whose session the claim does not hold, the resume starts that agent
 	// in a new session (revive).
 	Start StartWork
+	// Readmitted says the start a re-admission of the issue's tree writes resumes the claim
+	// (record.SuperviseRequest.Readmitted): a person's or the controller's todo on the tree's root,
+	// which starts the hour of the claim's failed launches over (Claim.LaunchFailureTimes,
+	// dispatch://INFRA-8048 R3), so the resume launches the claim without waiting out that hour.
+	// Every other resume by rule leaves the hour.
+	Readmitted bool
 }
 
 // MessageMarked is the daemon's word that a wake for a waiting Envoy message reached this claim:
@@ -777,6 +783,14 @@ type RequestOperatorClose struct{ Claim claim.Token }
 // makes by itself, and is refused for a claim held for a cyber-policy refusal (Claim.RetryHeld,
 // ErrHeldForCyberPolicy).
 //
+// Readmitted says the start a re-admission of the issue's tree writes retries the claim: the
+// outbox sets it from the start row's own mark (record.SuperviseRequest.Readmitted), which the
+// promotion's start of the root's architect and every start of its return of the tree's members
+// carry. A root stands in the line only by a person's or the controller's todo, so that retry is
+// theirs and starts the hour of the claim's failed launches over (Claim.LaunchFailureTimes,
+// dispatch://INFRA-8048 R3), as their asked retry does (RequestAskedRetry); every other retry of
+// the workflow's, and the controller keeper's, leaves the hour.
+//
 // OneAttemptLeft is a production check look's retry of its checking role: the half-open trial of a
 // role that keeps failing, which gets one attempt of each budget its failure spent rather than a
 // fresh budget (Budgets.OneAttemptLeft), so a role that cannot start is launched once a look and
@@ -785,6 +799,7 @@ type RequestRetry struct {
 	Claim          claim.Token
 	FreshSession   bool
 	Decided        bool
+	Readmitted     bool
 	OneAttemptLeft bool
 	// Start is the work a workflow start retries the claim for, judged as RequestSpawn's is.
 	Start StartWork
@@ -3500,7 +3515,13 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	m.log.Info("supervise: resuming by rule", "rule", rule, "suspendedBy", m.claim.SuspendedBy)
-	return m.revive(ctx, "resume by rule", exemptWake(ev), nil, resume.Start, "", nil)
+	// A re-admission's start starts the hour of the claim's failed launches over once the claim is
+	// admitted, before its launch reads that hour (RequestRuleResume.Readmitted).
+	var readmitted func()
+	if resume.Readmitted {
+		readmitted = m.clearLaunchFailures
+	}
+	return m.revive(ctx, "resume by rule", exemptWake(ev), nil, resume.Start, "", readmitted)
 }
 
 // retry is a failed or retired claim given another run: its budgets start over, and its session,
@@ -3602,13 +3623,21 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
 		m.claim.LeakCheckCause = ""
 		// A retry a person or the controller asks starts the hour of the claim's failed launches
-		// over as well; the workflow's own, which a start row makes of every failed claim it meets
-		// however often that claim fails, leaves it, so the claim waits out that hour all the same
-		// (Claim.LaunchFailureTimes, launchFailuresFull, dispatch://INFRA-8048 R3).
-		if _, asked := ev.(RequestAskedRetry); asked {
+		// over as well, and so does the start a re-admission of its tree writes, which their todo
+		// on the root brings (RequestRetry.Readmitted); the workflow's own, which a start row makes
+		// of every failed claim it meets however often that claim fails, leaves it, so the claim
+		// waits out that hour all the same (Claim.LaunchFailureTimes, launchFailuresFull,
+		// dispatch://INFRA-8048 R3).
+		if _, asked := ev.(RequestAskedRetry); asked || readmittedRetry(ev) {
 			m.clearLaunchFailures()
 		}
 	})
+}
+
+// readmittedRetry is whether ev is the retry a re-admission's start makes (RequestRetry.Readmitted).
+func readmittedRetry(ev Event) bool {
+	r, ok := ev.(RequestRetry)
+	return ok && r.Readmitted
 }
 
 // askedRetry is the retry the operator or the controller asks for an agent that runs nothing

@@ -1013,7 +1013,9 @@ func entryWork(issue record.Issue, row record.PhaseRow, at Standing) string {
 // hands no second prompt to a claim that holds its phase's task
 // (record.SuperviseRequest.ResumeTask), and it sends the task enter stored, which holds the
 // round's sentences already (startMarks.roundNamed). The entry it raises is of no move back: the
-// promotion hands the role the phase it already stands in, and moves the issue nowhere.
+// promotion hands the role the phase it already stands in, and moves the issue nowhere. It is
+// marked readmitted (startMarks.readmitted): the re-admission a person's or the controller's todo
+// made starts the hour of the worker's failed launches over (dispatch://INFRA-8048 R3).
 //
 // R9 holds this start as it holds other starts of planning through accepting. It returns held
 // when the issue moved to awaiting_children without launching a worker or raising an entry.
@@ -1031,7 +1033,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err != nil {
 		return false, err
 	}
-	return false, e.started(ctx, tx, s, role, sent, entry, startMarks{resumeTask: true, roundNamed: true})
+	return false, e.started(ctx, tx, s, role, sent, entry, startMarks{resumeTask: true, roundNamed: true, readmitted: true})
 }
 
 // startMarks are the marks a start's request carries beside its entry, which tell the outbox and
@@ -1090,6 +1092,11 @@ type startMarks struct {
 	// its own (record.SuperviseRequest.FreshSession). Only the operator's `legion claims retry
 	// --fresh-session` asks for it, which reaches the retry of a held phase alone (restart).
 	freshSession bool
+	// readmitted says the start is one a re-admission of the issue's tree writes, which a person's
+	// or the controller's todo on the root brings (record.SuperviseRequest.Readmitted), so it starts
+	// the hour of its claim's failed launches over (dispatch://INFRA-8048 R3). The promotion's start
+	// of a mid-phase worker sets it (StartPromotedWorker), and no other phase worker's start.
+	readmitted bool
 	// reasserts says the start sends work the record already owes the role rather than carrying
 	// a fact new to the record, so it marks no movement of the issue (reassertion, startOrOwe). It
 	// rides on no request: started reads it to tell startOrOwe which movement the start is, and
@@ -1191,7 +1198,7 @@ func startRequest(s TaskScope, role claim.Role, task string, entry int64, marks 
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.GenerationOf("start", role), Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession}
+		FreshSession: marks.freshSession, Readmitted: marks.readmitted}
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks
