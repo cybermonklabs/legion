@@ -81,7 +81,9 @@ func stalledSessionsRig(t *testing.T) (*listenerDeps, *stateClock) {
 // options first, so its calls are answered and its own bounds held while the server stays live,
 // and options after them: a row that freezes the server and needs the client's own bounds to end
 // passes bus.WithClock(clock.Real()), bus.WithPublishAcknowledgementClock(clock.Real()) and
-// bus.WithRequestWait(0) among them.
+// bus.WithRequestWait(0) among them. Its two registries wait as its bus client does
+// (client.RequestWait()): to the shared give-up under heldClient's wait, and at their own 10 s
+// default where a row's bus.WithRequestWait(0) leaves the client none.
 func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption) (*listenerDeps, *stateClock) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
@@ -89,7 +91,7 @@ func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(client.RequestWait()))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
@@ -100,7 +102,8 @@ func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption
 		session.WithSessionTTL(time.Hour),
 		session.WithSessionClock(now.Now),
 		session.WithSessionLiveWindow(time.Minute),
-		session.WithSessionGoneHorizon(2*time.Minute))
+		session.WithSessionGoneHorizon(2*time.Minute),
+		session.WithSessionRequestWait(client.RequestWait()))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}

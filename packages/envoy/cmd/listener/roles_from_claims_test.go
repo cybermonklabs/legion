@@ -520,7 +520,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	reads, idleWaits := &kvwatchtest.Waits{}, &watcherWaits{}
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1),
 		store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(reads.After),
-			kvwatch.WithScanIdleAfterFunc(idleWaits.after), kvwatch.WithBeforeApply(applies.before)))
+			kvwatch.WithScanIdleAfterFunc(idleWaits.after), kvwatch.WithBeforeApply(applies.before)), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}

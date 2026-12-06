@@ -130,7 +130,7 @@ func newCopiesRig(t *testing.T) *copiesRig {
 	// The known-session store is open, as main always opens one: a claim naming the session it
 	// replaces hands that session's messages over only on its record (handoverRefusal), and each
 	// pass of the handover record holds the two sessions to it again (handoverStands).
-	consumers.deps.known = openKnownSessionsOn(t, client.Conn, time.Now)
+	consumers.deps.known = openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
 	consumers.deps.delivery.known = consumers.deps.known
 	consumers.harness.config.known = consumers.deps.known
 	// The configuration's own bounds hold on a clock nothing moves, in the routes' copy and the

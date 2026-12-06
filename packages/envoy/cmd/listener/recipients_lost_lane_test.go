@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,7 +46,7 @@ func newLostLaneRig(t *testing.T) *relayRig {
 	}
 	t.Cleanup(client.Close)
 	consumers := newSessionConsumerRigOn(t, client, url)
-	consumers.deps.known = openKnownSessionsOn(t, client.Conn, time.Now)
+	consumers.deps.known = openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
 	consumers.deps.confirmed = newConfirmedRecord(t)
 	holdRouteBounds(consumers.deps)
 	holdRigDeliveryBounds(t, consumers)

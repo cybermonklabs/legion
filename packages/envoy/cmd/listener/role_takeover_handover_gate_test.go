@@ -456,7 +456,7 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 	// The store's clock, which stamps each record it writes and judges every record by; a record
 	// the row writes itself is stamped on it too.
 	storeClock := clocktest.Held()
-	known := openKnownSessionsOn(t, client.Conn, storeClock.Now)
+	known := openKnownSessionsOn(t, client.Conn, storeClock.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
 	request := httptest.NewRequest(http.MethodPost, "/v1/roles/set", nil)
 	if principal := requestPrincipal(request); principal != "" {
 		t.Fatalf("a request presenting no credential acts for %q; want no principal", principal)
@@ -546,7 +546,7 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 func TestAHandoverPassReadsAStoreThatCannotAnswerAsAnError(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	known := openKnownSessionsOn(t, client.Conn, time.Now)
+	known := openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
 	const previous, successor, stranger = "ses_gate_stands_previous", "ses_gate_stands_successor", "ses_gate_stands_stranger"
 	registerAs(t, known, "service:example-fleet", previous, successor)
 	registerAs(t, known, "service:another-fleet", stranger)
