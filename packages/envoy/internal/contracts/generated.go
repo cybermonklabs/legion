@@ -819,6 +819,13 @@ const DispatchLoginChanged = "LOGIN_CHANGED"
 // DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
 const DispatchAsksHeader = "Dispatch-Asks"
 
+// DispatchMarksHeader is the request header a reader of a document's current text sends, as
+// Dispatch-Marks: 1 beside Dispatch-Trees: 1, to be served the anchor marks of the comments,
+// suggestions and anchored asks it may read on that text's markdown_tree; a tree read without it
+// carries each top-level block's live id and no anchor mark. Generated from DISPATCH_MARKS_HEADER
+// in packages/contracts so the server and every client name it once.
+const DispatchMarksHeader = "Dispatch-Marks"
+
 // IDAmbiguous is the code of the 409 an id written as a prefix two items or more carry is
 // refused with, on a page address, a dispatch:// reference and a dashboard address in text, and
 // on a route that takes an id in its path; the refusal's candidates list the items it names.

@@ -262,6 +262,9 @@ func (s *Service) storedTextSources(ctx context.Context, id string, read *stored
 }
 
 // renderTextSources renders a document and only records character ranges the anchor marks need.
+// Its error is pmdoc's, unclassified: a caller that returns it renders through
+// renderTreeWithSources or documentMarkdownWithSources, which classify it as their offsets twins
+// do, and only a caller that logs the error or drops it calls this itself.
 func renderTextSources(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, TextSources, error) {
 	wants, segments := liveAnchorSegments(tree)
 	markdown, blocks, top, ranges, err := pmdoc.RenderWithSources(tree, wants)

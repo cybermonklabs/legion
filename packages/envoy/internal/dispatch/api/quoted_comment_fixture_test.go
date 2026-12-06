@@ -63,9 +63,10 @@ type quotedCommentText struct {
 	Unsettled bool `json:"unsettled"`
 }
 
+// read is the document's current text, with its tree and the marks on it (currentTextRequest).
 func (r quotedCommentRig) read(t *testing.T) quotedCommentText {
 	t.Helper()
-	return decodeBody[quotedCommentText](t, treesRequest(t, r.handler, r.textRoute(), true))
+	return decodeBody[quotedCommentText](t, currentTextRequest(t, r.handler, r.textRoute(), true))
 }
 
 func (r quotedCommentRig) readPinned(t *testing.T, version int) *sourceTextNode {

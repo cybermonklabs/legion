@@ -12,6 +12,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,9 +30,11 @@ const quotedAnchorDescription = "quoted names the document (artifact, its id or 
 	"the text read's markdown_tree names them (attrs.blockId), with prefix, text the first block holds just before the " +
 	"quote, and suffix, text the last block holds just after it, either of them empty; occurrence is which match of " +
 	"the quote in that version it is, counted from 0. Each is read against the document's text as one run, one space " +
-	"between two blocks and each run of white space one space. The token's form is checked and nothing else: the " +
-	"server resolves by the place whatever the token says. It marks the one place of the current text where the quote " +
-	"stands at the place, a block named by its id: none is 409 QUOTE_PLACE_NOT_FOUND, several 409 " +
+	"between two blocks and each run of white space one space. A prefix or a suffix longer than 256 characters " +
+	"(Unicode code points, counted as sent) is 400 INVALID_ANCHOR; up to 32 is recommended. The token's form is " +
+	"checked and nothing else: the server resolves by the place whatever the token says. It marks the one place of " +
+	"the current text where the quote stands at the place, a block named by its id: none is 409 " +
+	"QUOTE_PLACE_NOT_FOUND, several 409 " +
 	"QUOTE_PLACE_AMBIGUOUS. With version, that version must hold the quote first: 404 VERSION_NOT_FOUND for a number " +
 	"the document has no version of, and 409 QUOTE_NOT_IN_VERSION for no occurrence-th match, no match at the place, " +
 	"or a place naming an id that version does not prove for the block holding the quote (only a typed block keeps " +
@@ -77,6 +80,11 @@ type quotedPlaceInput struct {
 	Prefix     string `json:"prefix"`
 	Suffix     string `json:"suffix"`
 }
+
+// maxQuotedContext is how many characters, Unicode code points counted as sent, a place's prefix
+// or suffix may hold: far more than telling two places apart takes (up to 32 is recommended), and
+// a bound on the text a request asks the place search (pmdoc.FindPlace) to find.
+const maxQuotedContext = 256
 
 // quotedAnchor is a versioned anchor whose members hold to their form (readQuotedAnchor): the
 // document's id or slug, the quote, its place, and the version and the occurrence where it names
@@ -139,7 +147,7 @@ func (s *server) writeQuotedComment(w http.ResponseWriter, r *http.Request, owne
 // that does not hold to its form: no quoted, no quote or an empty one, no artifact, both or
 // neither of token and version, a token of another form, no place beside a token, an occurrence
 // beside a token, both or neither of place and occurrence beside a version, an occurrence below 0,
-// and an empty block id.
+// an empty block id, and a prefix or a suffix longer than maxQuotedContext characters.
 func readQuotedAnchor(input *quotedAnchorInput) (quotedAnchor, error) {
 	if input == nil {
 		return quotedAnchor{}, errorf(apicode.InvalidAnchor, "quoted is required: the quote, the text it was read from (token or version) and its place there")
@@ -175,6 +183,10 @@ func readQuotedAnchor(input *quotedAnchorInput) (quotedAnchor, error) {
 			return quotedAnchor{}, errorf(apicode.InvalidAnchor, "quoted.place.first_block must name the block holding the quote's first character")
 		case strings.TrimSpace(place.LastBlock) == "":
 			return quotedAnchor{}, errorf(apicode.InvalidAnchor, "quoted.place.last_block must name the block holding the quote's last character")
+		case utf8.RuneCountInString(place.Prefix) > maxQuotedContext:
+			return quotedAnchor{}, errorf(apicode.InvalidAnchor, "quoted.place.prefix is at most %d characters", maxQuotedContext)
+		case utf8.RuneCountInString(place.Suffix) > maxQuotedContext:
+			return quotedAnchor{}, errorf(apicode.InvalidAnchor, "quoted.place.suffix is at most %d characters", maxQuotedContext)
 		}
 		anchor.place = pmdoc.QuotePlace{FirstBlockID: place.FirstBlock, LastBlockID: place.LastBlock, Prefix: place.Prefix, Suffix: place.Suffix}
 	}

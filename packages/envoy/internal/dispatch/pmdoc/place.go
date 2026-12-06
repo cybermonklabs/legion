@@ -32,7 +32,10 @@ var ErrPlaceNotFound = errors.New("quote place not found")
 // ErrPlaceAmbiguous means more than one block holds an endpoint's whole text or more than one quote matches the place.
 var ErrPlaceAmbiguous = errors.New("quote place is ambiguous")
 
-// FindPlace returns the range of the only quote that matches place in doc's normalized text.
+// FindPlace returns the range of the only quote that matches place in doc's normalized text. It
+// costs the length of the text plus the lengths of the quote, the prefix and the suffix, whatever
+// they hold: the prefix and the suffix are each found once in the text (placeContext), so a quote
+// that stands at every rune beside a long prefix does not compare that prefix at every match.
 func FindPlace(doc *Node, quote string, place QuotePlace) (Range, error) {
 	needle, _ := normalizedRanges(quote)
 	if doc == nil || doc.Type != "doc" || len(needle) == 0 {
@@ -55,8 +58,8 @@ func FindPlace(doc *Node, quote string, place QuotePlace) (Range, error) {
 		return Range{}, ErrPlaceNotFound
 	}
 
-	prefix, _ := normalizedRanges(place.Prefix)
-	suffix, _ := normalizedRanges(place.Suffix)
+	prefix := findPlaceContext(text.runes, place.Prefix)
+	suffix := findPlaceContext(text.runes, place.Suffix)
 	var found Range
 	for _, from := range findAllRunes(text.runes, needle) {
 		to := from + len(needle)
@@ -69,13 +72,12 @@ func FindPlace(doc *Node, quote string, place QuotePlace) (Range, error) {
 			!matchesPlaceBlock(doc.Children[last], last, lastBlock, place.LastBlockID) {
 			continue
 		}
-		before := trimPlaceText(text.runes[cuts[first]:from])
-		after := trimPlaceText(text.runes[to:cuts[last+1]])
-		if place.WholeBlockContext && (len(before) != len(prefix) || len(after) != len(suffix)) {
+		beforeFrom, beforeTo := trimPlaceSpan(text.runes, cuts[first], from)
+		afterFrom, afterTo := trimPlaceSpan(text.runes, to, cuts[last+1])
+		if place.WholeBlockContext && (beforeTo-beforeFrom != prefix.length || afterTo-afterFrom != suffix.length) {
 			continue
 		}
-		if len(before) < len(prefix) || len(after) < len(suffix) ||
-			!slices.Equal(before[len(before)-len(prefix):], prefix) || !slices.Equal(after[:len(suffix)], suffix) {
+		if !prefix.ends(beforeFrom, beforeTo) || !suffix.begins(afterFrom, afterTo) {
 			continue
 		}
 		if found != (Range{}) {
@@ -232,13 +234,49 @@ func matchesPlaceBlock(block *Node, index, textMatch int, id string) bool {
 	return ok && currentID == id
 }
 
+// placeContext is a place's prefix or suffix, normalized, with the runes of a text at which it
+// begins, found once (findAll). FindPlace tests it at each quote match by one lookup, where
+// comparing it again there cost its length at every match.
+type placeContext struct {
+	length int
+	starts []bool // starts[i] when the context begins at rune i of the text; nil where it begins nowhere.
+}
+
+func findPlaceContext(text []rune, context string) placeContext {
+	runes, _ := normalizedRanges(context)
+	found := placeContext{length: len(runes)}
+	if positions := findAllRunes(text, runes); len(positions) > 0 {
+		found.starts = make([]bool, len(text))
+		for _, position := range positions {
+			found.starts[position] = true
+		}
+	}
+	return found
+}
+
+// begins reports whether the text's runes from to to begin with the context, as an empty one does.
+func (c placeContext) begins(from, to int) bool {
+	return c.length == 0 || to-from >= c.length && c.starts != nil && c.starts[from]
+}
+
+// ends reports whether the text's runes from to to end with the context, as an empty one does.
+func (c placeContext) ends(from, to int) bool {
+	return c.length == 0 || to-from >= c.length && c.starts != nil && c.starts[to-c.length]
+}
+
 // Normalization leaves at most one space at an edge of a slice.
 func trimPlaceText(text []rune) []rune {
-	if len(text) > 0 && text[0] == ' ' {
-		text = text[1:]
+	from, to := trimPlaceSpan(text, 0, len(text))
+	return text[from:to]
+}
+
+// trimPlaceSpan is trimPlaceText of text[from:to], as the bounds of the runes it keeps.
+func trimPlaceSpan(text []rune, from, to int) (int, int) {
+	if from < to && text[from] == ' ' {
+		from++
 	}
-	if len(text) > 0 && text[len(text)-1] == ' ' {
-		text = text[:len(text)-1]
+	if from < to && text[to-1] == ' ' {
+		to--
 	}
-	return text
+	return from, to
 }

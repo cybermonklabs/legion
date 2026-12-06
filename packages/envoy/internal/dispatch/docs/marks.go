@@ -748,7 +748,7 @@ func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
 	// no set and concatenates no reference.
 	var authors map[string]struct{}
 	if len(state.unrecorded) > 0 {
-		authors = connectedMarkAuthors(state.connected)
+		authors = connectedMarkAuthors(state)
 	}
 	for _, mark := range marks {
 		if mark.Type != string(MarkAsk) && mark.Type != string(MarkComment) && mark.Type != string(MarkSuggestion) {
@@ -804,20 +804,19 @@ func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
 }
 
 // connectedMarkAuthors is every spelling of a mark's `by` attribute that names a user with a
-// browser on the room: the bare login a browser's own mark carries, and the user:<login> of a
+// browser on state's room: the bare login a browser's own mark carries, and the user:<login> of a
 // mark the server wrote (ActorRef). It is nil when no such browser is there, which answers every
 // mark the same way. An actor with no id names nobody, so a mark with no author matches nothing
-// here, and a follower's socket holds no composer open, so it names nobody either. Its caller
-// holds state.mu.
-func connectedMarkAuthors(connected map[uint64]roomConnection) map[string]struct{} {
+// here, and a follower's socket holds no composer open, so it names nobody either
+// (roomState.authors). Its caller holds state.mu.
+func connectedMarkAuthors(state *roomState) map[string]struct{} {
 	var authors map[string]struct{}
-	for _, connection := range connected {
-		actor := connection.actor
-		if connection.follows || actor.Kind != "user" || actor.ID == "" {
+	for actor := range state.authors() {
+		if actor.Kind != "user" || actor.ID == "" {
 			continue
 		}
 		if authors == nil {
-			authors = make(map[string]struct{}, 2*len(connected))
+			authors = make(map[string]struct{}, 2*len(state.connected))
 		}
 		authors[actor.ID] = struct{}{}
 		authors[ActorRef(actor)] = struct{}{}
@@ -828,15 +827,16 @@ func connectedMarkAuthors(connected map[uint64]roomConnection) map[string]struct
 // recordMarkAuthorDeparture records in state that actor's last browser left the room at now, from
 // when an unrecorded mark of theirs ages (sweepUnrecordedMarks). Another browser of the same
 // actor still on the room leaves nothing to record: the composer is still open in front of them.
-// A follower's socket of the same actor holds no composer open, so it keeps nothing. Both
-// spellings of a mark's `by` are recorded, the two connectedMarkAuthors answers, so the sweep
-// reads a departure with the one lookup it already makes. Its caller holds state.mu.
+// A follower's socket of the same actor holds no composer open, so it keeps nothing
+// (roomState.authors). Both spellings of a mark's `by` are recorded, the two connectedMarkAuthors
+// answers, so the sweep reads a departure with the one lookup it already makes. Its caller holds
+// state.mu.
 func recordMarkAuthorDeparture(state *roomState, actor model.Actor, now time.Time) {
 	if actor.Kind != "user" || actor.ID == "" {
 		return
 	}
-	for _, other := range state.connected {
-		if !other.follows && other.actor.Kind == actor.Kind && other.actor.ID == actor.ID {
+	for other := range state.authors() {
+		if other.Kind == actor.Kind && other.ID == actor.ID {
 			return
 		}
 	}

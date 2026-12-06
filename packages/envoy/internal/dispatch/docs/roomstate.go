@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"sync"
@@ -256,9 +257,9 @@ func newRoomState() *roomState {
 // unused check and its handover, Shutdown's resident flag - read every connection, admitted or
 // joined, a follower's too. The readers that decide who wrote what - the credit of an edit
 // (connectedCreditLocked, soleConnectedActor), the share answer (connectedActors), the composers
-// a mark's author holds open (connectedMarkAuthors, recordMarkAuthorDeparture) - pass over a
-// follower, which writes nothing; a plain read-only socket keeps its credit. The editor count
-// alone reads joined (editing).
+// a mark's author holds open (connectedMarkAuthors, recordMarkAuthorDeparture) - read the
+// record's authors (roomState.authors), which pass over a follower, which writes nothing; a plain
+// read-only socket keeps its credit. The editor count alone reads joined (editing).
 type roomConnection struct {
 	actor model.Actor
 	// follows marks a follower's socket (ServeFollowHTTP).
@@ -280,6 +281,31 @@ type roomConnection struct {
 // not follow.
 func (c roomConnection) editing() bool {
 	return c.joined && c.writable && !c.answeredReadOnly && !c.follows
+}
+
+// authors is the actor of each connection registered on the record that may author: every one but
+// a follower's, which writes nothing (roomConnection). An actor with several such connections is
+// yielded once for each. The caller holds state.mu.
+func (state *roomState) authors() iter.Seq[model.Actor] {
+	return func(yield func(model.Actor) bool) {
+		for _, connection := range state.connected {
+			if !connection.follows && !yield(connection.actor) {
+				return
+			}
+		}
+	}
+}
+
+// editors is the actor of each editing connection registered on the record
+// (roomConnection.editing), once for each such connection. The caller holds state.mu.
+func (state *roomState) editors() iter.Seq[model.Actor] {
+	return func(yield func(model.Actor) bool) {
+		for _, connection := range state.connected {
+			if connection.editing() && !yield(connection.actor) {
+				return
+			}
+		}
+	}
 }
 
 // lookUpState is lockState and lockExistingState. A state released after the map handed it out

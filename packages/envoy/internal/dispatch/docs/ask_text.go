@@ -193,7 +193,11 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 	}
 	switch {
 	case text == nil && withBlocks:
-		rendered, err := renderDocumentTreeWithSources(tree, withSources)
+		render := renderDocumentTree
+		if withSources {
+			render = renderDocumentTreeWithSources
+		}
+		rendered, err := render(tree)
 		if err == nil {
 			err = rendered.tokenErr
 		}
@@ -204,9 +208,9 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 		answer.Sources = rendered.sources
 		answer.Sources.setTimes(times)
 	case text == nil && withSources:
-		answer.Markdown, _, answer.Sources, err = renderTextSources(tree)
+		answer.Markdown, _, answer.Sources, err = documentMarkdownWithSources(tree)
 		if err != nil {
-			return AskedText{}, documentSchemaError(err)
+			return AskedText{}, err
 		}
 		answer.Token, err = nodeToken(tree)
 		if err != nil {

@@ -775,8 +775,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		s.beforeSettleVersionRender(room, st.read, reused)
 	}
 	if !reused {
-		markdown, offsets, sources, err = renderTextSources(st.versioned)
-		err = renderTreeError(err)
+		markdown, offsets, sources, err = renderTreeWithSources(st.versioned)
 	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {

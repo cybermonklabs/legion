@@ -24,7 +24,11 @@ type currentTextField struct {
 	live       docs.TextSources
 }
 
-func (r *displayTreeReader) currentText(field *model.CurrentTextTree, artifactID, markdown string, live docs.TextSources) {
+// currentText registers field as the tree of a document's current text, read with the live sources
+// of artifactID. The tree carries anchor marks only where marks, which is a request that sent
+// `Dispatch-Marks: 1` (wantsAnchorMarks); every other tree takes only the top-level IDs, which the
+// JSON stamp writes into the tree's bytes (currentTextField.stamp).
+func (r *displayTreeReader) currentText(field *model.CurrentTextTree, artifactID, markdown string, live docs.TextSources, marks bool) {
 	if r == nil || markdown == "" {
 		return
 	}
@@ -34,6 +38,10 @@ func (r *displayTreeReader) currentText(field *model.CurrentTextTree, artifactID
 		r.textInto(func(tree json.RawMessage) { *field = model.CurrentTextTree(tree) }, markdown)
 		return
 	}
+	if !marks {
+		// With no anchor segment the field asks for no mark row and serves none.
+		live.Anchors = nil
+	}
 	slot := r.slotOf(markdown, r.mode)
 	slot.current = append(slot.current, currentTextField{field, artifactID, live})
 	r.hasCurrent = true
@@ -42,14 +50,21 @@ func (r *displayTreeReader) currentText(field *model.CurrentTextTree, artifactID
 type displayWithSources struct {
 	tree    json.RawMessage
 	sources pmdoc.DisplaySources
+	// encoded is sources as its row stores it (pmdoc.AppendDisplaySources).
+	encoded []byte
 }
 
+// currentDisplayBuilds makes one reading with sources of one text in one mode at a time, keyed by
+// the text's SHA-256 and the mode, the key the display caches keep that reading under.
 var currentDisplayBuilds singleflight.Group
 
 func buildCurrentDisplay(slot *readDisplayText) displayWithSources {
-	built, _, _ := currentDisplayBuilds.Do(string(slot.key.Sum[:]), func() (any, error) {
-		tree, sources := pmdoc.DisplayJSONWithSourcesOf(slot.key.Sum, slot.text, slot.key.Mode)
-		return displayWithSources{tree, sources}, nil
+	var key [len(slot.key.Sum) + 1]byte
+	copy(key[:], slot.key.Sum[:])
+	key[len(slot.key.Sum)] = byte(slot.key.Mode)
+	built, _, _ := currentDisplayBuilds.Do(string(key[:]), func() (any, error) {
+		tree, sources, encoded := pmdoc.DisplayJSONWithSourcesOf(slot.key.Sum, slot.text, slot.key.Mode)
+		return displayWithSources{tree, sources, encoded}, nil
 	})
 	return built.(displayWithSources)
 }
@@ -115,11 +130,7 @@ func (r *displayTreeReader) resolveCurrentTextSources() {
 			return
 		}
 		if canUseTable {
-			encoded, ok := pmdoc.HeldDisplaySources(slot.key.Sum, slot.key.Mode)
-			if !ok {
-				encoded = pmdoc.AppendDisplaySources(nil, built.sources)
-			}
-			backfill[at] = texttrees.ModeSources{Key: slot.key, Sources: encoded}
+			backfill[at] = texttrees.ModeSources{Key: slot.key, Sources: built.encoded}
 			if slot.tree == nil {
 				backfill[at].Tree = built.tree
 			}

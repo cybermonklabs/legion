@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -116,6 +118,25 @@ func currentBrowserMark(kind docs.MarkKind, id, suggestionKind string) pmdoc.Mar
 		attrs["kind"] = suggestionKind
 	}
 	return pmdoc.Mark{Type: string(kind), Attrs: attrs}
+}
+
+// currentTextRequest is a GET of a route that serves a document's current text, as alice, with its
+// tree (`Dispatch-Trees: 1`) and, where marks, with the anchor marks on that tree
+// (`Dispatch-Marks: 1`, contracts.DispatchMarksHeader).
+func currentTextRequest(t *testing.T, handler http.Handler, target string, marks bool) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, target, nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set(displayTreesHeader, "1")
+	if marks {
+		request.Header.Set(contracts.DispatchMarksHeader, "1")
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s (marks=%t): status=%d body=%s", target, marks, response.Code, response.Body.String())
+	}
+	return response
 }
 
 func TestTheTextReadsTreeMarksACommentOnTheSecondOfTwoEqualPhrases(t *testing.T) {
@@ -330,6 +351,7 @@ func TestTheTextReadsTreeLeavesOffAMarkWhoseCommentTheCommentReadDoesNotReturn(t
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+id+"/text", nil)
 	request.Header.Set("X-Dispatch-User", "bob")
 	request.Header.Set("Dispatch-Trees", "1")
+	request.Header.Set(contracts.DispatchMarksHeader, "1")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -380,6 +402,58 @@ func TestTheTextReadsMarkdownAndItsStoredTreesHoldNoAnchorMark(t *testing.T) {
 	}
 	if rows == 0 || marked != 0 {
 		t.Errorf("text_trees stores %d trees, %d with anchor marks; want nonempty and no anchor marks", rows, marked)
+	}
+}
+
+// A tree read that does not send `Dispatch-Marks: 1`, as every page of a release before the
+// header, is served each top-level block's live id and no anchor mark; the same read with the
+// header is served the comment's, the suggestion's and the anchored ask's marks. Either answer
+// names the header in Vary, so no cache hands one reader the answer written for the other. Both
+// the v1 text read and the v2 artifact read with include=text serve the tree so.
+func TestATreeReadWithoutTheMarksHeaderServesIDsAndNoMark(t *testing.T) {
+	t.Parallel()
+	handler, _, documents := sourceDocumentServer(t, nil)
+	issue := createInteractionIssue(t, handler, "TEST", "Marks only under their header", "A tern rests.\n\nA heron and a plover feed.\n")
+	id := issue.PrimaryArtifactID
+	comment := sourceComment(t, handler, issue.Key, id, "tern")
+	suggestion := currentComment(t, handler, issue.Key, id, map[string]any{"quote": "heron"}, new("egret"))
+	ask := currentAnchoredAsk(t, handler, issue.Key, id, "plover")
+	ids := sourceLiveIDs(t, connectBrowserPeer(t, documents, id))
+	if len(ids) != 2 || slices.Contains(ids, "") {
+		t.Fatalf("live fixture needs two blocks, each with an id: %q", ids)
+	}
+	marked := map[string]drawnAnchor{
+		comment.MarkID: {docs.MarkComment, "tern"}, suggestion.Anchor.MarkID: {docs.MarkSuggestion, "heron"}, ask: {docs.MarkAsk, "plover"},
+	}
+	for _, route := range []struct{ name, target string }{
+		{"v1 text", "/api/v1/artifacts/" + id + "/text"}, {"v2 artifact", "/api/v2/artifacts/" + id + "?include=text"},
+	} {
+		for _, marks := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s marks=%t", route.name, marks), func(t *testing.T) {
+				response := currentTextRequest(t, handler, route.target, marks)
+				if vary := response.Header().Values("Vary"); !slices.Contains(vary, contracts.DispatchMarksHeader) {
+					t.Errorf("Vary = %v, want %s named in it", vary, contracts.DispatchMarksHeader)
+				}
+				read := decodeBody[sourceTextAnswer](t, response)
+				if read.Tree == nil {
+					t.Fatalf("no markdown_tree: %s", response.Body.String())
+				}
+				requireSourceIDs(t, read.Tree, ids)
+				served := currentAnchorMarks(read.Tree)
+				if !marks {
+					for markID, mark := range served {
+						t.Errorf("served mark %q of kind %s over %q, want no anchor mark", markID, mark.kind, mark.text)
+					}
+					return
+				}
+				for markID, want := range marked {
+					requireCurrentMark(t, read.Tree, markID, want, nil)
+				}
+				if len(served) != len(marked) {
+					t.Errorf("served marks %v, want only %v", served, marked)
+				}
+			})
+		}
 	}
 }
 

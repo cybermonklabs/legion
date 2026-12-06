@@ -253,47 +253,36 @@ func (w *documentWatches) wake(artifactID string) {
 	}
 }
 
-// watchedNotice is next, a handler of a notice of one document, with the document's watches woken
-// once next has run. room reads the document a payload names, "" for none. A notice of a document
-// whose notices a test drops (DropDocumentNotices) reaches neither next nor the watches.
-func (s *Service) watchedNotice(room func(payload string) string, next func(ctx context.Context, payload string)) func(ctx context.Context, payload string) {
-	return func(ctx context.Context, payload string) {
-		artifactID := room(payload)
-		if artifactID != "" && s.hooks.dropDocumentNotice(artifactID) {
-			return
-		}
-		next(ctx, payload)
-		if artifactID != "" {
-			s.watches.wake(artifactID)
-		}
-	}
-}
-
-// documentHeadNotified decodes the head once for catch-up and the document's watches.
-func (s *Service) documentHeadNotified(ctx context.Context, payload string) {
-	var head documentHead
-	err := json.Unmarshal([]byte(payload), &head)
-	room := ""
-	if err == nil {
-		room = head.R
-	}
-	if room != "" && s.hooks.dropDocumentNotice(room) {
+// watchedNotice runs next, the handler of a notice of room's document, and then wakes that
+// document's watches (WatchDocument), or every watch where room is everyDocument. A notice of a
+// document whose notices a test drops (DropDocumentNotices) reaches neither.
+func (s *Service) watchedNotice(ctx context.Context, room string, next func(ctx context.Context, room string)) {
+	if s.hooks.dropDocumentNotice(room) {
 		return
 	}
-	s.catchUps.headNotified(head, payload, err)
-	if room != "" {
-		s.watches.wake(room)
+	next(ctx, room)
+	s.watches.wake(room)
+}
+
+// documentHeadNotified is documentHeadChannel's handler: it decodes the head the payload names
+// once, for the room's catch-up (roomCatchUps.headNotified) and the document's watches
+// (watchedNotice). A payload that does not decode, or names no room, is logged and dropped, and
+// still ends the catch-up's wait for the bare twin of this process's own head
+// (roomCatchUps.changed), as every head does.
+func (s *Service) documentHeadNotified(ctx context.Context, payload string) {
+	var head documentHead
+	if err := json.Unmarshal([]byte(payload), &head); err != nil || head.R == "" {
+		s.log().Warn("dispatch: drop a document head notification that does not decode", "payload", payload, "error", err)
+		s.catchUps.headNotified(documentHead{})
+		return
 	}
+	s.watchedNotice(ctx, head.R, func(context.Context, string) { s.catchUps.headNotified(head) })
 }
 
 // documentEditorsChanged is documentEditorsChannel's handler: it wakes the watches of the document
-// the payload names, or of every document. A notice of a document whose notices a test drops
-// (DropDocumentNotices) wakes nothing.
-func (s *Service) documentEditorsChanged(_ context.Context, payload string) {
-	if payload != everyDocument && s.hooks.dropDocumentNotice(payload) {
-		return
-	}
-	s.watches.wake(payload)
+// the payload names, or of every document (watchedNotice), and does nothing else.
+func (s *Service) documentEditorsChanged(ctx context.Context, payload string) {
+	s.watchedNotice(ctx, payload, func(context.Context, string) {})
 }
 
 // wakeEveryWatch wakes every watch after a LISTEN of the process's listener stands: a notice sent
@@ -318,12 +307,13 @@ func (s *Service) wakeEveryWatch(context.Context) {
 // (wakeEveryWatch).
 func (r *roomSync) handlers() []roomSyncHandler {
 	catchUps := r.service.catchUps
-	bareRoom := func(payload string) string { return payload }
 	return []roomSyncHandler{
 		{
 			channels: []roomSyncChannel{
 				{name: documentHeadChannel, notified: r.service.documentHeadNotified},
-				{name: documentChangedChannel, notified: r.service.watchedNotice(bareRoom, catchUps.changed)},
+				{name: documentChangedChannel, notified: func(ctx context.Context, room string) {
+					r.service.watchedNotice(ctx, room, catchUps.changed)
+				}},
 			},
 			connected: r.connected,
 			nextWake:  catchUps.wakeIn,
@@ -336,7 +326,9 @@ func (r *roomSync) handlers() []roomSyncHandler {
 			connected: r.service.recheckResidentIssues,
 		},
 		{
-			channels:  []roomSyncChannel{{name: documentRemovedChannel, notified: r.service.watchedNotice(bareRoom, r.service.documentRemoved)}},
+			channels: []roomSyncChannel{{name: documentRemovedChannel, notified: func(ctx context.Context, room string) {
+				r.service.watchedNotice(ctx, room, r.service.documentRemoved)
+			}}},
 			connected: r.service.recheckRemovedRooms,
 		},
 		{channels: []roomSyncChannel{{name: documentQueryChannel, notified: r.service.roomQueries.query}}},

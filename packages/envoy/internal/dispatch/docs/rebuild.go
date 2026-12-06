@@ -200,9 +200,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			closedStates = nil
 		}
 	}
-	canonical, offsets, sources, err := renderTextSources(tree)
+	canonical, offsets, sources, err := renderTreeWithSources(tree)
 	if err != nil {
-		return RebuildReport{}, VersionResult{}, renderTreeError(err)
+		return RebuildReport{}, VersionResult{}, err
 	}
 	if markdown != nil {
 		if err := weighRendering("", canonical); err != nil {

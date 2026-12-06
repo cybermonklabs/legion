@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -180,7 +181,10 @@ func TestEveryCurrentTextReadServesLiveBlockIDsAndMarks(t *testing.T) {
 					target += "&slug=" + url.QueryEscape(artifact.Slug)
 				}
 			}
-			response := treesRequest(t, handler, target, true)
+			response := currentTextRequest(t, handler, target, true)
+			if vary := response.Header().Values("Vary"); !slices.Contains(vary, contracts.DispatchMarksHeader) {
+				t.Errorf("GET %s: Vary = %v, want %s named in it", target, vary, contracts.DispatchMarksHeader)
+			}
 			var answer sourceTextAnswer
 			if paged {
 				page := decodeBody[page[sourceTextAnswer]](t, response)

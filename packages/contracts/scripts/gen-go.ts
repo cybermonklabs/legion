@@ -26,6 +26,7 @@ import {
   DISPATCH_INVALID_AS_OF,
   DISPATCH_LOGIN_CHANGED,
   DISPATCH_LOGIN_HEADER,
+  DISPATCH_MARKS_HEADER,
   DISPATCH_READ_ONLY_TOKEN,
   DISPATCH_SIGN_IN_REQUIRED,
   DISPATCH_SIGN_IN_SCOPES,
@@ -1056,6 +1057,13 @@ const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
 // be served markdown with none of an ask block's eight server-owned attributes. Generated from
 // DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
 const DispatchAsksHeader = ${JSON.stringify(DISPATCH_ASKS_HEADER)}
+
+// DispatchMarksHeader is the request header a reader of a document's current text sends, as
+// Dispatch-Marks: 1 beside Dispatch-Trees: 1, to be served the anchor marks of the comments,
+// suggestions and anchored asks it may read on that text's markdown_tree; a tree read without it
+// carries each top-level block's live id and no anchor mark. Generated from DISPATCH_MARKS_HEADER
+// in packages/contracts so the server and every client name it once.
+const DispatchMarksHeader = ${JSON.stringify(DISPATCH_MARKS_HEADER)}
 
 // IDAmbiguous is the code of the 409 an id written as a prefix two items or more carry is
 // refused with, on a page address, a dispatch:// reference and a dashboard address in text, and

@@ -37,8 +37,9 @@ const (
 	// editorFlushLinger is how long the writer waits after a room turns dirty before it writes, so
 	// the joins and leaves of one moment, a reconnect's leave and join above all, are one write.
 	editorFlushLinger = 50 * time.Millisecond
-	// editorRetryFirst and editorRetryMost bound the wait before a failed write is tried again,
-	// doubling from the first to the most.
+	// editorRetryFirst and editorRetryMost bound the wait before a room whose write failed is
+	// tried again, each room on a backoff of its own, doubling from the first to the most with
+	// each failure of that room's write.
 	editorRetryFirst = time.Second
 	editorRetryMost  = 30 * time.Second
 	// editorStatementTimeout bounds each statement of the writer, so a database that stopped
@@ -79,10 +80,10 @@ func (s *Service) EditorCount(ctx context.Context, artifactID string) (*int, err
 }
 
 // roomEditors is the set the presence writer writes for room on this process: the distinct
-// actors of its editing sockets (roomConnection.editing), sorted by actor. A room with no record
-// here has none.
+// actors of its editing sockets (roomState.editors), sorted by actor. A room with no record here
+// has none.
 func (s *Service) roomEditors(room string) []model.Actor {
-	return s.actorsOf(room, roomConnection.editing)
+	return s.actorsOf(room, (*roomState).editors)
 }
 
 func (s *Service) hasEditors(room string) bool {
@@ -120,10 +121,21 @@ type editorPresence struct {
 	wake chan struct{}
 	// written is the rooms whose last write that landed left this process rows, which the
 	// heartbeat stamps and the resync writes again; only the loop reads and writes it.
-	written  map[string]struct{}
+	written map[string]struct{}
+	// failing is the rooms whose last write failed, each with its own backoff and the timer that
+	// marks it dirty again once that backoff's wait has passed (retryLater); only the loop reads
+	// and writes it.
+	failing  map[string]*roomRetry
 	cancel   context.CancelFunc
 	done     chan struct{}
 	stopOnce sync.Once
+}
+
+// roomRetry is a room whose last write failed: the backoff of its next try, and the timer that
+// marks it dirty for that try.
+type roomRetry struct {
+	backoff duty.Backoff
+	timer   *time.Timer
 }
 
 // startEditorPresence starts service's presence writer, unless the service has no store to write
@@ -137,6 +149,7 @@ func startEditorPresence(service *Service) *editorPresence {
 		service: service,
 		dirty:   make(map[string]struct{}),
 		written: make(map[string]struct{}),
+		failing: make(map[string]*roomRetry),
 		wake:    make(chan struct{}, 1),
 		cancel:  cancel,
 		done:    make(chan struct{}),
@@ -166,27 +179,23 @@ func (p *editorPresence) markDirty(room string) {
 // run is the writer's loop until ctx ends: it writes the dirty rooms editorFlushLinger after the
 // first of them turned dirty, stamps this process's rows every editorHeartbeat, and every
 // editorLiveWindow marks every room it holds editors of or has rows of dirty and prunes the rows
-// every process left editorPruneAge ago. A pass whose write failed leaves its rooms dirty and the
-// next pass waits for a retry, editorRetryFirst after the first failure, doubling to
-// editorRetryMost, and the first pass that writes every room resets it.
+// every process left editorPruneAge ago. A room whose write failed is tried again at its retry
+// (retryLater) or at its next change, whichever comes first, and the other rooms are written as
+// they turn dirty meanwhile.
 func (p *editorPresence) run(ctx context.Context) {
 	defer close(p.done)
+	defer func() {
+		for _, retry := range p.failing {
+			retry.timer.Stop()
+		}
+	}()
 	heartbeat := time.NewTicker(editorHeartbeat)
 	defer heartbeat.Stop()
 	resync := time.NewTicker(editorLiveWindow)
 	defer resync.Stop()
-	var retry *time.Timer
-	backoff := duty.Backoff{First: editorRetryFirst, Max: editorRetryMost}
 	for {
-		var retried <-chan time.Time
-		if retry != nil {
-			retried = retry.C
-		}
 		select {
 		case <-ctx.Done():
-			if retry != nil {
-				retry.Stop()
-			}
 			return
 		case <-heartbeat.C:
 			p.stamp(ctx)
@@ -194,13 +203,7 @@ func (p *editorPresence) run(ctx context.Context) {
 		case <-resync.C:
 			p.markHeldRooms()
 			p.prune(ctx)
-			if retry != nil {
-				continue
-			}
 		case <-p.wake:
-			if retry != nil {
-				continue
-			}
 			linger := time.NewTimer(editorFlushLinger)
 			select {
 			case <-ctx.Done():
@@ -208,46 +211,54 @@ func (p *editorPresence) run(ctx context.Context) {
 				return
 			case <-linger.C:
 			}
-		case <-retried:
-			retry = nil
 		}
-		if p.flush(ctx) {
-			backoff.Reset()
-			continue
-		}
-		retry = time.NewTimer(backoff.Next())
+		p.flush(ctx)
 	}
 }
 
-// flush writes every dirty room's whole set, each in a statement of its own, and reports whether
-// every write landed. A room whose write failed is dirty again, for the retry.
-func (p *editorPresence) flush(ctx context.Context) bool {
+// flush writes every dirty room's whole set, each in a statement of its own. A room whose write
+// failed is tried again later (retryLater), and one whose write landed is no longer failing.
+func (p *editorPresence) flush(ctx context.Context) {
 	p.mu.Lock()
 	rooms := p.dirty
 	p.dirty = make(map[string]struct{})
 	p.mu.Unlock()
-	landed := true
 	for room := range rooms {
 		holds, err := p.write(ctx, room)
-		if err == nil {
-			if holds {
-				p.written[room] = struct{}{}
-			} else {
-				delete(p.written, room)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
 			}
+			p.service.log().Warn("dispatch: write a document room's editors; the room stays dirty and is tried again",
+				"room", room, "error", err)
+			p.retryLater(room)
 			continue
 		}
-		if ctx.Err() != nil {
-			return false
+		if retry := p.failing[room]; retry != nil {
+			retry.timer.Stop()
+			delete(p.failing, room)
 		}
-		p.service.log().Warn("dispatch: write a document room's editors; the room stays dirty and is tried again",
-			"room", room, "error", err)
-		p.mu.Lock()
-		p.dirty[room] = struct{}{}
-		p.mu.Unlock()
-		landed = false
+		if holds {
+			p.written[room] = struct{}{}
+		} else {
+			delete(p.written, room)
+		}
 	}
-	return landed
+}
+
+// retryLater marks room dirty again once the wait of its own backoff has passed: editorRetryFirst
+// after its first failure, doubling with each failure after to editorRetryMost. A change of the
+// room before then has it written at once (markDirty), and a failure of that write moves the
+// retry on by the next wait.
+func (p *editorPresence) retryLater(room string) {
+	retry := p.failing[room]
+	if retry == nil {
+		retry = &roomRetry{backoff: duty.Backoff{First: editorRetryFirst, Max: editorRetryMost}}
+		p.failing[room] = retry
+	} else {
+		retry.timer.Stop()
+	}
+	retry.timer = time.AfterFunc(retry.backoff.Next(), func() { p.markDirty(room) })
 }
 
 // writeRoomEditorsSQL writes one room's whole set for one process in one statement: it deletes
@@ -302,25 +313,37 @@ func (p *editorPresence) stamp(ctx context.Context) {
 
 // markHeldRooms marks dirty every room this process holds an editor of and every room its writes
 // left rows of, so the next pass writes each one's whole set again: a row the database lost comes
-// back, and a row of a room that has no editor here any more goes.
+// back, and a row of a room that has no editor here any more goes. A room whose write failed is
+// left to its retry (retryLater).
 func (p *editorPresence) markHeldRooms() {
 	p.service.rooms.Range(func(key, _ any) bool {
-		if room := key.(string); p.service.hasEditors(room) {
+		if room := key.(string); p.failing[room] == nil && p.service.hasEditors(room) {
 			p.markDirty(room)
 		}
 		return true
 	})
 	for room := range p.written {
-		p.markDirty(room)
+		if p.failing[room] == nil {
+			p.markDirty(room)
+		}
 	}
 }
 
-// prune deletes every row, whichever process wrote it, last seen editorPruneAge ago.
+// prune deletes every row, whichever process wrote it, last seen editorPruneAge ago. Every process
+// prunes each editorLiveWindow, whether or not such a row stands, so it reads first and deletes
+// only once the read finds one: a prune with nothing to delete writes nothing.
 func (p *editorPresence) prune(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, editorStatementTimeout)
 	defer cancel()
-	if _, err := p.service.store.Pool.Exec(ctx,
-		`delete from document_room_editors where seen_at < now() - make_interval(secs => $1)`, editorPruneAge.Seconds()); err != nil && ctx.Err() == nil {
+	age := editorPruneAge.Seconds()
+	var stale bool
+	err := p.service.store.Pool.QueryRow(ctx,
+		`select exists (select from document_room_editors where seen_at < now() - make_interval(secs => $1))`, age).Scan(&stale)
+	if err == nil && stale {
+		_, err = p.service.store.Pool.Exec(ctx,
+			`delete from document_room_editors where seen_at < now() - make_interval(secs => $1)`, age)
+	}
+	if err != nil && ctx.Err() == nil {
 		p.service.log().Warn("dispatch: prune the document editor rows of processes gone", "error", err)
 	}
 }

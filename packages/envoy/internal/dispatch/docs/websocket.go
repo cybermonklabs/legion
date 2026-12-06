@@ -1041,18 +1041,15 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	return true, contentChanged, !remote
 }
 
-// soleConnectedActor is the one actor connected to a room, and whether more than one distinct
-// actor is: an update made while exactly one of them is connected can be pinned on that actor; one
-// made while several are cannot be pinned on any single one of them. A follower writes nothing,
-// so it is passed over (roomConnection).
-func soleConnectedActor(connected map[uint64]roomConnection) (sole *model.Actor, ambiguous bool) {
-	for _, connection := range connected {
-		if connection.follows {
-			continue
-		}
+// soleConnectedActor is the one actor connected to state's room, and whether more than one
+// distinct actor is: an update made while exactly one of them is connected can be pinned on that
+// actor; one made while several are cannot be pinned on any single one of them. A follower writes
+// nothing, so it is passed over (roomState.authors). The caller holds state.mu.
+func soleConnectedActor(state *roomState) (sole *model.Actor, ambiguous bool) {
+	for actor := range state.authors() {
 		if sole == nil {
-			sole = new(connection.actor)
-		} else if actorKey(connection.actor) != actorKey(*sole) {
+			sole = new(actor)
+		} else if actorKey(actor) != actorKey(*sole) {
 			ambiguous = true
 		}
 	}
@@ -1091,7 +1088,7 @@ func (s *Service) observeAskBlocksForUpdate(room string, askBlocks map[string]st
 	var author *model.Actor
 	if _, remote := origin.(*remoteUpdateOrigin); remote {
 		author = nil
-	} else if sole, ambiguous := soleConnectedActor(state.connected); ambiguous {
+	} else if sole, ambiguous := soleConnectedActor(state); ambiguous {
 		author = new(SettlementActor)
 	} else {
 		author = sole
@@ -1182,16 +1179,14 @@ func (s *Service) unchangedCredit(room string, origin any, hold *roomHold) *Upda
 }
 
 // connectedCreditLocked is a credit record naming the peers connected to state, and the one of
-// them it pins the edit on, if one. A follower writes nothing and is credited with nothing. The
-// caller holds state.mu.
+// them it pins the edit on, if one. A follower writes nothing and is credited with nothing
+// (roomState.authors). The caller holds state.mu.
 func connectedCreditLocked(state *roomState) *inflightCredit {
 	record := &inflightCredit{authors: make(map[string]model.Actor, len(state.connected))}
-	for _, connection := range state.connected {
-		if !connection.follows {
-			mergeAuthor(record.authors, connection.actor)
-		}
+	for actor := range state.authors() {
+		mergeAuthor(record.authors, actor)
 	}
-	record.lastActor, _ = soleConnectedActor(state.connected)
+	record.lastActor, _ = soleConnectedActor(state)
 	return record
 }
 

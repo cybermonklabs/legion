@@ -250,10 +250,11 @@ func TestReadForDisplayWithSourcesKeepsTheTreesBytes(t *testing.T) {
 		sum := TextSum(markdown)
 		wantTree := DisplayTreeToStore(markdown, mode)
 		_, wantSources := ReadForDisplayWithSources(markdown, mode)
-		check := func(name string, wantBuilds uint64, read func() (json.RawMessage, DisplaySources)) {
+		wantEncoded := AppendDisplaySources(nil, wantSources)
+		check := func(name string, wantBuilds uint64, read func() (json.RawMessage, DisplaySources, []byte)) {
 			t.Helper()
 			before := DisplayTreeBuilds()
-			tree, sources := read()
+			tree, sources, encoded := read()
 			if builds := DisplayTreeBuilds() - before; builds != wantBuilds {
 				t.Errorf("%s counted %d display builds, want %d", name, builds, wantBuilds)
 			}
@@ -263,18 +264,24 @@ func TestReadForDisplayWithSourcesKeepsTheTreesBytes(t *testing.T) {
 			if !reflect.DeepEqual(sources, wantSources) {
 				t.Errorf("%s sources = %+v, want %+v", name, sources, wantSources)
 			}
+			if !bytes.Equal(encoded, wantEncoded) {
+				t.Errorf("%s sources row = %x, want %x", name, encoded, wantEncoded)
+			}
 		}
-		check("DisplayTreeWithSourcesToStore", 0, func() (json.RawMessage, DisplaySources) {
+		check("DisplayTreeWithSourcesToStore", 0, func() (json.RawMessage, DisplaySources, []byte) {
 			return DisplayTreeWithSourcesToStore(sum, markdown, mode)
 		})
 		if _, held := HeldDisplayTree(sum, mode); held {
 			t.Error("DisplayTreeWithSourcesToStore filled the display tree cache")
 		}
-		serve := func() (json.RawMessage, DisplaySources) {
+		serve := func() (json.RawMessage, DisplaySources, []byte) {
 			return DisplayJSONWithSourcesOf(sum, markdown, mode)
 		}
 		check("first DisplayJSONWithSourcesOf", 1, serve)
 		check("second DisplayJSONWithSourcesOf", 0, serve)
+		check("DisplayTreeWithSourcesToStore of the held reading", 0, func() (json.RawMessage, DisplaySources, []byte) {
+			return DisplayTreeWithSourcesToStore(sum, markdown, mode)
+		})
 		before := DisplayTreeBuilds()
 		if got := DisplayJSONOf(sum, markdown, mode); !bytes.Equal(got, wantTree) {
 			t.Errorf("DisplayJSONOf tree = %s, want the bytes DisplayJSONWithSourcesOf serves: %s", got, wantTree)
