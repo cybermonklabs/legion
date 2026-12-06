@@ -30,6 +30,17 @@ type planNode struct {
 	Plans      []planNode `json:"Plans"`
 }
 
+// ownBlocks is the shared blocks the node read itself, hit or not. Its counts take in its
+// children's, the SubPlans it evaluates and a Bitmap Heap Scan's Bitmap Index Scan among them, so
+// its own are its counts less its children's.
+func (n planNode) ownBlocks() int64 {
+	own := n.SharedHit + n.SharedRead
+	for _, child := range n.Plans {
+		own -= child.SharedHit + child.SharedRead
+	}
+	return own
+}
+
 // tableScan is a node of a plan that reads pod_resumes or pod_releases, with the table it reads.
 type tableScan struct {
 	planNode
@@ -81,25 +92,11 @@ func tableScans(n planNode, heap string, out []tableScan) []tableScan {
 	return out
 }
 
-// readMeasure is one call of a form of podResumesWithoutAFirstTurn on project legion: the shared
-// blocks the call read, hit or not, from the top node of its plan; each of its scans of
-// pod_resumes and pod_releases; and the ids the read itself answers.
+// readMeasure is one call of a form of podResumesWithoutAFirstTurn on project legion: each scan of
+// pod_resumes and pod_releases in its plan, and the ids the read itself answers.
 type readMeasure struct {
-	blocks int64
-	scans  []tableScan
-	ids    []int64
-}
-
-// descents is the measured call's index descents on pod_resumes and pod_releases, the Actual Loops
-// of its index scans of the two.
-func (m readMeasure) descents() int64 {
-	var n int64
-	for _, scan := range m.scans {
-		if scan.isIndexScan() {
-			n += int64(scan.Loops)
-		}
-	}
-	return n
+	scans []tableScan
+	ids   []int64
 }
 
 // unbounded is each scan of the measured plan that reads its table through no index condition.
@@ -111,6 +108,15 @@ func (m readMeasure) unbounded() []tableScan {
 		}
 	}
 	return out
+}
+
+// pairs is whether the scans of small and large pair by position, with the same table, node type
+// and index at each: only then is each scan of one size the same node of the plan as the scan at
+// its position in the other, and its blocks at the two sizes comparable.
+func pairs(small, large []tableScan) bool {
+	return slices.EqualFunc(small, large, func(a, b tableScan) bool {
+		return a.table == b.table && a.NodeType == b.NodeType && a.Index == b.Index
+	})
 }
 
 // settleResumeTables analyzes and vacuums pod_releases and pod_resumes, once the rows of a size are
@@ -161,7 +167,7 @@ func measureResumesRead(t *testing.T, st *Store, unmarked bool, bound time.Time)
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
 		t.Fatalf("read the plan (unmarked %t): %d plans, %v\n%s", unmarked, len(plans), err, raw)
 	}
-	m := readMeasure{blocks: plans[0].Plan.SharedHit + plans[0].Plan.SharedRead, scans: tableScans(plans[0].Plan, "", nil)}
+	m := readMeasure{scans: tableScans(plans[0].Plan, "", nil)}
 	var resumes []PodResume
 	var err error
 	if unmarked {
@@ -190,21 +196,20 @@ func endedPause(t *testing.T, st *Store, reason string, began, ended time.Time) 
 	return id
 }
 
-// seedUnfinishedReads writes on st the base the plan test measures, 1,000 releases and 2,701
-// resumes. Project legion has 100 issues, LEGION-1001 up, each with 10 releases that suspended a
-// role, at ids from 1,000,001 up so that older releases of the same issues fit below them, and 3
-// resumes the reads judge: open, unqueued and with their clocks an hour before woke. The first
-// names its issue's newest release; the second names the release before it, which the unfinished
-// form leaves out; the third is marked stuck, which the stuck form leaves out. Each issue has 24
-// more resumes that a first turn ended, one in 20 a close instead, so open resumes are few enough
-// of the table that the planner reads them by pod_resumes_one_open_per_role at this size already.
-// A resume of LEGION-1001 that an ended pause held names no release and saw its issue's newest.
-// want is each form's answer by those marks, keyed by unmarked.
+// seedUnfinishedReads writes on st the base the plan test measures, in project legion: issues
+// with releases that suspended a role, numbered above releaseFloor so that grow's older releases
+// of the same issues fit below them, and with resumes the reads judge, open and unqueued. Of each
+// issue's judged resumes, one names its issue's newest release; one names the release before it,
+// which the unfinished form leaves out; and one is marked stuck, which the stuck form leaves out.
+// A resume of the first issue that an ended pause held names no release and saw its issue's
+// newest. The rest of each issue's resumes a first turn or a close ended, so open resumes are few
+// enough of the table that the planner reads them by pod_resumes_one_open_per_role at the base's
+// size already. want is each form's answer by those marks, keyed by unmarked.
 //
-// grow adds ten times the base's rows to each table, rows neither form judges: of resumes, ones a
-// first turn or a close ended of the base's issues and of another project, and that project's
-// open ones; of releases, older ones of the base's issues, newer ones of 200 other issues of
-// legion and another project's. Each table then holds under 30,000 rows (settleResumeTables).
+// grow adds rows neither form judges: of resumes, ones a first turn or a close ended of the base's
+// issues and of another project, and that project's open ones; of releases, older ones of the
+// base's issues, newer ones of other issues of legion, and another project's. Each table stays
+// under the 30,000 rows ANALYZE samples (settleResumeTables).
 func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool][]int64, grow func()) {
 	t.Helper()
 	const (
@@ -331,13 +336,17 @@ func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool
 // 20261205224500 indexes pod_releases on (project, issue, id) where roles is not empty, so the
 // unfinished form of podResumesWithoutAFirstTurn reaches each judged resume's issue's newest
 // release that suspended a role, and for a held resume a later one, by a descent of an index
-// rather than a walk of the table. On a store migrated whole, each form, with the bound the daemon
-// gives it, reads no more shared blocks a call after ten times the base's rows that neither form
-// judges are added (seedUnfinishedReads) than one more index level for each index descent of its
-// plan; every scan of pod_resumes and pod_releases in its plan reads through an Index Cond, at
-// both sizes; and its answer is the same at both sizes. The negative control is the store before
-// the migration, in the same test and on the same rows: there the unfinished form's blocks grow
-// past that allowance, and its plan reads pod_releases through no Index Cond. The stuck form reads
+// rather than a walk of the table. Each form is measured, with the bound the daemon gives it, at
+// the base and after grow adds rows neither form judges (seedUnfinishedReads), and each scan of
+// pod_resumes and pod_releases in its plan is paired with the scan at its position at the other
+// size; a plan whose scans do not pair fails, since no scan's growth can be read from it. On a
+// store migrated whole, each scan reads through an Index Cond at both sizes, and its own blocks
+// grow by no more than its Actual Loops, one more index level at each of its descents; and the
+// answer is the same at both sizes. The negative control is the store before the migration, on
+// the same rows: there each scan of pod_releases in the unfinished form's plan, the max(id)
+// subquery's and the held resume's not exists, grows past that allowance, and one reads through
+// no Index Cond. Each scan is held to its own allowance, so a plan in which either subquery walks
+// pod_releases_pkey fails on the migrated store as each does in the control. The stuck form reads
 // no release, so it holds to the migrated store's rules on both.
 func TestTheUnfinishedReadReachesEachIssuesNewestReleaseByAnIndexFrom20261205224500(t *testing.T) {
 	t.Parallel()
@@ -375,32 +384,41 @@ func TestTheUnfinishedReadReachesEachIssuesNewestReleaseByAnIndexFrom20261205224
 			settleResumeTables(t, st)
 			for _, form := range forms {
 				small, large := before[form.unmarked], measureResumesRead(t, st, form.unmarked, form.bound)
-				t.Logf("%s, the %s form: %d shared blocks a call at the base, %d after the growth; %d index descents; scans at the base %v, after the growth %v",
-					schema.name, form.name, small.blocks, large.blocks, large.descents(), small.scans, large.scans)
 				if !slices.Equal(small.ids, want[form.unmarked]) || !slices.Equal(large.ids, want[form.unmarked]) {
 					t.Errorf("%s, the %s form answers %v at the base and %v after the growth, want %v at both: the growth holds no row the read judges",
 						schema.name, form.name, small.ids, large.ids, want[form.unmarked])
 				}
-				growth := large.blocks - small.blocks
-				if !schema.indexed && !form.unmarked {
-					if growth <= large.descents() {
-						t.Errorf("%s, the %s form's blocks grew by %d (%d to %d), within its %d descents: the control proves nothing",
-							schema.name, form.name, growth, small.blocks, large.blocks, large.descents())
-					}
+				control := !schema.indexed && !form.unmarked
+				if control {
 					if !slices.ContainsFunc(large.unbounded(), func(s tableScan) bool { return s.table == "pod_releases" }) {
 						t.Errorf("%s, the %s form's plan reads pod_releases only through an Index Cond (%v): the control proves nothing",
 							schema.name, form.name, large.scans)
 					}
+				} else {
+					for size, m := range map[string]readMeasure{"at the base": small, "after the growth": large} {
+						if unbounded := m.unbounded(); len(unbounded) != 0 || len(m.scans) == 0 {
+							t.Errorf("%s, the %s form's plan %s reads %v through no Index Cond, of its scans %v; want every scan of pod_resumes and pod_releases through one",
+								schema.name, form.name, size, unbounded, m.scans)
+						}
+					}
+				}
+				if !pairs(small.scans, large.scans) {
+					t.Errorf("%s, the %s form's plan scans %v at the base and %v after the growth; want the same table, node type and index at each position, without which no scan's growth can be read",
+						schema.name, form.name, small.scans, large.scans)
 					continue
 				}
-				if growth > large.descents() {
-					t.Errorf("%s, the %s form's blocks grew by %d (%d to %d) over rows it does not judge, past one more level for each of its %d index descents",
-						schema.name, form.name, growth, small.blocks, large.blocks, large.descents())
-				}
-				for size, m := range map[string]readMeasure{"at the base": small, "after the growth": large} {
-					if unbounded := m.unbounded(); len(unbounded) != 0 || len(m.scans) == 0 {
-						t.Errorf("%s, the %s form's plan %s reads %v through no Index Cond, of its scans %v; want every scan of pod_resumes and pod_releases through one",
-							schema.name, form.name, size, unbounded, m.scans)
+				for i, scan := range large.scans {
+					base, grown := small.scans[i].ownBlocks(), scan.ownBlocks()
+					t.Logf("%s, the %s form: %v reads %d blocks of its own at the base, %d after the growth",
+						schema.name, form.name, scan, base, grown)
+					pastLoops := grown-base > int64(scan.Loops)
+					switch {
+					case control && scan.table == "pod_releases" && !pastLoops:
+						t.Errorf("%s, the %s form's %v reads %d blocks of its own at the base and %d after the growth, within one more for each of its %v loops: the control proves nothing",
+							schema.name, form.name, scan, base, grown, scan.Loops)
+					case !control && pastLoops:
+						t.Errorf("%s, the %s form's %v reads %d blocks of its own at the base and %d after the growth, over rows it does not judge, past one more index level for each of its %v loops",
+							schema.name, form.name, scan, base, grown, scan.Loops)
 					}
 				}
 			}

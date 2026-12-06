@@ -626,7 +626,6 @@ func podResumesWithoutAFirstTurn(ctx context.Context, tx pgx.Tx, project string,
 	return out, rows.Err()
 }
 
-// podResumesWithoutAFirstTurnQuery is the statement podResumesWithoutAFirstTurn sends for unmarked.
 func podResumesWithoutAFirstTurnQuery(unmarked bool) string {
 	query := `select id, release_id, project, issue, role, kind, at, clock_at, coalesce(pause_id, 0), stuck
 		from pod_resumes r where project = $1 and first_turn_at is null and closed_at is null and clock_at <= $2
