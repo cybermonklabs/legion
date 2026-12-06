@@ -108,10 +108,10 @@ const ASK_QUESTION_CONTRACT =
   '("Ship Friday and risk signing out 1,240 users, or hold to Monday?"), never "How should we ' +
   'proceed?" or "Which option?", because a reader cannot work back from a general question to ' +
   "the case. It carries every fact the reader needs to decide and nothing " +
-  "that does not change the decision. Generalize only after the specifics, if at all. A question " +
-  "between two or more real choices gives one recommendation and its reason. A request for one " +
-  "act only the person can do (an approval, a credential, a grant, a setting of their own " +
-  "account) says what the act is, what it changes and how to do it, and gives no recommendation.";
+  "that does not change the decision. Generalize only after the specifics, if at all. Neither a " +
+  "recommendation nor a fixed number of options is required; give a recommendation only when you " +
+  "have a clear reason. A request for one act only the person can do (an approval, a credential, " +
+  "a grant, a setting of their own account) says what the act is, what it changes and how to do it, and gives no recommendation.";
 
 const ASK_OPTIONS_CONTRACT =
   "Options carry only the real choices: each is within your rules, and a person could choose " +
