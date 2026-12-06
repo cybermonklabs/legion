@@ -1,7 +1,8 @@
 # Build context is the repo root (bun workspace + Go module in packages/envoy).
 #
-# BuildKit starts a stage when every stage it is built on or copies from has ended, and runs
-# stages that do not wait for each other at the same time.
+# BuildKit runs each instruction once what it reads has been built: the instruction before it in
+# its stage and, for a `COPY --from`, the stage it copies from. Instructions that do not wait for
+# each other run at the same time.
 # So the compile waits only for the module download and gen: the SPA build and the go-licenses
 # install are not on its path, and the notices are assembled at the same time as the compile.
 
@@ -84,7 +85,8 @@ WORKDIR /repo/packages/contracts
 RUN bun run gen:go
 
 # web: the Dispatch SPA. Vite resolves `@legion/contracts` and the proof editor to their sources
-# (packages/dispatch/web/vite.config.ts, its `alias`), so the stage copies the three packages.
+# through each package's own `exports` (`packages/contracts/package.json#browser` for the first),
+# so the stage copies the three packages.
 FROM bun-deps AS web
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
