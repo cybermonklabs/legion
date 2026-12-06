@@ -242,25 +242,28 @@ var main8d354c25PinnedListing string
 var main8d354c25PinnedPagedListing string
 
 // mainListingText is main's text at 8d354c25 of sent, one of the listing statements (the four
-// /api/v1 texts, walked or stored), the oracle the listing's comparisons hold its answers to
-// (compareWithMergeBase). The command bar reads each listed issue's project
+// /api/v1 texts, walked, stored or resolved), the oracle the listing's comparisons hold its
+// answers to (compareWithMergeBase). The command bar reads each listed issue's project
 // (issueSummaryColumns' i.project_key, model.IssueSummary's Project), so the oracle reads that one
 // column too, after i.key as the listing does, and its answer has the listing's shape; nothing
 // else of main's text moves.
 func mainListingText(t *testing.T, sent string) string {
 	t.Helper()
-	var text string
-	switch sent {
-	case listIssuesQuery, listIssuesStoredQuery:
-		text = main8d354c25Listing
-	case listIssuesPageQuery, listIssuesPageStoredQuery:
-		text = main8d354c25PagedListing
-	case listPinnedIssuesQuery, listPinnedIssuesStoredQuery:
-		text = main8d354c25PinnedListing
-	case listPinnedIssuesPageQuery, listPinnedIssuesPageStoredQuery:
-		text = main8d354c25PinnedPagedListing
-	default:
-		t.Fatalf("the listing sent a statement that is none of its eight /api/v1 texts")
+	text := ""
+	for _, shapes := range []listingShapes{listingTextsV1.walk, listingTextsV1.stored, listingTextsV1.resolved} {
+		switch sent {
+		case shapes.unpaged:
+			text = main8d354c25Listing
+		case shapes.paged:
+			text = main8d354c25PagedListing
+		case shapes.pinned:
+			text = main8d354c25PinnedListing
+		case shapes.pinnedPaged:
+			text = main8d354c25PinnedPagedListing
+		}
+	}
+	if text == "" {
+		t.Fatalf("the listing sent a statement that is none of its twelve /api/v1 texts")
 	}
 	const mainColumns = "i.key, i.title, i.status, i.priority,"
 	if n := strings.Count(text, mainColumns); n != 1 {
