@@ -524,7 +524,6 @@ become its standby, or its deliverer, so no other listener takes the hub's `host
 The listener's user also holds a grant on the `envoy_last_seen` bucket,
 where every listener keeps each session's last-seen record, `seen.*`.
 Each user may write and read every session's record there (`natsgrant.LastSeen`),
-as it did in `envoy_listener` before the records moved,
 because a role claim names its holder session and no machine,
 so a record is read across machines.
 A grant acts on subjects alone, so every listener user can still purge either bucket

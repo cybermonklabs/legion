@@ -591,9 +591,8 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 }
 
 // LastSeen is the last-seen bucket's part of listenerGrant, the same for every machine: the five
-// subjects the listener's own calls on bus.LastSeenBucket send, each no wider than its call, which
-// are the rights every machine's grant held on the `seen.` records when they were in the listener
-// state bucket. Each call is named by its function, as ListenerState's are. The listener opens
+// subjects the listener's own calls on bus.LastSeenBucket send, each no wider than its call. Each
+// call is named by its function, as ListenerState's are. The listener opens
 // the bucket on its bus client's connection (cmd/listener/last_seen_bucket.go, openLastSeen): at
 // main's start, at each later try of startLastSeenBucket until one opens it, for a pod whose
 // grant refused the bucket or whose cluster or account could not take it, and again, with the

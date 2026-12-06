@@ -316,8 +316,10 @@ func publishDeniedConfig(user string, deny ...string) string {
 // listener stays up and not ready, /livez 204 and /healthz 503 "starting", and tries the store's
 // open again (openStartStore), naming the refusal at ERROR at each try (storeBucketRefusedLine)
 // with the bucket, the grant that lacks it, the refused subject and the server's text, after a
-// wait of 1 s and then 2 s (nextRefusedWait). (The listener state bucket is the exception: without
-// it the listener delivers without a lease.)
+// wait of 1 s and then 2 s (nextRefusedWait). (The listener state bucket and the last-seen bucket
+// are the exceptions: without the first the listener delivers without a lease, and without the
+// second it serves and stays ready, keeping last-seen times in its own process while it tries the
+// bucket again, startLastSeenBucket.)
 func TestAListenerWhoseGrantRefusesAStoreBucketNamesItAtEachTryAndStaysUnready(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)

@@ -81,7 +81,8 @@ const (
 	// its grant is narrower than KVWrite (natsgrant.ListenerState).
 	ListenerStateBucket = "envoy_listener"
 	// LastSeenBucket holds every session's last-seen record (LastSeenPrefix, internal/session),
-	// the one answer every listener pod of the fleet gives for a lapsed session's last_seen. It
+	// the answer every listener pod that has opened it gives for a lapsed session's last_seen (an
+	// edge listener, and a pod that has not opened it yet, answer from their own process). It
 	// is a bucket of its own because its records must outlive the session's last-seen window, 4
 	// hours at the default session settings, and the lease records beside them must not: the
 	// listener keeps its keys for that window and the interest reaper's allowance

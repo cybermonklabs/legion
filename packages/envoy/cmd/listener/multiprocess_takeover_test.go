@@ -31,8 +31,9 @@ import (
 // the server drops the cut pod's interest, and the cut pod's nats.go sends its subscription again
 // on the reconnect, so both deliver and messages arrive twice.
 func TestTwoPodsReconnectInPlaceDeliversEachMessageOnce(t *testing.T) {
-	// Not parallel: the standby must take the lease and serve the sessions inside pod-a's 7 s cut,
-	// 2 s past leaseTTL (5 s) (watch.requireServed), which the row times with fixed waits.
+	// Not parallel: pod-a's 7 s cut outlasts leaseTTL (5 s) by 2 s, inside which the standby must
+	// take the lease, and the standby must list the sessions within 10 s of the cut
+	// (watch.requireServed); the row times both with fixed waits.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)

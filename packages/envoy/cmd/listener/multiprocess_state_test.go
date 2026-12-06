@@ -464,7 +464,7 @@ func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
 // well before that claim's own tries' end at (7 s + 6 x 0.15 s)/3 = 2.63 s.
 func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 	// Not parallel: the role set's round trips over the standby's 150 ms link must land before the
-	// claim's tries end, 2.63 s after it begins.
+	// claim's tries end, (7 s + 5 x 0.15 s)/3 = 2.58 s after it begins.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)

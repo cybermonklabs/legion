@@ -4735,8 +4735,7 @@ It publishes to:
 - for the bucket `envoy_last_seen` (every session's last-seen record,
   `packages/envoy/cmd/listener/README.md`, "State the pods share"), the five subjects the
   listener's own calls on it send and no wider one (`natsgrant.LastSeen`), the same for every
-  machine and the same rights each machine's grant held on these records when they were the
-  `seen.*` keys of `envoy_listener`:
+  machine:
   - `$JS.API.STREAM.INFO.KV_envoy_last_seen`: the open's lookups and its read of a found bucket,
     the copy and leader waits, the age raise's read (`bus.RaiseMaxAge`) and the keeper's raise;
   - `$JS.API.STREAM.CREATE.KV_envoy_last_seen`: the create of an absent bucket;
