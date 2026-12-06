@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -183,6 +184,10 @@ type Config struct {
 	// spends that one allowance, so a deployment sets it near 1 divided by the number of daemons
 	// sharing the installation. It is at least MinGitHubGraphQLShare and at most 1 (readShare).
 	GitHubGraphQLShare float64
+	// GitHubSessionRESTBudget is github_session_rest_budget: the positive hourly REST allowance
+	// for each agent session, told to every daemon-launched role, including the controller, as
+	// ghconfig.SessionRESTBudgetVariable. The default is ghconfig.DefaultSessionRESTBudget.
+	GitHubSessionRESTBudget int
 
 	// OperatorTokenFile is the bearer the operator routes compare against, as a path; "" when
 	// the file sets none.
@@ -1257,6 +1262,9 @@ func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 		named := providerVarNamed(env, entry)
 		if strings.HasPrefix(env, "AGENT_SECRETS_") {
 			return nil, fmt.Errorf("%s names %s: an AGENT_SECRETS_* variable is the runtime's (AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR) or the daemon's own agent-secrets machine login, and is never exported into an agent's environment", key, named)
+		}
+		if env == ghconfig.SessionRESTBudgetVariable {
+			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod from github_session_rest_budget, so a provider key may not use that name", key, env)
 		}
 		if slices.Contains(paneGitHubEnv, env) {
 			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them), so a provider key may not use that name", key, env)

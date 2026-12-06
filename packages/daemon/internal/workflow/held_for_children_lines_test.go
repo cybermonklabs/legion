@@ -558,10 +558,10 @@ func heldParentReaders() []heldParentReader {
 		{"record/project.go Accepted", func(t *testing.T, h heldParent) any {
 			return record.Accepted(h.issue(t))
 		}},
-		{"record/project.go KeepsSlot, NeedsSlot and InSlotlessPhase, and children_first.go StartedParents", func(t *testing.T, h heldParent) any {
+		{"record/project.go KeepsSlot and NeedsSlot, slot_rule.go InSlotlessPhase of MainRule, and children_first.go StartedParents", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
 			return fmt.Sprintf("keeps %t, needs %t, slotless %t, started parents %v", record.KeepsSlot(issue), record.NeedsSlot(issue, issue, true),
-				record.InSlotlessPhase(issue), record.StartedParents([]record.Issue{issue}, nil))
+				record.MainRule.InSlotlessPhase(issue), record.StartedParents([]record.Issue{issue}, nil))
 		}},
 		{"classify ConflictNeedsMerge, MergeComesNext, MergeForwardStands (at the place the workflow hands it, placeIn of PlacedAt) and ConflictDefersForRound on the issue's own line", func(t *testing.T, h heldParent) any {
 			issue, pr := h.issue(t), h.pr(t)
