@@ -915,8 +915,8 @@ function unscopedTable(role?: string, email?: string): string {
     "concat(",
     "  description,",
     email === undefined
-      ? '  if(description && trailers.any(|t| t.key() == "Omp-Session" || t.key() == "Legion-Role"), concat('
-      : `  if(description && (trailers.any(|t| t.key() == "Omp-Session" || t.key() == "Legion-Role") || author.email() == "${email}"), concat(`,
+      ? '  if(description && trailers.any(|t| t.key() == "Legion-Role"), concat('
+      : `  if(description && (trailers.any(|t| t.key() == "Legion-Role") || author.email() == "${email}"), concat(`,
     `    if(!trailers, "\\n"),`,
     `    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "s-1"), "Omp-Session: s-1\\n"),`,
     ...(withRole

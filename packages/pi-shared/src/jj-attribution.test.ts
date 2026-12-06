@@ -19,10 +19,10 @@ import {
 const ROOT_TRANSCRIPT =
   "/sessions/-legion-default/2026-08-30T03-47-40-329Z_01a050c7-b4a9-7000-a539-240e20271441.jsonl";
 const ROOT_ID = "01a050c7-b4a9-7000-a539-240e20271441";
-/** Another session's id, for a commit that already carries that session's pair. */
+/** Another session's id, for a commit that already carries that session's line or pair. */
 const OTHER_ID = ROOT_ID.replace("b4a9", "dead");
-/** The duplicate template's test for a source that holds a line of a pair, whatever its value. */
-const HOLDS_LEGION_LINE = 'trailers.any(|t| t.key() == "Omp-Session" || t.key() == "Legion-Role")';
+/** The duplicate template's test for a source holding a `Legion-Role` line, whatever its value. */
+const HOLDS_ROLE_LINE = 'trailers.any(|t| t.key() == "Legion-Role")';
 /** The real jj on PATH, if any, and whether this run is on GitHub Actions (`GITHUB_ACTIONS`, not
  * `CI`, which agent harnesses on the devbox export), as `ompNatsGuard` reads them. */
 const JJ = Bun.which("jj");
@@ -147,7 +147,7 @@ describe("exportJjSessionAttribution", () => {
         "duplicate_description = '''",
         "concat(",
         "  description,",
-        `  if(description && ${HOLDS_LEGION_LINE}, concat(`,
+        `  if(description && ${HOLDS_ROLE_LINE}, concat(`,
         `    if(!trailers, "\\n"),`,
         `    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "${ROOT_ID}"), "Omp-Session: ${ROOT_ID}\\n"),`,
         `    if(!trailers.any(|t| t.key() == "Legion-Role" && t.value() == "tester"), "Legion-Role: tester\\n"),`,
@@ -183,7 +183,7 @@ describe("exportJjSessionAttribution", () => {
         resolveBase: async () => "/u/base.toml",
       });
       const text = await overlayText(dir);
-      expect(text.split("\n")).toContain(`  if(description && ${HOLDS_LEGION_LINE}, concat(`);
+      expect(text.split("\n")).toContain(`  if(description && ${HOLDS_ROLE_LINE}, concat(`);
       expect(text).not.toContain("author.email()");
     }
   );
@@ -199,7 +199,7 @@ describe("exportJjSessionAttribution", () => {
       resolveBase: async () => "/u/base.toml",
     });
     expect((await overlayText(dir)).split("\n")).toContain(
-      `  if(description && (${HOLDS_LEGION_LINE} || author.email() == "${email}"), concat(`
+      `  if(description && (${HOLDS_ROLE_LINE} || author.email() == "${email}"), concat(`
     );
   });
 
@@ -533,7 +533,7 @@ describe("exportJjSessionAttribution", () => {
   /** The jj commands the templates row below runs. The row checks the commands it ran (`ran`)
    *  against this count. A command added past the count fails the row naming that command. A
    *  command lost fails the count check at the row's end. */
-  const TEMPLATE_ROW_JJ_COMMANDS = 52;
+  const TEMPLATE_ROW_JJ_COMMANDS = 64;
   /** Runs real jj in `cwd` under `env` and returns its standard output. `ran` counts the
    *  commands. A command past `limit` or one that exits with a nonzero code throws, naming it. */
   function countedJj(jj: string, env: NodeJS.ProcessEnv, limit: number) {
@@ -660,14 +660,20 @@ describe("exportJjSessionAttribution", () => {
         `the running pair\n\n${pair}`
       );
       expect(await duplicateOf(undefined)).toBe("");
-      // A commit of a person outside Legion that holds no line of a pair keeps its description
+      // A commit of a person outside Legion that holds no Legion-Role line keeps its description
       // whole, so the push, which sets the author of a commit from its first Legion-Role line,
-      // keeps its author too (packages/daemon/cmd/legion/jj.go). One that holds another session's
-      // pair is Legion's, and takes the running pair after it.
+      // keeps its author too (packages/daemon/cmd/legion/jj.go): one with no trailer, one with
+      // another trailer, and one with a session line alone, as a person's own pane writes. One
+      // that holds a Legion-Role line is Legion's whatever its role, with or without a session
+      // line, and takes the running pair after it.
       const outside = "outside@example.invalid";
       expect(await duplicateOf("outside, no trailer", outside)).toBe("outside, no trailer\n");
       const signedOff = `outside, signed off\n\nSigned-off-by: Outside Author <${outside}>`;
       expect(await duplicateOf(signedOff, outside)).toBe(`${signedOff}\n`);
+      const sessionLine = `outside, a session line\n\nOmp-Session: ${OTHER_ID}`;
+      expect(await duplicateOf(sessionLine, outside)).toBe(`${sessionLine}\n`);
+      const roleLine = "outside, a role line\n\nLegion-Role: implementer";
+      expect(await duplicateOf(roleLine, outside)).toBe(`${roleLine}\n${pair}`);
       expect(await duplicateOf(`outside, another pair\n\n${other.trimEnd()}`, outside)).toBe(
         `outside, another pair\n\n${other}${pair}`
       );

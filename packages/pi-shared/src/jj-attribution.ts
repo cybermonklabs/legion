@@ -11,14 +11,15 @@
 // `jj duplicate` write their descriptions from `templates.revert_description`
 // and `templates.duplicate_description` and read no trailer template, so the
 // overlay sets those two to jj's own text with the pair added. A duplicate
-// takes the pair only where the commit it copies is Legion's: one holding an
-// `Omp-Session` or a `Legion-Role` line, or one whose author is the pane's own
-// identity, `JJ_EMAIL`. A duplicate of anyone else's commit, such as a
-// contributor's pull request commit, keeps its source's description as it is:
-// before each push `legion jj` gives a commit the author of the role its first
-// `Legion-Role` line names (packages/daemon/cmd/legion/jj.go), so a line added
-// there would push that person's work as the role's. Attribution rides the
-// commit itself; no worker compliance and no host-specific jj config needed.
+// takes the pair only where the commit it copies is Legion's: one holding a
+// `Legion-Role` line, or one whose author is the pane's own identity,
+// `JJ_EMAIL`. A duplicate of anyone else's commit, such as a contributor's
+// pull request commit or a person's commit that carries the session line
+// alone, keeps its source's description as it is: before each push
+// `legion jj` gives a commit the author of the role its first `Legion-Role`
+// line names (packages/daemon/cmd/legion/jj.go), so a line added there would
+// push that person's work as the role's. Attribution rides the commit itself;
+// no worker compliance and no host-specific jj config needed.
 //
 // JJ_CONFIG replaces jj's default config lookup, so an existing JJ_CONFIG (or
 // jj's own `config path --user` output, chained in printed order) must come
@@ -119,11 +120,12 @@ const JJ_REVERT_PARTS = [
   `"\\n"`,
   `"This reverts commit " ++ commit_id ++ ".\\n"`,
 ];
-/** The duplicate template's test for a source holding an `Omp-Session` or a `Legion-Role` line:
- * a pane with no role, or with another role, must still treat a source that holds another role's
- * `Legion-Role` line, or another session's `Omp-Session` line, as Legion's, so the test reads the
- * key alone, whatever its value. */
-const HOLDS_LEGION_LINE = `trailers.any(|t| t.key() == "Omp-Session" || t.key() == "Legion-Role")`;
+/** The duplicate template's test for a source holding a `Legion-Role` line. Such a source is a
+ * role's commit whatever the line's value, so a pane with no role, or with another role, must
+ * still treat it as Legion's, and the test reads the key alone. An `Omp-Session` line alone does
+ * not make a source Legion's: a person's own panes write that line alone too, and such a commit
+ * keeps its author through the push only while its description stays as it is. */
+const HOLDS_ROLE_LINE = `trailers.any(|t| t.key() == "Legion-Role")`;
 
 /** A trailer the overlay writes: its key, then a value the writer checked. */
 type Trailer = readonly [key: string, value: string];
@@ -193,10 +195,9 @@ function commitTrailers(trailers: readonly Trailer[]): string {
 }
 
 /** The unscoped `[templates]` table: the three templates that give `pair` to `jj commit`,
- * `jj describe`, `jj split` and `jj revert`, and to a `jj duplicate` of a source that holds an
- * `Omp-Session` or a `Legion-Role` trailer (`HOLDS_LEGION_LINE`) or, given `email`, whose author's
- * email is `email`. The two multi-line templates are TOML `'''` literals, because jj's own revert
- * text holds `'`. */
+ * `jj describe`, `jj split` and `jj revert`, and to a `jj duplicate` of a source that holds a
+ * `Legion-Role` trailer (`HOLDS_ROLE_LINE`) or, given `email`, whose author's email is `email`.
+ * The two multi-line templates are TOML `'''` literals, because jj's own revert text holds `'`. */
 function templatesTable(pair: readonly Trailer[], email: string | undefined): string {
   const revert = [
     ...JJ_REVERT_PARTS,
@@ -208,9 +209,7 @@ function templatesTable(pair: readonly Trailer[], email: string | undefined): st
   // no trailer holds no line of the pair, so it takes a blank line before them. An empty
   // description stays empty.
   const legionSource =
-    email === undefined
-      ? HOLDS_LEGION_LINE
-      : `(${HOLDS_LEGION_LINE} || author.email() == "${email}")`;
+    email === undefined ? HOLDS_ROLE_LINE : `(${HOLDS_ROLE_LINE} || author.email() == "${email}")`;
   const missing = pair.map(([key, value]) => {
     const held = `trailers.any(|t| t.key() == "${key}" && t.value() == "${value}")`;
     return `    if(!${held}, "${key}: ${value}\\n"),\n`;
