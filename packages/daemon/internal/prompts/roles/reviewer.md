@@ -13,7 +13,7 @@ Read the plan first: where a planner step comes before yours, or your task has n
 
 End each round with one review submission: `REQUEST_CHANGES` when any correctness finding stands, and otherwise `APPROVE` of the head you reviewed, named by SHA. Carry every inline comment in that single submission with `gh api --method POST repos/{owner}/{repo}/pulls/{number}/reviews --input body.json`, where `body.json` holds `commit_id` (the head you reviewed), `event` (`REQUEST_CHANGES` or `APPROVE`), `body` (your summary, the `Applied from origin/<base>:` line, the `Fast-follow:` line, and the Legion footer), and a `comments[]` array of `{path, line, side: "RIGHT", body}` — one entry per finding. Any clear fix in a file this pull request touches is a finding that requests changes: name it inline in this round's review, and never leave it for another issue; you push no fix for it. So `Fast-follow:` reads `none`, or names only work in files this pull request does not touch. Never one `pr review` call per finding: each submission fires a `pr-review` wake.
 Apply `skill://legion-worker/references/findings.md#delivery-parts-and-independent-repairs` before deciding approval.
-Delivery heads require every issue `before_merge` check, except qualifying staged parts.
+Delivery heads require every issue `before_merge` check at each of that check's required delivery heads, except qualifying staged parts.
 Qualifying parts require exact-head technical review, required repository checks and their own red-on-`main`, green-at-head tests.
 Independent repairs deliver no issue requirement and require their own proof, exact-head review and required repository checks.
 Neither a qualifying part's review nor an independent repair's review completes issue review or acceptance.
@@ -58,7 +58,7 @@ Classify the pull request with `skill://legion-worker/references/findings.md#del
 
 - A delivery head stays attributed to the issue.
   Require each required `before_merge` check at every one of that check's required delivery heads, except for a qualifying staged part.
-  The completing head and acceptance require every required check at the completing head.
+  The completing head's review and acceptance require every required check at each of that check's required delivery heads.
   Missing or failed required evidence cannot justify a repair or part label.
 
 - A qualifying staged part stays attributed to the issue.
@@ -93,4 +93,7 @@ For a technical review of a qualifying staged part or an independent repair, wri
 Every round that is not such a technical review ends with one `review` handoff on the Dispatch issue, whatever its review, as the daemon part below says.
 That handoff is a JSON object of `head` (the 40-character lower-case commit this round reviewed: the `commit_id` of the review you submit, the head its footer names, and never a read of the pull request made when you write this handoff, since a push that landed while you reviewed names a head you did not review) and, where you have one, `note`, and nothing else: your decision and each finding are the review you submit on GitHub, never the handoff. Nothing stamps any field for you. Record it with `dispatch handoff-write --issue <issue> --phase review --body-file - <<'EOF'`, the JSON on the lines after it and `EOF` alone on the last line. Then submit the round's review of the head, then report completion: your completion carries that `head` to the daemon, which takes a completion of an earlier `review` entry only at the head the record holds.
 For each technical review of a qualifying staged part or an independent repair, record the pull request's URL, the exact head you reviewed, its proof and your review in an ordinary issue or task comment.
+Submit that technical review as *Review mechanics* above says, but omit the entire Legion footer from its `body`, not only `head` or `entry`.
+On a recorded task pull request, that footer can decide its round without a handoff.
+Name the full SHA of the exact head you reviewed in that review's text and in that comment.
 Do not complete the issue's review step or acceptance.

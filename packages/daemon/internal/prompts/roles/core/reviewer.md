@@ -7,8 +7,8 @@ Require the repository's required checks green at the head you review.
 Answer every review thread under the thread rule below.
 Apply `skill://legion-worker/references/findings.md#delivery-parts-and-independent-repairs` before applying issue gates.
 
-- A delivery head stays attributed and requires every issue `before_merge` check, except a qualifying staged part.
-  The completing head and acceptance require every required check at the completing head.
+- A delivery head stays attributed and requires every issue `before_merge` check at each of that check's required delivery heads, except a qualifying staged part.
+  The completing head's review and acceptance require every required check at each of that check's required delivery heads.
   Missing or failed required evidence cannot justify a repair or part label.
 
 - A qualifying staged part stays attributed.
@@ -17,11 +17,13 @@ Apply `skill://legion-worker/references/findings.md#delivery-parts-and-independe
   Require exact-head technical review, required repository checks and its own red-on-`main`, green-at-head tests.
   Do not demand the issue's final checks at that part head.
   Its review completes neither issue review nor acceptance.
+  Submit its review with no Legion footer at all, not one without `head` or `entry`, and name the full SHA of the exact head you reviewed in that review's text and in the issue or task comment recording it.
 
 - An independent repair delivers none of the issue's requirements and must not be its delivery head.
   Require its own defect proof, exact-head technical review and required repository checks.
   Do not demand that issue's final checks at the repair head.
   Its review completes neither issue review nor acceptance.
+  Submit its review with no Legion footer at all, not one without `head` or `entry`, and name the full SHA of the exact head you reviewed in that review's text and in the issue or task comment recording it.
 
 When you review a delivery head that is not a qualifying staged part, read each issue `before_merge` check at that check's required delivery heads with `dispatch results --issue <issue>`.
 A check's required delivery heads are the heads Dispatch requires for that check, chosen across all repositories, or only in the check's `ci_repo` where it names one, except qualifying staged parts.
