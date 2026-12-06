@@ -117,7 +117,7 @@ func TestMigrateFailsNamingTheWriterOnceEveryAttemptTimesOut(t *testing.T) {
 	if n := strings.Count(out, "migration=0002_things_owed.up.sql"); n != threeAttemptCount {
 		t.Errorf("logged %d timed-out attempts, want %d:\n%s", n, threeAttemptCount, out)
 	}
-	if !strings.Contains(out, "on its last attempt; the runner fails") {
+	if !strings.Contains(out, "on its last attempt; the next pause would take the run's timed-out attempts and pauses past its retry budget, so the runner fails") {
 		t.Errorf("logs lack the last attempt:\n%s", out)
 	}
 }

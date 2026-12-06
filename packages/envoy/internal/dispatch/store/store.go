@@ -43,10 +43,11 @@ type Store struct {
 	// takes its copy for the run (pgmigrate.Locking.ForRun), and every runner call of the migrate
 	// path that the pgmigrate package offers as a method of pgmigrate.Locking (Pin, PinSession,
 	// Exec, ExecNonTransactional, RetryLockTimeouts and RetryVersionTableLockTimeouts) runs on that
-	// copy, so the run's one retry budget and its deadline cover them all. Zero, as Open leaves it
-	// and as production runs, is pgmigrate's production discipline: LockTimeout,
-	// IndexBuildLockTimeout, retries within LockTimeoutRetryBudget and the wall clock. Only a test
-	// sets it, to shorten a bound, such as a concurrent build's, or the retries' budget.
+	// copy, so the run's one retry budget, which only its timed-out attempts and the pauses between
+	// them spend, and each attempt's cut cover them all. Zero, as Open leaves it and as production
+	// runs, is pgmigrate's production discipline: LockTimeout, IndexBuildLockTimeout, retries
+	// within LockTimeoutRetryBudget and the wall clock. Only a test sets it, to shorten a bound,
+	// such as a concurrent build's, or the retries' budget.
 	locking pgmigrate.Locking
 }
 
@@ -544,24 +545,26 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 }
 
 // applyMigration applies one migration of migrations, the boot's whole set, trying it again while
-// its lock wait outlasts lock_timeout, holding nothing between attempts, while the next attempt
-// would start within the run's retry budget (pgmigrate.LockTimeoutRetryBudget in production) of
-// when the run began, whatever the attempt's number (pgmigrate.RetryLockTimeouts). A concurrent
-// build's retry first drops an INVALID index of the migration's own name the previous attempt
-// left on the migration's own table, then builds the index again; each wait of the build and of
-// that drop is bounded by pgmigrate.IndexBuildLockTimeout, not pgmigrate.LockTimeout
-// (IndexBuildLockTimeout says why). A migration that times out on its last attempt fails the
-// runner and boot with it.
+// its lock wait outlasts lock_timeout, holding nothing between attempts, while what the run's
+// timed-out attempts and pauses have spent, plus the next pause, fits within the run's retry
+// budget (pgmigrate.LockTimeoutRetryBudget in production), whatever the attempt's number
+// (pgmigrate.RetryLockTimeouts). A concurrent build's retry first drops an INVALID index of the
+// migration's own name the previous attempt left on the migration's own table, then builds the
+// index again; each wait of the build and of that drop is bounded by
+// pgmigrate.IndexBuildLockTimeout, not pgmigrate.LockTimeout (IndexBuildLockTimeout says why). A
+// migration that times out on its last attempt fails the runner and boot with it.
 func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
 	return s.applyMigrationWith(ctx, s.locking, migrations, migration)
 }
 
 // applyMigrationWith is applyMigration under locking, the run's (pgmigrate.Locking.ForRun) for a
 // boot's run: each attempt applies the migration under it too, so the lock watch of its Exec or
-// ExecNonTransactional cancels, from the run's deadline on, only a wait that holds readers (a wait
-// for ACCESS EXCLUSIVE on a relation, or for any lock while it holds a granted ACCESS EXCLUSIVE on
-// a committed relation); every other wait keeps its own lock_timeout. A migration due after the
-// run's deadline makes no attempt, and its error fails the boot, so the next boot applies it.
+// ExecNonTransactional cancels, from the attempt's cut on (once the attempt would take the run
+// past its retry budget), only a wait that holds readers (a wait for ACCESS EXCLUSIVE on a
+// relation, or for any lock while it holds a granted ACCESS EXCLUSIVE on a committed relation);
+// every other wait keeps its own lock_timeout. A migration begun once the run's timed-out
+// attempts and pauses have spent the budget past its end makes no attempt, and its error fails
+// the boot, so the next boot applies it.
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
 	return locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 		return s.applyMigrationOnce(ctx, locking, migrations, migration)

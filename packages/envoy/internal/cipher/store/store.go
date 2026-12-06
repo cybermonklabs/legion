@@ -43,13 +43,14 @@ type Store struct {
 	Pool *pgxpool.Pool
 
 	// locking is the lock discipline migrate applies the broker's migrations under
-	// (pgmigrate.Locking): the lock_timeout each of its lock waits runs under, how long it goes on
-	// trying its step on the version table after a lock timeout, and the clock its pause between
-	// attempts and its lock watch run on. Its zero value is production's, pgmigrate.LockTimeout
-	// retried within pgmigrate.LockTimeoutRetryBudget on clock.Real(), and Open leaves it zero. A
-	// test of this package sets it on the Store it opened: a shorter Timeout, which Postgres counts
-	// as it counts production's, a shorter RetryBudget, so a holder that stays fails the boot within
-	// the test, and a fake clock it moves past each pause.
+	// (pgmigrate.Locking): the lock_timeout each of its lock waits runs under, the budget its
+	// timed-out attempts at its step on the version table and the pauses between them may spend,
+	// and the clock its pause between attempts, that budget and its lock watch run on. Its zero
+	// value is production's, pgmigrate.LockTimeout retried within pgmigrate.LockTimeoutRetryBudget
+	// on clock.Real(), and Open leaves it zero. A test of this package sets it on the Store it
+	// opened: a shorter Timeout, which Postgres counts as it counts production's, a shorter
+	// RetryBudget, so a holder that stays fails the boot within the test, and a fake clock it moves
+	// past each pause.
 	locking pgmigrate.Locking
 
 	// mu guards listen, the one-connection pool Listener opens on first use, so two callers
@@ -261,7 +262,8 @@ const versionTable = "broker_schema_migrations"
 // transaction back and tries it again after a pause on the Locking's Clock, as a migration is
 // tried (Locking.RetryVersionTableLockTimeouts), so a boot that starts while a pg_dump holds the
 // table waits it out, within the run's RetryBudget (pgmigrate.LockTimeoutRetryBudget, three
-// minutes, in production), rather than fail on its first wait.
+// minutes, in production), which its timed-out attempts and the pauses between them spend, rather
+// than fail on its first wait.
 //
 // The second creates the table with those columns where there is none, judges every row before it
 // applies anything (pgmigrate.ReconcileRecorded, whose rule pgmigrate.Reconcile states: a refusal
@@ -273,15 +275,17 @@ const versionTable = "broker_schema_migrations"
 // (requests.writtenBeforeMigration13) waits behind the ALTER until this transaction commits, a
 // wait the pending migrations bound. Each fill is logged once the transaction has committed
 // (pgmigrate.LogFixes). A fresh database commits nothing, its table included, until every
-// migration has applied. The run's Locking (ForRun) gives each Exec the run's deadline too, so
-// from the deadline on the lock watch cancels a wait of the runner's backend that holds readers (a
-// wait for ACCESS EXCLUSIVE on a relation, or for any lock while it holds a granted ACCESS
-// EXCLUSIVE on a committed relation), and every other wait keeps its lock_timeout. Where the first
-// transaction ended past that deadline, the second does not begin (Locking.BeforeStep): migrate
-// fails, and the next start applies the migrations, since the run begins no step after its
-// deadline. A migration's lock timeout is diagnosed once the transaction has rolled back
-// (pgmigrate.DiagnoseLockTimeout), so the diagnosis does not hold the aborted transaction open
-// while it dials and reads.
+// migration has applied. The run's Locking (ForRun) gives the second transaction a cut too, once
+// BeforeStep lets it begin: when it began plus what is left of the run's retry budget, from which
+// the lock watch cancels a wait of the runner's backend that holds readers (a wait for ACCESS
+// EXCLUSIVE on a relation, or for any lock while it holds a granted ACCESS EXCLUSIVE on a
+// committed relation), and every other wait keeps its lock_timeout. Where the first
+// transaction's timed-out attempts and the pauses between them spent the budget past its end, the
+// second does not begin (Locking.BeforeStep): migrate fails, and the next start applies the
+// migrations. An attempt of the first that succeeds spends none of the budget, however long it
+// waited, so it stops no second transaction. A migration's lock timeout is diagnosed once the
+// transaction has rolled back (pgmigrate.DiagnoseLockTimeout), so the diagnosis does not hold the
+// aborted transaction open while it dials and reads.
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {

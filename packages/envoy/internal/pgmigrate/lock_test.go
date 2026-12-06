@@ -40,9 +40,9 @@ var lockTimeoutSetting = Locking{}.timeoutSetting()
 // IndexBuildLockTimeout and its budget at LockTimeoutRetryBudget, its own IndexBuildTimeout leaves
 // its Timeout, and its own RetryBudget is the budget it retries within. The pauses between
 // attempts are the same for every Locking: 2 s after the first, doubling up to 10 s. A run's
-// deadline falls its budget after ForRun, on its Clock, and a Locking without ForRun has none;
-// from the deadline on the watch reads every 100 ms at most, and the bounds on the way from the
-// deadline to a failed attempt's return add up to 8 s.
+// first cut, before any attempt has spent its budget, falls its budget after ForRun, on its
+// Clock, and a Locking without ForRun has none; from a cut on the watch reads every 100 ms at
+// most, and the bounds on the way from the cut to a failed attempt's return add up to 8 s.
 func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	t.Parallel()
 	var zero Locking
@@ -108,11 +108,11 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	if LockTimeoutRetryPause != 2*time.Second || LockTimeoutRetryPauseMax != 10*time.Second {
 		t.Errorf("LockTimeoutRetryPause is %v and LockTimeoutRetryPauseMax %v, want 2s and 10s", LockTimeoutRetryPause, LockTimeoutRetryPauseMax)
 	}
-	if _, ok := zero.runDeadline(); ok {
-		t.Error("the zero Locking has a run's deadline, want none without ForRun")
+	if _, ok := zero.budgetCut(); ok {
+		t.Error("the zero Locking has a cut, want none without ForRun")
 	}
-	if deadline, ok := own.ForRun().runDeadline(); !ok || !deadline.Equal(fake.Now().Add(3*time.Minute)) {
-		t.Errorf("a run of a Locking of 500ms has the deadline %v (%t), want %v, 3m0s after ForRun on its Clock", deadline, ok, fake.Now().Add(3*time.Minute))
+	if cut, ok := own.ForRun().budgetCut(); !ok || !cut.Equal(fake.Now().Add(3*time.Minute)) {
+		t.Errorf("a run of a Locking of 500ms has the cut %v (%t), want %v, 3m0s after ForRun on its Clock", cut, ok, fake.Now().Add(3*time.Minute))
 	}
 	if deadlineInterval != 100*time.Millisecond || deadlineCleanup != 8*time.Second {
 		t.Errorf("deadlineInterval is %v and deadlineCleanup %v, want 100ms and 8s", deadlineInterval, deadlineCleanup)
@@ -313,21 +313,21 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 
 // RetryLockTimeouts and RetryVersionTableLockTimeouts pause on their Locking's Clock between
 // attempts, doubling from LockTimeoutRetryPause up to LockTimeoutRetryPauseMax (2 s, 4 s, 8 s,
-// then 10 s), and go on trying until the next attempt would start more than the Locking's
-// RetryBudget after the first began, as that clock reads it, whatever the attempt's number: after
-// each timed-out attempt but the last, the fake holds a pause armed for its span past the moment
-// the attempt ended, and the next attempt runs only once the test moves the fake past it. The
-// error that comes back names the attempts made and still holds the attempt's timeout. The version
-// table's retry also takes Postgres's own SQLSTATE 55P03, which a runner's step on that table meets
-// outside Exec.
+// then 10 s), and go on trying while what the timed-out attempts and pauses have spent, plus the
+// next pause, fits within the Locking's RetryBudget, as that clock reads it, whatever the
+// attempt's number: after each timed-out attempt but the last, the fake holds a pause armed for
+// its span past the moment the attempt ended, and the next attempt runs only once the test moves
+// the fake past it. The error that comes back names the attempts made and still holds the
+// attempt's timeout. The version table's retry also takes Postgres's own SQLSTATE 55P03, which a
+// runner's step on that table meets outside Exec.
 //
 // The rows read the budget five ways. Production's, three minutes, holds 20 attempts that each
-// return at once: the pauses before them add up to 174 s, and a 21st would start at 184 s. A
-// budget of 24 s holds the fifth attempt, which starts exactly at 24 s, and not a sixth, due at
-// 34 s. threeAttempts holds three. A budget shorter than the first pause holds the first attempt
-// alone, and so do attempts that each spend a concurrent build's wait of IndexBuildLockTimeout on
-// the clock under production's budget, which the first one spends whole: the time an attempt takes
-// counts, as the time the pauses take does.
+// return at once: the pauses before them spend 174 s, and a 21st would begin with 184 s spent. A
+// budget of 24 s holds the fifth attempt, which begins with exactly 24 s spent, and not a sixth,
+// due with 34 s spent. threeAttempts holds three. A budget shorter than the first pause holds the
+// first attempt alone, and so do attempts that each spend a concurrent build's wait of
+// IndexBuildLockTimeout on the clock under production's budget, which the first one spends whole:
+// the time a timed-out attempt takes counts, as the time the pauses take does.
 func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 	t.Parallel()
 	lockTimeout := &LockTimeoutError{Migration: "0001_held.up.sql", Timeout: LockTimeout, Err: &pgconn.PgError{Code: lockNotAvailable}}
@@ -474,17 +474,22 @@ func TestAttemptsWithinCountsTheAttemptsOfARetryThatAlwaysTimesOut(t *testing.T)
 }
 
 // A Locking started with ForRun shares one RetryBudget across every step of one migration run
-// (RetryVersionTableLockTimeouts and each RetryLockTimeouts), from when ForRun was called on its
-// Clock, and its run begins no step after its deadline, ForRun plus the budget. Step 1 meets a
-// holder under a budget of 24 s; step 2 then times out on every attempt. A step 2 due before the
-// deadline runs as a step does within what is left of the budget: after step 1 ends at 14 s, it
-// makes three attempts, with pauses of 2 s and 4 s. A step 2 due exactly at the deadline makes its
-// first attempt alone, as a next attempt due exactly at the budget still runs. A step 2 due after
-// it, once step 1's last attempt has ended 1 s past the deadline, calls no attempt and fails with
-// errRunDeadlinePassed, naming its migration, so the start fails and the next start applies it.
-// The control is the same two steps under a budget for each step, a Locking without ForRun: the
-// second step, due 1 s after the first step's budget, then makes five attempts, with the first
-// step's pauses of 2 s, 4 s, 8 s and 10 s, before it gives up.
+// (RetryVersionTableLockTimeouts and each RetryLockTimeouts), and only the attempts that end in a
+// lock timeout and the pauses between attempts spend it: an attempt that succeeds spends none,
+// however long it runs. Step 1 meets a holder under a budget of 24 s, timing out at once on each
+// attempt before its last, which succeeds; step 2 then times out on every attempt. After step 1's
+// pauses of 2 s, 4 s and 8 s, step 2 runs as a step does within what is left of the budget: it
+// makes three attempts, with pauses of 2 s and 4 s. After step 1's pauses of 2 s, 4 s, 8 s and
+// 10 s, which spend the budget exactly, step 2 makes its first attempt alone, as a next attempt
+// due exactly at the budget still runs. Where step 1's last pause wakes a second late, as a pause
+// on the wall clock wakes after its moment, that pause spends the second too, and the budget is
+// spent past its end: step 2 calls no attempt and fails with errRunBudgetSpent, naming its
+// migration, what the run spent and the budget, so the start fails and the next start applies
+// it. Where step 1's one attempt succeeds after 10 min on the clock, as a long index build does,
+// it spends nothing, and step 2 makes the five attempts of a whole budget, with pauses of 2 s,
+// 4 s, 8 s and 10 s; a budget that counted the time since the run began fails that row, since
+// step 2 would then make none. The control is the late wake's two steps under a budget for each
+// step, a Locking without ForRun: the second step then makes five attempts too.
 func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 	t.Parallel()
 	spent := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}
@@ -492,19 +497,22 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 		name string
 		// forRun says the Locking runs one budget for both steps (ForRun).
 		forRun bool
-		// step1Pauses are the pauses step 1 arms before its last attempt, which succeeds, and
-		// step1Last is how long that attempt takes on the clock.
-		step1Pauses []time.Duration
-		step1Last   time.Duration
+		// step1Pauses are the pauses step 1 arms before its last attempt, which succeeds;
+		// step1LateWake is how long past its moment the test wakes step 1's last pause; and
+		// step1Last is how long that last attempt takes on the clock.
+		step1Pauses   []time.Duration
+		step1LateWake time.Duration
+		step1Last     time.Duration
 		// step2Attempts are the attempts step 2 makes, and step2Pauses the pauses it arms
 		// between them.
 		step2Attempts int
 		step2Pauses   []time.Duration
 	}{
-		{"a step due before the run's deadline", true, spent[:3], 0, 3, []time.Duration{2 * time.Second, 4 * time.Second}},
-		{"a step due at the run's deadline", true, spent, 0, 1, nil},
-		{"a step due after the run's deadline", true, spent, time.Second, 0, nil},
-		{"control: a budget for each step", false, spent, time.Second, 5, spent},
+		{"a step begun with the budget not yet spent", true, spent[:3], 0, 0, 3, []time.Duration{2 * time.Second, 4 * time.Second}},
+		{"a step begun with the budget spent exactly", true, spent, 0, 0, 1, nil},
+		{"a step begun with the budget spent past its end", true, spent, time.Second, 0, 0, nil},
+		{"a step after a long successful step", true, nil, 0, 10 * time.Minute, 5, spent},
+		{"control: a budget for each step", false, spent, time.Second, 0, 5, spent},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -534,6 +542,9 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 			for i, pause := range row.step1Pauses {
 				due := at.Add(pause)
 				awaitRetryPause(t, fake, step1Done, fmt.Sprintf("step 1's pause of %v after attempt %d", pause, i+1), due)
+				if i == len(row.step1Pauses)-1 {
+					due = due.Add(row.step1LateWake)
+				}
 				fake.Set(due)
 				at = due
 			}
@@ -542,7 +553,7 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 			}
 			at = at.Add(row.step1Last)
 
-			// Step 2 is due once step 1 has returned, every attempt timing out.
+			// Step 2 begins once step 1 has returned, every attempt timing out.
 			var step2Attempts atomic.Int32
 			step2Done := make(chan error, 1)
 			go func() {
@@ -582,8 +593,9 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 				t.Errorf("step 2 ran %d attempts with pauses %v, want %d with pauses %v", got, step2Pauses, row.step2Attempts, row.step2Pauses)
 			}
 			if row.step2Attempts == 0 {
-				if !errors.Is(step2Err, errRunDeadlinePassed) || !strings.Contains(step2Err.Error(), "0002_held.up.sql") {
-					t.Errorf("step 2 returned %v, want errRunDeadlinePassed naming 0002_held.up.sql", step2Err)
+				wantSpent := fmt.Sprintf("spent %v of its retry budget of %v", at.Sub(start), run.RetryBudget)
+				if !errors.Is(step2Err, errRunBudgetSpent) || !strings.Contains(step2Err.Error(), "0002_held.up.sql") || !strings.Contains(step2Err.Error(), wantSpent) {
+					t.Errorf("step 2 returned %v, want errRunBudgetSpent naming 0002_held.up.sql and saying %q", step2Err, wantSpent)
 				}
 				t.Logf("step 2 returned: %v", step2Err)
 				return
@@ -631,7 +643,7 @@ func TestALockingRefusesANegativeRetryBudget(t *testing.T) {
 		fake := clocktest.New(time.Unix(0, 0).UTC())
 		for _, l := range []Locking{{RetryBudget: -time.Second, Clock: fake}, Locking{RetryBudget: -time.Second, Clock: fake}.ForRun()} {
 			if err := l.BeforeStep("a migration", "0001_held.up.sql"); !errors.Is(err, errNegativeRetryBudget) {
-				t.Errorf("BeforeStep under a RetryBudget of %v (run %v) returned %v, want errNegativeRetryBudget", l.RetryBudget, l.hasRunStart, err)
+				t.Errorf("BeforeStep under a RetryBudget of %v (run %v) returned %v, want errNegativeRetryBudget", l.RetryBudget, l.run != nil, err)
 			}
 		}
 	})
@@ -2154,8 +2166,9 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 	}
 }
 
-// Once a run's deadline (Locking.ForRun, runBegan + RetryBudget) passes, the lock watch cancels
-// a lock wait of the runner's own backend (cancelWaitQuery) only when the wait holds readers:
+// Once an attempt of a run passes its cut (Locking.ForRun, budgetCut: when the attempt began plus
+// what was left of the run's RetryBudget then), the lock watch cancels a lock wait of the runner's
+// own backend (cancelWaitQuery) only when the wait holds readers:
 // either the ungranted lock is ACCESS EXCLUSIVE on a relation, or the backend holds a granted
 // ACCESS EXCLUSIVE on a relation while waiting for any lock (the shape of 20261125163550_asks_node,
 // which holds ACCESS EXCLUSIVE on asks while waiting for SHARE ROW EXCLUSIVE on graph_nodes).
@@ -2164,7 +2177,7 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 //
 // Controls: with an unconditional cancel, the concurrent build fails; with a narrow condition
 // (waiting for ACCESS EXCLUSIVE alone), the held-ACCESS-EXCLUSIVE-while-waiting-for-SRE case fails.
-func TestARunsDeadlineCancelsALockWait(t *testing.T) {
+func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	t.Parallel()
 	const (
 		budget      = 1 * time.Second
@@ -2215,7 +2228,7 @@ func TestARunsDeadlineCancelsALockWait(t *testing.T) {
 		if len(timedOut.Diagnoses) != 1 || !strings.Contains(timedOut.Diagnoses[0], wantDiag) {
 			t.Errorf("timedOut.Diagnoses = %q, want one diagnosis naming %q", timedOut.Diagnoses, wantDiag)
 		}
-		for _, want := range []string{"run's deadline", "next start tries"} {
+		for _, want := range []string{"past its retry budget", "next start tries"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q lacks %q", err, want)
 			}
@@ -2512,8 +2525,8 @@ type watchQueryTracer struct {
 }
 
 // countCancelReadings is a signIn that traces the lock watch's own connection, and a channel that
-// closes once the watch has run n readings with cancelWaitQuery, which only a watch past its run's
-// deadline runs.
+// closes once the watch has run n readings with cancelWaitQuery, which only a watch past its
+// attempt's cut runs.
 func countCancelReadings(n int32) (signIn func(context.Context, *pgx.ConnConfig) error, reached <-chan struct{}) {
 	var reads atomic.Int32
 	ch := make(chan struct{})
@@ -2549,8 +2562,8 @@ func (t *watchQueryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx
 // expires because the response never arrives), the backend's 57014 must still come back as a
 // *LockTimeoutError with RunDeadline true, naming the last wait observed and its holder.
 // Conversely, a 57014 from statement_timeout when the watch sent no cancel must never be taken for
-// a deadline cut.
-func TestADeadlineCutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
+// a cut.
+func TestACutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 	t.Parallel()
 	t.Run("cutting Scan fails after sending cancelWaitQuery", func(t *testing.T) {
 		t.Parallel()
@@ -2629,7 +2642,7 @@ func TestADeadlineCutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 		}
 	})
 
-	t.Run("statement_timeout 57014 is never taken for a deadline cut", func(t *testing.T) {
+	t.Run("statement_timeout 57014 is never taken for a cut", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
 			name   string
@@ -2637,12 +2650,12 @@ func TestADeadlineCutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 			sql    string
 		}{
 			{
-				name:   "before the run deadline",
+				name:   "before the cut",
 				budget: 10 * time.Second,
 				sql:    "set local statement_timeout = '200ms'; select pg_sleep(5)",
 			},
 			{
-				name:   "after the run deadline with no lock wait",
+				name:   "after the cut with no lock wait",
 				budget: 200 * time.Millisecond,
 				sql:    "set local statement_timeout = '600ms'; select pg_sleep(5)",
 			},
@@ -2670,10 +2683,10 @@ func TestADeadlineCutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 	})
 }
 
-// A reading before the run deadline D runs under a context bounded by D on the Locking's Clock, so
-// a pre-D dial or query still in flight when D arrives is cut short at D and cannot delay the
-// watch's switch to cutting readings.
-func TestAPreDeadlineReadingIsBoundedByTheDeadline(t *testing.T) {
+// A reading before an attempt's cut D (budgetCut) runs under a context bounded by D on the
+// Locking's Clock, so a pre-D dial or query still in flight when D arrives is cut short at D and
+// cannot delay the watch's switch to cutting readings.
+func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 	t.Parallel()
 	t.Run("dial cut at D does not record watchErr and starts cutting reading at D", func(t *testing.T) {
 		t.Parallel()
@@ -2872,7 +2885,7 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 	w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, deadline, true)
 	running.Store(w)
 	defer w.stop()
-	fake.AwaitArmedAt(t, "the run's deadline", deadline)
+	fake.AwaitArmedAt(t, "the attempt's cut", deadline)
 	fake.Advance(time.Second)
 
 	err = testwait.Receive(t, "the blocked statement to be cancelled by the cutting reading", blockedErr)

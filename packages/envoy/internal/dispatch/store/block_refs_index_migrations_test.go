@@ -31,9 +31,10 @@ const blockRefsReaderHold = 30 * time.Second
 // block_refs, which waits for every reader, and a read an earlier pod left can still run when the
 // boot's drop asks for that lock. The migration sets its own set local lock_timeout of 120 s; the
 // Store migrates under production's zero pgmigrate.Locking (pgmigrate.LockTimeoutRetryBudget,
-// three minutes), so the run's deadline does not end the 30 s wait, and the test holds that the
-// same backend is still waiting on the same statement (pg_stat_activity's pid and query_start) at
-// the end of the 30 s hold as at its start, so no 5 s lock_timeout ended and retried it.
+// three minutes, which no attempt of the run has spent before the drop), so the cut of the drop's
+// attempt does not end the 30 s wait, and the test holds that the same backend is still waiting on
+// the same statement (pg_stat_activity's pid and query_start) at the end of the 30 s hold as at
+// its start, so no 5 s lock_timeout ended and retried it.
 //
 // The reader holds ACCESS SHARE on block_refs for 30 s, on a connection of its own, past
 // runnerGivesUpAfter (21 s). Migrate runs on context.Background(), as the boot runs it on a
@@ -43,8 +44,9 @@ const blockRefsReaderHold = 30 * time.Second
 // the one main (cmd/dispatch/main.go) makes with signal.NotifyContext, which carries no deadline,
 // and main hands it to database.Migrate(ctx) with none added. Migrate and migrate (store.go) add
 // none. The one context.WithTimeout in store.go, closeBounded's, bounds only the close of a
-// connection. pgmigrate's run deadline falls at LockTimeoutRetryBudget (3 min), past the drop's
-// 120 s, and its other bounds cover only a diagnosis of the holders after a lock timeout
+// connection. pgmigrate's cut of the drop's first attempt falls LockTimeoutRetryBudget (3 min)
+// after it began, past the drop's 120 s, since no attempt before it timed out to spend the
+// budget, and its other bounds cover only a diagnosis of the holders after a lock timeout
 // (diagnoseHolders) and its cleanup, the lock watch's cancel reading and close, and the restore of
 // a non-transactional migration's session settings, which the drop, a transactional migration,
 // does not run.

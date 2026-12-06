@@ -85,8 +85,8 @@ func (l Locking) censusSettings() []setting {
 }
 
 // The SQLSTATEs the census tells apart, beside lock.go's lockNotAvailable. The lock watch tells
-// queryCanceled apart too: its own cancel of a wait past the run's deadline ends a statement with
-// it, as a statement_timeout does (watchExec).
+// queryCanceled apart too: its own cancel of a wait past its attempt's cut (budgetCut) ends a
+// statement with it, as a statement_timeout does (watchExec).
 const (
 	undefinedTable  = "42P01"
 	undefinedColumn = "42703"
