@@ -2059,8 +2059,10 @@ An issue that stays in `testing`, `reviewing`, `accepting`, `retro` or `merging`
 conflicts with its base is waiting on a merge forward or on nothing at all. The daemon
 reads the pull request's mergeability twice, at least a minute apart, and acts only on a conflict
 both reads report, and only when the next step needs a mergeable head. That is so in four cases.
-The issue stands in `merging`. A check the base requires has no green result on the head. The
-base requires a current branch. The daemon could not read the base's rules. In `testing` and
+The issue stands in `merging`. A check the base requires has no green result on the head once the
+head's checks end: while a check of the head runs, the daemon waits for the head's CI settlement and
+logs `workflow: a confirmed conflict needs no merge yet` with `headChecks` `running`. The base
+requires a current branch. The daemon could not read the base's rules. In `testing` and
 `reviewing` none of the last three asks a merge, so the round goes on at the conflicting head;
 after a reviewer hands off its technical review without a decision, the daemon waits until
 GitHub confirms that no check is running. Then it asks the implementer to merge if it cannot

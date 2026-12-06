@@ -152,8 +152,9 @@ type Config struct {
 	// GitHub's merge state (askMergeState, by mergeStateOwed), to read it for the pull
 	// request's head: a fact that leaves a review round waiting on GitHub's answer, which is what
 	// moves an approved issue on to its task's next step; a technical review recorded on a
-	// confirmed conflicting head; or a head move of an issue still in the workflow. The daemon
-	// answers it
+	// confirmed conflicting head; a settlement of the checks of a head whose confirmed conflict
+	// waits for them to end (conflictWaitsOnChecks); or a head move of an issue still in the
+	// workflow. The daemon answers it
 	// with a ladder of reads (workflowRuntime.queueMergeState); nil asks for none, which is the
 	// API-only daemon and a test that drives the reads itself.
 	ReadMergeState func(issue string)

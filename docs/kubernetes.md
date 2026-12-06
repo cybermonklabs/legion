@@ -3875,6 +3875,26 @@ For such an issue, have its architect move it back to `implementing`, which drop
 A roll forward reads an ask with no `sentLaunch` as told to no launch, so the ready of the asked role's next launch, and for the merger a move into `merging` at its current launch, sends it once more while it is owed, unless a row of it is still queued; the end of that row, delivered or not, then sends it to that launch if the row did not reach it.
 The statements take the rows of the project that rolls back alone (`split_part(issue, '-', 1)` is a row's project), so one project can roll back while another stays on this release.
 
+#### Rolling back the release that names the checks a merge forward waits on
+
+This release puts off an ask of `required-check-not-green` while a check of the conflicting head runs, and asks once the head's checks end, if a check the base requires then has no pass on the head (dispatch://INFRA-8195).
+It names each required check with no pass on the record's ask and on its `merge_forward` rows, under the key `checks`.
+It adds no migration: a `merge_forward` row's payload and `pull_requests.merge_forward` are JSON.
+The release before decodes a `merge_forward` row strictly (`DecodeOutboxPayload`, `DisallowUnknownFields`, in `record/outbox.go`) and refuses one that carries `checks`.
+That refusal is no permanent refusal for that kind (`permanentRefusal` in `internal/daemon/outbox.go`), so it fails the row at every attempt and retries it on its backoff until the roll forward.
+Run this with the daemon stopped, before the earlier image is pinned:
+
+```sql
+-- An ask or a hold of required-check-not-green: the names it carries, which the release before knows as no field.
+update outbox set payload = payload - 'checks'
+ where kind = 'merge_forward' and split_part(issue, '-', 1) = '<PROJECT>' and payload ? 'checks';
+```
+
+A row loses only the names: it then states the release before's sentence for `required-check-not-green`, which the release before decodes and delivers.
+`pull_requests.merge_forward` can hold the key `checks`.
+The release before decodes that column without it (`json.Unmarshal` in `record/store.go`), and its next write of the pull request's record drops it.
+The statement takes the rows of the project that rolls back alone (`split_part(issue, '-', 1)` is a row's project), so one project can roll back while another stays on this release.
+
 #### Rolling back the release whose owner's plan picks the steps
 
 This release's migration `20261117034837_issue_plans.up.sql` adds three tables, `issue_plans`, `plan_tasks` and `plan_steps`, and two columns, `phases.step_task` and `phases.step_place`.

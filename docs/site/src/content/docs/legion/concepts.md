@@ -612,12 +612,16 @@ Legion uses GitHub's own review mechanisms rather than labels:
   reads are the ones that decide anything. Two settlements of the same head that name the same
   checks tell nobody twice, and a lingering tree is told nothing at all.
 - **A head that conflicts with its base** moves no phase. GitHub computes no merge ref for such a
-  head and runs no check on it. The daemon reads the pull request's mergeability twice, at least a
-  minute apart, since a read made while GitHub is still computing can be stale. It acts only on a
-  conflict both reads report, and only when the next step needs a mergeable head. That is so in
-  four cases. The issue stands in `merging`. A check the base requires has no green result on the
-  head. The base requires a pull request to be current with it. The daemon could not read the
-  base's rules, which it reads (rulesets and branch protection) only on a conflicting read.
+  head and starts no `pull_request` run on it, but a run that started before the conflict goes on.
+  The daemon reads the pull request's mergeability twice, at least a minute apart, since a read
+  made while GitHub is still computing can be stale. It acts only on a conflict both reads report,
+  and only when the next step needs a mergeable head. That is so in four cases. The issue stands
+  in `merging`. A check the base requires has no green result on the head once the head's checks
+  end: while a check of the head still runs, the daemon waits, since a merge pushed then would
+  cancel that run, and the head's CI settlement has it read the head and decide again; its ask
+  names each required check with no pass. The base requires a pull request to be current with
+  it. The daemon could not read the base's rules, which it reads (rulesets and branch protection)
+  only on a conflicting read.
   None of the last three stops a testing or review round in progress: the daemon records the
   conflict, and the move into `testing` or `reviewing` withdraws a merge-forward request the
   implementer was sent before it. A reviewer that completes at the conflicting head with no

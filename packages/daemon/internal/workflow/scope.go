@@ -276,11 +276,39 @@ func pullRequestScopeOn(issue record.Issue, stored *record.StoredPlan, pr record
 // each handler of a fact of the pull request acts on. ok is false where the record holds no such
 // issue.
 func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (TaskScope, bool, error) {
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
+	return pullRequestIssueScope(ctx, e.store, tx, pr)
+}
+
+// StandingOfPullRequest is the issue pr is recorded for as it stands for pr's task, and the line of
+// phases that task walks (Walk.Line), as store holds them in tx: the copy of the issue and the walk
+// of the scope each handler of a fact of the pull request acts on (issueOfPullRequest), and the
+// issue itself on today's line for a run with no plan rows. ok is false where the record holds no
+// such issue. It is the one reader of them outside the engine, as LineOf is of the line of the
+// scope that stands where the issue stands: the daemon's read of a head GitHub answers
+// conflicting asks on them whether that read reads the head's checks too
+// (classify.ConflictReadsHeadChecks, the daemon's conflictReadsHeadChecks), which the decision on
+// a confirmed conflict waits on there (mergeability, dispatch://INFRA-8195 R1).
+func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (record.Issue, []phase.Phase, bool, error) {
+	s, ok, err := pullRequestIssueScope(ctx, store, tx, pr)
+	if err != nil || !ok {
+		return record.Issue{}, nil, false, err
+	}
+	return s.issue, s.walk.Line, true, nil
+}
+
+// pullRequestIssueScope is the scope of the issue pr is recorded for, read through store in tx on
+// the plan of its run at its generation (pullRequestScopeIn), the one body of issueOfPullRequest
+// and StandingOfPullRequest. ok is false where the record holds no such issue.
+func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (TaskScope, bool, error) {
+	issue, err := store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
 		return TaskScope{}, false, err
 	}
-	s, err := e.pullRequestScope(ctx, tx, *issue, pr)
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return noPlanScope(*issue), false, err
+	}
+	s, err := pullRequestScopeIn(*issue, stored, pr)
 	return s, err == nil, err
 }
 
