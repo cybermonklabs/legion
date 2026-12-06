@@ -178,6 +178,8 @@ The map test then holds the new head to the map applied to its merge base with `
 ## Before a move enters the queue: the priority pull requests
 
 A move M and each `priority` pull request P it would break merge in this order: P first, then M.
+The `priority` label is a convention of the manual check below, which uses it to choose each P.
+The merge window's ranking is separate: it ranks pull requests by their Dispatch issue's priority, then their board rank (`CONTRIBUTING.md`).
 `legion-carry` does not run this check, and no required check runs it; whoever enqueues M (the merger, in a Legion tree) does:
 
 1. **Would P break?**
@@ -196,7 +198,7 @@ A move M and each `priority` pull request P it would break merge in this order: 
    ```
 
    P is broken when that merge conflicts, or when its tree fails `go build ./...` of the module and `go vet` of the packages P changes (for TypeScript, the package's typecheck).
-   `.github/scripts/priority-conflicts.sh` sees only text conflicts, so it passes a P whose only overlap is a new caller of the moved package; this check catches it.
+   The merge window's `merge-window` check sees only text conflicts (`packages/envoy/README.md`, "Merge window conflict worker"), so it does not hold M for a P whose only overlap is a new caller of the moved package; this check catches it.
 
 2. **P merges** at whatever head its own review approves.
    Nothing pushes to P for the move, and P never contains M.
@@ -210,7 +212,7 @@ A move M and each `priority` pull request P it would break merge in this order: 
 
 6. **The others carry** over M after it merges, with M's map read from `main` (below), a pull request labelled `priority` later included.
 
-One race is left: a P approved after M's last check and after M's merge group passed `priority-conflicts.sh` is overtaken.
+One race is left: a P approved after M's last check can be overtaken, since the merge window judges text conflicts alone and holds no pull request already in the merge queue.
 M lands first and P carries over M with a review of its carried head; P's merge-group run builds P on `main` with M and fails until it does, so nothing broken reaches `main`.
 
 ## Carry a branch across the moves
