@@ -294,7 +294,8 @@
     "seeds": [],
     "runs": [],
     "record": {
-      "done": 2,
+      "done": 3,
+      "doneWithoutWork": 1,
       "workLeft": 1,
       "neverStarted": 2,
       "inFlight.average": 1.75,

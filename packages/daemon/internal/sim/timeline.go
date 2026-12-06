@@ -497,9 +497,11 @@ func recordedLeaves(in *window.Issue) []time.Time {
 }
 
 // recordedDone is when the record shows in's status reaching done for the last time: its last
-// leave of the workflow at done (leftDone) or its last move to done, the zero time for an issue
-// it never shows reaching done. An issue that reopens and finishes again is done when it
-// finishes, as a run of it is (run.leaveIfOver).
+// leave of the workflow at done (leftDone), its last move to done, or the last move of its
+// Dispatch status to done, which Dispatch records whether or not a daemon line shows the close;
+// the zero time for an issue it never shows reaching done. An issue that reopens and finishes
+// again is done when it finishes, as a run of it is (run.leaveIfOver). A run reads an issue it
+// runs no work of as done here too (run.timeline).
 func recordedDone(in *window.Issue) time.Time {
 	done := time.Time{}
 	for _, leave := range in.Timeline.Leaves {
@@ -510,6 +512,11 @@ func recordedDone(in *window.Issue) time.Time {
 	for _, move := range in.Timeline.Moves {
 		if move.To == string(phase.Done) && move.At.After(done) {
 			done = move.At
+		}
+	}
+	for _, status := range in.Status {
+		if status.Status == "done" && status.At.After(done) {
+			done = status.At
 		}
 	}
 	return done

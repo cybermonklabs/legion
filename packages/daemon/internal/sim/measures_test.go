@@ -420,8 +420,9 @@ func TestTheRecordOfAReopenedIssueHoldsBothOfItsStretches(t *testing.T) {
 // the first phase of each stretch of its work to the moment it leaves the workflow, and never
 // for its time in the line before that start or for an entry with no work after it. It counts
 // an issue done only where its status reaches done, a leave at backlog, triage or icebox being
-// none, and gives apart how many of the issues done did no work in the window. A wait in the
-// line after a reopen runs from the reopen to the start of the work that comes back.
+// none, whether a daemon line shows the close or Dispatch's status history alone does, and gives
+// apart how many of the issues done did no work in the window. A wait in the line after a reopen
+// runs from the reopen to the start of the work that comes back.
 func TestTheRecordCountsAnIssueInFlightFromItsFirstPhaseAndDoneOnlyAtDone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -489,6 +490,38 @@ func TestTheRecordCountsAnIssueInFlightFromItsFirstPhaseAndDoneOnlyAtDone(t *tes
 			want: map[string]float64{
 				"done": 1, "doneWithoutWork": 1, "neverStarted": 1,
 				"inFlight.hours": 0, "workLeft": 0, "waitOnlyForSlot.hours": 0,
+			},
+		},
+		{
+			// Dispatch moved the issue to backlog at 11:00 and no daemon line shows it: out of
+			// the workflow, and no done.
+			name: "an issue only Dispatch shows moving to backlog, with no work",
+			issue: func(t *testing.T) *window.Issue {
+				issue := scoredIssue(t, "ACME-1", "P2", "a", "09:00")
+				issue.Status = append(issue.Status, window.StatusAt{At: at(t, "11:00"), Status: "backlog"})
+				return issue
+			},
+			want: map[string]float64{"done": 0, "doneWithoutWork": 0, "neverStarted": 1},
+		},
+		{
+			// The issue implements from 10:00 to 11:00 and Dispatch moves it to done at 12:00,
+			// with no leave and no move to done in the daemon's lines: in flight from 10:00 to
+			// that close, two hours, and one issue done that did work.
+			name: "an issue with work whose close only Dispatch shows",
+			issue: func(t *testing.T) *window.Issue {
+				issue := scoredIssue(t, "ACME-1", "P2", "a", "09:00")
+				issue.Status = append(issue.Status, window.StatusAt{At: at(t, "12:00"), Status: "done"})
+				issue.Timeline = window.IssueTimeline{
+					Entries:  []window.Entry{{At: at(t, "09:00"), Tree: "ACME-1", Generation: 1}},
+					Slots:    []window.SlotSpan{{Start: at(t, "10:00"), End: at(t, "11:00")}},
+					Turns:    turns(t, "implementer", "10:00", "11:00"),
+					Segments: segments(t, phase.Implementing, "10:00", "11:00"),
+				}
+				return issue
+			},
+			want: map[string]float64{
+				"inFlight.hours": 2, "inFlight.max": 1, "workLeft": 0,
+				"done": 1, "doneWithoutWork": 0,
 			},
 		},
 		{
