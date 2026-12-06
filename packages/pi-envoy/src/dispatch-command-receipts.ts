@@ -55,6 +55,12 @@ type FinishedCommand =
   | (CommandAddress & { readonly state: "answered" })
   | z.infer<typeof succeededReceipt>;
 
+/** The one key of an attempt's address that `CommandOutcomes`, `NativeWriteReceipts` and the
+ *  command lock share, since each looks entries up by the others' keys. */
+export function commandAddressKey(address: CommandAddress): string {
+  return `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
+}
+
 export function commandReceipts(entries: readonly unknown[], session: string) {
   const receipts = new Map<string, CommandReceipt>();
   for (const data of customEntries(entries, COMMAND_RECEIPT_ENTRY)) {
@@ -80,15 +86,34 @@ export function commandOutcomeKnown(
   return commandFinished(command) || command?.state === "reply-pending";
 }
 
+/** Whether the receipt is a shell command's, which only its returned frame answers. */
+export function isShellReceipt(command: CommandReceipt): boolean {
+  switch (command.state) {
+    case "pending":
+      // A pending command is a slash command or a shell command.
+      return !command.body.startsWith("/");
+    case "shell-launching":
+    case "shell-started":
+    case "shell-refused":
+    case "shell-too-late":
+      return true;
+    case "reply-pending":
+    case "refuse":
+    case "spent":
+    case "answered":
+    case "succeeded":
+      return false;
+  }
+}
+
 /** The reply for an attempt whose handling ended before Dispatch stored one: the reply the command
- *  already has, or what its receipt says became of it. A finished command has none to post, and
- *  so has a pending shell command, which its returned frame still runs or refuses. */
-export function recoveredCommandReply(command: CommandReceipt): string | undefined {
+ *  already has, or what its receipt says became of it. A finished command has none to post. */
+export function recoveredCommandReply(
+  command: Exclude<CommandReceipt, { state: "pending" }>
+): string | undefined {
   switch (command.state) {
     case "reply-pending":
       return command.body;
-    case "pending":
-      return command.body.startsWith("/") ? MOVED_COMMAND_REFUSAL : undefined;
     case "refuse":
       return MOVED_COMMAND_REFUSAL;
     case "spent":
@@ -107,9 +132,6 @@ export function recoveredCommandReply(command: CommandReceipt): string | undefin
   }
 }
 
-const scopedKey = (address: CommandAddress): string =>
-  `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
-
 interface HeldOutcome {
   readonly command: CommandReceipt;
   saved: boolean;
@@ -127,12 +149,12 @@ export class CommandOutcomes {
   ) {}
 
   get(address: CommandAddress): CommandReceipt | undefined {
-    return this.outcomes.get(scopedKey(address))?.command;
+    return this.outcomes.get(commandAddressKey(address))?.command;
   }
 
   /** Records and saves `command`; false, recording nothing, once its attempt has finished. */
   complete(command: CommandReceipt): boolean {
-    const key = scopedKey(command);
+    const key = commandAddressKey(command);
     // A late host answer must not overwrite an already restored terminal outcome.
     if (commandFinished(this.outcomes.get(key)?.command)) return false;
     const outcome: HeldOutcome = { command, saved: false };
@@ -143,7 +165,7 @@ export class CommandOutcomes {
 
   /** Whether the attempt has no outcome left to save. */
   saved(address: CommandAddress): boolean {
-    return this.outcomes.get(scopedKey(address))?.saved ?? true;
+    return this.outcomes.get(commandAddressKey(address))?.saved ?? true;
   }
 
   /** Saves again each outcome whose save failed. */

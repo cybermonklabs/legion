@@ -18,7 +18,7 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn";
 import { z } from "zod";
 import { customEntries } from "./custom-entries";
-import type { CommandAddress } from "./dispatch-command-receipts";
+import { type CommandAddress, commandAddressKey } from "./dispatch-command-receipts";
 
 export const NATIVE_WRITE_RECEIPT_ENTRY = "envoy-dispatch-native-write-receipt";
 const CONFIRMATION_CONCURRENCY = 4;
@@ -39,8 +39,6 @@ interface Receipt {
   // before its message tag can be used; a handled card is never positive receipt evidence.
   recoverNative: boolean;
 }
-const scopedKey = (address: CommandAddress): string =>
-  `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
 
 /** Owns receipt persistence, exact attempt bindings and the bounded confirmation queue. */
 export class NativeWriteReceipts {
@@ -71,7 +69,7 @@ export class NativeWriteReceipts {
   }
 
   private entry(address: CommandAddress): Receipt {
-    const key = scopedKey(address);
+    const key = commandAddressKey(address);
     let receipt = this.receipts.get(key);
     if (receipt === undefined) {
       receipt = {
@@ -134,7 +132,7 @@ export class NativeWriteReceipts {
       try {
         const saved = recordSchema.parse(JSON.parse(readFileSync(this.file(address), "utf8")));
         if (
-          scopedKey(saved) === scopedKey(address) &&
+          commandAddressKey(saved) === commandAddressKey(address) &&
           (record === undefined || receiptRank[saved.state] > receiptRank[record.state])
         ) {
           record = saved;
@@ -157,7 +155,7 @@ export class NativeWriteReceipts {
     );
     for (const { messageId, attempt } of writtenUserTurnAttempts([...custom, ...live])) {
       const receipt = this.receipts.get(
-        scopedKey({ session_id: session, message_id: messageId, attempt })
+        commandAddressKey({ session_id: session, message_id: messageId, attempt })
       );
       if (receipt?.state === "accepted" && this.nativeAttempt(session, messageId) === receipt) {
         this.seen(receipt.address);
@@ -180,7 +178,7 @@ export class NativeWriteReceipts {
   }
 
   recoverable(address: CommandAddress): boolean {
-    const receipt = this.receipts.get(scopedKey(address));
+    const receipt = this.receipts.get(commandAddressKey(address));
     return (
       receipt !== undefined &&
       receipt.state !== "card" &&
@@ -246,12 +244,12 @@ export class NativeWriteReceipts {
   }
 
   awaitsNative(address: CommandAddress): boolean {
-    const state = this.receipts.get(scopedKey(address))?.state;
+    const state = this.receipts.get(commandAddressKey(address))?.state;
     return state === "accepted" || state === "written";
   }
 
   written(address: CommandAddress): boolean {
-    return this.receipts.get(scopedKey(address))?.state === "written";
+    return this.receipts.get(commandAddressKey(address))?.state === "written";
   }
 
   seen(address: CommandAddress): void {

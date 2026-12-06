@@ -258,9 +258,11 @@ import {
   type CommandAddress,
   CommandOutcomes,
   type CommandReceipt,
+  commandAddressKey,
   commandFinished,
   commandOutcomeKnown,
   commandReceipts,
+  isShellReceipt,
   readLateCommandReceipt,
   recordLateCommandReceipt,
   recoveredCommandReply,
@@ -2012,10 +2014,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // The commands this process runs or answers now: recovery posts no reply of its own for one,
   // and a returned frame of one that is spent is taken.
   const ownedCommands = new Set<string>();
-  const commandAnswerKey = (address: CommandAddress): string =>
-    `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
   const answerCommand = (address: CommandAddress, post: () => Promise<void>): Promise<true> => {
-    const key = commandAnswerKey(address);
+    const key = commandAddressKey(address);
     const existing = answeringCommands.get(key);
     if (existing !== undefined) return existing;
     const { promise, resolve, reject } = Promise.withResolvers<true>();
@@ -2106,7 +2106,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     if (shuttingDown) return;
-    const scoped = commandAnswerKey(command.receipt);
+    const scoped = commandAddressKey(command.receipt);
     const remaining = pendingShellTimeLeft(command.receipt);
     if (remaining <= 0) {
       startReturnedCommandReply(command, "shell-too-late");
@@ -2134,7 +2134,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     command: string
   ): Promise<boolean> => {
     const key = handledAttemptKey(receipt.message_id, receipt.attempt);
-    const scoped = commandAnswerKey(receipt);
+    const scoped = commandAddressKey(receipt);
     while (relayOpen(owner)) {
       const answering = answeringCommands.get(scoped);
       if (answering !== undefined) return answering;
@@ -2383,7 +2383,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             messageID: delivery.id,
           });
         })
-        .finally(() => ownedCommands.delete(commandAnswerKey(address)))
+        .finally(() => ownedCommands.delete(commandAddressKey(address)))
     );
   };
 
@@ -2552,11 +2552,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const recoverInterruptedCommands = (): void => {
     for (const recorded of dispatchCommands.values()) {
       const command = commandOutcomes.get(recorded) ?? recorded;
-      const key = commandAnswerKey(command);
+      const key = commandAddressKey(command);
       // Only its returned frame answers a shell command's receipt.
-      if (ownedCommands.has(key) || commandFinished(command) || command.state.startsWith("shell-"))
-        continue;
-      const body = recoveredCommandReply(command);
+      if (ownedCommands.has(key) || commandFinished(command) || isShellReceipt(command)) continue;
+      // A pending slash command never reached the host: it is marked spent before the handoff.
+      const body =
+        command.state === "pending" ? MOVED_COMMAND_REFUSAL : recoveredCommandReply(command);
       if (body === undefined) continue;
       ownedCommands.add(key);
       void (async () => {
@@ -2688,7 +2689,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     nativeWrites.accepted(address, accepted);
     if (accepted.receipt === "written" || accepted.receipt === "settled") return accepted;
     const kind = commandKind(turn.body);
-    if (kind !== undefined) ownedCommands.add(commandAnswerKey(address));
+    if (kind !== undefined) ownedCommands.add(commandAddressKey(address));
     if (kind === undefined) {
       if (accepted.receipt === "legacy") {
         if (relayOpen(owner))
@@ -2805,7 +2806,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           attempt: rendered.delivery.attempt,
         };
         const key = handledAttemptKey(address.message_id, address.attempt);
-        const scoped = commandAnswerKey(address);
+        const scoped = commandAddressKey(address);
         const inFlight = acceptingDispatchAttempts.get(scoped);
         if (inFlight !== undefined) await inFlight;
         if (relayOpen(owner)) {
@@ -3082,14 +3083,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           goBack();
           return;
         }
-        const answering = answeringCommands.get(commandAnswerKey(command));
+        const answering = answeringCommands.get(commandAddressKey(command));
         if (answering !== undefined) {
           finishCommand(answering);
           return;
         }
         if (
           commandFinished(command) ||
-          (command.state === "spent" && ownedCommands.has(commandAnswerKey(command)))
+          (command.state === "spent" && ownedCommands.has(commandAddressKey(command)))
         ) {
           owner.waitingHandoffs.delete(held);
           await taken();
@@ -3111,7 +3112,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const pending = owner.pendingCommands.get(commandKey);
           if (pending === undefined) {
             const answer = refuseCommand(direct, command, "shell-too-late");
-            cancelReturnedShell(commandAnswerKey(command));
+            cancelReturnedShell(commandAddressKey(command));
             finishCommand(answer);
             return;
           }

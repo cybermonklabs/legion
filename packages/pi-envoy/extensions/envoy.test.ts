@@ -16735,6 +16735,38 @@ console.log(JSON.stringify(args));
       expect(inputs).toEqual([]);
     });
 
+    test("a resumed Pi pending slash command posts the moved refusal without running it", async () => {
+      const { replied, replies, inputs } = await bootDirectSession("resume-pending-slash-command", {
+        entries: [
+          {
+            type: "custom",
+            customType: COMMAND_RECEIPT_ENTRY,
+            data: {
+              session_id: "ses_delivery",
+              message_id: DIRECT_MESSAGE_ID,
+              attempt: 1,
+              state: "pending",
+              body: "/example",
+              confirmed_at_ms: Date.now(),
+              mode: "steer",
+            },
+          },
+        ],
+        sendUserInput: async () => {
+          throw new Error("the restored pending command ran");
+        },
+      });
+      await replied(1);
+      expect(replies.map(({ body }) => body)).toEqual([
+        {
+          actor: { kind: "session", id: "ses_delivery" },
+          attempt: 1,
+          body: "The message was not sent: this session closed before the command ran.",
+        },
+      ]);
+      expect(inputs).toEqual([]);
+    });
+
     test("recovers a genuinely interrupted slash handoff even with a native tagged row", async () => {
       const body = "/force:read example";
       const restored = await bootDirectSession("interrupted-slash-native-row", {
