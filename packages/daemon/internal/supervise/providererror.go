@@ -46,8 +46,10 @@ const (
 	// ends it); the session goes back to that model once it is over. Oh My Pi's router keeps that
 	// cooldown and makes that return (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
 	// So it goes on the ladder whatever its status (classifyProviderError), on the result of a
-	// prompt's turn and on the report of a turn that ran none alike, and the cause names it, so the
-	// notice at providerErrorRunTold says which refusal the run is made of.
+	// prompt's turn and on the report of a turn that ran none alike. The provider-error note in front
+	// of the re-sent prompt (ProviderErrorNote) and the notice at providerErrorRunTold name it by its
+	// code (namedCode), so the notice says which refusal the run is made of; the cause
+	// classifyProviderError gives it reaches only the log, since it fails no claim.
 	//
 	// A daemon before this one failed the claim under CauseCyberPolicy instead and held it for a
 	// decision. Migration 20261205174728_release_cyber_policy_holds released every claim so held:
@@ -57,8 +59,10 @@ const (
 	// codeCostCap is the session reaching Oh My Pi's `session.maxCost`: Oh My Pi sent no request,
 	// and every later one ends the same way until the cap is raised, which applies to the next
 	// request (cost-gate.ts there). It can clear, and a send that is refused costs nothing, so it
-	// goes on the ladder; it is named as the cause (classifyProviderError), so the controller's
-	// notice says what a person has to raise.
+	// goes on the ladder. The provider-error note in front of the re-sent prompt (ProviderErrorNote)
+	// and the controller's notice name it by its code (namedCode), so the notice says what a person
+	// has to raise; the cause classifyProviderError gives it reaches only the log, since it fails
+	// no claim.
 	codeCostCap = "cost_cap"
 	// codeNoRoute is Oh My Pi's route stop for a turn that no model the session may use can serve,
 	// with none of them cooling: each is above the session's effort cap, or the turn holds it back
@@ -67,9 +71,10 @@ const (
 	// carries the code: the pinned Oh My Pi gives an extension no route stop, so pi-legion reports
 	// such a run as refused with no code (packages/pi-legion/src/turn-outcome.ts), and a turn that
 	// ran no prompt of the daemon's is named as a provider error. A usage limit or reserve clears
-	// with time, so it goes on the ladder and fails no claim; it is named as the cause
-	// (classifyProviderError), so the notice at providerErrorRunTold says that no model may serve
-	// the session.
+	// with time, so it goes on the ladder and fails no claim. The provider-error note in front of the
+	// re-sent prompt (ProviderErrorNote) and the notice at providerErrorRunTold name it by its code
+	// (namedCode), so the notice says that no model may serve the session; the cause
+	// classifyProviderError gives it reaches only the log.
 	codeNoRoute = "no_route"
 )
 

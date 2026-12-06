@@ -62,7 +62,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	l.walkSteps([]string{"implementer", "tester"})
 	tester := l.worker(claim.RoleTester)
 	opened, lookID := l.lookOpens(tester)
-	// The control: since #5975 an issue whose look is open stands in verifying, which no role
+	// The control: an issue whose look is open stands in verifying, which no role
 	// works, so the tester's completion that names no check is refused as of a phase it does not
 	// work (409 HANDOFF_NOT_CURRENT_PHASE). The report is refused, nothing of it reaches the check,
 	// and look 1 stays open at its time.

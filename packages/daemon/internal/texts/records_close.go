@@ -78,8 +78,10 @@ const (
 // (ReadError). A read whose bases name no merge commit names the merge commit (MergeCommit) and
 // each check that Dispatch said something of, with Dispatch's text (Said). A wait an earlier
 // release stored names that release's sentence of why (EarlierCause), and Cause is the word the
-// sentence opens with. ReadError, each text of Said and EarlierCause are the far side's text,
-// bounded and quoted, so no line of them leaves its field (workflow's CloseWaitStandingNotice).
+// sentence's start names, or earlier_release (UnreadEarlierRelease) where it opens with none of
+// the starts that release wrote for the five words. ReadError, each text of Said and EarlierCause
+// are the far side's text, bounded and quoted, so no line of them leaves its field (workflow's
+// CloseWaitStandingNotice).
 type WaitUnread struct {
 	Since        time.Time    `json:"since"`
 	Cause        string       `json:"cause"`

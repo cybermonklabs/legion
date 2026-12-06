@@ -145,8 +145,7 @@ type WaitSaid struct {
 
 // The sentences close-wait.md and `legion state` write of each word of an unread read, or their
 // fixed starts, which the field of the word follows (WaitUnread.Sentence). They are the sentences
-// legion-v26.106.0 and later releases of main stored in the cause (workflow's unreadCause at
-// d6514938).
+// legion-v26.106.0 and later releases of main stored in the cause.
 const (
 	unreadNoReadSentence      = "no read of the checks since the merge"
 	unreadReadFailedStart     = "the read failed: "

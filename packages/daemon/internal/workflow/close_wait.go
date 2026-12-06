@@ -222,7 +222,7 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		stored.NextChange = &change
 	}
 	if wait.Unread {
-		item := unreadCause(issue, view)
+		item := UnreadOf(view.facts.Read, view.facts.Entered, view.answer, issue.Merge.SHA)
 		item.Since = now
 		if was := old.Unread; was != nil && sameUnread(*was, item) {
 			item.Since = was.Since
@@ -271,12 +271,6 @@ func sameUnread(was, item record.WaitUnread) bool {
 	}
 	return was.Cause == item.Cause && was.ReadError == item.ReadError && was.MergeCommit == item.MergeCommit &&
 		slices.Equal(was.Said, item.Said)
-}
-
-// unreadCause is why the newest read of view does not count, as UnreadOf gives it for the issue's
-// newest merge, with no since.
-func unreadCause(issue record.Issue, view closeView) record.WaitUnread {
-	return UnreadOf(view.facts.Read, view.facts.Entered, view.answer, issue.Merge.SHA)
 }
 
 // UnreadOf is why read, the newest read of an issue's checks, does not count, with no since: one

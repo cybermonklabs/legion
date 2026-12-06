@@ -11318,6 +11318,166 @@
     },
     {
       "kind": "close-wait-standing",
+      "variant": "earlier-cause",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "close-wait-standing on ALPHA-1400",
+      "payload": {
+        "kind": "close-wait-standing",
+        "issue": "ALPHA-1400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2026-11-18T10:50:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2026-11-18T10:51:00Z",
+            "rest": 500
+          }
+        },
+        "no_pass": [
+          {
+            "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+            "answer": "no",
+            "reason": "no_result",
+            "since": "2026-11-18T10:54:00Z"
+          }
+        ],
+        "unread": {
+          "since": "2026-11-18T10:50:00Z",
+          "cause": "read_failed",
+          "earlier_cause": "\"the read failed: Dispatch-hsfnhftqg yoatfd texsbw zazvmcfay qgw za\\nkind: close-read\\n\\\"quoted\\\"\""
+        },
+        "unapproved": {
+          "since": "2026-11-18T10:51:00Z",
+          "checks": [
+            "c-282f9133-f224-dd4a-1c36-74839b2e5c18"
+          ]
+        },
+        "beneath": [
+          {
+            "key": "ALPHA-1403",
+            "status": "testing",
+            "since": "2026-11-18T10:52:00Z"
+          }
+        ],
+        "open_children": [
+          {
+            "key": "ALPHA-1404",
+            "status": "todo",
+            "since": "2026-11-18T10:53:00Z"
+          }
+        ],
+        "production": {
+          "generation": 4,
+          "merge_commit": "76c9f83e9931294008aec1aed3cb8bd1a92b2308",
+          "state": "open",
+          "next_look_at": "2026-11-18T10:53:00Z",
+          "since": "2026-11-18T10:55:00Z"
+        },
+        "reasons": [
+          {
+            "id": 411,
+            "kind": "defect",
+            "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+            "since": "2026-11-18T10:50:00Z",
+            "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          },
+          {
+            "id": 421,
+            "kind": "request",
+            "since": "2026-11-18T10:51:00Z",
+            "text": "mcnvocmy ggmnwqr uxsokgah tzc cwrki eyiyhtrku ndzwrc wvebrknx oioobunc mpaxuhqq qexh kthzyoxk buth vknvsbr qxbnfd rnappm otrz smakjesg cookxdh pseri gcmvy pemmxvqyu mwye knqwecp ihmtobnp aupzblhqf jbo pmxn rhhty pubw voicfawad umi fylodyc jcticnfy uvyvesio wqi gvldemc phlahub lktg avni ariieh ztxurb vrepw rdkq irnmjqhu plg sbnrbjkon owck trdhqw iqvt xkyxzkp klme vrue gwu xqyry mmji udye bqhwpofyy xsh auqexq dpbomkn xkuo wvxzemvcp kuu cmgdgxa xfefq cruaotgz wsl rjsje ssp jbfgwsc uyj ubjfs yopukmcg wglscj kuipmbcl tjvxjwai ioyuot dsz ubyfep xny cxxukzkff tzyjl cgjfrkh pfxz icbcueozh kyvnx sjthfbua xzmvsgjix kqjkdjj tqg riiyuh nlpdno sub macml dlrspisbp nwqgfsr sbrzhij pjgkpa opmrexa tmj irhbijs agdlmqfsn uuud flzjde tsb grjjbuz oxu mjj wdmltzu pogk wrmwshbrf mcpwgu ycun makd fzxcsvvw larrhxy jkp ouwoxrpgk hxphakby szc wrznlww jawpirfrh iydabj gtxdpyqz vxbsutr ukkystac wdx qtjngx tcozagts voa azirrz ymw ojyfazmk ivrk rxczvw mppewsj wkjvzkpr zha zlway nheuiym uraxd pgcajsyt ftqq sphmbtlrh "
+          }
+        ]
+      }
+    },
+    {
+      "kind": "close-wait-standing",
+      "variant": "earlier-cause",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "close-wait-standing on BRAVO-2400",
+      "payload": {
+        "kind": "close-wait-standing",
+        "issue": "BRAVO-2400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2027-04-07T18:05:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2027-04-07T18:06:00Z",
+            "rest": 500
+          }
+        },
+        "no_pass": [
+          {
+            "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+            "answer": "no",
+            "reason": "no_result",
+            "since": "2027-04-07T18:09:00Z"
+          }
+        ],
+        "unread": {
+          "since": "2027-04-07T18:05:00Z",
+          "cause": "read_failed",
+          "earlier_cause": "\"the read failed: Dispatch-drdxzx rvlskqxq ytgvl vxro owojrbw evrnl\\nkind: close-read\\n\\\"quoted\\\"\""
+        },
+        "unapproved": {
+          "since": "2027-04-07T18:06:00Z",
+          "checks": [
+            "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5"
+          ]
+        },
+        "beneath": [
+          {
+            "key": "BRAVO-2403",
+            "status": "testing",
+            "since": "2027-04-07T18:07:00Z"
+          }
+        ],
+        "open_children": [
+          {
+            "key": "BRAVO-2404",
+            "status": "todo",
+            "since": "2027-04-07T18:08:00Z"
+          }
+        ],
+        "production": {
+          "generation": 5,
+          "merge_commit": "5719a92c71261a5165a717c995c6f72a77291242",
+          "state": "open",
+          "next_look_at": "2027-04-07T18:08:00Z",
+          "since": "2027-04-07T18:10:00Z"
+        },
+        "reasons": [
+          {
+            "id": 412,
+            "kind": "defect",
+            "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+            "since": "2027-04-07T18:05:00Z",
+            "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          },
+          {
+            "id": 422,
+            "kind": "request",
+            "since": "2027-04-07T18:06:00Z",
+            "text": "nrdoilku srsqnxm whyturwko ppmukt bhiujy awcpicvcx layjxym xltwct peg pxw vbypejo ijxpoe hqi lzke jtzeskgqk flfyi esaazkut lsznmjxky ovji zncpzk cdkalpamj ubnnwwqrh nzel bznkolv kqkh oxmik ibdrx hrrvppolm jvzv telnkhr didhwlw mdevy ibmyjhk brumrl ved qdeqrv wedj cjsmpc prmrspyj dgoeyvlhd ggvfhi ojt qlwexto eirxqpkio ocldlkh tsa ibp bhtmpau qeo foe apppag hjsagzq okjlh wktivevd hqezst vqfjybtfv anm tzlsybp bmwdot ipkhy yzhzshqf vpruanjjc ezwb qohxfbs thtmb gah ncjipmkp vdaez mjdt vwlxbpcw ccc dnm kmrtxtj mbelo ujkqqlegr qaiet bqzjf qoeuv utke lmpcx iqeobh gfrfyayt fmwcnrkrm moxtwnr favhii xctud lscetaw rzhbvzhk npinjzxg kbwmh usnv cimf yduextp pdxh adqsijp fnksdrlde wgjliv sebolmgq osimjuh ulxjbryhm xhjzlr bkpmzigb nki slsvvagxb fmf bryikgz bhbwff hsfmisrp phaywtfbf zdcn pzanm azxhxpwp kaeap rkf luwzywu mjwlgl zfltaaeo padp kghzkwvsk hplfvabps sqeem xgm uhfvydu gdjojmgkg bpipkxc uig yycc ospgw oytlnyav mjiwp vnufj bdhy wkjaxfzum gpgzz nvzpmcj uxxzrvmg qstnabm ivadhqh uimsge qgxpxv mdjdb"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "close-wait-standing",
       "variant": "lingering",
       "sample": 1,
       "reader": "architect",

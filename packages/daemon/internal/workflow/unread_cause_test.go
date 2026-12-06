@@ -30,10 +30,9 @@ const (
 )
 
 // unreadOfView is why the read of an issue merged at unreadMerge does not count, as the stored wait
-// keeps it (unreadCause): read is the newest read, answer its answer where it decodes.
+// keeps it (UnreadOf, as waitOf calls it): read is the newest read, answer its answer where it decodes.
 func unreadOfView(read *record.CheckRead, answer *record.CheckReadAnswer) record.WaitUnread {
-	issue := record.Issue{Key: "LEGION-208", Merge: record.Merge{SHA: unreadMerge}}
-	return unreadCause(issue, closeView{facts: record.CloseFacts{Read: read, Entered: unreadEntered}, answer: answer})
+	return UnreadOf(read, unreadEntered, answer, unreadMerge)
 }
 
 // unreadWords is every word a read that does not count is written with.

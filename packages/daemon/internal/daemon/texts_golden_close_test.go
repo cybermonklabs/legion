@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"time"
@@ -135,7 +136,11 @@ func (b *goldenBuild) closeKinds(r goldenRendering) {
 // workflow builds it (workflow.UnreadOf), a cause of each variant: a read whose bases name no merge
 // commit, with what Dispatch said of two checks, one of whose texts holds a new line and a quote
 // (open); a failed read, whose error holds both (closed); and no read since the merge (lingering).
-// The notice quotes the far side's texts, so their new lines and quotes stay inside their fields.
+// The fourth variant (earlier-cause) holds that failed read as an earlier release stored it, its
+// sentence in the cause, read back as every reader of a stored wait decodes it (record.WaitUnread's
+// UnmarshalJSON): the word the sentence's start names in the cause, and the sentence whole in
+// earlier_cause. The notice quotes the far side's texts, so their new lines and quotes stay inside
+// their fields.
 func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reasons []record.Defect, check, commit string) {
 	defect, request := reasons[0], reasons[1]
 	cut, rest := texts.Bound(request.Text, texts.EachOfSeveral)
@@ -145,13 +150,24 @@ func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reaso
 	failure := "Dispatch-" + r.words("close/read-error", 40) + "\nkind: close-read\n\"quoted\""
 	answer := &record.CheckReadAnswer{Results: dispatch.IssueResults{Checks: []dispatch.CheckBlock{
 		{BlockID: saidChecks[0], ComparedNothing: saidTexts[0]}, {BlockID: check}, {BlockID: saidChecks[1], ComparedNothing: saidTexts[1]}}}}
-	unreads := map[string]record.WaitUnread{
-		"open":      workflow.UnreadOf(&record.CheckRead{ReadAt: readAt, Answer: []byte(`{}`)}, entered, answer, commit),
-		"closed":    workflow.UnreadOf(&record.CheckRead{ReadAt: readAt, Failure: failure}, entered, nil, commit),
-		"lingering": workflow.UnreadOf(nil, entered, nil, commit),
+	earlier := "the read failed: " + failure
+	legacy, err := json.Marshal(record.WaitUnread{Cause: earlier})
+	if err != nil {
+		b.t.Fatalf("encode an earlier release's unread read: %v", err)
 	}
-	causes := map[string]string{"open": texts.UnreadNoBasis, "closed": texts.UnreadReadFailed, "lingering": texts.UnreadNoRead}
-	for _, variant := range []string{"open", "closed", "lingering"} {
+	var earlierRead record.WaitUnread
+	if err := json.Unmarshal(legacy, &earlierRead); err != nil {
+		b.t.Fatalf("read an earlier release's unread read back: %v", err)
+	}
+	unreads := map[string]record.WaitUnread{
+		"open":          workflow.UnreadOf(&record.CheckRead{ReadAt: readAt, Answer: []byte(`{}`)}, entered, answer, commit),
+		"closed":        workflow.UnreadOf(&record.CheckRead{ReadAt: readAt, Failure: failure}, entered, nil, commit),
+		"lingering":     workflow.UnreadOf(nil, entered, nil, commit),
+		"earlier-cause": earlierRead,
+	}
+	causes := map[string]string{"open": texts.UnreadNoBasis, "closed": texts.UnreadReadFailed, "lingering": texts.UnreadNoRead,
+		"earlier-cause": texts.UnreadReadFailed}
+	for _, variant := range []string{"open", "closed", "lingering", "earlier-cause"} {
 		next := r.at(83)
 		unread := unreads[variant]
 		unread.Since = r.at(80)
@@ -187,6 +203,8 @@ func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reaso
 			}
 		case "closed":
 			want["unread.read_error"] = strconv.Quote(failure)
+		case "earlier-cause":
+			want["unread.earlier_cause"] = strconv.Quote(earlier)
 		}
 		if variant == "closed" {
 			stored.Production.State, stored.Production.Outcome, stored.Production.NextLookAt = "not_run", record.CheckNotRun, nil

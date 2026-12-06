@@ -664,8 +664,9 @@ a 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status f
 too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like
 any other and the `provider-errors` notice at six (below) is what tells a person. A session that
 reached Oh My Pi's cost cap (`session.maxCost`; Oh My Pi gives the result the code `cost_cap` and
-sends no request) climbs the ladder too: the re-sent prompt and the notice name the cost cap, and
-the next send after a person raises the cap goes through. A turn that no model the session may
+sends no request) climbs the ladder too, and the `provider-error-note` in front of the re-sent
+prompt and the notice both carry `code: cost_cap`; the next send after a person raises the cap
+goes through. A turn that no model the session may
 use can serve (Oh My Pi's router gives the result the code `no_route` and sends no request: each
 model of the chain is above the effort cap or held back by spent usage or a usage reserve) climbs
 the ladder too, and the `provider-error-note` in front of the re-sent prompt and the notice both
@@ -698,9 +699,10 @@ cooldown runs; the first run after it ends serves on the session's own model aga
 ends that cooldown (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): no prompt
 of the daemon's, no message and no input. pi-legion keeps no cooldown and no deadline, and makes
 no return of its own. The daemon sends the task again on the ladder above, as for every error that
-clears, and the re-sent prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal
-of this session's content`. The return sends the session's history to OpenAI again, the refused
-content included, so a session OpenAI refuses again falls back again and cools again. The cyber_policy
+clears, and the `provider-error-note` in front of the re-sent prompt and the `provider-errors`
+notice both carry `code: cyber_policy`. The return sends the session's history to OpenAI
+again, the refused content included, so a session OpenAI refuses again falls back again and cools
+again. The cyber_policy
 ladder that retried the refused request four times inside the turn is removed, with its
 `LEGION_CYBER_POLICY_*` settings.
 
