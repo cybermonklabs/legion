@@ -24,7 +24,7 @@ A model comment `plan-window:N` cites line N of the window plan at version 6, th
   The manifest checks it from `boundedInit` with `depthOne`, `depthTwo` and `depthThree`, through the aliases it declares ("Every original check and where it runs").
 - `temporal_scenarios.qnt`: two four-request fixtures for the temporal co-violations of the approval-only and window-dequeues faults.
   The manifest checks the temporal properties on each fixture, from its own init and step, through the aliases it declares.
-- `faults/`: nineteen patches of the model and four `code-*.patch` of the window's production code, which the manifest plants as 57 faults ("Planted faults"): 53 on the model's properties, and the four code patches on the Go replays that must catch them ("Trace contract for the Go replays").
+- `faults/`: nineteen patches of the model and four `code-*.patch` of the window's production code, which the manifest plants as 73 faults ("Planted faults"): 69 on the model's properties, and the four code patches on the Go replays that must catch them ("Trace contract for the Go replays").
 - `controls/`: the eleven definition controls, each a patch of one definition of `merge_window.qnt` ("Definition controls").
 - `traces/accepted-race.itf.json`: the canonical two-transition lost-enqueue trace in Informal Trace Format (ITF), with `merge_window_full::W::state` and `transitions`. `traces/accepted-race-original.itf.json` preserves the historical JSON values, source metadata, `enterAny` actions and choices as an archival control; only its whitespace follows the repository formatter. It is not a replay input of the current schema.
 
@@ -380,55 +380,51 @@ The Go replays use `modelreplay.Quint(t).Run(t, modelreplay.RunOptions{...})` an
 
 The manifest entry `merge-window` in [`../manifest.json`](../manifest.json) has these parts:
 
-- **Properties.** 199 Quint properties and 5 Go properties.
-  - The 37 properties both depths check: the 33 original ones and the four of the queue cap and the read gap.
-    - 15 holds (the 12 original, `capRespected`, `capByRank`, `giveWayOnlyPastReadGap`), 2 violates and 9 witnesses (the 8 original and `someGaveWay`) name `stage: simulate`: the simulator decides each, on the depth's simulate entry (the sixteen fixtures at `ci`, `merge_window_full` at `deep`), and so do their planted faults. TLC never runs them on a stage entry, so no exhaustive baseline can leave a simulated fault without a result. Their exhaustive obligations run at `deep` through the aliases below, under the selectors of their original rows.
-    - The 11 temporal ones name `stage: exhaustive` and a selector on a module of `merge_window_fast.qnt`, so every depth checks them on one small instance ("The fast check at `ci`"). The `deep` depth checks the same bodies on the full environment, on the fixtures and on the scenarios through the aliases below.
+- **Properties.** 225 Quint properties and 5 Go properties.
+  - The 26 non-temporal original properties and those of the queue cap and the read gap (15 holds: the 12 original, `capRespected`, `capByRank`, `giveWayOnlyPastReadGap`; 2 violates; 9 witnesses: the 8 original and `someGaveWay`) name `depths: ["deep"]` and no stage, as `24137c8d` registered the original ones: at `deep` the simulator checks each on `merge_window_full` and TLC on `merge_window_deep`, at that depth's bounds.
+  - Their 26 `<p>AtCi` aliases in `merge_window_checks` name `stage: simulate` and `depths: ["ci"]`: the fast check's simulator decides each on the sixteen fixtures, and so its planted faults. TLC never runs them, so no exhaustive baseline can leave a simulated fault without a result.
+  - The 11 temporal ones name `stage: exhaustive` and a selector on a module of `merge_window_fast.qnt`, so every depth checks them on one small instance ("The fast check at `ci`"). The `deep` depth checks the same bodies on the full environment, on the fixtures and on the scenarios through the aliases below.
   - 162 properties that run at `deep` alone with their own selectors ("Every original check and where it runs"): the 145 that run the original check rows, and 17 new ones of the queue cap, the tail removal and the read gap: 68 TLC holds, 40 temporal holds, 7 temporal violate controls, 3 TLC violates, 8 witnesses, 34 Apalache holds and 2 Apalache violates. Each names `depths: ["deep"]`.
-- **Faults.** 57 planted faults ("Planted faults"):
-  - the 17 original faults and the three of the queue cap and the read gap (`no-cap`, `cap-lowest-first`, `early-give-way`), each on the property it names, with no `checks`. They run at both depths, so the fast check runs every one of them;
+- **Faults.** 73 planted faults ("Planted faults"):
+  - the 17 original faults and the three of the queue cap and the read gap (`no-cap`, `cap-lowest-first`, `early-give-way`), each on the property it names. The 15 of a non-temporal property run at `deep` on the original property, simulated on `merge_window_full` and by TLC on `merge_window_deep`, with the observation matrix `24137c8d` gave five of them (`unread-as-none`, `ignore-conflicts`, `no-queue-hold`, `no-order-hold`, `no-order-inheritance`); `approval-only` and `window-dequeues` run at `ci` on `holdersReadyAtCi` and `windowNeverDequeuesAtCi`, as they did there. The five of a temporal property run at both depths on the fast instances;
+  - 13, `<fault>-at-ci`, that plant the patch of each other fault of a non-temporal property on its `<p>AtCi` alias, so the fast check runs every fault of a model property;
+  - 3, `<fault>-at-deep`, that plant `shared-head-per-member` (with its matrix), `no-inheritance` and `same-stack-alias-deadlock` on `topReachesQueueDeep` at the depth's 300-second fault bound, the run `24137c8d` gave each on the full environment;
   - 23 that plant the same patches on the selector properties of the original rows (20) and of the cap-and-gap fixtures (3), at `deep`;
   - 10, `<fault>-on-fixtures`, that plant the patch of each original fault with an observation matrix on the fixtures at `deep`, and carry that matrix ("Fault co-violations: the complete historical observation matrix").
   - 4 that plant the `code-*.patch` changes of the window's production code on the Go replays, `verdictAgreesWithTheModel` and `windowSequenceAgreesWithTheModel`, at both depths.
-  A fault registered twice with one patch, on a base property and on its selector alias, is the same semantic fault checked at two scopes; "Planted faults" lists each registration and its scope, and none stands in for another.
+  A fault registered more than once with one patch, on a base property and on an alias, is the same semantic fault checked at more than one scope; "Planted faults" lists each registration and its scope, and none stands in for another.
 - **Code.** `code` is `packages/envoy/internal/dispatch/mergewindow`. `code-reconcile-returns-before-read` patches `packages/envoy/internal/dispatch/delivery/window_reconcile.go`, outside `code`: the sequence replay's Go tree holds it as a package dependency, and `../reads.txt` names it as the fault patch's path.
 - **`ci` depth, the fast check.** It alone holds a merge. CI runs it with `--enforce-limit`, one job per leg, and each leg must end within the 5-minute `limit` ("The fast check at `ci`").
   - Three legs: `search` runs `typecheck`, `simulate` and `exhaustive`, and so every fault of a Quint property; `tests` runs `typecheck` and `test`; `go` runs `typecheck` and `go-tests`, and so the four code faults.
   - `simulate` samples `merge_window_checks`, the sixteen fixtures: seed 6540, 2,000 samples of 15 steps.
-  - `exhaustive` runs TLC only on the temporal instances of `merge_window_fast.qnt`, with 1 worker and a 3 GiB heap, so a 4-core runner runs four checks at once. Each run and transpile has 240 seconds. The stage's own entry (`merge_window_fast_holder`) checks no property without a selector.
+  - `exhaustive` runs TLC only on the temporal instances of `merge_window_fast.qnt`, with 1 worker and a 3 GiB heap, so a 4-core runner runs four checks at once. Each run and transpile has 240 seconds. The stage's own entry (`merge_window_fast_holder`) checks no property without a selector, since every property without one is `deep` alone.
   - The `test` stage runs `merge_window_test.qnt` at the depth's 2,000 samples.
 - **`deep` depth, the scheduled run on `main`.** It checks every row of "Every original check and where it runs" with the bound, fairness and selectors that row was registered with.
   - `simulate` samples `merge_window_full` with 50,000 samples of 30 steps and a new seed for each run. Each simulation has 6,300 seconds: twice the 3,135 s that 50,000 samples take at the rate measured in a development pod on 2026-12-06 (2,000 samples of 30 steps of the twelve holds in 132 s, 16 samples a second), since the runner's default of 600 s is below the need. The three new holds add to each sample's cost, which no run has measured at 50,000 samples.
   - `exhaustive` runs TLC on `merge_window_deep`, the full environment, and Apalache for the Apalache rows, with 8 workers and a 16 GiB heap. The rows with selectors run on their own entries, and each Apalache row names the heap of its archived run ("Per-row bounds").
   - Each hold group has 17,200 seconds, the bound the census rows were registered with: twice the longest single-fixture safety run measured (8,600 seconds for the queued-order fixture). Each transpile has 1,800 seconds, the default those rows had. The original properties' other runs keep the depth's earlier bounds: 600 seconds for each temporal run, 60 for each violate, 240 for each witness and 300 for each fault. Every census row that had a kind's bound before names it as its own `timeout` ("Per-row bounds").
-  - The runner runs the stage one build Job per row: 112 rows of this model, by the manifest's selectors (seven hold groups and 105 rows of one property each). The 10 original violates and witnesses no longer make rows of their own on the stage's entry: they are simulated, and their exhaustive rows are their `<p>Deep` aliases, as before. The new rows are the cap-and-gap fixtures' hold group, `someGaveWayDeep`, `someGaveWayOnCapGap`, `inductiveInvariantStepRemoveTail` and `holdersInvariantStepRemoveTail`. Three rows continue from TLC's checkpoint in later Jobs, since every check of each is a TLC run: `topReachesQueueDeep` (138,600 s), `orderHolderEventuallyReleasedDeep` (97,500 s) and `staleBecomesCurrentDeep` (89,420 s).
+  - The runner runs the stage one build Job per row: 123 rows of this model, by the manifest's selectors (seven hold groups and 116 rows of one property each). The original properties' holds share the hold group of `merge_window_deep` with their `<p>Deep` aliases; their 2 violates and 9 witnesses make rows of their own on that entry, as at `24137c8d`. The new rows are the cap-and-gap fixtures' hold group, `someGaveWay`, `someGaveWayDeep`, `someGaveWayOnCapGap`, `inductiveInvariantStepRemoveTail` and `holdersInvariantStepRemoveTail`.
   - The queue cap's setting, the read gaps and the tail removal are in the full environment's step, so every row on `merge_window_deep`'s step, on `stepWithin(K)` and on `race_bounds`' steps explores a larger state space than its archived run did, and the fixtures' rows from `init` take the four new fixtures too; the stack and order rows (`stackInit`, `orderInit`) and the scenarios' rows explore what they did. Each Apalache row's start chooses the new fields of the facts and of a verdict. No registered bound was raised or lowered for that growth; the archived timings measure the smaller spaces.
 
-Three rows have no Job route, so `validate` refuses this entry at this revision. Each holds faults with observation matrices, `<fault>-on-fixtures`, whose `simulate` observations and their baselines each take a 6,300-second simulation, and a row that runs a simulation cannot continue in another Job:
-
-- `holds:merge_window_checks.qnt:merge_window_checks`, the fixtures' hold group with the seven matrix faults on its holds: 314,590 s.
-- `staleBecomesCurrentOnFixtures`, with `own-push-only-on-fixtures`: 150,600 s.
-- `topReachesQueueOnFixtures`, with `shared-head-per-member-on-fixtures`: 106,500 s.
-
-`validate` names the first: `manifest: models[2] (merge-window).depths.deep: row holds:merge_window_checks.qnt:merge_window_checks needs 314590s, with the 1800s Job setup 316390s, past the 86400s a build Job may run, and only a row whose every check is a TLC run continues in another Job: it runs simulations`.
+Seven rows pass the 86,400 s a build Job may run and continue from TLC's checkpoint in later Jobs: `staleBecomesCurrentDeep` and `orderHolderEventuallyReleasedDeep`, whose every check is a TLC run, and five that also run simulations, each of which fits one Job (6,300 s): `holds:merge_window_deep.qnt:merge_window_deep` and `topReachesQueueDeep`, with the observation matrices of the faults planted on them, and `holds:merge_window_checks.qnt:merge_window_checks`, `staleBecomesCurrentOnFixtures` and `topReachesQueueOnFixtures`, with the `<fault>-on-fixtures` matrices.
 The bounds stay as registered; no bound and no observation is cut to fit a Job ("Bounds below the archived need, for the runner coordination").
 
 ## The fast check at `ci`
 
 The `ci` depth is the check that holds a merge (the plan's decision of 2026-12-05, part 1).
 CI runs each leg as `run merge-window --depth ci --leg <leg> --enforce-limit`, a job of its own on GitHub's `ubuntu-24.04-arm` runner (4 vCPU, 16 GB), and each leg must end within the 5-minute `limit`.
-It runs every planted fault (the 17 original faults, the three of the queue cap and the read gap, and the four code faults), every witness and every Go conformance test, the types and the `quint test` cases.
+It runs every planted fault of a model property (the 17 original faults and the three of the queue cap and the read gap, each once: 15 through `approval-only`, `window-dequeues` and the 13 `<fault>-at-ci`, 5 on the temporal instances) and the four code faults, every witness and every Go conformance test, the types and the `quint test` cases.
 It is no proof: every original row runs at `deep` with its registered bound ("Every original check and where it runs").
 
 | Leg | Stages | Checks |
 | --- | --- | --- |
-| `search` | `typecheck`, `simulate`, `exhaustive` | The 15 holds, 2 violates and 9 witnesses on the sixteen fixtures by the simulator alone; the 11 temporal properties on their instances by TLC; all 20 faults of model properties: 15 by the simulator, 5 by TLC |
+| `search` | `typecheck`, `simulate`, `exhaustive` | The 26 `<p>AtCi` aliases (15 holds, 2 violates, 9 witnesses) on the sixteen fixtures by the simulator alone; the 11 temporal properties on their instances by TLC; all 20 faults of model properties: 15 by the simulator, 5 by TLC |
 | `tests` | `typecheck`, `test` | The `quint test` cases of `merge_window_test.qnt` at 2,000 samples, seed 6540 |
 | `go` | `typecheck`, `go-tests` | The five Go replays, two of them with PostgreSQL, then the four code faults, each its replay run again on a tree with the patch |
 
 **What the earlier proposal measured, and what changed.** A run of the earlier `ci` design on 2026-12-06 (4 CPUs, 16 GiB, amd64) took 667.0 s without `--enforce-limit` and stopped at the limit with it. Its exhaustive stage ran the 12 holds again in one TLC run on a three-scenario `init` of the fast module, whose module was not the simulator's; that run reached its 240 s bound (2,885 states), so each of the 12 non-temporal faults the simulator had caught also got an exhaustive row with no result (`unpatched property did not pass`), and TLC checked the 8 witnesses and 2 violates again. The temporal instances took 121.6 to 191.4 s for 2,018 states (`failedHolderInit`), and `topInit` and `orderReleaseInit` reached their bounds at 1,002 and 565 states. Each of their states pays for every head's verdict and for the enabledness of each fair action, among them `enter`, whose next state judges every head again, and the instances took the queue's free choices: a merge group's result, a landing's conflict answers from `CATALOG`, a lost event on each queue move, on four requests and eight heads. This design:
 
-- names `stage: simulate` on every non-temporal property both depths check, so the simulator alone decides them and their faults, and TLC runs none of them on a stage entry (their exhaustive rows are their `deep` aliases, unchanged);
+- checks every non-temporal property at `ci` through a `<p>AtCi` alias that names `stage: simulate`, so the simulator alone decides it and its faults, and TLC runs none of them on a stage entry; the original properties keep their `deep` checks, by both stages, as `24137c8d` registered them;
 - runs each temporal property and its faults on a module instantiated with only the requests and heads its scenarios need, with every merger's entry delivered and a queue that lands its first entry with one of the worker's answers (none), under weak fairness of the evaluator, the reconcile, each request's entry and that queue step. The properties' bodies are `merge_window`'s; the fairness conditions are the full model's in kind, written over the module's own entry and queue steps, as `merge_window_deep` writes its own over `queueResult`.
 
 A temporal property cannot be simulated (`manifest.Property.ChecksStage` keeps it out of `simulate`), so each temporal property and its faults run on one of these instances, at both depths:
@@ -442,43 +438,43 @@ A temporal property cannot be simulated (`manifest.Property.ChecksStage` keeps i
 | Fault | Named property | Form at `ci` | Time |
 | --- | --- | --- | --- |
 | `own-push-only` | `staleBecomesCurrent` | TLC on `merge_window_fast_holder` | owed |
-| `approval-only` | `holdersReady` | simulator, fixtures | 17.5 s |
-| `window-dequeues` | `windowNeverDequeues` | simulator, fixtures | 17.2 s |
-| `unread-as-none` | `entryRespectsCurrent` | simulator, fixtures | 18.5 s |
-| `ignore-conflicts` | `holdersConflict` | simulator, fixtures | 17.5 s |
-| `no-queue-hold` | `queuedConflictNeverFree` | simulator, fixtures | 14.7 s |
+| `approval-only` | `holdersReadyAtCi` | simulator, fixtures | 15.5 s |
+| `window-dequeues` | `windowNeverDequeuesAtCi` | simulator, fixtures | 15.1 s |
+| `unread-as-none-at-ci` | `entryRespectsCurrentAtCi` | simulator, fixtures | 15.5 s |
+| `ignore-conflicts-at-ci` | `holdersConflictAtCi` | simulator, fixtures | 12.7 s |
+| `no-queue-hold-at-ci` | `queuedConflictNeverFreeAtCi` | simulator, fixtures | 15.8 s |
 | `shared-head-per-member` | `topReachesQueue` | TLC on `merge_window_fast_top` (`shared-head`) | owed |
-| `top-layer-only` | `entryRespectsCurrent` | simulator, fixtures | 16.7 s |
-| `no-stacks` | `stackNeverHoldsItself` | simulator, fixtures | 28.8 s |
-| `per-layer-rank` | `holdersHigher` | simulator, fixtures | 28.4 s |
+| `top-layer-only-at-ci` | `entryRespectsCurrentAtCi` | simulator, fixtures | 16.0 s |
+| `no-stacks-at-ci` | `stackNeverHoldsItselfAtCi` | simulator, fixtures | 13.2 s |
+| `per-layer-rank-at-ci` | `holdersHigherAtCi` | simulator, fixtures | 14.6 s |
 | `no-inheritance` | `topReachesQueue` | TLC on `merge_window_fast_top` (`stack-rank`) | owed |
-| `same-stack-alias` | `stackNeverHoldsItself` | simulator, fixtures | 23.0 s |
+| `same-stack-alias-at-ci` | `stackNeverHoldsItselfAtCi` | simulator, fixtures | 13.8 s |
 | `same-stack-alias-deadlock` | `topReachesQueue` | TLC on `merge_window_fast_top` (`shared-layer`) | owed |
-| `no-order-hold` | `orderEntrySafe` | simulator, fixtures | 20.6 s |
-| `no-order-inheritance` | `orderConflictAcyclic` | simulator, fixtures | 19.0 s |
-| `order-after-entry` | `queuedWorkPreserved` | simulator, fixtures | 18.9 s |
+| `no-order-hold-at-ci` | `orderEntrySafeAtCi` | simulator, fixtures | 14.5 s |
+| `no-order-inheritance-at-ci` | `orderConflictAcyclicAtCi` | simulator, fixtures | 13.3 s |
+| `order-after-entry-at-ci` | `queuedWorkPreservedAtCi` | simulator, fixtures | 15.9 s |
 | `no-order-release` | `orderHolderEventuallyReleased` | TLC on `merge_window_fast_order` | owed |
-| `no-cap` | `capRespected` | simulator, fixtures (`cap-full`) | 17.1 s |
-| `cap-lowest-first` | `capByRank` | simulator, fixtures (`cap-rank`) | 17.1 s |
-| `early-give-way` | `giveWayOnlyPastReadGap` | simulator, fixtures (`give-way`) | 12.3 s |
+| `no-cap-at-ci` | `capRespectedAtCi` | simulator, fixtures (`cap-full`) | 24.3 s |
+| `cap-lowest-first-at-ci` | `capByRankAtCi` | simulator, fixtures (`cap-rank`) | 23.7 s |
+| `early-give-way-at-ci` | `giveWayOnlyPastReadGapAtCi` | simulator, fixtures (`give-way`) | 16.3 s |
 | `code-board-rank-across-projects` | `verdictAgreesWithTheModel` | `go-tests`: `TestVerdictAgreesWithTheModel` on the patched tree | about 191 s, estimated |
 | `code-approval-alone` | `verdictAgreesWithTheModel` | the same | about 191 s, estimated |
 | `code-reconcile-returns-before-read` | `windowSequenceAgreesWithTheModel` | `go-tests`: `TestWindowSequenceAgreesWithTheModel` on the patched tree | about 119 s, estimated |
 | `code-window-dequeues` | `windowSequenceAgreesWithTheModel` | the same | about 119 s, estimated |
 
-The simulator times are this revision's, from `run merge-window --depth ci --stage simulate --jobs 2` on 2026-12-06 in a development pod (2 CPUs), each the whole check, about 10 s of which is Quint's start: the holds gave no violation in 89.1 s, every witness was observed in 36.3 s, `noRace` and `noRaceInTwoTransitions` were violated in 12.4 s and 14.3 s, and each fault above was caught; the simulate stage took 89.3 s and the faults 151.2 s, 240.4 s in all at 2 slots. The run's validator was a scratch copy that lists the three deep rows without a Job route instead of refusing them ("Results at this revision").
-The `tests` leg's `test` stage took 69.6 s and its types 16.1 s (8.2 s and 7.9 s for the two files), 85.7 s in all, at the revision before the queue cap and the read gap; this revision's run is under "Results at this revision".
+The simulator times are this revision's, from `run merge-window --depth ci --stage simulate --jobs 2` on 2026-12-06 in a development pod (2 CPUs), each the whole check, about 10 s of which is Quint's start: the 15 holds gave no violation in 92.7 s, every witness was observed in 35.0 s, `noRaceAtCi` and `noRaceInTwoTransitionsAtCi` were violated in 17.2 s and 18.3 s, and each fault above was caught; the simulate stage took 92.9 s and the faults 126.4 s, 219.3 s in all at 2 slots ("Results at this revision").
+The `tests` leg's `test` stage took 94.8 s and its types 30.3 s (16.0 s and 14.3 s for the two files) at this revision, in the same pod.
 The Go replays took 191 s (`TestVerdictAgreesWithTheModel`), 119 s (`TestWindowSequenceAgreesWithTheModel`), 36 s (`TestCapturedTraceIsAcceptedByTheModel`) and 72 s and 123 s (the two samplers) in a pod at an earlier revision.
 A code fault reruns its replay on a patched tree, and a Go fault starts only once the `go-tests` stage has ended ([Planted faults](../README.md#planted-faults)), so the `go` leg runs in three steps. With `--jobs 4` on the 4-vCPU runner: the types, 16 s; the five replays side by side on four slots, as long as the longest, 191 s (the other slots take 123 s, 119 s and 72 + 36 s); then the four code faults side by side, 191 s for the two verdict reruns, if a caught fault takes as long as its replay.
 That is an estimated 398 s, without the Go build of each tree, so the `go` leg does not fit its 5 minutes: it is about 100 s over, and the second step alone is over 3 minutes. A fault whose replay stops at its first disagreement takes less, which no run has measured yet. Until the Go replays read the record shapes of the queue cap and the read gap, they refuse the model's traces ("Trace contract for the Go replays").
-No TLC run of these instances exists yet, so the `search` leg's time is owed. Its exhaustive stage holds three unpatched transpiles and five patched ones, one for each temporal fault, and 16 TLC runs (5 holds, 6 controls, 5 faults), beside the simulator's 89 s hold run and 15 fault runs on the same four slots.
+No TLC run of these instances exists yet, so the `search` leg's time is owed. Its exhaustive stage holds three unpatched transpiles and five patched ones, one for each temporal fault, and 16 TLC runs (5 holds, 6 controls, 5 faults), beside the simulator's 93 s hold run and 15 fault runs on the same four slots.
 
 ## Every original check and where it runs
 
 The recovered model ran 72 check rows through private shell runners, 19 of them with a planted fault (`runs/checks/*.txt` at source commit `4ed2b8c74e5`, which this directory no longer carries).
 The manifest entry registers every row at the `deep` depth, the scheduled run off the merge path, with the bound, fairness and state space of its registration ("How the shared runner runs this model").
 A property's `quint` object names the main file, module, init, step, backend and Apalache step bound of its original row ([the manifest's fields](../README.md#manifest)), and its `stage` is `exhaustive`, the one stage that takes these selectors.
-Each selector property names `depths: ["deep"]`. The fast check at `ci` runs none of them; it checks the original properties on its own instances ("The fast check at `ci`").
+Each selector property names `depths: ["deep"]`. The fast check at `ci` runs none of them; it checks the original properties on its own instances, the non-temporal ones through their `<p>AtCi` aliases ("The fast check at `ci`").
 Property names are unique across the model, so a predicate that runs again under another selector runs as a model-local alias: a definition equal to the one it names, declared in the module its row runs in.
 No alias changes a predicate.
 A fault row with a selector is a fault on the alias that carries that selector, and that alias, unpatched, is the fault's baseline.
@@ -592,7 +588,16 @@ The property lists of six rows also owe each property added since they were writ
 
 - The ten original faults with an observation matrix ran it on the twelve fixtures, at the default fault bound of 1,800 seconds. At `deep` each runs there as `<fault>-on-fixtures`, a fault on `<p>OnFixtures` with that matrix and that bound ("Planted faults").
 
-**Every census row keeps its target.** This revision changes no registered census row: each of the 72 rows above maps to the same property, selector and bound as before, and the shared target of `stack-native.txt:2` and `:9` is unchanged. The original properties both depths check now name `stage: simulate`, so at `deep` the simulator alone checks them on `merge_window_full`. **Open: this drops deep TLC runs that `24137c8d` registered outside the census**, where these properties had no stage and `deep` also ran them by TLC on `merge_window_deep` at the depth's bounds. The holds lose nothing, since `<p>Deep` checks them in the same TLC run, and `noRaceDeep` and `noRaceInTwoTransitionsDeep` have larger bounds than the 60-second violate bound. Not kept: the 240-second TLC runs of `someStackLanded`, `someStackHeld`, `someOrderHeld` and `someOrderReleased`, which have no `<p>Deep` row; the same runs of `someEntered`, `someHeld` and `someLanded`, whose `<p>Deep` rows have smaller bounds (120 s, 140 s, 170 s); and the 300-second TLC attempt of each original fault of a non-temporal property, on `merge_window_deep`, except `approval-only` and `window-dequeues`, which ran at `ci` alone there. The planned repair restores each of them exactly: the original properties go back to no stage with `depths: ["deep"]`, and `ci` samples `<p>AtCi` aliases in `merge_window_checks`, with each fault planted again on its alias as `<fault>-at-ci`.
+**Every census row keeps its target.** This revision changes no registered census row: each of the 72 rows above maps to the same property, selector and bound as before, and the shared target of `stack-native.txt:2` and `:9` is unchanged.
+
+**Every deep check of `24137c8d` keeps its selector and bound.** Beside the census rows, `24137c8d` checked the original properties without a stage at `deep`, by the simulator on `merge_window_full` and by TLC on `merge_window_deep`, with their faults, at the depth's bounds. Each of those 81 checks runs at `deep` in this revision, by its name or by an alias of the same definition, in the same stage, on the same main file, module, init and step, with no smaller bound, heap or worker count:
+
+- The 12 original non-temporal holds, 2 violates and 8 witnesses keep their names and no stage, with `depths: ["deep"]`, and the three holds of the queue cap and the read gap and `someGaveWay` are registered the same way. Their simulations keep 50,000 samples of 30 steps, now with 6,300 s each; their holds share the depth's hold group, now 17,200 s; the violates keep 60 s and the witnesses 240 s.
+- The three temporal holds and six temporal violates that `24137c8d` checked at `deep` on `merge_window_deep` at the depth's 600-second temporal bound run there as their `<p>Deep` census aliases, with that bound or a larger one (600 s to 81,000 s).
+- The 10 original faults of a non-temporal property that ran there keep their names on the original properties, both stages, the 300-second fault bound and the matrices of five of them, and the three of the queue cap and the read gap run the same way; `shared-head-per-member`, `no-inheritance` and `same-stack-alias-deadlock`, whose property `topReachesQueue` now names a fast instance, run on `topReachesQueueDeep` as `<fault>-at-deep` at 300 s, with `shared-head-per-member`'s matrix.
+- The four code faults and the five Go replays are as they were.
+
+The fast check reaches these properties through their `<p>AtCi` aliases instead ("The fast check at `ci`").
 
 **New obligations of the queue cap, the tail removal and the read gap**, each at `deep`:
 
@@ -710,8 +715,8 @@ Each model patch in `faults/`, every one but the four `code-*.patch` of the Go r
 | `cap-lowest-first` | `capLowestFirst` | `capByRank` | Free places go to the lowest effective rank first, so a lower-ranked request is freed while a higher-ranked one that every other rule frees waits without a place |
 | `early-give-way` | `earlyGiveWay` | `giveWayOnlyPastReadGap` | The window gives way at the read bound, before the gap has passed: the timing control of the give-way witness |
 
-Each original fault names the property the model's spec gives it (R4 for the first six, and for the three of the queue cap and the read gap) and runs at both depths, with no `checks`.
-At `ci` it runs on the fast check's instances ("The fast check at `ci`"). At `deep` a fault on a non-temporal property runs on that depth's simulate entry, the simulator on `merge_window_full`, since its property names `stage: simulate`, and a fault on a temporal property on the same fast instance as at `ci`. Its TLC detections at `deep` are the selector registrations below.
+Each original fault names the property the model's spec gives it (R4 for the first six, and for the three of the queue cap and the read gap).
+A fault of a non-temporal property runs at `deep` on the original property, as at `24137c8d`: the simulator on `merge_window_full` and TLC on `merge_window_deep` at the depth's 300-second fault bound, with the observation matrix `24137c8d` gave `unread-as-none`, `ignore-conflicts`, `no-queue-hold`, `no-order-hold` and `no-order-inheritance`. At `ci` the same patch runs on the property's `<p>AtCi` alias, as `<fault>-at-ci`; `approval-only` and `window-dequeues` keep the `ci`-only registrations they had there, on `holdersReadyAtCi` and `windowNeverDequeuesAtCi`, and run at `deep` through their selector registrations below. A fault of a temporal property runs at both depths on its fast instance ("The fast check at `ci`").
 Each of the three new faults violates its property on the old rule's own terms: `no-cap` is the rule before R26; `cap-lowest-first` and `early-give-way` change one comparison of the rule. `capFullTest`, `capByRankTest` and `giveWayAfterGapTest` failed on the evaluator before it applied the cap and the give-way ("Results at this revision").
 
 The four `code-*.patch` change the window's production code, not the model. Each is a fault of the Go replay that must catch it, at both depths, and the runner runs it in `go-tests`, the replay again on a tree with the patch:
@@ -747,14 +752,17 @@ The manifest also plants each patch on the selector property of every original r
 | `order-after-entry-on-orders` | `order-after-entry` | `queuedWorkPreservedOnOrders` | `order.txt:8` |
 | `no-order-release-on-orders` | `no-order-release` | `orderHolderEventuallyReleasedOnOrders` | `order.txt:9` |
 | `no-order-release-deep` | `no-order-release` | `orderHolderEventuallyReleasedDeep` | none: the `deep` depth's earlier full-environment run of `no-order-release` |
+| `shared-head-per-member-at-deep`, `no-inheritance-at-deep`, `same-stack-alias-deadlock-at-deep` | `shared-head-per-member`, `no-inheritance`, `same-stack-alias` | `topReachesQueueDeep` | none: the run `24137c8d` gave `shared-head-per-member` (with its matrix), `no-inheritance` and `same-stack-alias-deadlock` on `topReachesQueue` at `deep`, TLC on `merge_window_deep` at 300 s |
 | `<fault>-on-fixtures`, for the ten faults of the observation matrix | that fault's | `<p>OnFixtures` of the property the fault names | none: the original fault's run on the twelve fixtures, with its matrix |
 | `no-cap-on-cap-gap`, `cap-lowest-first-on-cap-gap`, `early-give-way-on-cap-gap` | `no-cap`, `cap-lowest-first`, `early-give-way` | `capRespectedOnCapGap`, `capByRankOnCapGap`, `giveWayOnlyPastReadGapOnCapGap` | none: new rows, TLC on the four fixtures of the queue cap and the read gap (`capGapInit`) |
 
+The `ci` registrations of the same patches, each on the `<p>AtCi` alias of the property it names, with no `checks`: `unread-as-none-at-ci`, `ignore-conflicts-at-ci`, `no-queue-hold-at-ci`, `top-layer-only-at-ci`, `no-stacks-at-ci`, `per-layer-rank-at-ci`, `same-stack-alias-at-ci`, `no-order-hold-at-ci`, `no-order-inheritance-at-ci`, `order-after-entry-at-ci`, `no-cap-at-ci`, `cap-lowest-first-at-ci` and `early-give-way-at-ci` ("The fast check at `ci`").
+
 A fault may also violate a property that follows from the same fault.
-For each of the ten original faults that the historical observation matrix names, its `<fault>-on-fixtures` fault carries that matrix as its `checks`, the three explicit-order additions and `no-queue-hold` → `entryRespectsCurrent` with their causes among them ("Fault co-violations: the complete historical observation matrix").
+For each of the ten original faults that the historical observation matrix names, its `<fault>-on-fixtures` fault carries that matrix as its `checks`, the three explicit-order additions and `no-queue-hold` → `entryRespectsCurrent` with their causes among them ("Fault co-violations: the complete historical observation matrix"). The six original faults that ran at `deep` with a matrix at `24137c8d` carry it there again, with its causes: `unread-as-none`, `ignore-conflicts`, `no-queue-hold`, `no-order-hold` and `no-order-inheritance` on the original properties, and `shared-head-per-member-at-deep`.
 An exhaustive observation of an original temporal property names that property's fixture alias, `<p>OnFixtures`, whose start holds the twelve fixtures it was observed on (and now the four of the queue cap and the read gap); one of a scenario names the scenario's alias as before. A simulate observation names the original property, which the `deep` depth samples on `merge_window_full`, as the matrix's "simulator" column did.
 A must-hold observation that the patched model violates fails the run, and a permitted co-violation that stays clean is reported as not observed.
-The other 47 faults carry no `checks`, so each checks only the property it names.
+The other 57 faults carry no `checks`, so each checks only the property it names.
 
 ### Definition controls
 
@@ -774,31 +782,32 @@ The results below are this revision's, measured on 2026-12-05 over all 80 cases 
 | A failure at an older checks head counts (`older-checks-failure-counts`) | `readiness` | `readinessTest` | `test` FAIL: `readinessTest` fails, and no other case; 159.0 s |
 | A lost event is recorded anyway (`lost-event-recorded`) | `record` | `lostEventNeedsReconcileTest` | `test` FAIL: `lostEventNeedsReconcileTest` fails, with 4 of 80 cases; 187.9 s |
 | A failed conflict answer is never asked again (`failed-conflict-never-asked-again`) | `evaluateWith`, the conflict answers a pass asks again | `failedConflictReadTest` | `test` FAIL: `failedConflictReadTest` fails, and no other case; 157.7 s |
-| `MERGE_LIMIT = 3` (`merge-limit-three`) | `MERGE_LIMIT` | `mergeLimitTest` | `test` FAIL: `mergeLimitTest` fails, and no other case; 163.0 s |
+| `MERGE_LIMIT = 3` (`merge-limit-three`) | `MERGE_LIMIT` | `mergeLimitTest` | `test` FAIL: `mergeLimitTest` fails, and no other case; 163.0 s. At this revision (2,000 samples, 106 cases): the same, 89.9 s |
 | The catalog lets a commit conflict with itself (`catalog-self-conflict`) | `CATALOG` | `catalogHasNoSelfConflictTest` | `test` FAIL: `catalogHasNoSelfConflictTest` fails, and no other case; 192.4 s |
-| The shared-head rule before the decision (`shared-head-per-member-rule`) | `evaluateHeadIn`, the verdict a shared head gives | `sharedHeadTopEntersTest`, `sharedHeadTest` | `test` FAIL: both fail, with 6 of 80 cases; 156.9 s |
+| The shared-head rule before the decision (`shared-head-per-member-rule`) | `evaluateHeadIn`, the verdict a shared head gives | `sharedHeadTopEntersTest`, `sharedHeadTest` | `test` FAIL: both fail, with 6 of 80 cases; 156.9 s. At this revision (2,000 samples, 106 cases): both fail, with `sharedHeadLayerTest`, `sharedHeadLayerOldRuleDeadlocksTest`, `sharedHeadLayerAliasReadsOnlyCurrentStacksTest` and `queuedAliasAtAConflictingHeadTest`, 6 of 106 cases; 97.0 s |
 
 Each patched run exited 1, and `git apply --check -p1` accepts each patch against this revision.
-The `ci` depth now runs the `test` stage at 2,000 samples. Each test a control must fail is one case of fixed states, run once, so the sample count does not decide it; the controls were not run again at 2,000 samples.
-For the queue cap and the read gap, the context lines of `merge-limit-three` (the comment after `MERGE_LIMIT`) and `shared-head-per-member-rule` (the line after `val shared`, which now chooses the members of a repository that cannot be judged as a whole) changed; each patch still changes the one definition it changed, and neither control was run again at this revision.
+The `ci` depth now runs the `test` stage at 2,000 samples. Each test a control must fail is one case of fixed states, run once, so the sample count does not decide it.
+For the queue cap and the read gap, the context lines of `merge-limit-three` (the comment after `MERGE_LIMIT`) and `shared-head-per-member-rule` (the line after `val shared`, which now chooses the members of a repository that cannot be judged as a whole) changed; each patch still changes the one definition it changed. Both ran again on 2026-12-06, each on a patched copy of this revision through `run merge-window --depth ci --stage test --jobs 1`, and each run exited 1 with the named tests failing; the other nine controls were not run again at this revision.
 
 ## Results at this revision
 
 These were measured with the shared runner and its pinned Quint 0.35.0 and Rust evaluator 0.8.0, in a development pod of 2 CPUs. A sample is no proof. No TLC run, no Apalache run and no Go replay has run at this revision, so no hold, temporal or fault result of either checker exists yet.
-The rows dated 2026-12-06 under "This revision" ran on the files as this change leaves them, on top of the runner commit `24137c8d98440c273a29c633add2e390730eeff9`. Since `validate` refuses the entry there ("How the shared runner runs this model"), the `run` and `select` commands ran in a scratch copy whose validator lists the three rows without a Job route instead of refusing them, with every other check unchanged. The rows below them ran at earlier revisions.
+The rows dated 2026-12-06 under "This revision" ran on the files as this change leaves them. The rows on `validate`, the stages, `list`, `select`, `reads` and the census ran on top of the runner change by which a deep row with simulations continues across build Jobs when each simulation fits one Job; the rows about the queue cap's red and green cases and the old rule ran earlier the same day, on the runner commit `24137c8d98440c273a29c633add2e390730eeff9`. The rows below them ran at earlier revisions.
 
 | Command | Result |
 | --- | --- |
-| This revision: `validate` (2026-12-06) | refused: `manifest: models[2] (merge-window).depths.deep: row holds:merge_window_checks.qnt:merge_window_checks needs 314590s, with the 1800s Job setup 316390s, past the 86400s a build Job may run, and only a row whose every check is a TLC run continues in another Job: it runs simulations`. With the three rows listed instead (314,590 s, 150,600 s and 106,500 s, as before), every other check passes: `manifest: valid (3 models)` |
+| This revision: `validate` (2026-12-06) | `manifest: valid (3 models)`, exit status 0 |
+| This revision: the deep census against `24137c8d` (2026-12-06, a throwaway script that resolves every `deep` property and fault of `24137c8d` and of this revision to its stages, main file, module, init, step, bound, heap and workers, with aliases resolved through the Quint definitions) | `old deep obligations: 81; equal 29, larger 52, missing 0, shrunk 0`; `new deep obligations: 301; 81 cover an old one, 220 are additions` ("Every deep check of `24137c8d` keeps its selector and bound") |
 | This revision: `quint typecheck` of every file of the directory (2026-12-06) | each exit status 0 |
 | This revision: the 21 new `quint test` cases before the evaluator applied the cap and the give-way (2026-12-06, `quint test --match`, seed 6540) | 16 failed and 5 passed. The five that passed check what the rule before R26 gives as well: two requests freed for two places entering in either order (`capTwoPlacesEitherOrderTest`, `capTwoPlacesOtherOrderTest`), the planted fault no-cap, which is that rule (`capBypassFaultTest`), and the tail removal's own conditions (`tailRemovalMembersTest`, `noExtraTailRemovalTest`). `capRespectedTest` and `capByRankTest` failed at the inspection that names `capRespected` and `capByRank`, and `giveWayAfterGapTest` at the inspection after the gap has passed, where head 4 must get the give-way success |
 | This revision: the simulator on `capGapInit` before the evaluator applied the cap and the give-way (2026-12-06, 500 samples of 15 steps) | `capRespected` and `capByRank` violated, each at the first state; `someGaveWay` reached by no trace |
 | This revision: the same 21 cases after (2026-12-06) | 21 passed |
-| This revision: `run merge-window --depth ci --stage typecheck --stage test --jobs 2` (2026-12-06) | `typecheck` PASS for `merge_window_checks.qnt` (10.8 s) and `merge_window_fast.qnt` (9.4 s); `test` PASS: the 106 cases of `merge_window_test.qnt` at 2,000 samples, seed 6540, 101.6 s; exit status 0 |
-| This revision: `run merge-window --depth ci --stage simulate --jobs 2` (2026-12-06) | Simulator on the sixteen fixtures, 2,000 samples of 15 steps, seed 6540. The 15 holds: no violation found (89.1 s). `noRace` and `noRaceInTwoTransitions`: violated, as they must be (12.4 s and 14.3 s). The 9 witnesses: each observed (36.3 s). The 15 faults of non-temporal properties: each caught, in 12.3 s to 28.8 s ("The fast check at `ci`"). Stage times 89.3 s and 151.2 s, 240.4 s in all; 41 PASS lines and no FAIL, NORESULT or NOTRUN |
+| This revision: `run merge-window --depth ci --stage typecheck --stage test --jobs 2` (2026-12-06) | `typecheck` PASS for `merge_window_checks.qnt` (16.0 s) and `merge_window_fast.qnt` (14.3 s); `test` PASS: the 106 cases of `merge_window_test.qnt` at 2,000 samples, seed 6540, 94.8 s; exit status 0 |
+| This revision: `run merge-window --depth ci --stage simulate --jobs 2` (2026-12-06) | Simulator on the sixteen fixtures, 2,000 samples of 15 steps, seed 6540, on the 26 `<p>AtCi` aliases. The 15 holds: no violation found (92.7 s). `noRaceAtCi` and `noRaceInTwoTransitionsAtCi`: violated, as they must be (17.2 s and 18.3 s). The 9 witnesses: each observed (35.0 s). The 15 faults of non-temporal properties: each caught, in 12.7 s to 24.3 s ("The fast check at `ci`"). Stage times 92.9 s and 126.4 s, 219.3 s in all; 41 PASS lines and no FAIL, NORESULT or NOTRUN; exit status 0 |
 | This revision: the simulator on `capGapInit` and on `merge_window_full` (2026-12-06, `quint run`, seed 6540) | `capGapInit`, 1,000 samples of 15 steps, the 15 holds: no violation found (21.4 s); with no invariant, `someGaveWay` observed in 66 of 1,000 traces. `merge_window_full`, 500 samples of at most 30 steps, the 15 holds: no violation found (32.2 s) |
-| This revision: `select --depth ci --model merge-window` and `--depth deep` (2026-12-06) | `ci`: the three legs, `merge-window/search` (Java), `merge-window/tests` and `merge-window/go` (PostgreSQL); `deep`: one entry, `merge-window` (Java, PostgreSQL) |
-| This revision: `reads` (2026-12-06) | the committed `../reads.txt`, unchanged |
+| This revision: `list`, `select --depth ci --model merge-window` and `--depth deep` (2026-12-06) | `list` exit status 0. `ci`: the three legs, `merge-window/search` (Java), `merge-window/tests` and `merge-window/go` (PostgreSQL); `deep`: one entry, `merge-window` (Java, PostgreSQL) |
+| This revision: `reads` and `go -C tools test -count=1 -run '^(TestRepositoryManifest\|TestRepositoryReadsAreCurrent)$' ./models/...` (2026-12-06) | `reads` prints the committed `../reads.txt`, unchanged; `--- PASS: TestRepositoryManifest` and `--- PASS: TestRepositoryReadsAreCurrent` |
 | `run merge-window --depth ci --stage test --jobs 1` (2026-12-06, before the queue cap and the read gap) | `test` PASS: the 85 cases of `merge_window_test.qnt` at 2,000 samples, seed 6540, 69.6 s |
 | `validate` (2026-12-05) | `manifest: valid (3 models)`. It is no proof: it checks paths, declarations, bounds and that each fault patch applies |
 | `run merge-window --depth ci --stage test --jobs 1` (2026-12-05) | `test` PASS: all 80 cases of `merge_window_test.qnt` at 10,000 samples, seed 6540, 175.9 s |

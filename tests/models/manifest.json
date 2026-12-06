@@ -263,21 +263,21 @@
         "tests": ["merge_window_test.qnt"]
       },
       "properties": [
-        { "name": "entryRespectsCurrent", "kind": "hold", "stage": "simulate" },
-        { "name": "holdersReady", "kind": "hold", "stage": "simulate" },
-        { "name": "holdersHigher", "kind": "hold", "stage": "simulate" },
-        { "name": "holdersConflict", "kind": "hold", "stage": "simulate" },
-        { "name": "highestNeverHeld", "kind": "hold", "stage": "simulate" },
-        { "name": "windowNeverDequeues", "kind": "hold", "stage": "simulate" },
-        { "name": "stackNeverHoldsItself", "kind": "hold", "stage": "simulate" },
-        { "name": "queuedConflictNeverFree", "kind": "hold", "stage": "simulate" },
-        { "name": "orderEntrySafe", "kind": "hold", "stage": "simulate" },
-        { "name": "orderConflictAcyclic", "kind": "hold", "stage": "simulate" },
-        { "name": "queuedWorkPreserved", "kind": "hold", "stage": "simulate" },
-        { "name": "noRaceInOneTransition", "kind": "hold", "stage": "simulate" },
-        { "name": "capRespected", "kind": "hold", "stage": "simulate" },
-        { "name": "capByRank", "kind": "hold", "stage": "simulate" },
-        { "name": "giveWayOnlyPastReadGap", "kind": "hold", "stage": "simulate" },
+        { "name": "entryRespectsCurrent", "kind": "hold", "depths": ["deep"] },
+        { "name": "holdersReady", "kind": "hold", "depths": ["deep"] },
+        { "name": "holdersHigher", "kind": "hold", "depths": ["deep"] },
+        { "name": "holdersConflict", "kind": "hold", "depths": ["deep"] },
+        { "name": "highestNeverHeld", "kind": "hold", "depths": ["deep"] },
+        { "name": "windowNeverDequeues", "kind": "hold", "depths": ["deep"] },
+        { "name": "stackNeverHoldsItself", "kind": "hold", "depths": ["deep"] },
+        { "name": "queuedConflictNeverFree", "kind": "hold", "depths": ["deep"] },
+        { "name": "orderEntrySafe", "kind": "hold", "depths": ["deep"] },
+        { "name": "orderConflictAcyclic", "kind": "hold", "depths": ["deep"] },
+        { "name": "queuedWorkPreserved", "kind": "hold", "depths": ["deep"] },
+        { "name": "noRaceInOneTransition", "kind": "hold", "depths": ["deep"] },
+        { "name": "capRespected", "kind": "hold", "depths": ["deep"] },
+        { "name": "capByRank", "kind": "hold", "depths": ["deep"] },
+        { "name": "giveWayOnlyPastReadGap", "kind": "hold", "depths": ["deep"] },
         {
           "name": "staleBecomesCurrent",
           "kind": "hold",
@@ -355,17 +355,93 @@
           "stage": "exhaustive",
           "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_order" }
         },
-        { "name": "noRace", "kind": "violate", "stage": "simulate" },
-        { "name": "noRaceInTwoTransitions", "kind": "violate", "stage": "simulate" },
-        { "name": "someEntered", "kind": "witness", "stage": "simulate" },
-        { "name": "someHeld", "kind": "witness", "stage": "simulate" },
-        { "name": "someFreed", "kind": "witness", "stage": "simulate" },
-        { "name": "someLanded", "kind": "witness", "stage": "simulate" },
-        { "name": "someStackLanded", "kind": "witness", "stage": "simulate" },
-        { "name": "someStackHeld", "kind": "witness", "stage": "simulate" },
-        { "name": "someOrderHeld", "kind": "witness", "stage": "simulate" },
-        { "name": "someOrderReleased", "kind": "witness", "stage": "simulate" },
-        { "name": "someGaveWay", "kind": "witness", "stage": "simulate" },
+        { "name": "noRace", "kind": "violate", "depths": ["deep"] },
+        { "name": "noRaceInTwoTransitions", "kind": "violate", "depths": ["deep"] },
+        { "name": "someEntered", "kind": "witness", "depths": ["deep"] },
+        { "name": "someHeld", "kind": "witness", "depths": ["deep"] },
+        { "name": "someFreed", "kind": "witness", "depths": ["deep"] },
+        { "name": "someLanded", "kind": "witness", "depths": ["deep"] },
+        { "name": "someStackLanded", "kind": "witness", "depths": ["deep"] },
+        { "name": "someStackHeld", "kind": "witness", "depths": ["deep"] },
+        { "name": "someOrderHeld", "kind": "witness", "depths": ["deep"] },
+        { "name": "someOrderReleased", "kind": "witness", "depths": ["deep"] },
+        { "name": "someGaveWay", "kind": "witness", "depths": ["deep"] },
+        {
+          "name": "entryRespectsCurrentAtCi",
+          "kind": "hold",
+          "stage": "simulate",
+          "depths": ["ci"]
+        },
+        { "name": "holdersReadyAtCi", "kind": "hold", "stage": "simulate", "depths": ["ci"] },
+        { "name": "holdersHigherAtCi", "kind": "hold", "stage": "simulate", "depths": ["ci"] },
+        { "name": "holdersConflictAtCi", "kind": "hold", "stage": "simulate", "depths": ["ci"] },
+        { "name": "highestNeverHeldAtCi", "kind": "hold", "stage": "simulate", "depths": ["ci"] },
+        {
+          "name": "windowNeverDequeuesAtCi",
+          "kind": "hold",
+          "stage": "simulate",
+          "depths": ["ci"]
+        },
+        {
+          "name": "stackNeverHoldsItselfAtCi",
+          "kind": "hold",
+          "stage": "simulate",
+          "depths": ["ci"]
+        },
+        {
+          "name": "queuedConflictNeverFreeAtCi",
+          "kind": "hold",
+          "stage": "simulate",
+          "depths": ["ci"]
+        },
+        { "name": "orderEntrySafeAtCi", "kind": "hold", "stage": "simulate", "depths": ["ci"] },
+        {
+          "name": "orderConflictAcyclicAtCi",
+          "kind": "hold",
+          "stage": "simulate",
+          "depths": ["ci"]
+        },
+        {
+          "name": "queuedWorkPreservedAtCi",
+          "kind": "hold",
+          "stage": "simulate",
+          "depths": ["ci"]
+        },
+        {
+          "name": "noRaceInOneTransitionAtCi",
+          "kind": "hold",
+          "stage": "simulate",
+          "depths": ["ci"]
+        },
+        { "name": "capRespectedAtCi", "kind": "hold", "stage": "simulate", "depths": ["ci"] },
+        { "name": "capByRankAtCi", "kind": "hold", "stage": "simulate", "depths": ["ci"] },
+        {
+          "name": "giveWayOnlyPastReadGapAtCi",
+          "kind": "hold",
+          "stage": "simulate",
+          "depths": ["ci"]
+        },
+        { "name": "noRaceAtCi", "kind": "violate", "stage": "simulate", "depths": ["ci"] },
+        {
+          "name": "noRaceInTwoTransitionsAtCi",
+          "kind": "violate",
+          "stage": "simulate",
+          "depths": ["ci"]
+        },
+        { "name": "someEnteredAtCi", "kind": "witness", "stage": "simulate", "depths": ["ci"] },
+        { "name": "someHeldAtCi", "kind": "witness", "stage": "simulate", "depths": ["ci"] },
+        { "name": "someFreedAtCi", "kind": "witness", "stage": "simulate", "depths": ["ci"] },
+        { "name": "someLandedAtCi", "kind": "witness", "stage": "simulate", "depths": ["ci"] },
+        { "name": "someStackLandedAtCi", "kind": "witness", "stage": "simulate", "depths": ["ci"] },
+        { "name": "someStackHeldAtCi", "kind": "witness", "stage": "simulate", "depths": ["ci"] },
+        { "name": "someOrderHeldAtCi", "kind": "witness", "stage": "simulate", "depths": ["ci"] },
+        {
+          "name": "someOrderReleasedAtCi",
+          "kind": "witness",
+          "stage": "simulate",
+          "depths": ["ci"]
+        },
+        { "name": "someGaveWayAtCi", "kind": "witness", "stage": "simulate", "depths": ["ci"] },
         { "name": "verdictAgreesWithTheModel", "kind": "hold", "go_test": "verdict-replay" },
         {
           "name": "windowSequenceAgreesWithTheModel",
@@ -2288,27 +2364,64 @@
         {
           "name": "approval-only",
           "patch": "tests/models/merge-window/faults/approval-only.patch",
-          "violates": "holdersReady"
+          "violates": "holdersReadyAtCi"
         },
         {
           "name": "window-dequeues",
           "patch": "tests/models/merge-window/faults/window-dequeues.patch",
-          "violates": "windowNeverDequeues"
+          "violates": "windowNeverDequeuesAtCi"
         },
         {
           "name": "unread-as-none",
           "patch": "tests/models/merge-window/faults/unread-as-none.patch",
-          "violates": "entryRespectsCurrent"
+          "violates": "entryRespectsCurrent",
+          "checks": [
+            {
+              "property": "holdersHigher",
+              "stage": "simulate",
+              "co_violation": "Treating an unread issue link as absent can invent strict precedence, and so hold a ready request that has no higher ready request"
+            },
+            {
+              "property": "highestNeverHeld",
+              "stage": "simulate",
+              "co_violation": "Treating an unread issue link as absent can invent strict precedence, and so hold a ready request that has no higher ready request"
+            },
+            { "property": "holdersReady", "stage": "simulate" },
+            { "property": "holdersConflict", "stage": "simulate" },
+            { "property": "windowNeverDequeues", "stage": "simulate" },
+            { "property": "noRaceInOneTransition", "stage": "simulate" }
+          ]
         },
         {
           "name": "ignore-conflicts",
           "patch": "tests/models/merge-window/faults/ignore-conflicts.patch",
-          "violates": "holdersConflict"
+          "violates": "holdersConflict",
+          "checks": [
+            { "property": "entryRespectsCurrent", "stage": "simulate" },
+            { "property": "holdersReady", "stage": "simulate" },
+            { "property": "holdersHigher", "stage": "simulate" },
+            { "property": "highestNeverHeld", "stage": "simulate" },
+            { "property": "windowNeverDequeues", "stage": "simulate" },
+            { "property": "noRaceInOneTransition", "stage": "simulate" }
+          ]
         },
         {
           "name": "no-queue-hold",
           "patch": "tests/models/merge-window/faults/no-queue-hold.patch",
-          "violates": "queuedConflictNeverFree"
+          "violates": "queuedConflictNeverFree",
+          "checks": [
+            {
+              "property": "entryRespectsCurrent",
+              "stage": "simulate",
+              "co_violation": "The sound rule holds the ready request whose head conflicts with a queued entry (`queueHoldFaultTest`); the faulty rule frees it, so it posts Free and current and is admissible, and `enter` sets `badEntry` because the sound `evaluateHeadIn` of the current facts still holds it"
+            },
+            { "property": "holdersReady", "stage": "simulate" },
+            { "property": "holdersHigher", "stage": "simulate" },
+            { "property": "holdersConflict", "stage": "simulate" },
+            { "property": "highestNeverHeld", "stage": "simulate" },
+            { "property": "windowNeverDequeues", "stage": "simulate" },
+            { "property": "noRaceInOneTransition", "stage": "simulate" }
+          ]
         },
         {
           "name": "shared-head-per-member",
@@ -2348,12 +2461,26 @@
         {
           "name": "no-order-hold",
           "patch": "tests/models/merge-window/faults/no-order-hold.patch",
-          "violates": "orderEntrySafe"
+          "violates": "orderEntrySafe",
+          "checks": [
+            {
+              "property": "entryRespectsCurrent",
+              "stage": "simulate",
+              "co_violation": "The sound rule holds the entry the faulty one lets through, so the entry's sticky comparison with the sound verdict also fails"
+            }
+          ]
         },
         {
           "name": "no-order-inheritance",
           "patch": "tests/models/merge-window/faults/no-order-inheritance.patch",
-          "violates": "orderConflictAcyclic"
+          "violates": "orderConflictAcyclic",
+          "checks": [
+            {
+              "property": "holdersHigher",
+              "stage": "simulate",
+              "co_violation": "A holder named without the inherited rank does not outrank the member it holds by the effective ranks the property reads"
+            }
+          ]
         },
         {
           "name": "order-after-entry",
@@ -2399,6 +2526,99 @@
           "name": "early-give-way",
           "patch": "tests/models/merge-window/faults/early-give-way.patch",
           "violates": "giveWayOnlyPastReadGap"
+        },
+        {
+          "name": "unread-as-none-at-ci",
+          "patch": "tests/models/merge-window/faults/unread-as-none.patch",
+          "violates": "entryRespectsCurrentAtCi"
+        },
+        {
+          "name": "ignore-conflicts-at-ci",
+          "patch": "tests/models/merge-window/faults/ignore-conflicts.patch",
+          "violates": "holdersConflictAtCi"
+        },
+        {
+          "name": "no-queue-hold-at-ci",
+          "patch": "tests/models/merge-window/faults/no-queue-hold.patch",
+          "violates": "queuedConflictNeverFreeAtCi"
+        },
+        {
+          "name": "top-layer-only-at-ci",
+          "patch": "tests/models/merge-window/faults/top-layer-only.patch",
+          "violates": "entryRespectsCurrentAtCi"
+        },
+        {
+          "name": "no-stacks-at-ci",
+          "patch": "tests/models/merge-window/faults/no-stacks.patch",
+          "violates": "stackNeverHoldsItselfAtCi"
+        },
+        {
+          "name": "per-layer-rank-at-ci",
+          "patch": "tests/models/merge-window/faults/per-layer-rank.patch",
+          "violates": "holdersHigherAtCi"
+        },
+        {
+          "name": "same-stack-alias-at-ci",
+          "patch": "tests/models/merge-window/faults/same-stack-alias.patch",
+          "violates": "stackNeverHoldsItselfAtCi"
+        },
+        {
+          "name": "no-order-hold-at-ci",
+          "patch": "tests/models/merge-window/faults/no-order-hold.patch",
+          "violates": "orderEntrySafeAtCi"
+        },
+        {
+          "name": "no-order-inheritance-at-ci",
+          "patch": "tests/models/merge-window/faults/no-order-inheritance.patch",
+          "violates": "orderConflictAcyclicAtCi"
+        },
+        {
+          "name": "order-after-entry-at-ci",
+          "patch": "tests/models/merge-window/faults/order-after-entry.patch",
+          "violates": "queuedWorkPreservedAtCi"
+        },
+        {
+          "name": "no-cap-at-ci",
+          "patch": "tests/models/merge-window/faults/no-cap.patch",
+          "violates": "capRespectedAtCi"
+        },
+        {
+          "name": "cap-lowest-first-at-ci",
+          "patch": "tests/models/merge-window/faults/cap-lowest-first.patch",
+          "violates": "capByRankAtCi"
+        },
+        {
+          "name": "early-give-way-at-ci",
+          "patch": "tests/models/merge-window/faults/early-give-way.patch",
+          "violates": "giveWayOnlyPastReadGapAtCi"
+        },
+        {
+          "name": "shared-head-per-member-at-deep",
+          "patch": "tests/models/merge-window/faults/shared-head-per-member.patch",
+          "violates": "topReachesQueueDeep",
+          "checks": [
+            {
+              "property": "holdersHigher",
+              "stage": "simulate",
+              "co_violation": "Each request at a shared head keeps its own verdict, so a request below the top is held by one that does not outrank the top"
+            },
+            { "property": "entryRespectsCurrent", "stage": "simulate" },
+            { "property": "holdersReady", "stage": "simulate" },
+            { "property": "holdersConflict", "stage": "simulate" },
+            { "property": "highestNeverHeld", "stage": "simulate" },
+            { "property": "windowNeverDequeues", "stage": "simulate" },
+            { "property": "noRaceInOneTransition", "stage": "simulate" }
+          ]
+        },
+        {
+          "name": "no-inheritance-at-deep",
+          "patch": "tests/models/merge-window/faults/no-inheritance.patch",
+          "violates": "topReachesQueueDeep"
+        },
+        {
+          "name": "same-stack-alias-deadlock-at-deep",
+          "patch": "tests/models/merge-window/faults/same-stack-alias.patch",
+          "violates": "topReachesQueueDeep"
         },
         {
           "name": "own-push-only-on-fixtures",

@@ -285,6 +285,37 @@ module merge_window_checks {
   temporal orderHolderEventuallyReleased = W::orderHolderEventuallyReleased
   temporal orderHolderWithoutEvaluator = W::orderHolderWithoutEvaluator
 
+  // The `ci`-only names of the fast check's simulator run on these fixtures (README, "The fast check at `ci`"). Each
+  // equals the definition it names, so the `ci` depth samples it here, with its planted faults (`<fault>-at-ci`, and
+  // `approval-only` and `window-dequeues`), while the `deep` depth checks the definition itself on the full
+  // environment, by the simulator and by TLC. None changes a property.
+  val entryRespectsCurrentAtCi = entryRespectsCurrent
+  val holdersReadyAtCi = holdersReady
+  val holdersHigherAtCi = holdersHigher
+  val holdersConflictAtCi = holdersConflict
+  val highestNeverHeldAtCi = highestNeverHeld
+  val windowNeverDequeuesAtCi = windowNeverDequeues
+  val stackNeverHoldsItselfAtCi = stackNeverHoldsItself
+  val queuedConflictNeverFreeAtCi = queuedConflictNeverFree
+  val orderEntrySafeAtCi = orderEntrySafe
+  val orderConflictAcyclicAtCi = orderConflictAcyclic
+  val queuedWorkPreservedAtCi = queuedWorkPreserved
+  val noRaceInOneTransitionAtCi = noRaceInOneTransition
+  val capRespectedAtCi = capRespected
+  val capByRankAtCi = capByRank
+  val giveWayOnlyPastReadGapAtCi = giveWayOnlyPastReadGap
+  val noRaceAtCi = noRace
+  val noRaceInTwoTransitionsAtCi = noRaceInTwoTransitions
+  val someEnteredAtCi = someEntered
+  val someHeldAtCi = someHeld
+  val someFreedAtCi = someFreed
+  val someLandedAtCi = someLanded
+  val someStackLandedAtCi = someStackLanded
+  val someStackHeldAtCi = someStackHeld
+  val someOrderHeldAtCi = someOrderHeld
+  val someOrderReleasedAtCi = someOrderReleased
+  val someGaveWayAtCi = someGaveWay
+
   // Model-local aliases for the shared runner (README, "Every original check and where it runs"). Each equals the
   // definition it names, so that a manifest property, whose name is unique across the model, can check that
   // definition again from `stackInit` or `orderInit`, the starts of the original stack and order checks. None
