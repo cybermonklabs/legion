@@ -285,6 +285,10 @@ async function removePendingWithBackspace(page: Page) {
   // Start from the paragraph end: the first `t` is before the picture.
   await page.keyboard.press("End");
   await page.keyboard.press("ArrowLeft");
+  // ProseMirror reads a caret move on the selectionchange after it, as a person's pause before
+  // the next key lets the browser fire it. Before that read, Backspace beside the picture runs the
+  // browser's own delete, which removes the other reader's caret label instead of the picture.
+  await documentEditor(page).evaluate(() => document.dispatchEvent(new Event("selectionchange")));
   await page.keyboard.press("Backspace");
   await expect(pendingPicture(page)).toHaveCount(0);
 }
