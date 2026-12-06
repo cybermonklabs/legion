@@ -134,6 +134,7 @@ import {
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
+import { caretThroughTheirChangesPlugin } from "./pending-selection";
 import {
   afterTheComposition,
   buildTheDocumentInBatches,
@@ -818,6 +819,8 @@ async function theConstruction(
     .use(trailingNewlineInputPlugin)
     // A character the reader typed leaves their caret after it, whatever the browser left
     .use(caretAfterTypingPlugin)
+    // Another person's change keeps the caret the browser shows, read by ProseMirror or not
+    .use(caretThroughTheirChangesPlugin(opts.ydoc))
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
     .use(editorHighlightsPlugin)

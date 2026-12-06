@@ -203,7 +203,8 @@ function isTheDocumentsOwn(tr: Transaction): boolean {
   return meta?.isChangeOrigin === true;
 }
 
-/** The two members of `prosemirror-view`'s `DOMObserver` that `readThePage` uses. */
+/** The two members of `prosemirror-view`'s `DOMObserver` that `readThePage` and
+ *  `aDOMChangeWaits` use. */
 interface DOMObserver {
   /** The DOM changes the observer has taken off its `MutationObserver` and not read yet. */
   readonly queue: readonly unknown[];
@@ -252,8 +253,15 @@ function domObserverOf(view: EditorView): DOMObserver {
  * made it.
  */
 export function readThePage(view: EditorView): void {
-  const observer = domObserverOf(view);
-  if (observer.queue.length === 0) observer.flush();
+  if (!aDOMChangeWaits(view)) domObserverOf(view).flush();
+}
+
+/** Whether a DOM change waits unread in `view`'s DOM observer's `queue`, where ProseMirror
+ *  leaves it for a timer of its own (`readThePage` says when). Until it reads that change, the
+ *  page holds text the editor's document does not, so neither the page nor a position on it is
+ *  read while one waits. */
+export function aDOMChangeWaits(view: EditorView): boolean {
+  return domObserverOf(view).queue.length > 0;
 }
 
 /** How long `afterTheComposition` waits for a `compositionend` before it reads `composing`
