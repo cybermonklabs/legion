@@ -31,10 +31,12 @@ func scanCall(row pgx.Row, prefix ...any) (Call, error) {
 
 // recordAttempt writes, at $4, run $3 of event $1's repository as attempting under owner token $2
 // and the event's delivery GUID, while $2 holds the event with a claim and a request deadline that
-// have not passed at $4, unless the run's row is attempting already or is a 202 or 409 GitHub
-// answered. It answers the event's repository and GUID (null where $2 does not hold it), whether it
-// wrote, and the run's row as the statement found it (null where there was none): every CTE reads
-// the table as it stood before the insert.
+// have not passed at $4, only where the run's row stands as the caller observed it: no row where
+// $5 is null, and otherwise a row whose state, delivery GUID, attempt owner, attempt time, status
+// and answer time are $5-$10, and which is neither attempting nor a 202 or 409 GitHub answered. It
+// answers the event's repository (null where $2 does not hold it), whether it wrote, and the row
+// it wrote, or else the run's row as the statement found it (nulls where there was none): every
+// CTE but the writes reads the table as it stood before them.
 const recordAttempt = `
 	with held as (
 		select repo, source_guid from merge_group_cancel_events
@@ -43,39 +45,68 @@ const recordAttempt = `
 		select c.repo, c.run_id, c.delivery_guid, c.state, c.attempt_owner, c.attempted_at, c.http_status, c.answered_at
 		from merge_group_cancel_calls c join held on c.repo = held.repo
 		where c.run_id = $3
+	), inserted as (
+		insert into merge_group_cancel_calls (repo, run_id, delivery_guid, state, attempt_owner, attempted_at)
+		select repo, $3, source_guid, 'attempting', $2, $4 from held where $5::text is null
+		on conflict (repo, run_id) do nothing
+		returning repo, run_id, delivery_guid, state, attempt_owner, attempted_at, http_status, answered_at
+	), updated as (
+		update merge_group_cancel_calls c
+		set delivery_guid = held.source_guid, state = 'attempting', attempt_owner = $2, attempted_at = $4,
+			http_status = null, answered_at = null
+		from held
+		where c.repo = held.repo and c.run_id = $3
+			and c.state = $5 and c.delivery_guid = $6 and c.attempt_owner = $7 and c.attempted_at = $8
+			and c.http_status is not distinct from $9 and c.answered_at is not distinct from $10
+			and c.state <> 'attempting' and not (c.state = 'answered' and c.http_status in (202, 409))
+		returning c.repo, c.run_id, c.delivery_guid, c.state, c.attempt_owner, c.attempted_at, c.http_status, c.answered_at
 	), written as (
-		insert into merge_group_cancel_calls as c (repo, run_id, delivery_guid, state, attempt_owner, attempted_at)
-		select repo, $3, source_guid, 'attempting', $2, $4 from held
-		on conflict (repo, run_id) do update
-		set delivery_guid = excluded.delivery_guid, state = 'attempting', attempt_owner = excluded.attempt_owner,
-			attempted_at = excluded.attempted_at, http_status = null, answered_at = null
-		where c.state <> 'attempting' and not (c.state = 'answered' and c.http_status in (202, 409))
-		returning 1
+		select * from inserted union all select * from updated
+	), stands as (
+		select * from written union all select * from found where not exists (select 1 from written)
 	)
-	select held.repo, held.source_guid, exists (select 1 from written),
-		found.repo, found.run_id, found.delivery_guid, found.state, found.attempt_owner, found.attempted_at,
-		found.http_status, found.answered_at
-	from (select 1) one left join held on true left join found on true`
+	select held.repo, exists (select 1 from written),
+		stands.repo, stands.run_id, stands.delivery_guid, stands.state, stands.attempt_owner, stands.attempted_at,
+		stands.http_status, stands.answered_at
+	from (select 1) one left join held on true left join stands on true`
 
 // RecordAttempt records, at now, that token's pass is about to ask GitHub to force-cancel run runID
-// of event id's repository: the run's row attempting, under token and the event's delivery GUID.
-// Make the request only where it answers recorded. It refuses, answering recorded false and the
-// run's row as it stands, a run GitHub accepted the force-cancel of already (Call.Accepted: 202 or
-// 409), whoever asked, and a run whose row is attempting, a request not answered yet. A row
-// answered with another status, or unknown, is attempted again. It answers ErrNotOwner where token
-// no longer holds the event, or where its claim or its request deadline has passed by now.
-func RecordAttempt(ctx context.Context, db DB, id int64, token string, runID int64, now time.Time) (call Call, recorded bool, err error) {
-	var repo, guid *string
-	found, err := scanCall(db.QueryRow(ctx, recordAttempt, id, token, runID, now), &repo, &guid, &recorded)
+// of event id's repository: the run's row attempting, under token and the event's delivery GUID,
+// in place of observed, the row as the pass last read it (ReadCalls, or an earlier RecordAttempt's
+// answer), the zero Call where it read none. Make the request only where it answers recorded.
+//
+// It is a compare-and-set on observed: it records nothing where the row does not stand as
+// observed in every column, its attempt owner and times among them, so a row another pass
+// inserted, attempted, answered, marked unknown or deleted since the pass read it is never
+// overwritten into a new attempt on that read. It refuses too, whatever was observed, a run GitHub
+// accepted the force-cancel of already (Call.Accepted: 202 or 409), whoever asked, and a run whose
+// row is attempting, a request not answered yet; a row answered with another status, or unknown,
+// is attempted again where it stands as observed. A refusal answers recorded false and the run's
+// row as the statement found it (the zero Call for none), which the pass acts on as it stands
+// before it records again: a row another pass changed while the statement ran is found as it was
+// before, and a record on that is refused in turn. A record answers the row it wrote. It answers
+// ErrNotOwner where token no longer holds the event, or where its claim or its request deadline
+// has passed by now.
+func RecordAttempt(ctx context.Context, db DB, id int64, token string, runID int64, observed Call, now time.Time) (call Call, recorded bool, err error) {
+	args := []any{id, token, runID, now, nil, nil, nil, nil, nil, nil}
+	if observed.State != "" {
+		args[4], args[5], args[6], args[7] = string(observed.State), observed.GUID, observed.Owner, observed.AttemptedAt
+		if observed.Status != 0 {
+			args[8] = observed.Status
+		}
+		if !observed.AnsweredAt.IsZero() {
+			args[9] = observed.AnsweredAt
+		}
+	}
+	var repo *string
+	call, err = scanCall(db.QueryRow(ctx, recordAttempt, args...), &repo, &recorded)
 	switch {
 	case err != nil:
 		return Call{}, false, fmt.Errorf("record the force-cancel of run %d for merge group event %d: %w", runID, id, err)
 	case repo == nil:
 		return Call{}, false, fmt.Errorf("record the force-cancel of run %d for merge group event %d: %w", runID, id, ErrNotOwner)
-	case recorded:
-		return Call{Repo: *repo, RunID: runID, GUID: *guid, State: CallAttempting, Owner: token, AttemptedAt: now}, true, nil
 	}
-	return found, false, nil
+	return call, recorded, nil
 }
 
 // RecordAnswer records, at now, the answer GitHub gave token's request to force-cancel run runID of

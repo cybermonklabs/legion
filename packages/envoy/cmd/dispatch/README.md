@@ -1033,9 +1033,12 @@ The worker (`cancel.Worker`) is a woken loop with no lease: a pass at start, the
 A pass claims one due event at a time under a fresh owner token (`cancel.Claim`), with a claim and a request deadline 60 seconds on, which it renews every 20 seconds beside its work (`defaultClaimSpan`, `defaultRenewEvery`).
 Each later write of the pass names that token, and one whose token another pass has replaced since is refused (`cancel.ErrNotOwner`) and changes nothing.
 Each GitHub request ends by the earlier of the request deadline as last confirmed and the event's deadline, 5 minutes after its receipt (`eventBudget`), and a pass whose renewal another pass refused, or that came after its claim expired, starts no further request.
-Another pass takes the event over only once both the claim and its request deadline have passed, so the last request of a pass that lost its claim has ended before another pass sends one; the pass that takes it first marks `unknown` each force-cancel the earlier one left `attempting` (`cancel.MarkUnknown`).
-A process that stops releases the event it works, due at once and with the snapshots it took, and the release's notification wakes another process to resume it at once.
-A pass that cannot settle a force-cancel row left `attempting`, because the record of its answer, or the takeover's mark, failed, neither releases nor decides the event: its claim lapses, and the pass that takes the event over once the claim and its request deadline have passed marks that row `unknown`.
+A pass that defers its event (a read of the asking run or of the removed branch again, the second snapshot 10 seconds on, a store statement tried again, a rate limit's end) keeps it: one statement persists the next due time and the snapshots and leaves the event waiting under the pass's token for its worker, the claim and its request deadline lasting 60 seconds past that due time (`cancel.Wait`).
+Each worker has an identity of its own for its life, one a process, and that worker's next pass takes the event back at its due time under the same token, with no takeover, while every other worker's pass claims nothing of it and reads the end of that hold as the event's next due time (`cancel.NextDue`).
+No connection is held across the wait, and the event's 5-minute deadline still holds.
+Another worker takes the event over only once both the claim and its request deadline have passed, so the last request of a pass that lost its claim has ended before another pass sends one, and a worker whose process stopped with no release, or stalled, loses its waiting events to another once their hold has passed; the pass that takes it first marks `unknown` each force-cancel the earlier one left `attempting` (`cancel.MarkUnknown`).
+A process that stops releases the event it works, due at once and with the snapshots it took, and, once its worker's last pass has returned, every event its worker left waiting, each due at its own next due time (`cancel.ReleaseWaiting`); its shutdown waits for the worker to stop before it closes the database pool, and each release's notification wakes another process to take the event at its due time.
+A pass that cannot settle a force-cancel row left `attempting`, because the record of its answer, or the takeover's mark, failed, neither releases, decides nor leaves waiting the event: its claim lapses, no worker, its own included, takes the event before the claim and its request deadline have passed, and the pass that takes it over then marks that row `unknown`.
 
 A `checks_requested` event finds the group's own run, the asking run, by its branch and head: at receipt, then 15 seconds after the start of each read that did not list it, at most 13 reads through three minutes (`askingEvery`, `askingBound`), after which the event is handed to CI's own act.
 With it, the pass lists the workflow's unfinished `merge_group` runs and its unfinished `workflow_dispatch` runs on queue branches, one listing for each of the five unfinished statuses, every page of ten runs (`runsPageSize`: a page of a hundred passes the client's 1 MiB answer limit), splitting a creation window whose first page counts more than GitHub's 1,000 results (`resultCap`); reads by ID each run a replacement's title names that the listings leave out; and hands them to `mergegroupcancel.DecideStarted`.
@@ -1047,12 +1050,14 @@ A read GitHub answers with a 408 or a 5xx, or that gets no answer, is sent again
 A rate limit, held by the shared limits or answered by GitHub, delays the event to the limit's end, or hands it off where that end is past the event's deadline.
 Any other failed read hands the event to CI's own act, deciding nothing on what was read.
 Each force-cancel is recorded `attempting` before its POST (`cancel.RecordAttempt`) and its answer after it (`cancel.RecordAnswer`).
+The record is a compare-and-set on the run's row exactly as the pass read it, its state, delivery, attempt owner and times, or no row: a row another pass inserted, attempted, answered or marked `unknown` since is never overwritten into a new attempt on that read.
+The pass then acts on the row as it stands: it asks nothing for one accepted, reads by its ID the run of one `unknown`, and leaves the event to look again 5 seconds on, still held, for one another pass is `attempting`, or once the row has changed under three records of one run (`attemptTries`).
 A 202 or a 409 is accepted, and no pass of any event asks GitHub for that run again.
 Any other answer but a rate limit's, which delays the event, decides it `failed`; a repeated delivery opens a failed event again, reads the runs afresh and asks only for those not accepted.
-A POST whose answer was not read, because its process stopped or its pass lost the claim, is recorded `unknown`: the pass that works the event next reads that run by its ID first, and asks again only while the run is unfinished.
+A POST whose answer was not read, because its process stopped or its pass lost the claim, is recorded `unknown`: the pass that works the event next, or one whose record found it `unknown` since its read, reads that run by its ID first, and asks again only while the run is unfinished, under a fresh compare-and-set.
 An event ends `cancelled` (every force-cancel its decision gives accepted), `kept` (its decision cancels nothing), `handed_off` (it could not be decided safely, so CI's act ends its runs) or `failed`.
 
-Every worker line carries the event's `event_id`, `delivery_guid`, `action`, `repo`, `workflow`, `head_ref`, `head_sha`, `reason` (`absent` where the payload has none) and `received_at`, but those of a whole pass (claim, next due time and purge).
+Every worker line carries the event's `event_id`, `delivery_guid`, `action`, `repo`, `workflow`, `head_ref`, `head_sha`, `reason` (`absent` where the payload has none) and `received_at`, but those of a whole pass (claim, next due time and purge) and of a whole worker (the release of its waiting events as its process stops).
 The lines:
 
 | Line | Level | Fields beside the event's |
@@ -1069,13 +1074,14 @@ The lines:
 | `dispatch: merge group cancel decision` | INFO | one a judged run: `run_id`, `run_event`, `run_head_branch`, `run_head_sha`, `run_status`, `run_created_at`, `verdict` (`cancel` or `keep`), `why`, `unknown` |
 | `dispatch: merge group cancel force-cancel` | INFO | `run_id`, `status`, `accepted`, `error` |
 | `dispatch: merge group cancel outcome` | INFO | `outcome` (the four, or `stopped` for a pass that lost its claim), `why`, `answers`, `first_snapshot`, `second_snapshot`, `last_read` (each its `at`, `branch` (`gone`) and `base` (`unknown`), or `none`; a `last_read` is a read of the branch alone, so its `base` is `unknown`), and `asking_run_id` and `asking_run_created_at` once the asking run is found |
-| `dispatch: merge group cancel waits` | INFO | the event is released, due again: `next_due_at`, `why`, `first_snapshot`, `second_snapshot`, `last_read` |
+| `dispatch: merge group cancel waits` | INFO | the event waits for its next due time, held under the pass's claim for its worker, or, where the process is stopping, released, due at once: `next_due_at`, `why`, `first_snapshot`, `second_snapshot`, `last_read` |
 | `dispatch: merge group cancel: took the event over from a pass whose claim and request deadline had passed` | INFO | `previous_owner`, `unknown_attempts` |
 | `dispatch: merge group cancel: the earlier force-cancel's result is unknown; the run is read before it is asked again` | WARN | `run_id`, `attempted_at`, `attempt_owner` |
 | `dispatch: merge group cancel: the run's force-cancel is recorded as accepted already; no call is made` | INFO | `run_id`, `status`, `by_delivery_guid` |
 | `dispatch: merge group cancel: the earlier force-cancel's result is unknown and the run has completed; no call is made` | INFO | `run_id`, `run_found`, `run_status`, `attempted_at` |
 | `dispatch: merge group cancel: the earlier force-cancel's result is unknown and the run is unfinished; it is force-cancelled again` | INFO | `run_id`, `run_status`, `attempted_at` |
 | `dispatch: merge group cancel: another delivery's pass is force-cancelling the run; this event looks again` | INFO | `run_id`, `by_delivery_guid` |
+| `dispatch: merge group cancel: the run's force-cancel record changed again before this pass could record its attempt; this event looks again` | INFO | `run_id`, `state`, `attempt_owner`, `attempted_at` |
 | `dispatch: merge group cancel: the cancel App's installation lacks actions: write, so no run is force-cancelled; the event is handed to CI's own act` | WARN | `installation`, `runs` |
 | `dispatch: merge group cancel: no merge_group run of the group's branch and head was listed by the three-minute bound; the event is handed to CI's own act` | WARN | `branch`, `bound` |
 | `dispatch: merge group cancel: a snapshot read no base, so no ref change is established and no run is cancelled; the event is handed to CI's own act` | WARN | none |
@@ -1083,6 +1089,7 @@ The lines:
 | `dispatch: merge group cancel: a GitHub rate limit holds the cancel's requests past the event's deadline; the event is handed to CI's own act` | WARN | `scope`, `wait`, `deadline`, `error` |
 | `dispatch: merge group cancel: the event could not be decided on complete reads; it is handed to CI's own act` | WARN | `error` |
 | `dispatch: merge group cancel: the process is stopping; the event is released, due at once, for another process to resume` | INFO | `error` |
+| `dispatch: merge group cancel: the process is stopping; the events this worker left waiting are released for another process to take at their due times` | INFO | a whole worker's, once its last pass has returned: `events` |
 | `dispatch: merge group cancel: the claim is left to lapse, with the event neither released nor decided, so the pass that takes it over once the claim and its request deadline have passed marks the force-cancels left attempting unknown` | WARN | `why`, `claim_expires_at`, `answers` |
 | `dispatch: merge group cancel: the claim was lost; the pass makes no further request` | WARN | `error` |
 | `dispatch: merge group cancel: renew the claim` | WARN | `claim_expires_at`, `error` |
@@ -1090,7 +1097,8 @@ The lines:
 | `dispatch: merge group cancel: purged the events and calls past their retention` | INFO | a whole pass's: `retention`, `events`, `calls` |
 
 A statement that fails logs at ERROR with its `error`, each line's text after `dispatch: merge group cancel: `.
-A whole pass's: `claim a due event`, `release an event due again` (with `event_id`) and `read when the next event falls due`, each of which sets the next pass 5 seconds on (`storeRetry`), and `purge the events and calls past their retention` (with `retention`).
+A whole pass's: `claim a due event`, `leave an event due again waiting` (with `event_id`) and `read when the next event falls due`, each of which sets the next pass 5 seconds on (`storeRetry`), and `purge the events and calls past their retention` (with `retention`).
+A whole worker's, as its process stops: `release the events this worker left waiting`, after which each lapses at the end of its hold.
 An event's: `a store statement failed; the event is looked at again`, which sets the event due 5 seconds on; `mark the force-cancels a taken-over pass left attempting unknown` and `record the answer to a force-cancel; its row stays attempting until a pass taking the event over marks it unknown` (with `run_id` and `status`), after each of which the claim lapses; `persist the snapshots of an event whose claim is left to lapse`; `release an event whose claim was lost`; `record the work of an event` (with `outcome` and `next_due_at`); and `the claim cannot be renewed beside the pass; it lasts its span` (with `claim_expires_at`).
 
 An event's request lines, by its `delivery_guid`, are its calls.

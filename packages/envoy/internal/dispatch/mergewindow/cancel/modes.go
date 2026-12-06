@@ -251,11 +251,14 @@ func unfinishedHeads(runs []mergegroupcancel.Run, branch string) []string {
 // act carries out decision: it writes a decision line for each judged run, and force-cancels each
 // run the decision gives, in its order, that has no accepted force-cancel recorded (Call.Accepted).
 // A run whose earlier force-cancel's result is unknown is read first, and asked again only while it
-// is unfinished. Each POST is recorded attempting before it is sent (RecordAttempt) and its answer
-// after (RecordAnswer); a 202 and a 409 are done, any other answer fails the event, which a
-// repeated delivery opens again (RecordEvent). A POST the pass's lost claim or its process's stop
-// cut before GitHub answered is recorded unknown, and the pass ends there (failed). An answer that
-// cannot be recorded leaves the row attempting, and the pass leaves its claim to lapse (lapse).
+// is unfinished (reconcile). Each POST is recorded attempting before it is sent, a compare-and-set
+// on the run's row as the pass read it (RecordAttempt), and its answer after (RecordAnswer); a row
+// another pass changed since is judged again as it stands, a row attempting under another pass
+// leaves the event to look again, and a 202 and a 409 are done. Any other answer fails the event,
+// which a repeated delivery opens again (RecordEvent). A POST the pass's lost claim or its
+// process's stop cut before GitHub answered is recorded unknown, and the pass ends there
+// (failed). An answer that cannot be recorded leaves the row attempting, and the pass leaves its
+// claim to lapse (lapse).
 func (p *pass) act(ctx context.Context, decision mergegroupcancel.Decision, r result) result {
 	p.logDecision(decision)
 	if len(decision.Cancels) == 0 {
@@ -270,34 +273,19 @@ func (p *pass) act(ctx context.Context, decision mergegroupcancel.Decision, r re
 	if err != nil {
 		return p.storeFailed(err, r)
 	}
-	recorded := make(map[int64]Call, len(calls))
+	read := make(map[int64]Call, len(calls))
 	for _, call := range calls {
-		recorded[call.RunID] = call
+		read[call.RunID] = call
 	}
 	var todo []int64
 	for _, id := range ids {
-		call := recorded[id]
-		switch {
-		case call.Accepted():
-			p.log.Info("dispatch: merge group cancel: the run's force-cancel is recorded as accepted already; no call is made",
-				"run_id", id, "status", call.Status, "by_delivery_guid", call.GUID)
-			r.answers = append(r.answers, fmt.Sprintf("%d=%d recorded", id, call.Status))
-			continue
-		case call.State == CallUnknown:
-			run, found, err := p.readRun(ctx, id)
-			if err != nil {
-				return p.failed(err, r)
-			}
-			if !found || run.Status == "completed" {
-				p.log.Info("dispatch: merge group cancel: the earlier force-cancel's result is unknown and the run has completed; no call is made",
-					"run_id", id, "run_found", found, "run_status", run.Status, "attempted_at", call.AttemptedAt)
-				r.answers = append(r.answers, fmt.Sprintf("%d=unknown, completed", id))
-				continue
-			}
-			p.log.Info("dispatch: merge group cancel: the earlier force-cancel's result is unknown and the run is unfinished; it is force-cancelled again",
-				"run_id", id, "run_status", run.Status, "attempted_at", call.AttemptedAt)
+		ask, err := p.reconcile(ctx, id, read[id], &r)
+		if err != nil {
+			return p.failed(err, r)
 		}
-		todo = append(todo, id)
+		if ask {
+			todo = append(todo, id)
+		}
 	}
 	if len(todo) == 0 {
 		r.outcome, r.why = OutcomeCancelled, "every run the decision cancels has its force-cancel accepted or has completed"
@@ -314,26 +302,46 @@ func (p *pass) act(ctx context.Context, decision mergegroupcancel.Decision, r re
 		return p.failed(err, r)
 	}
 	failed := false
+runs:
 	for _, id := range todo {
-		now := p.clock.Now()
-		if !now.Before(p.deadline) {
-			return p.failed(errDeadline, r)
-		}
-		call, attempting, err := RecordAttempt(ctx, p.w.DB, p.ev.ID, p.token, id, now)
-		switch {
-		case errors.Is(err, ErrNotOwner):
-			r.stopped = true
-			return r
-		case err != nil:
-			return p.storeFailed(err, r)
-		case !attempting && call.Accepted():
-			r.answers = append(r.answers, fmt.Sprintf("%d=%d recorded", id, call.Status))
-			continue
-		case !attempting:
-			p.log.Info("dispatch: merge group cancel: another delivery's pass is force-cancelling the run; this event looks again",
-				"run_id", id, "by_delivery_guid", call.GUID)
-			r.next, r.why = now.Add(storeRetry), fmt.Sprintf("another delivery's pass is force-cancelling run %d", id)
-			return r
+		for observed, tries := read[id], 1; ; tries++ {
+			now := p.clock.Now()
+			if !now.Before(p.deadline) {
+				return p.failed(errDeadline, r)
+			}
+			call, attempting, err := RecordAttempt(ctx, p.w.DB, p.ev.ID, p.token, id, observed, now)
+			if errors.Is(err, ErrNotOwner) {
+				r.stopped = true
+				return r
+			}
+			if err != nil {
+				return p.storeFailed(err, r)
+			}
+			if attempting {
+				break
+			}
+			if call.State == CallAttempting {
+				p.log.Info("dispatch: merge group cancel: another delivery's pass is force-cancelling the run; this event looks again",
+					"run_id", id, "by_delivery_guid", call.GUID)
+				r.next, r.why = now.Add(storeRetry), fmt.Sprintf("another delivery's pass is force-cancelling run %d", id)
+				return r
+			}
+			if tries == attemptTries {
+				p.log.Info("dispatch: merge group cancel: the run's force-cancel record changed again before this pass could record its attempt; this event looks again",
+					"run_id", id, "state", call.State, "attempt_owner", call.Owner, "attempted_at", call.AttemptedAt)
+				r.next, r.why = now.Add(storeRetry), fmt.Sprintf("run %d's force-cancel record kept changing as this pass recorded its attempt", id)
+				return r
+			}
+			// The row is not as this pass read it: another pass changed it since. It is judged
+			// again as it stands, and an attempt is recorded only on it.
+			ask, err := p.reconcile(ctx, id, call, &r)
+			if err != nil {
+				return p.failed(err, r)
+			}
+			if !ask {
+				continue runs
+			}
+			observed = call
 		}
 		status, err := p.forceCancel(ctx, id)
 		if errors.Is(err, errStopped) || errors.Is(err, errShutdown) {
@@ -362,6 +370,36 @@ func (p *pass) act(ctx context.Context, decision mergegroupcancel.Decision, r re
 	}
 	r.outcome, r.why = OutcomeCancelled, "every force-cancel the decision gives was accepted"
 	return r
+}
+
+// reconcile reports whether the pass asks GitHub to force-cancel run id, given call, the run's
+// row as the pass last read it (the zero Call for none): never where GitHub accepted a
+// force-cancel of it already (Call.Accepted), and, where an earlier force-cancel's result is
+// unknown, only once the run's read by its ID finds it unfinished. A run it does not ask for is
+// added to r's answers. A row attempting is asked for, so its record, which RecordAttempt refuses,
+// leaves the event to look again in the decision's order.
+func (p *pass) reconcile(ctx context.Context, id int64, call Call, r *result) (bool, error) {
+	switch {
+	case call.Accepted():
+		p.log.Info("dispatch: merge group cancel: the run's force-cancel is recorded as accepted already; no call is made",
+			"run_id", id, "status", call.Status, "by_delivery_guid", call.GUID)
+		r.answers = append(r.answers, fmt.Sprintf("%d=%d recorded", id, call.Status))
+		return false, nil
+	case call.State == CallUnknown:
+		run, found, err := p.readRun(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		if !found || run.Status == "completed" {
+			p.log.Info("dispatch: merge group cancel: the earlier force-cancel's result is unknown and the run has completed; no call is made",
+				"run_id", id, "run_found", found, "run_status", run.Status, "attempted_at", call.AttemptedAt)
+			r.answers = append(r.answers, fmt.Sprintf("%d=unknown, completed", id))
+			return false, nil
+		}
+		p.log.Info("dispatch: merge group cancel: the earlier force-cancel's result is unknown and the run is unfinished; it is force-cancelled again",
+			"run_id", id, "run_status", run.Status, "attempted_at", call.AttemptedAt)
+	}
+	return true, nil
 }
 
 // forceCancel is the force-cancel of run id with the write token, sent while the pass holds its
@@ -455,8 +493,9 @@ func (p *pass) failed(err error, r result) result {
 	return r
 }
 
-// storeFailed is r once a store statement failed: the event is looked at again storeRetry on, or
-// at once by another process where this one is stopping (shutdown).
+// storeFailed is r once a store statement failed: the event is looked at again storeRetry on,
+// still held for this worker, or at once by another process where this one is stopping
+// (shutdown).
 func (p *pass) storeFailed(err error, r result) result {
 	if p.stopping() {
 		return p.shutdown(err, r)
@@ -467,11 +506,11 @@ func (p *pass) storeFailed(err error, r result) result {
 }
 
 // shutdown is r once err ended the pass while its process is stopping: nothing read so far decides
-// the event. finish persists the snapshots r holds and releases the event, due at once, and
-// Release's notification wakes another process to resume it.
+// the event. finish persists the snapshots r holds and releases the event (result.release), due
+// at once, and Release's notification wakes another process to resume it.
 func (p *pass) shutdown(err error, r result) result {
 	p.log.Info("dispatch: merge group cancel: the process is stopping; the event is released, due at once, for another process to resume", "error", err)
-	r.next, r.why = p.clock.Now(), "the process is stopping; another process resumes the event"
+	r.next, r.why, r.release = p.clock.Now(), "the process is stopping; another process resumes the event", true
 	return r
 }
 

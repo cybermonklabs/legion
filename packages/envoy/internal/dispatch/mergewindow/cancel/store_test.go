@@ -24,6 +24,11 @@ var t0 = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 // at is t0 and seconds.
 func at(seconds int) time.Time { return t0.Add(time.Duration(seconds) * time.Second) }
 
+// claimer is the worker every claim of the store tests names (cancel.Claim, cancel.NextDue) where
+// the test leaves no event waiting for a worker (cancel.Wait), so which worker claims is not what
+// it tests.
+const claimer = "claimer"
+
 func openPool(t *testing.T) (*store.Pool, context.Context) {
 	t.Helper()
 	return storetest.Open(t).Pool, t.Context()
@@ -50,9 +55,15 @@ func record(t *testing.T, db cancel.DB, d cancel.Delivery, receivedAt time.Time)
 // claim takes the event due first at now, held 30 s, its requests ending 60 s after now.
 func claim(t *testing.T, db cancel.DB, now time.Time) cancel.Claimed {
 	t.Helper()
-	claimed, ok, err := cancel.Claim(t.Context(), db, now, now.Add(30*time.Second), now.Add(time.Minute))
+	return claimAs(t, db, claimer, now)
+}
+
+// claimAs is claim for worker.
+func claimAs(t *testing.T, db cancel.DB, worker string, now time.Time) cancel.Claimed {
+	t.Helper()
+	claimed, ok, err := cancel.Claim(t.Context(), db, worker, now, now.Add(30*time.Second), now.Add(time.Minute))
 	if err != nil || !ok {
-		t.Fatalf("claim at %s: %t, %v; want an event", now, ok, err)
+		t.Fatalf("worker %s's claim at %s: %t, %v; want an event", worker, now, ok, err)
 	}
 	return claimed
 }
@@ -60,9 +71,15 @@ func claim(t *testing.T, db cancel.DB, now time.Time) cancel.Claimed {
 // refuseClaim fails the test unless a claim at now takes nothing.
 func refuseClaim(t *testing.T, db cancel.DB, now time.Time, why string) {
 	t.Helper()
-	claimed, ok, err := cancel.Claim(t.Context(), db, now, now.Add(30*time.Second), now.Add(time.Minute))
+	refuseClaimAs(t, db, claimer, now, why)
+}
+
+// refuseClaimAs is refuseClaim for worker.
+func refuseClaimAs(t *testing.T, db cancel.DB, worker string, now time.Time, why string) {
+	t.Helper()
+	claimed, ok, err := cancel.Claim(t.Context(), db, worker, now, now.Add(30*time.Second), now.Add(time.Minute))
 	if err != nil || ok {
-		t.Fatalf("a claim at %s took %+v (%v); want none: %s", now, claimed, err, why)
+		t.Fatalf("worker %s's claim at %s took %+v (%v); want none: %s", worker, now, claimed, err, why)
 	}
 }
 
@@ -114,9 +131,25 @@ func calls(t *testing.T, pool *store.Pool, runs ...int64) []cancel.Call {
 		t.Fatal(err)
 	}
 	for i := range rows {
-		rows[i].AttemptedAt, rows[i].AnsweredAt = rows[i].AttemptedAt.UTC(), rows[i].AnsweredAt.UTC()
+		rows[i] = utcCall(rows[i])
 	}
 	return rows
+}
+
+// utcCall is c with every time in UTC, which == compares.
+func utcCall(c cancel.Call) cancel.Call {
+	c.AttemptedAt, c.AnsweredAt = c.AttemptedAt.UTC(), c.AnsweredAt.UTC()
+	return c
+}
+
+// observed is the call row of acme/widgets' run as it stands, the zero Call where there is none:
+// what a pass reads before it records an attempt on it (cancel.RecordAttempt).
+func observed(t *testing.T, pool *store.Pool, run int64) cancel.Call {
+	t.Helper()
+	if rows := calls(t, pool, run); len(rows) == 1 {
+		return rows[0]
+	}
+	return cancel.Call{}
 }
 
 // listen opens a connection of its own that listens on cancel.Channel, and answers a read of the
@@ -279,7 +312,7 @@ func TestOneOfTwoConcurrentClaimersTakesTheEvent(t *testing.T) {
 		for i := range 2 {
 			wg.Go(func() {
 				<-start
-				claimed[i], took[i], errs[i] = cancel.Claim(ctx, pool, now, now.Add(30*time.Second), now.Add(time.Minute))
+				claimed[i], took[i], errs[i] = cancel.Claim(ctx, pool, claimer, now, now.Add(30*time.Second), now.Add(time.Minute))
 			})
 		}
 		close(start)
@@ -312,7 +345,7 @@ func TestOneOfTwoConcurrentClaimersTakesTheEvent(t *testing.T) {
 	}
 	bounded, stop := context.WithTimeout(ctx, 20*time.Second)
 	defer stop()
-	skipped, ok, err := cancel.Claim(bounded, pool, at(110), at(140), at(170))
+	skipped, ok, err := cancel.Claim(bounded, pool, claimer, at(110), at(140), at(170))
 	if err != nil || !ok || skipped.GUID != free.GUID {
 		t.Fatalf("a claim beside a locked row took %+v, %t, %v; want %s, the next due event, at once", skipped, ok, err, free.GUID)
 	}
@@ -331,23 +364,23 @@ func TestOneOfTwoConcurrentClaimersTakesTheEvent(t *testing.T) {
 func TestATakeoverWaitsUntilBothTheClaimAndTheRequestDeadlineHavePassed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
-	if _, _, err := cancel.Claim(ctx, pool, at(0), at(0), at(60)); err == nil {
+	if _, _, err := cancel.Claim(ctx, pool, claimer, at(0), at(0), at(60)); err == nil {
 		t.Fatal("a claim that expires at once was taken, want it refused")
 	}
 	record(t, pool, delivery("guid-a"), at(0))
-	first, ok, err := cancel.Claim(ctx, pool, at(0), at(30), at(60))
+	first, ok, err := cancel.Claim(ctx, pool, claimer, at(0), at(30), at(60))
 	if err != nil || !ok || first.Owner == "" || first.PreviousOwner != "" {
 		t.Fatalf("the first claim = %+v, %t, %v; want the event under a fresh token", first, ok, err)
 	}
 	refuseClaim(t, pool, at(10), "the claim has not expired")
 	refuseClaim(t, pool, at(45), "the claim expired at 30 s, but its requests may run until 60 s")
-	second, ok, err := cancel.Claim(ctx, pool, at(60), at(1000), at(1000))
+	second, ok, err := cancel.Claim(ctx, pool, claimer, at(60), at(1000), at(1000))
 	if err != nil || !ok || second.ID != first.ID || second.PreviousOwner != first.Owner || second.Owner == first.Owner {
 		t.Fatalf("the claim at the request deadline = %+v, %t, %v; want the event taken over from %s under a token of its own", second, ok, err, first.Owner)
 	}
 
 	record(t, pool, delivery("guid-b"), at(0))
-	b, ok, err := cancel.Claim(ctx, pool, at(61), at(200), at(80))
+	b, ok, err := cancel.Claim(ctx, pool, claimer, at(61), at(200), at(80))
 	if err != nil || !ok || b.GUID != "guid-b" {
 		t.Fatalf("the claim of guid-b = %+v, %t, %v", b, ok, err)
 	}
@@ -367,7 +400,7 @@ func TestATakeoverWaitsUntilBothTheClaimAndTheRequestDeadlineHavePassed(t *testi
 		{"release", func() error { return cancel.Release(ctx, pool, first.ID, first.Owner) }},
 		{"renew", func() error { return cancel.Renew(ctx, pool, first.ID, first.Owner, at(61), at(999), at(999)) }},
 		{"attempt", func() error {
-			_, _, err := cancel.RecordAttempt(ctx, pool, first.ID, first.Owner, 1, at(61))
+			_, _, err := cancel.RecordAttempt(ctx, pool, first.ID, first.Owner, 1, cancel.Call{}, at(61))
 			return err
 		}},
 		{"mark unknown", func() error {
@@ -476,9 +509,10 @@ func TestAReleaseNotifiesTheChannelWithTheEventsRepository(t *testing.T) {
 }
 
 // A force-cancel GitHub answered 202 or 409 is never asked again, by the pass that asked, by a
-// pass that took the event over, or by another event's pass. One answered another status, or not
-// answered, is asked again; one whose request has not been answered refuses a second; and none is
-// asked after its pass's claim or request deadline has passed.
+// pass that took the event over, or by another event's pass, even on the row exactly as it stands.
+// One answered another status, or not answered, is asked again; one whose request has not been
+// answered refuses a second; and none is asked after its pass's claim or request deadline has
+// passed.
 func TestAnAcceptedForceCancelIsNeverAskedAgain(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{202, 409} {
@@ -487,9 +521,9 @@ func TestAnAcceptedForceCancelIsNeverAskedAgain(t *testing.T) {
 			pool, ctx := openPool(t)
 			record(t, pool, delivery("guid-a"), at(0))
 			owner := claim(t, pool, at(0))
-			call, recorded, err := cancel.RecordAttempt(ctx, pool, owner.ID, owner.Owner, 100, at(1))
+			call, recorded, err := cancel.RecordAttempt(ctx, pool, owner.ID, owner.Owner, 100, cancel.Call{}, at(1))
 			wantCall := cancel.Call{Repo: testRepo, RunID: 100, GUID: "guid-a", State: cancel.CallAttempting, Owner: owner.Owner, AttemptedAt: at(1)}
-			if err != nil || !recorded || call != wantCall {
+			if err != nil || !recorded || utcCall(call) != wantCall {
 				t.Fatalf("the first attempt = %+v, %t, %v; want %+v recorded", call, recorded, err, wantCall)
 			}
 			if answered, err := cancel.RecordAnswer(ctx, pool, testRepo, 100, owner.Owner, status, at(2)); err != nil || !answered {
@@ -497,7 +531,7 @@ func TestAnAcceptedForceCancelIsNeverAskedAgain(t *testing.T) {
 			}
 			refused := func(who string, id int64, token string, now time.Time) {
 				t.Helper()
-				call, recorded, err := cancel.RecordAttempt(ctx, pool, id, token, 100, now)
+				call, recorded, err := cancel.RecordAttempt(ctx, pool, id, token, 100, observed(t, pool, 100), now)
 				if err != nil || recorded || !call.Accepted() || call.Status != status || call.Owner != owner.Owner {
 					t.Fatalf("%s's attempt after a %d = %+v, %t, %v; want it refused with the accepted call", who, status, call, recorded, err)
 				}
@@ -526,7 +560,7 @@ func TestAnAcceptedForceCancelIsNeverAskedAgain(t *testing.T) {
 		owner := claim(t, pool, at(0))
 		attempt := func(now time.Time) (cancel.Call, bool) {
 			t.Helper()
-			call, recorded, err := cancel.RecordAttempt(ctx, pool, owner.ID, owner.Owner, 100, now)
+			call, recorded, err := cancel.RecordAttempt(ctx, pool, owner.ID, owner.Owner, 100, observed(t, pool, 100), now)
 			if err != nil {
 				t.Fatalf("attempt at %s: %v", now, err)
 			}
@@ -553,15 +587,15 @@ func TestAnAcceptedForceCancelIsNeverAskedAgain(t *testing.T) {
 		if inFlight, recorded := attempt(at(6)); recorded || inFlight.State != cancel.CallAttempting || inFlight.AttemptedAt.UTC() != at(5) {
 			t.Fatalf("an attempt beside one in flight = %+v, %t; want it refused with the call attempting since 5 s", inFlight, recorded)
 		}
-		if _, _, err := cancel.RecordAttempt(ctx, pool, owner.ID, owner.Owner, 101, at(30)); !errors.Is(err, cancel.ErrNotOwner) {
+		if _, _, err := cancel.RecordAttempt(ctx, pool, owner.ID, owner.Owner, 101, cancel.Call{}, at(30)); !errors.Is(err, cancel.ErrNotOwner) {
 			t.Fatalf("an attempt as the claim expires = %v, want ErrNotOwner", err)
 		}
 		record(t, pool, delivery("guid-b"), at(0))
-		late, ok, err := cancel.Claim(ctx, pool, at(1), at(100), at(20))
+		late, ok, err := cancel.Claim(ctx, pool, claimer, at(1), at(100), at(20))
 		if err != nil || !ok || late.GUID != "guid-b" {
 			t.Fatalf("claim guid-b: %+v, %t, %v", late, ok, err)
 		}
-		if _, _, err := cancel.RecordAttempt(ctx, pool, late.ID, late.Owner, 102, at(20)); !errors.Is(err, cancel.ErrNotOwner) {
+		if _, _, err := cancel.RecordAttempt(ctx, pool, late.ID, late.Owner, 102, cancel.Call{}, at(20)); !errors.Is(err, cancel.ErrNotOwner) {
 			t.Fatalf("an attempt at the request deadline = %v, want ErrNotOwner", err)
 		}
 	})
@@ -579,19 +613,19 @@ func TestATakeoverMarksThePriorAttemptUnknown(t *testing.T) {
 	record(t, pool, d, at(0))
 	record(t, pool, other, at(0))
 	first := claim(t, pool, at(0))
-	live, ok, err := cancel.Claim(ctx, pool, at(1), at(1000), at(1000))
+	live, ok, err := cancel.Claim(ctx, pool, claimer, at(1), at(1000), at(1000))
 	if err != nil || !ok || first.Workflow != testWorkflow || live.Workflow != "merge.yml" {
 		t.Fatalf("the claims took %+v and %+v (%t, %v), want the delivery's two events", first, live, ok, err)
 	}
 	for _, run := range []int64{7, 8} {
-		if _, recorded, err := cancel.RecordAttempt(ctx, pool, first.ID, first.Owner, run, at(2)); err != nil || !recorded {
+		if _, recorded, err := cancel.RecordAttempt(ctx, pool, first.ID, first.Owner, run, cancel.Call{}, at(2)); err != nil || !recorded {
 			t.Fatalf("attempt run %d: %t, %v", run, recorded, err)
 		}
 	}
 	if answered, err := cancel.RecordAnswer(ctx, pool, testRepo, 8, first.Owner, 202, at(3)); err != nil || !answered {
 		t.Fatalf("answer run 8: %t, %v", answered, err)
 	}
-	if _, recorded, err := cancel.RecordAttempt(ctx, pool, live.ID, live.Owner, 9, at(3)); err != nil || !recorded {
+	if _, recorded, err := cancel.RecordAttempt(ctx, pool, live.ID, live.Owner, 9, cancel.Call{}, at(3)); err != nil || !recorded {
 		t.Fatalf("attempt run 9: %t, %v", recorded, err)
 	}
 
@@ -615,7 +649,7 @@ func TestATakeoverMarksThePriorAttemptUnknown(t *testing.T) {
 	if again, err := cancel.MarkUnknown(ctx, pool, second.ID, second.Owner); err != nil || len(again) != 0 {
 		t.Fatalf("a second mark = %+v, %v; want nothing left to mark", again, err)
 	}
-	if _, recorded, err := cancel.RecordAttempt(ctx, pool, second.ID, second.Owner, 7, at(61)); err != nil || !recorded {
+	if _, recorded, err := cancel.RecordAttempt(ctx, pool, second.ID, second.Owner, 7, marked[0], at(61)); err != nil || !recorded {
 		t.Fatalf("the new pass's attempt of the unknown call: %t, %v", recorded, err)
 	}
 	if answered, err := cancel.RecordAnswer(ctx, pool, testRepo, 7, first.Owner, 202, at(62)); err != nil || answered {
@@ -626,6 +660,257 @@ func TestATakeoverMarksThePriorAttemptUnknown(t *testing.T) {
 	}
 }
 
+// A pass records its attempt of a run's force-cancel only on the run's row exactly as it read it
+// (cancel.RecordAttempt, a compare-and-set): where it read no row, none may stand; where it read
+// one, every column must stand as read, its attempt owner and times as well as its state. A row
+// another pass inserted, attempted and left unknown again, answered or deleted since is never
+// overwritten into a new attempt on that read: the refusal changes nothing and answers the row as
+// it stands, on which the pass then records.
+func TestAnAttemptIsRecordedOnlyOnTheRowAsThePassReadIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := openPool(t)
+	for _, guid := range []string{"guid-a", "guid-b", "guid-c"} {
+		record(t, pool, delivery(guid), at(0))
+	}
+	a, b, c := claim(t, pool, at(0)), claim(t, pool, at(0)), claim(t, pool, at(0))
+	attempt := func(who cancel.Claimed, read cancel.Call, now time.Time) (cancel.Call, bool) {
+		t.Helper()
+		call, recorded, err := cancel.RecordAttempt(ctx, pool, who.ID, who.Owner, 100, read, now)
+		if err != nil {
+			t.Fatalf("%s's attempt at %s: %v", who.GUID, now, err)
+		}
+		return utcCall(call), recorded
+	}
+	recordOn := func(who cancel.Claimed, read cancel.Call, now time.Time) {
+		t.Helper()
+		if call, recorded := attempt(who, read, now); !recorded || call.State != cancel.CallAttempting || call.Owner != who.Owner || call.AttemptedAt != now {
+			t.Fatalf("%s's attempt on %+v = %+v, %t; want it recorded attempting under its token at %s", who.GUID, read, call, recorded, now)
+		}
+	}
+	answer := func(who cancel.Claimed, status int, now time.Time) cancel.Call {
+		t.Helper()
+		if answered, err := cancel.RecordAnswer(ctx, pool, testRepo, 100, who.Owner, status, now); err != nil || !answered {
+			t.Fatalf("%s's answer %d: %t, %v", who.GUID, status, answered, err)
+		}
+		return observed(t, pool, 100)
+	}
+	refused := func(who cancel.Claimed, read cancel.Call, now time.Time, why string) {
+		t.Helper()
+		stands := observed(t, pool, 100)
+		if call, recorded := attempt(who, read, now); recorded || call != stands {
+			t.Fatalf("%s's attempt on %+v = %+v, %t; want it refused with the row as it stands, %+v: %s", who.GUID, read, call, recorded, stands, why)
+		}
+		if after := observed(t, pool, 100); after != stands {
+			t.Fatalf("the row after %s's refused attempt = %+v, want it as it stood: %+v", who.GUID, after, stands)
+		}
+	}
+
+	recordOn(a, cancel.Call{}, at(1))
+	refused(b, cancel.Call{}, at(2), "b read no row, and a inserted one since")
+
+	readByB := answer(a, 0, at(3))
+	recordOn(c, readByB, at(4))
+	unknownUnderC := answer(c, 0, at(5))
+	if unknownUnderC.State != readByB.State {
+		t.Fatalf("the row is %s, want it unknown again, as b read it", unknownUnderC.State)
+	}
+	refused(b, readByB, at(6), "b read the row unknown under a's attempt; it is unknown again, under c's attempt and times")
+
+	readByB = unknownUnderC
+	recordOn(c, unknownUnderC, at(7))
+	if again := answer(c, 0, at(8)); again.State != readByB.State || again.Owner != readByB.Owner {
+		t.Fatalf("the row is %+v, want it unknown again under c, as b read it", again)
+	}
+	refused(b, readByB, at(9), "b read the row unknown under c's attempt; it is unknown again under c, at another time")
+
+	readByB = observed(t, pool, 100)
+	recordOn(a, readByB, at(10))
+	answer(a, 500, at(11))
+	refused(b, readByB, at(12), "b read the row unknown; a has answered it 500 since")
+
+	recordOn(b, observed(t, pool, 100), at(13))
+	readByB = answer(b, 0, at(14))
+	if _, err := pool.Exec(ctx, `delete from merge_group_cancel_calls where repo = $1 and run_id = 100`, testRepo); err != nil {
+		t.Fatal(err)
+	}
+	refused(b, readByB, at(15), "b read a row that has been deleted since")
+	recordOn(b, cancel.Call{}, at(16))
+}
+
+// A pass that leaves its event waiting for a later due time (cancel.Wait) keeps it held for its
+// worker: the event's next due time and reads are persisted, and its claim and request deadline
+// last until the hold Wait names, never earlier than they were. No other worker claims the event
+// before that hold has passed, and each other worker reads the hold's end as its next due time;
+// its own worker reads the due time and takes the event back then, under the same token and as no
+// takeover. An event a pass of that worker holds with no wait, as one left to lapse, is taken back
+// by no worker before its claim and request deadline have passed. A worker that never takes its
+// event back, a stalled one, leaves it to another once the hold has passed, as a takeover. A wait
+// by a token that does not hold the event is refused.
+func TestALeftWaitingEventIsHeldForItsWorker(t *testing.T) {
+	t.Parallel()
+	pool, ctx := openPool(t)
+	nextDue := func(worker string) time.Time {
+		t.Helper()
+		next, ok, err := cancel.NextDue(ctx, pool, worker)
+		if err != nil || !ok {
+			t.Fatalf("worker %s's next due time: %t, %v", worker, ok, err)
+		}
+		return next.UTC()
+	}
+	held := func() cancel.Event {
+		t.Helper()
+		events := due(t, pool, at(1000))
+		if len(events) != 1 {
+			t.Fatalf("the open events = %+v, want the one", events)
+		}
+		return events[0]
+	}
+	record(t, pool, delivery("guid-a"), at(0))
+	first := claimAs(t, pool, "one", at(0))
+	read := cancel.RefSnapshot{At: at(1), Base: "base-1"}
+	if err := cancel.Wait(ctx, pool, first.ID, "a token that holds nothing", "one", cancel.Progress{NextDueAt: at(10)}, at(70)); !errors.Is(err, cancel.ErrNotOwner) {
+		t.Fatalf("a wait by a token that does not hold the event = %v, want ErrNotOwner", err)
+	}
+	if err := cancel.Wait(ctx, pool, first.ID, first.Owner, "one", cancel.Progress{NextDueAt: at(10), First: &read}, at(70)); err != nil {
+		t.Fatalf("worker one's wait: %v", err)
+	}
+	if waiting := held(); waiting.Owner != first.Owner || waiting.WaitingWorker != "one" || waiting.NextDueAt != at(10) ||
+		waiting.ClaimExpiresAt != at(70) || waiting.RequestDeadline != at(70) || waiting.First == nil || *waiting.First != read {
+		t.Fatalf("the waiting event = %+v, want it held by %s for worker one until 70 s, due at 10 s with its read", waiting, first.Owner)
+	}
+	if err := cancel.Wait(ctx, pool, first.ID, first.Owner, "one", cancel.Progress{NextDueAt: at(10)}, at(50)); err != nil {
+		t.Fatalf("worker one's wait to an earlier hold: %v", err)
+	}
+	if waiting := held(); waiting.ClaimExpiresAt != at(70) || waiting.RequestDeadline != at(70) || waiting.First == nil {
+		t.Fatalf("the event after a wait to an earlier hold = %+v, want its hold until 70 s and its read kept", waiting)
+	}
+	if next := nextDue("one"); next != at(10) {
+		t.Fatalf("worker one's next due time = %s, want its waiting event's 10 s", next.Sub(t0))
+	}
+	if next := nextDue("two"); next != at(70) {
+		t.Fatalf("worker two's next due time = %s, want worker one's hold's end, 70 s", next.Sub(t0))
+	}
+	refuseClaimAs(t, pool, "two", at(10), "worker one's hold lasts until 70 s")
+	refuseClaimAs(t, pool, "two", at(69), "worker one's hold lasts until 70 s")
+	back := claimAs(t, pool, "one", at(10))
+	if back.ID != first.ID || back.Owner != first.Owner || back.PreviousOwner != "" || back.WaitingWorker != "" ||
+		!back.ClaimExpiresAt.Equal(at(40)) || !back.RequestDeadline.Equal(at(70)) {
+		t.Fatalf("worker one's claim at its due time = %+v, want its event back under %s, no takeover, held until 40 s with requests until 70 s", back, first.Owner)
+	}
+
+	refuseClaimAs(t, pool, "one", at(20), "worker one's pass holds the event with no wait, its claim until 40 s and its requests until 70 s")
+	refuseClaimAs(t, pool, "two", at(69), "worker one's pass holds the event, its requests until 70 s")
+	if next := nextDue("one"); next != at(70) {
+		t.Fatalf("worker one's next due time with its pass holding the event = %s, want its claim's expiry and request deadline, 70 s", next.Sub(t0))
+	}
+
+	if err := cancel.Wait(ctx, pool, back.ID, back.Owner, "one", cancel.Progress{NextDueAt: at(80)}, at(100)); err != nil {
+		t.Fatalf("worker one's second wait: %v", err)
+	}
+	refuseClaimAs(t, pool, "two", at(99), "worker one's hold lasts until 100 s")
+	taken := claimAs(t, pool, "two", at(100))
+	if taken.ID != first.ID || taken.PreviousOwner != first.Owner || taken.Owner == first.Owner || taken.WaitingWorker != "" {
+		t.Fatalf("worker two's claim once worker one's hold passed = %+v, want the event taken over from %s under a token of its own", taken, first.Owner)
+	}
+	if err := cancel.Wait(ctx, pool, first.ID, first.Owner, "one", cancel.Progress{NextDueAt: at(200)}, at(300)); !errors.Is(err, cancel.ErrNotOwner) {
+		t.Fatalf("the stalled worker's late wait = %v, want ErrNotOwner", err)
+	}
+}
+
+// A stopping worker releases every event it left waiting (cancel.ReleaseWaiting): each is open and
+// held by no pass, due at its own next due time, and the same statement notifies cancel.Channel
+// with the events' repository. It leaves as they stand an event another worker left waiting and
+// one its own pass holds with no wait, a claim left to lapse. Release and Decide end a wait too.
+func TestAStoppingWorkerReleasesTheEventsItLeftWaiting(t *testing.T) {
+	t.Parallel()
+	pool, ctx := openPool(t)
+	notified := listen(t, pool)
+	// A marker of another repository, never due in this test, whose notification follows a step
+	// that should notify nothing, so a notification that step made in error comes before it.
+	marker := func(guid string) {
+		t.Helper()
+		m := delivery(guid)
+		m.Repo = "acme/gadgets"
+		record(t, pool, m, at(1_000_000))
+		if got := notified(); got != "acme/gadgets" {
+			t.Fatalf("the notification before marker %s = %q, want the marker's own acme/gadgets: the step before it notified in error", guid, got)
+		}
+	}
+	for _, guid := range []string{"guid-a", "guid-b", "guid-c", "guid-d"} {
+		record(t, pool, delivery(guid), at(0))
+		if got := notified(); got != testRepo {
+			t.Fatalf("the notification of %s = %q, want acme/widgets", guid, got)
+		}
+	}
+	waitFor := func(worker string, next int) cancel.Claimed {
+		t.Helper()
+		held := claimAs(t, pool, worker, at(0))
+		if err := cancel.Wait(ctx, pool, held.ID, held.Owner, worker, cancel.Progress{NextDueAt: at(next)}, at(next+60)); err != nil {
+			t.Fatalf("worker %s's wait: %v", worker, err)
+		}
+		return held
+	}
+	a, b := waitFor("one", 10), waitFor("two", 20)
+	lapsing := claimAs(t, pool, "one", at(0))
+	d := waitFor("one", 30)
+	byGUID := func() map[string]cancel.Event {
+		t.Helper()
+		events := map[string]cancel.Event{}
+		for _, e := range due(t, pool, at(1000)) {
+			events[e.GUID] = e
+		}
+		return events
+	}
+
+	if released, err := cancel.ReleaseWaiting(ctx, pool, "one"); err != nil || released != 2 {
+		t.Fatalf("worker one's release = %d, %v; want its two waiting events", released, err)
+	}
+	if got := notified(); got != testRepo {
+		t.Fatalf("the release's notification = %q, want acme/widgets", got)
+	}
+	marker("guid-marker-1")
+	events := byGUID()
+	for guid, next := range map[string]time.Time{a.GUID: at(10), d.GUID: at(30)} {
+		if e := events[guid]; e.Owner != "" || e.WaitingWorker != "" || !e.ClaimExpiresAt.IsZero() || !e.RequestDeadline.IsZero() || e.NextDueAt != next {
+			t.Fatalf("%s after worker one's release = %+v, want it held by no pass, due at %s", guid, e, next.Sub(t0))
+		}
+	}
+	if e := events[b.GUID]; e.Owner != b.Owner || e.WaitingWorker != "two" {
+		t.Fatalf("%s after worker one's release = %+v, want it still waiting for worker two under %s", b.GUID, e, b.Owner)
+	}
+	if e := events[lapsing.GUID]; e.Owner != lapsing.Owner || e.WaitingWorker != "" {
+		t.Fatalf("%s after worker one's release = %+v, want its pass's claim left to lapse under %s", lapsing.GUID, e, lapsing.Owner)
+	}
+	if released, err := cancel.ReleaseWaiting(ctx, pool, "one"); err != nil || released != 0 {
+		t.Fatalf("worker one's second release = %d, %v; want nothing left to release", released, err)
+	}
+	marker("guid-marker-2")
+
+	if err := cancel.Release(ctx, pool, b.ID, b.Owner); err != nil {
+		t.Fatalf("worker two's release of %s: %v", b.GUID, err)
+	}
+	if got := notified(); got != testRepo {
+		t.Fatalf("the release's notification = %q, want acme/widgets", got)
+	}
+	if e := byGUID()[b.GUID]; e.Owner != "" || e.WaitingWorker != "" {
+		t.Fatalf("%s after its release = %+v, want it held by no pass and waiting for no worker", b.GUID, e)
+	}
+	if err := cancel.Wait(ctx, pool, lapsing.ID, lapsing.Owner, "one", cancel.Progress{NextDueAt: at(40)}, at(100)); err != nil {
+		t.Fatalf("worker one's wait of %s: %v", lapsing.GUID, err)
+	}
+	if err := cancel.Decide(ctx, pool, lapsing.ID, lapsing.Owner, at(41), cancel.OutcomeKept); err != nil {
+		t.Fatalf("worker one's decision of %s: %v", lapsing.GUID, err)
+	}
+	var waiting *string
+	if err := pool.QueryRow(ctx, `select waiting_worker from merge_group_cancel_events where id = $1`, lapsing.ID).Scan(&waiting); err != nil || waiting != nil {
+		t.Fatalf("the decided event waits for %v (%v), want no worker", waiting, err)
+	}
+	if released, err := cancel.ReleaseWaiting(ctx, pool, "one"); err != nil || released != 0 {
+		t.Fatalf("worker one's release after its decision = %d, %v; want nothing to release", released, err)
+	}
+	marker("guid-marker-3")
+}
+
 // The due events are the open events whose next due time has come, held or not, in the order they
 // fell due; the next due time is the earliest time an open event can be claimed. A pass persists
 // when its event is next due and its reads, and a read the event holds already is kept.
@@ -634,7 +919,7 @@ func TestTheDueEventsAndTheNextDueTime(t *testing.T) {
 	pool, ctx := openPool(t)
 	nextDue := func() (time.Time, bool) {
 		t.Helper()
-		next, ok, err := cancel.NextDue(ctx, pool)
+		next, ok, err := cancel.NextDue(ctx, pool, claimer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -731,7 +1016,7 @@ func TestPurgeKeepsACallARetainedEventNames(t *testing.T) {
 		if owner.GUID != guid {
 			t.Fatalf("the claim at %s took %s, want %s", claimAt, owner.GUID, guid)
 		}
-		if _, recorded, err := cancel.RecordAttempt(ctx, pool, owner.ID, owner.Owner, run, claimAt.Add(time.Second)); err != nil || !recorded {
+		if _, recorded, err := cancel.RecordAttempt(ctx, pool, owner.ID, owner.Owner, run, cancel.Call{}, claimAt.Add(time.Second)); err != nil || !recorded {
 			t.Fatalf("attempt run %d: %t, %v", run, recorded, err)
 		}
 		if status != 0 {
@@ -752,7 +1037,7 @@ func TestPurgeKeepsACallARetainedEventNames(t *testing.T) {
 		t.Fatalf("guid-reopened delivered again = %s", got)
 	}
 	record(t, pool, delivery("guid-held"), ago(75*time.Hour))
-	if held, ok, err := cancel.Claim(ctx, pool, ago(time.Second), now.Add(30*time.Second), now.Add(time.Minute)); err != nil || !ok || held.GUID != "guid-held" {
+	if held, ok, err := cancel.Claim(ctx, pool, claimer, ago(time.Second), now.Add(30*time.Second), now.Add(time.Minute)); err != nil || !ok || held.GUID != "guid-held" {
 		t.Fatalf("claim guid-held: %+v, %t, %v", held, ok, err)
 	}
 	step("guid-active", ago(80*time.Hour), ago(80*time.Hour), 3, 0, "")

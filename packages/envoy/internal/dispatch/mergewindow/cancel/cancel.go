@@ -13,11 +13,18 @@
 // An event is open until a pass decides it (Decide). A pass holds an open event under the owner
 // token its claim draws (Claim) until it decides the event or releases it (Release). The claim
 // lasts until its expiry unless the holder renews it while the claim still lasts (Renew), and
-// every GitHub request the holder makes ends by the claim's request deadline. Another pass takes
+// every GitHub request the holder makes ends by the claim's request deadline. Another worker takes
 // the event over only once both of those times have passed, so a holder whose renewal came late
 // has made its last request before anyone else can make one. Each write of a pass names its owner
 // token, and once another pass holds the event that write is refused with ErrNotOwner and changes
 // nothing.
+//
+// A pass that defers its event to a later due time keeps it held for its worker (Wait): the claim
+// and its request deadline last past that time, so no other worker takes the event while its
+// owner is healthy, and the owner's worker takes it back at that time under the same token
+// (Claim). A stopping process releases every event its worker left waiting (ReleaseWaiting). A
+// force-cancel's attempt is a compare-and-set on the run's row as the pass read it
+// (RecordAttempt), so a row another pass changed since is read again before any request.
 package cancel
 
 import (
@@ -32,8 +39,8 @@ import (
 
 // Channel is the Postgres notification channel the cancel worker wakes on, with the event's
 // repository as the payload: RecordEvent notifies it at its commit whenever it records an event or
-// opens one again, and Release whenever it releases an event, so a worker of another process
-// claims a released event that is due without waiting for the old claim's expiry.
+// opens one again, and Release and ReleaseWaiting whenever they release an event, so a worker of
+// another process claims a released event that is due without waiting for the old claim's expiry.
 const Channel = "dispatch_merge_group_cancel"
 
 // Retention is how long an event is kept after Dispatch last received it (Purge): the 72 hours
@@ -188,21 +195,25 @@ type Event struct {
 	Owner           string
 	ClaimExpiresAt  time.Time
 	RequestDeadline time.Time
+	// WaitingWorker is the worker whose pass left the event waiting for NextDueAt under Owner's
+	// hold (Wait), which takes it back then (Claim); "" while a pass works the event, and while
+	// none holds it.
+	WaitingWorker string
 	// DecidedAt is zero and Outcome "" while the event is open.
 	DecidedAt time.Time
 	Outcome   Outcome
 }
 
-// Claimed is the event a claim took, held under its new Owner, and the token of the pass whose
-// claim it took over, "" where no pass held it.
+// Claimed is the event a claim took, held under its Owner, and the token of the pass whose claim
+// it took over, "" where no pass held it or where the claim's own worker had left it waiting.
 type Claimed struct {
 	Event
 	PreviousOwner string
 }
 
-// Progress is what a pass persists of its reads of an event (Persist): when the event is next
-// due, and the reads of its branch and base. A nil read leaves the event's as it stands, and a
-// read the event holds already is kept, so a later pass resumes from the reads an earlier one
+// Progress is what a pass persists of its reads of an event (Persist, Wait): when the event is
+// next due, and the reads of its branch and base. A nil read leaves the event's as it stands, and
+// a read the event holds already is kept, so a later pass resumes from the reads an earlier one
 // made.
 type Progress struct {
 	NextDueAt     time.Time

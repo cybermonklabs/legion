@@ -26,10 +26,15 @@
 --   first_snapshot_at,  the first and the second read of the removed branch and its base, with
 --   second_snapshot_at  the branch's commit ('' where the branch was gone) and the base's commit,
 --                       each read's three columns null until it is persisted.
---   owner_token         the worker pass that holds the event; null while none does.
+--   owner_token         the worker pass that holds the event; null while none does. A pass that
+--                       leaves the event waiting for its next due time keeps it held.
 --   claim_expires_at    when that hold ends unless it is renewed.
 --   request_deadline    when every GitHub request the holder makes has ended.
---                       Another pass takes the event over only once both times have passed.
+--                       Another worker takes the event over only once both times have passed.
+--   waiting_worker      the worker (one a process) whose pass left the event waiting for
+--                       next_due_at under its hold, which lasts past that time: that worker takes
+--                       the event back at next_due_at, and no other before the hold has passed;
+--                       null while a pass works the event, and while none holds it.
 --   decided_at, outcome when the worker decided the event and what it decided; null while open.
 --
 -- merge_group_cancel_calls: one row for each workflow run a force-cancel was asked for.
@@ -69,6 +74,7 @@ create table merge_group_cancel_events (
     owner_token text,
     claim_expires_at timestamptz,
     request_deadline timestamptz,
+    waiting_worker text,
     decided_at timestamptz,
     outcome text,
     unique (delivery_key, workflow),
@@ -78,6 +84,7 @@ create table merge_group_cancel_events (
         and (second_snapshot_at is null) = (second_base_sha is null)),
     check ((owner_token is null) = (claim_expires_at is null)
         and (owner_token is null) = (request_deadline is null)),
+    check (waiting_worker is null or owner_token is not null),
     check ((decided_at is null) = (outcome is null)),
     check (decided_at is null or owner_token is null)
 );

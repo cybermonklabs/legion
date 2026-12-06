@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -17,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The worker's bounds (dispatch://INFRA-7879). Every wait is a due time a pass persists (Persist),
+// The worker's bounds (dispatch://INFRA-7879). Every wait is a due time a pass persists (Wait),
 // measured from the event's receipt or from the start of the read before it, never a tick.
 const (
 	// askingEvery is how long after the start of a read that did not list the asking run the next
@@ -39,9 +41,10 @@ const (
 	// event is handed to CI's own act, whose run started with the group.
 	eventBudget = 5 * time.Minute
 	// defaultClaimSpan is how long a claim, and the request deadline beside it, lasts from its
-	// claim or its last renewal, and defaultRenewEvery how often a pass renews it while it works.
-	// The span is three renewals long and well past the client's own request timeout
-	// (githubapp.RequestTimeout), so a request started just after a renewal has its whole timeout.
+	// claim or its last renewal, and from the next due time of an event its pass leaves waiting
+	// (Wait), and defaultRenewEvery how often a pass renews it while it works. The span is three
+	// renewals long and well past the client's own request timeout (githubapp.RequestTimeout), so
+	// a request started just after a renewal has its whole timeout.
 	defaultClaimSpan  = time.Minute
 	defaultRenewEvery = 20 * time.Second
 	// passGap is the least time between the starts of two passes (duty.WokenLoop.MinGap): a burst
@@ -50,12 +53,18 @@ const (
 	// storeRetry is how long a pass waits before it looks again at an event after a store statement
 	// failed, or while another delivery's pass is force-cancelling one of its runs.
 	storeRetry = 5 * time.Second
+	// attemptTries is how many times a pass records its attempt of one run's force-cancel
+	// (RecordAttempt) before it leaves the event to its next pass: each refusal is a row another
+	// pass changed since this one read it, which this one acts on as it stands before it records
+	// again.
+	attemptTries = 3
 	// purgeEvery is the least time between two retention purges of one process (Purge). A purge
 	// runs only in a pass, so the tables grow only while events arrive and are purged then.
 	purgeEvery = time.Hour
 	// recordTimeout bounds each write made past the end of the pass's context: the record of a
 	// force-cancel's answer, so an answer GitHub gave is kept, and the pass's last record of its
-	// event (finish), so a pass that shutdown ends still releases its event.
+	// event (finish), so a pass that shutdown ends still releases its event; and the release of
+	// the events a stopping worker left waiting (ReleaseWaiting).
 	recordTimeout = 10 * time.Second
 )
 
@@ -78,16 +87,24 @@ var errShutdown = errors.New("the process is stopping")
 // Worker is the merge-group cancel's claiming worker: one pass at start, then one on each wake of
 // Channel and at each due time a pass returned (Run). A pass claims the due open events one at a
 // time (Claim), each durably before any GitHub request, works each, and returns the earliest time
-// an open event falls due (NextDue).
+// it can claim an open event (NextDue).
 //
 // The durable claim is the one exclusion between processes: the loop takes no lease. Every claim,
 // renewal and record is one statement on DB, and no transaction or connection is held across a
-// GitHub request. While a pass works an event, a renewal beside it extends the claim on a hold
-// mark of its own (store.ForConcurrentRead). Each request ends by the earlier of the claim's
-// request deadline, as last confirmed, and the event's deadline, and the client's own request
-// timeout bounds it too; a pass whose claim has expired or been taken starts no further request,
-// so a renewal that comes late ends in a hand-over once the old claim and its request deadline
-// have passed, never in a second call.
+// GitHub request or a wait. While a pass works an event, a renewal beside it extends the claim on
+// a hold mark of its own (store.ForConcurrentRead). Each request ends by the earlier of the
+// claim's request deadline, as last confirmed, and the event's deadline, and the client's own
+// request timeout bounds it too; a pass whose claim has expired or been taken starts no further
+// request, so a renewal that comes late ends in a hand-over once the old claim and its request
+// deadline have passed, never in a second call.
+//
+// A pass that defers its event to a later due time (a read of the asking run or of the removed
+// branch again, the second snapshot, a store statement tried again, a rate limit's end) leaves it
+// waiting under its claim for this worker (Wait), the claim and its request deadline lasting the
+// claim span past that time, so while this worker is healthy no other worker takes the event, and
+// the next pass of this worker takes it back at that time (Claim). Its process stopping, the
+// worker releases every event it left waiting (Run); a worker that stops with no release leaves
+// each to another worker once its claim and request deadline have passed.
 //
 // A checks_requested event finds its own merge_group run by its branch and head, lists the
 // unfinished merge-group runs and the unfinished replacement dispatches on queue branches, and
@@ -95,8 +112,9 @@ var errShutdown = errors.New("the process is stopping")
 // base twice, ten seconds apart, once the branch no longer names the destroyed head, lists the
 // runs of that head, compares each unfinished head with the base, and hands them to
 // mergegroupcancel.DecideRemoval. The decision is the shared one, never a rule of the worker's
-// own. Each force-cancel the decision gives is recorded attempting before its POST (RecordAttempt),
-// and its answer after it (RecordAnswer): a 202 or a 409 is never asked again.
+// own. Each force-cancel the decision gives is recorded attempting before its POST, a
+// compare-and-set on the run's row as the pass read it (RecordAttempt), and its answer after it
+// (RecordAnswer): a 202 or a 409 is never asked again.
 type Worker struct {
 	// DB is the shared pool every statement goes to: a *store.Pool in a deployment.
 	DB DB
@@ -118,6 +136,10 @@ type Worker struct {
 	claimSpan, renewEvery time.Duration
 
 	mu sync.Mutex
+	// id is the worker's own identity, which the events it leaves waiting wait for (Wait), drawn
+	// on first use (identity): one for the worker's life, so its passes take back those events and
+	// no other worker's.
+	id string
 	// purgeAt is when this process's next retention purge is due.
 	purgeAt time.Time
 	// scopes is the expiry of the last token of each repository and permission set whose scope
@@ -126,16 +148,30 @@ type Worker struct {
 }
 
 // Run runs the worker until ctx ends: a pass at once, then on each wake and at each due time a
-// pass returned, never two passes closer than passGap (duty.RunWoken, with no lease).
+// pass returned, never two passes closer than passGap (duty.RunWoken, with no lease). Once ctx
+// has ended and the last pass has returned, it releases the events the worker left waiting
+// (ReleaseWaiting), past the end of ctx and bounded by recordTimeout, so a worker of another
+// process takes each at its due time.
 func (w *Worker) Run(ctx context.Context) {
-	duty.RunWoken(store.WithTransactionTracking(ctx), duty.WokenLoop{
+	tracked := store.WithTransactionTracking(ctx)
+	duty.RunWoken(tracked, duty.WokenLoop{
 		Wake: w.Wake, MinGap: passGap, Clock: w.Clock, Pass: w.Pass,
 	})
+	releasing, cancel := context.WithTimeout(context.WithoutCancel(tracked), recordTimeout)
+	defer cancel()
+	released, err := ReleaseWaiting(releasing, w.DB, w.identity())
+	switch {
+	case err != nil:
+		w.log().Error("dispatch: merge group cancel: release the events this worker left waiting", "error", err)
+	case released > 0:
+		w.log().Info("dispatch: merge group cancel: the process is stopping; the events this worker left waiting are released for another process to take at their due times",
+			"events", released)
+	}
 }
 
-// Pass claims and works every due open event, one at a time, and answers the earliest time an
-// open event can be claimed next, or the zero time when none is open. A store statement that fails
-// asks for the next pass storeRetry on.
+// Pass claims and works every due open event, one at a time, and answers the earliest time the
+// worker can claim an open event next, or the zero time when none is open. A store statement that
+// fails asks for the next pass storeRetry on.
 func (w *Worker) Pass(ctx context.Context) time.Time {
 	c := w.clock()
 	w.purgeRetained(ctx, c.Now())
@@ -143,7 +179,7 @@ func (w *Worker) Pass(ctx context.Context) time.Time {
 	for ctx.Err() == nil {
 		now := c.Now()
 		span := w.span()
-		claimed, ok, err := Claim(ctx, w.DB, now, now.Add(span), now.Add(span))
+		claimed, ok, err := Claim(ctx, w.DB, w.identity(), now, now.Add(span), now.Add(span))
 		if err != nil {
 			if ctx.Err() != nil {
 				return time.Time{}
@@ -154,18 +190,21 @@ func (w *Worker) Pass(ctx context.Context) time.Time {
 		if !ok {
 			break
 		}
-		if worked[claimed.ID] {
-			// Due again within this pass: an earlier statement of its work failed and left it due.
-			// Leave it to the next pass rather than spin on it.
-			if err := Release(ctx, w.DB, claimed.ID, claimed.Owner); err != nil {
-				w.log().Error("dispatch: merge group cancel: release an event due again", "event_id", claimed.ID, "error", err)
+		if worked[claimed.ID] && claimed.PreviousOwner == "" {
+			// Due again within this pass, at a due time its work set that has come already:
+			// leave it waiting for the next pass, still held for this worker, rather than spin on
+			// it. An event this pass took over from an expired claim is worked, whatever came
+			// before: its takeover marks the force-cancels left attempting unknown.
+			next := now.Add(storeRetry)
+			if err := Wait(ctx, w.DB, claimed.ID, claimed.Owner, w.identity(), Progress{NextDueAt: next}, next.Add(span)); err != nil {
+				w.log().Error("dispatch: merge group cancel: leave an event due again waiting", "event_id", claimed.ID, "error", err)
 			}
-			return now.Add(storeRetry)
+			return next
 		}
 		worked[claimed.ID] = true
 		w.work(ctx, claimed)
 	}
-	next, ok, err := NextDue(ctx, w.DB)
+	next, ok, err := NextDue(ctx, w.DB, w.identity())
 	if err != nil {
 		if ctx.Err() != nil {
 			return time.Time{}
@@ -205,6 +244,16 @@ func (w *Worker) renewal() time.Duration {
 		return w.renewEvery
 	}
 	return defaultRenewEvery
+}
+
+// identity is the worker's own identity (Worker.id), drawn on its first use.
+func (w *Worker) identity() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.id == "" {
+		w.id = uuid.NewString()
+	}
+	return w.id
 }
 
 // listed reports whether an entry names e's repository and workflow.
@@ -279,10 +328,14 @@ type result struct {
 	why     string
 	next    time.Time
 	stopped bool
+	// release is a pass whose process is stopping (shutdown): it releases the event at next, due
+	// at once, rather than leave it waiting for its worker.
+	release bool
 	// lapse is a pass that could not settle a force-cancel row left attempting, its own or a
 	// taken-over pass's: it neither releases nor decides the event, either of which would forget
-	// its owner token, so the next claim, once the claim's expiry and request deadline have
-	// passed, is a takeover whose MarkUnknown marks that row unknown.
+	// its owner token, nor leaves it waiting, which would let its own worker take it back as no
+	// takeover; so the next claim, once the claim's expiry and request deadline have passed, is a
+	// takeover whose MarkUnknown marks that row unknown.
 	lapse bool
 	// first and second are the event's snapshots, persisted where the event does not hold them
 	// yet; last is a read of the branch alone that is no snapshot, kept for the outcome line.
@@ -359,18 +412,25 @@ func (p *pass) run(ctx context.Context) result {
 	return result{outcome: OutcomeHandedOff, why: fmt.Sprintf("the cancel acts on no %q event", p.ev.Action)}
 }
 
-// finish records r: the decision, or the progress and the release of the claim, and writes the
-// event's outcome line or its progress line. Its writes outlast the pass's context, bounded by
-// recordTimeout, so a pass its process's shutdown ends still releases its event at once. A pass
+// finish records r: the decision; or the progress and the event left waiting for its next due
+// time under the pass's claim, which lasts the claim span past that time, for the pass's worker
+// (Wait); or, where the process is stopping, the progress and the release of the claim. It writes
+// the event's outcome line or its progress line. Its writes outlast the pass's context, bounded
+// by recordTimeout, so a pass its process's shutdown ends still releases its event at once. A pass
 // that leaves its claim to lapse persists the snapshots it took, which keeps its owner token, and
-// neither releases nor decides the event.
+// neither releases, decides nor leaves waiting the event.
 func (p *pass) finish(ctx context.Context, r result) {
 	p.hold.stop()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
 	now := p.clock.Now()
+	progress := func(next time.Time) Progress { return Progress{NextDueAt: next, First: r.first, Second: r.second} }
 	persist := func(next time.Time) error {
-		return Persist(ctx, p.w.DB, p.ev.ID, p.token, Progress{NextDueAt: next, First: r.first, Second: r.second})
+		return Persist(ctx, p.w.DB, p.ev.ID, p.token, progress(next))
+	}
+	waits := func() {
+		p.log.Info("dispatch: merge group cancel waits", "next_due_at", r.next, "why", r.why,
+			"first_snapshot", snapshotAttr(r.first), "second_snapshot", snapshotAttr(r.second), "last_read", snapshotAttr(r.last))
 	}
 	var err error
 	switch {
@@ -400,13 +460,17 @@ func (p *pass) finish(ctx context.Context, r result) {
 			p.outcomeLine(r, string(r.outcome), r.why)
 			return
 		}
-	default:
+	case r.release:
 		if err = persist(r.next); err == nil {
 			err = Release(ctx, p.w.DB, p.ev.ID, p.token)
 		}
 		if err == nil {
-			p.log.Info("dispatch: merge group cancel waits", "next_due_at", r.next, "why", r.why,
-				"first_snapshot", snapshotAttr(r.first), "second_snapshot", snapshotAttr(r.second), "last_read", snapshotAttr(r.last))
+			waits()
+			return
+		}
+	default:
+		if err = Wait(ctx, p.w.DB, p.ev.ID, p.token, p.w.identity(), progress(r.next), r.next.Add(p.w.span())); err == nil {
+			waits()
 			return
 		}
 	}

@@ -199,7 +199,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		decide := func(outcome cancel.Outcome) {
 			t.Helper()
 			now := time.Now()
-			claimed, ok, err := cancel.Claim(ctx, pool, now, now.Add(time.Minute), now.Add(time.Minute))
+			claimed, ok, err := cancel.Claim(ctx, pool, "intake-test", now, now.Add(time.Minute), now.Add(time.Minute))
 			if err != nil || !ok {
 				t.Fatalf("claim the event: %v, %v", ok, err)
 			}

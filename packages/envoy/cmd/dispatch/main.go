@@ -1601,14 +1601,28 @@ func main() {
 	for i, entry := range boot.MergeGroupCancels {
 		shownCancels[i] = entry.Repo + "/" + entry.Workflow
 	}
+	// cancelStopped is closed once the merge-group cancel's worker has stopped: its Run returns
+	// once ctx is cancelled and its last pass has returned, after it has released through the pool
+	// the events it left waiting (mergecancel.ReleaseWaiting). It is closed from the start where no
+	// worker runs, so nothing waits for it. Every way out that waits for the keyword fill waits for
+	// it too (waitCancel), before the pool closes.
+	cancelStopped := make(chan struct{})
 	switch {
 	case mergeGroupCancel != nil && appCtx.GitHub() == nil:
 		slog.Info("dispatch: merge group cancel off: the delivery intake that records its events needs the GitHub App private key", "entries", shownCancels)
+		close(cancelStopped)
 	case mergeGroupCancel != nil:
 		slog.Info("dispatch: merge group cancel on", "entries", shownCancels, "app_id", boot.CancelApp.ID,
 			"commit", buildCommit, "build", buildversion.String())
-		go (&mergecancel.Worker{DB: database.Pool, GitHub: mergeGroupCancel, Entries: boot.MergeGroupCancels, Wake: mergeGroupCancelWake}).Run(ctx)
+		go func() {
+			defer close(cancelStopped)
+			(&mergecancel.Worker{DB: database.Pool, GitHub: mergeGroupCancel, Entries: boot.MergeGroupCancels, Wake: mergeGroupCancelWake}).Run(ctx)
+		}()
+	default:
+		close(cancelStopped)
 	}
+	// waitCancel waits for the merge-group cancel's worker to stop; only a cancelled ctx stops it.
+	waitCancel := func() { <-cancelStopped }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
 	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases, boot.ArchitectureImportAtStart)
@@ -1802,15 +1816,17 @@ func main() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
-	// exitAfterIntakes ends a process that started its intakes, its keyword fill and its counts
-	// loop and will not serve: it cancels ctx, waits for all three to stop, which releases the
-	// intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run on an
-	// os.Exit, so every exit here goes through this.
+	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
+	// and its merge-group cancel worker and will not serve: it cancels ctx, waits for all four to
+	// stop, which releases the intakes' holds and the events the cancel worker left waiting, and
+	// exits 1. The deferred stop (stopIntakesOnExit) does not run on an os.Exit, so every exit here
+	// goes through this.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
+		waitCancel()
 		os.Exit(1)
 	}
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
@@ -1903,6 +1919,7 @@ func main() {
 			waitIntakes()
 			waitFill()
 			waitCounts()
+			waitCancel()
 			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 			return
 		}
@@ -1924,12 +1941,14 @@ func main() {
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
 	// its hold is released before the pool closes, and so is the coverage counts loop, whose
-	// statement in flight rolls back through the pool.
+	// statement in flight rolls back through the pool, and the merge-group cancel's worker, which
+	// releases through the pool the events it left waiting.
 	waitBackground := func() {
 		background.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
+		waitCancel()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	exitDeadline, err = serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,

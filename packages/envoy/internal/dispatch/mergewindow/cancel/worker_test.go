@@ -16,6 +16,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1011,10 +1012,12 @@ var lifeRows = []traceCase{
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},
 	{"two-live-workers-one-event", func(t *testing.T, r *rig) {
-		// The started event of pull request 7's group, then the destroyed event of pull request
-		// 9's, whose first and second snapshots are a pass each.
+		// The started event of pull request 7's group, beside a group of it queued after the
+		// asking group, then the destroyed event of pull request 9's, whose first and second
+		// snapshots are a pass each.
 		started := func(r *rig) int64 {
 			_, b := r.olderAndAsking(3101, 3102)
+			r.gh.add(groupRun(3105, 7, 3, 3105, ago(1)))
 			return r.record(startedOf("guid-b", b))
 		}
 		destroyed := func(r *rig) int64 {
@@ -1038,6 +1041,10 @@ var lifeRows = []traceCase{
 		startedID := started(r)
 		atOnceUntilDecided(t, r, one, two)
 		r.requirePosts(3101)
+		r.requireVerdicts("guid-b", map[int64]string{3101: "cancel", 3102: "keep", 3105: "keep"})
+		if why := r.why("guid-b", 3105); why != "the run was not created strictly before the asking run, at whole-second precision" {
+			t.Fatalf("run 3105, created after the asking run, is kept because %q, want for its creation after the asking run", why)
+		}
 		if got, want := kinds(r.gh.sent()), kinds(startedAlone); !maps.Equal(got, want) {
 			t.Fatalf("two workers sent %v for the started event, want no more than one worker alone: %v", got, want)
 		}
@@ -1070,6 +1077,149 @@ var lifeRows = []traceCase{
 		}
 		r.requireOutcome(startedID, "guid-b", cancel.OutcomeCancelled)
 		r.requireOutcome(destroyedID, "guid-removed", cancel.OutcomeCancelled)
+	}},
+	{"healthy-owner-keeps-its-event", func(t *testing.T, r *rig) {
+		// Worker one's checks_requested event waits for the asking run, listed from 30 s, across
+		// two deferred passes. Worker two, alive beside it, passes first at each due time and
+		// claims and sends nothing, and worker one takes its event back at each due time under the
+		// token of its first claim, no takeover.
+		a, b := r.olderAndAsking(3301, 3302)
+		b.ListedFrom = t0.Add(30 * time.Second)
+		id := r.record(startedOf("guid-b", b))
+		one, two := r.worker("one", r.db.Pool), r.worker("two", r.otherPool())
+		if next := one.Pass(t.Context()); !next.Equal(t0.Add(15 * time.Second)) {
+			t.Fatalf("worker one's first pass answered %s, want its next read at 15s", next.Sub(t0))
+		}
+		token := ""
+		for _, moment := range []time.Duration{15 * time.Second, 30 * time.Second} {
+			r.clock.Set(t0.Add(moment))
+			events := due(t, r.db.Pool, r.clock.Now())
+			if len(events) != 1 || events[0].ID != id || events[0].Owner == "" || events[0].WaitingWorker == "" ||
+				!events[0].ClaimExpiresAt.Equal(r.clock.Now().Add(time.Minute)) || !events[0].RequestDeadline.Equal(r.clock.Now().Add(time.Minute)) {
+				t.Fatalf("at %s the due events are %+v, want guid-b's waiting for worker one, held until a minute past its due time", moment, events)
+			}
+			if token == "" {
+				token = events[0].Owner
+			} else if events[0].Owner != token {
+				t.Fatalf("at %s the event is held under %s, want worker one's first token %s", moment, events[0].Owner, token)
+			}
+			if next := two.Pass(t.Context()); !next.Equal(events[0].ClaimExpiresAt) {
+				t.Fatalf("worker two's pass at %s answered %s, want worker one's hold's end, %s", moment, next.Sub(t0), events[0].ClaimExpiresAt.Sub(t0))
+			}
+			if after := due(t, r.db.Pool, r.clock.Now()); !reflect.DeepEqual(after, events) {
+				t.Fatalf("worker two's pass at %s left the events %+v, want them as worker one left them: %+v", moment, after, events)
+			}
+			one.Pass(t.Context())
+		}
+		for _, req := range r.gh.sent() {
+			if req.Worker == "two" {
+				t.Fatalf("worker two sent %s while worker one held the event", req)
+			}
+		}
+		if got := moments(r.lookups()); !slices.Equal(got, every(0, 30*time.Second, 15*time.Second)) {
+			t.Fatalf("the asking run was read at %v, want at 0s, 15s and 30s", got)
+		}
+		r.requirePosts(a.ID)
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+		if line := r.outcome("guid-b"); line["worker"] != "one" {
+			t.Fatalf("the outcome line is %v, want worker one's", line)
+		}
+		if lines := r.logs.Lines("took the event over"); lines != "" {
+			t.Fatalf("a takeover of a healthy owner's event:\n%s", lines)
+		}
+	}},
+	{"stalled-owner-taken-over-after-its-hold", func(t *testing.T, r *rig) {
+		// Worker one takes the destroyed group's first snapshot, leaves the event waiting for the
+		// second at 10 s, and never passes again, as a process stopped with no release does.
+		// Worker two claims nothing before worker one's hold, a minute past that due time, has
+		// passed, then takes the event over and resumes from the persisted snapshot.
+		a := r.removal(3501)
+		id := r.record(destroyedOf("guid-a", a, "dequeued"))
+		one, two := r.worker("one", r.db.Pool), r.worker("two", r.otherPool())
+		if next := one.Pass(t.Context()); !next.Equal(t0.Add(10 * time.Second)) {
+			t.Fatalf("worker one's first pass answered %s, want the second snapshot at 10s", next.Sub(t0))
+		}
+		hold := t0.Add(70 * time.Second)
+		for _, moment := range []time.Duration{10 * time.Second, 69 * time.Second} {
+			r.clock.Set(t0.Add(moment))
+			if next := two.Pass(t.Context()); !next.Equal(hold) {
+				t.Fatalf("worker two's pass at %s answered %s, want worker one's hold's end, 1m10s", moment, next.Sub(t0))
+			}
+		}
+		for _, req := range r.gh.sent() {
+			if req.Worker == "two" {
+				t.Fatalf("worker two sent %s before worker one's hold passed", req)
+			}
+		}
+		r.clock.Set(hold)
+		r.drain(two)
+		if lines := r.logs.Lines("took the event over"); !strings.Contains(lines, `"worker":"two"`) {
+			t.Fatalf("no line of worker two taking the event over:\n%s", r.logs.String())
+		}
+		var refs []request
+		for _, req := range r.gh.of("ref") {
+			if req.Worker == "two" {
+				refs = append(refs, req)
+			}
+		}
+		if len(refs) != 2 || !refs[0].At.Equal(hold) {
+			t.Fatalf("worker two read the refs %v, want the second snapshot's branch and base alone, at 1m10s", refs)
+		}
+		r.requirePosts(a.ID)
+		if post := r.gh.of("cancel")[0]; post.Worker != "two" {
+			t.Fatalf("the force-cancel is %s, want worker two's", post)
+		}
+		r.requireOutcome(id, "guid-a", cancel.OutcomeCancelled)
+		if line := r.outcome("guid-a"); line["worker"] != "two" || !timeOf(t, line["first_snapshot"].(map[string]any)["at"]).Equal(t0) {
+			t.Fatalf("the outcome line is %v, want worker two's, with worker one's first snapshot at 0s", line)
+		}
+	}},
+	{"stopping-worker-releases-its-waiting-event", func(t *testing.T, r *rig) {
+		// Worker one runs, takes the destroyed group's first snapshot and leaves the event waiting
+		// for the second at 10 s; its process stops before then, and the worker releases the event
+		// as it stops, so worker two takes it at its due time rather than once worker one's hold
+		// has passed.
+		a := r.removal(3502)
+		id := r.record(destroyedOf("guid-a", a, "dequeued"))
+		one := r.worker("one", r.db.Pool)
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			one.Run(ctx)
+		}()
+		second := t0.Add(10 * time.Second)
+		testwait.Eventually(t, "worker one's event waiting for its second snapshot", func() bool {
+			events := due(t, r.db.Pool, second)
+			return len(events) == 1 && events[0].WaitingWorker != ""
+		})
+		stop()
+		testwait.Receive(t, "worker one's Run, whose process stopped", done)
+		released := due(t, r.db.Pool, second)
+		if len(released) != 1 || released[0].Owner != "" || released[0].WaitingWorker != "" || !released[0].NextDueAt.Equal(second) || released[0].First == nil {
+			t.Fatalf("after worker one stopped the events are %+v, want guid-a held by no pass, due at 10s with its first snapshot", released)
+		}
+		if lines := r.logs.Lines("the events this worker left waiting are released"); !strings.Contains(lines, `"worker":"one"`) {
+			t.Fatalf("no line of worker one releasing the events it left waiting:\n%s", r.logs.String())
+		}
+		two := r.worker("two", r.otherPool())
+		if next := two.Pass(t.Context()); !next.Equal(second) {
+			t.Fatalf("worker two's pass answered %s, want the released event's due time, 10s", next.Sub(t0))
+		}
+		r.clock.Set(second)
+		r.drain(two)
+		if lines := r.logs.Lines("took the event over"); lines != "" {
+			t.Fatalf("a takeover of a released event:\n%s", lines)
+		}
+		r.requirePosts(a.ID)
+		if post := r.gh.of("cancel")[0]; post.Worker != "two" {
+			t.Fatalf("the force-cancel is %s, want worker two's", post)
+		}
+		r.requireOutcome(id, "guid-a", cancel.OutcomeCancelled)
+		if line := r.outcome("guid-a"); line["worker"] != "two" || !timeOf(t, line["first_snapshot"].(map[string]any)["at"]).Equal(t0) {
+			t.Fatalf("the outcome line is %v, want worker two's, with worker one's first snapshot at 0s", line)
+		}
 	}},
 	{"restart-keeps-recorded-202", restartRow(http.StatusAccepted)},
 	{"restart-keeps-recorded-409", restartRow(http.StatusConflict)},

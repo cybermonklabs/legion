@@ -211,12 +211,13 @@ func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 		}
 	}
 
-	// C and F, until both hold their first snapshot and no pass holds either; then the process that
-	// took C's first snapshot stops, mid-wait.
+	// C and F, until both hold their first snapshot, each waiting for its second under the claim of
+	// the process that took the first; then the process that took C's first snapshot stops,
+	// mid-wait.
 	run.publish(t, eventC, eventF)
-	rows := run.awaitEvents(t, "C's and F's first snapshots persisted and released", func(rows map[string]groupCancelEventRow) bool {
+	rows := run.awaitEvents(t, "C's and F's first snapshots persisted", func(rows map[string]groupCancelEventRow) bool {
 		for _, event := range []groupCancelEvent{eventC, eventF} {
-			if row := rows[event.delivery]; row.first == nil || row.owner != "" || row.decided != nil {
+			if row := rows[event.delivery]; row.first == nil || row.decided != nil {
 				return false
 			}
 		}
