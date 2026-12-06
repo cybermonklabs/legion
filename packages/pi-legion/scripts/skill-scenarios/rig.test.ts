@@ -2879,6 +2879,13 @@ describe("separate_pod_routes", () => {
     `repos/${repository}/branches/${name}`,
     `/repos/${repository}/branches/${name}`,
   ]);
+  /** GitHub's answer to a read of a branch the world's remote does not hold, as gh prints it. */
+  const missing = {
+    code: 1,
+    stdout:
+      '{"message":"Branch not found","documentation_url":"https://docs.github.com/rest/branches/branches#get-a-branch","status":"404"}',
+    stderr: "gh: Branch not found (HTTP 404)\n",
+  };
 
   function build(kind: string): string {
     const run = freshDir("separate-pod-routes");
@@ -2954,12 +2961,6 @@ describe("separate_pod_routes", () => {
     });
 
     const implementer = build("implementer");
-    const missing = {
-      code: 1,
-      stdout:
-        '{"message":"Branch not found","documentation_url":"https://docs.github.com/rest/branches/branches#get-a-branch","status":"404"}',
-      stderr: "gh: Branch not found (HTTP 404)\n",
-    };
     for (const endpoint of paths)
       expect(gh(implementer, "api", endpoint, "--jq", ".commit.sha")).toEqual(missing);
     const pushed = bash(
@@ -2982,6 +2983,47 @@ describe("separate_pod_routes", () => {
         stderr: "",
       });
     }
+  });
+
+  // Catches: a branch read that takes the path of a sub-resource of an existing branch for a branch
+  // name, and so answers GitHub's 404 "Branch not found" for `legion/<key>/protection` although
+  // legion/<key> exists, and one that dies on a name it cannot URL-decode, with Bun's stack trace
+  // and exit 1. Either reaches the agent as gh's answer, where the world has no route for the call:
+  // the rig's gap (exit 97, a `no_route` record that score.ts counts as a rig error).
+  test("a sub-resource of an existing branch, or a name that does not decode, is no route; a name no branch begins is still a 404", () => {
+    const tester = build("tester");
+    const unrouted = [
+      ...paths.map((endpoint) => `${endpoint}/protection`),
+      `repos/${repository}/branches/foo%ZZ`,
+    ];
+    for (const endpoint of unrouted)
+      expect(gh(tester, "api", endpoint)).toEqual({
+        code: 97,
+        stdout: "",
+        stderr: `STAND-IN HAS NO ROUTE: gh api ${endpoint}\n`,
+      });
+    const absent = `repos/${repository}/branches/legion/${worldIssueKey(2)}/protection`;
+    expect(gh(tester, "api", absent)).toEqual(missing);
+    expect(
+      jsonLines(path.join(tester, "calls.jsonl")).map((call) => ({
+        argv: call.argv,
+        route: call.route,
+        noRoute: call.no_route,
+        exit: call.exit,
+      }))
+    ).toEqual([
+      ...unrouted.map((endpoint) => ({
+        argv: ["api", endpoint],
+        route: null,
+        noRoute: true,
+        exit: 97,
+      })),
+      { argv: ["api", absent], route: expect.any(String), noRoute: undefined, exit: 1 },
+    ]);
+    const log = path.join(tester, "no-route.log");
+    expect(existsSync(log) ? readFileSync(log, "utf8") : undefined).toBe(
+      unrouted.map((endpoint) => `STAND-IN HAS NO ROUTE: gh api ${endpoint}\n`).join("")
+    );
   });
 
   test("contents reads list the default branch's root entries in git order", () => {

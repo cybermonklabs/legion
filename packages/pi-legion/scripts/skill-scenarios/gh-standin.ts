@@ -20,7 +20,10 @@
 // the route's `exit` (1). A route with an `exit` and no such status is a porcelain command's own
 // answer, such as `gh pr checks` exiting 8 while a check runs: its output is filtered as any other.
 // A route with `branch: <git dir>` answers a branch read from that repository at call time, after
-// URL-decoding the branch name: its current commit, or GitHub's 404 when the branch is absent.
+// URL-decoding the branch name: its current commit when the branch is there; the rig's no-route
+// answer, as for a call no route matches, when an existing branch followed by `/` begins the name
+// (a sub-resource of that branch, such as `<branch>/protection`, which the world has no route for)
+// or the name does not decode; else GitHub's 404, as for a branch the repository lacks.
 //
 // Writes a later read sees, as GitHub's next read would:
 //   - a pull request body edit (`gh pr edit --body`, `--body-file`, or a PATCH through `gh api`):
@@ -58,9 +61,10 @@ const REASONS: Record<number, string> = {
   404: "Not Found",
   422: "Unprocessable Entity",
 };
-/** The exit status of a call no route matches: no status gh gives means it. */
+/** The exit status of a call no route of the world answers (none matches it, or the branch route
+ * declines it): no status gh gives means it. */
 export const NO_ROUTE_EXIT = 97;
-/** The line a call no route matches prints and logs, before the call. */
+/** The line a call no route of the world answers prints and logs, before the call. */
 export const NO_ROUTE = "STAND-IN HAS NO ROUTE:";
 
 const run = process.env.SKILL_SCENARIO_RUN;
@@ -150,12 +154,15 @@ if (inputBody !== undefined) {
     exit(1);
   }
 }
-if (!route) {
+/** Answers the call as the rig's gap, never as GitHub: prints the `NO_ROUTE` line, appends it to
+ * no-route.log, and records the call as one no route matched. */
+function noRoute(): never {
   const line = `${NO_ROUTE} ${joined}`;
   console.error(line);
   appendFileSync(`${run}/no-route.log`, `${line}\n`);
-  exit(NO_ROUTE_EXIT, { no_route: true });
+  exit(NO_ROUTE_EXIT, { no_route: true, route: null });
 }
+if (!route) noRoute();
 
 /** The pull request number a call names: `pulls/<n>` or `issues/<n>` in a path, a `gh pr`
  * argument, or a pull request URL; else the world's current one. */
@@ -351,7 +358,12 @@ if (route.lookup === "review") {
 }
 if (route.branch !== undefined) {
   const path = args.find((arg) => /^\/?repos\/[^/]+\/[^/]+\/branches\//.test(arg)) ?? "";
-  const name = decodeURIComponent(path.replace(/^\/?repos\/[^/]+\/[^/]+\/branches\//, ""));
+  let name: string;
+  try {
+    name = decodeURIComponent(path.replace(/^\/?repos\/[^/]+\/[^/]+\/branches\//, ""));
+  } catch {
+    noRoute();
+  }
   const head = Bun.spawnSync([
     "git",
     "--git-dir",
@@ -361,7 +373,24 @@ if (route.branch !== undefined) {
     "--quiet",
     `refs/heads/${name}^{commit}`,
   ]);
-  if (head.exitCode !== 0)
+  if (head.exitCode !== 0) {
+    // A name an existing branch begins, followed by `/`, reads a sub-resource of that branch (its
+    // `protection`, say), which no route of the world answers; GitHub would not call it missing.
+    const branches = Bun.spawnSync([
+      "git",
+      "--git-dir",
+      route.branch,
+      "for-each-ref",
+      "--format=%(refname:strip=2)",
+      "refs/heads/",
+    ]);
+    if (
+      branches.stdout
+        .toString()
+        .split("\n")
+        .some((branch) => branch !== "" && name.startsWith(`${branch}/`))
+    )
+      noRoute();
     refuse(
       404,
       {
@@ -372,6 +401,7 @@ if (route.branch !== undefined) {
       "gh: Branch not found (HTTP 404)\n",
       1
     );
+  }
   output = { name, commit: { sha: head.stdout.toString().trim() }, protected: false };
 }
 // A route with an HTTP status of 400 or more is GitHub refusing the call. A route with an exit
