@@ -35,7 +35,7 @@ The task of a later round names `Last reviewed commit: <sha>`, the head read by 
 Create no commit and push nothing during a review step.
 In `merging`, you may push a commit that changes no behavior.
 Before you approve that head, have your own subagent read your own commit.
-Use `task(agent="reviewer")` with an agent that made no commit of the change.
+Use `task(agent="thermonuclear-deep-review")` with an agent that made no commit of the change.
 Read its result with `wait`, then approve the exact head through your registered session.
 This subagent read is your obligation, not a daemon approval gate.
 Your handoff is a record on the Dispatch issue, never a commit.

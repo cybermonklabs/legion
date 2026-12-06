@@ -732,8 +732,8 @@ func TestAConflictPastTheReviewIsTheMergersToMergeForward(t *testing.T) {
 // confirmed read asks nobody, and its rows, the implementer's ask and the merger's hold, are still
 // delivered. An ask of the implementer made before the review that has not landed when the issue
 // moves into merging stays the implementer's too: the move holds the merger (holdStartedWorker) rather
-// than asking it, and once the implementer's merge lands the merger is told the new head, and the
-// reviewer is asked for no new review.
+// than asking it. Once Git proves the implementer's merge clean, the merger is told the new head
+// without a new reviewer read.
 func TestAnAskOfTheImplementerThatHasNotLandedKeepsItsMergeIntoMerging(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -798,7 +798,7 @@ func TestAnAskOfTheImplementerThatHasNotLandedKeepsItsMergeIntoMerging(t *testin
 // conflict is recorded and the reviewer's approval ends the round; accepting and retro ask nothing
 // of anyone, and the architect signs off and retro completes at that head as at any other. The
 // move into merging starts the merger and asks it, once, to merge the base forward. Its merge
-// landing tells it so and asks the reviewer for no new review, and
+// landing tells it to merge without a new read only after Git proves the merge clean, and
 // GitHub's merge of that head closes the issue. Across the whole run the implementer is sent no
 // merge-forward message, is started for no phase but retro, and counts no move back.
 func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
@@ -1283,7 +1283,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T)
 // The merge forward's completion fence is of the phase the issue stands in (dispatch://INFRA-4374
 // R1). The reviewer's approval moves the issue on past reviewing before the reviewer completes,
 // and in merging a conflict asks the merger for the merge forward (cybermonklabs/legion#4979), which
-// lands and asks the reviewer for no new review. The reviewer's
+// lands and is proved clean by Git. The reviewer's
 // completion of reviewing that arrives after it, at the head the merge replaced, is the report of
 // the review it made of that head, which the next phase reads: it is recorded on the reviewer's own
 // row and moves nothing (engine's leftItsPhase), and
@@ -1895,7 +1895,7 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 
 // Sending a merged-forward head back to retro does not erase the old-head completion fence. Only
 // the merger's stale message ends, and when the head returns to merging the merger's task names it
-// as the head to merge once the checks the repository requires pass, with no new review.
+// as the head to merge once the checks the repository requires pass, since Git proved it clean.
 func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))

@@ -471,8 +471,8 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 // that confirms the conflict ends the round on the approval and moves the issue into accepting,
 // whose architect writes no workspace, the sign-off into the retro of the implementer it asked,
 // and the retro's completion into merging, where the merger waits for the implementer's merge.
-// Nothing else is sent, no move back is counted, and the landing in merging tells the merger and
-// asks the reviewer for no new review. One message more than main's is
+// Nothing else is sent, no move back is counted, and the landing in merging waits for the daemon's
+// head-specific Git decision before it can release the merger. One message more than main's is
 // sent, at the ready of a launch the daemon makes of the merger by itself while the merge is open:
 // the merger is held again (holdSentWorker), where main sends no message at a ready. Its checks use
 // t.Errorf, so the landing is still read on main, and after that ready too the checks-red notice is

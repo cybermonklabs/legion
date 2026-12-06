@@ -567,9 +567,12 @@ it moves the issue: it refuses a record another session wrote, one of another is
 version, and the record the role named for its previous phase. No handoff is a commit, so the
 issue branch carries only work, every push gets its own CI, and the merge brings no handoff onto
 the default branch. Retro commits nothing, so nothing of retro's sits above the head the issue's
-last step passed — the head the reviewer approved, where its plan has a review step — and nothing
-in Legion compares the head that merges with it: a repository that wants a later push reviewed
-says so in its own rulesets, and GitHub holds the merge to them.
+last step passed — the head the reviewer approved, where its plan has a review step.
+Every new head in `merging` waits for the daemon's Git decision.
+Only a two-parent forward merge whose parents are the previous head and a commit of the default
+branch, and whose tree equals Git's computed merge tree for those parents, needs no new read.
+Every other new head waits for the registered reviewer's approval of that exact head.
+GitHub also enforces the repository's rulesets at the merge.
 
 ## Review signalling
 

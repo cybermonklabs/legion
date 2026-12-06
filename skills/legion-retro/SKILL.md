@@ -13,7 +13,7 @@ Every step below holds there too, and after a close.
 Run every step, even on a mechanical change.
 
 Retro commits nothing and pushes nothing: the merger merges the branch's head, and a push would put a commit above the head the last worker step passed.
-No Legion check compares the head that merges with a review's head.
+New merging heads need review unless Git proves a clean forward merge.
 Never rebase the branch or make another branch or bookmark.
 Retro writes no handoff.
 In the workspace it changes nothing; outside it, it writes only step 4's `mktemp -d` directory, the PR body, the Dispatch comment and message, and, with no reviewer step, the review-thread replies and resolutions of step 1.

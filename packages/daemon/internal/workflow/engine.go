@@ -1418,8 +1418,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// (mergedForwardRefusalOf, which tells an agent the merge is its own to make where it works the
 	// asked role's step too). A completion of a phase the issue has left is not
 	// fenced: it moves nothing, and its handoff is the report of the work the role did before the
-	// move, which the next phase reads (leftItsPhase) and no later completion can make again,
-	// since a landed merge forward asks the reviewer for no new review.
+	// move, which the next phase reads (leftItsPhase).
 	if current {
 		refusal, fenced, err := e.mergedForwardRefusalOf(ctx, tx, *issue, fact.Role, reported, fact.Commit, pr)
 		if err != nil {

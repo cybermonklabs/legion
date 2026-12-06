@@ -204,9 +204,9 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		}
 	})
 
-	// The merger's landed in merging tells it to merge the new head once the checks the repository
-	// requires pass, and to wait for no approval: a forward merge after the reviewer's approval needs
-	// no new review.
+	// A legacy landed message, with no head-specific read, tells the merger to merge once the
+	// repository's required checks pass, without an approval wait. New merging heads instead wait
+	// for the daemon's Git decision and, unless proved clean, the reviewer's exact-head approval.
 	t.Run("a landed to the merger in merging waits for no approval", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		asked := *landed

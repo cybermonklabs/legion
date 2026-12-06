@@ -1032,6 +1032,9 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	}
 	issue := &s.issue
 	if record.StandsIn(*issue, phase.Merging) && pr.MergeForward != nil && pr.MergeForward.Read != nil {
+		if newer, err := e.recordReviewOrder(ctx, tx, pr, fact); err != nil || !newer {
+			return intake.Result{}, err
+		}
 		return intake.Result{}, e.approveForwardMerge(ctx, tx, s, pr, fact)
 	}
 	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
@@ -1130,15 +1133,8 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// has had across rounds, so a review submitted before one already processed - redelivered, or
 	// from an earlier round - records nothing. A review without an id is ordered by when it
 	// arrives.
-	if fact.ID != 0 {
-		order := fact.Order()
-		if !order.After(pr.ReviewSeen) {
-			return intake.Result{}, nil
-		}
-		pr.ReviewSeen = order
-		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-			return intake.Result{}, err
-		}
+	if newer, err := e.recordReviewOrder(ctx, tx, pr, fact); err != nil || !newer {
+		return intake.Result{}, err
 	}
 	// The decision belongs to the review round, not to the pull request's head: the round must
 	// still know, when the reviewer completes, what the review decided, on which head, and what
@@ -1175,6 +1171,20 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	}
 	_, err = e.settleReview(ctx, tx, s, reviewer, pr, before, by, reviewerAnswered)
 	return intake.Result{}, err
+}
+
+// recordReviewOrder stores the newest review's order before it can decide anything.
+// Reviews without an id keep their delivery order.
+func (e *Engine) recordReviewOrder(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, review intake.PullRequestReview) (bool, error) {
+	if review.ID == 0 {
+		return true, nil
+	}
+	order := review.Order()
+	if !order.After(pr.ReviewSeen) {
+		return false, nil
+	}
+	pr.ReviewSeen = order
+	return true, e.putPullRequest(ctx, tx, *pr)
 }
 
 // reviewedCommitStays is why review, a deciding review of the reviewer's own session (byReviewer)
