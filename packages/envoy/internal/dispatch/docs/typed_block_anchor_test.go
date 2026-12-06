@@ -186,11 +186,13 @@ func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 // answers that it changed the document, and a move's read-back names the block it moved; a move
 // out of the typed block puts the block where its top-level anchor names; and a heading lands
 // beside its anchor where the type's content rule holds one, and is refused naming the rule, with
-// the document unchanged, where it does not (INFRA-4345 R13). The anchors are the typed block's
-// first and last paragraphs and the blocks moved in stand just outside it: the places where main
-// wrote the blocks beside the typed block, or answered that nothing changed. The rows run the
-// batch as the edit route does (routeAnswer), which is where its Changed and its read-back are made;
-// TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock holds the route that answers them.
+// the document unchanged, where it does not (INFRA-4345 R13). A type that stands only inside a
+// parent, as a reading stands in a decision, is held to the rule there. The anchors are the typed
+// block's first and last paragraphs and the blocks moved in stand just outside it: the places
+// where main wrote the blocks beside the typed block, or answered that nothing changed. The rows
+// run the batch as the edit route does (routeAnswer), which is where its Changed and its read-back
+// are made; TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock holds the route that
+// answers them.
 func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -219,7 +221,17 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 			default:
 				t.Fatalf("%s's content rule %q is one this test builds no block for: give it the blocks the rule holds", typ.Name, typ.Content)
 			}
-			document := outside + "\n\n:::" + typ.Name + "{#" + typedID + "}\n" + first + "\n\n" + last + "\n" + list + ":::\n\n" + closing + "\n"
+			// A type that names parents stands only at the end of one, after that block's own
+			// content (BlockTypeSchema.Parents): it is written as the last block of its first
+			// parent, which stands at the document's level where every other type does, so the
+			// rows read the parent there and the type inside it.
+			block := ":::" + typ.Name + "{#" + typedID + "}\n" + first + "\n\n" + last + "\n" + list + ":::\n"
+			holder, holderID := typ.Name, typedID
+			if len(typ.Parents) > 0 {
+				holder, holderID = typ.Parents[0], "p-1"
+				block = "::::" + holder + "{#" + holderID + "}\nThe parent's own paragraph.\n\n" + block + "::::\n"
+			}
+			document := outside + "\n\n" + block + "\n" + closing + "\n"
 			inner := func(blocks ...string) []string { return append(blocks, listShape...) }
 			movedInto := func(id string) string { return id + " paragraph: moved into " + typ.Name + " " + typedID }
 			movedAfter := func(id, previous string) string { return id + " paragraph: moved after " + previous }
@@ -235,28 +247,28 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 					op: func(t *testing.T, tree *pmdoc.Node) (model.EditOp, string) {
 						return model.EditOp{Op: "insert", Before: "block:" + blockIDOfText(t, tree, first), Markdown: added}, ""
 					},
-					top: []string{outside, typ.Name, closing}, inner: inner(added, first, last),
+					top: []string{outside, holder, closing}, inner: inner(added, first, last),
 				},
 				{
 					name: "an insert whose before quotes A",
 					op: func(*testing.T, *pmdoc.Node) (model.EditOp, string) {
 						return model.EditOp{Op: "insert", Before: first, Markdown: added}, ""
 					},
-					top: []string{outside, typ.Name, closing}, inner: inner(added, first, last),
+					top: []string{outside, holder, closing}, inner: inner(added, first, last),
 				},
 				{
 					name: "an insert after block:B",
 					op: func(t *testing.T, tree *pmdoc.Node) (model.EditOp, string) {
 						return model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, tree, last), Markdown: added}, ""
 					},
-					top: []string{outside, typ.Name, closing}, inner: inner(first, last, added),
+					top: []string{outside, holder, closing}, inner: inner(first, last, added),
 				},
 				{
 					name: "an insert whose after quotes B",
 					op: func(*testing.T, *pmdoc.Node) (model.EditOp, string) {
 						return model.EditOp{Op: "insert", After: last, Markdown: added}, ""
 					},
-					top: []string{outside, typ.Name, closing}, inner: inner(first, last, added),
+					top: []string{outside, holder, closing}, inner: inner(first, last, added),
 				},
 				{
 					name: "a move of O, just before the typed block, before block:A",
@@ -264,7 +276,7 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 						moved := blockIDOfText(t, tree, outside)
 						return model.EditOp{Op: "move", Block: moved, Before: "block:" + blockIDOfText(t, tree, first)}, movedInto(moved)
 					},
-					top: []string{typ.Name, closing}, inner: inner(outside, first, last),
+					top: []string{holder, closing}, inner: inner(outside, first, last),
 				},
 				{
 					name: "a move of O whose before quotes A",
@@ -272,7 +284,7 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 						moved := blockIDOfText(t, tree, outside)
 						return model.EditOp{Op: "move", Block: moved, Before: first}, movedInto(moved)
 					},
-					top: []string{typ.Name, closing}, inner: inner(outside, first, last),
+					top: []string{holder, closing}, inner: inner(outside, first, last),
 				},
 				{
 					name: "a move of Z, just after the typed block, after block:B",
@@ -280,7 +292,7 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 						moved := blockIDOfText(t, tree, closing)
 						return model.EditOp{Op: "move", Block: moved, After: "block:" + blockIDOfText(t, tree, last)}, movedInto(moved)
 					},
-					top: []string{outside, typ.Name}, inner: inner(first, last, closing),
+					top: []string{outside, holder}, inner: inner(first, last, closing),
 				},
 				{
 					name: "a move of Z whose after quotes B",
@@ -288,7 +300,7 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 						moved := blockIDOfText(t, tree, closing)
 						return model.EditOp{Op: "move", Block: moved, After: last}, movedInto(moved)
 					},
-					top: []string{outside, typ.Name}, inner: inner(first, last, closing),
+					top: []string{outside, holder}, inner: inner(first, last, closing),
 				},
 				{
 					name: "a move of A out, after block:O",
@@ -296,15 +308,15 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 						moved, anchor := blockIDOfText(t, tree, first), blockIDOfText(t, tree, outside)
 						return model.EditOp{Op: "move", Block: moved, After: "block:" + anchor}, movedAfter(moved, anchor)
 					},
-					top: []string{outside, first, typ.Name, closing}, inner: inner(last),
+					top: []string{outside, first, holder, closing}, inner: inner(last),
 				},
 				{
 					name: "a move of B out, whose before quotes Z",
 					op: func(t *testing.T, tree *pmdoc.Node) (model.EditOp, string) {
 						moved := blockIDOfText(t, tree, last)
-						return model.EditOp{Op: "move", Block: moved, Before: closing}, movedAfter(moved, typedID)
+						return model.EditOp{Op: "move", Block: moved, Before: closing}, movedAfter(moved, holderID)
 					},
-					top: []string{outside, typ.Name, last, closing}, inner: inner(first),
+					top: []string{outside, holder, last, closing}, inner: inner(first),
 				},
 			} {
 				t.Run(row.name, func(t *testing.T) {
@@ -402,12 +414,21 @@ func blockShape(node *pmdoc.Node) []string {
 	return shape
 }
 
-// typedBlockShape is the blockShape of the one block of type name among tree's own blocks.
+// typedBlockShape is the blockShape of the one block of type name among tree's own blocks, or,
+// where none is, among the blocks of one of them: a type that stands only inside a parent, such as
+// a reading in a decision, is read there.
 func typedBlockShape(t *testing.T, tree *pmdoc.Node, name string) []string {
 	t.Helper()
 	for _, child := range tree.Children {
 		if child.Type == name {
 			return blockShape(child)
+		}
+	}
+	for _, child := range tree.Children {
+		for _, inner := range child.Children {
+			if inner.Type == name {
+				return blockShape(inner)
+			}
 		}
 	}
 	t.Fatalf("the document holds no %s block", name)
