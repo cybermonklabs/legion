@@ -1258,9 +1258,12 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // address's host, at any port, every such request is refused, whatever its Origin and
 // Sec-Fetch-Site say (hostOrigins.atFormer): the server no longer serves that address, and a page
 // there writes as no one. A document socket (opensDocumentSocket) is such a write there too, though
-// its upgrade is a GET: it carries the person's edits on the cookie alone, and it reads no
-// Authorization header, so one beside the cookie makes it no agent's. Everywhere else it is left
-// to the socket's own upgrade, which holds it to the page's origin.
+// its upgrade is a GET: it can carry the person's edits on the cookie, and an Authorization
+// header beside the cookie does not make it an agent's here. This check refuses every such socket
+// at a former address, whatever Authorization header it carries, though a broker-issued token
+// beside the cookie would decide the socket in place of the cookie (api's
+// refuseDocumentSocketCredential). Everywhere else it is left to the socket's own upgrade, which
+// holds it to the page's origin.
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The method and the headers are read before any cookie is parsed, as most requests are
