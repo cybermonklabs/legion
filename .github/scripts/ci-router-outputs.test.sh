@@ -819,7 +819,7 @@ fi
 echo "case: --step-limits prints the steps each event runs, and their limits added up"
 # The steps every event runs, then the base and the restore of its cached filters where a base is
 # known, the generation and its upload, the paths filter and the statement where the filters decide
-# (.github/ci-notes/ci.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own).
+# (.github/ci-notes/ci-job-changes.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own).
 limits_start='ref|schedule|actions/cache/restore|actions/checkout|scope|Install the Go packages/daemon/go.mod names|Setup Bun|Install dependencies|'
 limits_generate='generate|Keep the filters this run computed|'
 check "a pull request: every step" \

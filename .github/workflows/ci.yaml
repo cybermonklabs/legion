@@ -96,7 +96,7 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # why: ci.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own
+    # why: ci-job-changes.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own
     timeout-minutes: 40
     env:
       JOB_TIMEOUT_MINUTES: 40 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
