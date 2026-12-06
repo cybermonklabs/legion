@@ -289,7 +289,8 @@ GO
 from ci_filter_coverage import Read, TagRun, at, exact, gate, repo_files, run
 from ci_filter_sources import excluded, load_directives, load_gate_files
 
-PUSH_WORKFLOWS = {"site": ".github/workflows/site.yaml"}
+PUSH_WORKFLOWS = {name: path for fragment in load_gate_files({}, metadata=("PUSH_WORKFLOWS",))[0]
+                  for name, path in fragment.items()}
 WORKSPACES = ["packages/widget"]
 DAEMON_RACE_PACKAGES = ["lib"]
 DAEMON_RACE_FILL_JOB = "fill"
@@ -312,6 +313,7 @@ PY
 EXCLUDED = excluded("image", "an image build another check proves", ["docs/**"])
 PY
   cat > "$root/.github/ci-gates/site.py" <<'PY'
+PUSH_WORKFLOWS = {"site": ".github/workflows/site.yaml"}
 EXCLUDED = excluded("site", "the site build site.yaml runs on a push", ["go.work", "mod/go.mod", "docs/**"])
 PY
   cat > "$root/.github/workflows/ci.yaml" <<'YAML'
@@ -1488,6 +1490,8 @@ print('\n'.join(report))
 status=$(git -C "$root" status --porcelain)
 check "a gate both sides changed is a conflict" "$(contains "$out" '^CONFLICT .github/ci-gates/j.f1.py$')"
 check "  left unmerged" "$(contains "$status" '^UU .github/ci-gates/j.f1.py$')"
+check "  and the run stops before the push-path write, naming the unreadable gate file" \
+  "$(contains "$out" '^STOPPED after the filters file: the push workflows are unknown, since cannot read repository input \.github/ci-gates/j\.f1\.py: ')"
 check "  its markers the branch's side first, as git marks HEAD's" \
   "$(is "$(grep -m1 '^<<<<<<< ' "$root/.github/ci-gates/j.f1.py")" '<<<<<<< .github/ci-gates/j.f1.py (branch)')"
 check "  its stages the base's gate, the branch's and main's" "$(is "$(git -C "$root" show :1:.github/ci-gates/j.f1.py | tail -1) $(
@@ -1551,15 +1555,22 @@ check "names the refusal as a stop" "$(contains "$out" '^STOPPED after the filte
 # The run's exit says whether the write went through: 1 when it is refused, 0 when it is not.
 echo "case: the converter exits 1 when the write of the push paths is refused, and 0 when it is not"
 root=$(fixture convert-exit)
+replace "$root/.github/workflows/site.yaml" "      - 'docs/**'" "      - 'old/**'"
 old_filters "$root" $'app:\n  - mod/**\n' $'# the branch\napp:\n  - mod/**\n'
 set +e
-(cd "$root" && python3 "$script_dir/ci-reads-convert" --base "$base" --from "$branch" --filters) >/dev/null 2>&1
+written=$(cd "$root" && python3 "$script_dir/ci-reads-convert" --base "$base" --from "$branch" --filters 2>&1)
 passed=$?
 replace "$root/.github/workflows/ci.yaml" "  ci-ok:  # ci-ok: outside its accounting" "  ci-ok:"
 out=$(cd "$root" && python3 "$script_dir/ci-reads-convert" --base "$base" --from "$branch" --filters 2>&1)
 refused=$?
 set -e
 check "exits 0 when the write goes through (control)" "$(is "$passed" 0)"
+check "names the push workflow it rewrote" \
+  "$(contains "$written" '^ran .check-ci-filters.sh write., which rewrote the push paths of .github/workflows/site.yaml$')"
+check "rewrites its actual push paths from the owner's filter" \
+  "$(is "$(yq -o=json -I=0 '.on.push.paths' "$root/.github/workflows/site.yaml")" '["go.work","mod/go.mod","docs/**"]')"
+check "stages those rewritten push paths" \
+  "$(is "$(git -C "$root" show :.github/workflows/site.yaml | yq -o=json -I=0 '.on.push.paths')" '["go.work","mod/go.mod","docs/**"]')"
 check "exits 1 when it is refused" "$(is "$refused" 1)"
 check "  naming the refusal" "$(contains "$out" '^STOPPED after the filters file: `check-ci-filters.sh write` exited 1')"
 
@@ -1857,9 +1868,8 @@ echo "case: a report path beginning with :: is not a command"
 root=$(fixture report-command-prefix)
 unsafe='::warning file=spoof.txt,line=7::forged.yaml'
 cp "$root/.github/workflows/site.yaml" "$root/$unsafe"
-cat >> "$root/.github/scripts/ci_job_reads.py" <<PY
-PUSH_WORKFLOWS = {"site": "$unsafe"}
-PY
+replace "$root/.github/ci-gates/site.py" 'PUSH_WORKFLOWS = {"site": ".github/workflows/site.yaml"}' \
+  "PUSH_WORKFLOWS = {\"site\": \"$unsafe\"}"
 run_check "$root"
 check "passes" "$(is "$status" 0)"
 expected="report: $unsafe: on.push.paths equals filter site (3 patterns)"
@@ -1870,9 +1880,8 @@ echo "case: a report path beginning with ##[ is not a command"
 root=$(fixture report-legacy-prefix)
 unsafe='##[warning]forged.yaml'
 cp "$root/.github/workflows/site.yaml" "$root/$unsafe"
-cat >> "$root/.github/scripts/ci_job_reads.py" <<PY
-PUSH_WORKFLOWS = {"site": "$unsafe"}
-PY
+replace "$root/.github/ci-gates/site.py" 'PUSH_WORKFLOWS = {"site": ".github/workflows/site.yaml"}' \
+  "PUSH_WORKFLOWS = {\"site\": \"$unsafe\"}"
 run_check "$root"
 check "passes" "$(is "$status" 0)"
 expected="report: $unsafe: on.push.paths equals filter site (3 patterns)"
@@ -1883,9 +1892,8 @@ echo "case: a report path with ##[ in the middle is not a command"
 root=$(fixture report-legacy-middle)
 unsafe='plain ##[warning]forged.yaml'
 cp "$root/.github/workflows/site.yaml" "$root/$unsafe"
-cat >> "$root/.github/scripts/ci_job_reads.py" <<PY
-PUSH_WORKFLOWS = {"site": "$unsafe"}
-PY
+replace "$root/.github/ci-gates/site.py" 'PUSH_WORKFLOWS = {"site": ".github/workflows/site.yaml"}' \
+  "PUSH_WORKFLOWS = {\"site\": \"$unsafe\"}"
 run_check "$root"
 check "passes" "$(is "$status" 0)"
 expected="report: $unsafe: on.push.paths equals filter site (3 patterns)"
@@ -8381,8 +8389,8 @@ check "names the file and the file that mode may change" \
 echo "case: the write mode writes a computed filter into its push workflow's paths"
 root=$(fixture sum-write-push-workflow)
 unread_package "$root"
-replace "$root/.github/scripts/ci_job_reads.py" 'PUSH_WORKFLOWS = {"site": ".github/workflows/site.yaml"}' \
-  'PUSH_WORKFLOWS = {"app": ".github/workflows/site.yaml"}'
+replace "$root/.github/ci-gates/site.py" $'PUSH_WORKFLOWS = {"site": ".github/workflows/site.yaml"}\n' ''
+printf '\nPUSH_WORKFLOWS = {"app": ".github/workflows/site.yaml"}\n' >> "$root/.github/ci-gates/app.py"
 run_check "$root" write
 check "passes" "$(is "$status" 0)"
 check "having written the filter's patterns into the push workflow's paths" \

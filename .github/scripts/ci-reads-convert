@@ -1083,12 +1083,19 @@ def with_patterns(text: str, patterns: list) -> str:
     return head + "\n" + "".join(f"    {p!r},\n" for p in patterns) + text[close:]
 
 
-def push_workflows() -> list:
-    """The PUSH_WORKFLOWS paths of this tree's ci_job_reads.py, read as text: the table may not
-    import while the merge leaves a conflict elsewhere."""
-    import ast
-    match = re.search(r"^PUSH_WORKFLOWS = (\{.*?\})", (ROOT / TABLE).read_text(), re.M | re.S)
-    return list(ast.literal_eval(match.group(1)).values()) if match else []
+def push_workflows(report: list, stage: str) -> list | None:
+    """The current owners' PUSH_WORKFLOWS paths, read without importing a possibly conflicted table.
+    None, with a STOPPED line naming the file, where an owner file cannot be read (a conflict marker
+    the merge left in a gate file, say): which workflows run on a push is then unknown."""
+    from ci_filter_sources import load_gate_files
+
+    try:
+        fragments, = load_gate_files({}, metadata=("PUSH_WORKFLOWS",), root=ROOT)
+    except ValueError as error:
+        report.append(f"STOPPED {stage} the filters file: the push workflows are unknown, since {error}; "
+                      f"resolve it, then run this again with --filters")
+        return None
+    return list({name: path for fragment in fragments for name, path in fragment.items()}.values())
 
 
 PATHS_KEY = re.compile(r"^(\s*)paths:\s*$")
@@ -1125,9 +1132,12 @@ def merge_push_workflows(report: list) -> list:
     and is left as it is; so is one whose sides hold no one `paths:` list each. Returns the
     workflows it wrote a merge into with no conflict left, which settle_merge resolves only once the
     write of the push paths goes through."""
+    workflows = push_workflows(report, "before")
+    if workflows is None:
+        return []
     unmerged = set(run("git", "diff", "--name-only", "-z", "--diff-filter=U", check=False).split("\0")) - {""}
     merged_clean = []
-    for path in [p for p in push_workflows() if p in unmerged]:
+    for path in [p for p in workflows if p in unmerged]:
         base, branch, main = (show(f":{stage}", path) for stage in (1, 2, 3))
         sides = None if None in (base, branch, main) else (with_paths_of(base, main), with_paths_of(branch, main))
         if sides is None or None in sides:
@@ -1157,9 +1167,10 @@ def settle_merge(report: list, merged: list) -> None:
     from the filters computed now (`check-ci-filters.sh write`), a refusal of which stops the run;
     then, whether or not a step stopped, hand the index what this run wrote (stage_writes). A push
     workflow merge_push_workflows merged (`merged`) is resolved only once that write goes through:
-    until then its push paths are main's, and git's conflict stays."""
-    if not any(line.startswith("STOPPED") for line in report):
-        workflows = push_workflows()
+    until then its push paths are main's, and git's conflict stays. Push workflows that cannot be
+    read stop the run before the write."""
+    workflows = None if any(line.startswith("STOPPED") for line in report) else push_workflows(report, "after")
+    if workflows is not None:
         before = {path: show_file(path) for path in workflows}
         result = subprocess.run([".github/scripts/check-ci-filters.sh", "write"], cwd=ROOT, capture_output=True,
                                 text=True)

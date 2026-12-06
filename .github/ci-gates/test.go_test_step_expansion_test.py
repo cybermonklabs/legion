@@ -20,12 +20,10 @@ HARNESS_SUBJECTS = [
     ("packages/envoy/scripts/backend-count.sh", "its AUDITED_SCRIPTS case hashes this script, which AUDITED_SCRIPTS reads too"),
     ("packages/envoy/infra/scripts/race-unit.sh", "its AUDITED_SCRIPTS case hashes this script, which AUDITED_SCRIPTS reads too"),
     ("packages/envoy/infra/scripts/natslive.sh", "its AUDITED_SCRIPTS case hashes this script, which AUDITED_SCRIPTS reads too"),
-    (f"{SCRIPTS}/ci_job_reads.py", "its AUDITED_SCRIPTS case imports this file for the reads this gate declares"),
-    (f"{SCRIPTS}/ci_filter_sources.py", "ci_job_reads.py loads the gate files and //ci: lines through it"),
-    (f"{SCRIPTS}/go_legs.py", "the module imports it, and so does ci_job_reads.py, whose import reads .github/go-legs.yaml"),
-    (f"{SCRIPTS}/bun_test_record.py", "ci_job_reads.py imports the bun test wrapper's path and its upload action from it"),
-    (".github/go-legs.yaml", "the module's leg_step reads where each legs step runs a package from it, and the import of ci_job_reads.py reads the modules' shared policy from it, which go_legs.module_entry joins with the legs the gate files' LEG_ENTRIES declare"),
-    (".github/ci-gates/*.py", "the import of ci_job_reads.py loads every gate file"),
+    (f"{SCRIPTS}/ci_filter_sources.py", "audited_scripts.py, go_test_step_exceptions.py and ci_ts_programs.py load owner metadata through it"),
+    (f"{SCRIPTS}/go_legs.py", "its audited legs-command fixtures name this lister"),
+    (".github/go-legs.yaml", "go_legs.module_entry reads the modules' shared policy from it and joins it with the gate files' LEG_ENTRIES"),
+    (".github/ci-gates/*.py", "the standalone metadata readers load their owner declarations from these files"),
 ]
 
 GATE = harness("go_test_step_expansion_test", "Test the go test step expansion",

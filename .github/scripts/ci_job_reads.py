@@ -679,9 +679,9 @@ globals().update(load_gate_files(globals(), symbols=("CLEANUP_DETECTOR",),
                                  paths=(".github/ci-gates/envoy-go-race-docs.py",)))
 CLEANUP_DETECTOR_PACKAGES = ("internal/dispatch/docs",)
 # ---------------------------------------------------------------- a job whose steps run in legs
-# .github/go-legs.yaml lists the packages each leg of a Go job runs, and, for a package too long
-# for one leg, the group of its tests each leg runs; .github/scripts/go_legs.py prints them for
-# the leg, holding the file to `go list ./...` and the package's own test listing first.
+# Each job's LEG_ENTRIES declares the packages each leg runs and, for a package too long for one
+# leg, the group of its tests each leg runs. .github/go-legs.yaml holds shared module policy;
+# .github/scripts/go_legs.py joins them and prints the leg, checked against Go's own listings.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 GO_LEGS = go_legs.LEGS
 GO_LEGS_SCRIPT = ".github/scripts/go_legs.py"
@@ -1576,8 +1576,8 @@ globals().update(load_gate_files(globals(), symbols=("ENVOY_UNIT_PACKAGES",),
 globals().update(load_gate_files(globals(), symbols=("WEB_FIXTURE_TESTS", "WEB_FIXTURE_PACKAGE", "WEB_FIXTURE_SOURCE"),
                                  paths=(".github/ci-gates/envoy-go-build.py",)))
 # The skip belongs to the step that would otherwise run these tests, so the two are held together
-# here rather than by a reader noticing: the unit legs run the packages go-legs.yaml lists under
-# envoy-go, and pmdoc taken out of them - moved into the race lane, say - while the skip stayed
+# here rather than by a reader noticing: the unit legs run the packages envoy-go.py's LEG_ENTRIES
+# lists under envoy-go, and pmdoc taken out of them - moved into the race lane, say - while the skip stayed
 # here would skip the test in a step that no longer runs it, and the step that did run it would
 # write the committed fixture unchecked.
 if WEB_FIXTURE_PACKAGE not in ENVOY_UNIT_PACKAGES:

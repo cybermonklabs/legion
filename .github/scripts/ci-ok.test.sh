@@ -988,11 +988,14 @@ check "warns that it could not tell a shutdown from a failure" \
   "$(contains "$out" '::warning::GitHub refused the check runs on abc123 at every attempt gh-read.sh made')"
 
 echo "case: malformed primary aggregate payloads never justify a passing skip"
+unselected='{"scope":"{}","filter_verdicts":"{\"typecheck\":\"false\",\"envoy_client\":\"false\",\"worker_image\":\"false\",\"docs\":\"false\"}"}'
 for aggregate in scope filter_verdicts; do
   for payload in '{' '[]' 'null'; do
-    malformed=$(jq -c --arg name "$aggregate" --arg payload "$payload" '.[$name] = $payload' <<<"$selects")
+    malformed=$(jq -c --arg name "$aggregate" --arg payload "$payload" '.[$name] = $payload' <<<"$unselected")
     run_ci_ok "$(needs success "$malformed" success typecheck=skipped envoy-client=skipped worker-image=skipped docs=skipped)"
     check "$aggregate=$payload is refused" "$(is "$status" 1)"
+    check "$aggregate=$payload names unreadable selection data" \
+      "$(contains "$out" '^::error::typecheck: unreadable selection typecheck: .*; unreadable selection data cannot justify a passing skip$')"
   done
 done
 run_ci_ok "$(needs success '{"scope":"{}"}' success typecheck=skipped envoy-client=skipped worker-image=skipped docs=skipped)"
@@ -1001,8 +1004,10 @@ run_ci_ok "$(needs success '{"scope":"{}","filter_verdicts":"{}"}' success typec
 check "absent per-key filter values are legitimate when no filter step ran" "$(is "$status" 0)"
 
 echo "case: scope flags retain operand-valued GitHub truthiness"
-truthy_scope=$(jq -c '.scope = "{\"typecheck\":\"false\"}"' <<<"$selects")
-run_ci_ok "$(needs success "$truthy_scope" success typecheck=skipped envoy-client=skipped worker-image=success docs=skipped)"
+run_ci_ok "$(needs success "$unselected" success typecheck=skipped envoy-client=skipped worker-image=skipped docs=skipped)"
+check "empty scope and false filters permit a skip (control)" "$(is "$status" 0)"
+truthy_scope=$(jq -c '.scope = "{\"typecheck\":\"false\"}"' <<<"$unselected")
+run_ci_ok "$(needs success "$truthy_scope" success typecheck=skipped envoy-client=skipped worker-image=skipped docs=skipped)"
 check "the nonempty string false forces selection, so a skip fails" "$(is "$status" 1)"
 check "it fails on typecheck, not an unrelated job" "$(contains "$out" '^::error::typecheck ended skipped, but changes selected it')"
 

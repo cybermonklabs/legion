@@ -17,13 +17,13 @@ go test step pipes what this prints to xargs:
 The rules the legs and the groups keep, and what is refused as an error and what passes with a
 warning, are in .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs and
 #why-internaldaemons-tests-run-in-three-legs. In short: every package of the module in exactly one
-place of the file, every top-level test of a split package in exactly one group, and a leg that
+place of the combined module entry, every top-level test of a split package in exactly one group, and a leg that
 runs a group runs that package alone. A module's `twice` names, each with why, the packages two
 jobs each run once in a mode of its own, a plain leg and a race leg: such a package is in the legs
 of exactly two jobs, once in each (in one leg, or split by groups across legs of that job), and is
 refused anywhere else (.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs). Every module's
 entry has an `unlisted`, naming the job whose last leg runs each package `go list ./...` prints and
-no place of the file names: a new package then runs in exactly one leg, with a warning, before
+no place of that entry names: a new package then runs in exactly one leg, with a warning, before
 anyone lists it, as a test no group names runs in the group `placed` gives it. A problem that would
 run a test twice, or nothing at all, is an error and the leg prints nothing; a list that has
 merely gone stale against the source — a package no place names, a test no group names, a group

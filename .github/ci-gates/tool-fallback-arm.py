@@ -12,7 +12,7 @@ TOOL_ARM_ROWS_STEP = "Read what the release assets served of the other arm64 row
 # the same actions over the same manifest through the same helper, so one filter selects both
 # jobs, and check-ci-filters.sh keys a claim by (job, step), so the two gates claim different
 # steps and do not collide.
-# It runs no go command either, and reads less than the job above: the actions, the version
+# It runs no go command either, and reads less than tool-fallback.py's job: the actions, the version
 # Bun's pins, the manifest rows the actions and the rig both read, the helper that reads them,
 # the Dockerfile install-jj reads the jj tool spec from, and the rig and the fault proxy that
 # put the release hosts out of reach.

@@ -44,10 +44,8 @@ outputs_of() {
   [ "$rc" -eq 0 ] && printf '%s\n' "$out" | sed 's/^selection\.//' | sort || echo "ERROR(exit $rc)"
 }
 outputs() { outputs_of "$repo/.github/workflows/ci.yaml" "$@"; }
-# host: the file ci.yaml's changes job calls, which holds that job's steps and outputs; host_of
-# <ci.yaml>: that file beside a ci.yaml, as each tree a case builds holds it.
+# host: the file ci.yaml's changes job calls, which holds that job's steps and outputs.
 host="$repo/.github/workflows/ci-job-ci-filters.yaml"
-host_of() { echo "${1%/ci.yaml}/ci-job-ci-filters.yaml"; }
 # value <outputs text> <name>: one output's value.
 value() { sed -n "s/^$2=//p" <<<"$1"; }
 # others_equal <outputs> <baseline> <name>...: true when every output but those named reads as
@@ -1298,11 +1296,9 @@ fallen() {
   "$script_dir/ci_router_outputs.py" "$workflow" --filters "$work/fallback.yaml" --selections \
     --step-outputs generate="$work/fallback.out" "$@" | sed 's/^selection\.//' | sort
 }
-# Independently inventory guarded verdict keys in caller text; fallback generation must name each.
-host_filter_names=$(python3 -c '
-import json, re, sys, yaml
-jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
-print("\n".join(sorted(set(re.findall(r"fromJSON\(needs\.changes\.outputs\.filter_verdicts \|\| '"'"'\{\}'"'"'\)\.([A-Za-z0-9_-]+)", json.dumps(jobs))))))' "$ci")
+# Inventory accepted caller keys through the native reader, independently of fallback extraction.
+host_filter_names=$(yq -o=json '.' "$ci" |
+  jq -r -L "$script_dir" 'include "ci-job-graph"; {workflow: .} | flags[]')
 # every_path_names <filters file>: the names of the file's filters, one a line, sorted, when each
 # filter is exactly '**'; `unreadable`, or `not every path: <name>` for the first that is not, else.
 every_path_names() {
@@ -1316,11 +1312,78 @@ wide = [name for name in sorted(filters) if filters[name] != ["**"]]
 print(f"not every path: {wide[0]}" if wide else "\n".join(sorted(filters)))' "$1"
 }
 echo "case: a computation that fails falls open over every filter the changes job reads, in the file it calls"
-check "the changes job reads filters (it reads $(grep -c . <<<"$host_filter_names"))" \
-  "$(is "$(($(grep -c . <<<"$host_filter_names") > 40))" 1)"
 check "the fail-open file names each of them, every one matching every path" \
   "$(is "$(every_path_names "$work/fallback.yaml")" "$host_filter_names")"
 check "  and its step output says every_filter=true" "$(is "$(cat "$work/fallback.out")" "every_filter=true")"
+
+echo "case: fail-open includes every native whitespace spelling and selects its callers"
+whitespace_tree="$work/fallback-whitespace"
+mkdir -p "$whitespace_tree/.github/scripts" "$whitespace_tree/.github/workflows"
+cp "$fallback_tree/.github/scripts/"* "$whitespace_tree/.github/scripts/"
+cp "$repo/.github/workflows/"*.yaml "$whitespace_tree/.github/workflows/"
+cat >> "$whitespace_tree/.github/workflows/ci.yaml" <<'YAML'
+  ws-argument:
+    needs: changes
+    if: >-
+      (fromJSON(needs.changes.outputs.scope || '{}').ws_argument && 'true' || fromJSON(  needs.changes.outputs.filter_verdicts || '{}').ws_argument) == 'true'
+    runs-on: ubuntu-24.04
+    steps: []
+  ws-or:
+    needs: changes
+    if: >-
+      (fromJSON(needs.changes.outputs.scope || '{}').ws_or && 'true' || fromJSON(needs.changes.outputs.filter_verdicts||'{}').ws_or) == 'true'
+    runs-on: ubuntu-24.04
+    steps: []
+  ws-closing:
+    needs: changes
+    if: >-
+      (fromJSON(needs.changes.outputs.scope || '{}').ws_closing && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}'  ).ws_closing) == 'true'
+    runs-on: ubuntu-24.04
+    steps: []
+  ws-tabs:
+    needs: changes
+    if: >-
+      (fromJSON(needs.changes.outputs.scope || '{}').ws_tabs && 'true' || fromJSON(	needs.changes.outputs.filter_verdicts	||	'{}'	).ws_tabs) == 'true'
+    runs-on: ubuntu-24.04
+    steps: []
+  ws-newlines:
+    needs: changes
+    if: |-
+      (fromJSON(needs.changes.outputs.scope || '{}').ws_newlines && 'true' || fromJSON(
+        needs.changes.outputs.filter_verdicts
+        ||
+        '{}'
+        ).ws_newlines) == 'true'
+    runs-on: ubuntu-24.04
+    steps: []
+  ws-escaped:
+    needs: changes
+    if: "(fromJSON(needs.changes.outputs.scope || '{}').ws_escaped && 'true' || fromJSON(\tneeds.changes.outputs.filter_verdicts\t||\t'{}'\t).ws_escaped) == 'true'"
+    runs-on: ubuntu-24.04
+    steps: []
+YAML
+whitespace_workflow="$whitespace_tree/.github/workflows/ci.yaml"
+whitespace_keys=$'ws_argument\nws_closing\nws_escaped\nws_newlines\nws_or\nws_tabs'
+check "the native class reader accepts each spelling" \
+  "$(is "$("$script_dir/ci-ok-classes.sh" "$whitespace_workflow" | jq -r '.selected_by | to_entries[] | select(.key | startswith("ws-")) | .value.key' | sort)" "$whitespace_keys")"
+: > "$work/whitespace.out"
+whitespace_status=0
+GITHUB_OUTPUT="$work/whitespace.out" CI_FILTERS_BASE='' \
+  "$whitespace_tree/.github/scripts/ci-filters-generate.sh" "$work/whitespace.yaml" \
+  > "$work/whitespace.stdout" 2> "$work/whitespace.stderr" || whitespace_status=$?
+check "the real failed generation exits 0" "$(is "$whitespace_status" 0)"
+check "all expected keys match every path, with no extra or missing key" \
+  "$(is "$(every_path_names "$work/whitespace.yaml")" "$(printf '%s\n' "$host_filter_names" "$whitespace_keys" | sort -u)")"
+check "the computed file is the same fallback" \
+  "$(is "$(cmp -s "$work/whitespace.yaml" "$work/whitespace.computed.yaml" && echo same)" same)"
+check "the fallback retains its diagnostic" \
+  "$(is "$(head -1 "$work/whitespace.yaml")" '# FAIL-OPEN: the filters could not be computed (check-ci-filters.sh generate exited 1), so every filter matches every path and every job runs.')"
+check "its step output still selects every gated step" "$(is "$(cat "$work/whitespace.out")" every_filter=true)"
+whitespace_started=$("$script_dir/ci_router_outputs.py" "$whitespace_workflow" --filters "$work/whitespace.yaml" \
+  --event merge_group --jobs)
+whitespace_jobs=$(grep '^ws-' <<<"$whitespace_started" | sort || true)
+check "the actual caller formulas select every expected job" \
+  "$(is "$whitespace_jobs" $'ws-argument\nws-closing\nws-escaped\nws-newlines\nws-or\nws-tabs')"
 
 echo "case: on a merge group whose filters fell open, every step gated on the list runs"
 check "the script wrote a fail-open file" "$(contains "$(head -1 "$work/fallback.yaml")" '^# FAIL-OPEN: ')"

@@ -68,22 +68,14 @@ head_root=$PWD
 # (.github/ci-notes/ci-job-changes.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own).
 LIMIT=${CI_FILTERS_LIMIT:-300}
 
-# router: the file that holds the changes job's steps, found with no engine: the one ci.yaml's
-# changes job calls, by its `uses:` (read with yq), or ci.yaml while the job holds them itself.
-router() {
-  local uses
-  uses=$(yq '.jobs.changes.uses // ""' .github/workflows/ci.yaml)
-  case $uses in
-    ./.github/workflows/*) echo "${uses#./}" ;;
-    *) echo .github/workflows/ci.yaml ;;
-  esac
-}
-
 # every_filter <first line>: a filters file whose every filter is `'**'`, under that first line,
 # with the step's output every_filter=true, which hands every step gated on the list `all`.
 every_filter() {
   local names
-  names=$(grep -o "fromJSON(needs\\.changes\\.outputs\\.filter_verdicts || '{}')\\.[A-Za-z0-9_-]*" .github/workflows/ci.yaml | sed 's/.*\.//' | sort -u)
+  names=$(yq -r '.. | select(tag == "!!str")' .github/workflows/ci.yaml |
+    tr '\n' ' ' |
+    grep -oE "fromJSON\\([[:space:]]*needs\\.changes\\.outputs\\.filter_verdicts[[:space:]]*\\|\\|[[:space:]]*'\\{\\}'[[:space:]]*\\)\\.[A-Za-z0-9_-]+" |
+    sed 's/.*\.//' | sort -u) || return 1
   [ -n "$names" ] || return 1
   echo "$1"
   while IFS= read -r name; do

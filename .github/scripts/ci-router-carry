@@ -801,8 +801,7 @@ def metadata_reports(inputs, report):
     return clean
 
 
-def carry_pointers(inputs, mapping, report):
-    clean = True
+def carry_pointers(inputs, mapping):
     locations = {}
     for row in mapping:
         locations.setdefault((row["source"], row["anchor"]), set()).add((row["target"], row["target_anchor"]))
@@ -824,7 +823,6 @@ def carry_pointers(inputs, mapping, report):
                 if path == source:
                     text = text.replace(f"](#{anchor})", f"]({Path(target).name}#{target_anchor})")
                 copies[side] = text
-    return clean
 
 
 def carry_producers(inputs, report):
@@ -1000,7 +998,7 @@ def main():
         clean &= metadata_reports(inputs, report)
         clean &= carry_selection(inputs, report)
         clean &= carry_exemptions(inputs, report)
-        clean &= carry_pointers(inputs, mapping, report)
+        carry_pointers(inputs, mapping)
         clean &= carry_prose(inputs, mapping, report)
         for path, strip in ((CI, strip_env), (READS, strip_tables)):
             if inputs[path][2] is not None and inputs[path][1] is not None:

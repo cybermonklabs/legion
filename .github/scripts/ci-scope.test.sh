@@ -108,6 +108,7 @@ PY
 # root.
 scope() {
   local arg name checkout called
+  local workflows=("$WORKFLOW")
   local -A env=(
     [GITHUB_EVENT_NAME]=workflow_dispatch [GITHUB_REF]=refs/heads/feature/requests [GITHUB_SHA]=$head
     [GITHUB_REPOSITORY]=cybermonklabs/legion [GITHUB_REPOSITORY_OWNER]=cybermonklabs
@@ -128,10 +129,10 @@ scope() {
   # A directory of its own, made here rather than counted, since a case may run inside $(...).
   root=$(mktemp -d "$work/root.XXXXXX")
   mkdir -p "$root/.github/workflows" "$root/.git/objects" "$root/.git/refs" "$root/_bin" "$root/_temp" "$root/_tmp"
-  cp "$WORKFLOW" "$root/.github/workflows/ci.yaml"
   while IFS= read -r called; do
-    cp "${WORKFLOW%/*}/${called##*/}" "$root/$called"
+    workflows+=("${WORKFLOW%/*}/${called##*/}")
   done < <(yq -r '.jobs[].uses // "" | select(test("^\\./\\.github/workflows/")) | sub("^\\./"; "")' "$WORKFLOW" | sort -u)
+  cp "${workflows[@]}" "$root/.github/workflows/"
   ln -s "$SCRIPTS" "$root/.github/scripts"
   ln -s "$GATES" "$root/.github/ci-gates"
   ln -s "$fixtures/gh" "$root/_bin/gh"
