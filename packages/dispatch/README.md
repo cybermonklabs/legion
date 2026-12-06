@@ -77,8 +77,8 @@ A person runs these tools by hand:
   Each line gives `p50Ms` beside `p95Ms`, the 50th and 95th percentiles of the requests' wall times, and `tookP50Ms` and `tookP95Ms`, the same percentiles of the `took_ms` each answer reports; an answer without `took_ms` counts as a failure.
   The command refuses an option it does not take, and a value of `--mode`, `--count` or `--filter` it cannot use, before it sends anything.
   Only a run with no filter checks that each answer has a first result and that a key's query has that key's issue first: under a filter, an empty page or another first result can be the right answer.
-- `scripts/search-speed-copy.sh` times one build for the copy run of dispatch://INFRA-6681, which restores a copy of the corpus and serves each build it measures on 127.0.0.1.
-  Its arguments are `BASE_URL COMMIT PROJECT STATUS AUTHOR UPDATED_SINCE`: the URL the build serves at, the build's 40-hex commit, and one value for each of the four filters.
+- `bash scripts/search-speed-copy.sh BASE_URL COMMIT PROJECT STATUS AUTHOR UPDATED_SINCE`, run from this package, times one build for the copy run of dispatch://INFRA-6681, which restores a copy of the corpus and serves each build it measures on 127.0.0.1.
+  BASE_URL is the URL the build serves at, COMMIT the build's 40-hex commit, and PROJECT, STATUS, AUTHOR and UPDATED_SINCE the value of the filter each names.
   It reads the commit the build reports at `/healthz` and, when that is not COMMIT, exits 1 before it sends a query.
   Then it runs `search-speed.ts` 15 times with `DISPATCH_EXPECTED_COMMIT` set to COMMIT: `--mode keyword`, `--mode keyword --count none` and `--mode whole`, each with no filter and then with each of the four filters alone.
   After all 15 runs it exits 1 if any of them failed; it exits 2 for an argument or a setting it cannot use.
