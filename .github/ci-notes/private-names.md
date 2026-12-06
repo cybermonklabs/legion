@@ -198,7 +198,8 @@ Steps 6 and 7 carry `continue-on-error: true`, and no other step does, and each 
 minutes (`timeout-minutes: 3`), so a failure to set up Go, to build the helper or of the helper
 itself, a hang among them, leaves the job's conclusion, and so `pr-title`, to the text check.
 Such a failure shows as an annotation on the job, and an old row it did not repair is left to
-pr-title-repair.yaml or to the next edit.
+pr-title-repair.yaml or to the next edit. An error or budget outcome of the helper is no such
+failure: step 7 stays green and shows the outcome as a warning annotation.
 
 ## Why the edit job holds `actions: write`
 
@@ -212,8 +213,9 @@ stacked pull request retargeted to main, whose change of base posts no `pr-title
 step re-runs that head's newest pr-title.yaml run where its newest row failed or was cancelled
 and its last attempt started before this edit. check-pr-text.sh reads the title and the body
 from GitHub's API when it runs, not from the event's payload, so the re-run judges the text as it
-stands and clears that row; a failure the current text produced is never re-run. Such a re-run is
-no second run of the check: the edit's own run is the one that counts.
+stands and clears that row. A failure is re-run only where its attempt and job both started in
+an earlier second than this edit. Such a re-run is no second run of the check: the edit's own run
+is the one that counts.
 
 A re-run needs `actions: write`, which only the repair step uses; the scan job stays read-only.
 That is a bounded exception to skill://developing-ci's rule against re-runs: one short

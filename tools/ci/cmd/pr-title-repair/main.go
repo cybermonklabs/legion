@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -69,8 +70,8 @@ func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 const rootHelp = `pr-title-repair re-runs a pull request head's newest failed or cancelled
 .github/workflows/pr-title.yaml run once a title or body edit newer than that run's attempt
 exists. check-pr-text.sh reads the title and body from GitHub when it runs, so the native re-run
-judges the text as it stands and clears the old row. A failure the current text produced is never
-re-run.
+judges the text as it stands and clears the old row. A failure is re-run only where its attempt
+and job both started in an earlier second than the newest title or body edit.
 
 Before a re-run each mode verifies that the pull request is open at the head named; that the run
 is this repository's pr-title.yaml pull_request run; that it bears the head's newest pr-title row
@@ -83,10 +84,12 @@ Each mode writes one JSON document, to standard output or --out, and makes no wr
 and the proxy the environment names; without it, through ` + "`gh api`" + ` under the caller's own
 authentication. It prints no header and no credential.
 
-Exit status: 0 once edit or completion wrote its outcome, whatever the result; 0 once cutover
-wrote a complete document, 1 when it is incomplete (a read refused, the budget's floor, or a
-pr-title.yaml attempt from before the merge still running); 1 when no document could be written;
-2 for a command line it refuses.`
+Exit status: 0 once edit wrote its outcome, whatever the result; 0 once completion wrote its
+outcome, 1 when its result is error or budget; 0 once cutover wrote a complete document, 1 when
+it is incomplete (a read refused, the budget's floor, or a pr-title.yaml attempt from before the
+merge still running); 1 when no document could be written; 2 for a command line it refuses. An
+error or budget outcome of edit or completion also prints a ::warning workflow command to
+standard error, which a workflow run shows as an annotation on the helper's step.`
 
 var repoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
@@ -152,21 +155,63 @@ func newRoot(stdout, stderr io.Writer, getenv func(string) string) *cobra.Comman
 		}
 		return os.WriteFile(c.out, data, 0o644)
 	}
-	summary := func(out prtitle.Outcome) {
+	// finish ends edit and completion repair: the outcome's summary line and its annotation, if
+	// any, on standard error, then its document, then the exit status annotate gives it.
+	finish := func(c *common, out prtitle.Outcome) error {
 		fmt.Fprintf(stderr, "pr-title-repair: %s: #%d at %s: %s: %s\n", out.Mode, out.PullRequest, out.Head, out.Result, out.Reason)
+		annotation, status := annotate(out)
+		if annotation != "" {
+			fmt.Fprintln(stderr, annotation)
+		}
+		if err := write(c, out); err != nil {
+			return err
+		}
+		if status != 0 {
+			return exitStatus(status)
+		}
+		return nil
 	}
 
 	root.AddCommand(
-		group("edit", "Repair after an edit of a pull request's title or body", newEditRepair(getenv, write, summary)),
-		group("completion", "Repair after a pr-title.yaml run completed", newCompletionRepair(getenv, write, summary)),
+		group("edit", "Repair after an edit of a pull request's title or body", newEditRepair(getenv, finish)),
+		group("completion", "Repair after a pr-title.yaml run completed", newCompletionRepair(getenv, finish)),
 		group("cutover", "The merge-time cutover over every open pull request", newCutoverRun(getenv, write, stderr)),
 	)
 	return root
 }
 
+// workflowData escapes a workflow command's message as GitHub's runner requires.
+var workflowData = strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A")
+
+// annotate is what an edit or completion outcome adds to its summary line. An error or budget
+// result also prints a ::warning workflow command, which a workflow run shows as an annotation on
+// the helper's step, and completion, which posts no required check, then exits 1 so that its run
+// fails. Edit exits 0: its job reports the required pr-title, and private-names-sweep.sh reads the
+// document only on exit 0. Every other result has no annotation and exit status 0.
+func annotate(out prtitle.Outcome) (annotation string, status int) {
+	if out.Result != prtitle.Error && out.Result != prtitle.Budget {
+		return "", 0
+	}
+	subject := out.Mode
+	if out.PullRequest != 0 {
+		subject += fmt.Sprintf(" #%d", out.PullRequest)
+	}
+	if out.Head != "" {
+		subject += " at " + out.Head
+	}
+	if run := cmp.Or(out.Run, out.TriggerRun); run != 0 {
+		subject += fmt.Sprintf(", run %d", run)
+	}
+	if out.Mode == "completion" {
+		status = 1
+	}
+	message := fmt.Sprintf("%s: %s: %s", subject, out.Result, out.Reason)
+	return "::warning title=pr-title-repair::" + workflowData.Replace(message), status
+}
+
 type writer func(*common, any) error
 
-func newEditRepair(getenv func(string) string, write writer, summary func(prtitle.Outcome)) *cobra.Command {
+func newEditRepair(getenv func(string) string, finish func(*common, prtitle.Outcome) error) *cobra.Command {
 	var c common
 	var pull, keep int
 	var head, editedAt string
@@ -199,9 +244,7 @@ func newEditRepair(getenv func(string) string, write writer, summary func(prtitl
 				return err
 			}
 			repairer := &prtitle.Repairer{Client: prtitle.DefaultClient(getenv("GITHUB_TOKEN"), floor), Repository: c.repo, Apply: apply}
-			out := repairer.Edit(cmd.Context(), request)
-			summary(out)
-			return write(&c, out)
+			return finish(&c, repairer.Edit(cmd.Context(), request))
 		}}
 	c.bind(cmd)
 	cmd.Flags().IntVar(&pull, "pull-request", 0, "the pull request's number (required)")
@@ -212,7 +255,7 @@ func newEditRepair(getenv func(string) string, write writer, summary func(prtitl
 	return cmd
 }
 
-func newCompletionRepair(getenv func(string) string, write writer, summary func(prtitle.Outcome)) *cobra.Command {
+func newCompletionRepair(getenv func(string) string, finish func(*common, prtitle.Outcome) error) *cobra.Command {
 	var c common
 	var run int64
 	var apply bool
@@ -229,9 +272,7 @@ func newCompletionRepair(getenv func(string) string, write writer, summary func(
 				return usageError{fmt.Errorf("--run %d is not a run id", run)}
 			}
 			repairer := &prtitle.Repairer{Client: prtitle.DefaultClient(getenv("GITHUB_TOKEN"), -1), Repository: c.repo, Apply: apply}
-			out := repairer.Completion(cmd.Context(), run)
-			summary(out)
-			return write(&c, out)
+			return finish(&c, repairer.Completion(cmd.Context(), run))
 		}}
 	c.bind(cmd)
 	cmd.Flags().Int64Var(&run, "run", 0, "the completed run's id (required)")

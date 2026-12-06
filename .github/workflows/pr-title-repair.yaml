@@ -16,13 +16,14 @@ name: PR Title repair
 # credential left behind) it runs main's helper, `go run ./ci/cmd/pr-title-repair` in
 # trusted/tools, with the completed run's id alone. The helper reads the run, its pull request and
 # head, and the pull request's live title and body history through the API, and re-runs the
-# head's newest pr-title.yaml run only where its newest attempt failed or was cancelled and a
-# title or body edit came after that attempt's job started; it never re-runs a failure the current
-# text produced, and refuses a changed head or an ambiguous pull request. It checks out no file of
-# a head, reads no stored secret, puts no `${{ }}` event text in shell source (the run id reaches
-# the command through `env:`), and posts no `pr-title`. Its runs are no text-check runs: the
-# re-run it requests is the old run's own attempt, which clears that row, and the edit's own run is
-# the one that counts.
+# head's newest pr-title.yaml run only where its newest attempt failed or was cancelled and that
+# attempt and its job both started in an earlier second than the newest title or body edit; it
+# refuses a changed head or an ambiguous pull request. An `error` outcome, a read or the re-run
+# that GitHub refused or that could not be sent, fails the run with a warning annotation; every
+# other outcome passes it. It checks out no file of a head, reads no stored secret, puts no
+# `${{ }}` event text in shell source (the run id reaches the command through `env:`), and posts
+# no `pr-title`. Its runs are no text-check runs: the re-run it requests is the old run's own
+# attempt, which clears that row, and the edit's own run is the one that counts.
 #
 # The bounded exception. A re-run needs `actions: write`, which this job holds beside the reads
 # its helper needs (`contents: read`, `pull-requests: read`). It is an exception to

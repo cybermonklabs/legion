@@ -7,7 +7,8 @@
 // Once pr-title.yaml no longer runs at an edit of a pull request into main, such a row stays until
 // the next push even after the text is corrected. check-pr-text.sh reads the title and body from
 // GitHub's API when it runs, so a native re-run of that run judges the text as it now stands and
-// clears the row. A failure the current text produced is never re-run.
+// clears the row. A failure is re-run only where its attempt and job both started in an earlier
+// second than the newest title or body edit.
 //
 // One selector serves every caller: the edit job of private-names.yaml (Edit), the handler of a
 // pr-title.yaml run that ends after the edit's own check (Completion), the sweep (Edit without an
