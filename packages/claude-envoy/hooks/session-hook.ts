@@ -22,9 +22,7 @@
 //    names a role, and a `Dispatch: <KEY>` line too for a pane whose environment names an issue
 //    key, scoped to the jj repository of that pane's workspace — which of the pane's variables
 //    say so, and how, is `paneAttributionOptions` (`exportJjSessionAttribution`,
-//    `@legion/pi-shared/jj-attribution`). The writer also reads the pane's `JJ_EMAIL` itself, for
-//    the duplicate template: a `jj duplicate` of the pane's own commit takes the session line and
-//    the role line.
+//    `@legion/pi-shared/jj-attribution`).
 //    The hook writes it, not the claim boot: that boot is the MCP server Claude Code spawns as a
 //    child, and a child cannot change its parent's environment. This line replaces an earlier one
 //    rather than joining it: exactly one `export JJ_CONFIG=` stands however many times the hook
@@ -323,8 +321,8 @@ async function openAsks(raw: unknown): Promise<void> {
     const stateDir = process.env["LEGION_STATE_DIR"]
     if (stateDir) {
       try {
-        // The pane's own key, the repository of its workspace and its role, by the rule both
-        // harnesses read those three variables by (`paneAttributionOptions`).
+        // The pane's own key, the repository of its workspace, its role and its identity, by the
+        // rule both harnesses read those four variables by (`paneAttributionOptions`).
         const chain = await exportJjSessionAttribution(input.session_id, stateDir, {
           ...paneAttributionOptions(process.env),
           resolveBase: () => userConfigChain(JJ_BASE_CHAIN_TIMEOUT_MS),

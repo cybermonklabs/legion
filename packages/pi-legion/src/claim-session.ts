@@ -51,10 +51,9 @@ export interface ClaimSession {
  * What this pane's jj attribution overlay is written from
  * (`exportJjSessionAttribution`, `@legion/pi-shared/jj-attribution`): the Oh My Pi session id read
  * off the transcript (undefined for a subagent's, which owns no claim), the state directory the
- * daemon names, and the pane's own key, the repository of its workspace and its role
- * (`paneAttributionOptions`, which holds the rule both harnesses read those three variables by).
- * The writer also reads the pane's `JJ_EMAIL` itself, for the duplicate template: a duplicate of
- * the pane's own commit takes the pair.
+ * daemon names, and the pane's own key, the repository of its workspace, its role and its
+ * identity (`paneAttributionOptions`, which holds the rule both harnesses read those four
+ * variables by).
  */
 export function attributionInputs(
   sessionFile: string,

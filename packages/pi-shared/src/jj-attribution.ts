@@ -94,12 +94,15 @@ const ATTRIBUTION_OVERLAY = /^omp-attribution-.*\.toml$/;
  * inside a TOML literal, so a quote, a backslash or a newline would write a template jj cannot
  * parse and break every `jj describe` in the pane. */
 const ISSUE_KEY = /^[A-Z][A-Z0-9]{1,9}-[0-9]+$/;
-/** A `JJ_EMAIL` the duplicate template may compare a source's author with: an address holding an
- * `@` and no whitespace, control character, double or single quote, or backslash. The match is
- * containment, as the issue key's is: the value is interpolated into a jj string inside a TOML
- * `'''` literal, where a `"` or a `\` would end or escape the jj string, and a `'` or a control
- * character could end the literal or make it one TOML refuses. */
-const PANE_EMAIL = /^[^\s\p{Cc}"'\\]+@[^\s\p{Cc}"'\\]+$/u;
+/** A `JJ_EMAIL` the duplicate template may compare a source's author with: a local part holding no
+ * `@`, an `@`, then the rest, with no whitespace, control character, double or single quote, or
+ * backslash anywhere. The match is containment, as the issue key's is: the value is interpolated
+ * into a jj string inside a TOML `'''` literal, where a `"` or a `\` would end or escape the jj
+ * string, and a `'` or a control character could end the literal or make it one TOML refuses. The
+ * local part refuses `@` so that the match is linear: with `@` in both classes, a value such as
+ * `!@!@!@…` that fails at its end is tried at each of its `@`s (CodeQL's
+ * `js/polynomial-redos`). */
+const PANE_EMAIL = /^[^\s\p{Cc}"'\\@]+@[^\s\p{Cc}"'\\]+$/u;
 /** The first code point a TOML basic string carries raw, and the one it cannot: every control
  * character below the space, and the DEL. */
 const FIRST_RAW_CODE = 0x20;
@@ -116,9 +119,8 @@ const JJ_REVERT_PARTS = [
   `"\\n"`,
   `"This reverts commit " ++ commit_id ++ ".\\n"`,
 ];
-/** The duplicate template's test for a source that holds an `Omp-Session` or a `Legion-Role`
- * line, whatever its value. It is the same whatever the pane's own pair is: a pane with no role
- * must still treat a source holding another role's `Legion-Role` line as Legion's. */
+/** The duplicate template's test for a source holding an `Omp-Session` or a `Legion-Role` line,
+ * whatever its value: the same for every pane, with a role or without one. */
 const HOLDS_LEGION_LINE = `trailers.any(|t| t.key() == "Omp-Session" || t.key() == "Legion-Role")`;
 
 /** A trailer the overlay writes: its key, then a value the writer checked. */
@@ -183,10 +185,10 @@ function commitTrailers(trailers: readonly Trailer[]): string {
 }
 
 /** The unscoped `[templates]` table: the three templates that give `pair` to `jj commit`,
- * `jj describe`, `jj split`, `jj revert`, and `jj duplicate` of a commit of Legion's: one holding
- * an `Omp-Session` or a `Legion-Role` trailer, whatever its value (`HOLDS_LEGION_LINE`), or, given
- * `email` (a `PANE_EMAIL`: the pane's own identity), one whose author's email is `email`. The two
- * multi-line templates are TOML `'''` literals, because jj's own revert text holds `'`. */
+ * `jj describe`, `jj split` and `jj revert`, and to a `jj duplicate` of a source that holds an
+ * `Omp-Session` or a `Legion-Role` trailer (`HOLDS_LEGION_LINE`) or, given `email`, whose author's
+ * email is `email`. The two multi-line templates are TOML `'''` literals, because jj's own revert
+ * text holds `'`. */
 function templatesTable(pair: readonly Trailer[], email: string | undefined): string {
   const revert = [
     ...JJ_REVERT_PARTS,
@@ -195,10 +197,8 @@ function templatesTable(pair: readonly Trailer[], email: string | undefined): st
   ];
   // A duplicate of a commit of Legion's keeps the description of its source and adds each line of
   // the pair that no trailer of the source holds with the same key and value. A description with
-  // no trailer holds no line of the pair, so it takes a blank line before them. A duplicate of
-  // anyone else's commit keeps its source's description as it is: the push sets a commit's author
-  // from its first Legion-Role line, so a line added here would push that person's work as the
-  // role's. An empty description stays empty.
+  // no trailer holds no line of the pair, so it takes a blank line before them. An empty
+  // description stays empty.
   const legionSource =
     email === undefined
       ? HOLDS_LEGION_LINE
@@ -312,6 +312,9 @@ export interface PaneAttribution {
   readonly repository?: string;
   /** The pane's role, for the `Legion-Role:` line. */
   readonly role?: string;
+  /** The pane's own identity, its `JJ_EMAIL`, for the duplicate template's author test. Leave it
+   * out when it is no `PANE_EMAIL`. */
+  readonly email?: string;
 }
 
 /** Writes the overlay for `sessionId` under `stateDir` and returns the chain it exported into
@@ -323,10 +326,8 @@ export interface PaneAttribution {
  * commit may carry (`isTrailerRole`). `options.issueKey` and `options.repository` add the
  * `Dispatch:` line, scoped to the workspaces of that repository, only when the key's whole value
  * is a key and the path is one a TOML basic string can carry; `options.repository` is the resolved
- * path (`resolvedRepository`), which is what jj matches a scope against. `env.JJ_EMAIL`, the
- * identity jj stamps on the pane's commits (the daemon sets it in every pane), gives the pair to
- * a `jj duplicate` of a commit of that author too, only when it is a `PANE_EMAIL`; without one, a
- * duplicate takes the pair only where its source holds an `Omp-Session` or a `Legion-Role` line. */
+ * path (`resolvedRepository`), which is what jj matches a scope against. `options.email` adds the
+ * duplicate template's author test (`templatesTable`), only when it is a `PANE_EMAIL`. */
 export async function exportJjSessionAttribution(
   sessionId: string,
   stateDir: string,
@@ -335,7 +336,14 @@ export async function exportJjSessionAttribution(
     resolveBase?: () => Promise<string | undefined>;
   } = {}
 ): Promise<string | undefined> {
-  const { issueKey, repository, role, env = process.env, resolveBase = userConfigChain } = options;
+  const {
+    issueKey,
+    repository,
+    role,
+    email,
+    env = process.env,
+    resolveBase = userConfigChain,
+  } = options;
   // The id reaches both a TOML literal and a file name here: a single quote would end the literal
   // and break every `jj` command in the pane, and a `/` would move the overlay out of the state
   // directory. Oh My Pi's id is the transcript's UUID; Claude Code's is whatever its hook input
@@ -354,11 +362,9 @@ export async function exportJjSessionAttribution(
   // because the value reaches a jj template inside a TOML literal.
   const pair: Trailer[] = [["Omp-Session", sessionId]];
   if (isTrailerRole(role)) pair.push(["Legion-Role", role]);
-  // The pane's own identity, checked as the role is, for the same reason: a duplicate of a commit
-  // of that author takes the pair, as one of a commit holding a line of a pair does.
-  const jjEmail = env["JJ_EMAIL"];
-  const email = jjEmail !== undefined && PANE_EMAIL.test(jjEmail) ? jjEmail : undefined;
-  const contents = templatesTable(pair, email) + scopeTable(pair, issueKey, repository);
+  // The pane's own identity, checked as the role is, for the same reason.
+  const ownEmail = email !== undefined && PANE_EMAIL.test(email) ? email : undefined;
+  const contents = templatesTable(pair, ownEmail) + scopeTable(pair, issueKey, repository);
   try {
     await mkdir(stateDir, { recursive: true });
     const tmp = `${overlay}.${process.pid}.tmp`;
@@ -374,8 +380,9 @@ export async function exportJjSessionAttribution(
   // biome-ignore-end lint/complexity/useLiteralKeys: see above
 }
 
-/** The writer's `issueKey`, `repository` and `role` for a Legion pane, from the three variables of
- * the pane's environment that give them: the rules both harnesses' callers follow, in one place.
+/** The writer's `issueKey`, `repository`, `role` and `email` for a Legion pane, from the four
+ * variables of the pane's environment that give them: the rules both harnesses' callers follow, in
+ * one place.
  *
  * The key is `LEGION_ISSUE_TRAILER` alone, never `LEGION_ISSUE`: a pane works an issue of this
  * deployment's own Dispatch project, and only the daemon knows whether its repository is one the
@@ -390,16 +397,22 @@ export async function exportJjSessionAttribution(
  *
  * The role is `LEGION_ROLE`, only when it names a role a commit may carry (`isTrailerRole`: a
  * role of the step grammar, or the controller's). Any other value is no role, and the pair is the
- * session line alone. This is the one place that reads the role for the overlay. */
+ * session line alone. This is the one place that reads the role for the overlay.
+ *
+ * The email is `JJ_EMAIL`, the identity jj stamps on the pane's commits (the daemon sets it in
+ * every pane), only when it is a `PANE_EMAIL`. Any other value is no email, and the duplicate
+ * template has no author test. */
 export function paneAttributionOptions(env: NodeJS.ProcessEnv): PaneAttribution {
   // biome-ignore-start lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access
   const issueKey = env["LEGION_ISSUE_TRAILER"];
   const repository = resolvedRepository(env["LEGION_WORKSPACE"]);
   const role = env["LEGION_ROLE"];
+  const email = env["JJ_EMAIL"];
   // biome-ignore-end lint/complexity/useLiteralKeys: see above
   return {
     ...(issueKey ? { issueKey } : {}),
     ...(repository ? { repository } : {}),
     ...(isTrailerRole(role) ? { role } : {}),
+    ...(email !== undefined && PANE_EMAIL.test(email) ? { email } : {}),
   };
 }
