@@ -16,10 +16,12 @@ package api
 //
 // Each version has a front of its own and shares the write both make once the body is read
 // (writeSpecCheckResult), and the read both make, package specresults' (specresults.Results):
-// /api/v1 reads every row, /api/v2 a page of them. /api/v1 refuses a body member beyond the four
-// (undeclaredResultInput) and names the GitHub read that did not answer; /api/v2 ignores such a
-// member, as every /api/v2 write does, and answers one code for a read of GitHub that did not
-// answer (specCheckReadCodes).
+// /api/v1 reads every row, /api/v2 a page of them. The run_reads the /api/v1 read answers beside
+// its results are a route of their own on /api/v2, GET /api/v2/projects/{key}/spec-check-run-reads,
+// which pages the one statement /api/v1 reads them with (specresults.ReadsAt). /api/v1 refuses a
+// body member beyond the four (undeclaredResultInput) and names the GitHub read that did not
+// answer; /api/v2 ignores such a member, as every /api/v2 write does, and answers one code for a
+// read of GitHub that did not answer (specCheckReadCodes).
 
 import (
 	"context"
@@ -91,6 +93,16 @@ type specCheckResultsV2Query struct {
 	Commit string `query:"commit"`
 	// Check, when given, keeps the results of that check alone.
 	Check string `query:"check"`
+}
+
+// specCheckRunReadsV2Query is GET /api/v2/projects/{key}/spec-check-run-reads's query: one page of
+// the reads of CI-results runs of one commit.
+type specCheckRunReadsV2Query struct {
+	pageQuery
+	// Commit is the commit whose reads the route answers, 40 lowercase hex characters, which the
+	// handler holds it to (400 INVALID_QUERY): a read of every commit's reads is no read this route
+	// serves.
+	Commit string `query:"commit"`
 }
 
 // specCheckReadCodes are what a version calls a read of GitHub that did not answer, one code per
@@ -394,7 +406,8 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 
 // readSpecCheckResults is the answer of GET /api/v1/projects/{key}/results for project at commit:
 // every stored result (specresults.Results, with no limit), of check alone when it is not empty,
-// and the recorded reads of the project's runs at commit (specresults.ReadsAt), each newest first.
+// and every recorded read of the project's runs at commit (specresults.ReadsAt, with no limit),
+// each newest first.
 // Both are read in one read-only transaction at one snapshot, so a recorded read's count of
 // results and the results answered beside it are of one moment, as the read's row and its results
 // commit together (specresults.RecordRead).
@@ -412,7 +425,7 @@ func (s *server) readSpecCheckResults(ctx context.Context, project, commit, chec
 	for _, result := range stored {
 		results = append(results, result.SpecCheckResult)
 	}
-	reads, err := specresults.ReadsAt(ctx, tx, project, commit)
+	reads, err := specresults.ReadsAt(ctx, tx, project, commit, 0, 0)
 	if err != nil {
 		return specCheckResults{}, err
 	}
@@ -463,4 +476,44 @@ func (s *server) listSpecCheckResultsV2(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	WriteJSON(w, http.StatusOK, newPage(page, total, query.pageQuery))
+}
+
+// listSpecCheckRunReadsV2 is GET /api/v2/projects/{key}/spec-check-run-reads: the run_reads GET
+// /api/v1/projects/{key}/results answers at ?commit=, in the envelope, paged by limit and offset in
+// the /api/v1 read's order, from the one statement both versions read (specresults.ReadsAt) and
+// its count (specresults.ReadsAtCount). The project must exist (404 PROJECT_NOT_FOUND) and the
+// commit is required, 40 lowercase hex characters. A page that holds no read, none at the commit
+// or an offset at or past the last, is answered without the page's read.
+func (s *server) listSpecCheckRunReadsV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	// Ahead of the project check, which reads the pool too, as the results read does.
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	key := r.PathValue("key")
+	if !s.requireProjectV2(w, r, key) {
+		return
+	}
+	query := v2Query[specCheckRunReadsV2Query](r)
+	if !resultCommitSHA.MatchString(query.Commit) {
+		writeError(w, r, apicode.InvalidQuery, "commit is the 40-character lowercase hex commit whose reads of CI-results runs to read")
+		return
+	}
+	total, err := specresults.ReadsAtCount(r.Context(), pool, key, query.Commit)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reads := []model.SpecCheckRunRead{}
+	if query.Offset < total {
+		if reads, err = specresults.ReadsAt(r.Context(), pool, key, query.Commit, query.Limit, query.Offset); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	WriteJSON(w, http.StatusOK, newPage(reads, total, query.pageQuery))
 }

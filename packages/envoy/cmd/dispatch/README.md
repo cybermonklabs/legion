@@ -3988,7 +3988,7 @@ Rolling back past it is an image rollback alone.
 By hand, `20261201131239_spec_check_run_reads.down.sql` refuses while the table holds a row, saying why, and changes nothing: the results those reads wrote stay in `spec_check_results`, and without the reads' record a release that carries the migration would read each run GitHub still holds the report of again and write its results a second time.
 On an empty table it drops the table and deletes the version row, in one transaction, so the next boot of a release that carries the migration applies it again.
 
-Migration `20261203134531_spec_check_run_reads_commit` builds `spec_check_run_reads_project_commit` on `spec_check_run_reads (project_key, head_sha)`, the index through which `GET /api/v1/projects/{key}/results` reads its `run_reads`, every read recorded of a run of one project at one commit (`specresults.ReadsAt`, Routes below); the table's primary key on `(repository, run_id, attempt)` serves no read by project and commit, so without it each read of the route scans the table.
+Migration `20261203134531_spec_check_run_reads_commit` builds `spec_check_run_reads_project_commit` on `spec_check_run_reads (project_key, head_sha)`, the index through which `GET /api/v1/projects/{key}/results` reads its `run_reads`, every read recorded of a run of one project at one commit (`specresults.ReadsAt`, Routes below), and `GET /api/v2/projects/{key}/spec-check-run-reads` a page of them and their count; the table's primary key on `(repository, run_id, attempt)` serves no read by project and commit, so without it each read of the route scans the table.
 The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because each read of a CI-results run writes the table: a concurrent build takes `SHARE UPDATE EXCLUSIVE` and no `ACCESS EXCLUSIVE` lock, so no read or write of the table waits for it.
 A failed build leaves an INVALID index of that name on `spec_check_run_reads`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot.
 Its census answers `0`: an ordinary index refuses and rewrites no row.
@@ -7044,6 +7044,7 @@ Each item below names a path with its method and identity, then its purpose.
   Both lists are read at one snapshot, so a recorded read's `results` count and the results beside it are of one moment.
   A client that reads `results` alone reads the answer it read before `run_reads`; `dispatch results --project` prints `results` as before, and with `--reads` prints `run_reads` instead (the `run_reads` array with `--json`).
   A results token is refused the `GET` (`403 RESULTS_ONLY_TOKEN`).
+  Its `/api/v2` successor is `GET /api/v2/projects/{key}/spec-check-results`, which answers `results` alone, paged; the `run_reads` are `GET /api/v2/projects/{key}/spec-check-run-reads`, the next item.
   Dispatch's own read of a CI-results run records each attempt of a run once in `spec_check_run_reads` (migration `20261201131239`, Database migrations, above): `recorded`, with every result of the run written in the same transaction, or `refused`, with the first of its conditions the run fails, as a code and words that name what GitHub showed, and no result; a second read of the same run and attempt writes nothing.
   It reads a run's latest attempt alone, since GitHub's record of a run, its status and its artifacts are the latest attempt's, and holds the attempt to its conditions in one order (`delivery.CIResults.Read` gives it).
   A failure that is no fact of the run, such as GitHub answering anything but 200 for the run, its jobs or its artifacts, a file the App cannot read, a download GitHub refuses, a timeout or Postgres not answering, writes nothing and leaves the run to a later read.
@@ -7072,6 +7073,13 @@ Each item below names a path with its method and identity, then its purpose.
   - `CHECK_NOT_IN_FILES`: the job's report holds a test that is the test of no check of the files at the run's commit that names the job.
 
   - `CHECK_NOT_THIS_JOBS`: two jobs of the attempt carry the name of a reporting job's check run, GitHub names no check run of the job, or the workflow file the job ran (`ci-results.yaml` at the commit of its call) does not show its check run to be a run of the job a result's check names.
+
+- `/api/v2/projects/{key}/spec-check-run-reads?commit=&limit=&offset=` (GET; cookie, trusted header, or bearer)
+
+  The `run_reads` of `GET /api/v1/projects/{key}/results` at `commit` in the list envelope: every read Dispatch recorded of an attempt of a CI-results run of the project at the commit, each item `{repository, run_id, attempt, workflow_path, event, outcome, reason_code, reason, results, read_at}` as `/api/v1` spells it, in its order, newest first by `read_at`, then the higher `run_id`, then the higher `attempt`, then by `repository`.
+  Both versions read one statement (`specresults.ReadsAt`), `/api/v1` every read and `/api/v2` a page of them with `total`, their count (`specresults.ReadsAtCount`).
+  `commit` is required, 40 lowercase hex characters (`400 INVALID_QUERY` otherwise); `limit` is 1 to 200 (50 without it) and `offset` skips reads; a project that does not exist is `404 PROJECT_NOT_FOUND`.
+  A read-only token reads it, and a results token is refused it `403 RESULTS_ONLY_TOKEN`; it answers no `as_of`.
 
 - `/api/v1/projects/{key}/legion/daemon` (GET, PUT, DELETE; cookie, trusted header, or bearer)
 

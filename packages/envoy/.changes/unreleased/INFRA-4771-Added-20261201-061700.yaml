@@ -16,6 +16,15 @@ body: |-
   sorts after it and `before` those whose id sorts before it, in byte order, the two together a
   window, and `total` counts the sessions the positions select. An id that names no session is a
   position all the same, and an empty one keeps every session.
+
+  `GET /api/v2/projects/{key}/spec-check-run-reads?commit=` answers the `run_reads` of
+  `GET /api/v1/projects/{key}/results` at the commit in the list envelope: every read Dispatch
+  recorded of a CI-results run of the project at that commit, as `/api/v1` spells each, in its
+  order (newest first by `read_at`, then the higher run, then the higher attempt, then by
+  repository), `limit` 1 to 200 (default 50) and `offset`, and `total` counting them. The commit
+  is required, 40 lowercase hex characters (`400 INVALID_QUERY`), and a missing project is
+  `404 PROJECT_NOT_FOUND`. A read-only token reads it and a results token is refused it
+  `403 RESULTS_ONLY_TOKEN`. `GET /api/v1/projects/{key}/results` answers as it did.
 time: 2026-12-01T06:17:00Z
 custom:
     Issue: INFRA-4771

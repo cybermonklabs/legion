@@ -127,14 +127,16 @@ var theInventorysV2Cuts = map[string]map[string]bool{
 // or whose kind the plan names, and that do not answer at a cut, each with the kind it keeps: GET
 // /api/v2/projects/{key}/issues holds no history though its read class is GET /api/v1/issues's, GET
 // /api/v2/me names the cut a token carries as GET /api/v1/whoami does, and GET
-// /api/v2/issues/{key}/handoffs/bodies, GET /api/v2/artifacts/{id}/spec-form and GET
-// /api/v2/projects/{key}/spec-check-results hold no history, as their /api/v1 rows do.
+// /api/v2/issues/{key}/handoffs/bodies, GET /api/v2/artifacts/{id}/spec-form, GET
+// /api/v2/projects/{key}/spec-check-results and GET /api/v2/projects/{key}/spec-check-run-reads
+// hold no history, as their /api/v1 rows do.
 var theV2RoutesThatKeepTheirKind = map[string]asOfKind{
-	"GET /api/v2/projects/{key}/issues":             asOfNoHistory,
-	asOfCallerV2Row:                                 asOfCaller,
-	"GET /api/v2/issues/{key}/handoffs/bodies":      asOfNoHistory,
-	"GET /api/v2/artifacts/{id}/spec-form":          asOfNoHistory,
-	"GET /api/v2/projects/{key}/spec-check-results": asOfNoHistory,
+	"GET /api/v2/projects/{key}/issues":               asOfNoHistory,
+	asOfCallerV2Row:                                   asOfCaller,
+	"GET /api/v2/issues/{key}/handoffs/bodies":        asOfNoHistory,
+	"GET /api/v2/artifacts/{id}/spec-form":            asOfNoHistory,
+	"GET /api/v2/projects/{key}/spec-check-results":   asOfNoHistory,
+	"GET /api/v2/projects/{key}/spec-check-run-reads": asOfNoHistory,
 }
 
 // v2GETRows is every /api/v2 GET row of the table, by its mounted name ("GET /api/v2/..."), as its

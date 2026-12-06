@@ -108,6 +108,10 @@ func init() {
 	read("/me/marks/{kind}/{id}", "/me/marks/document/$notes", `\bfrom\s+user_document_reads\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
+	// The run_reads of GET /api/v1/projects/{key}/results, paged: the count runs on every read and
+	// the page's read only where the count holds a read, and both read the rows the drive names.
+	read("/projects/{key}/spec-check-run-reads", "/projects/$project/spec-check-run-reads?commit=0123456789abcdef0123456789abcdef01234567",
+		`\bfrom\s+spec_check_run_reads\s+where\s+project_key\b`)
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
 	// A deployment reads the map from dashboard_assets through the router's asset store; the
 	// drive's store is a fake that holds its map in memory.
