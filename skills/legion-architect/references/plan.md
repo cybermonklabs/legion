@@ -36,9 +36,9 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
 ## The roles and their order
 
 Name the steps in `steps` in the order they run.
-A step names one of Legion's roles in the table below, or a role your plan defines (`skill://legion-architect/references/plan-roles.md`).
+A step names one of Legion's roles in the table below, or a role your plan defines (its rules and refusals: `skill://legion-architect/references/plan-roles.md`).
 A `planner` step may stand at any place, and `implementer` stands before each `tester`, `reviewer` and `acceptance:owner` step, since each of them reads the pull request the implementer opens: a plan that names one of them with no `implementer` step before it is refused with a reason that ends `This release of Legion does not carry it out yet.`
-A role your plan defines runs where its step stands, at the phase `step`, and reports pass or fail with the commit it read, as a role of the deployment does.
+A role your plan defines runs at the phase `step` and reports pass or fail with the commit it read, as a role of the deployment does.
 It reads no pull request, so it may stand anywhere too, but a role of the type implementation stands before every `implementer` step.
 The table lists the steps in the order of the default steps:
 
@@ -60,7 +60,6 @@ So on a task with no tester, reviewer or `acceptance:owner` step, a check with n
 `register_plan` answers `409 PLAN_REFUSED` with `reasons: [{task, reason}]`, a reason for each cause, its `task` empty for a cause of the whole plan.
 Past the first reasons of one kind, it counts the rest of that kind in one more reason, of the whole plan.
 Give each task block an id of lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes: Legion refuses any other id, since Dispatch records no step of such a task.
-The refusals of a role block your plan defines: `skill://legion-architect/references/plan-roles.md`.
 A step that names a role neither the deployment nor the plan defines is refused (`step <n> of task <t> names the role <role>, which neither the deployment nor the plan defines.`), and no release takes it.
 The steps of one key, `<role>:<key>`, are one agent.
 So a key whose steps name roles of two models is refused (`… one agent runs on one model.`), and so is one whose steps name roles of two harnesses (`… one agent runs on one harness.`).
