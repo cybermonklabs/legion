@@ -386,11 +386,17 @@ function isAfterSend(
   );
 }
 
-/** A drawn row above a waiting Send can follow that Send's turn in stream order, because the turn
- *  reached the view after the row (a turn frame lost live and brought by the reconnect replay).
- *  At the take (the Send was in `awaited`, the previous placement's waiting Sends), such a row
- *  moves below that Send, and on below each next Send while it follows that Send's stream
- *  position: it stops at the first next Send it does not follow or that has no stream position. */
+/** A drawn row above a waiting Send can follow the turn of that Send, or of a later Send that Oh
+ *  My Pi took first, in stream order: the turn reached the view after the row, as a turn frame
+ *  lost live and brought by the reconnect replay does. On the normal path no drawn row crosses a
+ *  Send, so only a take moves the row: a Send in `awaited` (the previous placement's waiting
+ *  Sends) that now has its turn's stream position. Scanning down from the row, the row passes a
+ *  Send with no stream position (one that still waits, or one the session takes as no turn),
+ *  which holds none to compare, and a take whose turn it does not follow, since that Send waited
+ *  until now and a newly drawn row passes a waiting Send to follow a later turn. Any other Send
+ *  whose turn the row does not follow ends the scan. The row moves below the last Send whose turn
+ *  it follows in that scan, when a take is that Send or one above it, so a row of an earlier
+ *  running turn stays where it was drawn. */
 function belowLostEcho(
   row: TranscriptMessage,
   group: number,
@@ -398,15 +404,20 @@ function belowLostEcho(
   awaited: ReadonlySet<string> | undefined
 ): number {
   const stream = row.stream;
-  const taken = sends[group]?.send;
-  if (stream === undefined || taken?.stream === undefined || !awaited?.has(taken.message.id)) {
-    return group;
-  }
+  if (stream === undefined) return group;
   let below = group;
-  let turn: StreamPosition | undefined = taken.stream;
-  while (turn !== undefined && compareStream(stream, turn) > 0) {
-    below++;
-    turn = sends[below]?.send.stream;
+  let pastTake = false;
+  for (let i = group; i < sends.length; i++) {
+    const send = sends[i]?.send;
+    const turn = send?.stream;
+    if (send === undefined || turn === undefined) continue;
+    const take = awaited?.has(send.message.id) === true;
+    if (compareStream(stream, turn) > 0) {
+      pastTake ||= take;
+      if (pastTake) below = i + 1;
+    } else if (!take) {
+      break;
+    }
   }
   return below;
 }

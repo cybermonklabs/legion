@@ -292,6 +292,70 @@ test("lost echo: an answer drawn above the waiting Send moves below it and stops
   ]);
 });
 
+/** A Send S1 and a later Aside A2 wait. Oh My Pi takes the later Aside before S1, and the frame of
+ *  A2's turn is lost live, so A2 still waits when its reply arrives, and the reply is drawn above
+ *  S1. */
+function lostAsideTurn() {
+  const history = streamed("history", 10, 1);
+  const s1: KeyedMessage = { content: "S1", id: sendRowId("s1"), role: "user" };
+  const a2: KeyedMessage = { content: "A2", id: sendRowId("a2"), role: "user" };
+  const s1Waits: TranscriptSend = { awaitsTurn: true, message: s1 };
+  const waiting = new Map<string, TranscriptSend>([
+    [s1.id, s1Waits],
+    [a2.id, { awaitsTurn: true, message: a2 }],
+  ]);
+  const a2Turn = { at: start + 20, id: "A2's turn", sequence: 2 };
+  const s1Turn = { at: start + 30, id: "S1's turn", sequence: 4 };
+  const a2Taken: TranscriptSend = { message: a2, stream: a2Turn };
+  const bothTaken = new Map<string, TranscriptSend>([
+    [s1.id, { message: s1, stream: s1Turn }],
+    [a2.id, a2Taken],
+  ]);
+  const a2Reply = streamed("reply-a2", 25, 3, "assistant");
+  const rows = [history, a2Reply];
+  const ready = placeSendRows(null, [history], new Map(), new Set(), true);
+  const pressedS1 = placeSendRows(ready, [history], new Map([[s1.id, s1Waits]]), new Set(), true);
+  const pressed = placeSendRows(pressedS1, [history], waiting, new Set(), true);
+  expect(pressed.messages.map(messageKey)).toEqual([history.id, s1.id, a2.id]);
+  const arrived = placeSendRows(pressed, rows, waiting, new Set(), true);
+  expect(arrived.messages.map(messageKey)).toEqual([history.id, a2Reply.id, s1.id, a2.id]);
+  const replayedIds = new Set(rows.map(({ id }) => id));
+  return { a2, a2Reply, a2Taken, arrived, bothTaken, history, replayedIds, rows, s1, s1Waits };
+}
+
+test("lost echo: the answer to a later Aside taken first moves from above the waiting Send to below the Aside", () => {
+  const { a2, a2Reply, a2Taken, arrived, bothTaken, history, replayedIds, rows, s1, s1Waits } =
+    lostAsideTurn();
+  const a2First = new Map([
+    [s1.id, s1Waits],
+    [a2.id, a2Taken],
+  ]);
+  const s1Reply = streamed("reply-s1", 35, 5, "assistant");
+
+  // The reconnect replay brings A2's turn while S1 still waits.
+  const repaired = placeSendRows(arrived, rows, a2First, replayedIds, true);
+  expect(repaired.messages.map(messageKey)).toEqual([history.id, s1.id, a2.id, a2Reply.id]);
+  const s1Taken = placeSendRows(repaired, rows, bothTaken, new Set(), true);
+  expect(s1Taken.messages.map(messageKey)).toEqual([history.id, s1.id, a2.id, a2Reply.id]);
+  const s1Answered = placeSendRows(s1Taken, [...rows, s1Reply], bothTaken, new Set(), true);
+  expect(s1Answered.messages.map(messageKey)).toEqual([
+    history.id,
+    s1.id,
+    a2.id,
+    a2Reply.id,
+    s1Reply.id,
+  ]);
+});
+
+test("lost echo: the answer to a later Aside taken first moves below the Aside when the replay brings both lost turns", () => {
+  const { a2, a2Reply, arrived, bothTaken, history, replayedIds, rows, s1 } = lostAsideTurn();
+
+  // The frame of S1's turn, after the reply, is lost live too, so the reconnect replay brings both
+  // turns in one placement.
+  const repaired = placeSendRows(arrived, rows, bothTaken, replayedIds, true);
+  expect(repaired.messages.map(messageKey)).toEqual([history.id, s1.id, a2.id, a2Reply.id]);
+});
+
 test("a Send the session takes as no turn of its own keeps its press placement", () => {
   const { history, message } = waitingSend();
   // A BTW never becomes the session's turn, so its row does not wait for one.
