@@ -1,0 +1,27 @@
+{
+  "empty": true,
+  "reader": "",
+  "other_person": "",
+  "project": "",
+  "marker_project": "",
+  "subject_issue": "",
+  "second_issue": "",
+  "marker_issue": "",
+  "spec_slug": "",
+  "spec_artifact_id": "",
+  "block_ids": [],
+  "subject_ask_id": "",
+  "pull_request_url": "",
+  "github_card_url": "",
+  "roster_sessions": [],
+  "projects": [],
+  "largest_issue": "",
+  "copies": {
+    "most_comments": "",
+    "most_parts": "",
+    "p99_parts": ""
+  },
+  "priority_id": "",
+  "events_day": "",
+  "document_slug": ""
+}

@@ -1,0 +1,19 @@
+{
+  "total": 2,
+  "limit": 200,
+  "offset": 0,
+  "items": [
+    {
+      "author": {
+        "kind": "user",
+        "id": "alice"
+      }
+    },
+    {
+      "author": {
+        "kind": "session",
+        "id": "f550e93f-68e3-405b-bdf1-8eab89bc8637"
+      }
+    }
+  ]
+}

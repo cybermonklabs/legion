@@ -1,0 +1,79 @@
+{
+  "total": 24,
+  "limit": 200,
+  "offset": 0,
+  "items": [
+    {
+      "body": "https://github.com/acme/widgets/issues/42"
+    },
+    {
+      "body": "Note 1: see #q1 for the decision."
+    },
+    {
+      "body": "See SHAPE-3 for the companion issue."
+    },
+    {
+      "body": "Note 3: the fix landed in #6225."
+    },
+    {
+      "body": "Note 4: the ledger and the mirror agree on this one."
+    },
+    {
+      "body": "Note 5: see #q2 for the decision."
+    },
+    {
+      "body": "Note 6: the ledger and the mirror agree on this one."
+    },
+    {
+      "body": "Note 7: the fix landed in #6227."
+    },
+    {
+      "body": "Note 8: the ledger and the mirror agree on this one."
+    },
+    {
+      "body": "Note 9: see #q3 for the decision."
+    },
+    {
+      "body": "Note 10: the ledger and the mirror agree on this one."
+    },
+    {
+      "body": "Note 11: the fix landed in #6229."
+    },
+    {
+      "body": "Note 12: the ledger and the mirror agree on this one."
+    },
+    {
+      "body": "Note 13: see #q1 for the decision."
+    },
+    {
+      "body": "Note 14: the ledger and the mirror agree on this one."
+    },
+    {
+      "body": "Note 15: the fix landed in #6231."
+    },
+    {
+      "body": "Note 16: the ledger and the mirror agree on this one."
+    },
+    {
+      "body": "Note 17: see #q2 for the decision."
+    },
+    {
+      "body": "Note 18: the ledger and the mirror agree on this one."
+    },
+    {
+      "body": "Note 19: the fix landed in #6233."
+    },
+    {
+      "body": "Note 20: the ledger and the mirror agree on this one."
+    },
+    {
+      "body": "Note 21: see #q3 for the decision."
+    },
+    {
+      "body": "Note 22: the ledger and the mirror agree on this one."
+    },
+    {
+      "body": "Note 23: the fix landed in #6235."
+    }
+  ]
+}
