@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -140,16 +141,31 @@ func (s *seeder) approvalOf(named []writtenArtifact, count int, moved bool) *mod
 	return &model.AskApproval{Documents: documents}
 }
 
-// askOptions is n options, Option 1 to Option n, as the row stores them and as the ask reads.
+// askOptions is n options, Option 1 to Option n, each with a description, as the row stores them
+// and as the ask reads. The census counts a group's options but not their descriptions, and most
+// of production's options have one: 847 of the 971 options of the question asks of 14 issues read
+// on 2026-12-06, a median of 94 bytes each, and all 8 of the open asks of PRJD-4, the one issue
+// whose read the read-back holds option descriptions to (rehearsal 11). So every option gets a
+// description of that median size (optionDescription).
 func askOptions(n int) (string, []model.AskOption, error) {
 	stored := make([]map[string]string, n)
 	read := make([]model.AskOption, n)
 	for k := range n {
-		label := fmt.Sprintf("Option %d", k+1)
-		stored[k], read[k] = map[string]string{"label": label, "description": ""}, model.AskOption{Label: label}
+		label, description := fmt.Sprintf("Option %d", k+1), optionDescription(k+1)
+		stored[k], read[k] = map[string]string{"label": label, "description": description}, model.AskOption{Label: label, Description: description}
 	}
 	encoded, err := json.Marshal(stored)
 	return string(encoded), read, err
+}
+
+// optionDescriptionBytes is the median size of a described option's description in production
+// (askOptions).
+const optionDescriptionBytes = 94
+
+// optionDescription is option n's description, optionDescriptionBytes long.
+func optionDescription(n int) string {
+	text := fmt.Sprintf("What choosing option %d means for the work: its cost, its risk and what it leaves undone", n)
+	return text + strings.Repeat(".", max(optionDescriptionBytes-len(text), 0))
 }
 
 // askRow is an ask's columns beyond what model.Ask holds as the row stores them: its author's and

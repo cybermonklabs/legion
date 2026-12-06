@@ -387,8 +387,20 @@ func checkTheFacts(t *testing.T, handler http.Handler, database *store.Store) {
 		case ask.BlockArtifact != nil:
 			shape = "block ask on doc-1 " + strconv.FormatBool(ask.BlockArtifact.ID == doc("doc-1"))
 		default:
-			shape = "question of " + strconv.Itoa(len(ask.Options)) + " options handed on " + strconv.FormatBool(ask.AskedOf != nil) +
-				" edited " + strconv.FormatBool(ask.EditedAt != nil) + " anchored on doc-1 " +
+			described := 0
+			for _, raw := range ask.Options {
+				var option struct {
+					Description string `json:"description"`
+				}
+				if err := json.Unmarshal(raw, &option); err != nil {
+					t.Fatal(err)
+				}
+				if len(option.Description) == optionDescriptionBytes {
+					described++
+				}
+			}
+			shape = "question of " + strconv.Itoa(len(ask.Options)) + " options, " + strconv.Itoa(described) + " described, handed on " +
+				strconv.FormatBool(ask.AskedOf != nil) + " edited " + strconv.FormatBool(ask.EditedAt != nil) + " anchored on doc-1 " +
 				strconv.FormatBool(ask.Anchor != nil && ask.Anchor.ArtifactID == doc("doc-1"))
 		}
 		author := factsAsker
@@ -399,9 +411,9 @@ func checkTheFacts(t *testing.T, handler http.Handler, database *store.Store) {
 		asked[shape+" by its author "+strconv.FormatBool(sameActors(t, ask.Author, author))+" replied "+strconv.FormatBool(replied)]++
 	}
 	if want := map[string]int{
-		"question of 3 options handed on true edited true anchored on doc-1 true by its author true replied true": 2,
-		"approval of 2 documents by its author true replied true":                                                 1,
-		"block ask on doc-1 true by its author true replied false":                                                1,
+		"question of 3 options, 3 described, handed on true edited true anchored on doc-1 true by its author true replied true": 2,
+		"approval of 2 documents by its author true replied true":                                                               1,
+		"block ask on doc-1 true by its author true replied false":                                                              1,
 	}; !reflect.DeepEqual(asked, want) {
 		t.Errorf("PRJB-1's open_asks read back %v, want %v", asked, want)
 	}
