@@ -32,7 +32,7 @@ interface FoldState {
    *  a block in the fold or takes one from it, at any depth. A list item's fold holds no IDs: it
    *  hides the item's blocks after its first paragraph. */
   folds: ReadonlyMap<number, ReadonlySet<string> | undefined>;
-  decorations: DecorationSet;
+  decorations: FoldDecorations;
 }
 
 /** The reader's folds as `captureFolds` takes them: by the block ID of each folded heading or
@@ -143,31 +143,183 @@ function changedInside(before: Node, was: number, after: Node, pos: number): boo
   return has.length !== had.length || has.some((id) => !known.has(id));
 }
 
-function decorations(
-  doc: Node,
-  hidden: readonly [number, readonly OutlineNode[]][]
-): DecorationSet {
-  const result: Decoration[] = [];
-  for (const [fold, blocks] of hidden) {
-    for (const { node, pos } of blocks) {
-      result.push(
-        Decoration.node(pos, pos + node.nodeSize, {
-          hidden: "until-found",
-          "data-outline-hidden": String(fold),
-        })
-      );
+/** The attributes of every hidden block, one object for all. The view compares a block's outer
+ *  decorations by their attributes (`NodeType.eq`, through `sameOuterDeco`), so a hidden block
+ *  that only moves keeps its drawn element untouched. Nothing reads the attribute's value. */
+const hiddenAttrs = { hidden: "until-found", "data-outline-hidden": "" };
+
+/** prosemirror-view's own `DecorationSet` constructor, `new DecorationSet(local, children)`
+ *  (`dist/index.js:4134` in prosemirror-view 1.42.3), which its typings leave out as
+ *  `@internal`. `FoldDecorations` extends it, for the reasons its comment gives. */
+const BaseDecorationSet = DecorationSet as unknown as new (
+  local: readonly Decoration[],
+  children: readonly never[]
+) => DecorationSet;
+
+/** prosemirror-view's `DecorationSet.eq` (`dist/index.js:4311-4327`), `@internal` and left out of
+ *  the typings too: whether two sets hold the same decorations, by position and attributes, at
+ *  each level. */
+const decorationSetMethods = DecorationSet.prototype as unknown as {
+  eq(this: DecorationSet, other: DecorationSet): boolean;
+};
+const sameDecorations = decorationSetMethods.eq;
+
+/** Document order, as prosemirror-view sorts a set's decorations: by start, then by end. */
+function byPosition(a: Decoration, b: Decoration): number {
+  return a.from - b.from || a.to - b.to;
+}
+
+/** The index of the first of `sorted`, decorations of whole blocks in document order, none inside
+ *  another, whose `edge` lies after `pos`; their length where none does. */
+function firstAfter(sorted: readonly Decoration[], pos: number, edge: "from" | "to"): number {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (sorted[middle][edge] > pos) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+}
+
+/** The end of each of `doc`'s top-level blocks, by its start, from one pass over them. */
+function topLevelBlocks(doc: Node): Map<number, number> {
+  const blocks = new Map<number, number>();
+  doc.forEach((node, offset) => {
+    blocks.set(offset, offset + node.nodeSize);
+  });
+  return blocks;
+}
+
+/**
+ * The folds' decorations, one node decoration for each hidden block, which the view draws, and
+ * this plugin builds and maps, in time linear in the blocks. prosemirror-view's own set takes time
+ * that grows with the blocks times the decorations on its top level in three places: the view's
+ * redraw asks `forChild` of each top-level block, which scans every decoration of the top level
+ * (`dist/index.js:4281-4307`); `DecorationSet.create` scans every decoration for each block
+ * (`takeSpansForNode`, `dist/index.js:4538-4549`); and `map` finds each decoration's block by a
+ * walk from the document's start (`NodeType.valid`, `dist/index.js:4027-4030`). A large fold puts
+ * thousands of decorations on the top level, and the reader pays for them on every keystroke.
+ *
+ * The set is built on prosemirror-view's `@internal` constructor because the view must take it
+ * for a `DecorationSet`: `DecorationGroup.from` treats any other member as a group
+ * (`dist/index.js:4417-4424`). Its own list, the base set's `local`, is `top`; it has no
+ * children, and `nested`, an ordinary set, holds the decorations of deeper blocks, which are few.
+ * `add` and `remove` are the base set's, which would leave `nested` out: nothing calls them.
+ */
+class FoldDecorations extends BaseDecorationSet {
+  constructor(
+    /** The decorations of the document's top-level hidden blocks, in document order. */
+    readonly top: readonly Decoration[],
+    /** The decorations of the hidden blocks below the top level. */
+    readonly nested: DecorationSet
+  ) {
+    super(top, []);
+  }
+
+  /** The base set's answer, in time that does not grow with the top level: the base set's loop
+   *  over its own list takes only inline decorations for a child (`dist/index.js:4293-4301`), and
+   *  `top` holds node decorations alone, so a child's decorations are the nested set's. That set
+   *  answers a leaf with the empty set, as the base set does. */
+  override forChild(offset: number, node: Node) {
+    return this.nested.forChild(offset, node);
+  }
+
+  /** The base set's search of the top level, then the nested set's. */
+  override find(...range: Parameters<DecorationSet["find"]>): Decoration[] {
+    return super.find(...range).concat(this.nested.find(...range));
+  }
+
+  /** Whether `other` is a fold set with the same decorations, on the top level and below it. */
+  eq(other: DecorationSet): boolean {
+    return (
+      other === this ||
+      (other instanceof FoldDecorations &&
+        sameDecorations.call(this, other) &&
+        sameDecorations.call(this.nested, other.nested))
+    );
+  }
+
+  /** This set through any change, as the base set maps it: each top-level decoration moves as
+   *  `NodeType.map` moves it (`dist/index.js:4018-4026`) and stays where the new document has a
+   *  top-level block exactly there, read from one pass over the top level in place of
+   *  `NodeType.valid`. A hidden block the change lifts out of the nested set to the top level
+   *  joins the top-level list. */
+  override map(
+    mapping: Mapping,
+    doc: Node,
+    options?: Parameters<DecorationSet["map"]>[2]
+  ): FoldDecorations {
+    const blocks = topLevelBlocks(doc);
+    const top: Decoration[] = [];
+    for (const decoration of this.top) {
+      const from = mapping.mapResult(decoration.from, 1);
+      const to = mapping.mapResult(decoration.to, -1);
+      if (!from.deleted && !to.deleted && blocks.get(from.pos) === to.pos)
+        top.push(Decoration.node(from.pos, to.pos, hiddenAttrs));
+      else options?.onRemove?.(decoration.spec);
+    }
+    let nested = this.nested.map(mapping, doc, options);
+    const lifted = nested.find().filter((hidden) => blocks.get(hidden.from) === hidden.to);
+    if (lifted.length > 0) {
+      top.push(...lifted);
+      nested = nested.remove(lifted);
+    }
+    return new FoldDecorations(top.sort(byPosition), nested);
+  }
+
+  /** This set through `mapping`, a change that rewrote only inline content inside one textblock,
+   *  from `from` on, and so moved no block's edge. Each top-level decoration that ends at or
+   *  before `from` stays the same object, and each later one moves as `NodeType.map` moves it,
+   *  with no check of its block, which the change cannot have moved. The set itself comes back
+   *  where no hidden block ends after `from`. */
+  mapInline(mapping: Mapping, from: number, doc: Node): FoldDecorations {
+    const first = firstAfter(this.top, from, "to");
+    const nestedMoves = this.nested.find(from).length > 0;
+    if (first === this.top.length && !nestedMoves) return this;
+    const top = this.top.slice(0, first);
+    for (let index = first; index < this.top.length; index++) {
+      const decoration = this.top[index];
+      const start = mapping.mapResult(decoration.from, 1);
+      const end = mapping.mapResult(decoration.to, -1);
+      if (!start.deleted && !end.deleted && start.pos < end.pos)
+        top.push(Decoration.node(start.pos, end.pos, hiddenAttrs));
+    }
+    return new FoldDecorations(top, nestedMoves ? this.nested.map(mapping, doc) : this.nested);
+  }
+
+  /** Whether `pos` lies inside a hidden block: one search of the top level, and the nested set. */
+  hides(pos: number): boolean {
+    const last = firstAfter(this.top, pos, "from") - 1;
+    if (last >= 0 && pos < this.top[last].to) return true;
+    return this.nested.find(pos, pos).some((decoration) => pos < decoration.to);
+  }
+}
+
+const noHiddenBlocks = new FoldDecorations([], DecorationSet.empty);
+
+/** The set that draws each of `hidden`, the blocks of each fold, hidden in `doc`: one pass over
+ *  the document's top level tells its blocks from deeper ones. */
+function foldDecorations(doc: Node, hidden: readonly (readonly OutlineNode[])[]): FoldDecorations {
+  const blocks = topLevelBlocks(doc);
+  const top: Decoration[] = [];
+  const deeper: Decoration[] = [];
+  for (const fold of hidden) {
+    for (const { node, pos } of fold) {
+      const decoration = Decoration.node(pos, pos + node.nodeSize, hiddenAttrs);
+      (blocks.has(pos) ? top : deeper).push(decoration);
     }
   }
-  return DecorationSet.create(doc, result);
+  return new FoldDecorations(top.sort(byPosition), DecorationSet.create(doc, deeper));
 }
 
 /** The folds after `tr`, a transaction without a fold change, where it cannot change the blocks
  *  any fold hides: a change of selection alone, or a change, the reader's or another reader's,
  *  that rewrote only inline content inside one textblock (typing, a deletion inside a line, a
  *  mark) and so adds, removes and moves no block. Each fold and each hidden block keeps its
- *  place or moves with the text before it, through the previous set, and no walk or new set is
- *  made; where nothing moves, the previous state comes back. Undefined where the full walk must
- *  decide: any other change, and a caret inside a hidden block, which opens its fold. */
+ *  place or moves with the text before it, mapped from the previous set with no walk of the
+ *  document; where nothing moves, the previous state comes back. Undefined where the full walk
+ *  must decide: any other change, and a caret inside a hidden block, which opens its fold. */
 function keptFolds(tr: Transaction, previous: FoldState, before: Node): FoldState | undefined {
   const after = tr.doc;
   let kept = previous;
@@ -195,20 +347,17 @@ function keptFolds(tr: Transaction, previous: FoldState, before: Node): FoldStat
     // one step that maps every position as deleted. The difference is exact for each position
     // outside the rewritten text, where every fold and every hidden block's edge lies, so the one
     // map serves the reader's own transactions and the room's.
-    if (previous.decorations.find(from).length > 0) {
-      const mapping = new Mapping([new StepMap([from, to - from, toAfter - from])]);
+    const mapping = new Mapping([new StepMap([from, to - from, toAfter - from])]);
+    const decorations = previous.decorations.mapInline(mapping, from, after);
+    if (decorations !== previous.decorations) {
       const folds = new Map<number, ReadonlySet<string> | undefined>();
       for (const [pos, holds] of previous.folds) folds.set(mapping.map(pos), holds);
-      kept = { folds, decorations: previous.decorations.map(mapping, after) };
+      kept = { folds, decorations };
     }
   }
   // A caret inside a hidden block opens its fold: the full walk applies that rule.
   const caret = tr.selection.empty ? tr.selection.from : undefined;
-  if (
-    caret !== undefined &&
-    kept.decorations.find(caret, caret).some((hidden) => caret < hidden.to)
-  )
-    return undefined;
+  if (caret !== undefined && kept.decorations.hides(caret)) return undefined;
   return kept;
 }
 
@@ -293,7 +442,7 @@ export const outlinerFoldsPlugin = $prose(
     new Plugin<FoldState>({
       key: outlineFoldsKey,
       state: {
-        init: () => ({ folds: new Map(), decorations: DecorationSet.empty }),
+        init: () => ({ folds: new Map(), decorations: noHiddenBlocks }),
         apply(tr, previous, oldState) {
           const change = tr.getMeta(outlineFoldsKey) as FoldChange | undefined;
           if (!tr.docChanged && !tr.selectionSet && !change) return previous;
@@ -357,7 +506,7 @@ export const outlinerFoldsPlugin = $prose(
               ? tr.selection.from
               : undefined;
           const kept = new Map<number, ReadonlySet<string> | undefined>();
-          const hidden: [number, OutlineNode[]][] = [];
+          const hidden: OutlineNode[][] = [];
           for (const [pos, holds] of folds) {
             const blocks = hiddenBlocks(tr.doc, pos, holds);
             const was =
@@ -380,7 +529,7 @@ export const outlinerFoldsPlugin = $prose(
               )
             )
               continue;
-            hidden.push([pos, blocks]);
+            hidden.push(blocks);
             kept.set(pos, holds);
           }
           if (
@@ -391,7 +540,7 @@ export const outlinerFoldsPlugin = $prose(
             )
           )
             return previous;
-          return { folds: kept, decorations: decorations(tr.doc, hidden) };
+          return { folds: kept, decorations: foldDecorations(tr.doc, hidden) };
         },
       },
       view(view) {
@@ -421,7 +570,12 @@ export const outlinerFoldsPlugin = $prose(
         return {};
       },
       props: {
-        decorations: (state) => outlineFoldsKey.getState(state)?.decorations,
+        // A document with no hidden block gives the view no set, as prosemirror-view's own empty
+        // set gives none, so it adds no member to the view's decoration group.
+        decorations: (state) => {
+          const set = outlineFoldsKey.getState(state)?.decorations;
+          return set && (set.top.length > 0 || set.nested !== DecorationSet.empty) ? set : null;
+        },
         handleDOMEvents: {
           beforematch(view, event) {
             const target = event.target as HTMLElement | null;

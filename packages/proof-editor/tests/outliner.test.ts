@@ -1739,6 +1739,43 @@ test("a peer's typing inside a hidden nested list item keeps the fold closed", a
   );
 });
 
+test("typing above a folded section that holds a folded list item, the reader's and a peer's, keeps every hidden block's drawn element untouched", async () => {
+  await withMarksEditor(
+    `Above\n\n${peerNestedDocument}`,
+    ({ view, ydoc }) => {
+      caretIn(view, "Above", 5);
+      expect(toggleFold(view, listItem(view.state.doc, "One").pos)).toBe(true);
+      expect(toggleFold(view, paragraph(view.state.doc, "Folded").pos)).toBe(true);
+      // The section's blocks are on the top level, and the item's nested list is below it.
+      const texts = ["Intro", "OneNested oneNested two", "Nested oneNested two"];
+      expect(hiddenTexts(view)).toEqual(texts);
+      const drawn = [...view.dom.querySelectorAll("[data-outline-hidden]")];
+      const writes = new window.MutationObserver(() => {});
+      writes.observe(view.dom, { attributes: true, subtree: true });
+      const untouched = () => {
+        expect(foldedAt(view)).toEqual([
+          listItem(view.state.doc, "One").pos,
+          paragraph(view.state.doc, "Folded").pos,
+        ]);
+        expect(hiddenTexts(view)).toEqual(texts);
+        const now = [...view.dom.querySelectorAll("[data-outline-hidden]")];
+        expect(now.every((element, index) => element === drawn[index])).toBe(true);
+        const rewritten = writes
+          .takeRecords()
+          .filter((record) => drawn.some((element) => element === record.target));
+        expect(rewritten).toEqual([]);
+      };
+      view.dispatch(view.state.tr.insertText(" typed"));
+      untouched();
+      fromPeer(ydoc, (_fragment, peer) => peerText(peer, 0).insert(0, "Peer "));
+      expect(view.state.doc.firstChild?.textContent).toBe("Peer Above typed");
+      untouched();
+      writes.disconnect();
+    },
+    { undo: "shared" }
+  );
+});
+
 test("the reader's own Enter at the end of a folded heading's line keeps the fold closed with the new block visible", async () => {
   await withMarksEditor(
     "# Heading\n\nFirst hidden\n\nSecond hidden\n\n# Next\n",
