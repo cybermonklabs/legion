@@ -334,7 +334,7 @@ var rebuildFields = map[string]string{
 	"awaitingRecord":         built + ": the acts a refused decision would have made once its record was written are dropped (D6)",
 	"sessionFrom":            built,
 	"lostCause":              built,
-	"launchedProfile":        built,
+	"launchProfiles":         "kept: a launch this machine started may still send its final totals, whose row names the profile it ran",
 	"reviewRaising":          built,
 	"reviewRaisedFor":        built,
 	"reviewRefused":          built,

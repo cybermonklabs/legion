@@ -57,10 +57,10 @@ var _ supervise.Store = (*Store)(nil)
 // The claim's launch profile (supervise.Claim.LaunchProfile) is the role_profile of the claim's
 // latest claim_launches row, the one of the highest generation that holds a row, and "" where that
 // row holds none (a launch of a release before the profile) or the claim has no row at all: the
-// row is the one record of a launch's profile, which upsertClaim writes once. A generation whose
-// launch recorded no process — one a daemon stop or a refused start cut short — has no row, so a
-// claim read back at it carries the profile its last launch that started a process ran, which is
-// the profile of the session it records (supervise's Machine.start).
+// row is the one record of a launch's profile, written only on its first insert: the process-start
+// fact (record.Store.KeepLaunch), the locator write here, or a final frame that arrives first
+// (record.Store.KeepFinal). A try that starts no process has no row, so a claim read back during a
+// failed or held try still names its last actual launch. Unknown older rows stay unknown.
 const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
@@ -497,6 +497,8 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // launches (record.Store.AgentLaunches). The row takes the role profile the launch ran
 // (supervise.Claim.LaunchProfile, null for "") in the statement that adds it, and nothing writes
 // it after: a later write of the launch, or of a later setting, adds no row and changes none.
+// The process-start fact (record.Store.KeepLaunch), or the final-totals keeper if a frame arrives
+// first, may have inserted that generation already. This insert preserves its immutable profile.
 func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	for _, fit := range []struct {
 		what  string
@@ -863,11 +865,11 @@ func (s *Store) claimColumn(ctx context.Context, token claim.Token, column strin
 	return value, nil
 }
 
-// LaunchProfile is the role profile of token's latest launch at or below generation, as the
-// claim_launches row of the highest such generation holds it (upsertClaim writes it in the
-// statement that adds the row), and "" where that row holds none — a launch of a release before
-// the profile — or no row at or below generation is held. A generation whose launch recorded a
-// process has a row of its own, so for it this is that launch's profile.
+// LaunchProfile reads token's latest launch at or below generation, and "" where that row names
+// none or no row exists. Every producer writes the profile only when it first inserts the row:
+// the actual-start fact, this store's locator write, or the independent final-totals keeper.
+// This fallback is for the controller keeper's latest actual launch, never for attributing a
+// new generation's first insert.
 // It is the record the controller keeper compares with the project's setting under a runtime
 // that keeps no record of its own (tmux), reading "" as legacy (internal/daemon's
 // controllerKeeper).

@@ -2719,7 +2719,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.Budgets.Deaths = 0
 	// A finished turn is the session working: its run of ended launches starts again, and it is
 	// a session that has finished a turn (SessionRun, dispatch://INFRA-2045 R1).
-	m.claim.SessionRun = SessionRun{TurnFinished: true}
+	m.claim.SessionRun = SessionRun{Profile: m.claim.SessionRun.Profile, TurnFinished: true}
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
@@ -3311,6 +3311,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	m.claim.Session, m.claim.SessionFile = r.Session, r.SessionFile
+	m.claim.SessionRun.Profile = cmp.Or(m.claim.LaunchProfile, m.claim.SessionRun.Profile, runtime.LegacyRoleProfile)
 	m.registeredPods.add(locatorPod(m.claim.Locator))
 	m.claim.AgentResumeGeneration = 0
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)

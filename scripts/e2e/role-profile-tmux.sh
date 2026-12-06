@@ -15,6 +15,9 @@
 # packages/daemon/internal/daemon/role_profile_live_test.go (-tags e2e), run through
 # lib/live-daemon-proof.sh, which starts the run's nats-server and requires the driver's own
 # `--- PASS` line; scripts/e2e/README.md lists its checks.
+# After each first request, the driver also compares the operator listing's launchProfile with
+# the immutable launch row; the root architect's state answer must agree, and the controller's
+# answer is read through that listing. This includes omitted, rebuilt and switch-back launches.
 #
 # Run it from a checkout in a Legion issue pod, or a devbox, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \

@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -38,11 +39,76 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// actualLaunchProfiles uses the same whole-daemon/real-Dispatch rig and CLI as the main walk.
+// The setting-only and refused-try controls precede a same-session profile switch; an unchanged
+// relaunch must remain in that new run. The raw CLI answer is kept for downstream reader fixtures.
+func (l *stepRecordsLive) actualLaunchProfiles() {
+	planner, first := l.plannerTakes()
+	// This proof deliberately causes two deaths and one refused start in one logical step.
+	// Leave room for all three without changing the production default or testing its limit.
+	l.cfg.LaunchFailureLimit = 4
+	l.switchTo(config.RoleProfileRebuilt)
+	l.wantProfileAnswers("only the setting changed", profileAnswers{operator: "legacy", state: "legacy", architect: "legacy"})
+	release := l.holdResumes(1)
+	planner.exit(true)
+	refused := l.awaitResumePast(planner.token, first)
+	actual := l.awaitResumePast(planner.token, refused)
+	l.wantProfileAnswers("a refused try and its held retry", profileAnswers{operator: "legacy", state: "legacy", architect: "legacy"})
+	l.wantLaunchRows(planner.token, launchAt(first, "legacy"))
+	release()
+	l.relaunchTakes(planner)
+	l.wantProfileAnswers("the actual rebuilt launch", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "legacy"})
+	l.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(actual, "rebuilt"))
+	planner.exit(true)
+	unchanged := l.wantResumedOn(planner, config.RoleProfileRebuilt)
+	l.relaunchTakes(planner)
+	l.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(actual, "rebuilt"), launchAt(unchanged, "rebuilt"))
+	l.finish(planner, "plan", plannedRound, phase.Implementing)
+	l.waitPlanningRuns(planningRun{attempt: 1, result: "stopped", profile: "legacy", calls: 1},
+		planningRun{attempt: 2, result: "passed", profile: "rebuilt", calls: 2})
+	var output string
+	var printed stepsPrinted
+	waitRead(l.stepRecordsRig, "the CLI profiles of both actual runs", "dispatch steps", time.Second, func() (stepsPrinted, error) {
+		var code int
+		output, code = l.steps()
+		if code != 0 {
+			return stepsPrinted{}, fmt.Errorf("dispatch steps exits %d: %s", code, output)
+		}
+		var err error
+		printed, err = parseSteps(l.key, output)
+		return printed, err
+	}, func(read stepsPrinted) error { return holdsProfileRuns(read.lines) })
+	for _, wrong := range []struct {
+		attempt int
+		profile string
+	}{{1, "rebuilt"}, {2, "legacy"}} {
+		control := append([]stepLine(nil), printed.lines...)
+		for i := range control {
+			if control[i].kind == "step" && control[i].step == 1 && control[i].attempt == wrong.attempt {
+				control[i].profile = wrong.profile
+			}
+		}
+		if err := holdsProfileRuns(control); err == nil {
+			l.t.Fatalf("negative control: attempt %d relabeled %s passed", wrong.attempt, wrong.profile)
+		}
+	}
+	l.note("actual immutable launch rows: %v", l.launchRows(planner.token))
+	l.note("dispatch steps --issue %s (task head %s):\n%s", l.key, stepRecordsHead, output)
+	if log := os.Getenv(liveDaemonLogEnv); log != "" {
+		path := filepath.Join(filepath.Dir(log), "actual-launch-profile-steps.txt")
+		if err := os.WriteFile(path, []byte(output), 0o600); err != nil {
+			l.t.Fatal(err)
+		}
+		l.note("captured actual CLI answer: %s", path)
+	}
+}
 
 // stepRecordsReaderSession is the session the person's `dispatch steps` runs under, as a person's
 // own shell names one to run dispatch by hand.
@@ -74,6 +140,10 @@ func TestStepRecordsLive(t *testing.T) {
 	l.step("a-phase-moves-while-dispatch-is-down", l.outage)
 	l.step("walk-to-done-with-one-failed-review", l.readByIssue)
 	l.step("a-write-that-names-another-session-is-refused", l.writerRefused)
+	t.Run("actual-launch-profiles", func(t *testing.T) {
+		p := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "profile-reader")
+		p.step("a-launch-profile", p.actualLaunchProfiles)
+	})
 }
 
 // newStepRecordsLive is the run a live driver of the walk makes around its steps: the broker the

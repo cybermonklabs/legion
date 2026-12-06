@@ -2151,6 +2151,18 @@ type VolumeNearFull struct {
 
 func (f VolumeNearFull) namedIssue() (string, bool) { return f.Issue, true }
 
+// ClaimLaunched is a process that actually started, before its registration or ready.
+// Profile belongs to this generation's launch spec; it is never read from current settings.
+// The launch row and any step-run boundary are recorded together when this fact applies.
+type ClaimLaunched struct {
+	Issue      string
+	Claim      claim.Token
+	Generation uint64
+	Profile    string
+}
+
+func (f ClaimLaunched) namedIssue() (string, bool) { return f.Issue, true }
+
 // ClaimReady is a claim ready to be prompted, from either of two sources: the supervision
 // observation of a launch's ready, its agent having taken its Envoy role and said it can be
 // prompted (workflowRuntime.applyTerminal), and a start the outbox runs that finds an architect

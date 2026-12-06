@@ -707,6 +707,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.taskConfirmed = workflow.taskConfirmed
+		plan.launchStarted = workflow.launchStarted
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
 		plan.startAtRefused = workflow.startAtRefused
 		plan.branchStarted, plan.markBranchStarted = workflow.branchStarted, workflow.markBranchStarted
@@ -1018,6 +1019,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
 			cancelRestoring()
 			if err != nil {
+				return err
+			}
+			if err := workflow.replayLaunches(settling, cfg.Project, bootTimeout); err != nil {
 				return err
 			}
 			return workflow.replayTerminal(settling, s.claims, bootTimeout)
@@ -1554,6 +1558,8 @@ type plan struct {
 	launchRounds *launchRounds
 	// taskConfirmed tells the workflow each agent that took its task; nil without a workflow.
 	taskConfirmed func(c supervise.Claim)
+	// launchStarted records actual process starts and their step-run boundaries; nil without a workflow.
+	launchStarted func(c supervise.Claim) bool
 	// sessionLost and sessionStoreFault tell the workflow that a claim forgot its recorded session
 	// and why, and that a start could not reach the session store at all; nil without a
 	// workflow, where neither is reported to anyone.
@@ -2625,6 +2631,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		TreeClosable:              p.treeClosable,
 		ClaimActivity:             st.ClaimActivity,
 		TaskConfirmed:             p.taskConfirmed,
+		LaunchStarted:             p.launchStarted,
 		SessionLost:               p.sessionLost,
 		SessionStoreFault:         p.sessionStoreFault,
 		StartAtRefused:            p.startAtRefused,

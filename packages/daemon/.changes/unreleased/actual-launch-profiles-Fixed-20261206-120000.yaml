@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Failed or held launch attempts leave claim answers on the last profile that actually ran.
+  A successful relaunch on another role profile stops the prior step run and opens a separate
+  run of the same step, even if the new process dies before registration or ready. Relaunches
+  on the same profile still share their run. Oh My Pi keeps its session; Claude Code starts a
+  fresh session after a profile change. That switch durably forgets the old transcript before
+  spawning, including across a crash or a refused locator write. Launch profiles are immutable
+  from the first row insert, including a final frame that arrives before the start result.
+  Unknown launch rows retain their final totals and stay publicly unknown. Claude Code uses the
+  transcript's own private profile, kept across turns and restarts. Strict step-record readers
+  accept the optional profile before commits and fixes and reject malformed tails. No public
+  response shape or rollback SQL changes.
+time: 2026-12-06T12:00:00Z
+custom:
+  Issue: pr7332

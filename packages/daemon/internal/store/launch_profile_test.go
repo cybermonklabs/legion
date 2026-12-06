@@ -4,11 +4,17 @@ import (
 	"context"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -165,6 +171,183 @@ func TestAClaimReadsTheProfileOfItsLatestLaunch(t *testing.T) {
 	}
 	if got, err := none.LaunchProfile(ctx, cut.Token, cut.Generation); err != nil || got != "" {
 		t.Fatalf("LaunchProfile of a claim with no launch row = %q, %v; want none", got, err)
+	}
+}
+
+// A final from a launch the earlier daemon started still inserts its row and keeps its counts.
+// Its unknown profile changes the public last-actual answer, not the profile atomically stored
+// with the transcript. The latter must survive for Claude Code's next resume decision.
+func TestAnUnknownLaunchKeepsItsFinalAndTheTranscriptsProfile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-210-implementer")
+	c.Session, c.SessionFile, c.LaunchProfile = "rebuilt-session", "/sessions/rebuilt-session.jsonl", "rebuilt"
+	c.SessionRun.Profile = "rebuilt"
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	before := c.Generation
+	c.Generation++
+	c.Locator, c.State = nil, supervise.StateLaunching
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	final := record.LaunchRead{Totals: shimwire.Totals{Read: 1, SetModel: "anthropic/claude-opus-5",
+		Counts: []shimwire.ModelCount{{Model: "anthropic/claude-opus-5", Calls: 2}}}, At: time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().KeepFinal(ctx, tx, record.LaunchKey{Claim: c.Token, Generation: c.Generation}, final, "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := readBackClaim(t, st, c.Token)
+	if got.LaunchProfile != "" || got.Session != c.Session || got.SessionFile != c.SessionFile || got.SessionRun.Profile != "rebuilt" {
+		t.Fatalf("the unknown final reads public profile %q, transcript %q (%s) on %q; want an unknown public profile and the unchanged rebuilt transcript",
+			got.LaunchProfile, got.Session, got.SessionFile, got.SessionRun.Profile)
+	}
+	if rows := launchRows(t, st, c.Token); len(rows) != 2 ||
+		rows[0] != "("+strconv.FormatUint(before, 10)+",rebuilt,f)" ||
+		rows[1] != "("+strconv.FormatUint(c.Generation, 10)+",-,f)" {
+		t.Fatalf("the unknown final left launch rows %v; want both actual launches and no inferred profile", rows)
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		now, err := record.NewStore().AgentLaunchNow(ctx, tx, c.Token)
+		if err != nil {
+			return err
+		}
+		if len(now.Launches) != 1 || now.Launches[0].Profile != "" || !reflect.DeepEqual(now.Launches[0].Final, &final) {
+			t.Fatalf("the unknown launch reads %+v; want its final totals kept exactly and its profile unknown", now)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A launch's claim_launches row can be added before the claim write that records the launch's
+// process: the shim says hello once the try's boot token is written, so a harness that exits at
+// once sends its final totals before that write commits, and a write the store did not take never
+// adds the row at all. Whichever statement adds the row first writes its profile once. The final's
+// insert (record.Store.KeepFinal) takes the profile the daemon started that launch on — not the
+// setting at a later write, not the row of an earlier launch — and the claim write that follows
+// leaves the row as it stands. A final the daemon knows no profile of adds the row with none, and a
+// later write never fills it. A read inserts a row only for a launch of a release before, which a
+// step keeps a read of only where the claim's row records that launch's process (record's
+// KeepRead), so its row names none and a later write leaves it so.
+func TestFirstLaunchInsertKeepsItsProfile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	read := record.LaunchRead{Totals: shimwire.Totals{Read: 1, SetModel: "anthropic/claude-opus-5", Counts: []shimwire.ModelCount{}}, At: at}
+	type insert func(ctx context.Context, tx pgx.Tx, key record.LaunchKey) error
+	keepFinal := func(profile string) insert {
+		return func(ctx context.Context, tx pgx.Tx, key record.LaunchKey) error {
+			return record.NewStore().KeepFinal(ctx, tx, key, read, profile)
+		}
+	}
+	keepLaunch := func(profile string) insert {
+		return func(ctx context.Context, tx pgx.Tx, key record.LaunchKey) error {
+			return record.NewStore().KeepLaunch(ctx, tx, key, profile)
+		}
+	}
+	keepRead := func(ctx context.Context, tx pgx.Tx, key record.LaunchKey) error {
+		return record.NewStore().KeepRead(ctx, tx, key, read)
+	}
+	for _, tc := range []struct {
+		name string
+		// earlier is the profile of the claim's launch before, at generation 3, "" for none.
+		earlier string
+		// releaseBefore is a launch at generation 4 whose process the release before recorded,
+		// before claim_launches: the claim's row holds its locator and no launch row stands.
+		// Otherwise the try at generation 4 is written launching, with no process.
+		releaseBefore bool
+		// first adds the launch's row at generation 4 before any claim write of this release
+		// records the launch's process.
+		first insert
+		// recorded is whether that claim write then lands, built on rebuilt, and a later write of
+		// the same launch built on legacy, the setting read at a later moment.
+		recorded bool
+		refused  bool
+		rows     []string
+		reads    string
+	}{
+		{name: "the actual-start fact inserts first", earlier: "legacy", first: keepLaunch("rebuilt"), recorded: true,
+			rows: []string{"(3,legacy,f)", "(4,rebuilt,f)"}, reads: "rebuilt"},
+		{name: "a final before the launch's write", earlier: "legacy", first: keepFinal("rebuilt"), recorded: true,
+			rows: []string{"(3,legacy,f)", "(4,rebuilt,f)"}, reads: "rebuilt"},
+		{name: "a final before a refused locator write", earlier: "legacy", first: keepFinal("rebuilt"), refused: true,
+			rows: []string{"(3,legacy,f)", "(4,rebuilt,f)"}, reads: "rebuilt"},
+		{name: "a final the daemon knows no profile of", earlier: "legacy", first: keepFinal(""), recorded: true,
+			rows: []string{"(3,legacy,f)", "(4,-,f)"}, reads: ""},
+		{name: "a read of a launch the release before recorded", releaseBefore: true, first: keepRead, recorded: true,
+			rows: []string{"(4,-,f)"}, reads: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := migratedStore(t)
+			c := tmuxClaim("legion-LEGION-209-implementer")
+			if tc.earlier != "" {
+				before := c
+				before.Generation, before.LaunchProfile = 3, tc.earlier
+				before.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: c.Token, Incarnation: "31001:900001",
+					Tmux: &runtime.TmuxLocator{Window: "@3", Pane: "%40"}}
+				if err := store.PutClaim(ctx, before); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The claim as the machine holds it while the try runs: the profile of its last launch
+			// that started a process, the try's own kept off it.
+			c.LaunchProfile = tc.earlier
+			stood := c
+			if !tc.releaseBefore {
+				stood.Locator, stood.State = nil, supervise.StateLaunching
+			}
+			if err := store.PutClaim(ctx, stood); err != nil {
+				t.Fatal(err)
+			}
+			if tc.releaseBefore {
+				if _, err := store.Pool().Exec(ctx, `delete from claim_launches where claim = $1 and generation = $2`, string(c.Token), int64(c.Generation)); err != nil {
+					t.Fatalf("leave the launch with no row, as the release before left it: %v", err)
+				}
+			}
+			if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return tc.first(ctx, tx, record.LaunchKey{Claim: c.Token, Generation: c.Generation})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.refused {
+				if _, err := store.Pool().Exec(ctx, `alter table claims add constraint refuse_started_locator check (locator is null)`); err != nil {
+					t.Fatal(err)
+				}
+				c.LaunchProfile = "rebuilt"
+				if err := store.PutClaim(ctx, c); err == nil || supervise.SortClaimWriteFailure(err) != supervise.WriteRefused {
+					t.Fatalf("the success locator write = %v, want a refused claim write", err)
+				}
+			}
+			if tc.recorded {
+				// Neither the actual-start fact nor a later locator write may backfill the row.
+				if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return record.NewStore().KeepLaunch(ctx, tx, record.LaunchKey{Claim: c.Token, Generation: c.Generation}, "rebuilt")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				for _, profile := range []string{"rebuilt", "legacy"} {
+					c.LaunchProfile = profile
+					if err := store.PutClaim(ctx, c); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if got := launchRows(t, store, c.Token); !slices.Equal(got, tc.rows) {
+				t.Fatalf("the launch rows are %v, want %v", got, tc.rows)
+			}
+			if got := readBackClaim(t, store, c.Token).LaunchProfile; got != tc.reads {
+				t.Fatalf("the claim reads the profile %q, want %q, the row of its latest launch", got, tc.reads)
+			}
+			if got, err := store.LaunchProfile(ctx, c.Token, c.Generation); err != nil || got != tc.reads {
+				t.Fatalf("LaunchProfile of generation %d = %q, %v; want %q", c.Generation, got, err, tc.reads)
+			}
+		})
 	}
 }
 

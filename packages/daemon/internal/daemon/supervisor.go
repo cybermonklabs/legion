@@ -490,14 +490,27 @@ const keepFinalBound = 30 * time.Second
 // place of a read at its end. The write runs on a goroutine of its own, so the pump waits on no
 // store. It is bounded by keepFinalBound, and a failure is logged. A step that needed the totals
 // then says that it does not know its counts.
+//
+// The frame can come before the claim write that records the launch's process, which adds the
+// launch's row with its profile: the shim says hello once its try's boot token is written, before
+// the runtime answers the start, and a harness can exit at once, or that write can fail. The row
+// this write then adds takes the profile the claim's machine built that launch on
+// (supervise.Machine.LaunchProfileAt), read as the frame arrives, and the claim write's insert
+// leaves the row as it stands. A launch the machine did not build — one an earlier daemon started —
+// gets a row with no profile, never the project's setting now. Its totals remain available and its
+// unknown profile never replaces the recorded transcript's own profile (supervise.Claim.SessionRun).
 func (s *supervision) keepFinal(final stream.FinalTotals) {
 	key := record.LaunchKey{Claim: final.Claim, Generation: final.Generation}
 	read := record.LaunchRead{Totals: final.Totals, At: s.plan.totalsClock.Now()}
+	profile := ""
+	if m, ok := s.supervisor.supervisedMachine(final.Claim); ok {
+		profile = m.LaunchProfileAt(final.Generation)
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
 		defer cancel()
 		if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().KeepFinal(ctx, tx, key, read)
+			return record.NewStore().KeepFinal(ctx, tx, key, read, profile)
 		}); err != nil {
 			s.log.Warn("worker stream: a launch's final totals were not kept, so a step it ended in does not know its counts",
 				"claim", string(final.Claim), "generation", final.Generation, "error", err)
@@ -556,12 +569,13 @@ func (s *supervisor) supervised() []*supervise.Machine {
 
 // supervisedMachine is the claim's machine, read without mu from members (supervisedMember),
 // for the readers that must not wait on a Create: every read of a claim through the outbox's
-// supervisedClaim, and the engine's reads of a step's agent and of its agents' totals (stepAgent,
-// readTotals). Create holds mu across the store's AdmitClaim, which waits on the fact lock
-// (intake.SerializeFacts), so a reader holding that lock and waiting on mu would wait on a Create
-// that waits on it, which nothing in PostgreSQL can see or break. A reader outside a fact's
-// transaction would wait out the Create's store write. A claim whose Create has not added its
-// machine yet is not found, as it was not found before that Create began.
+// supervisedClaim, the engine's reads of a step's agent and of its agents' totals (stepAgent,
+// readTotals), and the pump's read of a launch's profile (keepFinal). Create holds mu across the
+// store's AdmitClaim, which waits on the fact lock (intake.SerializeFacts), so a reader holding
+// that lock and waiting on mu would wait on a Create that waits on it, which nothing in
+// PostgreSQL can see or break. A reader outside a fact's transaction would wait out the Create's
+// store write. A claim whose Create has not added its machine yet is not found, as it was not
+// found before that Create began.
 func (s *supervisor) supervisedMachine(token claim.Token) (*supervise.Machine, bool) {
 	m, ok := s.supervisedMember(token)
 	if !ok {

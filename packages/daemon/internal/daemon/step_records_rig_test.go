@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -81,6 +82,9 @@ type stepRecordsRig struct {
 	// spawnHold is the hold holdSpawns arms, which each boot's fake runtime runs at the start of
 	// every Spawn (fake.Runtime.OnSpawn). It is nil while none is armed.
 	spawnHold atomic.Pointer[func(ctx context.Context) error]
+	// resumeHold is the hold holdResumes arms, which each boot's fake runtime runs at the start of
+	// every Resume (fake.Runtime.OnResume). It is nil while none is armed.
+	resumeHold atomic.Pointer[func(ctx context.Context) error]
 	// confirmations is each fact that a role's agent took its work, once a boot of the daemon has
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
@@ -154,13 +158,21 @@ func newStepRecordsRig(t *testing.T, issues int) *stepRecordsRig {
 // default repository and issues issues, seeds the daemon's store of proof with each issue at
 // admitted, its gate approved, on an open pull request of its own GitHub reports clean, boots the
 // daemon at Dispatch and registers each tree's architect. The admission pass then starts planning,
-// the first step of each walk. The walk's steps act on the first issue until on moves them.
+// the first step of each walk. The walk's steps act on the first issue until on moves them. The
+// project names no setting of its own (newStepRecordsRigOn).
 func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int) *stepRecordsRig {
+	t.Helper()
+	return newStepRecordsRigOn(t, proof, dispatch, issues, config.Project{})
+}
+
+// newStepRecordsRigOn is newStepRecordsRigWith over a project of the settings project gives, such
+// as the role profile every launch of its first boot runs.
+func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project) *stepRecordsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
 	proof.cfg.Project = "SR" + randomSuffix(t)[:6]
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
+	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: project}
 	proof.cfg.AdmissionCap = 4
 	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
@@ -311,6 +323,12 @@ func (r *stepRecordsRig) boot() {
 		}
 		return nil
 	}
+	r.rt.OnResume = func(ctx context.Context) error {
+		if hold := r.resumeHold.Load(); hold != nil {
+			return (*hold)(ctx)
+		}
+		return nil
+	}
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
@@ -368,6 +386,32 @@ func (r *stepRecordsRig) holdSpawns() (release func()) {
 		}
 	}
 	r.spawnHold.Store(&hold)
+	r.t.Cleanup(release)
+	return release
+}
+
+// holdResumes is holdSpawns for each Resume of the fake runtime, the relaunch of a claim that
+// records its session, but for the first refused of them, which the runtime refuses at once with
+// an error of its own: a launch failure the claim is charged, whose next try is held.
+func (r *stepRecordsRig) holdResumes(refused int) (release func()) {
+	let := make(chan struct{})
+	release = sync.OnceFunc(func() {
+		r.resumeHold.Store(nil)
+		close(let)
+	})
+	var calls atomic.Int32
+	hold := func(ctx context.Context) error {
+		if int(calls.Add(1)) <= refused {
+			return errors.New("the runtime refused the start of the relaunch")
+		}
+		select {
+		case <-let:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	r.resumeHold.Store(&hold)
 	r.t.Cleanup(release)
 	return release
 }
@@ -1042,6 +1086,8 @@ type stepRecordRead struct {
 	// Answers is each model that answered the record, with its calls. It is nil where the record
 	// does not know them, and empty for a step with no call.
 	Answers *[]stepAnswerRead `json:"answers"`
+	// Profile is the role profile the record names of its agent's launches, "" for none.
+	Profile string `json:"profile"`
 	// Rating and RatingReason are the rating a retro's record gives the plan and its reason, nil
 	// where the record holds none.
 	Rating       *int    `json:"rating"`

@@ -5,7 +5,7 @@ package supervise
 // daemon. Every launch is told the profile it runs (runtime.RoleProfileVariable) and records it
 // (Claim.LaunchProfile). A Claude Code session resumed with `--resume` keeps the system prompt of
 // its earlier launch, whatever `--append-system-prompt-file` names (SessionLossProfileChanged), so a
-// Claude Code claim whose last launch ran another profile than this launch forgets its session and
+// Claude Code claim whose recorded transcript ran another profile than this launch forgets its session and
 // spawns a fresh agent in the same try, charged nothing, as a claim whose session is gone does
 // (startFresh): a spawn names no session, so either runtime starts Claude Code under a new session
 // id (`--session-id`), the fresh agent is sent the task the relaunch owes behind the sentence that
@@ -15,10 +15,10 @@ package supervise
 //
 // The negative controls (the pull request records the runs): start without its branch for a
 // changed profile, under which TestAClaudeCodeRelaunchOnAnotherRoleProfileStartsAFreshSession finds
-// a Resume of the recorded file where it wants a Spawn; and start reading Claim.LaunchProfile in
-// place of Machine.launchedProfile, under which
-// TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession finds that Resume after the
-// retry.
+// a Resume of the recorded file where it wants a Spawn; and spawnSpec writing the profile of the try
+// it builds onto the claim, as the release before did, under which
+// TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession finds the claim naming a
+// profile no process ran, and that Resume after the retry.
 
 import (
 	"context"
@@ -244,7 +244,7 @@ func TestAClaudeCodeRelaunchOnAnotherRoleProfileStartsAFreshSession(t *testing.T
 				t.Fatalf("the relaunch logged %d forgets for a changed profile, want one", len(lines))
 			}
 			for key, want := range map[string]string{
-				"claim": string(testToken), "generation": fmt.Sprint(spawned.Generation), "lastLaunchProfile": tc.last, "launchProfile": tc.now,
+				"claim": string(testToken), "generation": fmt.Sprint(spawned.Generation), "sessionProfile": tc.last, "launchProfile": tc.now,
 				"session": session, "sessionFile": sessionFile,
 			} {
 				if got, ok := lines[0].attr(key); !ok || got.String() != want {
@@ -298,11 +298,13 @@ func TestAnOhMyPiRelaunchOnAnotherRoleProfileStillResumesItsSession(t *testing.T
 	}
 }
 
-// The last launch's profile is that of the claim's last launch that started a process
-// (Machine.launchedProfile), never the profile a try's build last named: a try of the relaunch
-// whose session hold the store did not answer starts nothing (errHoldUnanswered) after its build
-// named the new profile on the claim, and its retry at the probe interval still finds the profile
-// changed, so it spawns a fresh session rather than resume the one the other profile's launch ran.
+// The claim names the profile of its last launch that started a process (Claim.LaunchProfile),
+// never the profile a try's build named: a try of the relaunch whose session hold the store did not
+// answer starts nothing (errHoldUnanswered) after its build on the new profile, so the claim as its
+// machine holds it, as the machine last published it (View, which the operator's routes read) and
+// as the try's write stored it all still name the profile the last launch ran. The retry at the
+// probe interval still finds the profile changed, so it spawns a fresh session rather than resume
+// the one the other profile's launch ran, and that launch's write names the new profile.
 func TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession(t *testing.T) {
 	r := newProfileRig(t, runtime.BackendClaude, "rebuilt")
 	deliveredAfterARestart.bring(r)
@@ -317,8 +319,12 @@ func TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession(t *tes
 	if starts := r.starts(from); len(starts) != 0 {
 		t.Fatalf("the try whose hold the store did not answer made %s; want no start", startsText(starts))
 	}
-	if got := r.claim().LaunchProfile; got != "legacy" {
-		t.Fatalf("the try left the claim's launch profile %q, want legacy: the case is a try whose build named the new profile", got)
+	if built := r.specs.last(t); built.Generation != r.claim().Generation {
+		t.Fatalf("the last build was at generation %d, want the try's, %d: the case is a try whose build named the new profile", built.Generation, r.claim().Generation)
+	}
+	if held, published, stored := r.claim().LaunchProfile, r.m.View().LaunchProfile, r.store.load(r.token).LaunchProfile; held != "rebuilt" || published != "rebuilt" || stored != "rebuilt" {
+		t.Fatalf("after the try that started nothing the claim names the launch profile %q, its published view %q and its stored write %q; want rebuilt, its last started launch's, in all three",
+			held, published, stored)
 	}
 
 	r.store.fail("HoldSessions", nil)
@@ -331,5 +337,145 @@ func TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession(t *tes
 	if c := r.claim(); c.Abandoned.Session != session || c.Session != "" {
 		t.Errorf("the claim records session %q and abandoned %q; want no session and %s abandoned", c.Session, c.Abandoned.Session, session)
 	}
+	if held, stored := r.claim().LaunchProfile, r.store.load(r.token).LaunchProfile; held != "legacy" || stored != "legacy" {
+		t.Errorf("after the fresh spawn the claim names the launch profile %q and its stored write %q; want legacy, the spawn's", held, stored)
+	}
 	r.wantLost(SessionLossProfileChanged)
+}
+
+// The new launch's final frame can insert its profile before its locator write. At Spawn, the
+// stored claim must already have forgotten the old Claude Code transcript. Otherwise a crash or
+// a refused locator write rebuilds that old transcript beside the new last-actual profile, and
+// start mistakes it for a session of that profile and resumes its old system prompt.
+func TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		refused bool
+	}{
+		{name: "a crash before the locator write", err: errors.New("the locator write did not answer")},
+		{name: "a rebuild after a refused locator write", err: checkRefusal(), refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newProfileRig(t, runtime.BackendClaude, "rebuilt")
+			deliveredAfterARestart.bring(r)
+			r.profiles.set("legacy")
+			r.restart()
+			var atSpawn Claim
+			r.rt.OnSpawn = func(context.Context) error {
+				atSpawn = r.store.load(r.token)
+				// memStore stores LaunchProfile in its claim rather than separate rows. Change
+				// just that field, as an early final's immutable launch-row insert does to the
+				// profile claimSelect reads; leave the stored session columns as they stand.
+				r.store.mu.Lock()
+				stored := r.store.claims[r.token]
+				stored.LaunchProfile = "legacy"
+				r.store.claims[r.token] = stored
+				r.store.mu.Unlock()
+				r.store.fail("PutClaim", tc.err)
+				return nil
+			}
+			if err := r.handle(RequestResume{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, tc.err) {
+				t.Fatalf("the locator write = %v, want %v", err, tc.err)
+			}
+			if atSpawn.Session != "" || atSpawn.SessionFile != "" || atSpawn.Abandoned.Session != session ||
+				atSpawn.Abandoned.SessionFile != sessionFile || atSpawn.LaunchProfile != "rebuilt" {
+				t.Errorf("at Spawn the store holds session %q (%s), abandoned %+v and profile %q; want the old transcript durably forgotten and the last actual profile still rebuilt",
+					atSpawn.Session, atSpawn.SessionFile, atSpawn.Abandoned, atSpawn.LaunchProfile)
+			}
+			stored := r.store.load(r.token)
+			if stored.Session != "" || stored.SessionFile != "" || stored.LaunchProfile != "legacy" {
+				t.Errorf("after the early launch row the store holds session %q (%s) and profile %q; want no transcript beside the new actual profile legacy",
+					stored.Session, stored.SessionFile, stored.LaunchProfile)
+			}
+			r.rt.OnSpawn = nil
+			r.store.fail("PutClaim", nil)
+			from := len(r.rt.Calls())
+			if tc.refused {
+				r.advance(testProbe)
+			} else {
+				// supervisor.restore repairs this exact unfinished shape before NewMachine;
+				// the orphan sweep then releases it and requests its next spawn.
+				if !stored.UnfinishedLaunch() {
+					t.Fatalf("the crash left %+v, want an unfinished launch", stored)
+				}
+				stored.State = StateLaunchUncertain
+				NormalizeClaim(&stored)
+				if err := r.store.PutClaim(r.ctx, StoredClaim(stored)); err != nil {
+					t.Fatal(err)
+				}
+				r.restart()
+				if released, err := r.m.ReleaseUncertainLaunch(r.ctx); err != nil || !released {
+					t.Fatalf("release after the crash = %t, %v; want the unfinished launch released", released, err)
+				}
+				r.must(RequestSpawn{Claim: r.token})
+			}
+			starts := r.starts(from)
+			if len(starts) != 1 || starts[0].Method != "Spawn" {
+				t.Fatalf("the recovered launch made %s; want one fresh Spawn and no Resume of the old transcript", startsText(starts))
+			}
+			spec := starts[0].Spec
+			if spec.RoleProfile() != "legacy" || runtime.Of(spec.Backend) != runtime.BackendClaude ||
+				spec.ResumeSessionFile != "" || spec.ResumeSessionID != "" || spec.ResumeSession != "" || spec.ResumeByAgent {
+				t.Fatalf("the recovered spawn = %+v; want a fresh Claude Code session on legacy", spec)
+			}
+			r.registerFresh()
+			if c := r.claim(); c.Session != replacingSession || c.SessionFile != replacingSessionFile || c.Abandoned.Session != session {
+				t.Errorf("the recovered claim records %q (%s) and abandoned %+v; want the fresh session and the old transcript still abandoned",
+					c.Session, c.SessionFile, c.Abandoned)
+			}
+			r.wantLost(SessionLossProfileChanged)
+		})
+	}
+}
+
+// The profile-change forget is a prerequisite of Spawn, not a best-effort write after it. A
+// refused write rebuilds the recorded session, and an unanswered write keeps the forget owed;
+// neither starts a process or charges a launch failure before the forget is durable.
+func TestAClaudeCodeProfileSwitchWaitsForItsForgetWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "an unanswered forget", err: errors.New("the forget write did not answer")},
+		{name: "a refused forget", err: checkRefusal()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newProfileRig(t, runtime.BackendClaude, "rebuilt")
+			deliveredAfterARestart.bring(r)
+			r.profiles.set("legacy")
+			store := &refusingStore{memStore: r.store, err: tc.err}
+			store.refuseWhere(func(_ string, c Claim) bool {
+				return c.Session == "" && c.Abandoned.Session == session && c.Locator == nil
+			})
+			r.deps.Store = store
+			r.restart()
+			from := len(r.rt.Calls())
+			if err := r.handle(RequestResume{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, tc.err) {
+				t.Fatalf("the forget write = %v, want %v", err, tc.err)
+			}
+			if starts := r.starts(from); len(starts) != 0 {
+				t.Fatalf("the unwritten forget made %s; want no process before the forget is durable", startsText(starts))
+			}
+			if c := r.claim(); c.LaunchProfile != "rebuilt" || c.Budgets.LaunchFailures != 0 {
+				t.Errorf("the unwritten forget records profile %q and %d launch failures; want rebuilt and no charge",
+					c.LaunchProfile, c.Budgets.LaunchFailures)
+			}
+			if stored := r.store.load(r.token); stored.Session != session || stored.SessionFile != sessionFile || stored.LaunchProfile != "rebuilt" {
+				t.Errorf("the unwritten forget changed the stored session to %q (%s) and profile to %q; want the earlier session and profile kept",
+					stored.Session, stored.SessionFile, stored.LaunchProfile)
+			}
+			store.refuseWhere(nil)
+			r.advance(testProbe)
+			starts := r.starts(from)
+			if len(starts) != 1 || starts[0].Method != "Spawn" || starts[0].Spec.ResumeSessionFile != "" {
+				t.Fatalf("the retry after the forget write made %s; want one fresh Spawn", startsText(starts))
+			}
+			if stored := r.store.load(r.token); stored.Session != "" || stored.SessionFile != "" || stored.LaunchProfile != "legacy" {
+				t.Errorf("the written forget and successful spawn record session %q (%s) and profile %q; want no transcript and legacy",
+					stored.Session, stored.SessionFile, stored.LaunchProfile)
+			}
+			r.wantLost(SessionLossProfileChanged)
+		})
+	}
 }

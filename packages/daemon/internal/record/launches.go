@@ -40,11 +40,14 @@ type StartTotals struct {
 	FromZero uint64 `json:"fromZero"`
 }
 
-// Launch is one launch row of a claim: its generation, the newest read a step used, and the final
-// totals its shim sent when its harness exited. Each is nil where the store holds none.
+// Launch is one launch row of a claim: its generation, the newest read a step used, the final
+// totals its shim sent when its harness exited, and the role profile the launch ran. Each read is
+// nil where the store holds none. Profile is "" where the row names none: a row of a release
+// before the profile, or one a final of a launch the daemon did not start inserted (KeepFinal).
 type Launch struct {
 	Generation    uint64
 	Newest, Final *LaunchRead
+	Profile       string
 }
 
 // AgentLaunches is what the store holds of one agent claim's launches.
@@ -131,8 +134,8 @@ func agentNow(ctx context.Context, tx pgx.Tx, agent claim.Token) (AgentLaunches,
 
 // launchRows is each launch row of agent from generation from to generation to, by generation.
 func launchRows(ctx context.Context, tx pgx.Tx, agent claim.Token, from, to int64) ([]Launch, error) {
-	rows, err := tx.Query(ctx, `select generation, newest, final from claim_launches where claim = $1 and generation between $2 and $3
-		order by generation`, string(agent), from, to)
+	rows, err := tx.Query(ctx, `select generation, newest, final, coalesce(role_profile, '') from claim_launches
+		where claim = $1 and generation between $2 and $3 order by generation`, string(agent), from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +145,7 @@ func launchRows(ctx context.Context, tx pgx.Tx, agent claim.Token, from, to int6
 		var launch Launch
 		var launched int64
 		var newest, final []byte
-		if err := rows.Scan(&launched, &newest, &final); err != nil {
+		if err := rows.Scan(&launched, &newest, &final, &launch.Profile); err != nil {
 			return nil, fmt.Errorf("read a launch: %w", err)
 		}
 		launch.Generation = uint64(launched)
@@ -172,27 +175,50 @@ func launchReadOf(column []byte) (*LaunchRead, error) {
 	return &read, nil
 }
 
+// KeepLaunch records an actual launch's immutable profile, leaving any existing row unchanged.
+// The process-start fact and the independent final-totals keeper can arrive in either order.
+func (s *Postgres) KeepLaunch(ctx context.Context, tx pgx.Tx, key LaunchKey, profile string) error {
+	if key.Generation == 0 || key.Generation > math.MaxInt64 {
+		return fmt.Errorf("record the launch of %s: invalid generation %d", key.Claim, key.Generation)
+	}
+	_, err := tx.Exec(ctx, `insert into claim_launches (claim, generation, role_profile)
+		values ($1, $2, nullif($3::text, '')) on conflict do nothing`, string(key.Claim), int64(key.Generation), profile)
+	return err
+}
+
 // KeepRead keeps read as the newest read of the launch key where its Read is above the one the
 // store holds, or the store holds none. Two facts can read one launch in either order, so the read
 // that commits later can be the older. A launch with no row, one that started under the release
-// before, gets its row with read.
+// before, gets its row with read and no profile: a step keeps a read only of the generation its
+// claim's row records a process at (workflow's keepStartTotals and writeLaunches), and the claim
+// write that records a process adds that launch's row with its profile in the same statement
+// (store's upsertClaim), so a launch of this release always has its row before a read is kept.
 func (s *Postgres) KeepRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRead) error {
-	return keepLaunchRead(ctx, tx, key, read, "newest", `on conflict (claim, generation) do update set newest = excluded.newest
+	return keepLaunchRead(ctx, tx, key, read, "", "newest", `on conflict (claim, generation) do update set newest = excluded.newest
 		where claim_launches.newest is null
 		or (claim_launches.newest->'totals'->>'read')::numeric < (excluded.newest->'totals'->>'read')::numeric`)
 }
 
 // KeepFinal keeps final as the final totals of the launch key where the store holds none. The shim
-// sends them once, when its harness exits, so the first one kept stands. A launch with no row, one
-// that started under the release before, gets its row with final.
-func (s *Postgres) KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, final LaunchRead) error {
-	return keepLaunchRead(ctx, tx, key, final, "final", `on conflict (claim, generation) do update set final = excluded.final
+// sends them once, when its harness exits, so the first one kept stands. The shim says hello once
+// the try's write of the launch's boot token commits, before the runtime has answered the start,
+// so a harness that exits at once, or a launch whose write of its process the store did not take,
+// can send its final totals before any claim write adds the launch's row. Such a launch gets its
+// row here, with profile, the role profile the daemon started that launch on, which upsertClaim's
+// later insert then leaves as it stands: "" where the daemon does not know it, as for a launch an
+// earlier daemon or release started, which writes none rather than a guess. That unknown launch
+// still keeps its totals; the recorded transcript's own profile is kept separately in
+// supervise.Claim.SessionRun, never inferred from this launch's unknown profile.
+func (s *Postgres) KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, final LaunchRead, profile string) error {
+	return keepLaunchRead(ctx, tx, key, final, profile, "final", `on conflict (claim, generation) do update set final = excluded.final
 		where claim_launches.final is null`)
 }
 
 // keepLaunchRead writes read into column of the launch key's row, inserting the row where it is
-// missing. Where the row stands, onConflict decides whether read replaces what column holds.
-func keepLaunchRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRead, column, onConflict string) error {
+// missing with profile as its role profile (null for ""). Where the row stands, onConflict decides
+// whether read replaces what column holds, and its profile stays as the statement that added the
+// row wrote it.
+func keepLaunchRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRead, profile, column, onConflict string) error {
 	if key.Generation == 0 || key.Generation > math.MaxInt64 {
 		return fmt.Errorf("keep the %s totals of %s: generation %d names no launch", column, key.Claim, key.Generation)
 	}
@@ -200,8 +226,8 @@ func keepLaunchRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRe
 	if err != nil {
 		return fmt.Errorf("keep the %s totals of %s at %d: %w", column, key.Claim, key.Generation, err)
 	}
-	if _, err := tx.Exec(ctx, `insert into claim_launches (claim, generation, `+column+`) values ($1, $2, $3) `+onConflict,
-		string(key.Claim), int64(key.Generation), encoded); err != nil {
+	if _, err := tx.Exec(ctx, `insert into claim_launches (claim, generation, `+column+`, role_profile) values ($1, $2, $3, nullif($4::text, '')) `+onConflict,
+		string(key.Claim), int64(key.Generation), encoded, profile); err != nil {
 		return fmt.Errorf("keep the %s totals of %s at %d: %w", column, key.Claim, key.Generation, err)
 	}
 	return nil

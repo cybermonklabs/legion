@@ -1132,6 +1132,10 @@ bash scripts/e2e/role-profile-tmux.sh --control unread-setting               # m
 ```
 
 The proof reads, for every role the daemon starts, the first model request that role's agent sends, and holds its prompt, its skills, its task agents and its tools to what its project's `role_profile` selects.
+After each launch's first model request, the driver reads `launchProfile` through the operator's claim listing and compares it with that launch's immutable `claim_launches` row.
+The root architect's state-route answer must name the same profile; the controller's profile is read through the operator route.
+This applies to the omitted, rebuilt and switch-back legs, including their resumed sessions.
+
 Its driver is `TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive` (`packages/daemon/internal/daemon/role_profile_live_test.go`, `-tags e2e`), and [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) runs it, which starts the run's `nats-server` and requires the driver's own `--- PASS` line.
 `role-profile-kind.sh` runs the same driver on the Sandbox runtime.
 
@@ -4092,8 +4096,23 @@ The reader is the real `dispatch` CLI (`bun packages/envoy-client/bin/dispatch.t
 | `walk-to-done-with-one-failed-review` | `dispatch steps --issue <KEY>` as the person | the header `<KEY>: 10 steps in 1 tasks`, the line of the plan's one task (`task default needs []: 1 planner passed, …`), which the parse passes over as no run, and exactly ten lines of runs: step 1; steps 2 and 3 attempts 1 and 2; step 4 attempt 1 `failed` and attempt 2 `passed`; step 5; the retro; the merge; each of task `default` with its role and type, an agent, a start, an end and its result, and each of kind `step` with the model `stand-in/model`; control: the failed review's record deleted from Dispatch's database (its `workflow_nodes` row and every `workflow_tuples` row naming it), the same parse of the same command reports `4 step reviewer review attempt 1 … failed` missing |
 | `a-write-that-names-another-session-is-refused` | a step write to a new id with the agent's bearer and the actor `ses_step_agent`; then the same body with the daemon's own credential (the token its `dispatch_token_file` holds) and the actor `legion-daemon:<PROJECT>` | `403 STEP_WRITER` and no record of that id; control: `200` and the record read back; what the check holds, and no more: a write that names another session is refused, while a credential that proves no session can still name the daemon's session, as it can for the daemon's status writes |
 
-Each read of the runs also wants each step and the retro to print `set stand-in/model answered stand-in/model=1(100%)`: each agent answers once a run.
+Each read of the runs also wants each step and the retro to print `set stand-in/model answered stand-in/model=1(100%) profile legacy`: each agent answers once a run.
 The merge prints `set - answered unknown`, since its agent never registers and no read of its calls is answered.
+
+The final `a-launch-profile` step uses a second issue through the same native rig.
+It switches the project from the omitted setting to `rebuilt`, restarts the daemon while the pane keeps its session, refuses one relaunch try and holds the next.
+The operator and state answers must still name `legacy`, as must the root architect that has not relaunched.
+The actual same-session launch opens a distinct planning run: the old run ends `stopped` with `profile legacy`, and the new one ends `passed` with `profile rebuilt`.
+One more relaunch without a profile change stays in that new run and adds its calls there.
+The proof reads every immutable launch row and both CLI records, and rejects controls that relabel either run with the other profile.
+`actual-launch-profile-steps.txt` in `STEP_RECORDS_EVIDENCE_DIR` is the raw, actually captured `dispatch steps` answer, suitable for a downstream reader fixture.
+After the proof, record the tested source head beside it with `git rev-parse HEAD | tee "$STEP_RECORDS_EVIDENCE_DIR/actual-launch-profile-head.txt"`.
+The unit state table `TestLaunchProfileTracksActualRuns` also covers a process that dies before registration or ready, a final frame that inserts its launch row first, and an unknown older launch whose row `KeepRead` inserts first.
+It also holds a fresh Claude Code start while an authenticated final frame inserts its new-profile row, stops the daemon before the locator write, and requires the recovered launch to start another fresh session rather than resume the old profile's transcript.
+The supervisor regressions `TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow` and `TestAClaudeCodeProfileSwitchWaitsForItsForgetWrite` cover a refused locator write and both refused and unanswered writes of the profile-change forget.
+A second crash case keeps a late final with an unknown profile after the earlier daemon's private launch facts are gone, switches to legacy, and requires a fresh Claude Code session instead of resuming the rebuilt transcript.
+It checks the retained unknown launch row, all final counts, the public profiles and both run records.
+`SessionRun.Profile` stays private in the existing session JSON; registration records it with the transcript, a finished turn keeps it, and forgetting the transcript clears it.
 
 What the proof stands in for lies outside the records:
 the broker is a native `nats-server`; GitHub's REST API is the driver's stand-in for the one pull request;
@@ -4111,7 +4130,9 @@ The check after the merge: once the release that records each step reaches a dep
 It runs `dispatch steps --issue <ISSUE>` once and prints what the command printed, then `dispatch plans --project <PROJECT> --since 1970-01-01T00:00:00Z` once (`<PROJECT>` is the key's part before its number) and prints the line of `<ISSUE>` alone, then one verdict.
 The explicit window lists every finished issue of the project under the plain header, as [`plan-ratings-read.sh`](#plan-ratings-readsh)'s read does: with no `--since` the command lists only the newest issues that have a plan or a rating, under another header.
 In the steps answer it reads the header, then, where the records of the issue's newest run name an experiment, the line `Experiment <experiment>: variant <variant>.` right after it, and then one run per line; that line anywhere else is no run.
-A run's line may end, after its 16 words, with its commits (` at <start>..<end>`, each the commit's first 10 hex digits or `-`) and then the check a fix fixes (` fix of <check>`: a plain word, with no space, quotation mark, backslash or control character, or one JSON string), as `dispatch steps` prints them; any other end is no run.
+A run's line may end, after its 16 words, with ` profile <profile>`, then its commits (` at <start>..<end>`, each the commit's first 10 hex digits or `-`), and then the check a fix fixes (` fix of <check>`: a plain word with no space, quotation mark, backslash or control character, or one JSON string).
+The profile is printable ASCII with no space, at most 128 characters.
+Valid older lines without a profile still parse; a missing profile word, a duplicate profile, a profile after the commits or any other malformed tail is no run.
 The steps it wants come from the plan of the issue's newest run, as Dispatch holds it, not from the records, so a record lost for the last step fails as one lost for any other.
 A record of a step counts whatever task it names: a run whose task was stopped and replaced keeps records of its own.
 It runs where the operator runs `dispatch` by hand, with the operator's own credential: the `dispatch` command on PATH, the session the operator's shell names (`DISPATCH_HOST`, `DISPATCH_SESSION_ID`) and the deployed Dispatch and token the operator's `envoy.json`, or `DISPATCH_URL` and `DISPATCH_TOKEN`, name.
@@ -4329,7 +4350,9 @@ Each item below names a comparison, then what it takes and judges.
 | 1 | one `FAIL: …` line for each fault, then `c-real: FAIL` | a taken step's set model or counts do not hold, or a record names a model its transcript does not hold |
 | 2 | `UNKNOWN: <reason>` or `c-real: UNKNOWN: took no step of harness <harness>`, then `c-real: UNKNOWN` | a harness took no step, or it could read nothing to judge |
 
-It could read nothing to judge where a command failed, a line has fewer than 16 words or words after them that are neither the run's commits (` at <start>..<end>`) nor the check a fix fixes (` fix of <check>`), or the log holds no read line.
+It could read nothing to judge where a command failed, a line has fewer than 16 words or a malformed tail, or the log holds no read line.
+The valid tail is an optional ` profile <profile>` before the run's commits (` at <start>..<end>`) and the check a fix fixes (` fix of <check>`).
+Older lines without a profile remain valid.
 The same holds where a log line holds the read line's message and is no JSON, or where a record that names a set, answering or last model has an agent that the agents file lacks.
 Each `PASS:` or `FAIL:` line of a taken step names its harness, so a pass shows each harness that it covered.
 Its last two lines are `c-real: <verdict>` and `live-at-both-reads: <verdict>`, on every exit.

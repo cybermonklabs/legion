@@ -1455,10 +1455,7 @@ func (w *workflowRuntime) stepAgent(ctx context.Context, tx pgx.Tx, token claim.
 	if session != "" && !machine.Admits(session, view.SessionFile) && !w.sessionHeld(ctx, tx, view.Claim) {
 		session = ""
 	}
-	// The profile is the claim's launch's, which its claim_launches row names and the claim
-	// carries from it (supervise.Claim.LaunchProfile), "" for a launch of the release before.
-	return workflow.StepAgent{Session: w.agentText(token, "session", session), Model: w.agentText(token, "model", model),
-		Profile: w.agentText(token, "profile", view.LaunchProfile)}
+	return workflow.StepAgent{Session: w.agentText(token, "session", session), Model: w.agentText(token, "model", model)}
 }
 
 // errTotalsBound is the cause that ends a fact's reads of its agents' totals at streamDrainBound

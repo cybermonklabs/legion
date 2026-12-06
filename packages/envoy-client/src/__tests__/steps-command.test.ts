@@ -353,7 +353,13 @@ describe("dispatch steps", () => {
           task: "default",
           needs: null,
           steps: [
-            { ...implementer, profile: "rebuilt" },
+            {
+              ...implementer,
+              profile: "rebuilt",
+              start_commit: "a1b2c3d4e5f6",
+              end_commit: "b2c3d4e5f6a7",
+              fix_check: "ci / go test",
+            },
             {
               ...implementer,
               id: "6a2c4e8f-1b3d-5f7a-9c2e-4d6f8a0b2c49",
@@ -373,7 +379,7 @@ describe("dispatch steps", () => {
     const run =
       "legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed set - answered unknown";
     expect(result.text.split("\n").slice(1)).toEqual([
-      `${line} 1 ${run} profile rebuilt`,
+      `${line} 1 ${run} profile rebuilt at a1b2c3d4e5..b2c3d4e5f6 fix of "ci / go test"`,
       `${line} 2 ${run} profile legacy`,
       `${line} 1 ${run}`,
       `${line} 1 ${run}`,

@@ -1250,6 +1250,7 @@ func (l *roleProfileLeg) awaitFirst(c *roleProfileCheck, w *roleProfileClaim, ma
 			l.misses = 0
 			w.result.Request = first.file
 			w.promptFile = l.keepPromptFile(w)
+			l.checkLaunchProfile(c, w)
 			c.note("%s (%s, %s) sent its first main request #%d: %d system blocks, %d tools, model %s; %s",
 				w.slug, w.token, w.backend, first.seq, len(first.req.systemBlocks()), len(first.req.Tools), first.req.Model, first.file)
 			return
@@ -1319,6 +1320,34 @@ func (l *roleProfileLeg) listed(token claim.Token) map[string]any {
 		}
 	}
 	return nil
+}
+
+// checkLaunchProfile reads the actual launch's immutable row and the operator's listing.
+// Root architects also have a state-route answer; controllers have only the operator answer.
+// It runs after the launch's first real model request, not against a constructed response.
+func (l *roleProfileLeg) checkLaunchProfile(c *roleProfileCheck, w *roleProfileClaim) {
+	held := l.listed(w.token)
+	want := l.spec.profile.Word()
+	profile, _ := held["launchProfile"].(string)
+	var generation int64
+	var stored string
+	err := l.run.st.Pool().QueryRow(context.Background(),
+		`select generation, coalesce(role_profile, '') from claim_launches where claim = $1 order by generation desc limit 1`,
+		string(w.token)).Scan(&generation, &stored)
+	if err != nil || profile != want || stored != want {
+		c.failFor(w, "actual launch profile: operator %q, row %d %q (%v); want %s", profile, generation, stored, err, want)
+		return
+	}
+	if w.slug == "root-architect" {
+		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+		var state api.State
+		if status != http.StatusOK || json.Unmarshal(body, &state) != nil || state.Issues[w.issue].Architect == nil ||
+			state.Issues[w.issue].Architect.LaunchProfile != want {
+			c.failFor(w, "the root architect's state answer does not name its actual %s launch (HTTP %d)", want, status)
+			return
+		}
+	}
+	c.note("%s actual launch %d: operator and immutable row name profile %s", w.slug, generation, profile)
 }
 
 // session is the session the daemon lists for token, "" for none.
