@@ -207,8 +207,8 @@ step comes before acceptance); a parent's code fix goes to the parent's own team
 code fix does: back into the parent's pull request with `request_backward_move` while that pull
 request is unmerged, or into a separate pull request of the same team from the default branch once
 it has merged, since a merged change never moves back (the daemon refuses that move), and into a
-new child only when it needs a change in another repository, the one case of this prompt's
-rule for found work.
+new child only when it needs a change in another repository that this tree's token reaches, the
+one case of this prompt's rule for found work.
 A news task can name this child while you hold it in `accepting`: its news starts
 `The approved design of <tree> changed for <issue>, which you hold in accepting:` and names what
 changed in the root's approved design. Read each named section and check at the new version.
