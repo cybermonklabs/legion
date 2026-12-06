@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -125,15 +126,6 @@ func sessionIDs(agents []legionagents.Agent) []string {
 		ids[i] = a.SessionID
 	}
 	return ids
-}
-
-func TestRoleTokenIsTheDaemonsToken(t *testing.T) {
-	if got := legionagents.RoleToken("infra", "INFRA-448", "tester"); got != "legion-infra-infra-448-tester" {
-		t.Fatalf("RoleToken = %q, want legion-infra-infra-448-tester", got)
-	}
-	if got := legionagents.RoleToken("sjawharlegion", "LEGION-7", "architect"); got != "legion-sjawharlegion-legion-7-architect" {
-		t.Fatalf("RoleToken = %q, want legion-sjawharlegion-legion-7-architect", got)
-	}
 }
 
 // One entry written is read back whole by each read: by its session, its role token and its issue,
@@ -501,14 +493,14 @@ func TestAnEntryOfADeploymentRoleIsValidAndListedAfterTheSix(t *testing.T) {
 	}
 
 	project, issue := strings.Repeat("p", 64), strings.Repeat("A", 27)+"-1234"
-	longest := legionagents.RoleToken(project, issue, strings.Repeat("r", 32))
+	longest := legionclaim.RoleToken(project, issue, strings.Repeat("r", 32))
 	if len(longest) != 137 {
 		t.Fatalf("the longest token is %d bytes, want 137", len(longest))
 	}
 	if err := legionagents.ValidateRoleToken(longest); err != nil {
 		t.Fatalf("the token of a 32-byte role: %v", err)
 	}
-	err = legionagents.ValidateRoleToken(legionagents.RoleToken(project, issue, strings.Repeat("r", 33)))
+	err = legionagents.ValidateRoleToken(legionclaim.RoleToken(project, issue, strings.Repeat("r", 33)))
 	if !errors.Is(err, legionagents.ErrInvalid) || !strings.Contains(err.Error(), "role_token is 138 bytes, past 137") {
 		t.Fatalf("the token of a 33-byte role: %v, want role_token is 138 bytes, past 137", err)
 	}
@@ -672,7 +664,7 @@ func (r *registry) listsUnder(t *testing.T, issue, role string, want []string) {
 	if err != nil {
 		t.Fatalf("by issue %s: %v", issue, err)
 	}
-	byRole, err := r.store.ByRoleToken(ctx(t), legionagents.RoleToken("infra", issue, role))
+	byRole, err := r.store.ByRoleToken(ctx(t), legionclaim.RoleToken("infra", issue, role))
 	if err != nil {
 		t.Fatalf("by role token of %s %s: %v", issue, role, err)
 	}
