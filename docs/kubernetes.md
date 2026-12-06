@@ -13127,6 +13127,19 @@ each issue's pod (every role of it alike) and the image probe's.
   Each generation has its own context, cancelled by its stop even during the session connector's build or proof dial.
   A refused start closes its partial resources and remembers the refusal under its request id.
 
+- **A start on an admitted repository** is the only start of an issue's work while its project is closing or private.
+  Every act that starts work for an issue's claim asks first: the supervisor's launch gate, the router's `Spawn` and `Resume`, the launcher start of a role in a running pod, a publish to the role topic of the issue's claim, and the delivery of a pending task.
+  Each asks for its own start, with no cached answer: Dispatch's issue row (its resolved repository) and privacy answer (its `admitted_repositories`), with the daemon's own Dispatch credential, and GitHub's repository read, with the implement App's token.
+  The start runs only when the record names the repository Dispatch resolves the issue to, an admitted entry names that repository, and GitHub's id for the name equals that entry's id.
+  Names are compared without case and through `repository_renames`.
+  GitHub's answer counts only when its `full_name` is the name asked, so the redirect GitHub serves for an old name holds the start.
+  A repository no admitted entry names, an open join, a different id, no resolved repository or a record that names another repository holds the start as `repositoryNotAdmitted`.
+  Any read that fails, GitHub's `503` included, holds it as `repositoryUnread`.
+  A held create or launch is tried again at the next privacy read; a held delivery stays pending; a held publish keeps its outbox row on its backoff at debug level.
+  The daemon logs each hold once per claim with identifiers only: `project`, `issue`, `claim`, `repository`, `reason` and `code`.
+  The controller's claim names no issue and is not held by this rule.
+  After a public read, no start makes these reads.
+
 - **The daemon's project-state read** uses its own Dispatch credential, including under tmux.
   The first read precedes the record database connection.
   It polls every 10 seconds and reads again before a launch when the last read is older than 15 seconds.

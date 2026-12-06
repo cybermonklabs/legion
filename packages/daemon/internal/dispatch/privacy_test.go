@@ -11,15 +11,22 @@ import (
 
 // privacyMalformedAnswers is TestTheDaemonReadsEveryPrivacyFixture's rows beside the captured
 // files: deliberately malformed answers, never captures of Dispatch. An unknown state, a closing
-// state with no closing_since, a missing transition member, an unparsable time and another
-// project's answer are each a failed read, never public.
+// state with no closing_since, a missing transition member, an unparsable time, another
+// project's answer and an admitted repository with no name or no positive id (null, zero or
+// absent) are each a failed read, never public and never an admitted set.
 func privacyMalformedAnswers(t *testing.T) {
+	const private = `{"project":"ACME","state":"private","closing_since":null,"confirmations":[],"public_since":null,"return_confirmations":[],"admitted_repositories":`
 	for _, body := range []string{
 		`null`, `{}`, `{"project":"ACME","state":"unknown"}`,
 		`{"project":"ACME","state":"closing","closing_since":null,"confirmations":[],"public_since":null,"return_confirmations":[]}`,
 		`{"project":"ACME","state":"public","closing_since":null,"confirmations":[],"return_confirmations":[]}`,
 		`{"project":"ACME","state":"public","closing_since":null,"confirmations":[],"public_since":"not a time","return_confirmations":[]}`,
 		`{"project":"OTHER","state":"public","closing_since":null,"confirmations":[],"public_since":null,"return_confirmations":[]}`,
+		private + `[{"repository":"","repository_id":7}]}`,
+		private + `[{"repository":"acme/widgets","repository_id":null}]}`,
+		private + `[{"repository":"acme/widgets","repository_id":0}]}`,
+		private + `[{"repository":"acme/widgets"}]}`,
+		private + `[{"repository":"acme/widgets","repository_id":"7"}]}`,
 	} {
 		t.Run(body, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

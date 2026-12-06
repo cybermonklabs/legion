@@ -231,7 +231,15 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Ro
 	if found.n != 1 {
 		return runtime.WorkspaceWork{}, fmt.Errorf("placement: workspace read found %d Sandboxes of the issue", found.n)
 	}
-	return found.runtimes[0].WorkspaceWork(ctx, issue, role)
+	selected := found.runtimes[0]
+	work, err := selected.WorkspaceWork(ctx, issue, role)
+	if err != nil {
+		// The selected placement's refusal is kept whole; the pod and namespace say which
+		// placement made it, since a role refusal names only the claim.
+		pod, _ := selected.IssuePod(issue)
+		return work, fmt.Errorf("placement: read %s's workspace in pod %s of namespace %s: %w", issue, pod, selected.Namespace(), err)
+	}
+	return work, nil
 }
 func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (runtime.WorkspaceWork, error) {
 	ctx, release, err := r.take(ctx, issue)

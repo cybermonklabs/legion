@@ -1286,12 +1286,14 @@ type Deps struct {
 	// and read as no phase worker, so the start waits in the order of claim.Roles. nil is a daemon
 	// with no workflow, where no role is the phase worker.
 	PhaseRole func(ctx context.Context, issue string) (claim.Role, error)
-	// LaunchHold returns a named hold before every runtime start, written tries and pod grants
-	// alike. A hold runs no Specs, Spawn or Resume and charges no failure. PrivacyRead retries
-	// the held try; nil is a daemon with no project-state gate.
-	LaunchHold func(context.Context) string
-	// TaskHold keeps new work out of a retained pod in the placement its project has left.
-	// The round's own push/update request is exempt. PrivacyRead retries pending deliveries.
+	// LaunchHold returns a named hold before every runtime start of the claim, written tries and
+	// pod grants alike: the project's state and, for an issue's claim, its repository's admission.
+	// A hold runs no Specs, Spawn or Resume and charges no failure. PrivacyRead retries the held
+	// try; nil is a daemon with no project-state gate.
+	LaunchHold func(context.Context, Claim) string
+	// TaskHold keeps new work out of a retained pod in the placement its project has left, and,
+	// for an issue's claim, off a repository its project has not admitted. The round's own
+	// push/update request is exempt. PrivacyRead retries pending deliveries.
 	TaskHold func(context.Context, Claim) string
 	// Secrets is the secrets broker's enrollment routes for the runtime's pods. nil
 	// deploys with no broker: no identity is kept, and nothing is enrolled or revoked.
@@ -4352,7 +4354,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		// A pod grant can arrive minutes after the written try's checks. Neither branch, nor
 		// the controller's launch, may bypass this final hold before Specs and the runtime.
 		if m.deps.LaunchHold != nil {
-			if reason := m.deps.LaunchHold(starting); reason != "" {
+			if reason := m.deps.LaunchHold(starting, m.claim); reason != "" {
 				m.podStartFailed(hold)
 				m.stopLetGo(starting, "the project's privacy gate to open")
 				waiting := m.heldTryWake(l, "")

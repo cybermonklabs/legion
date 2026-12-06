@@ -606,6 +606,7 @@ func configureProber(opts Options) (*Runtime, error) {
 	r.launchers = newLaunchers(opts.LeakCheckSetting, opts.LeakCheck, opts.KeptPodStart, opts.MemoryGuardKilled,
 		opts.ControllerMemoryGuardKilled, opts.VolumeReported, r.log)
 	r.launchers.startReady = r.startReadiness
+	r.launchers.admitStart = r.admitsRepository
 	// Last, after the logger a failed encoding is reported through: every input is settled above
 	// and none is written again, so each kind's shape in each sandbox is encoded here and only
 	// read afterwards.

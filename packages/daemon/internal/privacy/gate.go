@@ -39,6 +39,9 @@ const (
 	StoreFencePending           Reason = "storeFencePending"
 	ReturnPending               Reason = "returnPending"
 	OutputHeld                  Reason = "outputHeld"
+	// RepositoryNotAdmitted and RepositoryUnread hold one start of an issue (AdmitsRepository).
+	RepositoryNotAdmitted Reason = "repositoryNotAdmitted"
+	RepositoryUnread      Reason = "repositoryUnread"
 )
 
 // Read retains the last answer and the time and error of the last attempt. An error keeps the
@@ -77,6 +80,10 @@ type Gate struct {
 	private         bool
 	oldServerLogged bool
 	outputHeld      bool
+	// repositories is the start rule's reads (SetRepositoryReads), and repositoryHolds the hold
+	// each held claim's line last named (noteAdmission).
+	repositories    RepositoryReads
+	repositoryHolds map[string]string
 }
 
 func New(project string, reader Reader, o Options) *Gate {

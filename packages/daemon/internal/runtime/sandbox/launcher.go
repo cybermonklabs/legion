@@ -57,6 +57,10 @@ type launchers struct {
 	// closed session (TestALaunchWhoseLauncherReconnectsBeforeItsStartIsWrittenFailsAndTheNextTryStarts).
 	beforeStart func(ctx context.Context, token claim.Token)
 	startReady  func(shimwire.LauncherStart) error
+	// admitStart is the privacy gate's start rule for a role's start in a pod of an issue
+	// (Runtime.admitsRepository), asked before each LauncherStart of such a pod is sent. A
+	// launchers built without it asks nothing; a pod of no issue, the controller's, asks nothing.
+	admitStart func(ctx context.Context, issue string, token claim.Token) error
 	// keptStart is a role's start in a pod of a Sandbox that owns the issue's kept volume, which
 	// records the pod with that volume (Options.KeptPodStart). A launchers built without it records
 	// no pod.
@@ -528,6 +532,14 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 	// the checker its environment names.
 	if d.beforeStart != nil {
 		d.beforeStart(ctx, token)
+	}
+	// While the project is closing or private, a role starts in an issue's pod only on a repository
+	// the project admitted, read for this start: a hold sends no LauncherStart, so no child of the
+	// generation can be running, as after the launcher's own refusal.
+	if d.admitStart != nil && session.issue != "" {
+		if err := d.admitStart(ctx, session.issue, token); err != nil {
+			return startRefusal{token: token, generation: command.Generation, reason: err.Error()}
+		}
 	}
 	if d.startReady != nil {
 		if err := d.startReady(command); err != nil {

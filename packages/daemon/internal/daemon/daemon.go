@@ -747,6 +747,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.identity = workflow.identity
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
+		// The start rule of a closing or private project (privacy.Gate.AdmitsRepository) reads the
+		// issue, the record's repository and GitHub's id with the workflow's own clients, before any
+		// start can ask it: supervision, the runtime and the outbox are built after this.
+		if plan.privacy != nil {
+			plan.privacy.SetRepositoryReads(admissionReads(workflow.dispatch, workflow.tokens, workflow.githubAPI, workflow.repositories, workflow.issueRepository, log))
+		}
 		// The repository the record holds for an issue, which the update-round sweep reads a pod
 		// built from the repository the issue has left by (supervision.repositoryDrift) and the
 		// idle rule's repository hold reads through it (supervision.podRepositoryDrifted). It is
@@ -2794,7 +2800,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		pauses.supervisor = sup
 	}
 	if p.privacy != nil {
-		sup.deps.LaunchHold = func(ctx context.Context) string { return string(p.privacy.LaunchHold(ctx)) }
+		sup.deps.LaunchHold = privacyLaunchHold(p.privacy)
 		sup.deps.TaskHold = privacyTaskHold(p.privacy, cfg)
 	}
 	stopping, beginStop := context.WithCancel(context.Background())

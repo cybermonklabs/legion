@@ -19,12 +19,20 @@ func TestTheDaemonReadsEveryPrivacyFixture(t *testing.T) {
 	// The rows beside the files run first, so they decide even while a capture is missing.
 	t.Run("besideTheFiles/malformedAnswer", privacyMalformedAnswers)
 	t.Run("besideTheFiles/refusal", privacyRefusalsBesideTheFiles)
+	// admitted is each file's admitted_repositories as Dispatch wrote it: a closing or private
+	// answer's every entry with its id, a name standing twice after a reuse, and none (nil, the key
+	// absent) for a public answer. Joins are no admission, so no join's repository is listed.
+	privacyFixture := AdmittedRepository{Repository: "example/privacy-fixture", RepositoryID: 2375513209798212}
+	withReuse := []AdmittedRepository{privacyFixture,
+		{Repository: "example/reused-fixture", RepositoryID: 810201}, {Repository: "example/reused-fixture", RepositoryID: 810202}}
 	expected := map[string]struct {
 		state                 PrivacyState
 		failed, returned, old bool
+		admitted              []AdmittedRepository
 	}{
-		"public.json": {state: PrivacyPublic}, "closing.json": {state: PrivacyClosing}, "private.json": {state: PrivacyPrivate},
-		"closing-with-joins.json": {state: PrivacyClosing},
+		"public.json": {state: PrivacyPublic}, "closing.json": {state: PrivacyClosing, admitted: []AdmittedRepository{privacyFixture}},
+		"private.json":            {state: PrivacyPrivate, admitted: withReuse},
+		"closing-with-joins.json": {state: PrivacyClosing, admitted: withReuse},
 		"returned.json":           {state: PrivacyPublic, returned: true}, "no-route.json": {state: PrivacyPublic, old: true},
 		"hidden.json": {failed: true}, "missing.json": {failed: true}, "unavailable.json": {failed: true},
 	}
@@ -94,6 +102,9 @@ func TestTheDaemonReadsEveryPrivacyFixture(t *testing.T) {
 			}
 			if want.returned && (got.PublicSince == nil || len(got.ReturnConfirmations) == 0) {
 				t.Fatalf("returned answer lost public_since or return confirmations: %+v", got)
+			}
+			if !reflect.DeepEqual(got.AdmittedRepositories, want.admitted) {
+				t.Fatalf("admitted repositories = %#v, want %#v", got.AdmittedRepositories, want.admitted)
 			}
 		})
 	}
