@@ -1,7 +1,12 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { CONTROL, type ControlName } from "../web/src/components/control-names";
-import { clickWithRendererDiagnosis, expandedState, setExpanded, settledState } from "./settled";
+import {
+  clickExpandedControl,
+  clickWithRendererDiagnosis,
+  setExpanded,
+  settledState,
+} from "./settled";
 
 /**
  * One of the shared controls, found by the `data-control` value it writes
@@ -53,7 +58,7 @@ async function buttonOrMoreItem(bar: Locator, button: Locator, item: Locator): P
   // The wait above saw the button or More, and the bar takes its layout from its own width
   // before it first paints, so whether the button is drawn is settled by the time either shows.
   if ((await button.count()) > 0) return button;
-  if ((await expandedState("the bar's More", more)) === "shut") await more.click();
+  await setExpanded("the bar's More", more, "open");
   return item;
 }
 
@@ -109,8 +114,7 @@ export async function shutMore(within: Locator | Page): Promise<void> {
     ["not open", bar.filter({ hasNot: control(page, CONTROL.moreMenu).and(expanded) })],
   ]);
   if (shown === "not open") return;
-  await more.click();
-  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await clickExpandedControl("the bar's More", more, "shut");
 }
 
 /**
@@ -146,7 +150,7 @@ export async function shutDisplayMenu(page: Page, within: Locator | Page = page)
     ["open", trigger.and(page.locator('[aria-expanded="true"]'))],
     ["shut", page.locator("body").filter({ hasNot: menu })],
   ]);
-  if (after === "open") await trigger.click();
+  if (after === "open") await clickWithRendererDiagnosis("the View menu", trigger);
   await expect(menu).toHaveCount(0);
   await shutMore(within);
 }

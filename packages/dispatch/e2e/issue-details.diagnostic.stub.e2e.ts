@@ -1,4 +1,5 @@
-/** Exercises the Details helper's click diagnosis in a browser. Each row writes its own control
+/** @stack stub
+ *  Exercises the Details helper's click diagnosis in a browser. Each row writes its own control
  *  with `page.setContent`, so it needs no recording, server response or seed; it tests normal
  *  opening, an unresponsive renderer, and delayed or completed clicks that leave Details shut. */
 import { errors, expect, type Page } from "@playwright/test";
