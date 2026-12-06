@@ -8,7 +8,8 @@
 // much of that time went to the database, to waits for a pooled connection and to reads of the
 // listener's session list (Timing). The Host is how an operator sees which of the server's
 // addresses each caller still uses before one is retired. A request refused before any route read
-// it writes the same line (Refused).
+// it writes the same line (Refused). An issue read's line also names where its backlink count
+// came from: the count kept in the background, the live statement, or neither (NoteCountSource).
 //
 // A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
 // query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
@@ -105,7 +106,8 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards optional request facts and the caller, which other goroutines can note or read.
+	// mu guards optional request facts (the search and cut fields, countSource and the
+	// conversation writes) and the caller, which other goroutines can note or read (Caller).
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -117,6 +119,9 @@ type recorder struct {
 	searchKey      string
 	searchShape    string
 	searchFallback string
+	// countSource is where an issue read's backlink count came from (NoteCountSource), empty on
+	// every other request.
+	countSource string
 
 	// These identify successful conversation writes, never request body fields.
 	uploadArtifactID      string
@@ -438,6 +443,30 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	rec.mu.Unlock()
 }
 
+// The sources of an issue read's backlink count its line names (NoteCountSource).
+const (
+	// CountSourceStored is a count the read answered from the counts kept in the background.
+	CountSourceStored = "stored"
+	// CountSourceLive is a read that sent the live statement of the issue's count.
+	CountSourceLive = "live"
+	// CountSourceNone is a read that sent neither: it answers no count, or a null one.
+	CountSourceNone = "none"
+)
+
+// NoteCountSource records on an issue read's line where its backlink count came from, one of the
+// CountSource values, which the line names as count_source: so an operator can tell a read
+// answered from the stored count from one that paid for the live statement, and from one that
+// answered none. The read calls it once it knows; a later call replaces the earlier.
+func NoteCountSource(ctx context.Context, source string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.countSource = source
+	rec.mu.Unlock()
+}
+
 // CutSource is where the cut of a past-time request came from. Zero means no cut.
 type CutSource uint8
 
@@ -532,7 +561,7 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
-	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
+	searchKey, searchShape, searchFallback, countSource := rec.searchKey, rec.searchShape, rec.searchFallback, rec.countSource
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
 	directMessageID, liveViewMessage := rec.directMessageID, rec.liveViewMessage
 	cut := rec.cut
@@ -583,6 +612,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if searchFallback != "" {
 		attrs = append(attrs, "search_fallback", searchFallback)
+	}
+	if countSource != "" {
+		attrs = append(attrs, "count_source", countSource)
 	}
 	if word := cut.word(); word != "" {
 		attrs = append(attrs, "cut", word)

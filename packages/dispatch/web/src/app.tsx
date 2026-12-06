@@ -14,6 +14,7 @@ import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-r
 
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
+import { issuePageCountForm } from "./api/issue-cache";
 import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
@@ -38,6 +39,7 @@ import { InboxDrawer } from "./features/inbox/InboxDrawer";
 import { buildInboxPath } from "./features/inbox/inbox-route";
 import { useInboxCount } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
+import { type IssuePageRead, IssuePageReadContext } from "./features/issue/issue-page-read";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { IconRail } from "./features/issue-page/IconRail";
@@ -627,9 +629,19 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // disagree, which is every width from 768 to 959 px at a 20 px default font. Every other page,
   // and every other reader's issue page, keeps the shell below exactly as it was.
   const [issuePageChoice] = useIssuePageChoice();
-  const issueFrame =
-    issuePageChoice === "outline" &&
-    parseIssuePath(location.pathname, location.search) !== undefined;
+  const newIssuePage = issuePageChoice === "outline";
+  const issueRoute = parseIssuePath(location.pathname, location.search);
+  const marginIssueKey = unknownToShell(location.pathname, newIssuePage)
+    ? undefined
+    : issueRoute?.key;
+  const marginIssuePageRead = useMemo<IssuePageRead | undefined>(
+    () =>
+      marginIssueKey === undefined
+        ? undefined
+        : { form: issuePageCountForm(newIssuePage), key: marginIssueKey },
+    [marginIssueKey, newIssuePage]
+  );
+  const issueFrame = newIssuePage && issueRoute !== undefined;
   const railFits = useMediaQuery(MD_VIEWPORT_QUERY);
   const iconRailShown = issueFrame && railFits;
   // Whether Details is open, held for the issue it was opened on: every load opens it closed, and
@@ -1300,12 +1312,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           />
         </main>
         <ErrorBoundary region="the margin" resetKey={location.pathname}>
-          <MarginColumn
-            collapsed={marginHidden}
-            onCollapsedChange={setMarginHidden}
-            onWidthChange={setMarginWidth}
-            width={marginWidth}
-          />
+          <IssuePageReadContext.Provider value={marginIssuePageRead}>
+            <MarginColumn
+              collapsed={marginHidden}
+              onCollapsedChange={setMarginHidden}
+              onWidthChange={setMarginWidth}
+              width={marginWidth}
+            />
+          </IssuePageReadContext.Provider>
         </ErrorBoundary>
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
         <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />

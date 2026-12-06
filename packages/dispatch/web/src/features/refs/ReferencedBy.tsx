@@ -108,10 +108,9 @@ export function drawsEdge(edge: GraphEdge): boolean {
 /** The edges a list of what references `reference` shows of a read's `edges`: those it draws
  *  (`drawsEdge`), and with `page` none whose citing item - the node, or the ask, comment or
  *  message a block of one belongs to (`blockItem`) - is an ask, comment or message of the issue
- *  `reference` names, since the new page's outline is that issue's conversation. One function, so
- *  a control that counts the list counts the rows the list shows. Undefined while there is no
- *  read. */
-export function listedEdges<E extends GraphEdge>(
+ *  `reference` names, since the new page's outline is that issue's conversation. Undefined while
+ *  there is no read. */
+function listedEdges<E extends GraphEdge>(
   edges: readonly E[] | null | undefined,
   reference: string,
   page: boolean
@@ -503,6 +502,10 @@ export function ReferencedBy({
         <h3 className={`text-sm font-semibold ${tokens.heading}`}>
           Referenced by{edges === undefined ? "" : ` (${edges.length})`}
         </h3>
+      ) : page && edges !== undefined && edges.length > 0 ? (
+        <p className={`text-xs tabular-nums ${tokens.line}`} data-testid="referenced-by-list-count">
+          {edges.length === 1 ? "1 reference listed" : `${edges.length} references listed`}
+        </p>
       ) : null}
       {query.isPending && !failed ? (
         <p className={`text-sm ${tokens.line}`}>Loading references…</p>

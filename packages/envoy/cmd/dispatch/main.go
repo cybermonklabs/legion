@@ -329,6 +329,16 @@ type bootConfig struct {
 	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
 	// the test hooks, sets it.
 	ArchitectureImportAtStart bool
+	// BacklinkWorkerOff runs no mark loop, no fill and no sweep of the issue's backlink count in
+	// this process: it takes no mark and stores no count, and its reads answer what other processes
+	// stored. Only DISPATCH_TEST_BACKLINK_WORKER=0, under the test hooks, sets it
+	// (backlinkWorkerOff).
+	BacklinkWorkerOff bool
+	// BacklinkHoldIssues is the issue keys this process's backlink count leaves uncounted, by its
+	// fill, its mark loop and its sweep alike, from its start until DELETE
+	// /api/v1/_test/backlink-hold (a browser case of a page whose issue the fill has not reached).
+	// Only DISPATCH_TEST_BACKLINK_HOLD_ISSUES, under the test hooks, sets it (backlinkHoldIssues).
+	BacklinkHoldIssues []string
 	// OIDCIssuer and OIDCAudience configure verification of projected
 	// service-account tokens. Both set or neither; empty means no verifier.
 	OIDCIssuer   string
@@ -888,7 +898,8 @@ func main() {
 	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
 	// the probe answers from the moment the server does, and a process with no bus simply leaves
 	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
-	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
+	// an earlier event to it (api.Deps.Metrics), the outbox those of its fallback copies, and the
+	// backlink count's report the age of its oldest mark (refs.NewBacklinkReporter).
 	met := metrics.New()
 	built.Metrics = met
 	if brokerTokens != nil {
@@ -903,7 +914,7 @@ func main() {
 	// whose loops would each run everywhere, so it ends here.
 	//
 	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the eight timers of the last shape:
+	// where GitHub gives them nothing to wake on, and the timers of the last shape:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener below says their work may have changed, or when a due time their last
 	//     pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the reference
@@ -922,7 +933,17 @@ func main() {
 	//     serialises two processes woken by one commit, the first pass on a database included
 	//     (api/suggestion_outcomes.go). The keyed writes' own sweep - the Idempotency-Keys past
 	//     their window, and the deliveries a process that died left owed - keeps a timer of its
-	//     own below, because no wake announces either: a death commits nothing.
+	//     own below, because no wake announces either: a death commits nothing. The backlink
+	//     count's mark loop (refs.RunBacklinkMarks, on refs.BacklinkMarksChannel, which every write
+	//     the issue's count reads notifies at its commit) is woken the same way; after a pass that
+	//     skipped an issue another worker's claim held, and only then, it is woken too by a count's
+	//     commit, which let a claim go: a notice on refs.BacklinkCountsChannel, which a count that
+	//     stored a changed part set, in any process, sends at its commit
+	//     (refs.BacklinkIdentity.CountCommitted), or the end of a round of this process's fill that
+	//     counted an issue. It is woken as well when the identity timer below registers a
+	//     definition the process did not hold, and passes every 5 s besides
+	//     (refs.BacklinkFallbackTick), which bounds what a wake lost any other way costs, a claim
+	//     whose holder's commit sent no signal among them.
 	//   - boot passes, which run once at start: the embedding coverage pass (embedqueue.Run starts
 	//     it, and repeats its identity steps and its record of issues' inputs every 10 minutes for
 	//     as long as the process runs), the task progress reconciliation (retrying, briefly,
@@ -952,16 +973,29 @@ func main() {
 	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
 	//     minute, which joinRegistry starts below), the keyed writes' maintenance sweep
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
-	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
-	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
-	//     first pass of a display parser version runs until every stored text has a tree at it),
-	//     each recording its passes in duty_passes like the timers above; each tick sends its
-	//     statements whether or not anything is owed. The search items worker
-	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full) is the
-	//     eighth, and the one not leased: it runs in every process and records no pass, because
-	//     each of its batches takes the one transaction-scoped advisory lock the search items
-	//     fill's batches take too, so two processes' workers and the fill write search_items one
-	//     batch at a time.
+	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS),
+	//     the display tree fill (texttreefill.Run, every hour from a tick at start, whose first
+	//     pass of a display parser version runs until every stored text has a tree at it) and the
+	//     backlink count's sweep (refs.RunBacklinkSweep, lease backlink-count-sweep, once a day
+	//     from a tick at start, which compares every stored count with a count made now and marks
+	//     each issue whose count differs), each recording its passes in duty_passes like the
+	//     timers above; each tick sends its statements whether or not anything is owed. Four more
+	//     poll without a lease, apart from duty_passes: the search items worker
+	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full), which runs
+	//     in every process and records no pass, because each of its batches takes the one
+	//     transaction-scoped advisory lock the search items fill's batches take too, so two
+	//     processes' workers and the fill write search_items one batch at a time; the backlink
+	//     count's identity timer (refs.RunBacklinkIdentity, every second), which reads the catalog
+	//     the count's statement reads in one statement and registers the build's definition again
+	//     when it moved, since no notification announces a migration another process committed;
+	//     the backlink count's fill (refs.RunBacklinkFill), which counts every issue the definition
+	//     holds no count of, starts at once when the identity timer registers a definition the
+	//     process did not hold (each registration signals the fill and the mark loop in this
+	//     process), and otherwise reads every 5 s (refs.BacklinkFallbackTick) whether the
+	//     process's definition, which the identity timer may change, has a fill to run; and the
+	//     backlink count's report (refs.RunBacklinkReport, every minute), which records the age of
+	//     the definition's oldest mark as a row, a gauge and a line, and refreshes the
+	//     definition's seen_at.
 	//
 	// The shared listener is one pglisten.Hub per process, on one held connection of the store's
 	// listener pool, carrying every woken loop's channel and the document rooms' room-sync
@@ -988,8 +1022,11 @@ func main() {
 	//     embedding queue (embedqueue, `for update skip locked`), the task progress
 	//     reconciliation (`for no key update ... skip locked`), the delivery intakes (each
 	//     delivers from its durable only while it holds that durable's duty.Hold, which
-	//     delivery.StartIntakes takes) and the Legion state intake (likewise under its own
-	//     durable's hold, legion.StartIntake).
+	//     delivery.StartIntakes takes), the Legion state intake (likewise under its own
+	//     durable's hold, legion.StartIntake) and the backlink count's mark loop and fill (each
+	//     raw mark the mark loop takes `for update skip locked`, and each issue either counts by
+	//     its row of backlink_count_claims, `for update skip locked`, which the workers of every
+	//     definition share).
 	//   - per-process by design, because each serves this process's own connections or memory:
 	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
 	//     purpose), the event stream relay, the document rooms' timers, the document compaction
@@ -1000,9 +1037,13 @@ func main() {
 	//     a wake of this process's own, so it has to run in every process), the room sync
 	//     registered on it (it serves the rooms resident in this process: it catches them up with
 	//     the other processes' writes and answers their room queries), the document sockets'
-	//     schema re-check (it closes this process's own sockets) and the GitHub rate reading
+	//     schema re-check (it closes this process's own sockets), the GitHub rate reading
 	//     (runRateReading: the own calls it reports are this process's, and its lines name the
-	//     process).
+	//     process), the backlink count's identity timer (it keeps this process's own definition,
+	//     which its worker counts and its reads answer under; each registration is an upsert under
+	//     the advisory lock collection takes) and the backlink count's report (each process reports
+	//     its own queue and its own sight of its definition, so two pods write two lines a minute,
+	//     which the queue-age alert reads as two samples).
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
 	//     the drain of the delivery change log's outbox (two drains take turns on the change
 	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings and
@@ -1078,6 +1119,9 @@ func main() {
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	textTreeFillLeases := reserve("text tree fill")
+	// The backlink count's daily sweep (refs.RunBacklinkSweep): a leased loop like the rest, which
+	// holds its connection for the whole of a sweep, hours on production's data.
+	backlinkSweepLeases := reserve("backlink count sweep")
 	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, below): it
 	// takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is reserved here so that this
 	// process's count is the same with the setting off.
@@ -1148,6 +1192,11 @@ func main() {
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule
+	// The issue's backlink count kept in the background: the process's count definition, built
+	// here so the API's issue read answers the stored counts of it (api.Deps.BacklinkCounts), and
+	// registered below, before the process serves.
+	backlinks := refs.NewBacklinkIdentity(database.Pool, documentService.ProcessID(), nil)
+	built.BacklinkCounts = backlinks
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {
 		slog.Error("dispatch: build app context", "error", err)
@@ -1281,6 +1330,19 @@ func main() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	// The backlink count's mark loop's wakes (refs.RunBacklinkMarks): each write the count reads
+	// notifies refs.BacklinkMarksChannel at its commit, and the hub signals that wake after each
+	// LISTEN too; and each count that stored a changed part set, in any process, notifies
+	// refs.BacklinkCountsChannel at its commit, which let its issue's claim go, so its handler
+	// wakes a mark loop whose last pass skipped an issue a claim held
+	// (refs.BacklinkIdentity.CountCommitted, which only signals and so never blocks the hub). A
+	// process the test hooks run with no mark loop (DISPATCH_TEST_BACKLINK_WORKER=0) LISTENs on
+	// neither channel.
+	var backlinkMarksWake <-chan struct{}
+	if !boot.BacklinkWorkerOff {
+		backlinkMarksWake = listenerHub.Wake(refs.BacklinkMarksChannel)
+		listenerHub.Handle(refs.BacklinkCountsChannel, func(string) { backlinks.CountCommitted() })
+	}
 
 	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
 	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
@@ -1756,15 +1818,81 @@ func main() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
-	// exitAfterIntakes ends a process that started its intakes, its keyword fill and its counts
-	// loop and will not serve: it cancels ctx, waits for all three to stop, which releases the
-	// intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run on an
-	// os.Exit, so every exit here goes through this.
+	// The issue's backlink count kept in the background (refs, backlink_worker.go). The process
+	// registers its count definition here, before it serves, so its reads answer stored counts of
+	// it from its first request (refs.BacklinkIdentity.Refresh, on backlinks, the identity the API
+	// reads, built beside the app context above); a registration that fails is
+	// logged, the process serves with no definition, whose reads answer no stored count, and the
+	// identity timer registers it at its next tick. The timer (refs.RunBacklinkIdentity) reads the
+	// catalog the count's statement reads every second and registers the build's definition over
+	// it when a migration, any process's, moved it, or when its row is gone; each registration of
+	// a definition the process did not hold wakes the mark loop and the fill at once. The mark loop
+	// (refs.RunBacklinkMarks) takes the marks every write of what the count reads leaves and counts
+	// each issue they name again, and the fill (refs.RunBacklinkFill) counts every issue the
+	// definition holds no count of, the most linked first; both count under the process's
+	// definition as they find it at each pass. After a pass that skipped an issue another worker's
+	// claim held, the mark loop passes again at the next count's commit, which let a claim go: a
+	// notice on refs.BacklinkCountsChannel (backlinks.CountCommitted, wired on the hub above) or
+	// the end of a round of the fill that counted an issue. The report (refs.RunBacklinkReport)
+	// records the age of that definition's oldest mark once a minute and refreshes its seen_at.
+	// None of these takes a lease: each issue's count takes that issue's claim row, which every
+	// process's worker shares, so two processes' workers never count one issue at once, and each
+	// raw mark is taken by one worker of a definition; each process reports its own queue. The
+	// daily sweep (refs.RunBacklinkSweep) does take one, the lease
+	// backlink-count-sweep on its own lease-pool connection, since one sweep a day across the
+	// processes is the work: from a tick at start and once in each day after it, recorded in
+	// duty_passes, it compares every stored count with a count made now, each issue under its
+	// claim, and marks each issue whose count differs for the mark loop to count again. They start
+	// with the process, before it serves, since a count waits on no request and no request on a
+	// count, and every way out from here waits for them (waitBacklinks) before the pool closes: once
+	// ctx is cancelled each returns, rolling back the pass in flight, whose marks stay for the next
+	// worker. DISPATCH_TEST_BACKLINK_WORKER=0, under DISPATCH_TEST_HOOKS=1, runs no mark loop, no
+	// fill and no sweep in this process, which still registers and reports its definition, and
+	// still reserves the sweep's lease connection, as every configuration does;
+	// DISPATCH_TEST_BACKLINK_HOLD_ISSUES keeps the issues it names from the three from the start
+	// until DELETE /api/v1/_test/backlink-hold.
+	if len(boot.BacklinkHoldIssues) > 0 {
+		refs.HoldBacklinkIssues(boot.BacklinkHoldIssues)
+		slog.Info("dispatch: the backlink count holds issues from being counted in this process",
+			"setting", "DISPATCH_TEST_BACKLINK_HOLD_ISSUES", "issues", strings.Join(boot.BacklinkHoldIssues, ","))
+	}
+	if err := backlinks.Refresh(ctx); err != nil {
+		slog.Error("dispatch: register the backlink count definition", "process", documentService.ProcessID(), "error", err)
+	}
+	var backlinkLoops sync.WaitGroup
+	backlinkLoops.Go(func() {
+		ticker := time.NewTicker(refs.BacklinkIdentityTick)
+		defer ticker.Stop()
+		refs.RunBacklinkIdentity(ctx, backlinks, ticker.C)
+	})
+	// The report runs whether or not the worker does, since a definition whose process is alive
+	// must not be retired. The queue-age alert reads its line through a log-based metric, word for
+	// word, so its logger is the server's text handler on stderr, whatever the default logger is;
+	// its gauge is on /metrics (met).
+	backlinkReporter := refs.NewBacklinkReporter(backlinks, met, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	backlinkLoops.Go(func() {
+		ticker := time.NewTicker(refs.BacklinkReportTick)
+		defer ticker.Stop()
+		refs.RunBacklinkReport(ctx, backlinkReporter, ticker.C)
+	})
+	if boot.BacklinkWorkerOff {
+		slog.Info("dispatch: the backlink count's mark loop, fill and sweep are off in this process", "setting", "DISPATCH_TEST_BACKLINK_WORKER", "value", "0")
+	} else {
+		backlinkLoops.Go(func() { refs.RunBacklinkMarks(ctx, backlinks, backlinkMarksWake) })
+		backlinkLoops.Go(func() { refs.RunBacklinkFill(ctx, backlinks) })
+		backlinkLoops.Go(func() { refs.RunBacklinkSweep(ctx, backlinks, backlinkSweepLeases) })
+	}
+	waitBacklinks := backlinkLoops.Wait
+	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
+	// and its backlink count's loops and will not serve: it cancels ctx, waits for all four to stop,
+	// which releases the intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does
+	// not run on an os.Exit, so every exit here goes through this.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
+		waitBacklinks()
 		os.Exit(1)
 	}
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
@@ -1857,6 +1985,7 @@ func main() {
 			waitIntakes()
 			waitFill()
 			waitCounts()
+			waitBacklinks()
 			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 			return
 		}
@@ -1877,13 +2006,14 @@ func main() {
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
-	// its hold is released before the pool closes, and so is the coverage counts loop, whose
-	// statement in flight rolls back through the pool.
+	// its hold is released before the pool closes, and so are the coverage counts loop and the
+	// backlink count's loops, whose statements in flight roll back through the pool.
 	waitBackground := func() {
 		background.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
+		waitBacklinks()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	exitDeadline, err = serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
@@ -2274,6 +2404,12 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
 		}
+	}
+	if boot.BacklinkWorkerOff, err = backlinkWorkerOff(env, boot.TestHooksEnabled); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.BacklinkHoldIssues, err = backlinkHoldIssues(env, boot.TestHooksEnabled); err != nil {
+		return bootConfig{}, err
 	}
 	switch rule := env.get("DISPATCH_PARENT_STATUS_RULE"); rule {
 	case "", "off":
@@ -3501,6 +3637,49 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 	}
 	*target = value
 	return nil
+}
+
+// backlinkWorkerOff reads DISPATCH_TEST_BACKLINK_WORKER: `0` runs no mark loop, no fill and no
+// sweep of the issue's backlink count in this process, `1` or unset runs them, as a deployment
+// does. The setting is refused without DISPATCH_TEST_HOOKS=1, and so is any other value, since a
+// value meant as an off in another spelling would leave the loops running under a test that reads
+// a process without them.
+func backlinkWorkerOff(env settingValues, testHooksEnabled bool) (bool, error) {
+	const name = "DISPATCH_TEST_BACKLINK_WORKER"
+	switch raw := strings.TrimSpace(env.get(name)); {
+	case raw == "":
+		return false, nil
+	case !testHooksEnabled:
+		return false, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	case raw == "0":
+		return true, nil
+	case raw == "1":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected 0 or 1)", name, raw)
+	}
+}
+
+// backlinkHoldIssues reads DISPATCH_TEST_BACKLINK_HOLD_ISSUES: the issue keys, separated by
+// commas, that this process's backlink count leaves uncounted from its start until DELETE
+// /api/v1/_test/backlink-hold; unset holds none, as a deployment does. The setting is refused
+// without DISPATCH_TEST_HOOKS=1, and so is a list with an empty entry, which names no issue.
+func backlinkHoldIssues(env settingValues, testHooksEnabled bool) ([]string, error) {
+	const name = "DISPATCH_TEST_BACKLINK_HOLD_ISSUES"
+	raw := strings.TrimSpace(env.get(name))
+	switch {
+	case raw == "":
+		return nil, nil
+	case !testHooksEnabled:
+		return nil, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	keys := strings.Split(raw, ",")
+	for i, key := range keys {
+		if keys[i] = strings.TrimSpace(key); keys[i] == "" {
+			return nil, fmt.Errorf("%s=%q (expected issue keys separated by commas)", name, raw)
+		}
+	}
+	return keys, nil
 }
 
 // roleHolderWindows are the session windows Dispatch judges a role route's holder by, read

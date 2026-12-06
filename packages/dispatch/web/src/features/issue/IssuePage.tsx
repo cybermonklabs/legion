@@ -51,6 +51,7 @@ import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
+import { IssuePageReadProvider } from "./issue-page-read";
 import { issuePriority } from "./issue-priority";
 import { PRIORITY_TRIGGER_SELECTOR } from "./PriorityControl";
 import { stateForIssue } from "./pins";
@@ -76,7 +77,11 @@ export function IssuePage(): ReactNode {
   // key={route.key}: switching to a different issue remounts IssueDetail
   // fresh (discarding any unsaved local drafts); switching tabs within the
   // same issue keeps route.key unchanged, so it only re-renders.
-  return <IssueDetail key={route.key} route={route} />;
+  return (
+    <IssuePageReadProvider form="stored_or_live" issueKey={route.key} key={route.key}>
+      <IssueDetail route={route} />
+    </IssuePageReadProvider>
+  );
 }
 
 const itemNoun: Record<ItemRoute["kind"], string> = {

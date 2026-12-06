@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/restore-dispatch-dump.test.sh
 #
-# Proves what restore-dispatch-dump.sh does with a password, with no real Postgres: fakes `psql`
-# and `pg_restore` on PATH record each call's arguments and the PGPASSWORD it was given, and
-# answer success. It asserts, one PASS line each: that the DATABASE_URL line it prints for an
-# operator's DISPATCH_ADMIN_URL leaves that URL's password out; that the password reaches psql and
-# pg_restore in PGPASSWORD alone, in no argument; that with no DISPATCH_ADMIN_URL the printed line
-# keeps the default's fixed dev password `dispatch`, which a reader pastes; and that a
-# DISPATCH_ADMIN_URL naming another database is refused with exit 2 and a message that prints no
-# password.
+# Proves what restore-dispatch-dump.sh does with a password, and that it ends by marking every
+# issue's backlink count, with no real Postgres: fakes `psql` and `pg_restore` on PATH record each
+# call's arguments and the PGPASSWORD it was given, and answer success, but the fake psql fails the
+# mark's call where RESTORE_TEST_FAIL_MARK=1. It asserts, one PASS line each: that the DATABASE_URL
+# line it prints for an operator's DISPATCH_ADMIN_URL leaves that URL's password out; that its
+# calls are the drop and create, the pg_restore, then exactly the mark of every issue on the copy's
+# URL, in that order; that the password reaches psql and pg_restore in PGPASSWORD alone, in no
+# argument; that a mark that fails fails the script, which prints no DATABASE_URL; that with no
+# DISPATCH_ADMIN_URL the printed line keeps the default's fixed dev password `dispatch`, which a
+# reader pastes; and that a DISPATCH_ADMIN_URL naming another database is refused with exit 2 and a
+# message that prints no password.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -27,7 +30,9 @@ mkdir -p "$fake_bin_dir"
 : >"$dump"
 
 # --- Fake psql and pg_restore: each records its arguments to RESTORE_TEST_CALLS and the
-# PGPASSWORD it was given to RESTORE_TEST_PASSWORDS, one line per call, and succeeds. ---
+# PGPASSWORD it was given to RESTORE_TEST_PASSWORDS, one line per call, and succeeds, but psql
+# fails the call that marks every issue where RESTORE_TEST_FAIL_MARK=1, as a mark refused by the
+# server fails under ON_ERROR_STOP. ---
 for tool in psql pg_restore; do
   cat >"${fake_bin_dir}/${tool}" <<'EOF'
 #!/usr/bin/env bash
@@ -37,6 +42,10 @@ if [[ -n "${PGPASSWORD+set}" ]]; then
 else
   printf 'PGPASSWORD unset\n'
 fi >>"${RESTORE_TEST_PASSWORDS:?}"
+if [[ "${0##*/}" == psql && "${RESTORE_TEST_FAIL_MARK:-}" == 1 && "$*" == *backlink_mark_every_issue* ]]; then
+  echo 'psql:<command-line>:1: ERROR:  the fake psql fails the mark' >&2
+  exit 3
+fi
 EOF
   chmod +x "${fake_bin_dir}/${tool}"
 done
@@ -69,13 +78,32 @@ if [[ "$status" -ne 0 || "$(<"$out")" != 'DATABASE_URL=postgres://operator@db.te
 fi
 printf 'PASS: for an operator'"'"'s DISPATCH_ADMIN_URL the printed DATABASE_URL leaves its password out\n'
 
+# The mark of every issue, as the script sends it after its restore: one do block that marks only
+# where the restored database holds backlink_mark_every_issue, so a dump made before it restores
+# as before.
+readonly mark_sql="do \$\$ begin if to_regprocedure('public.backlink_mark_every_issue(text)') is not null then perform public.backlink_mark_every_issue('restore'); end if; end \$\$"
 want_calls="psql postgres://operator@db.test:5432/postgres?sslmode=require --quiet --set=ON_ERROR_STOP=1 -c drop database if exists \"copy_db\" with (force) -c create database \"copy_db\""
 want_calls+=$'\n'"pg_restore --no-owner --no-privileges --dbname=postgres://operator@db.test:5432/copy_db?sslmode=require ${dump}"
-if [[ "$(<"$calls")" != "$want_calls" || "$(<"$passwords")" != $'PGPASSWORD=not-a-secret@op\nPGPASSWORD=not-a-secret@op' ]] ||
+want_calls+=$'\n'"psql postgres://operator@db.test:5432/copy_db?sslmode=require --quiet --set=ON_ERROR_STOP=1 -c ${mark_sql}"
+if [[ "$(<"$calls")" != "$want_calls" ]]; then
+  fail "an operator's DISPATCH_ADMIN_URL: the calls must be the drop and create, the pg_restore, then exactly the mark of every issue on the copy's URL, in that order"
+fi
+printf 'PASS: the calls are the drop and create, the pg_restore, then exactly the mark of every issue on the copy'"'"'s URL, in that order\n'
+
+if [[ "$(<"$passwords")" != $'PGPASSWORD=not-a-secret@op\nPGPASSWORD=not-a-secret@op\nPGPASSWORD=not-a-secret@op' ]] ||
   grep -q 'not-a-secret' "$calls"; then
   fail "an operator's DISPATCH_ADMIN_URL: its password must reach psql and pg_restore in PGPASSWORD alone, in no argument"
 fi
 printf 'PASS: for an operator'"'"'s DISPATCH_ADMIN_URL the password reaches psql and pg_restore in PGPASSWORD alone, in no argument\n'
+
+# --- A mark that fails: the fake psql fails the mark's call, after the restore. The script must
+# exit non-zero and print no DATABASE_URL, since a copy whose counts no worker will count again is
+# no copy to hand out. ---
+run_restore DISPATCH_ADMIN_URL='postgres://operator:not-a-secret%40op@db.test:5432/postgres?sslmode=require' RESTORE_TEST_FAIL_MARK=1
+if [[ "$status" -eq 0 || -s "$out" ]] || grep -q 'DATABASE_URL=' "$out" "$err" || [[ "$(<"$calls")" != "$want_calls" ]]; then
+  fail "a mark that fails must fail the script after its restore, printing no DATABASE_URL (exit ${status})"
+fi
+printf 'PASS: a mark of every issue that fails fails the script (exit %s), which prints no DATABASE_URL\n' "$status"
 
 # --- No DISPATCH_ADMIN_URL: the default, dispatch-pg's postgres database with the fixed dev
 # password of this repository, which the printed line keeps. The password is spelled through
@@ -84,7 +112,7 @@ printf 'PASS: for an operator'"'"'s DISPATCH_ADMIN_URL the password reaches psql
 dev_password=dispatch
 run_restore
 if [[ "$status" -ne 0 || "$(<"$out")" != "DATABASE_URL=postgres://postgres:${dev_password}@127.0.0.1:55432/copy_db?sslmode=disable" ]] ||
-  [[ "$(<"$passwords")" != $'PGPASSWORD=dispatch\nPGPASSWORD=dispatch' ]] || grep -q ':dispatch@' "$calls"; then
+  [[ "$(<"$passwords")" != $'PGPASSWORD=dispatch\nPGPASSWORD=dispatch\nPGPASSWORD=dispatch' ]] || grep -q ':dispatch@' "$calls"; then
   fail "with no DISPATCH_ADMIN_URL the printed DATABASE_URL must keep the fixed dev password dispatch, and psql and pg_restore must get it in PGPASSWORD alone (exit ${status})"
 fi
 printf 'PASS: with no DISPATCH_ADMIN_URL the printed DATABASE_URL keeps the fixed dev password dispatch, which psql and pg_restore get in PGPASSWORD alone\n'

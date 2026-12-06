@@ -175,6 +175,7 @@ import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
 import { tabWalk } from "./issue-page-v";
 import { seedLegionState } from "./legion-state-seed";
+import { untilCountSettled } from "./live-socket-watch";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -6135,6 +6136,9 @@ async function showEveryEntry(
 test("each list of Details shows 20 entries and a control for the next 20", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedLongLists, async (page, seeded) => {
+    // Referenced by's control draws the count the worker stored, and the row reads its number:
+    // a count stored before the seed's last writes were counted would draw a number short of them.
+    await untilCountSettled(seeded.key);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await openDetails(page);
 
@@ -6177,7 +6181,8 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
     const referenceRows = panel.locator("[data-reference-rows]");
     const counted = new RegExp(`^${PROPERTY_LABELS.referenced_by} \\((\\d+)\\)$`, "u");
     await expect(referencedBy).toHaveText(counted);
-    // The count appears only once the list has been read, so the first count drawn is the final one.
+    // The control draws the count the worker stored, which the row waited for before the load, so
+    // the first count drawn is the final one.
     const listed = Number(counted.exec((await referencedBy.textContent()) ?? "")?.[1]);
     expect(
       listed,
@@ -8698,15 +8703,16 @@ test("a reference in an excerpt of Details' Referenced by is drawn in the words'
 });
 
 // The issue read's count of the issue's backlinks, `referenced_by_count`, reaches the new page in
-// one place: Details' References row, which uses it only to tell zero from nonzero
-// (`IssueMargin.tsx`). An issue another issue's comment cites draws a Referenced by button, named
-// from the list's own rows once they are read; a count of zero draws no button and the row's
-// text, "Referenced by (0)", in its place. Every issue the API makes holds its spec, which the
-// count holds (the issue's `attached_to` arm), so no issue it makes answers 0: the zero case is the
-// same issue's read answered with a count of 0. It carries `@phone`: at 390 px Details covers the
-// page and draws the row in its own layout, from the same answer.
+// Details' References row, which draws it in the shared count control
+// (`features/refs/ReferencedByCountControl.tsx`): one button element for 0 and for a number, so
+// the row keeps its box when the number arrives or changes. An issue another issue's comment cites
+// draws the button enabled, which opens the list; a count of zero draws the same button disabled,
+// named "Referenced by (0)", since there is no list to open. Every issue the API makes holds its
+// spec, which the count holds (the issue's `attached_to` arm), so no issue it makes answers 0: the
+// zero case is the same issue's read answered with a count of 0. It carries `@phone`: at 390 px
+// Details covers the page and draws the row in its own layout, from the same answer.
 // SLOW(>=2s): two issues and a citing comment written, a sign-in, and two loads at each width.
-test("the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone", async ({
+test("the new page's margin draws Referenced by as one button, enabled for a nonzero count and disabled for zero @phone", async ({
   browser,
 }) => {
   await phase(
@@ -8721,7 +8727,6 @@ test("the new page's margin draws Referenced by as a button for a nonzero count 
         const control = references.getByRole("button", {
           name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
         });
-        const zero = references.getByText(referencedByControlName(0), { exact: true });
 
         await gotoIssue(page, `/issues/${seeded.key}`);
         await openDetails(page);
@@ -8729,7 +8734,7 @@ test("the new page's margin draws Referenced by as a button for a nonzero count 
           control,
           `at ${width} px a cited issue draws no Referenced by button`
         ).toBeVisible();
-        await expect(zero, `at ${width} px a cited issue draws the zero count`).toHaveCount(0);
+        await expect(control, `at ${width} px a cited issue's button is disabled`).toBeEnabled();
 
         await page.route(read, async (route) => {
           const response = await route.fetch();
@@ -8742,13 +8747,13 @@ test("the new page's margin draws Referenced by as a button for a nonzero count 
           await gotoIssue(page, `/issues/${seeded.key}`);
           await openDetails(page);
           await expect(
-            zero,
-            `at ${width} px a count of 0 draws no Referenced by (0)`
-          ).toBeVisible();
+            control,
+            `at ${width} px a count of 0 draws no Referenced by (0) button`
+          ).toHaveAccessibleName(referencedByControlName(0));
           await expect(
             control,
-            `at ${width} px a count of 0 draws a Referenced by button`
-          ).toHaveCount(0);
+            `at ${width} px a count of 0 draws an enabled Referenced by button`
+          ).toBeDisabled();
         } finally {
           await page.unroute(read);
         }

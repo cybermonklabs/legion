@@ -343,8 +343,9 @@ with Docker, Bun, and Go installed:
    Dispatch's tests and dev databases run), and starts or reuses that container when it is already
    there. The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes, and a
    migration creates each of the two extensions. A `dispatch-pg` made from another image or
-   PostgreSQL major is refused, with the commands that dump its databases and restore them into a
-   new container on the right one.
+   PostgreSQL major is refused, with the commands that dump its databases, restore them into a
+   new container on the right one, and mark every issue's backlink count in each restored
+   database for counting again ([The backlink count](#the-backlink-count)).
 
 2. Build the web app:
 
@@ -574,7 +575,7 @@ counts.
 ## Metrics
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
-It answers in the Prometheus text format with two counters and four gauges.
+It answers in the Prometheus text format with two counters and five gauges.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried, `unanswered` a forward NATS took
@@ -602,6 +603,11 @@ and anyone who reaches the port reads this endpoint. A copy that waits a minute 
 that names the owner, the earlier event and that event's last publish error. The cause is the
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
+
+`envoy_dispatch_backlink_mark_oldest_seconds`, with no label, is how long the oldest mark of the
+server's backlink count definition had waited for its count at the server's last report, in whole
+seconds, 0 when none waited; the report runs once a minute (The backlink count, below). A server
+reports only its own definition, so during a roll two servers can read two definitions.
 
 ## GitHub rate reading
 
@@ -711,6 +717,89 @@ Dispatch keeps an idle client connection open for 650 seconds.
 An internal Application Load Balancer keeps an idle connection to a backend for 600 seconds, a value Google fixes, and asks for a backend idle timeout above it.
 A server that closed an idle connection first could close it at the instant the balancer sent a request on it, and that request would fail with a `502`.
 
+## The backlink count
+
+Each server keeps the number of things that reference each issue, the count the issue pages show
+beside "Referenced by", in the background. Every write to what that count reads leaves a mark in
+its own transaction, and each server counts the issues the marks name again after the write and
+stores the counts. These loops run in every server, and all but the daily sweep take no lease:
+two servers never count one issue at once, since each count takes that issue's own claim row.
+
+- **The definition.** The stored counts belong to a count definition: a hash of what the server's
+  build counts with (the count's statement, the tables, columns and functions it reads, and the
+  code that decides which reader may see what) and of how the database reads those objects now.
+  Each server registers its definition when it starts, before it serves. A new version whose
+  count differs, or a migration that changes something the count reads, makes a new definition,
+  and the counts of the old one are no longer read.
+- **The definition timer.** Every second each server reads the objects its count reads, in one
+  statement, and registers its definition again when a migration changed them, whichever server
+  ran that migration. If a function the count calls is no longer the one the server's own
+  migrations made, the server cannot tell what that function reads now: it counts nothing and
+  reads no stored count, and logs `dispatch: backlink count definition unverifiable` once, naming
+  the function, until the server that made the change replaces it in the roll.
+- **The mark loop.** It counts the issues the marks name, woken by each write's commit and every 5
+  seconds besides.
+- **The fill.** After a deploy whose definition has no stored counts, the first deploy of this
+  count among them, each server counts every issue that has none, the issues with the most links
+  first, beside the mark loop. Until the fill reaches an issue, there is no stored count of it to
+  read. `backlink_count_definitions` records when the fill started and ended.
+- **The report.** Once a minute each server reports how long the oldest mark of its definition
+  has waited for its count, whether or not a mark waits: as the gauge
+  `envoy_dispatch_backlink_mark_oldest_seconds` (Metrics, above), as a row of
+  `backlink_count_reports`, and as one INFO line of this form, which a queue-age alert reads:
+  `msg="dispatch: backlink count queue" definition=<id> oldest_mark_age_ms=<n> issue_marks=<n> marks_untaken=<n>`.
+  `definition` is the definition's 64 lower-case hex digits and `oldest_mark_age_ms` the age in
+  whole milliseconds, 0 when no mark waits. `marks_untaken` counts the marks of writes the server
+  has not yet read, and `issue_marks` the marks it made of them, one for each issue a write
+  touched, that wait for that issue's count. Two servers write two lines a minute. As it starts,
+  each server logs once `dispatch: backlink count reporter started` with its `process` and its
+  `definition`, which names the server of each row. A row holds the server's `process`, the time
+  of the report, the age twice, as the server computes it (`worker_age_ms`) and as a fixed SQL
+  query of the marks reads it in the same snapshot (`query_age_ms`), which agree within a
+  millisecond, and the two counts. A report deletes its definition's rows that are more than two
+  hours old. It also moves the definition's `seen_at` to now, so Collection, below, never removes
+  a definition while a server of it runs, even with its worker stopped or with nothing to count.
+- **Collection.** A mark is deleted once every registered definition has taken it. A definition
+  that no server has reported for seven days, such as an older version's after a roll, is
+  removed with its counts, and the marks only it still needed are deleted. A server of that
+  version that starts again registers it again and fills it.
+- **The sweep.** Once each day (UTC), under one lease across the servers: a server sweeps as it
+  starts and every 24 hours after, unless a server has swept that day already. The sweep finds a
+  mark that was lost after its write committed. It compares every stored count of every issue,
+  the issues with the most links first, with the count made now under that issue's claim, each
+  author's part included, and marks each issue a part of which differs, so the mark loop counts it
+  again; it stores nothing itself. Each part that differs is
+  logged, at WARN, as
+  `msg="dispatch: backlink count differs" definition=<id> issue=<key> part=<part> stored=<n> counted=<n>`,
+  `none` for a part that is not there. It leaves an issue the server already owes a count, and,
+  while the fill runs, an issue the fill has not reached. `backlink_count_definitions` records when
+  the last sweep started and ended, and when the first one that ended started and ended; each
+  sweep logs `dispatch: backlink count sweep started` and `dispatch: backlink count sweep ended`,
+  the second with its `length`.
+
+So while two versions with two definitions serve one database, each keeps its own counts and
+marks, and neither deletes a mark the other still needs. A rollback to a version without this
+count leaves the marks in place; the next version with it counts them.
+
+A write that fires no trigger leaves no mark, so the counts it changed are not counted again:
+
+- **A restore.** `pg_restore` and a plain dump's SQL load every table's rows before they make its
+  triggers. `packages/envoy/scripts/restore-dispatch-dump.sh` ends by marking every issue, after its
+  restore and before it prints the new database's `DATABASE_URL`, and fails, printing none, when
+  that mark fails; a dump made before the backlink count existed holds no stored count, and is
+  restored as before, its counts filled once a server migrates it. After a restore of your own, run
+  `psql "$DATABASE_URL" -c "select backlink_mark_every_issue('restore')"` on the restored database.
+- **A bulk load with the triggers off**, under `session_replication_role = replica` or with
+  `alter table … disable trigger`: end it by running
+  `DATABASE_URL='<your database URL>' envoy-dispatch mark-backlink-counts`.
+- **A migration that replaces or rewrites a table the count reads**, rather than writing its rows:
+  such a migration marks every issue twice in its own transaction, before its first change and as
+  its last statement, and a test of the build fails on one that does not.
+
+Each mark names every issue and every key with a stored count, so every server counts every issue
+again, and an issue the write removed loses its stored count. Logical replication into the tables
+the count reads is not supported: its apply fires no statement trigger, so it leaves no mark.
+
 ## Running more than one copy
 
 Dispatch runs as more than one server against one database, so a new version rolls out without
@@ -742,21 +831,22 @@ one. Three things have to be true first; Dispatch checks the first for you.
   database while it lasts.
 
 A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 33 for the work it runs once across the servers, the
+to 64 connections for requests, up to 34 for the work it runs once across the servers, the
 intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
 up to 4 for loading
 documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
 display trees, one for the health check, two for publishing
 notifications, up to 2 for reading where the event log is safe to stream from (the event horizon),
 and one for its entry in the list of running servers, which it renews every five seconds. It also
-holds up to five more open for as long as it runs. Four of them wait on Postgres notifications:
-one for delivery, one for the live socket's event-feed relay, one for publishing notifications,
-and one that the server shares for everything else, its document sessions and the waking of its
-background work when the rows that work reads change included. The other servers on the same
-database find each server by the name of that shared connection. The fifth sends the cursors of
-the server's document sessions and its questions and answers to the other servers about a
-document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 124
+holds up to six more open for as long as it runs. Five of them wait on Postgres notifications:
+one for delivery, one for the live socket's event-feed relay, one for the live socket's notices
+that an issue's count of what references it moved, one for publishing notifications, and one that
+the server shares for everything else, its document sessions and the waking of its background
+work when the rows that work reads change included. The other servers on the same database find
+each server by the name of that shared connection. The sixth sends the cursors of the server's
+document sessions and its questions and answers to the other servers about a document. It opens
+the first time the server has one to send. A document edit's own notification goes out in the
+transaction that writes the edit, and needs no connection of its own. That is 126
 connections for one server at its ceiling, and twice that for two, past a default Postgres's
 limit of 100. Check the database's connection limit before you start the second server: a limit
 sized for one server, with whatever else uses that database counted in, is the thing that runs

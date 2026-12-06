@@ -1,6 +1,7 @@
 package graphstore
 
 import (
+	_ "embed"
 	"encoding/json"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -108,8 +109,25 @@ func ActingCredential(actor model.Actor) any {
 // credential that binds null, and for a stored author that names nobody: a reader that proves no
 // author reads no author-private node, and a node no author wrote is nobody's.
 func AuthorIsSQL(column, param string) string {
+	return `coalesce(` + authorSQL(column) + ` = ` + BoundAuthorSQL(param) + `, false)`
+}
+
+// AuthorSQL is the stored side of AuthorIsSQL's comparison: the author a node's `made_by` column
+// records, as the jsonb key the rule compares (authorSQL), and null for one that proved nobody.
+// A value kept apart for each author is keyed by it: the backlink count's worker stores each
+// author's part of an issue's count under it (refs, backlink_worker.go).
+func AuthorSQL(column string) string {
+	return authorSQL(column)
+}
+
+// BoundAuthorSQL is the bound side of that comparison: the author bound at param
+// (ActingCredential) as the same jsonb key, so two credentials of one author name one key, and a
+// credential that binds null names a key no stored author has. A read finds the value kept for
+// its reader by it, never by AuthorSQL over the bound value: that value carries no proof of a
+// session the broker proved, so AuthorSQL would answer no key for one owned by nobody.
+func BoundAuthorSQL(param string) string {
 	bound := `(` + param + `::jsonb)`
-	return `coalesce(` + authorSQL(column) + ` = ` + authorKeySQL(bound+`->>'kind'`, bound+`->>'id'`) + `, false)`
+	return authorKeySQL(bound+`->>'kind'`, bound+`->>'id'`)
 }
 
 // authorSQL is provedAuthor over a stored author, case for case and in the same order, and null
@@ -134,4 +152,18 @@ func authorSQL(column string) string {
 func authorKeySQL(kind, id string) string {
 	return `jsonb_build_object('kind', ` + kind + `, 'id', case when ` + kind + ` = '` + authorPerson +
 		`' then user_threads_login(` + id + `) else ` + id + ` end)`
+}
+
+// authorSource is this file's own text, as the build compiled it.
+//
+//go:embed author.go
+var authorSource string
+
+// AuthorSource is the text of the file the author rule is declared in (provedAuthor,
+// ActingCredential and the SQL of both sides), as the build compiled it: one of the files of the
+// credential rule the issue's backlink count kept in the background hashes into its definition
+// (refs, backlink_definition.go), since each stored part of a count is keyed by the author this
+// rule names. So an edit of this file, a comment's included, makes a new definition and a refill.
+func AuthorSource() string {
+	return authorSource
 }

@@ -18,6 +18,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import { type IssuePageCountForm, issuePageQueryKey } from "./issue-cache";
 import { liveSocketFor } from "./live-socket";
 import type {
   DeliveryLiveView,
@@ -93,10 +94,35 @@ function olderIssue(next: unknown, cached: unknown): boolean {
  */
 export const issueQuery = (key: string | undefined) =>
   queryOptions({
-    queryKey: ["issue", key],
+    // Typed as widely as the issue page's key (`issuePageQuery`), so a reader that takes one or
+    // the other (`useIssueRead`) sees one options type rather than two that differ by their key.
+    queryKey: ["issue", key] as unknown[],
     queryFn: (): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
       return api.getIssue(key);
+    },
+    structuralSharing: (cached: unknown, next: unknown) =>
+      olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
+  });
+
+/**
+ * One issue read for an issue page (`GET /api/v1/issues/{key}?referenced_by_count=<form>`).
+ * Kept under `["issue", key, "page", form]` so it never shares cache space with `issueQuery(key)`
+ * (which the Inbox and every surface outside the two pages read with the live count).
+ *
+ * Recounting backlinks does not move `issues.updated_at`, so two reads can answer different counts
+ * at an equal `updated_at`. TanStack Query runs one fetch of a query at a time and drops the answer
+ * of a fetch it cancelled, and the page starts a frame's read only once the read before it has
+ * settled (`useBacklinkCountNotice`), so the newer request's answer is the one kept; `olderIssue`
+ * still rejects an answer whose `updated_at` predates a newer PATCH.
+ */
+export const issuePageQuery = (key: string | undefined, form: IssuePageCountForm) =>
+  queryOptions({
+    // As wide as `issueQuery`'s key, for the same reader.
+    queryKey: [...issuePageQueryKey(key, form)] as unknown[],
+    queryFn: ({ signal }): Promise<IssueDetails> => {
+      if (key === undefined) throw new Error("An issue read needs the issue's key.");
+      return api.getIssue(key, { referencedByCount: form, signal });
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),

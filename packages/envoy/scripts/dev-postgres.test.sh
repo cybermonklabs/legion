@@ -7,7 +7,8 @@
 # `dispatch-pg` (any image but the pinned one, pgvector on PostgreSQL 18) is refused naming the
 # container, both images and, in order, the commands that list its databases, count the tables in
 # its dispatch database and their rows, dump them, check the dump's last comment, restore them into
-# a new container on the pinned image, list and count them again there, and remove the dump, while
+# a new container on the pinned image, list and count them again there, mark every issue's backlink
+# count in each restored database for counting again, and remove the dump, while
 # the old container stays, stopped and renamed, its removal left to the person as the refusal's
 # last line of text; the script itself never stops, renames, removes, starts or creates anything
 # for it. A `dispatch-pg` on the pinned image is reused only where its server, read once it accepts
@@ -143,9 +144,14 @@ readonly count_dispatch="docker exec dispatch-pg psql -U postgres -d dispatch -A
 readonly dump_command="docker exec dispatch-pg pg_dumpall -U postgres --clean --if-exists > '$dump'"
 readonly trailer_command="grep -c -x -- '-- PostgreSQL database cluster dump complete' '$dump'"
 readonly wait_ready="docker exec dispatch-pg pg_isready -h 127.0.0.1 -U postgres"
+# The mark of every issue's backlink count in each restored database: the first psql writes a
+# \connect to each database and restore-dispatch-dump.sh's call after it, and the second runs them.
+readonly mark_each_database="docker exec dispatch-pg psql -U postgres -Atc 'select format('\''\\connect %I'\'', datname) || chr(10) || '\''do \$\$ begin if to_regprocedure('\'''\''public.backlink_mark_every_issue(text)'\'''\'') is not null then perform public.backlink_mark_every_issue('\'''\''restore'\'''\''); end if; end \$\$;'\'' from pg_database where not datistemplate order by 1' | docker exec -i dispatch-pg psql -U postgres -q --set=ON_ERROR_STOP=1"
 # The dump-and-restore sequence the refusal prints, every line in this order. The listing and the
 # count of tables and rows run twice, against the old container before the dump and the new one
-# after the restore; the dump's last comment is checked before the old container stops.
+# after the restore; the dump's last comment is checked before the old container stops; and every
+# issue is marked for its backlink count once the second count matches the first, which the mark's
+# row would move, and before the version checks and the dump's removal.
 readonly sequence=(
   "$list_databases"
   "$count_dispatch"
@@ -158,6 +164,7 @@ readonly sequence=(
   "docker exec -i dispatch-pg psql -h 127.0.0.1 -U postgres -q -f - < '$dump'"
   "$list_databases"
   "$count_dispatch"
+  "$mark_each_database"
   "docker exec dispatch-pg psql -U postgres -Atc 'select 1 from pg_available_extensions where name = '\''vector'\'''"
   "docker exec dispatch-pg psql -U postgres -Atc 'show server_version_num'"
   "rm '$dump'"
@@ -448,28 +455,34 @@ esac
 EOF
   chmod +x "${temporary_dir}/bin-pg/docker"
 
-  # Builds the old cluster (a dispatch database holding 25 rows), prints the refusal and replays
-  # every line it prints, in order, with the dump $1 (whole, empty or cut) makes. Writes what the
-  # dump check printed to move-$1.trailer, what the listing and the count printed against the old
-  # container before the dump to move-$1.before and against the new one after the restore to
-  # move-$1.after, and the rows the new container's issues table holds (none: no such table) to
-  # move-$1.rows.
+  # Builds the old cluster (a dispatch database holding 25 rows, and a stand-in of the backlink
+  # count's mark of every issue, which records each call's reason in backlink_marks), prints the
+  # refusal and replays every line it prints, in order, with the dump $1 (whole, empty or cut)
+  # makes. Writes what the dump check printed to move-$1.trailer, what the listing and the count
+  # printed against the old container before the dump to move-$1.before and against the new one
+  # after the restore to move-$1.after, the rows the new container's issues table holds (none: no
+  # such table) to move-$1.rows, the reasons its stand-in recorded to move-$1.marks, and the mark
+  # line's exit status and output to move-$1.marked.
   replay_move() {
-    local rig="${temporary_dir}/move-$1" line output restored=false cluster
+    local rig="${temporary_dir}/move-$1" line output line_status restored=false cluster
     mkdir -p "${rig}/old" "${rig}/new" "${rig}/names"
     : >"${rig}.trailer"
     : >"${rig}.before"
     : >"${rig}.after"
+    : >"${rig}.marks"
+    : >"${rig}.marked"
     "${pg_bindir}/initdb" -D "${rig}/old/data" -U postgres -A trust -E UTF8 --locale=C >/dev/null
     "${pg_bindir}/pg_ctl" -D "${rig}/old/data" -l "${rig}/old/log" -w -o "-k ${rig}/old -c listen_addresses=" start >/dev/null
     "${pg_bindir}/psql" -h "${rig}/old" -U postgres -qc "create database dispatch"
     "${pg_bindir}/psql" -h "${rig}/old" -U postgres -d dispatch -qc \
-      "create table issues (key text primary key); insert into issues select 'DEV-' || g from generate_series(1, 25) g"
+      "create table issues (key text primary key); insert into issues select 'DEV-' || g from generate_series(1, 25) g" \
+      -c "create table backlink_marks (op text); create function backlink_mark_every_issue(reason text) returns void language sql as 'insert into public.backlink_marks (op) values (reason)'"
     echo old >"${rig}/names/dispatch-pg"
     run_case TMPDIR="$rig" FAKE_IMAGE_ID="$old_pin_id" FAKE_CONFIG_IMAGE="$old_pin"
     while IFS= read -r line; do
+      line_status=0
       output="$(env PATH="${temporary_dir}/bin-pg:${PATH}" RIG="$rig" PG_BINDIR="$pg_bindir" \
-        FAKE_DUMP="$1" bash -c "$line" 2>&1 </dev/null || true)"
+        FAKE_DUMP="$1" bash -c "$line" 2>&1 </dev/null)" || line_status=$?
       # The listing and the count are found by their command, not their query, so the replay judges
       # whatever query the script prints.
       case "$line" in
@@ -481,11 +494,14 @@ EOF
           fi
           ;;
         "grep -c -x -- "*) printf '%s\n' "$output" >>"${rig}.trailer" ;;
+        "docker exec dispatch-pg psql -U postgres -Atc 'select format("*) printf 'exit %s: %s\n' "$line_status" "$output" >>"${rig}.marked" ;;
         "docker exec -i dispatch-pg psql -h 127.0.0.1 -U postgres -q -f - < "*) restored=true ;;
       esac
     done < <(sed -n 's/^dev-postgres:   //p' "$err")
     "${pg_bindir}/psql" -h "${rig}/new" -U postgres -d dispatch -Atc 'select count(*) from issues' \
       >"${rig}.rows" 2>/dev/null || echo none >"${rig}.rows"
+    "${pg_bindir}/psql" -h "${rig}/new" -U postgres -d dispatch -Atc 'select op from backlink_marks order by 1' \
+      >"${rig}.marks" 2>/dev/null || true
     for cluster in old new; do
       "${pg_bindir}/pg_ctl" -D "${rig}/${cluster}/data" -m immediate -w stop >/dev/null 2>&1 || true
     done
@@ -494,6 +510,7 @@ EOF
   show_move() {
     printf '  rows: %s\n  dump check: %s\n' "$(cat "$1.rows")" "$(tr '\n' '|' <"$1.trailer")"
     printf '  before the dump: %s\n  after the restore: %s\n' "$(tr '\n' '|' <"$1.before")" "$(tr '\n' '|' <"$1.after")"
+    printf '  marks: %s\n  the mark line: %s\n' "$(tr '\n' '|' <"$1.marks")" "$(tr '\n' '|' <"$1.marked")"
   }
 
   whole="${temporary_dir}/move-whole"
@@ -505,6 +522,16 @@ EOF
     failures=$((failures + 1))
   else
     printf 'PASS: a whole dump: the move replay restores its 25 rows, the dump check prints 1, and the listing and count after the restore print what they printed before the dump\n'
+  fi
+  # The printed mark runs restore-dispatch-dump.sh's call in every restored database: once in the
+  # dispatch database, whose stand-in records it, and as nothing in postgres, which holds no such
+  # function, with no error to stop the run before or after it.
+  if [ "$(cat "${whole}.marks")" != restore ] || [ "$(cat "${whole}.marked")" != 'exit 0: ' ]; then
+    printf 'FAIL: a whole dump: the printed mark of every issue runs once in the restored dispatch database and does nothing in postgres\n'
+    show_move "$whole"
+    failures=$((failures + 1))
+  else
+    printf 'PASS: a whole dump: the printed mark of every issue runs once in the restored dispatch database and does nothing in postgres\n'
   fi
 
   # A dump that lost every row, made as mode $1 (described as $2), whose restore leaves $3 in the

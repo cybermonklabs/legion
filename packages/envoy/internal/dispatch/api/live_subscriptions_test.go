@@ -661,7 +661,7 @@ func TestSendWaitReturnsWhenItsSubscriptionStops(t *testing.T) {
 		testwait.Bubble(t, func(t testing.TB) {
 			// The socket's end ends the subscription's context too, which derives from the socket's,
 			// and SendWait answers the socket's end whichever of the two it sees first.
-			socket := newLiveSocket(context.Background(), nil, nil, nil)
+			socket := newLiveSocket(context.Background(), nil, model.Actor{}, nil)
 			socket.stream = make(chan liveStreamFrame, 1)
 			stream := &liveSubscriptionStream{socket: socket}
 			ctx, cancel := context.WithCancel(socket.ctx)

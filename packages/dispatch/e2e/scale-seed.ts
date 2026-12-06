@@ -610,6 +610,9 @@ async function expectCopyWritten(copy: WrittenCopy): Promise<ScaleCopy> {
       issue.decisions_artifact_id,
     ].filter((id): id is string => typeof id === "string")
   );
+  if (issue.referenced_by_count === null) {
+    throw new Error(`${where}'s issue read answered a null referenced_by_count`);
+  }
   console.log(
     `SCALE seed ${shape.census} as ${key}: ${documents} documents (${total} blocks in the census's ${blocks.length}, the largest ${largest}), ${files} files, ${shape.comments} comments (${FLOORS.replies} replies on one), ${asks.length} questions (${waiting} waiting on ${SCALE_READER}), ${messages} messages, ${children} children, ${issue.referenced_by_count} references to the issue`
   );

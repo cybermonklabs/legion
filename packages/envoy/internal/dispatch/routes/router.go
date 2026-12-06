@@ -186,6 +186,9 @@ type AppContextOptions struct {
 	// Renames is the rename pairs main read once at boot (store.ReadRepoRenames). See
 	// api.DepsInput.
 	Renames refs.Renames
+	// BacklinkCounts is the process's definition of the issue's backlink count kept in the
+	// background, which cmd/dispatch builds and registers. See api.DepsInput.
+	BacklinkCounts *refs.BacklinkIdentity
 	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
 	// see api.DepsInput.
 	MergeWindowRepos []string
@@ -305,6 +308,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Answerer:               opts.Answerer,
 		Events:                 opts.Events,
 		Renames:                opts.Renames,
+		BacklinkCounts:         opts.BacklinkCounts,
 		MergeWindowRepos:       opts.MergeWindowRepos,
 		App:                    opts.App,
 		GitHubAPIBase:          opts.GitHubAPIBase,

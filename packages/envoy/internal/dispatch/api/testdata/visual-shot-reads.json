@@ -51,6 +51,6 @@
     "/api/v1/signins",
     "/api/v1/whoami"
   ],
-  "live": ["events", "legion_issue", "measures", "pipeline", "timeline"],
+  "live": ["backlink_count", "events", "legion_issue", "measures", "pipeline", "timeline"],
   "auth": ["/auth/whoami"]
 }

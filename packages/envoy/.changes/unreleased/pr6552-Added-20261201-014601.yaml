@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  Dispatch keeps each issue's count of what references it in the background, so the two issue
+  pages read it rather than count it. Each statement that writes a relation the count reads leaves
+  a mark in its own transaction (statement triggers of migration `20261203182500_backlink_counts`),
+  and a worker in each process counts each marked issue again with the same statement, in one
+  snapshot, stores the count and acknowledges the marks it read in one transaction, then, when
+  the count changed, tells the open pages through the live socket's new `backlink_count` view; a
+  count equal to the one stored acknowledges its marks and stores and tells nothing. No save waits
+  for a count.
+  `GET /api/v1/issues/{key}` takes `referenced_by_count=stored` (the stored count, or null with no
+  count statement sent) and `referenced_by_count=stored_or_live` (the stored count, or the live
+  one); a read without it answers as before, and its access-log line names `count_source`. A fill
+  counts every issue after a deploy, the issues with the most links first; a daily sweep, the
+  restore script, `envoy-dispatch mark-backlink-counts` and a rewriting migration repair what
+  bypasses the marks; each process logs and records once a minute the age of its oldest unacknowledged
+  mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens one connection more for
+  the sweep's lease and one for the socket's relay, 126 in all. This release follows
+  `legion-envoy-v35.108.0`, because the pre-deploy census exempts the migration
+  `20261203182500_backlink_counts` only over a store where `20261202010918_pull_request_link_reads`
+  is applied.
+time: 2026-12-01T01:46:01Z
+custom:
+    Issue: pr6552

@@ -1,0 +1,400 @@
+package refs
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// The fill's checks hold R8's "the fill counts every issue, the issues with the most links first"
+// over a seed of their own, whose issues have known numbers of rows in refs and block_refs that
+// point at them (fillLinks).
+
+// fillLinks is how many rows of refs and of block_refs point at each issue of the fill's seed:
+// ACME-3 and ACME-5 tie, which their keys break, and ACME-1 and ACME-4 have none.
+var fillLinks = map[string][2]int{
+	"ACME-1": {0, 0},
+	"ACME-2": {1, 1},
+	"ACME-3": {3, 0},
+	"ACME-4": {0, 0},
+	"ACME-5": {2, 1},
+	"ACME-6": {1, 0},
+}
+
+// fillOrder is the order the fill counts the seed's issues in: the most links first, ties and the
+// issues with none in key order.
+var fillOrder = []string{"ACME-3", "ACME-5", "ACME-2", "ACME-6", "ACME-1", "ACME-4"}
+
+// newFillSeed is a database of its own with the fill's seed committed: project ACME's issues of
+// fillLinks, each with its rows of refs, from comments on ACME-1, and of block_refs, from blocks
+// of a document of ACME.
+func newFillSeed(t *testing.T) *store.Store {
+	t.Helper()
+	database := storetest.Open(t)
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		createReferenceProject(t, tx, "ACME")
+		for _, key := range slices.Sorted(maps.Keys(fillLinks)) {
+			createFillIssue(t, tx, key)
+		}
+		document, _ := createReferenceArtifact(t, tx, "", "ACME", "fill")
+		block := 0
+		for _, key := range slices.Sorted(maps.Keys(fillLinks)) {
+			for range fillLinks[key][0] {
+				execFixture(t, tx, "cite "+key, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', $2, 'mentions')`,
+					createReferenceComment(t, tx, "ACME-1"), key)
+			}
+			for range fillLinks[key][1] {
+				block++
+				execFixture(t, tx, "cite "+key+" from a block", `
+					insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+					values ($1::uuid, $2, $3, 'issue', $4, 'mentions', 1)
+				`, document, fmt.Sprintf("b%d", block), fmt.Sprintf("fill-block-%d", block), key)
+			}
+		}
+	})
+	return database
+}
+
+// createFillIssue makes issue key of ACME, its number its key's.
+func createFillIssue(t *testing.T, tx pgx.Tx, key string) {
+	t.Helper()
+	var number int
+	if _, err := fmt.Sscanf(key, "ACME-%d", &number); err != nil {
+		t.Fatalf("number of %s: %v", key, err)
+	}
+	execFixture(t, tx, "create "+key, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, 'ACME', $2, 'Filled', '{"kind":"user","id":"alice"}', 'U')
+	`, key, number)
+}
+
+// filledInOrder records each issue worker counts, in the order its counts commit.
+type filledInOrder struct {
+	mu     sync.Mutex
+	issues []string
+}
+
+func (f *filledInOrder) record(issue string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.issues = append(f.issues, issue)
+}
+
+func (f *filledInOrder) read() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.issues)
+}
+
+// recordFilled makes worker record each count it commits in order, and run at, where it is set, at
+// every point.
+func recordFilled(worker *BacklinkWorker, order *filledInOrder, at func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error) {
+	worker.at = func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error {
+		if point == backlinkCountAfterCommit {
+			order.record(issue)
+		}
+		if at != nil {
+			return at(ctx, point, tx, issue)
+		}
+		return nil
+	}
+}
+
+// fillTimes is the definition's fill_started_at and fill_ended_at, zero where unset.
+func fillTimes(t *testing.T, database *store.Store, definition string) (started, ended time.Time) {
+	t.Helper()
+	var start, end *time.Time
+	if err := database.Pool.QueryRow(context.Background(), `
+		select fill_started_at, fill_ended_at from backlink_count_definitions where id = $1
+	`, definition).Scan(&start, &end); err != nil {
+		t.Fatalf("read the fill of %s: %v", definition, err)
+	}
+	if start != nil {
+		started = *start
+	}
+	if end != nil {
+		ended = *end
+	}
+	return started, ended
+}
+
+// fillRound runs one round of worker's fill, failing t on an error.
+func fillRound(t *testing.T, worker *BacklinkWorker) backlinkFillRound {
+	t.Helper()
+	round, err := worker.fill(context.Background())
+	if err != nil {
+		t.Fatalf("a round of the fill: %v", err)
+	}
+	return round
+}
+
+// TestFillOrder holds the fill's order and its end over the fill's seed, with no mark loop
+// running but where a case runs it:
+//
+//   - most-links-first: the issues with rows pointing at them are counted first, the most first and
+//     a tie in key order;
+//   - zero-links-last: the issues with none come after them, in key order;
+//   - new-issue-during-fill: an issue made with links once the fill has read its order is not in
+//     that order and keeps the fill from ending; the mark loop counts it, by its own insert's mark,
+//     and the next round ends the fill, after its count;
+//   - issue-made-after-the-end: once the fill has ended, an issue made with links is counted by the
+//     mark loop, and the fill's start and end stay as they were.
+//
+// Each ends with every stored count Q.
+func TestFillOrder(t *testing.T) {
+	t.Parallel()
+	filled := func(t *testing.T) (*store.Store, *BacklinkWorker, []string) {
+		t.Helper()
+		database := newFillSeed(t)
+		worker := newBacklinkWorker(t, database, "definition")
+		order := &filledInOrder{}
+		recordFilled(worker, order, nil)
+		if round := fillRound(t, worker); !round.ended || round.counted != len(fillLinks) {
+			t.Fatalf("the fill's first round counted %d issues and ended %t, want every issue, %d, and its end", round.counted, round.ended, len(fillLinks))
+		}
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+		return database, worker, order.read()
+	}
+	t.Run("most-links-first", func(t *testing.T) {
+		t.Parallel()
+		_, _, order := filled(t)
+		if len(order) < 4 || !slices.Equal(order[:4], fillOrder[:4]) {
+			t.Errorf("the fill counted %q, want the issues with links first, the most first: %q", order, fillOrder[:4])
+		}
+	})
+	t.Run("zero-links-last", func(t *testing.T) {
+		t.Parallel()
+		_, _, order := filled(t)
+		if len(order) != len(fillOrder) || !slices.Equal(order[len(order)-2:], fillOrder[len(fillOrder)-2:]) {
+			t.Errorf("the fill counted %q, want the issues with no link last, in key order: %q", order, fillOrder[len(fillOrder)-2:])
+		}
+	})
+	t.Run("new-issue-during-fill", func(t *testing.T) {
+		t.Parallel()
+		database := newFillSeed(t)
+		worker := newBacklinkWorker(t, database, "definition")
+		order := &filledInOrder{}
+		made := false
+		recordFilled(worker, order, func(_ context.Context, point backlinkPoint, _ pgx.Tx, _ string) error {
+			if point == backlinkFillRanked && !made {
+				made = true
+				commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+					createFillIssue(t, tx, "ACME-7")
+					execFixture(t, tx, "cite ACME-7", `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-7', 'mentions')`,
+						createReferenceComment(t, tx, "ACME-1"))
+				})
+			}
+			return nil
+		})
+		if round := fillRound(t, worker); round.ended {
+			t.Error("the round during which ACME-7 was made ended the fill, with ACME-7 counted by nobody")
+		}
+		if !made {
+			t.Fatal("the round never read its order")
+		}
+		if got := order.read(); !slices.Equal(got, fillOrder) {
+			t.Errorf("the round counted %q, want the order it read before ACME-7 was made, %q", got, fillOrder)
+		}
+		if _, ended := fillTimes(t, database, worker.Definition); !ended.IsZero() {
+			t.Errorf("the fill ended at %s with ACME-7 holding no stored count", ended)
+		}
+		worker.at = nil
+		settleBacklinks(t, database, worker)
+		if parts := storedBacklinkParts(t, database.Pool, "ACME-7", worker.Definition); len(parts) == 0 {
+			t.Fatal("the mark loop stored no count of ACME-7, which its insert marked")
+		}
+		if round := fillRound(t, worker); !round.ended || round.counted != 0 {
+			t.Errorf("the next round counted %d issues and ended %t, want none counted and the fill ended", round.counted, round.ended)
+		}
+		var counted, ended time.Time
+		if err := database.Pool.QueryRow(context.Background(), `
+			select c.first_counted_at, d.fill_ended_at from issue_backlink_counts c join backlink_count_definitions d on d.id = c.definition_id
+			where c.issue_key = 'ACME-7' and c.definition_id = $1 and c.part = ''
+		`, worker.Definition).Scan(&counted, &ended); err != nil {
+			t.Fatalf("read when ACME-7 was counted and the fill ended: %v", err)
+		}
+		if !ended.After(counted) {
+			t.Errorf("the fill ended at %s, before ACME-7 was first counted at %s", ended, counted)
+		}
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	})
+	t.Run("issue-made-after-the-end", func(t *testing.T) {
+		t.Parallel()
+		database, worker, _ := filled(t)
+		worker.at = nil
+		settleBacklinks(t, database, worker)
+		started, ended := fillTimes(t, database, worker.Definition)
+		if started.IsZero() || ended.IsZero() {
+			t.Fatalf("the fill started at %s and ended at %s, want both recorded", started, ended)
+		}
+		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+			createFillIssue(t, tx, "ACME-7")
+			execFixture(t, tx, "cite ACME-7", `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-7', 'mentions')`,
+				createReferenceComment(t, tx, "ACME-1"))
+		})
+		settleBacklinks(t, database, worker)
+		if round := fillRound(t, worker); !round.ended || round.counted != 0 {
+			t.Errorf("a round after the end counted %d issues and ended %t, want nothing counted", round.counted, round.ended)
+		}
+		if afterStart, afterEnd := fillTimes(t, database, worker.Definition); !afterStart.Equal(started) || !afterEnd.Equal(ended) {
+			t.Errorf("the fill's start and end moved from %s and %s to %s and %s", started, ended, afterStart, afterEnd)
+		}
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	})
+}
+
+// TestFillResumesAfterACrash holds the fill across a stop: a worker's fill is stopped by a fault in
+// its third count, before that count's commit, as a crash there would stop it; a new worker of the
+// same definition counts the issues the first did not store and no other, keeps the fill's start
+// as the first round recorded it, and ends the fill, with every stored count Q.
+func TestFillResumesAfterACrash(t *testing.T) {
+	t.Parallel()
+	database := newFillSeed(t)
+	first := newBacklinkWorker(t, database, "definition")
+	firstOrder := &filledInOrder{}
+	counts := 0
+	recordFilled(first, firstOrder, func(_ context.Context, point backlinkPoint, _ pgx.Tx, _ string) error {
+		if point == backlinkCountAfterCount {
+			if counts++; counts == 3 {
+				return errBacklinkStopped
+			}
+		}
+		return nil
+	})
+	if _, err := first.fill(context.Background()); err == nil {
+		t.Fatal("the stopped fill answered no error")
+	}
+	if got := firstOrder.read(); !slices.Equal(got, fillOrder[:2]) {
+		t.Fatalf("the stopped fill committed the counts of %q, want the first two of its order, %q", got, fillOrder[:2])
+	}
+	started, ended := fillTimes(t, database, first.Definition)
+	if started.IsZero() || !ended.IsZero() {
+		t.Fatalf("after the stop the fill started at %s and ended at %s, want it started and not ended", started, ended)
+	}
+
+	next := &BacklinkWorker{Pool: database.Pool, Definition: first.Definition, Process: "backlink-test-next", Logger: first.Logger, build: first.build}
+	nextOrder := &filledInOrder{}
+	recordFilled(next, nextOrder, nil)
+	if round := fillRound(t, next); !round.ended {
+		t.Error("the new worker's round did not end the fill")
+	}
+	if got := nextOrder.read(); !slices.Equal(got, fillOrder[2:]) {
+		t.Errorf("the new worker counted %q, want the issues the stopped fill did not store, in its order: %q", got, fillOrder[2:])
+	}
+	if afterStart, afterEnd := fillTimes(t, database, first.Definition); !afterStart.Equal(started) || afterEnd.IsZero() {
+		t.Errorf("after the new worker's round the fill started at %s and ended at %s, want its start %s kept and an end", afterStart, afterEnd, started)
+	}
+	requireBacklinkCountsAreQ(t, database, first.Definition, backlinkReaders)
+}
+
+// TestHotWriteDuringFill holds a write into the issue the fill counts at that moment: the fill
+// stands after it has counted ACME-3, the first of its order, and before its store, while a write
+// citing ACME-3 commits without waiting for it; the fill stores what its snapshot held, leaves the
+// write's mark and ends, and once the mark loop settles ACME-3's stored count is Q.
+func TestHotWriteDuringFill(t *testing.T) {
+	t.Parallel()
+	database := newFillSeed(t)
+	var comment string
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) { comment = createReferenceComment(t, tx, "ACME-1") })
+	worker := newBacklinkWorker(t, database, "definition")
+	before := baseBacklinkCount(t, database.Pool, "ACME-3", nil)
+	mark := lastMark(t, database.Pool)
+	wrote := false
+	worker.at = func(ctx context.Context, point backlinkPoint, _ pgx.Tx, issue string) error {
+		if point != backlinkCountAfterCount || issue != "ACME-3" || wrote {
+			return nil
+		}
+		wrote = true
+		done := make(chan error, 1)
+		go func() {
+			_, err := database.Pool.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-3', 'mentions')`, comment)
+			done <- err
+		}()
+		return testwait.Receive(t, "the write into ACME-3 to commit while the fill counts it", done)
+	}
+	if round := fillRound(t, worker); !round.ended {
+		t.Error("the fill's round did not end the fill")
+	}
+	if !wrote {
+		t.Fatal("the fill never counted ACME-3")
+	}
+	requireBacklinkQChanged(t, database, "ACME-3", nil, before)
+	if parts := storedBacklinkParts(t, database.Pool, "ACME-3", worker.Definition); parts[""] != before {
+		t.Errorf("the fill's count of ACME-3 stored %v, want the count its snapshot held, %d", parts, before)
+	}
+	if _, issueMarks := backlinkOwed(t, database.Pool, worker.Definition); issueMarks != 0 {
+		t.Errorf("the fill left %d issue marks, want none: it took no raw mark", issueMarks)
+	}
+	if marks := markIDsAbove(t, database.Pool, mark); len(marks) != 1 {
+		t.Errorf("the write into ACME-3 left the raw marks %v, want its one for the mark loop", marks)
+	}
+	worker.at = nil
+	settleBacklinks(t, database, worker)
+	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+}
+
+// TestHeldIssuesAreNotCountedUntilReleased holds the issue hold a test process starts with
+// (DISPATCH_TEST_BACKLINK_HOLD_ISSUES): with ACME-3 held before the worker starts and a write that
+// marks it, the fill and the mark loop count every issue but ACME-3, which has no stored count and
+// keeps its mark, and the fill does not end; once the hold is released ACME-3 is counted, its
+// stored count Q(NULL), and the fill then ends.
+func TestHeldIssuesAreNotCountedUntilReleased(t *testing.T) {
+	// Not parallel: it holds issues through HoldBacklinkIssues, a package variable every worker of the test process reads.
+	database := newFillSeed(t)
+	HoldBacklinkIssues([]string{"ACME-3"})
+	t.Cleanup(func() { ReleaseBacklinkIssues() })
+	worker := newBacklinkWorker(t, database, "definition")
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		execFixture(t, tx, "cite ACME-3", `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-3', 'mentions')`,
+			createReferenceComment(t, tx, "ACME-1"))
+	})
+	testwait.Eventually(t, "every issue but the held one to hold a stored count", func() bool {
+		if _, err := worker.Pass(context.Background()); err != nil {
+			t.Fatalf("a pass of the mark loop: %v", err)
+		}
+		fillRound(t, worker)
+		for _, key := range slices.Sorted(maps.Keys(fillLinks)) {
+			if _, stored := storedBacklinkParts(t, database.Pool, key, worker.Definition)[""]; !stored && key != "ACME-3" {
+				return false
+			}
+		}
+		return true
+	})
+	if parts := storedBacklinkParts(t, database.Pool, "ACME-3", worker.Definition); len(parts) != 0 {
+		t.Errorf("the held ACME-3 has the stored parts %v, want none", parts)
+	}
+	var owed int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from backlink_issue_marks where definition_id = $1 and issue_key = 'ACME-3'
+	`, worker.Definition).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	if owed == 0 {
+		t.Error("the held ACME-3 kept no mark of the write that cited it")
+	}
+	if _, ended := fillTimes(t, database, worker.Definition); !ended.IsZero() {
+		t.Errorf("the fill ended at %s with the held ACME-3 holding no stored count", ended)
+	}
+
+	if !ReleaseBacklinkIssues() {
+		t.Fatal("the release found no issue held")
+	}
+	settleBacklinks(t, database, worker)
+	if parts := storedBacklinkParts(t, database.Pool, "ACME-3", worker.Definition); parts[""] != baseBacklinkCount(t, database.Pool, "ACME-3", nil) {
+		t.Errorf("once released ACME-3 stores %v, want its first part Q(NULL)", parts)
+	}
+	if round := fillRound(t, worker); !round.ended {
+		t.Error("once ACME-3 was counted the fill's round did not end the fill")
+	}
+	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+}

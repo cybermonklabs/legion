@@ -108,6 +108,7 @@ import {
   TILES,
   testIdOf,
   trackBeforePress,
+  untilCountStored,
   waitingOf,
 } from "./dashboard-support";
 import { focusThePage } from "./issue-page-g";
@@ -373,6 +374,7 @@ async function expectCardOpened(
 test("pressing a counted phase opens its newest handoff in Conversation", async ({ page }) => {
   const key = await seedPhaseIssue(SEEDED_LEGION);
   const rounds = await writeRounds(key);
+  await untilCountStored(key);
   const reads = watchApiRequests(page);
   const panel = await openDashboard(page, key);
   const track = await trackBeforePress(panel, reads, key, rounds);
@@ -828,7 +830,10 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   const dashboards = beyondShell(reads.requests, shellRoutes, shellPolls);
   expect(
     dashboards
-      .filter((sent) => !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard")))
+      .filter(
+        (sent) =>
+          !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard"), "stored_or_live")
+      )
       .map((sent) => `${sent.method} ${sent.path}`),
     "Dashboard's first load sent reads R8 does not name"
   ).toEqual([]);
@@ -852,7 +857,7 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
       .filter(
         (sent) =>
           !(sent.method === "GET" && sent.path === "/api/v1/agents") &&
-          !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard"))
+          !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard"), "stored_or_live")
       )
       .map((sent) => `${sent.method} ${sent.path}`),
     "reaching the reply control sent a read other than the agents"

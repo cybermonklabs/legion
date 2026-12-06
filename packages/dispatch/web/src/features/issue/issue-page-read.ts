@@ -1,0 +1,165 @@
+import {
+  focusManager,
+  type Query,
+  type QueryStatus,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
+  createContext,
+  createElement,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+} from "react";
+
+import type { IssuePageCountForm } from "../../api/issue-cache";
+import { liveSocketFor } from "../../api/live-socket";
+import { issuePageQuery, issueQuery } from "../../api/queries";
+import type { IssueDetails } from "../../api/types";
+
+/** The issue page that currently owns the React subtree: its issue key and the
+ *  `referenced_by_count` form it sends (`stored_or_live` on today's page, `stored` on the new
+ *  page). Readers of that issue inside the subtree share the page's cache entry and never send a
+ *  live-count read of it. */
+export interface IssuePageRead {
+  readonly form: IssuePageCountForm;
+  readonly key: string;
+}
+
+export const IssuePageReadContext = createContext<IssuePageRead | undefined>(undefined);
+
+interface IssueReadOptions {
+  readonly enabled?: boolean;
+  readonly refetchOnWindowFocus?:
+    | boolean
+    | "always"
+    | ((query: { readonly state: { readonly status: QueryStatus } }) => boolean | "always");
+  readonly staleTime?: number;
+}
+
+/**
+ * Reads `key` through the enclosing issue page's `issuePageQuery(key, form)` when
+ * `IssuePageReadContext` names that same key, and falls back to the live-count `issueQuery(key)`
+ * outside the two issue pages or when reading a different issue.
+ */
+export function useIssueRead(key: string | undefined, options?: IssueReadOptions) {
+  const page = useContext(IssuePageReadContext);
+  const usePage = page !== undefined && key !== undefined && page.key === key;
+  const base = usePage ? issuePageQuery(key, page.form) : issueQuery(key);
+  return useQuery({ ...base, ...options });
+}
+
+/**
+ * Subscribes the open issue page to its issue's `backlink_count` live view and reads the page's
+ * active entries for that issue again on its frames, bypassing the event refresh scheduler's
+ * once-a-second limit. The subscription's first frame carries the reader's stored count: an entry
+ * whose shown `referenced_by_count` is that number is not read again, and an entry that shows
+ * another is. A frame whose count is `null` (none stored) or absent (a notice, or a first frame
+ * from a build that sends no count) reads every active entry again. A frame never cancels a read
+ * in flight: an entry whose read is in flight is compared or read again once that read settles,
+ * and only the latest of the frames that arrived meanwhile acts then, so they give that entry one
+ * read after it. While the page is hidden (`!focusManager.isFocused()`), the latest frame received
+ * is held and applied when the page resumes. A refused view (denied/unknown issue, or an older
+ * build during a roll) leaves the page on the event feed's refreshes.
+ */
+function useBacklinkCountNotice(issueKey: string | undefined): void {
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    if (issueKey === undefined) return;
+    let active = true;
+    // Counts the frames applied, so a frame waiting for a read in flight is dropped once a later
+    // frame has been applied after it.
+    let applied = 0;
+    // Set while a frame waits for the hidden page to come back, beside the latest frame's count.
+    let unfocus: (() => void) | undefined;
+    let heldCount: number | null | undefined;
+
+    const pageQueries = () =>
+      queryClient.getQueryCache().findAll({
+        queryKey: ["issue", issueKey, "page"],
+        type: "active",
+      });
+
+    const readAgain = (query: Query) => {
+      void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+    };
+
+    const readUnlessShown = (query: Query, count: number) => {
+      const shown = query.state.data as IssueDetails | undefined;
+      if (shown?.referenced_by_count !== count) readAgain(query);
+    };
+
+    const apply = (count: number | null | undefined) => {
+      if (!active) return;
+      applied += 1;
+      const frame = applied;
+      const answer =
+        typeof count === "number" ? (query: Query) => readUnlessShown(query, count) : readAgain;
+      for (const query of pageQueries()) {
+        const inFlight = query.state.fetchStatus === "idle" ? undefined : query.promise;
+        if (inFlight === undefined) {
+          answer(query);
+          continue;
+        }
+        // The read in flight writes its answer and leaves the entry idle before this runs
+        // (TanStack Query's own handler of the promise was added first), unless a newer read
+        // replaced it, which `readAgain` then joins. Of the frames applied meanwhile only the
+        // latest answers, for them all.
+        const settled = () => {
+          if (active && applied === frame) answer(query);
+        };
+        void inFlight.then(settled, settled);
+      }
+    };
+
+    const onFrame = (count: number | null | undefined) => {
+      if (!active) return;
+      if (!focusManager.isFocused()) {
+        heldCount = count;
+        unfocus ??= focusManager.subscribe((focused) => {
+          if (!focused) return;
+          unfocus?.();
+          unfocus = undefined;
+          apply(heldCount);
+        });
+        return;
+      }
+      unfocus?.();
+      unfocus = undefined;
+      apply(count);
+    };
+
+    const unsubscribe = liveSocketFor(queryClient).subscribeBacklinkCount(issueKey, {
+      onFrame,
+      onRefused: () => undefined,
+    });
+
+    return () => {
+      active = false;
+      unfocus?.();
+      unfocus = undefined;
+      unsubscribe();
+    };
+  }, [issueKey, queryClient]);
+}
+
+/**
+ * Provides `IssuePageReadContext` for one open issue page and holds its `backlink_count` live
+ * subscription for as long as the page stays mounted on `issueKey`.
+ */
+export function IssuePageReadProvider({
+  children,
+  form,
+  issueKey,
+}: {
+  children: ReactNode;
+  form: IssuePageCountForm;
+  issueKey: string;
+}): ReactNode {
+  const value = useMemo<IssuePageRead>(() => ({ form, key: issueKey }), [form, issueKey]);
+  useBacklinkCountNotice(issueKey);
+  return createElement(IssuePageReadContext.Provider, { value }, children);
+}
