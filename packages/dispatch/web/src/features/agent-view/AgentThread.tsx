@@ -19,6 +19,7 @@ import {
   type MessageDeliveryMode,
   splitAgentStreamPiCardText,
 } from "@legion/contracts";
+import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   createContext,
   type ReactNode,
@@ -37,6 +38,9 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
+import { rumTracking } from "../../lib/rum";
+import { TIMING_ACTION } from "../../lib/timing-contract";
+import { usePressCapture } from "../../lib/usePressCapture";
 import {
   cardHoverBorder,
   selectedCardBg,
@@ -72,6 +76,7 @@ import {
 } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
+import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
@@ -177,9 +182,11 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
 const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
   const draft = useFrameCoalesced(text);
+  const markdown = running ? draft : text;
   return (
     <MarkdownBody
-      markdown={running ? draft : text}
+      elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
+      markdown={markdown}
       preservePaintedNodes
       resolveReferences={!running}
       softBreaks="line"
@@ -191,10 +198,12 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
 const Reasoning: ReasoningMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
   const draft = useFrameCoalesced(text);
+  const markdown = running ? draft : text;
   return (
     <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
       <MarkdownBody
-        markdown={running ? draft : text}
+        elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
+        markdown={markdown}
         preservePaintedNodes
         resolveReferences={!running}
         softBreaks="line"
@@ -349,7 +358,7 @@ function LiveSendStatus({ rowKey }: { rowKey: string }): ReactNode {
 
 export interface SendAgainControl {
   readonly pending: ReadonlySet<string>;
-  readonly press: (body: string, turn: string) => void;
+  readonly press: (body: string, turn: string, press?: Event) => void;
 }
 
 const SendAgainContext = createContext<(SendAgainControl & { held: boolean }) | null>(null);
@@ -364,7 +373,7 @@ function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNod
           busy={sendAgain.pending.has(turn) ? "Send again" : undefined}
           held={sendAgain.held}
           look="secondary-compact"
-          onPress={() => sendAgain.press(body, turn)}
+          onPress={(event) => sendAgain.press(body, turn, event.nativeEvent)}
           refusal={null}
         >
           Send again
@@ -419,8 +428,11 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
   return (
     <div
       className={actor === undefined ? "mt-4 flex flex-col items-end gap-1" : "mt-4"}
+      data-agent-turn={actor === undefined ? "user" : undefined}
       data-dispatch-turn={dispatchTurn}
       data-message-id={turn}
+      // A held row is not yet saved, whatever stored message it names (`browser-timings.ts`).
+      data-send-held={held ? "" : undefined}
       data-testid={held ? "agent-send-held" : testId}
       {...(held ? ROW_MARKER : {})}
     >
@@ -481,6 +493,7 @@ function AssistantMessage(): ReactNode {
   return (
     <div
       className={`mt-4 text-sm ${textPrimaryOnCanvas}`}
+      data-agent-turn="assistant"
       data-message-id={turn}
       data-testid="agent-message-assistant"
     >
@@ -809,6 +822,7 @@ export function AgentThread({
   commands,
   contentIds,
   empty,
+  firstScreenReady,
   front,
   held,
   initialPlace,
@@ -825,6 +839,7 @@ export function AgentThread({
   sessionId,
   stop,
   storedPending,
+  submittedAt,
 }: {
   /** The slash commands the composer completes, beside the delivery modes it always offers;
    *  no command is offered while this is undefined or empty. */
@@ -833,6 +848,8 @@ export function AgentThread({
    *  `data-message-id`: what the follow hook counts as new and finds the reader's place in. */
   contentIds: readonly string[];
   empty: string;
+  /** The empty transcript is real content only after the relay answers. */
+  firstScreenReady?: boolean;
   /** Whether this is the view the person is looking at. A view the shell keeps mounted behind
    *  the one in front is laid out over the page rather than in it, so its own geometry is the
    *  shell's doing and never the reader moving (`useLiveFollow`). */
@@ -868,6 +885,8 @@ export function AgentThread({
   sessionId: string;
   stop?: StopPresentation;
   storedPending?: boolean;
+  /** A live send's original click or Enter, handed to the runtime's onNew callback at submit. */
+  submittedAt?: RefObject<Event | undefined>;
 }): ReactNode {
   // The element itself, not a ref held once: this viewport is inside the boundary below, which
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
@@ -900,6 +919,7 @@ export function AgentThread({
   const [refusedPress, setRefusedPress] = useState(false);
   const shownRefusal = refusedPress ? refusal : null;
   if (refusal === null && refusedPress) setRefusedPress(false);
+  const sendPress = usePressCapture(submittedAt !== undefined && front);
   const hintId = useId();
   // Finish in the session's draft even if its composer went to sleep while the file was out.
   // Each press carries this opening of the view, so a Close in the meantime takes its reference.
@@ -945,6 +965,10 @@ export function AgentThread({
   // is a phone's.
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const node = inputRef.current;
+    return () => cancelListTabExit(node);
+  }, []);
   const [typing, setTyping] = useState(false);
   const keyboardLabel = typing ? "Hide keyboard" : "Show keyboard";
   return (
@@ -1010,7 +1034,14 @@ export function AgentThread({
                 {/* Why there is nothing here is the page's to say: a session that cannot stream
                     never fills this space, and "the next turn appears here" would be a
                     promise. */}
-                <p className={`mt-6 text-sm ${textMutedOnCanvas}`} data-testid="agent-thread-empty">
+                <p
+                  className={`mt-6 text-sm ${textMutedOnCanvas}`}
+                  data-testid="agent-thread-empty"
+                  {...{
+                    elementtiming:
+                      firstScreenReady && rumTracking() ? "agent-live-content" : undefined,
+                  }}
+                >
                   {empty}
                 </p>
               </ThreadPrimitive.Empty>
@@ -1044,19 +1075,26 @@ export function AgentThread({
         <ComposerPrimitive.Root
           className={`relative mt-3 flex flex-col gap-1 border-t pt-3 ${borderDefault}`}
           data-testid="agent-composer"
+          onClickCapture={sendPress.onClickCapture}
           // The input is assistant-ui's own, so the paste and the drop are taken here, where
           // they bubble to: a file goes to the session's artifacts in place of the paste, and
           // the text the browser would have pasted never reaches the box. `onDragOver` is what
           // makes the form a drop target at all - without it the browser opens the file.
           onDragOver={(event) => event.preventDefault()}
           onDrop={(event) => upload.drop(event, { session: sessionId }, attachmentTarget)}
+          onKeyDownCapture={sendPress.onKeyDownCapture}
           onPaste={(event) => upload.paste(event, { session: sessionId }, attachmentTarget)}
           // Where both ways out of this box arrive - the button's press and Enter, which
           // assistant-ui's input turns into this form's own submit - so this is the one place an
           // upload holds the message. The composer root sends only if this handler has not
           // prevented the default (`composeEventHandlers`).
           onSubmit={(event) => {
-            if (views.pendingAttachments(sessionId) > 0) event.preventDefault();
+            const press = sendPress.take(event);
+            if (views.pendingAttachments(sessionId) > 0) {
+              event.preventDefault();
+            } else if (submittedAt !== undefined) {
+              submittedAt.current = press;
+            }
           }}
           ref={composerRef}
         >
@@ -1086,7 +1124,14 @@ export function AgentThread({
               data-agent-message=""
               onBlur={() => setTyping(false)}
               onFocus={() => setTyping(true)}
-              onKeyDownCapture={(event) => referenceKeys.current?.(event)}
+              onKeyDownCapture={(event) => {
+                referenceKeys.current?.(event);
+                if (event.key !== "Tab" && !armsListTabExit(event)) return;
+                // assistant-ui takes Tab in an open reference or command list on its bubble handler.
+                if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
+                  textareaListKey(event, event.currentTarget);
+                }
+              }}
               placeholder={placeholder}
               ref={inputRef}
               rows={1}
@@ -1139,6 +1184,10 @@ export function AgentThread({
               refusal={refusal}
               refusalShownBy={shownRefusal === null ? undefined : hintId}
               type="submit"
+              wordsMark={{
+                "data-dd-action-name": TIMING_ACTION.liveSend,
+                "data-timing-submit": "",
+              }}
             >
               Send
             </RefusableButton>

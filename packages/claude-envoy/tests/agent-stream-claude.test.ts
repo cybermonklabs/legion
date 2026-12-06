@@ -685,7 +685,14 @@ test("a long Claude plugin notice keeps all its words live and in replay", () =>
       ],
     }),
   ])
-  expect(live.replay().frames).toEqual(live.published)
+  // Only a live send carries `publishedAt`.
+  expect(live.replay().frames).toEqual(
+    live.published.map((frame) => {
+      if (frame.kind !== "message" && frame.kind !== "tool-result") return frame
+      const { publishedAt: _publishedAt, ...rest } = frame
+      return rest
+    }),
+  )
 })
 
 // The order of the live stack, which the test above cannot show: the row's event and the result

@@ -621,7 +621,7 @@ function frameFor(
   entry: RingEntry,
   cleared?: ConversationCleared,
   replayFrameBytes?: number
-): AgentStreamFrame | undefined {
+): Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | undefined {
   const conversationSeq = cleared?.seq;
   const { dispatchMessageId, message } = entry;
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
@@ -1082,7 +1082,13 @@ export class AgentStreamPublisher {
     if (entry.streaming && tooSoon) return true;
     this.#publishedAt.set(entry.key, now);
     const frame = frameFor(entry, this.#cleared);
-    if (frame !== undefined) this.#deps.publish(subject, JSON.stringify(frame));
+    if (frame !== undefined) {
+      // Keep the throttle's clock above separate from the stamp on the finished wire frame.
+      this.#deps.publish(
+        subject,
+        JSON.stringify(Object.assign(frame, { publishedAt: this.#deps.now() }))
+      );
+    }
     return true;
   }
 

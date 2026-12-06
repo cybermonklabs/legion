@@ -84,8 +84,11 @@ function clearConversation(state: AgentConversation, fence: number): AgentConver
   };
 }
 
-export function applyFrame(previous: AgentConversation, frame: unknown): AgentConversation {
-  if (!isRenderableFrame(frame)) return previous;
+/** Applies a frame that already passed `isRenderableFrame` at the input boundary. */
+export function applyRenderableFrame(
+  previous: AgentConversation,
+  frame: AgentStreamFrame
+): AgentConversation {
   if (frame.kind === "conversation-cleared") return clearConversation(previous, frame.seq);
   const state =
     (frame.kind === "message" || frame.kind === "tool-result") &&
@@ -172,7 +175,12 @@ export function applyFrames(
   state: AgentConversation,
   frames: readonly unknown[]
 ): AgentConversation {
-  return frames.reduce(applyFrame, state);
+  let conversation = state;
+  for (const frame of frames) {
+    if (!isRenderableFrame(frame)) continue;
+    conversation = applyRenderableFrame(conversation, frame);
+  }
+  return conversation;
 }
 
 /** One content part of a message assistant-ui renders. */
@@ -249,7 +257,7 @@ export function toThreadMessages(
  * The model the session is currently running, for the live view's header: the most recent
  * assistant turn's own report, whatever it is. A session whose client never reports one shows
  * nothing here rather than a guess. `state.messages` is kept in conversation order
- * (`applyFrame`), so walking from the end finds the newest assistant entry first;
+ * (`applyRenderableFrame`), so walking from the end finds the newest assistant entry first;
  * `Array.prototype.findLast` would read the same way but needs ES2023, past this package's ES2022
  * `lib`.
  */

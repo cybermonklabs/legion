@@ -264,6 +264,8 @@ export type AgentStreamTurnFrame = {
  * 1,000 frames a millisecond and the clock does not run back across a relaunch. Frames for one
  * message arrive in any order the host's concurrent handlers produce them, so a viewer applies a
  * frame only when its `seq` beats the one it already holds for that id.
+ * Output frames can also carry epoch milliseconds for live timing: the session's `publishedAt`
+ * and Dispatch's `relayedAt`. Neither changes the message's own `at` or how frames are applied.
  */
 export type AgentStreamFrame =
   | {
@@ -273,6 +275,8 @@ export type AgentStreamFrame =
       /** The latest conversation-cleared seq, so a replacement can arrive before its marker. */
       readonly conversationSeq?: number;
       readonly message: AgentStreamMessage;
+      readonly publishedAt?: number;
+      readonly relayedAt?: number;
     }
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
@@ -281,6 +285,8 @@ export type AgentStreamFrame =
       /** As on a message frame. */
       readonly conversationSeq?: number;
       readonly result: AgentStreamToolResult;
+      readonly publishedAt?: number;
+      readonly relayedAt?: number;
     }
   /** Replaces the conversation on the same subject. Only conversation frames newer than this
    *  fence belong to the replacement; header state is unaffected. Older viewers ignore it. */

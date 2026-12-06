@@ -496,8 +496,8 @@ export function placeSendRows(
     return drawn.get(key) ?? (key === row.id ? undefined : drawn.get(row.id));
   }
 
-  // Two streamed rows keep the conversation's own order (`applyFrame`): the sort time, the
-  // publisher's position, then the id, so a replay draws them as the live view did.
+  // Two streamed rows keep the conversation's own order (`applyRenderableFrame`): the sort time,
+  // the publisher's position, then the id, so a replay draws them as the live view did.
   function streamOrder(left: StreamPosition, right: StreamPosition): number {
     return (
       left.at - right.at ||

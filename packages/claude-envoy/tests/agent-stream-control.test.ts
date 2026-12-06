@@ -1736,7 +1736,10 @@ test("Claude journal positions reconcile late file and socket rows in live view 
       [1_005, "Second input."],
       [1_005, "Claude Code date context:", "Today is March 25."],
     ])
-    expect(replay.filter((frame) => frame.kind === "message")).toEqual(settled())
+    // Only a live send carries `publishedAt`.
+    expect(replay.filter((frame) => frame.kind === "message")).toEqual(
+      settled().map(({ publishedAt: _publishedAt, ...frame }) => frame),
+    )
     expect(settled().every((frame) => !frame.message.streaming)).toBe(true)
     expect(JSON.stringify(live.frames(SESSION))).not.toContain(privateText)
     expect(JSON.stringify(replay)).not.toContain(privateText)

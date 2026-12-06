@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 
+import { sendRowId } from "../../lib/dispatch-turn-id";
 import type { HeldSend } from "../conversation/held-sends";
 import type { StreamMessage, StreamPosition } from "./conversation";
-import { dispatchMetadata, type KeyedMessage, messageKey, sendRowId } from "./dispatch-marks";
+import { dispatchMetadata, type KeyedMessage, messageKey } from "./dispatch-marks";
 import {
   placeSendRows,
   type SendSlot,

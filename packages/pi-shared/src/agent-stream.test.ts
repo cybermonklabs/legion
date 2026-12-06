@@ -50,6 +50,15 @@ function harness(startAt = 1_000) {
   };
 }
 
+/** Live frames as a replay serves them: only a live send carries `publishedAt`. */
+function unstamped(frames: readonly AgentStreamFrame[]): AgentStreamFrame[] {
+  return frames.map((frame) => {
+    if (frame.kind !== "message" && frame.kind !== "tool-result") return frame;
+    const { publishedAt: _publishedAt, ...rest } = frame;
+    return rest;
+  });
+}
+
 /** An assistant message as the host hands it over: `timestamp` is stable for its whole stream. */
 function assistant(timestamp: number, content: unknown[]) {
   return { content, role: "assistant", timestamp };
@@ -57,28 +66,43 @@ function assistant(timestamp: number, content: unknown[]) {
 
 describe("AgentStreamPublisher", () => {
   test("a streamed assistant reply is one message the viewer can key by id", () => {
-    const { advance, published, publisher } = harness();
+    const startAt = 1_000;
+    const interval = AGENT_STREAM_LIMITS.snapshotIntervalMs;
+    const { advance, published, publisher } = harness(startAt);
     publisher.noteViewer();
     publisher.record(SUBJECT, assistant(50, []), true);
-    advance(AGENT_STREAM_LIMITS.snapshotIntervalMs);
+    advance(1);
+    publisher.record(SUBJECT, assistant(50, [{ text: "H", type: "text" }]), true);
+    advance(interval - 1);
     publisher.record(SUBJECT, assistant(50, [{ text: "Hel", type: "text" }]), true);
-    advance(AGENT_STREAM_LIMITS.snapshotIntervalMs);
+    advance(interval);
     publisher.record(SUBJECT, assistant(50, [{ text: "Hello", type: "text" }]), false);
 
     const ids = new Set(
       published.map((frame) => (frame.kind === "message" ? frame.message.id : "tool"))
     );
     expect(ids.size).toBe(1);
+    expect(published.map((frame) => (frame.kind === "message" ? frame.message.at : null))).toEqual([
+      50, 50, 50,
+    ]);
+    expect(published.map((frame) => (frame.kind === "message" ? frame.publishedAt : null))).toEqual(
+      [startAt, startAt + interval, startAt + 2 * interval]
+    );
     expect(published.map((frame) => frame.seq)).toEqual([
       SEQ_START + 1,
-      SEQ_START + 2,
       SEQ_START + 3,
+      SEQ_START + 4,
     ]);
     const last = published.at(-1);
     expect(last?.kind === "message" && last.message.streaming).toBe(false);
     expect(last?.kind === "message" && last.message.parts).toEqual([
       { text: "Hello", type: "text" },
     ]);
+
+    advance(interval);
+    const [replayed] = publisher.replay("s1").frames;
+    expect(replayed).toMatchObject({ kind: "message", message: { at: 50 }, seq: last?.seq });
+    expect(replayed).not.toHaveProperty("publishedAt");
   });
 
   test("equal timestamps keep the first insertion order through delayed snapshots and backfill", () => {
@@ -101,7 +125,7 @@ describe("AgentStreamPublisher", () => {
       SEQ_START + 1,
       SEQ_START + 1,
     ]);
-    expect(publisher.replay("s1").frames).toEqual([published[3], published[1]]);
+    expect(publisher.replay("s1").frames).toEqual(unstamped([published[3], published[1]]));
 
     const resumed = harness();
     resumed.publisher.record(SUBJECT, assistant(50, []), true);
@@ -125,7 +149,7 @@ describe("AgentStreamPublisher", () => {
     // The host can now prune its journal copy without changing the settled snapshot.
     publisher.record(SUBJECT, assistant(50, []), false);
     expect(published.map(textOf)).toEqual(["The settled reply.", "A later prompt."]);
-    expect(publisher.replay("s1").frames).toEqual(published);
+    expect(publisher.replay("s1").frames).toEqual(unstamped(published));
   });
 
   for (const earlier of [40, 50]) {
@@ -153,7 +177,7 @@ describe("AgentStreamPublisher", () => {
       expect(corrected?.kind === "message" && corrected.message.sortAt).toBe(
         earlier === 50 ? undefined : 50
       );
-      expect(publisher.replay("s1").frames).toEqual([published[1], corrected]);
+      expect(publisher.replay("s1").frames).toEqual(unstamped([published[1], corrected]));
     });
   }
 
@@ -274,6 +298,7 @@ describe("AgentStreamPublisher", () => {
       toolCallId: "call-1",
       toolName: "bash",
     });
+    expect(result?.kind === "tool-result" && result.publishedAt).toBe(1_000);
   });
 
   test("a huge tool output is cut to the cap before it leaves the session", () => {
@@ -1596,7 +1621,7 @@ describe("an Envoy card the session displays", () => {
     publisher.noteViewer();
     publisher.record(SUBJECT, card(20, rendered({ payload: words })), false);
     expect(textOf(published[0])).toBe(`Envoy message from agent:\n\n${words}`);
-    expect(publisher.replay("s1").frames).toEqual(published);
+    expect(publisher.replay("s1").frames).toEqual(unstamped(published));
   });
 
   test("names the agent that sent it, and a short message's words from its summary", () => {
@@ -1794,7 +1819,7 @@ describe("an Envoy card the session displays", () => {
     ]) {
       expect(serialized).not.toContain(privateValue);
     }
-    expect(publisher.replay("s1").frames).toEqual(published);
+    expect(publisher.replay("s1").frames).toEqual(unstamped(published));
   });
 });
 
@@ -1830,11 +1855,11 @@ test("keeps a 109,033-character native event body whole live and on restored rep
       }),
     }),
   ]);
-  expect(publisher.replay("s1").frames).toEqual(published);
+  expect(publisher.replay("s1").frames).toEqual(unstamped(published));
   const restored = harness().publisher;
   restored.restore([event]);
   restored.noteViewer();
-  expect(restored.replay("s1").frames).toEqual(published);
+  expect(restored.replay("s1").frames).toEqual(unstamped(published));
 });
 
 test("caps native events only at the serialized replay byte limit", () => {
@@ -1857,8 +1882,9 @@ test("caps native events only at the serialized replay byte limit", () => {
       } satisfies AgentStreamEvent,
       false
     );
-    expect(publisher.replay("s1").frames).toEqual(published);
-    const frame = published[0];
+    const { frames } = publisher.replay("s1");
+    expect(frames).toEqual(unstamped(published));
+    const frame = frames[0];
     if (frame?.kind !== "message") throw new Error("no native event frame");
     return frame;
   };
