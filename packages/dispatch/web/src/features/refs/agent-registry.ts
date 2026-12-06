@@ -927,8 +927,8 @@ export interface AgentRegistry {
   state(sessionId: string): AgentState;
   /** The session's current registry title, when listed with a non-blank one. */
   title(sessionId: string): string | undefined;
-  /** When the listener last heard the session (epoch ms), where its state row gives it: an
-   *  unresponsive session's alone. */
+  /** When the listener last heard the session (epoch ms), when its source gives a time: a full
+   *  list with `seen` gives one for every session, state rows for an unresponsive one alone. */
   lastSeen(sessionId: string): number | undefined;
   /** Every listed session's registry title, for the contracts naming functions. */
   readonly titles: ReadonlyMap<string, string>;
@@ -970,10 +970,7 @@ function listRegistry(agents: readonly AgentRow[] | undefined, settled: Settled)
     failure: settled.isError ? settled.failure : undefined,
     isError: settled.isError,
     known: settled.current,
-    lastSeen: (sessionId) => {
-      const row = lookup.byId.get(sessionId);
-      return row?.state === "unresponsive" ? (row.last_seen ?? undefined) : undefined;
-    },
+    lastSeen: (sessionId) => lookup.byId.get(sessionId)?.last_seen ?? undefined,
     refilling: settled.refilling,
     rows: agents,
     state: (sessionId) => {

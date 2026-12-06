@@ -599,26 +599,30 @@ test("a session named only through useAgentText gets its current title from a st
   }
 });
 
-/** A reader of every session that needs seen times. */
+/** A reader of every session, while mounted: the Agents page, a picker that is open. */
 function FullListReader(): ReactNode {
-  const list = useAgentRows();
-  return <p data-testid="full-seen">{list.agents[0]?.last_seen ?? ""}</p>;
+  useAgentRows();
+  return null;
 }
 
-test("state marks date only unresponsive sessions, including while a full seen reader is open", async () => {
+// The state mark from either read (R6): a running session drawn from the states read shows no
+// seen time, since its row carries none; drawn while a reader of every session reads the full
+// list, it shows its seen time; an unresponsive one shows its seen time from either.
+test("the state mark: running shows no seen time from a states read and its seen time from the full list; unresponsive shows it from either", async () => {
   const stalledId = "5a5a5a5a5a5a5a5a";
-  const rows = [
+  const rows: Agent[] = [
     listed(LISTED_ID, "Planner"),
     { ...listed(stalledId, "Stalled", Date.now() - 20 * 60_000), state: "unresponsive" },
   ];
-  serveRegistry(rows);
+  const { listAgentStates: states, listAgents: full } = answerRegistry(rows);
   const names = (
     <>
-      <AgentName sessionId={LISTED_ID} storedTitle="" />
-      <AgentName sessionId={stalledId} storedTitle="" />
+      <AgentName actor={{ id: LISTED_ID, kind: "session" }} />
+      <AgentName actor={{ id: stalledId, kind: "session" }} />
     </>
   );
-  const { client, view } = renderWith(names);
+  const client = newClient();
+  const { view } = renderWith(names, client);
   try {
     await waitFor(() =>
       expect(mark(view.container, LISTED_ID).getAttribute("title")).toBe("Running")
@@ -626,6 +630,8 @@ test("state marks date only unresponsive sessions, including while a full seen r
     expect(mark(view.container, stalledId).getAttribute("title")).toStartWith(
       "Unresponsive · seen 20 minutes ago"
     );
+    expect(full).not.toHaveBeenCalled();
+
     await act(async () =>
       view.rerender(
         <MemoryRouter>
@@ -637,8 +643,11 @@ test("state marks date only unresponsive sessions, including while a full seen r
         </MemoryRouter>
       )
     );
-    await waitFor(() => expect(screen.getByTestId("full-seen").textContent).not.toBe(""));
-    expect(mark(view.container, LISTED_ID).getAttribute("title")).toBe("Running");
+    await waitFor(() =>
+      expect(mark(view.container, LISTED_ID).getAttribute("title")).toBe(
+        "Running · seen 3 minutes ago"
+      )
+    );
     expect(mark(view.container, stalledId).getAttribute("title")).toStartWith(
       "Unresponsive · seen 20 minutes ago"
     );
@@ -646,6 +655,8 @@ test("state marks date only unresponsive sessions, including while a full seen r
     view.unmount();
     liveSocketFor(client).close();
     client.clear();
+    states.mockRestore();
+    full.mockRestore();
   }
 });
 

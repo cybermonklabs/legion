@@ -502,7 +502,7 @@ test("Agents lists live session activity and capability-aware actions", async ()
     // The row's state is `AgentName`'s: a listed session is running, and its mark's `title` says
     // when the listener last heard it.
     const plannerState = within(card(pageRegion, "Planner")).getByRole("img", { name: "Running" });
-    expect(plannerState).toHaveAttribute("title", "Running");
+    expect(plannerState).toHaveAttribute("title", "Running · seen just now");
     expect(
       within(card(pageRegion, "Planner")).getByRole("link", {
         name: "Open live conversation with Planner",
@@ -1218,10 +1218,11 @@ test("Agents puts a session unseen for ten minutes in Quiet, which collapses and
     await user.click(quiet);
     expect(quiet).toHaveAttribute("aria-expanded", "true");
     const staleCard = card(region, "Stale");
-    // Quiet is computed from the seen projection; the name's scoped state mark still says running.
+    // Still listed, so still running: the group is what says it has been quiet, and the mark's
+    // `title` says for how long.
     expect(within(staleCard).getByRole("img", { name: "Running" })).toHaveAttribute(
       "title",
-      "Running"
+      "Running · seen 11 minutes ago"
     );
     expect(titles()).toEqual(["Planner", "Reviewer", "Stale"]);
     // A collapsed group's rows keep their composer.
