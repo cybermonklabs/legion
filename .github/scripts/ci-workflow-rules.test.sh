@@ -222,7 +222,7 @@ check "passes with CI_OK_EXEMPT the only list in the env" "$(is "$status" 0)"
 echo "case: the env still binds a list of a class"
 # A list of a class is read by nothing, and it would stand beside the jobs as the line two
 # branches that each add a job both edit.
-for list in CI_OK_SELECTED_BY CI_OK_PULL_REQUEST_ONLY CI_OK_ALWAYS_RUN; do
+for list in CI_OK_SELECTED_BY CI_OK_PULL_REQUEST_ONLY CI_OK_MERGE_GROUP_ONLY CI_OK_ALWAYS_RUN; do
   root=$(fixture "ci-ok-stale-$list")
   replace "$root/.github/workflows/ci.yaml" "  CI_OK_EXEMPT:" "  $list: '[]'
   CI_OK_EXEMPT:"

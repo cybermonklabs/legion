@@ -1,3 +1,4 @@
+load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # The directory of Dispatch's packages, a package only for the aggregates of its packages below,
@@ -8,6 +9,16 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
+filegroup(
+    name = "context_files",
+    srcs = glob(
+        ["**"],
+        exclude = CONTEXT_EXCLUDED,
+    ),
     visibility = ["//visibility:public"],
 )
 

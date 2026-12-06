@@ -479,8 +479,8 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # succeeded and hands the attempt that job's outputs again, so an `if:` testing only
 # `needs.changes.outputs.<x>` runs the job in full on an attempt the group has no use for, and
 # its report step posts a ci-ok on the dead group's head. A job that runs on merge_group alone
-# (`cancel-started`) needs only the attempt half, so each job is asked for one term and never
-# for both.
+# (`cancel-started` and `worker-image`) needs only the attempt half, so each job is asked for one
+# term and never for both.
 #
 # A job named for a required check (REQUIRED_CHECKS) is asked for neither, and refused one,
 # because a skip is no safe outcome for it: a job an `if:` holds back is skipped, and a skipped
@@ -1852,10 +1852,11 @@ def check_ci_results_workflow(problems: list) -> None:
 # job's class off its own if: (ci-ok-classes.jq). What they read only holds while ci.yaml's jobs
 # keep the shape below.
 #
-# Lists of ci-ok's classes, which nothing reads: ci-ok-classes.jq reads each job's class off its
-# own if:. A list of every job beside the jobs is the line two pull requests that each add a job
-# both edit, and a list nothing reads would stand beside the jobs unremarked.
-OLD_CLASS_LISTS = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_ALWAYS_RUN")
+# Lists of ci-ok's four classes, one name for each, which nothing reads: ci-ok-classes.jq reads
+# each job's class off its own if:. A list of every job beside the jobs is the line two pull
+# requests that each add a job both edit, and a list nothing reads would stand beside the jobs
+# unremarked.
+OLD_CLASS_LISTS = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_MERGE_GROUP_ONLY", "CI_OK_ALWAYS_RUN")
 # The program every reader of ci-ok's classes runs (ci_ok_classes.py), whose unclassified jobs this
 # rule refuses. Read from the tree checked, as every other input of the check is.
 CLASSES_PROGRAM = ".github/scripts/ci-ok-classes.jq"
@@ -2125,8 +2126,8 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                            if job_id in called_job_owners(callers, name)}
             # The job that reports is the called workflow's job whose last step is the report:
             # always() first, so it runs after a failed step too, and ended only by the call's own
-            # condition (docs-site.yaml's input, worker-image.yaml's reading of whether the call
-            # selects as a pull request). Its `job:` is the
+            # condition (the ci-ok-changes input, in docs-site.yaml and worker-image.yaml alike). Its
+            # `job:` is the
             # caller's id, written out or read from an input this caller passes it, which is how
             # dispatch-browser.yaml's merge job reports for whichever of its callers ran it.
             passed = job.get("with") or {}

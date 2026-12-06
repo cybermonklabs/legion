@@ -107,7 +107,8 @@ chmod +x "$work/bazel"
 #   envoy-go-build a test unit, and a build unit in the same sub-job (BAZEL_UNIT_2)
 #   envoy-go-checks, tool-fallback, tool-fallback-arm  units whose first target is the job's own
 #                  _steps target; the two tool-fallback jobs read one output
-#   worker-image   a job only a pull request runs
+#   worker-image   a job only a merge group's first attempt runs, its output answered as any
+#                  job's is
 #   dispatch-two-builds  the job two-builds-previous runs alone, with the unit that answers the
 #                  step gate dispatch_two_builds_go
 #   lint           a job no output selects, with the unit that answers the step gate go_notices
@@ -178,7 +179,7 @@ jobs:
     uses: ./.github/workflows/ci-job-tool-fallback-arm.yaml
   worker-image:
     needs: changes
-    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.worker_image == 'true'
+    if: github.event_name == 'merge_group' && github.run_attempt == '1' && needs.changes.outputs.worker_image == 'true'
     uses: ./.github/workflows/worker-image.yaml
   preview:
     needs: changes
@@ -438,6 +439,9 @@ check "exits 0" "$(is "$status" 0)"
 check "plans no query" "$(is "$(plan_value mode)/$(plan_value query)" workflow/)"
 check "every output is true" "$(every_output_true)"
 check "every unit runs whole, on every leg" "$(is "$(units)" "$WHOLE_UNITS")"
+check "  worker-image, the job a merge group's first attempt alone runs, among them: the workflow rule starts it whole" \
+  "$(is "$(value worker_image)/$(file_is "$reached/worker-image/worker-image.1.txt" 'whole
+//packages/daemon:worker_image')" true/true)"
 check "a whole leg's file is the line whole and the unit's patterns" "$(file_is "$reached/daemon-go/legs.2.txt" "$DAEMON_LEGS_WHOLE")"
 check "calls no Bazel: the stand-in's log is empty, so its units come from the workflows as written" "$(is "$queries" 0)"
 check "and no selector_failed" "$(is "$(value selector_failed)" false)"
@@ -540,7 +544,8 @@ check "daemon-go runs the cmd/legion test through its daemon unit" \
   "$(file_is "$reached/daemon-go/daemon.1.txt" //packages/daemon/cmd/legion:legion_test)"
 check "and its legs unit runs the textcheck test the change reached" "$(contains "$(units)" '"daemon-go":{"daemon":\[1\],"legs":\[1\]}')"
 check "pi-shared runs: release.yaml is data of its Bun test" "$(is "$(value pi_shared)" true)"
-check "the merge-group rule does not apply: worker-image is not started whole" "$(is "$(value worker_image)" false)"
+check "the merge group's workflow rule does not apply: worker_image is the query's answer, false, since release.yaml is no data of the image target" \
+  "$(is "$(value worker_image)/$([ -e "$reached/worker-image/worker-image.1.txt" ] && echo listed || echo unlisted)" false/unlisted)"
 
 echo "case: pull_request_review (large-pr-lanes.yaml's call): the pull request's rules and the query"
 root=$(repo review)

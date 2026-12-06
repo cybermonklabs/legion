@@ -244,11 +244,12 @@ jobs:
 
       # The builder is the build's and the image target's, so it runs where either does: on
       # `publish=true`, and where ci.yaml's call lists this job's unit. The registry login is the
-      # push's alone and runs on `publish=true`. Skipped, they save 9 s of the measured sample,
-      # and 5 s more in the post step that stops the builder.
+      # push's alone and runs on `publish=true`. Skipped, they save 9 s of the measured sample.
       - if: steps.decide.outputs.publish == 'true' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['browser-image']['browser-image'] != null
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
+          # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
+          cleanup: false
           # provenance-add-gha (true by default on the docker-container driver) stages
           # $GITHUB_EVENT_PATH's full JSON into any provenance predicate a build below computes —
           # the mechanism behind the job-log leak the env block below already guards against.

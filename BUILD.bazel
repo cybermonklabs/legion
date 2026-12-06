@@ -6,8 +6,8 @@ load("//bazel/sh:defs.bzl", "step_test")
 # run, and `bazel run //:gazelle` writes it.
 #
 # The library of a package is named after its directory and its test <directory>_test. Every Go
-# rule is //bazel/go:defs.bzl's, which declares the package's all_files, and its go_test adds
-# //:bazel_pins to its data.
+# rule is //bazel/go:defs.bzl's, which declares the package's all_files and context_files, and its
+# go_test adds //:bazel_pins to its data.
 # gazelle:go_naming_convention import
 # gazelle:map_kind go_binary go_binary //bazel/go:defs.bzl
 # gazelle:map_kind go_library go_library //bazel/go:defs.bzl
