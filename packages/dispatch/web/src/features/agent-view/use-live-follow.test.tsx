@@ -311,6 +311,16 @@ function startHarness(
 /** Six turns: 600 px of content in a 300 px viewport, so the live end is `scrollTop` 300. */
 const SIX = ["a", "b", "c", "d", "e", "f"];
 
+/** Where the turn drawn under `id` stands from the viewport's top edge: the line the reader
+ *  sees, read from the geometry rather than from what the hook reports. */
+function offsetOf(live: LiveFollowHarness, id: string): number {
+  const turn = live.viewport().querySelector(`[data-message-id="${id}"]`);
+  if (turn === null) {
+    throw new Error(`the harness draws no turn ${id}`);
+  }
+  return turn.getBoundingClientRect().top - live.viewport().getBoundingClientRect().top;
+}
+
 test("a fresh mount lands at the live end, following", () => {
   const live = startHarness([...SIX]);
 
@@ -441,6 +451,90 @@ test("a reader scrolled back keeps their turn in place when a row arrives above 
     expect(live.atEnd()).toBe(false);
     expect(live.count()).toBe(1);
     expect(live.reported().at(-1)).toEqual({ id: "b", top: -50 });
+  } finally {
+    live.stop();
+  }
+});
+
+test("a reader inside a long pending Send keeps their line in place when a row arrives above it", () => {
+  const live = startHarness([...SIX, "send:k1"]);
+  const sendSelector = '[data-message-id="send:k1"]';
+
+  try {
+    // The Send's text runs past the viewport: 1000 px of content, the live end at 700. At
+    // `scrollTop` 650 the reader is inside it, its top 50 px above the viewport's own top edge.
+    live.layout({ extraHeight: 300 });
+    live.scroll({ scrollTop: 650 });
+    expect(live.atEnd()).toBe(false);
+    expect(live.reported().at(-1)).toEqual({ id: "send:k1", top: -50 });
+    const pending = live.viewport().querySelector(sendSelector);
+    expect(pending).not.toBeNull();
+
+    // A row that arrives before the session takes the Send is drawn above it. The viewport has
+    // no browser anchoring, so only the hook keeps the text the reader is on from moving down by
+    // the new row's height, and it moves the box as the page's own move.
+    live.update({ contentIds: [...SIX, "g", "send:k1"] });
+
+    expect(live.viewport().querySelector(sendSelector)).toBe(pending);
+    expect(live.position()).toBe(750);
+    expect(thePageLeftItThere(live.viewport())).toBe(true);
+    expect(live.atEnd()).toBe(false);
+    expect(live.count()).toBe(1);
+    expect(offsetOf(live, "send:k1")).toBe(-50);
+    live.scroll();
+    expect(live.reported().at(-1)).toEqual({ id: "send:k1", top: -50 });
+  } finally {
+    live.stop();
+  }
+});
+
+test("a reader inside a long pending Send keeps their line when the row above it is drawn a commit later", async () => {
+  jest.useFakeTimers();
+  const live = startHarness([...SIX, "send:k1"]);
+
+  try {
+    live.layout({ extraHeight: 300 });
+    live.scroll({ scrollTop: 650 });
+    expect(live.reported().at(-1)).toEqual({ id: "send:k1", top: -50 });
+
+    // The runtime draws the new row a commit after the ids that carry it, in a commit that need
+    // not render the hook: the transcript's resize is what says the row is there.
+    const next = [...SIX, "g", "send:k1"];
+    live.update({ contentIds: next, renderedIds: [...SIX, "send:k1"] });
+    expect(live.position()).toBe(650);
+    await live.updateRendered(next);
+    live.resize();
+
+    expect(live.position()).toBe(750);
+    expect(live.atEnd()).toBe(false);
+    expect(offsetOf(live, "send:k1")).toBe(-50);
+  } finally {
+    realClock();
+    live.stop();
+  }
+});
+
+test("a resize that arrives before the reader's own scroll leaves that scroll theirs", () => {
+  const live = startHarness([...SIX, "send:k1"]);
+
+  try {
+    live.layout({ extraHeight: 300 });
+    live.scroll({ scrollTop: 650 });
+    expect(live.reported().at(-1)).toEqual({ id: "send:k1", top: -50 });
+
+    // The reader scrolls up inside the Send, and the browser reports a resize before the scroll
+    // event: the Send is no longer where the hook remembered it, and putting it back there would
+    // take the reader's own scroll away.
+    live.layout({ scrollTop: 600 });
+    live.resize();
+    expect(live.position()).toBe(600);
+
+    // Their scroll arrives, and the place held from then on is the one they scrolled to.
+    live.scroll();
+    expect(live.reported().at(-1)).toEqual({ id: "send:k1", top: 0 });
+    live.update({ contentIds: [...SIX, "g", "send:k1"] });
+    expect(live.position()).toBe(700);
+    expect(offsetOf(live, "send:k1")).toBe(0);
   } finally {
     live.stop();
   }
@@ -753,10 +847,12 @@ test("the count holds the ids the reader has not seen", () => {
     live.update({ contentIds: [...SIX, "g"] });
     expect(live.count()).toBe(1);
 
-    // The oldest turn left the list; it was seen, and it is simply absent.
+    // The oldest turn left the list; it was seen, and it is simply absent. The reader's turn `b`
+    // stays on the line they had it on rather than sliding up by the row that left above it.
     live.update({ contentIds: ["b", "c", "d", "e", "f", "g"] });
     expect(live.count()).toBe(1);
-    expect(live.position()).toBe(100);
+    expect(live.position()).toBe(0);
+    expect(offsetOf(live, "b")).toBe(0);
   } finally {
     live.stop();
   }

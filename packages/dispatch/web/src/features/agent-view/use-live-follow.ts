@@ -6,7 +6,9 @@
  * session starts a turn, so reading back through history while the session works is impossible.
  *
  * The viewport disables browser anchoring and reserves its last verified scroll range while
- * following. A layout can then shrink and grow again without clamping the scroll position.
+ * following. A layout can then shrink and grow again without clamping the scroll position. With
+ * no anchoring, a row that changes above the turn a departed reader is on would move their text,
+ * so the hook holds that turn where they left it itself (`holdPlace`).
  *
  * Deliberately not `features/conversation/use-follow-latest.ts`, the issue page's hook: that one
  * scrolls the window with the newest turn pinned at the top under the composer, this one scrolls
@@ -119,6 +121,19 @@ function showsIds(element: HTMLElement, ids: readonly string[]): boolean {
   return shown.length === ids.length && shown.every((id, index) => id === ids[index]);
 }
 
+/** The turn a place names: the one under its own id, else the Dispatch turn its Send was stored
+ *  as. Not a `[data-message-id="…"]` selector: the key is the session's to choose, and nothing
+ *  promises it is a valid CSS string. */
+function placedTurn(element: HTMLElement, place: LivePlace): HTMLElement | undefined {
+  let fallback: HTMLElement | undefined;
+  for (const candidate of element.querySelectorAll<HTMLElement>(TURN_SELECTOR)) {
+    const id = candidate.getAttribute(TURN_ID_ATTRIBUTE);
+    if (id === place.id) return candidate;
+    if (id === place.dispatchTurn) fallback = candidate;
+  }
+  return fallback;
+}
+
 /**
  * Whether the view still waits for the transcript it is to put a reader back into: it holds a
  * place and draws no turn at all.
@@ -191,6 +206,10 @@ export function useLiveFollow({
   // times a frame buys nothing. `null` until the first build, which no transcript array equals.
   const seenIds = useRef<readonly string[] | null>(null);
   const remembered = useRef<LivePlace | null>(initialPlace);
+  // Where the box stood when the hook last measured or held that place: a box anywhere else has
+  // moved under the reader's own scroll, whose event may not have arrived yet. `null` while no
+  // place was taken from this DOM.
+  const rememberedAt = useRef<number | null>(null);
   const restoringDispatch = useRef(initialPlace?.dispatchTurn !== undefined);
   const previousSends = useRef(ownSendCount);
   const previousReplays = useRef(replayCount);
@@ -265,6 +284,7 @@ export function useLiveFollow({
         sizes?.observe(element);
       }
       remember(null);
+      rememberedAt.current = null;
       takeAsSeen();
       setAtEnd(true);
       setNewCount(0);
@@ -350,7 +370,10 @@ export function useLiveFollow({
         following.current = false;
         setAtEnd(false);
       }
-      if (wasFollowing || source === "scroll") remember(rememberTurn(element));
+      if (wasFollowing || source === "scroll") {
+        remember(rememberTurn(element));
+        rememberedAt.current = element.scrollTop;
+      }
       return false;
     },
     [follow, remember, setScrollFloor]
@@ -379,19 +402,7 @@ export function useLiveFollow({
         takeAsSeen();
         setAtEnd(false);
       }
-      // Not a `[data-message-id="…"]` selector: the key is the session's to choose, and nothing
-      // promises it is a valid CSS string.
-      let turn: HTMLElement | undefined;
-      let fallback: HTMLElement | undefined;
-      for (const candidate of element.querySelectorAll<HTMLElement>(TURN_SELECTOR)) {
-        const id = candidate.getAttribute(TURN_ID_ATTRIBUTE);
-        if (id === place?.id) {
-          turn = candidate;
-          break;
-        }
-        if (id === place?.dispatchTurn) fallback = candidate;
-      }
-      turn ??= fallback;
+      const turn = place === null ? undefined : placedTurn(element, place);
       if (place === null || turn === undefined) {
         moveToLiveEnd(element);
         return;
@@ -400,11 +411,38 @@ export function useLiveFollow({
       // `features/shell/ViewportAnchor.tsx` performs for the issue list.
       const wanted = element.getBoundingClientRect().top + place.top;
       moveTheBox(element, turn.getBoundingClientRect().top - wanted);
+      rememberedAt.current = element.scrollTop;
       observe(element);
       if (!following.current) countUnseen();
     },
     [countUnseen, moveToLiveEnd, observe, takeAsSeen]
   );
+
+  /**
+   * Keep a departed reader's turn where they left it while rows change above it, as a row the
+   * session writes above a waiting Send does: the viewport has no browser anchoring, so nothing
+   * else stops their text moving by that row's height. Only while the box stands where the place
+   * was taken, since a box anywhere else is the reader's own scroll, which this must not undo. A
+   * turn that is gone is left alone: only a rebuild may send the reader to the live end.
+   */
+  const holdPlace = useCallback((element: HTMLElement) => {
+    const place = remembered.current;
+    if (
+      place === null ||
+      !inFront.current ||
+      following.current ||
+      restoringDispatch.current ||
+      pendingRebuild.current ||
+      element.scrollTop !== rememberedAt.current
+    ) {
+      return;
+    }
+    const turn = placedTurn(element, place);
+    if (turn === undefined) return;
+    const wanted = element.getBoundingClientRect().top + place.top;
+    moveTheBox(element, turn.getBoundingClientRect().top - wanted);
+    rememberedAt.current = element.scrollTop;
+  }, []);
 
   /**
    * Start where this view was left: the reader comes back to the turn they were on, and the
@@ -501,6 +539,10 @@ export function useLiveFollow({
       // even when departed: the viewport alone can grow until the reader is at the end.
       if (observe(element, "resize")) {
         moveToLiveEnd(element, true);
+      } else {
+        // A row can reach the DOM a commit after the ids that carried it, in a commit that need
+        // not render this hook: this resize is then the first sight of it.
+        holdPlace(element);
       }
     });
     resizeWatcher.current = sizes;
@@ -513,7 +555,7 @@ export function useLiveFollow({
       sizes.disconnect();
       resizeWatcher.current = null;
     };
-  }, [moveToLiveEnd, observe, viewport]);
+  }, [holdPlace, moveToLiveEnd, observe, viewport]);
 
   // One effect for all four inputs, for the reason `use-follow-latest.ts:72-79` documents: a
   // send's own callback and the refreshed transcript land in either order across renders, so an
@@ -593,13 +635,18 @@ export function useLiveFollow({
       moveToLiveEnd(element);
       return;
     }
-    // Every change of the list, not only a change of its last id: a turn updated under one id
-    // counts once, and an id that left the list is simply absent.
-    if (!following.current) countUnseen();
+    if (!following.current) {
+      // A rebuild still waiting for its turns is the watcher's to settle, not the hold's.
+      if (!rebuilt) holdPlace(element);
+      // Every change of the list, not only a change of its last id: a turn updated under one id
+      // counts once, and an id that left the list is simply absent.
+      countUnseen();
+    }
   }, [
     contentIds,
     countUnseen,
     front,
+    holdPlace,
     moveToLiveEnd,
     observe,
     ownSendCount,
