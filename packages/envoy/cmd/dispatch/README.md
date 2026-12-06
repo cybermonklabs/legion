@@ -2164,7 +2164,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A renderer change (the markdown a tree renders as) and a reference-grammar change (what a body's references parse as) are reader-first too:
   a build whose renderer writes an unchanged document differently writes no new version of it, and a rewrite of a body keeps the reference edges to node kinds this build does not know.
 
-- **Stored documents: the document socket, and ygo's encoding.**
+- **Stored documents: the document socket.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):
   each process registers V, the schema version it reads, and R, the highest `since` among the elements it may create, in `server_processes` (migration `20261101030537_server_processes_schema`).
   A page presents its own V and R as `schema_version` and `schema_creatable`, and is writable on an open issue when its R is at most every live process's V and at most the highest R among the live processes, and its V is at least every live process's R and the highest `since` among the elements the document holds; otherwise it is read-only.
@@ -2181,6 +2181,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   While it is open, each access change this process hears (`dispatch_access_changed`, `dispatch_session_access_changed`, on its one shared listener connection), and each heartbeat of the socket, read the room again under that socket's own caller, never under a login shared with other sockets, and a socket whose caller no longer reads its room closes with `4412` too, with the same reconnect, whose upgrade is then refused as above;
   a recheck whose read fails closes the socket with no close frame, which the page reads as `1006` and reconnects on.
   A caller who sees every project (any caller but a limited member's, while no project is private) reads every room, so the room is not read again.
+
+- **Stored documents: ygo's encoding.**
   A change of ygo's own update encoding is the one stored-document change no build can answer and no test here proves: a build that meets history written with an encoding it does not know cannot decode it, and the build that cannot is already serving when the new encoding arrives, so the reader-first rule above has nothing to act on.
   An upgrade of that dependency that changes the encoding is therefore a release deployed with no server of the earlier release running, like the migrations that took that exception, rather than a roll.
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.

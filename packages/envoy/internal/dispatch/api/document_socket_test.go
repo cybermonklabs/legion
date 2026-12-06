@@ -311,6 +311,7 @@ func TestADocumentSocketTakesAPresentedTokenOverACookie(t *testing.T) {
 // no-person line written as a session's (bearerSessionActor's note left standing) fails the other
 // two.
 func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
 	rig.createSpec(t)
 	logged := captureLog(t)
