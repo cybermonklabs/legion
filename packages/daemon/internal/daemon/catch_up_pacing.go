@@ -86,8 +86,12 @@ type catchUpPlace struct {
 }
 
 // priorityChanged is the committed-priority notification for independent
-// catch-ups, including joins whose row/issue read has not finished yet.
+// catch-ups, including joins whose row/issue read has not finished yet. A nil
+// catchUpPacing paces no catch-up, so it has nothing to move.
 func (p *catchUpPacing) priorityChanged(issue string, observation issueWakePriority) {
+	if p == nil {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.priorities.apply(issue, observation) {
@@ -100,7 +104,12 @@ func (p *catchUpPacing) priorityChanged(issue string, observation issueWakePrior
 	}
 }
 
+// applyPriorities gives s's machines each committed observation this registry received before
+// attach published s (workflowRuntime.attach). A nil catchUpPacing received none.
 func (p *catchUpPacing) applyPriorities(s *supervisor) {
+	if p == nil {
+		return
+	}
 	p.mu.Lock()
 	observations := maps.Clone(p.priorities)
 	p.mu.Unlock()

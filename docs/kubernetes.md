@@ -13214,47 +13214,45 @@ each issue's pod (every role of it alike) and the image probe's.
   A committed change of the issue's resolved priority moves its waiting launches, plugin refreshes and catch-ups to the same queue of the new class.
   A wake already released keeps the observation used at its turn.
 
-  Each class has its own first and second queue.
-  The first holds wakes for roles with an Envoy message waiting and relaunches after their own process died.
-  A relaunch after an end from outside the pod charges no death and waits in the second queue, as a displaced relaunch does.
-  The second holds every other paced wake, including a resume by rule, a stale-plugin relaunch and an architect's catch-up.
-  Within each class, the first queue takes three consecutive turns and the second takes the fourth while both hold wakes.
-  No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
+  - Each class has its own first and second queue.
+    The first holds wakes for roles with an Envoy message waiting and relaunches after their own process died.
+    A relaunch after an end from outside the pod charges no death and waits in the second queue, as a displaced relaunch does.
+    The second holds every other paced wake, including a resume by rule, a stale-plugin relaunch and an architect's catch-up.
+    Within each class, the first queue takes three consecutive turns and the second takes the fourth while both hold wakes.
+    No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
 
-  A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
-  The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
-  Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
+  - A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
+    The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
+    Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
 
-  The bound for a first-queue wake below P0 is `4(k + 2 + floor(k/3))` turns.
-  Count from its latest entry into that class and queue: a join, rejoin, message mark or class change.
-  The bound holds only while the wake stays in that class and queue until release.
-  `k` counts first-queue wakes of its class released ahead during that interval, including returned kept places.
-  Repeated class changes before each turn have no bound.
+  - The bound for a first-queue wake below P0 is `4(k + 2 + floor(k/3))` turns.
+    Count from its latest entry into that class and queue: a join, rejoin, message mark or class change.
+    The bound holds only while the wake stays in that class and queue until release.
+    `k` counts first-queue wakes of its class released ahead during that interval, including returned kept places.
+    Repeated class changes before each turn have no bound.
+    The log's `joinedAt` and `turnsWaited` still refer to the original join.
+    The second queue below P0 receives at least one turn in sixteen while all four queues hold wakes.
 
-  The log's `joinedAt` and `turnsWaited` still refer to the original join.
-  The second queue below P0 receives at least one turn in sixteen while all four queues hold wakes.
+  - The machine keeps a waiting launch's queue, join sequence and original join time when the controller or operator suspends or stops it.
+    A resume, retry or fresh session returns its next launch before later joins of the same class and queue.
+    A charged-death relaunch keeps the first queue after its death record clears.
+    If the issue's priority changes while suspended, the launch returns at its old sequence in the current class.
+    The kept place is memory-only and ends at the next release or ready agent.
+    A daemon restart instead restores launches in the existing order of their owed work.
+    An operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 
-  The machine keeps a waiting launch's queue, join sequence and original join time when the controller or operator suspends or stops it.
-  A resume, retry or fresh session returns its next launch before later joins of the same class and queue.
-  A charged-death relaunch keeps the first queue after its death record clears.
-  If the issue's priority changes while suspended, the launch returns at its old sequence in the current class.
-  The kept place is memory-only and ends at the next release or ready agent.
-  A daemon restart instead restores launches in the existing order of their owed work.
+  - A waiting wake holds a place, not a moment.
+    Each `dueAt` in `wakesWaiting` is the pacing's estimate at that read, across both classes and their queues.
+    A join, departure, message mark, priority change or returned kept place can move the estimate earlier or later.
 
-  An operator's direct retry of a launch that still waits runs immediately, without a paced turn.
-  A waiting wake holds a place, not a moment.
-  Each `dueAt` in `wakesWaiting` is the pacing's estimate at that read, across both classes and their queues.
-  A join, departure, message mark, priority change or returned kept place can move the estimate earlier or later.
-
-  The line `supervise: wake ran` records `class`, `p0Waiting`, `belowWaiting` and `p0Run` from the turn, before its release.
-  It also records `queue` (`message` or `other`), `turnsWaited`, `joinedAt`, `letOutAt`, `resolvedPriority` and `prioritySeq`.
-  A launch that returns to a kept place also records `keptPlace`.
-  A catch-up stores its release metadata with its notice, so delayed or retried publication does not use a later priority observation.
-
-  A catch-up already released by an older daemon has no full turn record.
-  Its line names `legacyPacing: true` and keeps the stored `letOutAt` and `turnsWaited`.
-  It omits class, queue, priority observations, pre-turn counts and `joinedAt` instead of inferring them from the current issue.
-  A message wake released more than 45 minutes after its mark logs a warning with `lateForMessage`.
+  - The line `supervise: wake ran` records `class`, `p0Waiting`, `belowWaiting` and `p0Run` from the turn, before its release.
+    It also records `queue` (`message` or `other`), `turnsWaited`, `joinedAt`, `letOutAt`, `resolvedPriority` and `prioritySeq`.
+    A launch that returns to a kept place also records `keptPlace`.
+    A catch-up stores its release metadata with its notice, so delayed or retried publication does not use a later priority observation.
+    A catch-up already released by an older daemon has no full turn record.
+    Its line names `legacyPacing: true` and keeps the stored `letOutAt` and `turnsWaited`.
+    It omits class, queue, priority observations, pre-turn counts and `joinedAt` instead of inferring them from the current issue.
+    A message wake released more than 45 minutes after its mark logs a warning with `lateForMessage`.
 
 - **AskGate's time limit** is the operator's too.
   Every pod loads pi-envoy, whose AskGate reviews each gated write that a role's main agent sends with a `dispatch` command, before the write posts (pi-envoy's README, "AskGate", lists the gated commands).
