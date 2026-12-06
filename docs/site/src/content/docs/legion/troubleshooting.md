@@ -909,7 +909,7 @@ claim's `state` is `failed` with its `failure` beside it. A phase worker held fo
 its architect's to retry or escalate, and `holdReason: "escalated"` means it went to the
 controller. A hold whose `holdReason` is `task-stopped` (its owner stopped its task, or a step
 failed with no earlier step of the type implementation to take its work back, which stops the
-task) or `children` (a parent waits, before its retro, for the issues beneath it, the roots that
+task) or `children` (a parent waits, after its last step passed, for the issues beneath it, the roots that
 rest on its approval or its open Dispatch children, and the refusal names which) is no failure,
 and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
@@ -1865,20 +1865,27 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 
 These arrive as messages on the Dispatch issue:
 
-- **`Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted.`** The
+- **`Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Legion prompted the implementer, the tester and the reviewer to agree on one list of every finding still open, which the implementer records on the issue and closes with one final patch.`** The
   task's counted rounds reached three (on the implementer's phases row where the issue has no plan
   rows)
   ([what counts a round](/legion/legion/concepts/#review-signalling)): only a review that requests
   changes raises the count, and one made while the daemon's request to merge the base forward onto
   the current head is open and not withdrawn is a conflict round, which the cap leaves out and the
   message's second number names. A request for changes at a head that only conflicts with its base
-  counts. The daemon posts it and
-  tells the architect once for each value the cap holds, so the rounds after it say nothing again
-  until you change `review_round_cap` or the issue runs again as a new generation. The work goes
+  counts. The daemon posts it,
+  tells the architect and sends each agent of the task's implementation, testing and review steps
+  a prompt on its role topic: talk to each other on Envoy, agree on one list of every finding still
+  open, each with its file, its line and what closes it, and have the agent of the implementation
+  step close it with one final patch. The prompt is kept for its agent as a hook's words are: it
+  wakes a role whose pod an idle release took and waits for the woken session, and it is dropped
+  once an hour has passed since the round or that role's last ready, whichever is later, with no
+  session holding its topic. The daemon does all this once for each value the cap holds, so the rounds after it say nothing
+  again until you change `review_round_cap` or the issue runs again as a new generation. The work goes
   on, and the architect decides in the same turn whether to narrow the next rounds, split work off (a sibling child, or, on a root, an ask whether the rest needs an issue), or
   let rounds that are converging run, and posts that decision on the issue; it asks you only for a
-  decision that needs your authority. For an issue with a plan, the rounds are one task's, and the
-  line ends with that task: `… not counted. Task: a.`
+  decision that needs your authority. For an issue with a plan, the rounds are one task's: the
+  line names that task among the agents it prompted and ends with it:
+  `… the reviewer of task a to agree … one final patch. Task: a.`
 - **`Legion hook work-back fired at 5 moves back: testing to implementing. Prompted: implementer, tester, reviewer.`**
   A hook of your `legion.yaml` ([hooks](/legion/legion/running-legion/#legionyaml)) counted that
   move back and fired: the daemon wrote the hook's words to each role the line names, on that
@@ -2065,7 +2072,8 @@ base requires a current branch. The daemon could not read the base's rules. In `
 after a reviewer hands off its technical review without a decision, the daemon waits until
 GitHub confirms that no check is running. Then it asks the implementer to merge if it cannot
 read the base rules or a required check has no result at the head. If every step has run,
-in `retro` or in `accepting` with no step after acceptance, the
+in `accepting` with no step after acceptance, or in `retro` on a run from before the retro moved
+beside the merge, the
 conflict waits for the merger. Its log says which: `workflow: a conflict
 read waits for a second read` for a first read, `workflow: a second read did not confirm the
 conflict` for a read GitHub took back or a second read whose attempts all answered no state (the
@@ -2510,8 +2518,8 @@ the pull request was closed without merging since. A pull request merged since t
 `pr-merged` instead, and the implementer's completion moves the issue on it. The issue stays in
 `implementing` until a pull request is open on the branch at the handoff commit. The implementer
 opens it, and the daemon records it from its webhook or its next read of the issue. The daemon
-then moves the issue to its task's next step, or toward its retro where implementing is the last
-step. When the work should not go on, the architect decides the issue's phase as for a pull
+then moves the issue to its task's next step, or to its merge and its retro where implementing is
+the last step. When the work should not go on, the architect decides the issue's phase as for a pull
 request closed without merging. The notice comes once per handoff commit, from whichever read
 finds it first.
 
