@@ -847,14 +847,10 @@ export class HeldSends {
     return true;
   }
 
-  /** Stops trying the late send under `mutationKey` (Stop trying). Says whether it stopped one. A
-   *  send stopped before its first attempt never goes out, so its press gives no mark
-   *  (`dropNamedWriteKey`); an attempt already out still answers and is timed. */
+  /** Stops trying the late send under `mutationKey` (Stop trying). Says whether it stopped one. */
   stop(mutationKey: MutationKey): boolean {
     const held = this.get(mutationKey);
-    if (held === undefined || !this.#writes.stop(held.id)) return false;
-    dropNamedWriteKey(held.request.sendKey);
-    return true;
+    return held !== undefined && this.#writes.stop(held.id);
   }
 
   /** Drops the refused or still waiting send under `mutationKey`, its draft and refusal with it,

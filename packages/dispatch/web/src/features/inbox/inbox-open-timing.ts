@@ -7,6 +7,7 @@ import {
   armInboxOpenBound,
   beginNamedPress,
   drawInboxOpenResult,
+  dropNamedPress,
   type NamedInboxPress,
 } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
@@ -15,6 +16,9 @@ export interface InboxOpenTiming {
   readonly press: NamedInboxPress;
   readonly isCurrent: () => boolean;
   readonly canTimeRead: (queryHash: string) => boolean;
+  /** The hash of the query whose read the open waits on for its result, timed or not
+   *  (`useInboxOpenRead`). */
+  read?: string;
   result?: object;
 }
 
@@ -55,6 +59,25 @@ export function useInboxOpenTiming(
       select(slot, undefined);
     };
   }, []);
+  useLayoutEffect(
+    () =>
+      // The page asks a failed read again (`queryRetry`, `api/query-client.ts`), and once it gives
+      // the read up its query rests in `error` with no fetch out. Until then a retry can still
+      // draw the open's result; after it the open has none to draw, so it gives no mark.
+      client.getQueryCache().subscribe(({ query, type }) => {
+        const open = slot.current?.timing;
+        const { fetchStatus, status } = query.state;
+        if (
+          type === "updated" &&
+          open?.read === query.queryHash &&
+          status === "error" &&
+          fetchStatus === "idle"
+        ) {
+          dropNamedPress(open.press);
+        }
+      }),
+    [client]
+  );
 
   const start = (id: string, event: Event | undefined) => {
     // A second press on this row does not replace its open.
@@ -79,7 +102,6 @@ export function useInboxOpenTiming(
       isCurrent: () => slot.current?.timing === timing,
       press,
     };
-    // The open's bound starts with its press.
     select(slot, { endBound: armInboxOpenBound(press, timing.isCurrent), id, priorReads, timing });
   };
   return { slot, start };
@@ -92,6 +114,17 @@ export function useInboxOpenRead(queryKey: QueryKey) {
   const client = useQueryClient();
   const before = open === undefined ? undefined : client.getQueryState(queryKey);
   const cold = before === undefined || (before.data === undefined && before.fetchStatus === "idle");
+  const queryHash =
+    open === undefined ? undefined : client.defaultQueryOptions({ queryKey }).queryHash;
+  useLayoutEffect(() => {
+    // The open waits on this read while its query has no data, whether the open times the read
+    // or finds it already out, untimed: once the page gives that read up, the open ends
+    // (`useInboxOpenTiming`).
+    if (open === undefined || queryHash === undefined || !open.isCurrent() || open.press.marked) {
+      return;
+    }
+    if (client.getQueryCache().get(queryHash)?.state.data === undefined) open.read = queryHash;
+  }, [client, open, queryHash]);
   return {
     open,
     read: <T extends object>(request: (press?: NamedInboxPress) => Promise<T>): Promise<T> => {
@@ -112,6 +145,7 @@ export function useInboxOpenRead(queryKey: QueryKey) {
       ) {
         return request();
       }
+      open.read = query.queryHash;
       return request(open.press).then((data) => {
         if (open.press.request !== undefined) {
           open.result = data;

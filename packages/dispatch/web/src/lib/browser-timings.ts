@@ -146,10 +146,21 @@ function stillHere(route: RouteVisit, visibility: DrawVisibility = "visible"): b
 
 let cancelFirstScreen: (() => void) | undefined;
 interface NamedDraw {
+  readonly press: NamedPress;
   readonly cancel: () => void;
   readonly leaveView: () => void;
 }
 const namedDraws = new Set<NamedDraw>();
+
+/** Makes room for one more result watcher: past `PRESS_LIMIT` live ones the oldest stops, and its
+ *  press gives no mark, since its result could still draw in time with nothing watching it. */
+function makeRoomForNamedDraw(): void {
+  const oldest = namedDraws.size === PRESS_LIMIT ? namedDraws.values().next().value : undefined;
+  if (oldest === undefined) return;
+  oldest.cancel();
+  dropNamedPress(oldest.press);
+}
+
 /** The cancels of the named presses' armed bounds (`armBound`). */
 const pressBounds = new Set<() => void>();
 
@@ -270,7 +281,8 @@ interface PressState {
 
 export type NamedInboxPress = PressState & {
   readonly name: typeof TIMING_MARK.inboxOpen;
-  /** The open sent its mark: its measured one or its over-bound one. */
+  /** The open's run has ended: it sent its mark, measured or over its bound, or gives none
+   *  (`dropNamedPress`). */
   marked?: true;
 };
 
@@ -357,10 +369,12 @@ function armBound(press: NamedPress, reached: () => void): () => void {
   return end;
 }
 
-/** Arms an Inbox open's bound where the open begins. At the bound, an open that sent no mark, is
- *  still the current selection (`isCurrent`) and whose visit is shown sends its over-bound mark,
- *  with its answered read, or the route of its read still out, or no request field when it made
- *  no read. The cancel it returns ends the bound once the open is no longer the selection. */
+/** Arms an Inbox open's bound where the open begins. At the bound, an open whose run has not
+ *  ended (`marked`), that is still the current selection (`isCurrent`) and whose visit is shown
+ *  sends its over-bound mark, with its answered read, or the route of its read still out, or no
+ *  request field when it has neither: it made no read, or its timed first attempt failed and its
+ *  retry goes out untimed. The cancel it returns ends the bound once the open is no longer the
+ *  selection. */
 export function armInboxOpenBound(press: NamedInboxPress, isCurrent: () => boolean): () => void {
   return armBound(press, () => {
     if (press.marked || !isCurrent() || !stillHere(press.visit)) return;
@@ -395,18 +409,21 @@ function markWriteOverBound(press: NamedWritePress): void {
   });
 }
 
-/** A press whose request failed, or a write whose answer cannot be timed or whose result cannot be
- *  told apart, gives no mark: no measured one and no over-bound one. */
-function dropNamedPress(press: NamedPress): void {
+/** A press that gives no mark, no measured one and no over-bound one: a write whose request
+ *  failed or whose answer cannot be timed, a press whose result cannot be told apart or is no
+ *  longer watched, and an Inbox open whose read the page gave up on after its last retry
+ *  (`useInboxOpenTiming`). A failed attempt of an open's read drops nothing (`timeRequest`). */
+export function dropNamedPress(press: NamedPress): void {
+  if (press.name === TIMING_MARK.inboxOpen) press.marked = true;
   press.result?.cancel();
   press.cancelBound?.();
 }
 
 const namedWrites = new Map<string, NamedWritePress>();
 
-/** A held write the person stops or discards before its first attempt never goes out, so its
- *  press gives no mark: it leaves `namedWrites` and its bound ends. A write whose attempt is out
- *  has taken its press already (`takeNamedWrite`), and that attempt is still timed. */
+/** A held write the person discards before its first attempt never goes out, so its press gives
+ *  no mark: it leaves `namedWrites` and its bound ends. A write whose attempt is out has taken its
+ *  press already (`takeNamedWrite`), and that attempt is still timed. */
 export function dropNamedWriteKey(key: string): void {
   const press = namedWrites.get(key);
   if (press === undefined) return;
@@ -474,7 +491,7 @@ export function drawInboxOpenResult(
   if (root === null || press.marked || !recent(press) || !isCurrent()) return;
   const request = matchesResponse ? press.request : undefined;
   const committedAt = performance.now();
-  if (namedDraws.size === PRESS_LIMIT) namedDraws.values().next().value?.cancel();
+  makeRoomForNamedDraw();
   const cancel = draws.waitForDraw(
     () => !press.marked && recent(press) && isCurrent(),
     committedAt,
@@ -499,7 +516,7 @@ export function drawInboxOpenResult(
       watchScroll: true,
     }
   );
-  const watcher = { cancel, leaveView: cancel };
+  const watcher = { cancel, leaveView: cancel, press };
   namedDraws.add(watcher);
   return cancel;
 }
@@ -723,7 +740,7 @@ type CandidateDraw = Draw | { element: Element; frame: number; lower: number };
 function startWatchingNamedWrite(press: NamedWritePress): void {
   const targets = savedRowTargets(press);
   if (targets === undefined || !targets.root.isConnected) return;
-  if (namedDraws.size === PRESS_LIMIT) namedDraws.values().next().value?.cancel();
+  makeRoomForNamedDraw();
 
   const { root } = targets;
   const candidates = new Map<string, CandidateDraw>();
@@ -835,6 +852,7 @@ function startWatchingNamedWrite(press: NamedWritePress): void {
       leaveView();
       if (visit === press.visit && candidates.size !== 0) viewTiming = namedPressEventTiming(press);
     },
+    press,
   };
   namedDraws.add(watcher);
   press.result = {
@@ -932,8 +950,10 @@ function timeRequest(
     failed() {
       if (press === undefined) return;
       delete press.requestOut;
-      // A failed read ends an Inbox open's run as a failed request ends a write's.
-      dropNamedPress(press);
+      // A failed write gives no mark. A failed attempt of an Inbox open's read ends nothing: the
+      // page may ask again, untimed, and a retry that draws the result still times the open, which
+      // gives no mark only once the page has given its read up (`useInboxOpenTiming`).
+      if (press.name !== TIMING_MARK.inboxOpen) dropNamedPress(press);
     },
   };
 }
