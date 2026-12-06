@@ -733,7 +733,7 @@ var handedOffTasksSQL = "select own.handoff_commit, t.task from plan_tasks t" +
 	" and not exists (select 1 from pull_requests p where " + handedOffPullRequest + " and (t.branch = '' or p.branch = t.branch))"
 
 // issueStandsAtStepSQL is the issue of the outer row standing at a step of its task, as RunningOf
-// reads it (standsAtStep, on Issue.WorkingPhase: the phase its hold is from while it is held, else
+// reads it (standsAtStep, on PlacedAt: the phase its hold is from while it is held, else
 // its phase), with each of stepPhases written in as an SQL literal: an issue at no step, as one in
 // awaiting_children is, has no running step, so the per-issue read tells none of its tasks'
 // missing pull requests (internal/daemon's tellMissing) and the start lists none of them.
@@ -1029,7 +1029,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	issue.ObservedStepRole = claim.Role(observedStepRole)
 	// An issue that stands at no step has no running steps whatever its plan rows hold (RunningOf),
 	// so its column is not decoded.
-	if standsAtStep(issue.WorkingPhase()) {
+	if standsAtStep(PlacedAt(issue)) {
 		rows, planned, err := pods.DecodeRunning(running)
 		if err != nil {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
@@ -1049,7 +1049,8 @@ var (
 // RunningSteps is the running steps of issue as a fresh read of it would answer them
 // (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone and with
 // issue's own phase and hold (RunningOf): the read of an issue whose task the caller has just
-// changed (workflow's moveTask), before its write of the issue.
+// changed (workflow's moveTask), or whose hold for children it has just set or cleared in hand
+// (workflow's readRunning), before its write of the issue.
 func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue) ([]RunningStep, error) {
 	rows, planned, err := readStepRows(ctx, tx, runningStepsSQL, "the running steps", issue)
 	if err != nil {
@@ -5755,10 +5756,12 @@ var (
 
 // pauseHeldClaim is the claim a held row is for, where the row names one, and "" where it names
 // none (PauseHeldRow). project is the project token and role the payload's `role`. A start, a
-// phase-ended message, a hook's words, an update ask and a merge forward's message name the role of
-// the row's own issue, as the executors read it (the daemon's roleToken); the merge-queue message
-// goes to the issue's merger, whose token its executor builds (the daemon's mergeQueueRemoval); a
-// role message names the claim's token itself (record.RoleMessage.Role).
+// phase-ended message, a hook's words, an update ask and a merge forward's message name the role
+// of the row's own issue, as the executors read it (the daemon's roleToken); the merge-queue
+// message goes to the issue's merger, whose token its executor builds (the daemon's
+// mergeQueueRemoval); a role message names the claim's token itself (record.RoleMessage.Role); and
+// the review round cap's prompt names the claim it carries, the worker on its agent's step, which
+// can be another role's claim (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string) claim.Token {
 	switch row.Kind {
 	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward:
@@ -5769,6 +5772,12 @@ func pauseHeldClaim(project string, row OutboxRow, role string) claim.Token {
 			return claim.Token(role)
 		}
 		return ""
+	case OutboxKindCapPrompt:
+		payload, err := DecodeOutboxPayload(row)
+		if err != nil {
+			return ""
+		}
+		return payload.(CapPrompt).Claim
 	default:
 		return ""
 	}
