@@ -46,12 +46,16 @@ const (
 	// its task's own.
 	itsBranch pullRequestClass = "the row of its own branch"
 	// itsNumber is the row of the pull request number a merge-forward message or a conflict notice
-	// carries (record.MergeForwardMessage.PullRequest, record.ConflictDelivery.Number), or the second
+	// carries (record.MergeForwardMessage.PullRequest, record.ConflictDelivery.Number), the second
 	// read of a conflicting head reads again (record.ConflictConfirm.Number, the outbox's
-	// conflictConfirm), whichever task's it is.
+	// conflictConfirm), or the Git read of a head pushed in merging reads, and the reviewer's start
+	// for that read reads again (record.ForwardMergeRead.Number, the outbox's forwardMergeRead;
+	// record.SuperviseRequest.ForwardRead.Number, the outbox's supervise), whichever task's it is.
 	itsNumber pullRequestClass = "the number its message names"
 	// itsFact is the row of the pull request number a fact names, among the rows of each task of the
-	// issue (record.Store.TaskPullRequests).
+	// issue (record.Store.TaskPullRequests): the second read of a conflicting head that finished
+	// with no answer that decides (intake.ConflictConfirmDone.Number), or the Git evidence the
+	// outbox computed for a head pushed in merging (intake.ForwardMergeComputed.Number).
 	itsFact pullRequestClass = "the number its fact names, among each task's"
 	// itsScope is the pull request of the task a step handler's scope is read for
 	// (record.Store.PullRequestOfTask, or its row alone among each task's rows,
@@ -116,8 +120,12 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestACompletionsKeyNamesItsTasksPhase"},
 	{file: "internal/daemon/conflict_confirm.go", fn: "outbox.conflictConfirm"}: {reads: []string{"TaskPullRequestRows"}, class: itsNumber, part: "P5",
 		test: "TestAConflictSecondReadRowReadsTheHeadAgain"},
+	{file: "internal/daemon/forward_merge.go", fn: "outbox.forwardMergeRead"}: {reads: []string{"TaskPullRequestRows"}, class: itsNumber, part: "INFRA-6539 slice 1b",
+		test: "TestAForwardMergeAfterTheLastStep"},
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecord"}: {reads: []string{"TaskPullRequestRows"}, class: itsRead, part: "P5",
 		test: "TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges"},
+	{file: "internal/daemon/outbox.go", fn: "outbox.supervise"}: {reads: []string{"TaskPullRequestRows"}, class: itsNumber, part: "INFRA-6539 slice 1b",
+		test: "TestAForwardMergeAfterTheLastStep"},
 	{file: "internal/daemon/pull_request_reads.go", fn: "workflowRuntime.openRecord"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsBranch, part: "P5",
 		test: "TestTheStartReadReadsTheOpenPullRequestOfEachTask"},
 	{file: "internal/daemon/repositories.go", fn: "workflowRuntime.recordWithPullRequest"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P8",
@@ -150,6 +158,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestASignOffNamesItsTask"},
 	{file: "internal/workflow/engine.go", fn: "Engine.SignOffRefusal"}: {reads: []string{"scopePullRequestRow"}, class: itsAct, part: "P5",
 		test: "TestASignOffNamesItsTask"},
+	{file: "internal/workflow/forward_merge.go", fn: "Engine.forwardMergeComputed"}: {reads: []string{"TaskPullRequests"}, class: itsFact, part: "INFRA-6539 slice 1b",
+		test: "TestAForwardReadPersistsAndFencesOldHeads"},
 	{file: "internal/workflow/linger.go", fn: "Engine.leave"}: {reads: []string{"MergePullRequestRow", "MergePullRequestRow"}, class: theMerge, part: "P4",
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
 	{file: "internal/workflow/linger.go", fn: "Engine.closeCheckOfARunThatLeft"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",
