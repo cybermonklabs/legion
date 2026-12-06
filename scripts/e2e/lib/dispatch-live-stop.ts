@@ -1277,6 +1277,11 @@ const CLAUDE_PLUGIN = "@sjawhar/claude-envoy";
 const CLAUDE_MS = 120_000;
 const CAPTURE_MS = 5 * 60_000;
 
+// A plugin-framed script or token request may be refused.
+// This comparison proves only the page's refusal of Stop, so it asks for neither.
+const CLAUDE_BASE_PLUGIN_PROMPT =
+  "Write a numbered list from 1 to 150. On each line, give the number and one plain sentence about a different everyday object. Use no tools.";
+
 let claudeTokenSequence = 0;
 function claudeToken(prefix: string): string {
   return `${prefix}_${process.pid}_${++claudeTokenSequence}`;
@@ -1953,6 +1958,55 @@ async function claudeUnsupported(
     comparison === "base-bridge" ? inputs.baseBridge : inputs.headBridge
   );
   try {
+    if (comparison === "base-plugin") {
+      const native = host.rows().length;
+      const events = host.events.length;
+      const sent = await claudeSend(proof, host, CLAUDE_BASE_PLUGIN_PROMPT);
+      const started = await until("the base-plugin plain Send's native turn-start", CLAUDE_MS, () =>
+        host.events.slice(events).find(({ event }) => event.kind === "turn-start")
+      );
+      if (started.event.kind !== "turn-start")
+        fail("The base-plugin plain Send has no native turn");
+      const turn = started.event.turnId;
+      await sawNoStop(proof.page);
+      await proof.page.getByText(/does not report its turns/).waitFor();
+      expect(
+        !host.events
+          .slice(events)
+          .some(({ event }) => event.kind === "turn-complete" && event.turnId === turn),
+        "The base-plugin plain turn ended before the page was read"
+      );
+      const completed = await until("the base-plugin plain turn to complete", CLAUDE_MS, () => {
+        const event = host.events
+          .slice(events)
+          .find(({ event }) => event.kind === "turn-complete" && event.turnId === turn)?.event;
+        return event?.kind === "turn-complete" ? event : undefined;
+      });
+      const rows = host.rows().slice(native);
+      const userAt = rows.findIndex(
+        (row) =>
+          row.type === "user" &&
+          row.sessionId === host.id &&
+          contentText(row.message?.content) === CLAUDE_BASE_PLUGIN_PROMPT
+      );
+      expect(userAt >= 0, "The base-plugin session did not take the plain Send");
+      const assistant = rows
+        .slice(userAt + 1)
+        .reverse()
+        .find((row) => row.type === "assistant" && row.sessionId === host.id);
+      const reply = contentText(assistant?.message?.content);
+      await sawNoStop(proof.page);
+      recordClaude(host, "compatibility-pass", {
+        comparison,
+        sent: sent.id,
+        turn,
+        stopReason: completed.stopReason,
+        reply,
+        readWhileRunning: true,
+        identity: host.identity(),
+      });
+      return;
+    }
     const name = `unsupported-${crypto.randomUUID().slice(0, 8)}`;
     const native = host.rows().length;
     const events = host.events.length;
@@ -1966,7 +2020,7 @@ async function claudeUnsupported(
       .find((event) => event.kind === "turn-start");
     if (nativeTurn?.kind !== "turn-start") fail("The real comparison tool has no native turn ID");
     await sawNoStop(proof.page);
-    if (comparison === "base-plugin" || comparison === "released") {
+    if (comparison === "released") {
       await proof.page.getByText(/does not report its turns/).waitFor();
     } else {
       const frame = await until("the real unsupported Claude turn frame", UI_MS, () => {

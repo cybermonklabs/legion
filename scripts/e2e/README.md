@@ -1181,6 +1181,7 @@ The transcript records the Stop click and its time to the saved abort, the uncha
 Run only one kind of Claude session at a time.
 List comma-separated checks of that kind in `LIVE_STOP_ONLY` to reuse one build and local stack.
 The driver completes each check before it starts the next.
+Run `claude-base-plugin-tmux` alone in `LIVE_STOP_ONLY`, because the driver stops at its first failing check and must not skip `claude-delayed-browser-stop`.
 No Claude check starts an Oh My Pi session, but the existing setup still requires its pinned executable.
 Each run records that executable's absolute path and SHA-256.
 All existing Oh My Pi check names and assertions remain unchanged.
@@ -1248,6 +1249,11 @@ LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
 LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
   bash scripts/e2e/dispatch-live-stop.sh
 
+LIVE_STOP_ONLY=claude-base-plugin-tmux \
+LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
+  bash scripts/e2e/dispatch-live-stop.sh
+
 LIVE_STOP_ONLY=claude-delayed-browser-stop LIVE_STOP_CLAUDE_KIND=tmux \
 LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
 LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
@@ -1284,10 +1290,16 @@ Use each other check name in the same `LIVE_STOP_ONLY` form.
 - `claude-base-bridge-cannot-stop`: Head plugin behind the actual pre-change bridge, with matching page and route refusal.
   Delivery and the tool still complete.
 
-- `claude-base-plugin-bridge`: Actual pre-change plugin behind the head bridge delivers and finishes without Stop.
+- `claude-base-plugin-bridge`: Actual pre-change plugin behind the head bridge takes a Send that asks for a long plain answer.
+  While that turn runs, the page shows no Stop and says the session does not report its turns.
+  The native turn then ends.
+  The case asks for no tool and no token, because the base plugin passes the Send as a plugin prompt that the model may refuse when it asks for a script.
   This is the bridge negative control for `c-claude-live`.
 
-- `claude-base-plugin-tmux`: Actual pre-change plugin in interactive tmux delivers and finishes without Stop.
+- `claude-base-plugin-tmux`: Actual pre-change plugin in interactive tmux takes a Send that asks for a long plain answer.
+  While that turn runs, the page shows no Stop and says the session does not report its turns.
+  The native turn then ends.
+  The case asks for no tool and no token, because the base plugin passes the Send as a plugin prompt that the model may refuse when it asks for a script.
   This is the tmux negative control for `c-claude-live`.
 
 - `claude-released-plugin`: The published package for the newest stable remote release, selected during setup, behind the head bridge.
@@ -1310,7 +1322,8 @@ The proof matches the exact native user row to a later final assistant row conta
 The assistant row must precede a normal completion of its own native turn.
 The live page must show the token in a visible assistant answer that is no longer running.
 The native PID, process start time and session ID must still match the launch.
-Compatibility and delayed-Stop checks use the same native-answer and page-token proof.
+Compatibility and delayed-Stop checks use the same native-answer and page-token proof, except the two base-plugin checks.
+Those match the exact native user row of their plain Send and record its reply and stop reason, with no token.
 Ordinary Sends do not create stored Dispatch replies.
 Only slash-command reply assertions wait for those records.
 
