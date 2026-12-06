@@ -705,9 +705,9 @@ func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error)
 	if err := validateWrittenAskBlocks(tree); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
 	}
-	canonical, offsets, sources, err := renderTextSources(tree)
+	canonical, offsets, sources, err := renderTreeWithSources(tree)
 	if err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, renderTreeError(err)
+		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
 	if err := weighRendering("", canonical); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
@@ -1523,19 +1523,35 @@ func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
 // thereafter without validating it again: its markdown, its blocks and its document token come
 // from that one reading.
 func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
-	return renderDocumentTreeWithSources(tree, false)
+	valid, rows, err := validTableRows(tree)
+	if err != nil {
+		return renderedDocument{}, err
+	}
+	return renderedBlocks(valid, rows)
 }
 
-func renderDocumentTreeWithSources(tree *pmdoc.Node, withSources bool) (renderedDocument, error) {
+// renderDocumentTreeWithSources is renderDocumentTree with the text's sources from the same
+// reading (renderedBlocksWithSources), for a read that serves a tree.
+func renderDocumentTreeWithSources(tree *pmdoc.Node) (renderedDocument, error) {
+	valid, rows, err := validTableRows(tree)
+	if err != nil {
+		return renderedDocument{}, err
+	}
+	return renderedBlocksWithSources(valid, rows)
+}
+
+// validTableRows is tree validated once, refusing it as pmdoc.TableRows does, and the rows of each
+// of its tables, each refusal through documentSchemaError.
+func validTableRows(tree *pmdoc.Node) (pmdoc.ValidDocument, map[string][]pmdoc.TableRow, error) {
 	valid, err := pmdoc.ValidateDocument(tree, "TableRows")
 	if err != nil {
-		return renderedDocument{}, documentSchemaError(err)
+		return pmdoc.ValidDocument{}, nil, documentSchemaError(err)
 	}
 	rows, err := valid.TableRows()
 	if err != nil {
-		return renderedDocument{}, documentSchemaError(err)
+		return pmdoc.ValidDocument{}, nil, documentSchemaError(err)
 	}
-	return renderedBlocksWithSources(valid, rows, withSources)
+	return valid, rows, nil
 }
 
 // renderedDocument is a tree rendered (renderedBlocks): its canonical markdown, its blocks, and
@@ -1558,30 +1574,59 @@ type renderedDocument struct {
 // that id changes. Its error is a block token's or the rendering's, never the document token's,
 // which is tokenErr.
 func renderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow) (renderedDocument, error) {
-	return renderedBlocksWithSources(tree, rows, false)
+	facts, err := readBlockFacts(tree)
+	if err != nil {
+		return renderedDocument{}, err
+	}
+	markdown, offsets, err := documentMarkdownValidWithOffsets(tree)
+	if err != nil {
+		return renderedDocument{}, err
+	}
+	return facts.document(markdown, offsets, rows, TextSources{}), nil
 }
 
-func renderedBlocksWithSources(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, withSources bool) (renderedDocument, error) {
+// renderedBlocksWithSources is renderedBlocks with the text's sources (TextSources) recorded by the
+// same render, which does not validate tree again either (renderValidTextSources): for a read
+// that serves a tree, the cold reads' cache entry (buildDocumentRead) and a text read that asks
+// for trees (askedText).
+func renderedBlocksWithSources(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow) (renderedDocument, error) {
+	facts, err := readBlockFacts(tree)
+	if err != nil {
+		return renderedDocument{}, err
+	}
+	rendered, err := renderValidTextSources(tree, false)
+	if err != nil {
+		return renderedDocument{}, err
+	}
+	return facts.document(rendered.markdown, rendered.offsets, rows, *rendered.sources), nil
+}
+
+// blockFacts is what renderedBlocks reads of a validated tree before it renders it: the ids each
+// table holds (pmdoc.ValidDocument.TableDescendantIDs) and the tokens of its blocks and of the
+// document (documentTokens).
+type blockFacts struct {
+	tableDescendants map[string][]string
+	tokens           treeTokens
+}
+
+// readBlockFacts reads tree's blockFacts. Its error is the descendants' walk's or a block token's,
+// through documentSchemaError, which comes before the rendering's.
+func readBlockFacts(tree pmdoc.ValidDocument) (blockFacts, error) {
 	tableDescendants, err := tree.TableDescendantIDs()
 	if err != nil {
-		return renderedDocument{}, documentSchemaError(err)
+		return blockFacts{}, documentSchemaError(err)
 	}
 	tokens := documentTokens(tree)
 	if tokens.blocksErr != nil {
-		return renderedDocument{}, documentSchemaError(tokens.blocksErr)
+		return blockFacts{}, documentSchemaError(tokens.blocksErr)
 	}
-	var markdown string
-	var offsets []pmdoc.BlockOffset
-	var sources TextSources
-	if withSources {
-		markdown, offsets, sources, err = renderTextSources(tree.Node())
-	} else {
-		markdown, offsets, err = tree.RenderWithBlockOffsets()
-		countDocumentRender(markdown)
-	}
-	if err != nil {
-		return renderedDocument{}, documentSchemaError(err)
-	}
+	return blockFacts{tableDescendants: tableDescendants, tokens: tokens}, nil
+}
+
+// document is markdown, the rendering of the tree facts were read from, as renderedBlocks answers
+// it: one block for each of offsets, with its token, its descendants and, for a table, the rows of
+// the table its id addresses, beside the document's token and sources, the rendering's own.
+func (facts blockFacts) document(markdown string, offsets []pmdoc.BlockOffset, rows map[string][]pmdoc.TableRow, sources TextSources) renderedDocument {
 	tables := make(map[string]*model.BlockTable, len(rows))
 	blocks := make([]model.ArtifactBlock, len(offsets))
 	for index, offset := range offsets {
@@ -1590,9 +1635,9 @@ func renderedBlocksWithSources(tree pmdoc.ValidDocument, rows map[string][]pmdoc
 			Type:          offset.Type,
 			From:          offset.From,
 			To:            offset.To,
-			Token:         tokens.blocks[offset.ID],
+			Token:         facts.tokens.blocks[offset.ID],
 			Attributes:    offset.Attributes,
-			DescendantIDs: tableDescendants[offset.ID],
+			DescendantIDs: facts.tableDescendants[offset.ID],
 		}
 		if offset.Type != "table" {
 			continue
@@ -1604,7 +1649,7 @@ func renderedBlocksWithSources(tree pmdoc.ValidDocument, rows map[string][]pmdoc
 		}
 		blocks[index].Table = table
 	}
-	return renderedDocument{markdown: markdown, blocks: blocks, token: tokens.document, tokenErr: tokens.documentErr, sources: sources}, nil
+	return renderedDocument{markdown: markdown, blocks: blocks, token: facts.tokens.document, tokenErr: facts.tokens.documentErr, sources: sources}
 }
 
 // blockTable is a table's rows as the API carries them.
@@ -2547,9 +2592,9 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if tree, err = storableVersionTree(ctx, tx, room, tree); err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	markdown, offsets, sources, err := renderTextSources(tree)
+	markdown, offsets, sources, err := documentMarkdownWithSources(tree)
 	if err != nil {
-		return renderedTree{}, authorCapture{}, documentSchemaError(err)
+		return renderedTree{}, authorCapture{}, err
 	}
 	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, sources: &sources, head: &stored}, capture, nil
 }
@@ -2683,9 +2728,9 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 		if err != nil || tree == rendering.tree {
 			return rendering, capture, err
 		}
-		markdown, offsets, sources, err := renderTextSources(tree)
+		markdown, offsets, sources, err := documentMarkdownWithSources(tree)
 		if err != nil {
-			return renderedTree{}, authorCapture{}, documentSchemaError(err)
+			return renderedTree{}, authorCapture{}, err
 		}
 		return renderedTree{tree: tree, markdown: markdown, offsets: offsets, sources: &sources}, capture, nil
 	}
@@ -2697,9 +2742,9 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	markdown, offsets, sources, err := renderTextSources(tree)
+	markdown, offsets, sources, err := documentMarkdownWithSources(tree)
 	if err != nil {
-		return renderedTree{}, authorCapture{}, documentSchemaError(err)
+		return renderedTree{}, authorCapture{}, err
 	}
 	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, sources: &sources}, capture, nil
 }

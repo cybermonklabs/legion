@@ -400,8 +400,8 @@ func tablePositionsWeight(positions map[*pmdoc.TablePosition]struct{}) int64 {
 // its caller validated it once (pmdoc.ValidDocument). Its error is the one any of them gives when
 // it refuses the tree, a document outside the schema, as the read computing it from the tree
 // would: the placement walk's as it is, the descendants', a block token's or the rendering's
-// through documentSchemaError (renderedBlocks), and the document token's as nodeToken returns it,
-// after the rendering's.
+// through documentSchemaError (renderedBlocksWithSources), and the document token's as nodeToken
+// returns it, after the rendering's.
 func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument) (*documentRead, error) {
 	return buildDocumentReadOf(artifactID, stamp, tree, nil)
 }
@@ -411,7 +411,7 @@ func buildDocumentReadOf(artifactID string, stamp DocumentStamp, tree pmdoc.Vali
 	if err != nil {
 		return nil, err
 	}
-	rendered, err := renderedBlocksWithSources(tree, rows, true)
+	rendered, err := renderedBlocksWithSources(tree, rows)
 	if err != nil {
 		return nil, err
 	}

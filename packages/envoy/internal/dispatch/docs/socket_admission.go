@@ -441,49 +441,6 @@ func (c *processHeaderConn) Write(p []byte) (int, error) {
 	return written, err
 }
 
-// failingHijackWriter is the writer of a document socket's request while a test has set
-// Service.failHijackedWrites: the connection its Hijack hands out fails its first write, which
-// is the upgrade's 101 answer (processHeaderWriter), so the upgrade fails after the provider has
-// taken the connection, as a client that went away mid-handshake makes it fail.
-type failingHijackWriter struct {
-	http.ResponseWriter
-}
-
-func (w *failingHijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	hijacker, ok := w.ResponseWriter.(http.Hijacker)
-	if !ok {
-		return nil, nil, http.ErrNotSupported
-	}
-	conn, buffered, err := hijacker.Hijack()
-	if err != nil {
-		return nil, nil, err
-	}
-	return &failingFirstWriteConn{Conn: conn}, buffered, nil
-}
-
-// Unwrap gives http.ResponseController the writer underneath.
-func (w *failingHijackWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
-// failingFirstWriteConn is a hijacked connection whose first write fails and writes nothing.
-// failed is set by that write, which the upgrade makes before it hands the connection to any
-// other goroutine.
-type failingFirstWriteConn struct {
-	net.Conn
-	failed bool
-}
-
-// errHijackedWriteFailed is the failure of a hijacked connection's first write that a test asked
-// for (Service.failHijackedWrites).
-var errHijackedWriteFailed = errors.New("the test fails the hijacked connection's first write")
-
-func (c *failingFirstWriteConn) Write(p []byte) (int, error) {
-	if !c.failed {
-		c.failed = true
-		return 0, errHijackedWriteFailed
-	}
-	return c.Conn.Write(p)
-}
-
 // admitDocument decides whether a socket may join room's document, and reports the document's own
 // schema since (pmdoc.DocumentSince), which is what the page's admission is judged against
 // (schemaFleet.admits). A browser editor normalizes a tree it cannot represent and writes the
