@@ -337,6 +337,7 @@ DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multipr
 Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) and says what it is, in the log and in an annotation of each row.
 It is one build where B's web dist holds the same files with the same bytes as A's, and two builds otherwise, with each direction's witnesses: the lazily loaded files only the outgoing build of a roll holds.
 The walk and focus rows run either kind.
+A route this tree adds is in no earlier release, so the spec also reads which walked routes each build's router holds, from the route paths its scripts name (`unroutedBy`, `e2e/two-builds-routes.ts`): a walk or a roll holds a page of a build to that build's not-found page, its heading and the line under it, at a route its router does not hold, and every row fails where A's scripts do not name every walked route.
 The roll rows stop every process of one build under a tab of that build, and the tab then loads each of its lazy files from the process left.
 A direction with no witness cannot show that the survivor answered the outgoing build's own files, so where the pair lacks one either way, the retention rows run the roll again with B serving the newest earlier release that holds witnesses both ways with A.
 `bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir>` finds that release.

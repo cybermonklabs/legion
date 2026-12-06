@@ -9,7 +9,7 @@ import {
   ANSWERS_PATH,
   PERSON_PATH,
 } from "../../web/src/features/refs/page-routes";
-import { walkRoutes } from "../two-builds-routes";
+import { unroutedBy, walkRoutes } from "../two-builds-routes";
 
 // The two-builds walk (e2e/two-builds.multiprocess.e2e.ts) asks the other build's process for
 // exactly the chunks the routes it visits load, so a page app.tsx adds without a row in
@@ -52,5 +52,26 @@ describe("the two-builds walk's route list", () => {
 
   test("is exactly app.tsx's router: every route, each with the page it renders", () => {
     expect(walkRoutes.map(walked).sort()).toEqual(routerRoutes.map(walked).sort());
+  });
+});
+
+/** A minified script of a router as Vite writes one, holding a route of each of `paths`, each path
+ *  a quoted string. */
+function routerScript(paths: readonly string[]): string {
+  return paths
+    .map(
+      (path, index) =>
+        `(0,r.jsx)(Ce,{element:(0,r.jsx)(P${index},{}),path:${JSON.stringify(path)}})`
+    )
+    .join(",");
+}
+
+describe("the read of which walked routes a build's router holds", () => {
+  test("names none for a build whose scripts name every walked path, and the one another lacks", () => {
+    const paths = walkRoutes.map((route) => route.path);
+    const lazyChunk = 'const e="Page not found";export{e as t};';
+    expect(unroutedBy([routerScript(paths), lazyChunk])).toEqual([]);
+    const release = paths.filter((path) => path !== "/projects/:key/access");
+    expect(unroutedBy([routerScript(release), lazyChunk])).toEqual(["/projects/:key/access"]);
   });
 });
