@@ -5,7 +5,6 @@ import { act, render, renderHook, screen, waitFor, within } from "@testing-libra
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { statesOf } from "../../__tests__/agent-states";
 import { controlBar, withCss } from "../../__tests__/chips-line";
 import { drawnSize } from "../../__tests__/control-size";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -13,6 +12,7 @@ import { FootFloat } from "../../__tests__/foot-float";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
+import { statesOf } from "../../__tests__/registry-states";
 import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";

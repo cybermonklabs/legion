@@ -243,7 +243,6 @@ export function useMarginSheet(): MarginSheetModel {
   const {
     actionFailure,
     answeredAsksPending,
-    asksPending,
     commentsError,
     commentsPending,
     decisions,
@@ -721,7 +720,6 @@ export function useMarginSheet(): MarginSheetModel {
       actionFailure,
       answeredAsksPending,
       arriving,
-      asksPending,
       commentsError,
       commentsPending,
       decisions,

@@ -2,7 +2,7 @@
  *  agents list answer from; which of the two the page polls follows what the page mounts and its
  *  route, on the page's own clock */
 import { writer } from "./agent-name";
-import { type FakeSession, setLiveSessions } from "./agents";
+import { boxSession, setLiveSessions } from "./agents";
 import {
   claimIssue,
   createIssue,
@@ -20,13 +20,16 @@ import {
   threadsList,
   threadsPath,
 } from "./issue-page-threads";
+import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 import {
+  AGENTS,
   describeReads,
   moveClockUntil,
   moveClockUntilAnswers,
   recordWireReads,
+  STATES,
   type WireRead,
 } from "./wire-reads";
 
@@ -38,23 +41,13 @@ import {
 // sessions and none of the last one's. The polls run on the page's clock (`moveClockUntil`), and
 // each step names the requests it saw; a step that sees none fails with UNKNOWN.
 
-const STATES = "/api/v1/agents/states";
-const AGENTS = "/api/v1/agents";
 /** The shell's poll, which each step moves the page's clock by. */
 const POLL_MS = 15_000;
 
-const session = (id: string, title: string): FakeSession => ({
-  capabilities: ["aside", "btw"],
-  dir: `/srv/${id}`,
-  machine_id: "box-1",
-  roles: [],
-  session_id: id,
-  title,
-});
-const pHolder = session("switch-p-holder", "P holder");
-const pWriter = session("switch-p-writer", "P writer");
-const qHolder = session("switch-q-holder", "Q holder");
-const qWriter = session("switch-q-writer", "Q writer");
+const pHolder = boxSession("switch-p-holder", "P holder");
+const pWriter = boxSession("switch-p-writer", "P writer");
+const qHolder = boxSession("switch-q-holder", "Q holder");
+const qWriter = boxSession("switch-q-writer", "Q writer");
 
 /** Each read's `id` values, one line per read, for a step's message. */
 function idsOf(reads: readonly WireRead[]): string[][] {
@@ -123,20 +116,19 @@ test("a page reads the full agents list only while New thread's mention options 
     console.log(`c-read-switch step 1:\n${describeReads(family(0))}`);
     expect(reads.sent(AGENTS), `step 1: ${describeReads(family(0))}`).toEqual([]);
 
-    // (2) New thread's mention options open: the full list is read, and from its first answer on
-    // the page polls it alone - no states read.
+    // (2) New thread's mention options open: the full list is read, and every request of the
+    // agents family sent after the first full-list read is the full list again - no states read.
     const opened = reads.mark();
     await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
     await expect(
       newThreadPanel(page).getByRole("listbox", { exact: true, name: CHOOSER }).getByRole("option")
     ).toHaveCount(4);
-    const [firstList] = await reads.waitForAnswers(
+    const [{ seq: listed }] = await reads.waitForAnswers(
       AGENTS,
       1,
       opened,
       "step 2: the full list read as the mention options open"
     );
-    const listed = firstList?.seq ?? opened;
     await moveClockUntil(
       page,
       reads,
@@ -144,8 +136,8 @@ test("a page reads the full agents list only while New thread's mention options 
         failure: () => {
           const seen = family(listed);
           return seen.length === 0
-            ? "UNKNOWN: step 2: no request of the agents family after the full list's first answer"
-            : `step 2: ${seen.length} of 2 requests of the agents family after the full list's first answer:\n${describeReads(seen)}`;
+            ? "UNKNOWN: step 2: no request of the agents family after the first full-list read"
+            : `step 2: ${seen.length} of 2 requests of the agents family after the first full-list read:\n${describeReads(seen)}`;
         },
         pathnames: [STATES, AGENTS],
         stepMs: POLL_MS,
@@ -158,7 +150,6 @@ test("a page reads the full agents list only while New thread's mention options 
       reads.sent(STATES, listed),
       `step 2: a states read while the full list is read:\n${describeReads(family(opened))}`
     ).toEqual([]);
-    expect(reads.sent(AGENTS, listed).length).toBeGreaterThanOrEqual(2);
 
     // (3) The mention options close, as a record the reader opens takes the main column from New
     // thread: two states reads within 40 s, and no full list from the close on.
@@ -190,15 +181,11 @@ test("a page reads the full agents list only while New thread's mention options 
       `step 3: a full list read after the mention options closed:\n${describeReads(family(closed))}`
     ).toEqual([]);
     if (statesAgain !== undefined) throw statesAgain;
-    expect(reads.sent(STATES, closed).length).toBeGreaterThanOrEqual(2);
 
     // (4) Issue page Q, reached inside the app, draws its own sessions: two states reads, whose
     // ids name Q's sessions and none of P's, and no full list.
     const moved = reads.mark();
-    await page.evaluate((to) => {
-      window.history.pushState(null, "", to);
-      window.dispatchEvent(new PopStateEvent("popstate"));
-    }, threadsPath(q.key));
+    await navigateInApp(page, threadsPath(q.key));
     await expect(page).toHaveURL(new RegExp(`${threadsPath(q.key)}$`));
     // The wait stops early at a read that names P's sessions, so such a read fails the step on
     // what it names rather than on the count.

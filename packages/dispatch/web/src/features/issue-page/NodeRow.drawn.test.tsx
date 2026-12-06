@@ -15,6 +15,7 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { answerStatesRequests, seedChunk } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Actor, Agent, DisplayTree, IssueChild, ReferenceTarget } from "../../api/types";
 import { pageKindBullet, pageKindTag } from "../../theme/classes";
@@ -23,6 +24,7 @@ import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
 import { decision, KEY } from "../decision-card/decision-fixture";
 import { actorLabelText } from "../refs/AgentName";
+import { namesValues } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import * as markdownEngine from "../refs/markdown-engine";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -114,7 +116,9 @@ interface Parties {
   readonly session?: Agent;
 }
 
-/** Answers the registry's and the people's reads with `parties`, as the shell has read them. */
+/** Answers the registry's and the people's reads with `parties`, as the shell has read them: the
+ *  states read of the session and the role, answered before the row mounts, and every states read
+ *  the row sends as it mounts, answered over the same listener. */
 function knowParties(queryClient: QueryClient, { login, role, session }: Parties): void {
   const agents = [
     ...(session === undefined ? [] : [session]),
@@ -122,7 +126,8 @@ function knowParties(queryClient: QueryClient, { login, role, session }: Parties
       ? []
       : [{ roles: [role], session_id: "role-holder", title: "Holder" } as unknown as Agent]),
   ];
-  queryClient.setQueryData(["agents"], agents);
+  seedChunk(queryClient, namesValues({ roles: [role], sessions: [session?.session_id] }), agents);
+  answerStatesRequests(agents);
   if (login !== undefined) queryClient.setQueryData(["users"], [{ login }]);
 }
 
@@ -3009,7 +3014,6 @@ test("a press on an option of a closed row picks it and opens the row in one", a
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
-    ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
   }
@@ -3099,7 +3103,6 @@ function focusedControls(
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
-    ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
   }
@@ -3245,7 +3248,6 @@ test("while the line's send is out, Answer, an option, Edit and the issue's Repl
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
-    ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
   }

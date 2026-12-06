@@ -4,13 +4,12 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
-import { statesOf } from "../../__tests__/agent-states";
 import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
@@ -1249,7 +1248,7 @@ test("a references read cut at its bound says References unavailable with a Retr
 // names that agent through `AgentName`, a link to its live conversation. The answer has no
 // `links`, as a Dispatch from before INFRA-4704 gives, so the row is a member's, with its depth.
 test("From an answer without links, References names the agent that owns a conversation's artifact", async () => {
-  const listAgents = spyOn(api, "listAgentStates").mockImplementation(
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([
       {
         capabilities: [],
@@ -1289,7 +1288,7 @@ test("From an answer without links, References names the agent that owns a conve
     view.unmount();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
   }
 });
 

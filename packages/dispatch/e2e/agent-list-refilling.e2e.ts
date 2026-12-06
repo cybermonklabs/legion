@@ -28,7 +28,7 @@ import { asUser } from "./users";
 // `Retry-After` and code `refilling` (the fake's `refilling` state). Dispatch answers that as
 // ENVOY_REFILLING on both reads of the agent registry - the full list (`GET /api/v1/agents`) and
 // the states read of the sessions and roles a page draws (`GET /api/v1/agents/states`), which
-// read the same copy of the listener's list - and every view that reads either, or an owner's
+// both read the listener's list - and every view that reads either, or an owner's
 // subscribers, says the list is refilling where it would otherwise say an agent is absent: no
 // "No agents are connected", no "may have ended", no "No reference matches" in the reference
 // picker, no subscriber or recipient count, no offline dot and no no_holder route marker. A view
@@ -139,8 +139,8 @@ async function expectPlannerFacts(page: Page): Promise<void> {
 const STATES_READ = `/api/v1/agents/states?id=${planner.session_id}&id=${watcher.session_id}`;
 
 /** What the server answers `path` - `GET /api/v1/agents`, or the states read (`STATES_READ`),
- *  which reads the same copy of the listener's list and so answers its refusals alike - with its
- *  status, its `Retry-After` and its code. */
+ *  which reads the same listener list and so answers its refusals alike - with its status, its
+ *  `Retry-After` and its code. */
 async function agentsAnswer(path = "/api/v1/agents"): Promise<{
   code: unknown;
   retryAfter: string | null;
@@ -433,10 +433,11 @@ test("a listener refilling from the first read shows every view refilling", asyn
   const fixture = await seedRefillFixture([planner, watcher]);
   // What every view below reads, the agents list and the states read alike: Dispatch's own
   // refilling answer, not an unreachable listener, with the listener's `Retry-After` passed on as
-  // it is - the real listener's 5, and then the rows' own 1, which the views below wait out.
-  // Dispatch serves the listener's answer from a copy at most 5 s old (`routeRosterTTL`,
-  // `readRouteRoster` in internal/dispatch/api/agents.go), so the second figure shows once that
-  // copy is read again.
+  // it is - the real listener's 5, and then the rows' own 1, which the views below wait out. The
+  // server `e2e/run-server.sh` starts keeps no copy of the listener's list
+  // (`DISPATCH_TEST_ROSTER_UNCACHED=1`), so each read asks the fake listener and the second figure
+  // shows at the next read; a server that keeps one serves a copy at most 5 s old
+  // (`routeRosterTTL`, internal/dispatch/api/issue_route_status.go), which the poll waits out.
   await setListsState("refilling");
   const refusedFirst = { code: "ENVOY_REFILLING", retryAfter: "5", status: 503 };
   expect(await agentsAnswer()).toEqual(refusedFirst);

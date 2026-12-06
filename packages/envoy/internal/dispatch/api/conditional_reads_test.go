@@ -538,7 +538,7 @@ type v1ConditionalRig struct {
 // withBroker is true, has nothing pending.
 func newV1ConditionalRig(t *testing.T, withBroker bool) *v1ConditionalRig {
 	t.Helper()
-	listenerURL, listener := newFakeListener(t, nil, []map[string]any{v1ConditionalSession("session-condvone-first")})
+	listenerURL, listener := newFakeListener(t, nil, []map[string]any{statesSession("session-condvone-first", statesSeen)})
 	rig := &v1ConditionalRig{listener: listener}
 	options := testServerOptions{envoyURL: listenerURL, listenerRosterUncached: true}
 	if withBroker {
@@ -553,33 +553,12 @@ func newV1ConditionalRig(t *testing.T, withBroker bool) *v1ConditionalRig {
 	return rig
 }
 
-// v1ConditionalSession is a live session as the listener lists it, seen at one fixed moment, so
-// two reads of the list find the same row.
-func v1ConditionalSession(id string) map[string]any {
-	return map[string]any{
-		"session_id": id, "title": id, "dir": "/w/condvone", "machine_id": "m1", "roles": []string{},
-		"capabilities": []string{"steer"}, "state": envoy.StateLive, "last_seen": int64(1_764_972_000_000),
-	}
-}
-
-// registerSession has the listener list one more session, as a session that starts registers.
-func (rig *v1ConditionalRig) registerSession(id string) {
+// changeSessions has the listener list what change makes of its sessions (sessionsWith,
+// sessionSet); the rig asks the listener at every read, so the next read shows it.
+func (rig *v1ConditionalRig) changeSessions(change func([]map[string]any) []map[string]any) {
 	rig.listener.mu.Lock()
 	defer rig.listener.mu.Unlock()
-	rig.listener.sessions = append(rig.listener.sessions, v1ConditionalSession(id))
-}
-
-// setUnresponsive has the listener judge the session id unresponsive, as it does once that
-// session's last registration is older than its live window: its row keeps the last_seen of that
-// registration.
-func (rig *v1ConditionalRig) setUnresponsive(id string) {
-	rig.listener.mu.Lock()
-	defer rig.listener.mu.Unlock()
-	for _, session := range rig.listener.sessions {
-		if session["session_id"] == id {
-			session["state"] = envoy.StateUnresponsive
-		}
-	}
+	rig.listener.sessions = change(rig.listener.sessions)
 }
 
 // openAskForAlice opens an ask by a session on the rig's issue, which waits on alice, its
@@ -634,15 +613,20 @@ func TestTheV1ConditionalReadsAnswerAnETagAndA304(t *testing.T) {
 	t.Parallel()
 	openAnAsk := func(t *testing.T, rig *v1ConditionalRig) { rig.openAskForAlice(t, "Which way first?") }
 	openAnotherAsk := func(t *testing.T, rig *v1ConditionalRig) { rig.openAskForAlice(t, "Which way next?") }
+	registerSecond := func(_ *testing.T, rig *v1ConditionalRig) {
+		rig.changeSessions(sessionsWith(statesSession("session-condvone-second", statesSeen)))
+	}
 	rows := []v1ConditionalReadRow{{
 		name: "agents, a session registers", route: "GET /api/v1/agents", target: "/api/v1/agents",
-		change: func(_ *testing.T, rig *v1ConditionalRig) { rig.registerSession("session-condvone-second") },
+		change: registerSecond,
 	}, {
 		name:   "agents/states of two sessions, one goes unresponsive",
 		route:  "GET /api/v1/agents/states",
 		target: "/api/v1/agents/states?id=session-condvone-first&id=session-condvone-second",
-		seed:   func(_ *testing.T, rig *v1ConditionalRig) { rig.registerSession("session-condvone-second") },
-		change: func(_ *testing.T, rig *v1ConditionalRig) { rig.setUnresponsive("session-condvone-first") },
+		seed:   registerSecond,
+		change: func(_ *testing.T, rig *v1ConditionalRig) {
+			rig.changeSessions(sessionSet("session-condvone-first", "state", envoy.StateUnresponsive))
+		},
 	}, {
 		name: "inbox, an ask opens", route: "GET /api/v1/inbox", target: "/api/v1/inbox",
 		seed: openAnAsk, change: openAnotherAsk,
@@ -707,7 +691,7 @@ func TestTheV1ConditionalReadsAnswerAnETagAndA304(t *testing.T) {
 				t.Fatalf("%s is no /api/v1 read the conditional-read layer serves, so the row reads no layer", row.route)
 			}
 			read := func(login string, gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
-				return conditionalReadAs(t, rig.handler, row.target, login, gzip, ifNoneMatch)
+				return listRead(t, rig.handler, row.target, listReadOptions{login: login, gzip: gzip, etag: ifNoneMatch})
 			}
 			if !requireConditionalReads(t, rig.routes[index], func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 				return read("alice", gzip, ifNoneMatch)
@@ -752,23 +736,6 @@ func TestTheV1ConditionalReadsAnswerAnETagAndA304(t *testing.T) {
 			}
 		})
 	}
-}
-
-// conditionalReadAs is one GET of target as login, under gzip where gzip is true, naming
-// ifNoneMatch in If-None-Match where it is not empty: listRead as any person.
-func conditionalReadAs(t *testing.T, handler http.Handler, target, login string, gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
-	t.Helper()
-	request := httptest.NewRequest(http.MethodGet, target, nil)
-	request.Header.Set("X-Dispatch-User", login)
-	if gzip {
-		request.Header.Set("Accept-Encoding", "gzip")
-	}
-	if ifNoneMatch != "" {
-		request.Header.Set("If-None-Match", ifNoneMatch)
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
 }
 
 // TestAnAnswerThatCarriesItsOwnETagKeepsIt holds that a route keeps its own ETag and its own

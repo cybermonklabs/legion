@@ -56,7 +56,7 @@ test("the table of the count reads' cases is read", () => {
 });
 
 for (const row of INBOX_COUNT_CASES) {
-  test(`the browser's rules give the table's answers: ${row.name}`, () => {
+  test(`the browser-side statement of each rule gives the table's answers: ${row.name}`, () => {
     const now = spyOn(Date, "now").mockReturnValue(Date.parse(row.now));
     try {
       const asks =
@@ -66,14 +66,16 @@ for (const row of INBOX_COUNT_CASES) {
 
       // The asks waiting on the reader: the waiting count's rule.
       expect(waitingOnYou(asks, row.viewer).length).toBe(row.waiting_count);
-      // Today's Inbox number over the Inbox's rows, and the shell's from the count read.
+      // The Inbox page's own number over the Inbox's rows (`needsYou`), and the shell's from the
+      // count read (`inboxNumber`).
       expect(needsYou(asks, row.credential_requests, row.viewer).count + row.unread).toBe(
         row.sidebar
       );
       expect(inboxNumber(row.waiting_count, row.credential_requests, row.unread)).toBe(row.sidebar);
 
-      // Each session's entry: the two card numbers and the issue keys, over every session either
-      // side names, so a session one side lists and the other does not fails.
+      // Each session's entry - the two card numbers and the issue keys - by the browser-side
+      // statement of the by-session rule, over every session either side names, so a session one
+      // side lists and the other does not fails.
       const waitingOnYouBySession = tallyBySession(waitingOnYou(asks, row.viewer));
       const waitingOnAgentBySession = tallyBySession(asks, (ask) => ask.waiting_on === "agent");
       const issueKeysBySession = sessionIssueKeys(asks);

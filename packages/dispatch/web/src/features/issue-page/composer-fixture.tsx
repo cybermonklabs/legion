@@ -4,11 +4,10 @@ import { act, type RenderResult, render, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { stateRow, statesOf } from "../../__tests__/agent-states";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import {
   architectureTree,
   issueCollaborators,
@@ -18,7 +17,7 @@ import {
 import { api } from "../../api/client";
 import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
-import { agentStatesQuery } from "../refs/agent-registry";
+import { namesValues } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { KEY_HOURS } from "../writes/write-words";
@@ -354,9 +353,7 @@ export function drawBoxPage(
   client.setQueryData(["comments", KEY], reads.comments);
   client.setQueryData(["issue-messages", KEY], []);
   // The planner's state, as the page's states read of it answered before the page mounted.
-  client.setQueryData(agentStatesQuery([`session:${plannerAgent().session_id}`]).queryKey, [
-    stateRow(plannerAgent()),
-  ]);
+  seedChunk(client, namesValues({ sessions: [plannerAgent().session_id] }), [plannerAgent()]);
   const held: { writer?: OutlineWriter } = {};
   const draw = (at: Place, drawn = root) => (
     <MemoryRouter>
@@ -399,11 +396,12 @@ export function drawBoxPage(
 export function answerBoxReads(reads: BoxReads) {
   const commentsRead = spyOn(api, "listComments").mockImplementation(async () => reads.comments);
   const searchRead = spyOn(api, "search").mockResolvedValue(searchResponse([]));
+  const registry = answerRegistry([plannerAgent()]);
   const others = [
     spyOn(api, "listIssueAsks").mockImplementation(async () => reads.asks),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
-    spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]),
-    spyOn(api, "listAgentStates").mockImplementation(statesOf([plannerAgent()])),
+    registry.listAgents,
+    registry.listAgentStates,
     spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators()),
     spyOn(api, "listUsers").mockResolvedValue([]),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),

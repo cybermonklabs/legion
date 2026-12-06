@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 
 import type { IssueSummary } from "../../api/types";
 import type { FilterChip } from "../../components/filter-chips";
@@ -78,8 +78,9 @@ export function useIssueFilters(listed: readonly IssueSummary[] = NO_ISSUES): Is
   const unread = params.unread;
   const unclaimed = params.unclaimed;
   // The states of the claim holders of every listed issue, read only while the filter that
-  // needs them is on.
-  const registry = useAgentRegistry({ sessions: unclaimed ? claimHolders(listed) : [] }, unclaimed);
+  // needs them is on, and walked once per list.
+  const holders = useMemo(() => (unclaimed ? claimHolders(listed) : []), [listed, unclaimed]);
+  const registry = useAgentRegistry({ sessions: holders }, unclaimed);
   const setSearch = useCallback((next: string) => setParams({ q: next }), [setParams]);
   const setLabels = useCallback((next: string[]) => setParams({ label: next }), [setParams]);
   const setNeedsYou = useCallback((next: boolean) => setParams({ "needs-you": next }), [setParams]);

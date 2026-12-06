@@ -16,7 +16,7 @@ import type { Actor, InboxRow } from "../../web/src/api/types";
 import { sessionIssueKeys } from "../../web/src/features/agents/agent-search";
 import { tallyBySession } from "../../web/src/features/agents/ask-tally";
 import { waitingOnYou } from "../../web/src/features/inbox/BlockedOnYou";
-import { issueProject } from "../../web/src/lib/issue-key";
+import { askProject } from "../../web/src/features/inbox/list-row";
 import { sqlAt } from "../psql";
 
 const usage =
@@ -134,11 +134,15 @@ const P = await signIn("P");
 const Q = await signIn("Q");
 if (P.login === Q.login) fail("seed", "P and Q", `both sign in as ${P.login}`);
 pass("seed", "P and Q signed in through the dev sign-in, each with a login of their own");
+const people = [P, Q] as const;
 
 // (a) Every write of the seed, while X is still public: the bearer acts for no person, so it sees
 // only the public projects and the private ones that list it.
 const run = Date.now().toString(36).toUpperCase().slice(-6);
 const projects = { X: `CFX${run}`, Y: `CFY${run}` } as const;
+type ProjectLetter = keyof typeof projects;
+/** The two projects, in the order the seed creates them. */
+const projectLetters: readonly ProjectLetter[] = ["Y", "X"];
 const sessionOf = (role: string) => `count-filters-${run.toLowerCase()}-${role}`;
 const sessions = {
   agentTurn: sessionOf("agent-turn"),
@@ -152,10 +156,8 @@ const sessions = {
 const bearer = { as: "agent", token } as const;
 const asSession = (id: string) => ({ ...bearer, actor: { id, kind: "session" } satisfies Actor });
 
-for (const [letter, key] of [
-  ["Y", projects.Y],
-  ["X", projects.X],
-] as const) {
+for (const letter of projectLetters) {
+  const key = projects[letter];
   // The create names P, whom the projects table's trigger projects_owner_from_default makes the
   // owner, and never Q: an owner sees a private project whatever its list says.
   await seed(`create ${letter} (${key})`, () =>
@@ -289,8 +291,9 @@ async function unreadThread(person: Person, issue: string, body: string): Promis
   return root.id;
 }
 
-const threads = { P: { dismissed: "", unread: "" }, Q: { dismissed: "", unread: "" } };
-for (const person of [P, Q]) {
+/** `person`'s two threads, each written by them and since replied to by a session: one left
+ *  unread, and one they dismiss. */
+async function seedThreads(person: Person): Promise<{ dismissed: string; unread: string }> {
   const unread = await unreadThread(person, issues.unreadThreads, "Are the notes current?");
   const dismissed = await unreadThread(person, issues.dismissedThreads, "Are these still needed?");
   const before = await seed(`read ${person.letter}'s unread threads`, () =>
@@ -314,8 +317,10 @@ for (const person of [P, Q]) {
   if (changed !== 1) {
     fail("seed", `${person.letter}'s dismissal`, `it changed ${changed} threads, want 1`);
   }
-  threads[person.letter] = { dismissed, unread };
+  return { dismissed, unread };
 }
+
+const threads = { P: await seedThreads(P), Q: await seedThreads(Q) };
 pass(
   "seed",
   `P and Q each hold an unread thread on ${issues.unreadThreads} and dismissed one on ` +
@@ -363,7 +368,7 @@ if (
 }
 pass("seed", `X is private, P owns it and is listed, and Q is neither: ${observedAccess}`);
 
-// (c) Every read of the check, as each person, and each project's issues, which step 3 compares
+// (c) Every read of the check, as each person, and Q's read of X's issues, which step 3 compares
 // Q's read of X's count with.
 interface Read {
   readonly request: string;
@@ -373,16 +378,20 @@ interface Read {
   readonly text: string;
 }
 
+/** `path` read as `person`. A read that gets no answer at all fails the run at
+ *  `FAIL: read <request>`. */
 async function read(person: Person, path: string): Promise<Read> {
   const request = `GET ${path} as ${person.letter}`;
-  const response = await seed(request, async () =>
-    fetch(new URL(path, server), { headers: await api.userHeaders(person.signIn) })
-  );
-  return { request, status: response.status, text: (await response.text()).trimEnd() };
+  try {
+    const response = await fetch(new URL(path, server), {
+      headers: await api.userHeaders(person.signIn),
+    });
+    return { request, status: response.status, text: (await response.text()).trimEnd() };
+  } catch (error) {
+    fail("read", request, error instanceof Error ? error.message : String(error));
+  }
 }
 
-type ProjectLetter = keyof typeof projects;
-const projectLetters: readonly ProjectLetter[] = ["Y", "X"];
 const threadKinds = INBOX_THREAD_KINDS.join(",");
 
 async function readsOf(person: Person) {
@@ -397,7 +406,6 @@ async function readsOf(person: Person) {
       routeUrl("/api/v1/projects/{key}/asks/waiting-count", { key })
     ),
     projectInbox: await perProject((key) => routeUrl("/api/v1/inbox", {}, { project: key })),
-    projectIssues: await perProject((key) => routeUrl("/api/v2/projects/{key}/issues", { key })),
     replies: await read(person, routeUrl("/api/v1/me/replies", {}, { kind: threadKinds })),
     unreadCount: await read(
       person,
@@ -408,6 +416,7 @@ async function readsOf(person: Person) {
 }
 
 const reads = { P: await readsOf(P), Q: await readsOf(Q) };
+const qIssuesOfX = await read(Q, routeUrl("/api/v2/projects/{key}/issues", { key: projects.X }));
 
 // (d) Whether Q's Inbox lists an ask of X, which Q may not see, printed before any assertion.
 {
@@ -420,10 +429,7 @@ const reads = { P: await readsOf(P), Q: await readsOf(Q) };
   } catch {
     rows = undefined;
   }
-  // An Inbox row's project is its issue's, else its project document's.
-  const ofX = rows?.filter(
-    (row) => (row.issue_key ? issueProject(row.issue_key) : row.document?.project) === projects.X
-  );
+  const ofX = rows?.filter((row) => askProject(row) === projects.X);
   console.log(
     byLetter(
       ofX === undefined
@@ -436,7 +442,7 @@ const reads = { P: await readsOf(P), Q: await readsOf(Q) };
   );
 }
 
-// (e) The check's three steps, by the web app's own rules over each caller's Inbox rows.
+// (e) The check's three steps, by the rules of `web/src` over each caller's Inbox rows.
 
 /** `answer`'s body, which fails `step` unless the read answered 200 with JSON. */
 function bodyOf<T>(answer: Read, step: string, what: string): T {
@@ -462,9 +468,9 @@ interface SessionEntry {
   readonly waiting_on_you: number;
 }
 
-/** The three tallies the Agents page draws for each session that wrote an ask the Inbox lists,
- *  as the page draws them (`needsYouBySession`, `waitingOnAgentBySession` and
- *  `issueKeysBySession`, AgentsPage.tsx), ordered by session id, as the server orders them. */
+/** The per-session read's three tallies for each session that wrote an ask the Inbox lists, by
+ *  the browser-side statement of the rule that read is held to (`tallyBySession` and
+ *  `sessionIssueKeys`), ordered by session id, as the server orders them. */
 function rulesBySession(rows: readonly InboxRow[], viewer: string): SessionEntry[] {
   const yours = tallyBySession(waitingOnYou(rows, viewer));
   const agents = tallyBySession(rows, (ask) => ask.waiting_on === "agent");
@@ -488,8 +494,6 @@ function answeredBySession(answer: SessionsAnswer): SessionEntry[] {
       waiting_on_you: entry.waiting_on_you,
     }));
 }
-
-const people = [P, Q] as const;
 
 // Step 1: each count that answers equals the rules over that caller's Inbox rows.
 for (const person of people) {
@@ -676,7 +680,6 @@ for (const person of people) {
 // Step 3: Q's read of X's count answers as Dispatch answers Q's read of X's issues.
 {
   const count = reads.Q.projectCount.X;
-  const issuesRead = reads.Q.projectIssues.X;
   /** The refusal's code, `{code, error}` at both versions (writeVersionedError). */
   const codeOf = (answer: Read) => {
     try {
@@ -685,19 +688,19 @@ for (const person of people) {
       return undefined;
     }
   };
-  const [countCode, issuesCode] = [codeOf(count), codeOf(issuesRead)];
-  if (count.status !== issuesRead.status) {
+  const [countCode, issuesCode] = [codeOf(count), codeOf(qIssuesOfX)];
+  if (count.status !== qIssuesOfX.status) {
     fail(
       "3",
       "Q's count of X",
-      `answered ${count.status} ${count.text}, but Q's read of X's issues answered ${issuesRead.status} ${issuesRead.text}`
+      `answered ${count.status} ${count.text}, but Q's read of X's issues answered ${qIssuesOfX.status} ${qIssuesOfX.text}`
     );
   }
   if (count.status !== 200 && countCode !== issuesCode) {
     fail(
       "3",
       "Q's count of X",
-      `refused ${count.text}, but Q's read of X's issues refused ${issuesRead.text}`
+      `refused ${count.text}, but Q's read of X's issues refused ${qIssuesOfX.text}`
     );
   }
   pass(

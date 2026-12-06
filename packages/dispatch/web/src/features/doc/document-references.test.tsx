@@ -6,8 +6,6 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
-import { statesOf } from "../../__tests__/agent-states";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -19,6 +17,7 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
+import { statesOf } from "../../__tests__/registry-states";
 import type { Agent, Ask, AskRead, IssueReferenceSummary } from "../../api/types";
 import { statusGlyphElement } from "../../components/status-glyph";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

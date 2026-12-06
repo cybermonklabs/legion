@@ -185,10 +185,11 @@ export function filterOptions(
 
 /** Every issue key an OPEN ask by each session names, keyed by session id - the search box's
  *  "issue key" field - over the Inbox's rows (`GET /api/v1/inbox`, open asks only: `inbox.go`'s
- *  `where a.state = 'open'`), so a session's answered or resolved asks name no issue here. The
- *  page reads the keys from the by-session count read, which applies this rule to the same rows
- *  (`sessionAskCounts` in the server's `api/inbox_counts.go`), and `inbox-counts.test.ts` holds
- *  the two to one table of cases. */
+ *  `where a.state = 'open'`), so a session's answered or resolved asks name no issue here. No
+ *  page applies it: the page reads the keys from the by-session count read, and this is the
+ *  browser-side statement of the rule that read applies to the same rows (`sessionAskCounts` in
+ *  the server's `api/inbox_counts.go`), and `inbox-counts.test.ts` holds both to one table of
+ *  cases. */
 export function sessionIssueKeys(
   rows: readonly InboxRow[]
 ): ReadonlyMap<string, readonly string[]> {

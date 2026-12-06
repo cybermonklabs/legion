@@ -1,8 +1,10 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type {
   AskRead,
@@ -220,8 +222,7 @@ test("a reply kept for a deleted root names its author from the cache and reads 
     deleted_by: author,
   } as CommentWithTrees;
   spies.push(spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }));
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const { listAgentStates, listAgents } = answerRegistry([]);
   spies.push(listAgents, listAgentStates);
   const typed = "Raise it to five.";
   const view = draw(row("comment", "c-kept"), { body: typed, replacement: "" });
@@ -240,15 +241,16 @@ test("a reply kept for a deleted root names its author from the cache and reads 
 
 // The reply control reads the states of the parties its draft names, and the full list only while
 // its picker is open: drawn, and reached by focus, with a draft that names nobody, it sends no
-// agents read (R8).
-test("the reply control sends no agents read when drawn or reached while its draft names nobody", async () => {
+// agents read (R8); once its draft names a party, it reads that party's state, and still no full
+// list.
+test("the reply control sends no agents read while its draft names nobody, and reads the state of a party it names", async () => {
+  const user = userEvent.setup();
   const read: CommentRead = {
     comment: comment("c-reach", "Root words.", BEFORE, PLANNER),
     replies: [comment("c-reach-1", "A write to answer.", AFTER, PLANNER)],
   };
   spies.push(spyOn(api, "getComment").mockResolvedValue(read));
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const { listAgentStates, listAgents } = answerRegistry([]);
   spies.push(listAgents, listAgentStates);
   const view = draw(row("comment", "c-reach"));
   try {
@@ -257,6 +259,14 @@ test("the reply control sends no agents read when drawn or reached while its dra
     await act(async () => {});
     expect(listAgents).not.toHaveBeenCalled();
     expect(listAgentStates).not.toHaveBeenCalled();
+    await user.click(box);
+    await user.paste(`[@Planner](dispatch://agent/${PLANNER.id}) `);
+    await waitFor(() =>
+      expect(listAgentStates.mock.calls.some(([sessions]) => sessions.includes(PLANNER.id))).toBe(
+        true
+      )
+    );
+    expect(listAgents).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }

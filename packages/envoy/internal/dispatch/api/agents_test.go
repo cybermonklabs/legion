@@ -711,7 +711,7 @@ func (rig *statesRig) change(t *testing.T, change func([]map[string]any) []map[s
 // empty.
 func (rig *statesRig) read(t *testing.T, target, ifNoneMatch string) *httptest.ResponseRecorder {
 	t.Helper()
-	return conditionalReadAs(t, rig.handler, target, "alice", false, ifNoneMatch)
+	return listRead(t, rig.handler, target, listReadOptions{etag: ifNoneMatch})
 }
 
 // statesSeen is the moment the states tests' sessions last registered, fixed, so two reads of the
@@ -806,11 +806,7 @@ func TestTheStatesReadIsTheSameBytesAcrossAHeartbeat(t *testing.T) {
 		}
 		return sessions
 	})
-	again := rig.read(t, target, tag)
-	if again.Code != http.StatusNotModified || again.Body.Len() != 0 {
-		t.Errorf("GET %s naming the tag %s after the heartbeat answered %d with %d bytes, want 304 and none: %s",
-			target, tag, again.Code, again.Body.Len(), again.Body.String())
-	}
+	requireNotModified(t, rig.read(t, target, tag), tag, "GET "+target+" naming its tag after the heartbeat")
 	if plain := rig.read(t, target, ""); !bytes.Equal(plain.Body.Bytes(), first.Body.Bytes()) {
 		t.Errorf("GET %s answers other bytes after the heartbeat: %s", target, whereTheAnswerMoved(first.Body.Bytes(), plain.Body.Bytes()))
 	}
@@ -924,10 +920,7 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 					"of the sessions did not refresh and the row proves nothing", relisted.Body.String())
 			}
 			if !row.moves {
-				if after.Code != http.StatusNotModified || after.Body.Len() != 0 {
-					t.Errorf("GET %s naming the tag %s it had before the change answered %d %s, want 304 and no body",
-						row.target, tag, after.Code, after.Body.String())
-				}
+				requireNotModified(t, after, tag, "GET "+row.target+" naming the tag it had before the change")
 				return
 			}
 			if after.Code != http.StatusOK || bytes.Equal(after.Body.Bytes(), first.Body.Bytes()) {

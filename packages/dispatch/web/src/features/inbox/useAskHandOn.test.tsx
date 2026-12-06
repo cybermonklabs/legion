@@ -176,7 +176,7 @@ test("a read of the Inbox held behind a hand-on goes on the hand-on's own event,
   }
 });
 
-// Decision 6 of dispatch://INFRA-8052's plan: the reader's ask counts hold no row a hand-on could
+// The reader's ask counts hold no row a hand-on could
 // patch on its press, so the Inbox number moves on the hand-on's own answer as well as on its
 // `ask.asked_of` event. A hand-on reads the counts again once it settles, taken or refused, and not
 // while it is out.

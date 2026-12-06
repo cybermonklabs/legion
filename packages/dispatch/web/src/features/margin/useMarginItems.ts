@@ -470,10 +470,10 @@ export function useMarginItems(
     });
   }, [answeredAsks.all, comments.data, pinnedMarkers, pinnedMessages.data]);
   // The open asks, from the owner's own list (`useAnsweredAsks`), which the margin reads already:
-  // every open ask of a document, and of an open issue, in the Inbox's order (`inInboxOrder`), as
-  // the Inbox listed them here before; and of a closed issue, of which the Inbox lists none, only
-  // the open asks anchored to the visible document, in the list's own order. The "Needs you"
-  // cards are drawn in this order (`CommentsTab.tsx`), not by where their anchors stand.
+  // every open ask of a document, and of an open issue, in the Inbox's order (`inInboxOrder`); and
+  // of a closed issue, of which the Inbox lists none, only the open asks anchored to the visible
+  // document, in the list's own order. The "Needs you" cards are drawn in this order
+  // (`CommentsTab.tsx`), not by where their anchors stand.
   const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
   const needsYou = useMemo<Ask[]>(() => {
     const shown = (ask: Ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId);
@@ -662,7 +662,6 @@ export function useMarginItems(
   return {
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
-    asksPending: answeredAsks.pending,
     commentsError: comments.isError,
     commentsPending: comments.isPending,
     commentRecords: comments.data ?? [],

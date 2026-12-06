@@ -22,6 +22,17 @@
  */
 import { type CDPSession, expect, type Page } from "@playwright/test";
 
+/** The agents list, every session's row: read only while a reader of every session is open. */
+export const AGENTS = "/api/v1/agents";
+/** The states read of the sessions and the roles a page draws. */
+export const STATES = "/api/v1/agents/states";
+/** The Inbox's own list, which only the Inbox page and its drawer read. */
+export const INBOX = "/api/v1/inbox";
+/** The credential requests that wait on the reader, which the shell polls. */
+export const CREDENTIALS = "/api/v1/credential-requests";
+/** The count of the asks that wait on the reader: the asks part of the Inbox number. */
+export const WAITING_COUNT = "/api/v1/me/asks/waiting-count";
+
 /** One request the page sent, and what came back for it on the wire. */
 export interface WireRead {
   /** Its place among the requests the session heard of, from 1: what `WireReads.mark` counts. */
@@ -113,7 +124,6 @@ export class WireReads {
   sent(pathname: string, after = 0): readonly WireRead[] {
     return [...this.#reads.values()]
       .filter((read) => read.seq > after && read.url.pathname === pathname)
-      .sort((left, right) => left.seq - right.seq)
       .map((read) => ({ ...read }));
   }
 
@@ -134,19 +144,21 @@ export class WireReads {
     return JSON.parse(base64Encoded ? Buffer.from(body, "base64").toString("utf8") : body);
   }
 
-  /** Waits until every request on `pathnames` the browser has sent is answered or has failed,
-   *  after a round trip on the session, so a request the page sent before the call is heard. */
+  /** Waits until every request on `pathnames` the browser has sent has failed, or is answered
+   *  with its status and its bytes both heard (`answers` counts no other), after a round trip on
+   *  the session, so a request the page sent before the call is heard. */
   async settle(pathnames: readonly string[]): Promise<void> {
     await this.#session.send("Runtime.evaluate", { expression: "0" });
     const out = () =>
       pathnames.flatMap((pathname) =>
-        this.sent(pathname).filter((read) => read.bytes === undefined && read.failed === undefined)
+        this.sent(pathname).filter(
+          (read) =>
+            read.failed === undefined && (read.bytes === undefined || read.status === undefined)
+        )
       );
     await expect
-      .poll(() => out().length, {
-        message: `reads still out on ${pathnames.join(", ")}:\n${describeReads(out())}`,
-      })
-      .toBe(0);
+      .poll(() => describeReads(out()), { message: `reads still out on ${pathnames.join(", ")}` })
+      .toBe("none");
   }
 
   /** Waits, on the wall clock, until `count` answers on `pathname` after `after` are recorded,
@@ -178,29 +190,28 @@ export async function recordWireReads(page: Page): Promise<WireReads> {
 }
 
 /**
- * Moves `page`'s clock `stepMs` at a time from `from` (the page's epoch milliseconds, now where it
- * is left out) until `done` holds, and answers how far the clock had moved past `from` when it did.
- * Before each look at `done`, every read on `pathnames` the steps started has ended, so `done`
- * reads what the last poll brought. Once the clock is `withinMs` past `from` and `done` still does
- * not hold, it fails with `failure()`. The clock flows on its own between steps too, as installed,
- * so a step's move is the least the clock moved.
+ * Moves `page`'s clock `stepMs` at a time from now until `done` holds, and answers how far the
+ * clock had moved when it did. Before each look at `done`, every read on `pathnames` the steps
+ * started has ended, so `done` reads what the last poll brought. Once the clock is `withinMs` on
+ * and `done` still does not hold, it fails with `failure()`. The clock flows on its own between
+ * steps too, as installed, so a step's move is the least the clock moved.
  */
 export async function moveClockUntil(
   page: Page,
   reads: WireReads,
   options: {
     readonly failure: () => string;
-    readonly from?: number;
     readonly pathnames: readonly string[];
     readonly stepMs: number;
     readonly withinMs: number;
   },
   done: () => boolean | Promise<boolean>
 ): Promise<number> {
-  const start = options.from ?? (await pageNow(page));
+  const start = await pageNow(page);
   for (;;) {
     await reads.settle(options.pathnames);
     if (await done()) return (await pageNow(page)) - start;
+    // The page's clock is the deadline's own measure and no drawn state, so one reading is right.
     const moved = (await pageNow(page)) - start;
     if (moved >= options.withinMs) {
       throw new Error(
@@ -211,6 +222,27 @@ export async function moveClockUntil(
     // TanStack's notifyManager batches its delivery on a zero-delay page timer.
     await page.clock.runFor(1);
   }
+}
+
+/** A failure for `moveClockUntil` that waits for a change made at `change` (a mark) to show on
+ *  the page through the reads on `pathname`: it names the answers recorded there since, and is
+ *  `UNKNOWN` where there were none. */
+export function failureSince(
+  reads: WireReads,
+  options: {
+    readonly change: number;
+    readonly pathname: string;
+    readonly step: string;
+    readonly withinMs: number;
+  }
+): () => string {
+  const { change, pathname, step, withinMs } = options;
+  return () => {
+    const answers = reads.answers(pathname, change);
+    return answers.length === 0
+      ? `UNKNOWN: ${step}: no answer on ${pathname} was recorded since the change`
+      : `${step}, not within ${withinMs} ms of the change; the answers on ${pathname} since:\n${describeReads(answers)}`;
+  };
 }
 
 /** `moveClockUntil` until `count` answers on `pathname` after `after` are recorded, and answers

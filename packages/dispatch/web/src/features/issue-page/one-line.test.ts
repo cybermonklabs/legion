@@ -3,7 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { seedChunk } from "../../__tests__/registry-states";
 import type { Actor, Agent } from "../../api/types";
+import { namesValues } from "../refs/agent-registry";
 import { POST_MARK_WORDS, type PostDeletion } from "../refs/post-marks";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { drawnLine, firstLineOf } from "./first-line";
@@ -383,7 +385,10 @@ test("a plain line's names are kept while a registry poll names the deleted post
   const cited = new Map([[comment, { author: { id: helper, kind: "session" } }]]);
   const published = publishedNames(new Map([[comment, ""]]), { cited, deleted });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["agents"], [listed(writer, "Planner", 1), listed(helper, "Helper", 1)]);
+  // Each answer is the page's states read of both sessions, as a registry poll lands it.
+  const poll = (agents: readonly Agent[]) =>
+    seedChunk(client, namesValues({ sessions: [writer, helper] }), agents);
+  poll([listed(writer, "Planner", 1), listed(helper, "Helper", 1)]);
   const names = renderHook(() => useIssueNames("KEY-1"), {
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(
@@ -408,12 +413,12 @@ test("a plain line's names are kept while a registry poll names the deleted post
     );
     // A poll that answers the registry anew: the helper, still live, was heard again.
     act(() => {
-      client.setQueryData(["agents"], [listed(writer, "Planner", 1), listed(helper, "Helper", 2)]);
+      poll([listed(writer, "Planner", 1), listed(helper, "Helper", 2)]);
     });
     expect(names.result.current).toBe(first);
     // A poll that renames the deleted comment's actor.
     act(() => {
-      client.setQueryData(["agents"], [listed(writer, "Reviewer", 1), listed(helper, "Helper", 2)]);
+      poll([listed(writer, "Reviewer", 1), listed(helper, "Helper", 2)]);
     });
     expect(names.result.current).not.toBe(first);
     expect(line(names.result.current)).toBe(

@@ -1217,8 +1217,8 @@ function InboxBody({
   // The phone reading view's More, which a key that reaches one of the head's controls shows.
   const phoneMore = useRef<PhoneMore | null>(null);
   const inboxCount = useInboxCount();
-  // One inbox query, shared with the nav badge, the sidebar, the agents page and the margin; the
-  // list below is a client-side partition of it, so an answered row leaves every surface at once.
+  // One inbox query, which only this page and its drawer read; the list below is a client-side
+  // partition of it, so an answered row leaves every list of it at once.
   const inbox = useQuery(inboxQuery());
   const whoAmI = useQuery(whoAmIQuery());
   /** Which of the reader's two lists is showing: their Inbox, or what they have dismissed out of

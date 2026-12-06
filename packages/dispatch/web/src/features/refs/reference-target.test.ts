@@ -9,12 +9,11 @@ import {
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
-import { stateRow } from "../../__tests__/agent-states";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { seedChunk } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { artifactAtAddress } from "../../api/issue-cache";
@@ -23,7 +22,7 @@ import { queryRetry } from "../../api/query-client";
 import type { Agent, GraphReferences, IssueReferenceSummary } from "../../api/types";
 import { refocus } from "../issue-page/window-focus-fixture";
 import { comment as commentFixture } from "../margin/margin-fixture";
-import { agentStatesQuery } from "./agent-registry";
+import { namesValues } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   blockQuery,
@@ -972,16 +971,16 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     state: "running",
     title,
   });
-  const planner = stateRow(listed("11111111-1111-4111-8111-111111111111", "  Planner  "));
-  const untitled = stateRow(listed("22222222-2222-4222-8222-222222222222", "   "));
+  const planner = listed("11111111-1111-4111-8111-111111111111", "  Planner  ");
+  const untitled = listed("22222222-2222-4222-8222-222222222222", "   ");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // The page's states read as it stands after each reference names its session: the first, then
   // both, the first chunk growing by the second's name.
   const updatedAt = Date.now() - 60_000;
-  const first = `session:${planner.session_id}`;
-  const second = `session:${untitled.session_id}`;
-  queryClient.setQueryData(agentStatesQuery([first]).queryKey, [planner], { updatedAt });
-  queryClient.setQueryData(agentStatesQuery([first, second]).queryKey, [planner, untitled], {
+  const first = planner.session_id;
+  const second = untitled.session_id;
+  seedChunk(queryClient, namesValues({ sessions: [first] }), [planner, untitled], { updatedAt });
+  seedChunk(queryClient, namesValues({ sessions: [first, second] }), [planner, untitled], {
     updatedAt,
   });
   const read = (session: string) => {

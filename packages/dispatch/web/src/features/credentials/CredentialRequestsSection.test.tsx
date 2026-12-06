@@ -4,10 +4,9 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { statesOf } from "../../__tests__/agent-states";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
@@ -570,13 +569,13 @@ test("a row's request-only session id is shown with no preamble", async () => {
   }
 });
 
-// LEGION-587's review (round 3): the whole pending-requests list reads the states of its sessions
+// The whole pending-requests list reads the states of its sessions
 // once, never once per row. Each row mounts more than the query's 10s `staleTime` after the last,
 // so a per-row reader that refetched on mount (with already-stale cached data) would fire its own
 // request - three rows would then cost three fetches instead of the one the initial mount already
 // made. Refreshing it is the shell's one poller's job (`AgentRegistryPoller`). A row naming a
 // session the list did not name yet adds that session to the one read, which is read once more.
-test("reads the agents list once for the whole list, not once per pending row", async () => {
+test("reads the states of its sessions once for the whole list, not once per pending row", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent()])
   );

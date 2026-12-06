@@ -2,10 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import { Link, useLocation } from "react-router-dom";
 
-import { sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
+import { userAgentStateQuery } from "../../api/queries";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { TruncatedText } from "../../components/TruncatedText";
-import { useIsHuman } from "../../hooks/useIsHuman";
 import { useCappedAddressParam } from "../../lib/page-address";
 import {
   inlineWarningText,
@@ -22,7 +21,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { agentsAddress } from "../agents/agent-search";
-import { sessionTallies } from "../agents/ask-tally";
+import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { useAgentRows } from "../refs/agent-registry";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { parseMachinePath } from "../refs/routes";
@@ -91,13 +90,15 @@ function MachineView({ host }: { host: string }): ReactNode {
   const [picked] = useCappedAddressParam("window");
   // What the viewer is owed, read once for the page - never once per pane - so a pane that needs
   // them reads `needs-you`, the first of the four states: each session's asks waiting on the
-  // reader, from the by-session count read (asked only for a person, whose sign-in holds the
-  // scope it needs), and its unread replies, from the agent state the shell already reads.
-  const sessionCounts = useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman() }).data;
+  // reader, from the by-session count read (`useSessionAskCounts`), and its unread replies, from
+  // the agent state the shell already reads.
+  const sessionCounts = useSessionAskCounts();
   const agentState = useQuery(userAgentStateQuery()).data;
   const counts = useMemo<PaneCounts>(
     () => ({
-      asksForYou: sessionTallies(sessionCounts ?? []).waitingOnYou,
+      asksForYou: new Map(
+        (sessionCounts ?? []).map((entry) => [entry.session_id, entry.waiting_on_you])
+      ),
       unreadReplies: new Map(
         Object.entries(agentState ?? {}).map(([sessionId, state]) => [
           sessionId,

@@ -47,10 +47,10 @@ import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/write-store";
-import { statesOf } from "./agent-states";
 import { commentDeliveryFields } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { graphNode } from "./graph-fixture";
+import { answerRegistry } from "./registry-states";
 
 /** Dispatch refusing a send outright, as a 400 does: no attempt follows under its key. */
 export const REFUSAL = new ApiError(400, {
@@ -226,6 +226,9 @@ export interface Lists {
  *  a test that changes it changes what the next refetch answers. */
 export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => void } {
   const lists: Lists = { ...initial };
+  // The listener the fixture lists, as both registry reads answer it: the full list a picker
+  // reads while open, and the states of the sessions and roles a page draws.
+  const registry = answerRegistry(() => lists.agents ?? []);
   const spies = [
     spyOn(api, "listIssueAskThreads").mockImplementation(async () => lists.asks ?? []),
     spyOn(api, "listComments").mockImplementation(async () => lists.comments ?? []),
@@ -236,10 +239,8 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
       if (found === undefined) throw new ApiError(404, { error: `no handoff ${id}` });
       return found;
     }),
-    // The listener the fixture lists, as both registry reads answer it: the full list a picker
-    // reads while open, and the states of the sessions and roles a page draws.
-    spyOn(api, "listAgents").mockImplementation(async () => lists.agents ?? []),
-    spyOn(api, "listAgentStates").mockImplementation(statesOf(() => lists.agents ?? [])),
+    registry.listAgents,
+    registry.listAgentStates,
     spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
       blocks: [],
       indexed: false,

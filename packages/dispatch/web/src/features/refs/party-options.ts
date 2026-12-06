@@ -1,5 +1,6 @@
-import type { AgentStateRow, IssueCollaboratorAgent } from "../../api/types";
+import type { IssueCollaboratorAgent } from "../../api/types";
 import type { AgentText } from "./AgentName";
+import type { AgentRow } from "./agent-registry";
 import { REF_PICKER_DEFAULT_WORDS, type RefPickerWords } from "./ref-picker";
 import { recordedRoles, roleHolders } from "./role-holders";
 
@@ -46,9 +47,10 @@ export interface MentionOption {
 
 /** A row of either registry read, by the fields an option reads: the full list's rows each have a
  *  `last_seen`, the states read's live rows none. */
-type OptionRow = Pick<AgentStateRow, "capabilities" | "dir" | "roles" | "session_id" | "title"> & {
-  readonly last_seen: number | null;
-};
+type OptionRow = Pick<
+  AgentRow,
+  "capabilities" | "dir" | "last_seen" | "roles" | "session_id" | "title"
+>;
 
 /** The option of `agent`'s session, addressed `target` and named `title`: its seen time none
  *  for a row the read gave none. */

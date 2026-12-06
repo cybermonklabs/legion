@@ -12,10 +12,9 @@ import type { MessageThreadPage } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
-import { statesOf } from "../../../__tests__/agent-states";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
+import { seedChunk, statesOf } from "../../../__tests__/registry-states";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import type { Agent, Message } from "../../../api/types";
@@ -83,11 +82,8 @@ afterEach(() => {
 
 /** What the page's states read last answered for the thread's target (`ROOT.target`), the one
  *  name a message box names, over a listener that lists `agents`. */
-async function seedTarget(client: QueryClient, agents: Agent[]): Promise<void> {
-  const target = ROOT.target ?? "";
-  const roles = target.startsWith("role:") ? [target.slice("role:".length)] : [];
-  const sessions = target.startsWith("session:") ? [target.slice("session:".length)] : [];
-  client.setQueryData(agentStatesQuery([target]).queryKey, await statesOf(agents)(sessions, roles));
+function seedTarget(client: QueryClient, agents: Agent[]): void {
+  seedChunk(client, [ROOT.target ?? ""], agents);
 }
 
 beforeAll(async () => {
@@ -105,7 +101,7 @@ describe("the message boxes of an opened record (R10, R15)", () => {
     // hold no delivery mode (`deliveryModesOf`), as a session whose plugin cannot reach its
     // conversation advertises.
     const client = signedInAsReader(newQueryClient());
-    await seedTarget(client, [plannerAgent({ capabilities: [] })]);
+    seedTarget(client, [plannerAgent({ capabilities: [] })]);
     const drawn = drawThreads(threadsAt(ROOT.id), { client });
     try {
       await openBoxes(user);
@@ -163,7 +159,7 @@ describe("the message boxes of an opened record (R10, R15)", () => {
     [
       "the registry's last read failed, and the client keeps the rows of the read before, whose holder of the role takes no message",
       async (client) => {
-        await seedTarget(client, [plannerAgent({ capabilities: [] })]);
+        seedTarget(client, [plannerAgent({ capabilities: [] })]);
         states.mockRejectedValueOnce(new Error("The listener did not answer."));
         await client.prefetchQuery({ ...agentStatesQuery([ROOT.target ?? ""]), staleTime: 0 });
         // The read that failed is the case's own; what the record sends is counted after it.

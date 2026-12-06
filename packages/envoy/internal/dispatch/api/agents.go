@@ -272,10 +272,21 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	ids := make(map[string]struct{}, len(query.ID))
+	for _, id := range query.ID {
+		ids[id] = struct{}{}
+	}
+	roles := make(map[string]struct{}, len(query.Role))
+	for _, role := range query.Role {
+		roles[role] = struct{}{}
+	}
+	holdsNamedRole := func(role string) bool {
+		_, named := roles[role]
+		return named
+	}
 	rows := []agentStateRow{}
 	for _, session := range sessions {
-		if !slices.Contains(query.ID, session.SessionID) &&
-			!slices.ContainsFunc(session.Roles, func(role string) bool { return slices.Contains(query.Role, role) }) {
+		if _, named := ids[session.SessionID]; !named && !slices.ContainsFunc(session.Roles, holdsNamedRole) {
 			continue
 		}
 		row := agentStateRow{

@@ -912,7 +912,7 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
   }
 });
 
-// Decision 6 of dispatch://INFRA-8052's plan: the reader's ask counts hold no row a snooze could
+// The reader's ask counts hold no row a snooze could
 // patch on its press, so the Inbox number moves on the snooze's own answer as well as on its
 // event. Each snooze, a row's own and a bulk one, reads the counts again once it settles, taken or
 // refused, and not while it is out.

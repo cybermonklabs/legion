@@ -316,7 +316,7 @@ test("document panel: an edit of a comment on a project document shows its new t
   }
 });
 
-test("budget: a document in another project citing 25 documents reads no issue detail, Inbox or ask list for an open issue page", async ({
+test("budget: a document in another project citing 25 documents reads no issue detail, Inbox count or ask list for an open issue page", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -365,6 +365,9 @@ test("budget: a document in another project citing 25 documents reads no issue d
         { intervals: [50, 50, 100, 200, 500] }
       )
       .toBe(0);
+    // The page reads the count of the asks waiting on alice at its load, so that path, counted
+    // below, is one the page sends.
+    expect(gets, "the page's opening reads").toContain("/api/v1/me/asks/waiting-count");
     gets.length = 0;
 
     // One document in another project whose one paragraph cites 25 documents.
@@ -378,10 +381,12 @@ test("budget: a document in another project citing 25 documents reads no issue d
     // own clock cannot do. A read that is never made marks nothing else to wait on.
     await sleep(200);
     console.log(`REFETCH-INDEX [${testInfo.project.name}] GETs: ${gets.join(", ")}`);
+    // The issue page reads the asks waiting on alice for its Inbox number
+    // (`GET /api/v1/me/asks/waiting-count`), and no page but the Inbox reads the Inbox's own list.
     const unrelated = gets.filter(
       (path) =>
         path === `/api/v1/issues/${issue.key}` ||
-        path === "/api/v1/inbox" ||
+        path === "/api/v1/me/asks/waiting-count" ||
         /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/.test(path)
     );
     expect(unrelated, "reads of what a citation in another project cannot change").toEqual([]);
