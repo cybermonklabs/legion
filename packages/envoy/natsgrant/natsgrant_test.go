@@ -402,6 +402,52 @@ func TestStepDownPublishesOnlyTheNotificationLeaderStepDowns(t *testing.T) {
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 
+// The private projects bucket's reader holds the bucket's read and its own inbox, exactly: its
+// publish list is KVRead of envoy_private_projects entry for entry, each a call the bucket's writer
+// grant holds too (KVWrite), and none collides, by nats-server's rule for two subjects one literal
+// subject could both match (SubjectsCollide), with a key subject ($KV.>), so it writes no key of
+// any bucket. Its subscribe list is its own inbox prefix alone, under the reply root: nats.go's
+// _INBOX., where other clients' replies arrive, another token under the root and the operator's
+// inbox are refused. It has no deny list. The control is KVWrite of the bucket, whose key write
+// collides with $KV.>.
+func TestThePrivateProjectsGrantIsExactly(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "_INBOX_envoy._private_projects", natsgrant.PrivateProjectsInbox)
+	grant := natsgrant.PrivateProjects()
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.STREAM.INFO.KV_envoy_private_projects",
+			"$JS.API.DIRECT.GET.KV_envoy_private_projects.>",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
+			"$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.>",
+			"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>",
+			"$JS.FC.KV_envoy_private_projects.>",
+		},
+		Subscribe: []string{"_INBOX_envoy._private_projects.>"},
+	}, grant)
+	require.Subset(t, natsgrant.KVWrite("envoy_private_projects"), grant.Publish, "a call of PrivateProjects() that the bucket's writer grant does not hold")
+	require.Empty(t, collisions(grant, []string{"$KV.>"}), "PrivateProjects() publishes a key subject")
+	require.NotContains(t, grant.Subscribe, "_INBOX.>")
+	for _, row := range []struct {
+		name, subscription string
+		admitted           bool
+	}{
+		{"the reader's own inbox", "_INBOX_envoy._private_projects.Fq3kZ.*", true},
+		{"nats.go's inbox, where other clients' replies arrive", "_INBOX.Fq3kZ.*", false},
+		{"another token under the reply root", "_INBOX_envoy.x.*", false},
+		{"the operator's inbox", "_INBOX_envoy._operator.x.*", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			require.Equal(t, row.admitted, subscribes(t, grant, row.subscription),
+				"PrivateProjects() admits a subscription to %q", row.subscription)
+		})
+	}
+	t.Run("control: the bucket's writer grant publishes a key subject", func(t *testing.T) {
+		require.Equal(t, []string{"$KV.envoy_private_projects.> collides with $KV.>"},
+			collisions(natsgrant.Permissions{Publish: natsgrant.KVWrite("envoy_private_projects")}, []string{"$KV.>"}))
+	})
+}
+
 // Every reply inbox a grant of this package subscribes sits under one token, ReplyRoot, which a
 // render that puts JetStream in an account of its own exports to the clients' account as
 // ReplyRoot+".>": a push or ordered consumer's deliveries and a stream's republish reach a client
@@ -449,6 +495,10 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		// The service only sends requests, and a request's reply comes back through the service
 		// import's response mapping, which needs no export (ReplyRoot).
 		{"stepdown", natsgrant.StepDown(), "", []string{"_INBOX_envoy_stepdown.>"}},
+		// The private projects bucket's reader moved under the root from its start: its watch's
+		// deliveries come from JetStream's account, which reaches a client only through the root's
+		// export.
+		{"private projects", natsgrant.PrivateProjects(), natsgrant.PrivateProjectsInbox, nil},
 		// The edge listener's own machine's prefix shares the root's characters but not its token,
 		// so a render with JetStream in an account of its own exports it once per edge machine
 		// until the edge listener moves under the root.
@@ -856,6 +906,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Measure()":          natsgrant.Measure(),
 		"JSRead()":           natsgrant.JSRead(),
 		"StepDown()":         natsgrant.StepDown(),
+		"PrivateProjects()":  natsgrant.PrivateProjects(),
 		"HoldProbe()":        natsgrant.HoldProbe(),
 		"Operator(released)": natsgrant.Operator(natsgrant.OperatorPhaseReleased),
 		"Operator(prepare)":  natsgrant.Operator(natsgrant.OperatorPhasePrepare),

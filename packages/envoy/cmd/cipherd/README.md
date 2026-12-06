@@ -46,6 +46,20 @@ The docs site's "Operating the broker" page
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
 
+`BROKER_NATS_SERVICES` accepts `private-projects/-/*=<account>` for infrastructure that reads
+the `envoy_private_projects` KV bucket.
+The middle `-` means no machine id; the scope must be `*`, because a bucket watch reads all
+projects and cannot be narrowed to a project's keys.
+The grant is `natsgrant.PrivateProjects()`: only `KVRead(privatebucket.Bucket)` publishes and
+`natsgrant.PrivateProjectsInbox + ".>"` subscribes.
+Clients must set `nats.CustomInboxPrefix(natsgrant.PrivateProjectsInbox)`, whose value is
+`_INBOX_envoy._private_projects`, under `natsgrant.ReplyRoot`.
+The grant permits no key writes, unrelated bucket reads, project messages or default `_INBOX.>`
+subscription.
+Startup refuses the entry if its account is listed by an exchange setting, bound by
+`BROKER_SERVICES` or mapped by `BROKER_POD_OPERATORS`.
+Use a dedicated infrastructure account, never an account that agents run as.
+
 `envoy-broker` with no argument serves.
 It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".

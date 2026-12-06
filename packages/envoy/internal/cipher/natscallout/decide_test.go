@@ -326,6 +326,50 @@ func TestAStepDownTokenGetsTheStepDownGrant(t *testing.T) {
 	}
 }
 
+// The private projects bucket's reader's platform token, from an account a private-projects entry
+// lists, read by the setting's own parse, is answered with natsgrant.PrivateProjects whole, named
+// private-projects/<account>, expiring with the token: its entry's scope is every project, which
+// scopeGrant passes as it is. A Kubernetes account and a Google one are each answered the same grant
+// under their own name. The same account sent as the user stepdown, which asks for a stepdown entry
+// alone, is refused service_not_listed, and so is a token of an account no entry lists.
+func TestAPrivateProjectsTokenGetsTheBucketGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const (
+		reader       = "system:serviceaccount:example-ns:example-private-projects"
+		googleReader = "example-private-projects@example-project.iam.gserviceaccount.com"
+	)
+	listed, err := config.ParseNATSServices("private-projects/-/*=" + reader + " private-projects/-/*=google:" + googleReader)
+	require.NoError(t, err)
+	services := append(slices.Clone(exampleServices), listed...)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"reader-token":        {account: reader, issued: now, expiry: now.Add(time.Hour)},
+		"google-reader-token": {account: googleReader, google: true, issued: now, expiry: now.Add(30 * time.Minute)},
+		"unlisted-token":      {account: "system:serviceaccount:example-ns:example-unlisted", issued: now, expiry: now.Add(time.Hour)},
+	})}
+	for raw, want := range map[string]Decision{
+		"reader-token":        {Name: "private-projects/" + reader, Grant: natsgrant.PrivateProjects(), Expires: now.Add(time.Hour)},
+		"google-reader-token": {Name: "private-projects/" + googleReader, Grant: natsgrant.PrivateProjects(), Expires: now.Add(30 * time.Minute)},
+	} {
+		t.Run(raw, func(t *testing.T) {
+			decision, err := Decide(t.Context(), deps, services, serviceRequest(raw))
+			require.NoError(t, err)
+			require.Equal(t, want, decision)
+		})
+	}
+	for name, req := range map[string]Request{
+		"the user stepdown":     stepDownRequest("reader-token"),
+		"an account none lists": serviceRequest("unlisted-token"),
+	} {
+		t.Run("refused: "+name, func(t *testing.T) {
+			_, err := Decide(t.Context(), deps, services, req)
+			var refusal *Refusal
+			require.ErrorAs(t, err, &refusal)
+			require.Equal(t, labelServiceNotListed, refusal.Label)
+		})
+	}
+}
+
 // One account named in a jsread entry and in a stepdown entry, as the deployment names each
 // account its Legion pods run under, is answered by the CONNECT user its connection sends, one
 // entry's grant on each connection: the user stepdown with natsgrant.StepDown as

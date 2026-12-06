@@ -197,7 +197,7 @@ func TestParseNATSServicesReadsTheJSReadKind(t *testing.T) {
 // A jsread entry is refused at the broker's start, naming the entry, when it names a machine id,
 // which the reader's grant does not take, or holds the reader to its exchange projects (-), which
 // its grant cannot be held to: its stream reads list every project's subjects. An entry of an
-// unknown kind is refused naming jsread among the kinds an entry may name.
+// unknown kind is refused, naming the entry.
 func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-jsread"
 	for raw, why := range map[string]string{
@@ -208,8 +208,9 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
-	_, err := ParseNATSServices("relay/-/*=" + account)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, operator or probe")
+	unknown := "relay/-/*=" + account
+	_, err := ParseNATSServices(unknown)
+	require.ErrorContains(t, err, strconv.Quote(unknown), "ParseNATSServices(%q)", unknown)
 }
 
 // The leader step-down service's entries are of their own kind, stepdown, each with no machine id
@@ -310,6 +311,101 @@ func TestAnEdgeEntryOfEveryOrTheExchangeProjectsIsRefusedNamingWhy(t *testing.T)
 		_, err := ParseNATSServices("edge-listener/edge-a/" + scope + "=" + edgeAccount)
 		require.ErrorContains(t, err, "an edge listener serves only the projects its entry names", "scope %q", scope)
 	}
+}
+
+// The private projects bucket's reader is an entry of its own kind, private-projects, written
+// private-projects/-/*=<account>: no machine id, since its grant (natsgrant.PrivateProjects) is
+// built for none, and the scope * alone, since a watch of the bucket reads every project's key and
+// cannot be held to projects. The scope -, a machine id and a list of projects are each refused,
+// naming the entry, the scope - in a sentence of its own. The entry is the operators'
+// infrastructure's and no agent's (agentAccount): an entry for an account that an exchange setting
+// lists, that BROKER_SERVICES binds or that BROKER_POD_OPERATORS maps, each an account an agent's
+// pod runs as, is refused at load, naming the entry and that setting. Each row first loads the same
+// setting beside an entry for another account, so the refusal is the pair's.
+func TestTheNATSServicesSettingReadsThePrivateProjectsKind(t *testing.T) {
+	t.Parallel()
+	const reader = "system:serviceaccount:example-ns:example-private-projects"
+	t.Run("the entry", func(t *testing.T) {
+		text := "private-projects/-/*=" + reader
+		services, err := ParseNATSServices(text)
+		require.NoError(t, err)
+		require.Equal(t, []NATSService{{Kind: NATSPrivateProjects, Account: inCluster(reader), AllProjects: true, Text: text}}, services)
+		require.Equal(t, "private-projects/"+reader, services[0].Name())
+		require.Equal(t, natscred.ServiceUser, services[0].User())
+	})
+	t.Run("the scope - is refused in a sentence of its own", func(t *testing.T) {
+		raw := "private-projects/-/-=" + reader
+		_, err := ParseNATSServices(raw)
+		require.ErrorContains(t, err, strconv.Quote(raw))
+		require.ErrorContains(t, err, string(NATSPrivateProjects))
+	})
+	t.Run("a machine id is refused", func(t *testing.T) {
+		raw := "private-projects/host-a/*=" + reader
+		_, err := ParseNATSServices(raw)
+		require.ErrorContains(t, err, strconv.Quote(raw))
+	})
+	t.Run("a list of projects is refused", func(t *testing.T) {
+		raw := "private-projects/-/ACME=" + reader
+		_, err := ParseNATSServices(raw)
+		require.ErrorContains(t, err, strconv.Quote(raw))
+	})
+	t.Run("agentAccount", func(t *testing.T) {
+		natsUser, natsIssuer, natsCurve, _ := natsSeeds(t)
+		const agent = "system:serviceaccount:example-ns:example-agent"
+		// withEntry is e with the NATS auth service running and one private-projects entry, for
+		// account.
+		withEntry := func(e map[string]string, account string) map[string]string {
+			e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+			e["BROKER_NATS_SEED_FILE"] = natsUser
+			e["BROKER_NATS_ISSUER_SEED_FILE"] = natsIssuer
+			e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve
+			e["BROKER_NATS_SERVICES"] = "private-projects/-/*=" + account
+			return e
+		}
+		// exchange is the cluster issuer and the exchange's audience with setting naming value.
+		exchange := func(setting, value string) func() map[string]string {
+			return func() map[string]string {
+				e := withK8sIssuer()
+				e["BROKER_EXCHANGE_K8S_AUDIENCE"] = "dispatch"
+				e[setting] = value
+				return e
+			}
+		}
+		for _, row := range []struct {
+			name string
+			// env names agent in setting.
+			env     func() map[string]string
+			setting string
+		}{
+			{"an exchange account of a person", exchange("BROKER_EXCHANGE_ACCOUNTS", agent+"=EXAMPLE=ada@example.com"), "BROKER_EXCHANGE_ACCOUNTS"},
+			{"an exchange account of no person", exchange("BROKER_EXCHANGE_ACCOUNTS", agent+"=="), "BROKER_EXCHANGE_ACCOUNTS"},
+			{"a project's daemon", exchange("BROKER_EXCHANGE_ACCOUNTS", agent+"=EXAMPLE=ada@example.com=legion-daemon:EXAMPLE"), "BROKER_EXCHANGE_ACCOUNTS"},
+			{"a read account", exchange("BROKER_EXCHANGE_READ_ACCOUNTS", agent+"=example-reader=example-read-session"), "BROKER_EXCHANGE_READ_ACCOUNTS"},
+			{"a job's account", exchange("BROKER_EXCHANGE_JOB_ACCOUNTS", agent+"=EXAMPLE"), "BROKER_EXCHANGE_JOB_ACCOUNTS"},
+			{"an account BROKER_SERVICES binds", func() map[string]string {
+				e := withK8sIssuer()
+				e["BROKER_SERVICES"] = "legion-worker=" + agent
+				return e
+			}, "BROKER_SERVICES"},
+			{"an account BROKER_POD_OPERATORS maps", func() map[string]string {
+				e := withK8sIssuer()
+				e["BROKER_SERVICE_LOGINS"] = "person-ada=" + agent
+				e["BROKER_POD_OPERATORS"] = "ada@example.com=" + agent
+				return e
+			}, "BROKER_POD_OPERATORS"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				_, err := Load(env(withEntry(row.env(), reader)))
+				require.NoError(t, err, "%s naming %s beside a private-projects entry for %s; want it to load, so that the refusal below is the pair's", row.setting, agent, reader)
+				entry := "private-projects/-/*=" + agent
+				cfg, err := Load(env(withEntry(row.env(), agent)))
+				require.Error(t, err, "the private-projects entry %q loaded beside %s naming its account, NATS = %+v", entry, row.setting, cfg.NATS)
+				for _, want := range []string{NATSServicesVariable, strconv.Quote(entry), row.setting} {
+					require.ErrorContains(t, err, want)
+				}
+			})
+		}
+	})
 }
 
 // googleAccount is the account a google: entry of a setting parses to, read through the same

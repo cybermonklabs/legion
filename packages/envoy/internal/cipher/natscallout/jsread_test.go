@@ -34,15 +34,24 @@ const (
 // made ENVOY_NOTIFICATIONS (subjects notifications.>), stored one message on it and gave it one
 // durable consumer, as the listener and Dispatch give it theirs. The auth service admits the
 // services its settings list, reads every platform token without verifying it
-// (readUnsignedToken), and counts its decisions in registry.
+// (readUnsignedToken), and counts its decisions in registry. admin is that static user's
+// connection, which may publish and subscribe every subject.
 type jsreadHub struct {
 	server   *testnats.Server
 	url      string
 	registry *metrics.Registry
+	admin    *nats.Conn
 }
 
 // startJSReadHub starts a jsreadHub whose auth service admits services.
 func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
+	t.Helper()
+	return startJSReadHubWith(t, services, Deps{ServiceToken: readUnsignedToken})
+}
+
+// startJSReadHubWith is startJSReadHub with the auth service's deps, whose Metrics it sets to the
+// hub's registry.
+func startJSReadHubWith(t *testing.T, services []config.NATSService, deps Deps) jsreadHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
@@ -60,8 +69,9 @@ func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
 	registry := metrics.New()
 	settings := serviceSettings(t, url, keys)
 	settings.Services = services
-	startServiceWith(t, settings, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(registry)}, Decide)
-	return jsreadHub{server: server, url: url, registry: registry}
+	deps.Metrics = NewMetrics(registry)
+	startServiceWith(t, settings, deps, Decide)
+	return jsreadHub{server: server, url: url, registry: registry, admin: admin}
 }
 
 // authorizedUser is the user server authorized its open client connection cid as, which for a

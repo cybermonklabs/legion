@@ -896,7 +896,7 @@ type Config struct {
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
 	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<* or ->=<account> entries (dispatch,
-	// listener, webhook-listener, edge-listener, daemon, measure, jsread or stepdown;
+	// listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown or private-projects;
 	// webhook-listener is the listener that receives GitHub's webhook, the one listener whose
 	// grant publishes GitHub's lane; jsread is the JetStream reader, whose grant reads every
 	// stream's and consumer's names and infos and no message (natsgrant.JSRead): its entry takes
@@ -906,9 +906,15 @@ type Config struct {
 	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
 	// more than one, each its own account, and a client asks for one with the CONNECT user
 	// stepdown (natscred.StepDownUser) where every other kind's is asked for with the user service,
-	// so its account may also hold one entry of another kind; operator, the deployment's one
-	// operator identity, whose grant is the writer hold's phase's and whose token alone writes the
-	// hold through /v1/nats-hold; or probe, the hold's one probe; * for the kind's whole grant, - for
+	// so its account may also hold one entry of another kind; private-projects is the read-only
+	// reader of envoy_private_projects (natsgrant.PrivateProjects), with no machine id and scope *
+	// alone, since a bucket watch cannot be held to projects. It subscribes only its own inbox,
+	// natsgrant.PrivateProjectsInbox, under natsgrant.ReplyRoot, and grants no key write, unrelated
+	// bucket or project message. Its account must belong to operators' infrastructure: startup
+	// refuses an exchange account (Identity.Mentions), a BROKER_SERVICES binding or a
+	// BROKER_POD_OPERATORS mapping; operator, the deployment's one operator identity, whose grant
+	// is the writer hold's phase's and whose token alone writes the hold through /v1/nats-hold;
+	// or probe, the hold's one probe; * for the kind's whole grant, - for
 	// the projects the account's exchange entry lists, which operator and probe refuse, as they
 	// refuse a machine id and a second entry of their kind), each account written as
 	// BROKER_API_ACCOUNTS writes one, every entry read once at load (ParseNATSServices). An edge
@@ -2839,6 +2845,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
+		return Config{}, err
+	}
+	if err := privateProjectsAgentRefusal(&cfg); err != nil {
 		return Config{}, err
 	}
 	// An edge listener is a caller of the API too (GET /v1/project-repositories), whether or not
