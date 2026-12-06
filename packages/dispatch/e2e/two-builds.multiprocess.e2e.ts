@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import type { DatadogRum } from "@datadog/browser-rum-slim";
+
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
@@ -30,6 +32,7 @@ import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
+  binaryB,
   type DispatchProcess,
   dispatchProcesses,
   pinnedTo,
@@ -70,13 +73,15 @@ import { signIn } from "./users";
  *
  * The walk rows open every route of the app with its page from one process and every `/assets/`
  * request pinned to the other. Each must render, ask for no asset that fails, and between the
- * routes ask for every script and stylesheet its build emitted. The focus rows read the
- * new-version notice while both builds are live and once only A's is. The roll rows open a tab of
- * one build, stop every process of that build (e2e/process-control.ts), and have that tab fetch
- * each of its lazy files from the process left and walk every route in the same document. Where
- * the pair lacks a witness in either direction, the retention rows run the roll again with B
- * serving the newest earlier release that holds witnesses both ways (e2e/tools/retention-pair.ts).
- * A missing asset answers 404 with a JSON body from each process.
+ * routes ask for every script and stylesheet its build emitted. Where the run serves browser RUM
+ * (`startsRum`), the Inbox also checks that Dispatch forwards the real SDK's view to the loopback
+ * intake. The focus rows read the new-version notice while both builds are live and once only
+ * A's is. The roll rows open a tab of one build, stop every process of that build
+ * (e2e/process-control.ts), and have that tab fetch each of its lazy files from the process left
+ * and walk every route in the same document. Where the pair lacks a witness in either direction,
+ * the retention rows run the roll again with B serving the newest earlier release that holds
+ * witnesses both ways (e2e/tools/retention-pair.ts). A missing asset answers 404 with a JSON body
+ * from each process.
  */
 
 /** Each process's web dist, as e2e/run-server.sh serves it: from e2e/harness-processes.ts, so this
@@ -609,6 +614,61 @@ function isAsset(url: URL): boolean {
   return url.origin === dashboardOrigin && url.pathname.startsWith("/assets/");
 }
 
+const rumForwardPath = "/api/v2/rum/forward";
+
+/** The RUM SDK's own chunk in a build's assets (`rumSDK` in web/vite.config.ts names it). */
+const rumSDKChunk = /^\/assets\/dispatch-rum-sdk-[^/]+\.js$/;
+
+/** Whether a page of `target` starts the real RUM SDK in this run. The harness hands both servers
+ *  the fixture RUM settings only while B runs this tree's server (`rumInputs`,
+ *  e2e/harness-listeners.ts). A's page is this tree's build, which always loads the SDK; B's is a
+ *  release's, which loads it only once that release holds the SDK's chunk. */
+function startsRum(target: DispatchProcess): boolean {
+  if (binaryB !== undefined) return false;
+  return target === "a" || [...given.dists.b.files.keys()].some((file) => rumSDKChunk.test(file));
+}
+
+async function expectInboxRum(
+  page: Page,
+  rumReplies: ReadonlyMap<string, number>,
+  pageProcess: DispatchProcess
+): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            (window as Window & { DD_RUM?: DatadogRum }).DD_RUM?.getInternalContext()?.view?.name
+        ),
+      { message: "the real RUM SDK has started the Inbox view" }
+    )
+    .toBe("/");
+  const direct = await page.evaluate(async () => {
+    const response = await fetch("/api/v2/rum", { method: "POST" });
+    return response.status;
+  });
+  expect(direct, "a browser cannot post directly to the fixture intake").toBe(403);
+  // Trigger the SDK's own page-exit flush, keeping the page alive to read the forward's answer.
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide"));
+  });
+  await expect
+    .poll(() => [...rumReplies.values()], {
+      message: "Dispatch's same-origin forward returned the local intake's Inbox view receipt",
+    })
+    .toContain(202);
+  const log = await fetch(new URL("/_proxy/requests", baseUrl));
+  expect(log.status).toBe(200);
+  const forwarded = (await log.json()) as ProxiedRequest[];
+  expect(
+    forwarded.some(
+      ({ method, path, upstream }) =>
+        method === "POST" && upstream === pageProcess && rumReplies.get(path) === 202
+    ),
+    `Dispatch ${pageProcess.toUpperCase()} forwarded the Inbox view`
+  ).toBe(true);
+}
+
 /** Every visit of the walk, held to e2e/two-builds-routes.ts: a visit for each route and for each
  *  lazy piece, and the visit that turns the new issue page on last of all. */
 function walkOf(seed: Seeded): readonly Visit[] {
@@ -645,6 +705,16 @@ async function walk(
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
+  const offOriginRum = new Set<string>();
+  await context.route(
+    (url) =>
+      url.origin !== dashboardOrigin &&
+      (url.pathname.startsWith("/api/v2/rum") || url.hostname.startsWith("browser-intake-")),
+    (route) => {
+      offOriginRum.add(new URL(route.request().url()).origin);
+      return route.abort();
+    }
+  );
   await context.route(isAsset, (route) =>
     route.continue({ headers: { ...route.request().headers(), [processPinHeader]: assetProcess } })
   );
@@ -652,6 +722,7 @@ async function walk(
 
   /** Every status each asset path was answered with, across the walk. */
   const answers = new Map<string, number[]>();
+  const rumReplies = new Map<string, number>();
   /** Asset requests not yet finished: a visit ends only once none is, so the next navigation
    *  never cancels one and reads as a failed request. Each is keyed to the document that made it
    *  (`documents`, counted at the main-frame commit each `goto` makes): a page being left can
@@ -686,6 +757,13 @@ async function walk(
   });
   page.on("response", (response) => {
     const url = new URL(response.url());
+    if (
+      url.origin === dashboardOrigin &&
+      url.pathname === rumForwardPath &&
+      response.request().method() === "POST"
+    ) {
+      rumReplies.set(`${url.pathname}${url.search}`, response.status());
+    }
     if (!isAsset(url)) return;
     answers.set(url.pathname, [...(answers.get(url.pathname) ?? []), response.status()]);
     if (response.status() >= 400) {
@@ -714,6 +792,9 @@ async function walk(
           .toBe(true);
         if (problems.length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
+          if (visit.route === "/" && startsRum(pageProcess)) {
+            await expectInboxRum(page, rumReplies, pageProcess);
+          }
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
@@ -730,6 +811,7 @@ async function walk(
     await context.close();
   }
 
+  expect.soft([...offOriginRum], "the SDK did not try to send RUM off origin").toEqual([]);
   const dist = given.dists[pageProcess];
   expect
     .soft(

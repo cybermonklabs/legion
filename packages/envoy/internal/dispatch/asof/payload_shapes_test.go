@@ -55,8 +55,8 @@ var shapeReaders = map[string]func(*shapeSeed){
 	"message.created":          readMessageState,
 	"message.answered":         readMessageState,
 	"message.delivery":         readMessageDelivery,
-	"project.created":          readProjectSteps,
-	"project.updated":          readProjectSteps,
+	"project.created":          readProjectSettings,
+	"project.updated":          readProjectSettings,
 	"settings.project_default_assignee.updated": readProjectDefault,
 }
 
@@ -958,11 +958,14 @@ func readMessageDelivery(s *shapeSeed) {
 	}, "message_id = $1 and attempt = $2", messageID, int(attempt))
 }
 
-// readProjectSteps: a project.created or project.updated payload is the project
-// (api/project_gated_steps.go), and the shadow takes its gated steps from the newest at the cut.
-func readProjectSteps(s *shapeSeed) {
+// readProjectSettings checks the project settings the shadow takes from project.created and
+// project.updated. The captured events predate rank_order and leave it null.
+func readProjectSettings(s *shapeSeed) {
 	s.appendCaptured()
-	s.checkFields("projects", []payloadField{field("gated_steps", textsValue, "gated_steps")}, "key = $1", "ACME")
+	s.checkFields("projects", []payloadField{
+		field("gated_steps", textsValue, "gated_steps"),
+		field("rank_order", textValue, "rank_order"),
+	}, "key = $1", "ACME")
 }
 
 // readProjectDefault: a settings.project_default_assignee.updated payload names the project's

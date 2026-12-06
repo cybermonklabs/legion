@@ -5498,9 +5498,30 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 		if err != nil {
 			t.Fatalf("startListenerSubscription(%s): %v", consumer, err)
 		}
+		// The consumer's own loop reads the subscribe's and the unsubscribe's interest changes from
+		// one queue, in order, and the server reports PushBound from what that loop has read, so a
+		// bind right after an unsubscribe can find the old subscription still bound. PushBound true
+		// before the unsubscribe and then false after it proves the loop read both. The reads go on
+		// observer, so no request joins the ones settle counts on client.
+		js, err := observer.JetStream()
+		if err != nil {
+			t.Fatalf("open JetStream on the observer: %v", err)
+		}
+		pushBound := func(want bool, what string) {
+			t.Helper()
+			testwait.Until(t, what, func() (string, bool) {
+				info, err := js.ConsumerInfo(bus.Stream, consumer)
+				if err != nil {
+					return err.Error(), false
+				}
+				return fmt.Sprintf("push_bound=%t", info.PushBound), info.PushBound == want
+			})
+		}
+		pushBound(true, "the server to report "+consumer+" push-bound after its bind")
 		if err := sub.Unsubscribe(); err != nil {
 			t.Fatalf("unsubscribe %s: %v", consumer, err)
 		}
+		pushBound(false, "the server to report "+consumer+" no longer push-bound after its unsubscribe")
 	}
 	// settle reads how many create requests the binds since the last settle sent: a marker
 	// published after them on client's connection, the one they were sent on (consumerCreates).

@@ -189,6 +189,12 @@ type rawField struct {
 // struct (openAPIObjectFields): patchIssueV2Input reads updateIssueInput's rows, and
 // answerAskStateInput reads answerAskInput's.
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
+	// acceptDeliveryInput reads the pair for the request log only. An invalid pair is ignored.
+	{reflect.TypeOf(acceptDeliveryInput{}), "envoy_stored_at"}: rawField{Fragment: openAPITimestamp},
+	{reflect.TypeOf(acceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: map[string]any{
+		"type": "number", "minimum": 0, "maximum": maxPluginReceiptToAcceptMS,
+		"description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
+	}},
 	// parseAnswerPrecondition (ask_transitions.go): absent is no precondition, null the
 	// precondition that the value is unset, a string the value it must hold.
 	{reflect.TypeOf(answerAskInput{}), "expected_answer_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},

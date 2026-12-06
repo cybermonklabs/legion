@@ -37,7 +37,7 @@ type editedShape struct {
 }
 
 // of is edit of markdown, the paragraph holding a comment's anchor over its text where anchored,
-// which a replace and an accept carry over what they write as docs' do (AnchorMarksCovering).
+// which a replace and an accept carry over what they write as docs' do (MarksCovering's anchors).
 // rejected is a reason no part of the fallback where docs' edit refuses markdown before the
 // fallback judges it, such as blocks written over an anchored paragraph that hold no line of text
 // to carry the anchor (markBlockReplacement).
@@ -79,7 +79,8 @@ func (edit shapeEdit) of(markdown string, anchored bool) (edited editedShape, re
 	}
 	match := Range{From: 1, To: 1 + len("Start.")}
 	with := strings.TrimSuffix(markdown, "\n")
-	covering := slices.DeleteFunc(AnchorMarksCovering(before, match), func(mark Mark) bool { return mark.Type == "proofSuggestion" })
+	anchors, _ := MarksCovering(before, match)
+	covering := slices.DeleteFunc(anchors, func(mark Mark) bool { return mark.Type == "proofSuggestion" })
 	rule, err := ParseFragment(with, true, NewWriteBudget())
 	if err != nil {
 		return editedShape{}, "", err
@@ -358,7 +359,7 @@ func firstMisreadTextblock(after, written *Node) (textblock *Node, from, to int)
 		}
 		ruleCursor, readCursor := textCursor{nodes: rule, index: -1}, textCursor{nodes: read, index: -1}
 		for at := range len(text) {
-			differs := !sameLink(linkOf(ruleCursor.at(at)), linkOf(readCursor.at(at)))
+			differs := !sameLink(linkMarkOf(ruleCursor.at(at)), linkMarkOf(readCursor.at(at)))
 			switch {
 			case differs && textblock == nil:
 				textblock, from, to = node, at, len(text)

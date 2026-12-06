@@ -339,6 +339,9 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 // The idempotency fingerprint holds the route's whole pattern (writeRequestFields), so one key sent
 // to a /api/v1 route and then to its /api/v2 route is two requests under one key, 422 KEY_REUSED.
 func keyedMethod(route apiRoute) bool {
+	if route.NoRequestKey {
+		return false
+	}
 	switch route.Method {
 	case http.MethodPost, http.MethodPatch:
 		return true

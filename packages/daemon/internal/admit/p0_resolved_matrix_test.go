@@ -237,6 +237,8 @@ func TestEveryResolvedPriorityUnderARootOfEachPriority(t *testing.T) {
 	members, want[ownP1] = append(members, ownP1), record.P1
 
 	tick(t, pool, admission, "tick")
+	// The P0 grants changed the exact line. Read its remaining band placements.
+	tick(t, pool, admission, "rank-after-p0-grants")
 
 	body := stateBody(t, pool)
 	for _, member := range members {
@@ -610,13 +612,14 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 		tick(t, pool, admission, "tick")
 
 		assertRowHolders(t, pool, "LEGION-1", "LEGION-2")
-		if line, want := waitingLine(t, pool, testProject, nil), []string{"LEGION-A1", "LEGION-9"}; !reflect.DeepEqual(line, want) {
-			t.Fatalf("the waiting line is %v, want %v: both in the P0 band, by their tree roots' rank", line, want)
+		if line, want := waitingLine(t, pool, testProject, nil), []string{"LEGION-9", "LEGION-A1"}; !reflect.DeepEqual(line, want) {
+			t.Fatalf("the waiting line is %v, want %v: Dispatch puts the explicit P0 before the member with no priority", line, want)
 		}
-		for _, key := range []string{"LEGION-A1", "LEGION-9"} {
-			if got := waitingView(t, pool, key)["priority"]; got != float64(0) {
-				t.Fatalf("%s waits at the line's priority %v, want 0", key, got)
-			}
+		if got := waitingView(t, pool, "LEGION-9")["priority"]; got != float64(0) {
+			t.Fatalf("LEGION-9 waits at the line's priority %v, want 0", got)
+		}
+		if got := waitingView(t, pool, "LEGION-A1")["priority"]; got != nil {
+			t.Fatalf("LEGION-A1 waits at the line's priority %v, want none: the tree root's P0 does not place it", got)
 		}
 
 		// A row of the cap comes free: the older Dispatch's member takes it as a holder the cap
@@ -624,7 +627,7 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 		closeTree(t, pool, admission, "holder-closed", "LEGION-1", "A")
 		assertRowHolders(t, pool, "LEGION-2", "LEGION-A1")
 		if got := p0HoldersNow(t, pool); got != 1 {
-			t.Fatalf("%d P0 holders, want 1: the member placed in the P0 band by its tree root counts against the cap", got)
+			t.Fatalf("%d P0 holders, want 1: the member with no priority counts against the cap", got)
 		}
 	})
 }
@@ -655,6 +658,7 @@ func holdersNow(t *testing.T, pool *pgxpool.Pool) record.SlotHolders {
 // by design.
 func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candidate string) (lets, canMove bool) {
 	t.Helper()
+	seedFixtureRank(t, pool, admission)
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		issues, err := records.LiveIssues(ctx, tx, testProject)
@@ -1125,7 +1129,7 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 				parent := "LEGION-500"
 				child := intake.ObservedIssue(dispatch.Issue{Key: "LEGION-501", Title: "LEGION-501", Status: "todo", Parent: &parent, Rank: "B1",
 					LastSeq: 5, ResolvedRepo: "acme/widgets", Resolved: served})
-				if _, err := intake.ApplyFact(context.Background(), pool, "api", "waves/release", child, admission.engine, admission); err != nil {
+				if _, err := applyRankedFact(t, context.Background(), pool, "api", "waves/release", child, admission.engine, admission); err != nil {
 					t.Fatalf("apply the released child: %v", err)
 				}
 				keeps(t, pool, admission, "LEGION-501")
@@ -1145,8 +1149,8 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 
 // Within the P0 band an explicit and an inherited P0 issue stand by the line's own keys alone: the
 // issues whose work came back first, oldest first, and then the issues that have not started, by
-// their tree root's rank and then their own, as TestTheWaitingLinePutsAP0ChildOfAP1TreeAheadOfAP1RootWhoseWorkCameBackAndAP2RootRankedFirst
-// holds for explicit ones; the band itself stands ahead of a P1 root ranked first on the board.
+// their own rank in Dispatch's decision. This keeps the child with rank ZZ behind the later root.
+// The band still stands ahead of a P1 root ranked first on the board.
 // One line is read three times, with every P0 issue explicit, and with the two kinds mixed one way
 // and the other, and it is one order each time.
 func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
@@ -1156,7 +1160,7 @@ func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
 		tree, childLate, childEarly = "LEGION-50", "LEGION-51", "LEGION-52"
 		p1First                     = "LEGION-60"
 	)
-	want := []string{returnedOld, returnedNew, queuedFirst, childEarly, childLate, queuedLast, p1First}
+	want := []string{returnedOld, returnedNew, queuedFirst, childEarly, queuedLast, childLate, p1First}
 	explicit, inherited := p0Kinds[0], p0Kinds[1]
 	for _, tc := range []struct {
 		name  string
@@ -1184,9 +1188,10 @@ func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
 			p0Queued(t, pool, queuedFirst, "B", record.NoPriority, tc.kinds[queuedFirst].shape)
 			p0Queued(t, pool, queuedLast, "D", record.NoPriority, tc.kinds[queuedLast].shape)
 			p0Tree(t, pool, tree, "C", record.P1, true)
-			matrixMember(t, pool, tree, childLate, "C2", phase.Admitted, "todo", tc.kinds[childLate].shape)
+			matrixMember(t, pool, tree, childLate, "ZZ", phase.Admitted, "todo", tc.kinds[childLate].shape)
 			matrixMember(t, pool, tree, childEarly, "C1", phase.Admitted, "todo", tc.kinds[childEarly].shape)
 			p0Queued(t, pool, p1First, "0", record.P1, nil)
+			tick(t, pool, quiet(t, 0), "read-the-line")
 
 			if got := waitingLine(t, pool, testProject, nil); !reflect.DeepEqual(got, want) {
 				t.Fatalf("the waiting line is %v, want %v", got, want)
@@ -1197,9 +1202,7 @@ func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
 
 // The line's reason for a member whose priority Dispatch resolves from an issue above it names
 // that issue, `priority_from`, and never the member's Legion tree root, which stands at another
-// priority: in the part of the issues whose work came back, where no other clause names the root,
-// and in the part of the issues that have not started, where the root is named only as the rank
-// that places the member.
+// priority: no clause of either part of the line names the root.
 func TestTheReasonNamesPriorityFromForAMemberUnderAnotherRoot(t *testing.T) {
 	const root, starting, returning = "LEGION-A", "LEGION-77", "LEGION-78"
 	pool := migratedPool(t)
@@ -1214,25 +1217,13 @@ func TestTheReasonNamesPriorityFromForAMemberUnderAnotherRoot(t *testing.T) {
 	tick(t, pool, admission, "tick")
 
 	placed := "It waits at P2, the priority of " + outside + ", the nearest issue above it in Dispatch that has one."
-	for _, tc := range []struct {
-		key string
-		// rankClause is the one clause that may name the tree root: the rank that places the
-		// member, "" where none does.
-		rankClause string
-	}{
-		{key: returning},
-		{key: starting, rankClause: "the Dispatch rank of its tree root " + root},
-	} {
-		reason, _ := waitingView(t, pool, tc.key)["reason"].(string)
+	for _, key := range []string{returning, starting} {
+		reason, _ := waitingView(t, pool, key)["reason"].(string)
 		if !strings.Contains(reason, placed) {
-			t.Errorf("%s's reason is %q, want it to say %q", tc.key, reason, placed)
+			t.Errorf("%s's reason is %q, want it to say %q", key, reason, placed)
 		}
-		named := strings.Count(reason, root)
-		if tc.rankClause != "" {
-			named -= strings.Count(reason, tc.rankClause)
-		}
-		if named != 0 {
-			t.Errorf("%s's reason is %q, which names its tree root %s beyond the rank that places it", tc.key, reason, root)
+		if strings.Contains(reason, root) {
+			t.Errorf("%s's reason is %q, which names its tree root %s", key, reason, root)
 		}
 	}
 }

@@ -183,6 +183,17 @@ func parseFragmentAsBase(markdown string, opensDocument bool) (*pmdoc.Node, erro
 	return asUploaded(base), nil
 }
 
+// parseFragmentIntoAsBase is parseFragmentAsBase for markdown an insert writes inside a typed
+// block of type parent, read as that block's content (pmdoc.ParseFragmentIntoAsBase), as the
+// insert's own reading of it is (pmdoc.ParseFragmentInto).
+func parseFragmentIntoAsBase(markdown, parent string) (*pmdoc.Node, error) {
+	base, err := pmdoc.ParseFragmentIntoAsBase(markdown, parent)
+	if err != nil {
+		return nil, err
+	}
+	return asUploaded(base), nil
+}
+
 // opensDocument reports whether text written at position lands where the document begins: before
 // its first block, or at the start of the text of a first block that is a top-level textblock.
 func opensDocument(tree *pmdoc.Node, position int) bool {

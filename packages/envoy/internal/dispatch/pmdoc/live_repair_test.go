@@ -70,7 +70,7 @@ func withEmailLinksOnly(textblock *Node) *Node {
 	var children []*Node
 	for _, node := range textblock.Children {
 		marks := node.Marks
-		if link := linkOf(node); link != nil && !isEmailLink(link) {
+		if link := linkMarkOf(node); link != nil && !isEmailLink(link) {
 			marks = withoutMark(slices.Clone(marks), "link")
 		}
 		if last := len(children) - 1; node.Type == "text" && last >= 0 && children[last].Type == "text" && marksEqual(sortedMarks(children[last].Marks), sortedMarks(marks)) {
@@ -256,7 +256,7 @@ func heldLinks(nodes []*Node) []heldLink {
 	var open *Mark
 	for _, node := range nodes {
 		length := inlineLength(node)
-		link := linkOf(node)
+		link := linkMarkOf(node)
 		switch {
 		case link != nil && open != nil && sameLink(link, open):
 			runs[len(runs)-1].to = offset + length

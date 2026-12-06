@@ -233,7 +233,7 @@ func (r *ownerRig) pullRequest(key string, number int, state record.PullRequestS
 // merge applies GitHub's merge of pull request number at the merge commit "merge-<key>".
 func (r *ownerRig) merge(key string, number int) {
 	r.t.Helper()
-	if result, err := intake.ApplyFact(context.Background(), r.pool, "github", fmt.Sprintf("merged-%d", number),
+	if result, err := applyRankedFact(r.t, context.Background(), r.pool, "github", fmt.Sprintf("merged-%d", number),
 		intake.PullRequestMerged{Repo: "acme/widgets", Number: number, MergeSHA: "merge-" + key}, r.engine, r.admission); err != nil || result.Refusal != nil {
 		r.t.Fatalf("merge #%d: %+v, %v", number, result.Refusal, err)
 	}

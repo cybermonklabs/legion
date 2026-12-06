@@ -462,7 +462,7 @@ func markDifference(want, got []*Node) string {
 		lost, loses := firstMarkOutside(want[i].Marks, got[j].Marks)
 		switch {
 		case gains && loses && gained.Type == "link" && lost.Type == "link":
-			return fmt.Sprintf("linking %q to %s, not %s", markedRun(got, j, gained), linkTarget(gained), linkTarget(lost))
+			return fmt.Sprintf("linking %q to %s, not %s", markedRun(got, j, gained), linkTargetWords(gained), linkTargetWords(lost))
 		case gains && (!loses || renderMarkRank(gained.Type) <= renderMarkRank(lost.Type)):
 			return fmt.Sprintf("with %s on %q", markNoun(gained.Type, true), markedRun(got, j, gained))
 		case loses:
@@ -538,8 +538,9 @@ func markNoun(markType string, gained bool) string {
 	return markType
 }
 
-// linkTarget is where link goes as a refusal names it: its href, and its title where it holds one.
-func linkTarget(link Mark) string {
+// linkTargetWords is where link goes as a refusal names it: its href, and its title where it holds
+// one.
+func linkTargetWords(link Mark) string {
 	href, _ := link.Attrs["href"].(string)
 	target := fmt.Sprintf("%q", href)
 	if title, ok := link.Attrs["title"].(string); ok {

@@ -223,9 +223,10 @@ func (m *Machine) rereadWait() error {
 // outcome of another generation or of another delivery than the rebuilt claim's pending one is
 // stale, and one of that delivery at its generation is taken.
 //
-// The start parked at the issue pod's gate, the refresh credit and the wake wait the daemon was
-// told of stay in their fields: unlock gives them back against the claim the decision leaves, as it
-// does at the end of every decision (endPodPark, endRefreshLane, tellWakeQueue).
+// The start parked at the issue pod's gate, the refresh credit, the wake wait the daemon was told
+// of and the record of a logged join stay in their fields: unlock gives them back against the claim
+// the decision leaves, as it does at the end of every decision (endPodPark, endRefreshLane,
+// endLoggedWake, tellWakeQueue).
 func (m *Machine) giveBackHeld() {
 	m.disarmAll()
 	m.wake, m.relaunch = nil, nil
@@ -264,8 +265,8 @@ func (m *Machine) giveBackHeld() {
 //   - sentThrough: the stream's registration sequence goes on rising in this daemon's run.
 //   - answer, steppedAt, openCalls: what this daemon observed of the agent; the stall backstop's
 //     fence reads steppedAt.
-//   - podPark, refreshCredit, queueTold: kept to the end of the decision, and settled there by
-//     unlock against the rebuilt claim (giveBackHeld).
+//   - podPark, refreshCredit, queueTold, parkedWake: kept to the end of the decision, and settled
+//     there by unlock against the rebuilt claim (giveBackHeld, endLoggedWake).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
 //     refused (PublishUpdateAsk), which the row read again does not hold.
 //

@@ -17,6 +17,12 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     ("scripts/e2e/lib/**", f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')}: scripts/e2e/lib/tsconfig.json"),
     ("scripts/e2e/*.ts", f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')}: scripts/e2e/lib/tsconfig.json "
                          "includes the drivers beside it (../*.ts)"),
+    ("packages/daemon/docker/omp-plugins/codegraph-text-forbidden.ts", "`scripts/e2e/codegraph-text.ts#findForbiddenMatches` imports it, and "
+                                                                      f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that driver"),
+    ("packages/pi-shared/test/omp-harness.ts", "`scripts/e2e/codegraph-text.ts#serveStandin` imports it, and "
+                                              f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that driver"),
+    ("packages/pi-shared/test/omp-natives.ts", "`scripts/e2e/codegraph-text.ts#linkOmpNatives` imports it, and "
+                                              f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that driver"),
     ("scripts/semantic-line-breaks.test.ts", at(TOOLING_JOB, "Typecheck the semantic line-break scripts")),
     ("scripts/tsconfig.guide-layout.json", f"{at(TOOLING_JOB, 'Typecheck the semantic line-break scripts')}: the project "
                                            "file the step's tsc -p takes"),
@@ -41,6 +47,9 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     ("packages/envoy-client/test/route-answers.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#routeAnswer` "
                                                     f"imports it by path, and {at(TOOLING_JOB, 'Typecheck the Dispatch census script')} "
                                                     "compiles that test"),
+    ("packages/envoy-client/test/subscribe-answer.ts", "`packages/pi-shared/test/omp-harness.ts#consumerDelivery` imports it, and "
+                                                       f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} "
+                                                       "compiles omp-harness.ts through `scripts/e2e/codegraph-text.ts#serveStandin`"),
     ("packages/pi-shared/src/**", "packages/claude-envoy's build bundles it; scripts/sessions and scripts/dispatch typecheck against it; "
                                   "`scripts/e2e/completion-head.ts#paneHandoffReport` imports packages/pi-shared/src/handoff-record.ts, "
                                   f"which {at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles"),

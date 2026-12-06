@@ -198,7 +198,7 @@ func TestARootThatRanAsATreeOfItsOwnKeepsQueueingUnderALiveTree(t *testing.T) {
 	}
 	assertWaiting(t, pool, []string{child})
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "test", "tree-done", intake.ControllerTick{}, engineStub{store: record.NewStore(), done: tree}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "test", "tree-done", intake.ControllerTick{}, engineStub{store: record.NewStore(), done: tree}, admission); err != nil {
 		t.Fatalf("ApplyFact tree-done: %v", err)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {

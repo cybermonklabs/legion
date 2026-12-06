@@ -941,7 +941,7 @@ func holdsLinkWithin(nodes []*Node, from, to int) bool {
 	offset := 0
 	for _, node := range nodes {
 		end := offset + inlineLength(node)
-		if end > from && offset < to && linkOf(node) != nil {
+		if end > from && offset < to && linkMarkOf(node) != nil {
 			return true
 		}
 		offset = end

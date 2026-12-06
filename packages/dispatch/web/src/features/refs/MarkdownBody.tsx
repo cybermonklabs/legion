@@ -1,6 +1,6 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
@@ -88,9 +88,18 @@ function finishBlock(element: HTMLElement): void {
   }
 }
 
+// Chromium reports text paint for a layout container, not every ancestor of the text.
+// Use the first rendered Markdown block as well as the root (plain-text fallback).
+function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
+  if (marker !== null) {
+    root.querySelector("p, li, pre, h1, h2, h3, h4, h5, h6")?.setAttribute("elementtiming", marker);
+  }
+}
+
 const paintBlock: PaintMarkdown = (element, parsed, serializer) => {
   element.replaceChildren(serializer.serializeFragment(parsed.content));
   finishBlock(element);
+  markFirstTextBlock(element, element.getAttribute("elementtiming"));
 };
 
 /**
@@ -190,6 +199,7 @@ function* replaceBlockInSlices(
   engine: MarkdownEngine
 ): Generator<SliceYield> {
   const built = yield* buildBlockInSlices(parsed, engine);
+  markFirstTextBlock(built, element.getAttribute("elementtiming"));
   yield;
   const held = document.createDocumentFragment();
   while (element.firstChild !== null) {
@@ -213,6 +223,7 @@ function* replaceBlockInSlices(
  *  surface drawing it says about it. One shape for the public body and for the painted one it
  *  hands its props to (`PaintedBody`). */
 interface MarkdownBodyProps {
+  elementTiming?: string | undefined;
   /** The text this body holds: parsed and drawn where it has no `tree`, and written into the
    *  element as its literal characters where formatting fails (`useRenderedMarkdown`).
    *  So it is this element's own text and no more of its field than that: a caller drawing one
@@ -322,6 +333,7 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
 /** The body as a host that draws markup draws it: painted, with its references linked where the
  *  host links them, and the card under a body that is one reference and nothing else. */
 function PaintedBody({
+  elementTiming,
   markdown,
   onRendered,
   preservePaintedNodes = false,
@@ -336,6 +348,12 @@ function PaintedBody({
   const blockRoot = useRef<HTMLDivElement>(null);
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
+  // Preserving paints build off-page, without the live root's timing attribute. Mark the built
+  // text block before reconciliation attaches it, on both the small and sliced build paths.
+  const markPreservedBlock = useCallback(
+    (element: HTMLElement) => markFirstTextBlock(element, elementTiming ?? null),
+    [elementTiming]
+  );
   const sliceOptions = inline
     ? {}
     : preservePaintedNodes
@@ -348,6 +366,7 @@ function PaintedBody({
     tree,
     inline ? paintInline : paintBlock,
     {
+      decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
       pictures: variant,
       onRendered,
       ...sliceOptions,
@@ -366,6 +385,7 @@ function PaintedBody({
         className={markdownClassName}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
+        {...{ elementtiming: elementTiming }}
         ref={inlineRoot}
       >
         {links}
@@ -378,6 +398,7 @@ function PaintedBody({
         className={`${markdownClassName} max-w-none`}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
+        {...{ elementtiming: elementTiming }}
         ref={blockRoot}
       >
         {links}

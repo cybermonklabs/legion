@@ -1792,9 +1792,9 @@ func (r *projectionRun) relations(t *testing.T, ctx context.Context, kind string
 
 // moverMarkdown is the document requireAReparentCarriesItsTuplesTransaction reparents a block of:
 // a quote holding two paragraphs, the second of which (moverLine) the run moves out of the quote
-// to the document's own level. An edit's move lands a block at that level alone
-// (pmdoc.MoveBlock), so the block moves out of a container rather than into one, and the quote
-// keeps its first paragraph, as a move that would empty it is refused. Each paragraph is one
+// to the document's own level. A move anchored on the quote's own block lands beside the quote,
+// among the document's blocks (pmdoc.MoveBlock), so the block moves out of the container, and the
+// quote keeps its first paragraph, as a move that would empty it is refused. Each paragraph is one
 // line, so the moved one's text reads the same outside the quote as inside it, and the version
 // that moves it changes no text of it.
 const (

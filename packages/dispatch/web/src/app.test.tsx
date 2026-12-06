@@ -15,6 +15,7 @@ import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import type { AuthenticatedUser } from "./api/types";
 import { AuthGate } from "./app";
+import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
 // These route and shell modules load lazily in the app. The desktop shell row checks only the
 // layout, so it can unmount both renders before the issue route loads. React can then report the
 // completed import outside `act` in another row. Load these modules before any row mounts the app.
@@ -26,6 +27,8 @@ import "./features/project/ProjectPage";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { plainWrite, writesOf } from "./features/writes/write-store";
+import * as browserTimings from "./lib/browser-timings";
+import * as rum from "./lib/rum";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -706,7 +709,8 @@ test("project routes render the project page and a project document route", asyn
   }
 });
 
-test("the Inbox page links to the answers page, which renders at /answers", async () => {
+test("the credentials alias renders and times the Inbox, but not machine login", async () => {
+  const user = userEvent.setup();
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
     ({
@@ -734,6 +738,13 @@ test("the Inbox page links to the answers page, which renders at /answers", asyn
     rows: [],
     total: 0,
   });
+  const capabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+    dispatch_sign_in: false,
+    machine_code_page: false,
+  });
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+  const identity = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const renderRoute = (path: string) =>
     render(
       <MemoryRouter initialEntries={[path]}>
@@ -746,19 +757,32 @@ test("the Inbox page links to the answers page, which renders at /answers", asyn
     );
 
   try {
-    const inbox = renderRoute("/");
+    const alias = "/credentials/record-old-broker";
+    const inbox = renderRoute(alias);
     await screen.findByRole("heading", { name: "Inbox" });
-    expect(screen.getByRole("link", { name: "Answered by you" })).toHaveAttribute(
-      "href",
-      "/answers"
-    );
-    inbox.unmount();
-
-    const answers = renderRoute("/answers");
+    expect(startView).toHaveBeenLastCalledWith(CREDENTIALS_PATH);
+    const answers = screen.getByRole("link", { name: "Answered by you" });
+    expect(answers).toHaveAttribute("href", "/answers");
+    await user.click(answers);
     expect(await screen.findByRole("heading", { name: "Answered by you" })).toBeTruthy();
     expect(await screen.findByText("You have not answered or replied on an ask yet.")).toBeTruthy();
-    answers.unmount();
+    expect(startView).toHaveBeenLastCalledWith("/answers");
+    inbox.unmount();
+
+    const machinePath = "/credentials/machine";
+    const machine = renderRoute(machinePath);
+    await screen.findByRole("heading", { name: "Page not found" });
+    expect(startView).toHaveBeenLastCalledWith(machinePath);
+    await user.click(screen.getByRole("link", { name: "Back to inbox" }));
+    await screen.findByRole("heading", { name: "Inbox" });
+    expect(startView).toHaveBeenLastCalledWith(INBOX_PATH);
+    machine.unmount();
   } finally {
+    browserTimings.identifyBrowserUser(undefined);
+    identity.mockRestore();
+    startView.mockRestore();
+    tracking.mockRestore();
+    capabilities.mockRestore();
     getInbox.mockRestore();
     getMyState.mockRestore();
     listIssues.mockRestore();

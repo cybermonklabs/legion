@@ -752,11 +752,11 @@ func ruledAdmission(t *testing.T, cap int, rule record.SlotRule, log *slog.Logge
 	return admission
 }
 
-// applyThrough applies fact as source's event id through the daemon's own chain of handlers
-// (Handlers): the mirror, then the engine, then admission, whose pass runs in the fact's one
-// transaction.
+// applyThrough seeds the decision for the current line, then runs one pass through the daemon's
+// mirror, workflow and admission handlers. No separate rank-reader pass runs.
 func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) {
 	t.Helper()
+	seedFixtureRank(t, pool, admission)
 	result, err := intake.ApplyFact(context.Background(), pool, source, id, fact,
 		Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
 	if err != nil || result.Refusal != nil {
@@ -920,6 +920,14 @@ func (s prioritized) LiveIssues(ctx context.Context, tx pgx.Tx, project string) 
 		issues[i].Priority = s.of[issues[i].Key]
 	}
 	return issues, err
+}
+
+func (s prioritized) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
+	issue, err := s.Store.Issue(ctx, tx, key)
+	if issue != nil {
+		issue.Priority = s.of[key]
+	}
+	return issue, err
 }
 
 // prioritizedAdmission is ruledAdmission over a store that reads each issue's priority as

@@ -17,7 +17,8 @@ The eleven of them whose tests open a database (architecture, duty, events, file
 each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager` or `storetest.Run`, and `storetest.DefaultParallel` says why it is 4.
 Each test has a database of its own (`storetest.Open`), a NATS account of its own (`testnats`, in redeliver), or nothing it shares.
 In textversions the first test to open a database is `TestTheFillWritesNothingUntilTheServerListens` (`hold_test.go`), which stays serial for its span of real time:
-Go resumes no parallel top-level test until every serial one has run, so it builds the template the others clone (`storetest.Open`) before any of them runs, and none of them waits in that build.
+Go resumes no parallel top-level test until every serial one has run.
+`storetest.Main` has found or made the template the tests clone (`storetest.Open`) in `TestMain`, before any test runs, so no test waits in that build.
 
 `internal/dispatch/refs` follows the same rule and runs 4 at once through the same `storetest.SetDefaultParallel`.
 Five of its tests stay serial, each with its comment:
