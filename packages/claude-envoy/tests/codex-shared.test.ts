@@ -336,7 +336,14 @@ async function startSharedAppServer(
         String(app.pid),
         started,
       ],
-      { cwd: state, env, stdin: "ignore", stdout: "ignore", stderr: "pipe" },
+      // `env` already turns the cache off; naming it here lets the transpiler-cache guard see so.
+      {
+        cwd: state,
+        env: { ...env, ...NO_TRANSPILER_CACHE },
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "pipe",
+      },
     )
     void (async () => {
       for await (const chunk of standby.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk
