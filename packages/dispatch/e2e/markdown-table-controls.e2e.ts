@@ -1980,7 +1980,10 @@ test("copy visible rows in their drawn order", async ({ context, page }) => {
   );
   // A mouse drag from the first header's words to the last row that shows, copied with the
   // platform's shortcut, holds the same rows in the same order as the selection `copyTable` makes.
-  // The table stands in the middle of the screen, so its last row does too.
+  // A screen tall enough to hold the header and the 7 rows, with the table in its middle, holds
+  // both ends of the drag: on the 900 px screen the last row's end lies past the screen's edge,
+  // and the copy held the 7 rows without the frame's drag handling too.
+  await page.setViewportSize({ height: 3000, width: DESKTOP.width });
   await specTable.evaluate((table) => table.scrollIntoView({ block: "center" }));
   await mouseDrag(
     page,
