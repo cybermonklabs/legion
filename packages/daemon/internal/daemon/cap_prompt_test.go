@@ -34,9 +34,10 @@ const capPromptHead = "26973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
 // review, the implementer's once the start the move queued launches and registers, since a row
 // that waits for a role publishes nothing to a claim that cannot take it yet (roleWaitGate,
 // dispatch://INFRA-4131/spec#b-r-wait-ready). Each is handed the prompt once. The tester's first
-// attempt wakes its released pod and publishes nothing; the attempt after the wake publishes with
-// keep, and the listener keeps the prompt for the role's next holder, which is the woken session.
-// No row of the prompt is left.
+// attempt wakes its released pod and publishes nothing. The woken launch then registers its
+// session, which has not claimed the Envoy role yet, so the attempt after the wake publishes with
+// keep, the one publish a registered launch takes before its ready, and the listener keeps the
+// prompt for the role's next holder, which is the woken session. No row of the prompt is left.
 //
 // The control is the prompt sent as a role_message row, which the daemon drops for a role whose
 // pod is released, with no wake (roleMessage): the tester's claim stays released and nothing keeps
@@ -72,7 +73,9 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 	launchedClaimAs(t, sup, "LEGION-208", "LEGION-208", claim.RoleReviewer, "ses-reviewer", reviewer)
 	sup.deps.Conns.(*fake.Conns).Register(implementer, fake.NewConn())
 	tester := recordedReleasedClaim(t, runner, claim.RoleTester)
-	testerTopic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
+	testerToken := mustClaimToken(t, "LEGION-208", claim.RoleTester)
+	sup.deps.Conns.(*fake.Conns).Register(testerToken, fake.NewConn())
+	testerTopic := notify.RoleTopicPrefix + string(testerToken)
 	publisher.setAbsent(testerTopic)
 
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
@@ -119,7 +122,8 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 		t.Fatalf("the first attempt kept %+v, want nothing published to the tester while its pod comes back", kept)
 	}
 	readyClaimOf(t, sup, implementer, claim.RoleImplementer)
-	drainAt(t, runner, 2*time.Minute, "the prompts' attempts after the wake and the implementer's ready")
+	comesUp(t, tester, false)
+	drainAt(t, runner, 2*time.Minute, "the prompts' attempts after the wake, the woken tester's registration and the implementer's ready")
 
 	reviewed := handed(claim.RoleReviewer)
 	if len(reviewed) != 1 {
