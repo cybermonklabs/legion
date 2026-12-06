@@ -14,9 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 )
 
-// Window is one logical row's projection stream, read from its first byte: audit.Projection.
-// A window fills at most len(dst) bytes; done reports the row's last byte. Its source closes
-// every database query and transaction before a window returns, so no source handle is open
+// Window is one logical row's projection stream, read from its first byte: audit.Projection, or
+// the store's source over it. A window fills at most len(dst) bytes; done reports the row's last
+// byte, in the call that returns it. One call is one source operation: its source closes every
+// database cursor, query and transaction before the call returns, so no source handle is open
 // while the archive writes an object.
 type Window interface {
 	Window(ctx context.Context, dst []byte) (n int, done bool, err error)
@@ -24,7 +25,8 @@ type Window interface {
 
 // Row is one logical source row offered to a batch. Open starts the row's projection from its
 // first byte under the recorded version the batch passes; a batch calls it once for each attempt
-// to add the row and keeps no window between attempts.
+// to fill the row and keeps no window between attempts. A row the batch keeps staged
+// (Batch.Add) is not opened again.
 type Row struct {
 	Cursor audit.Cursor
 	Open   func(version uint32) (Window, error)
@@ -43,9 +45,16 @@ func NewArchive(gcs *GCS) *Archive {
 	return &Archive{gcs: gcs, oversized: make(chan struct{}, 1)}
 }
 
-// Batch builds one batch index in a reusable MaxObjectSize buffer, which also holds the inline
-// part of an oversized row and its 4-MiB fragment, and reads back a stored index after a
-// collision. A Batch is not safe for concurrent use.
+// inlineRowBytes is the most bytes a row can have and keep an inline record: the 8-MiB record
+// budget, MaxObjectSize, less the record's envelope and newline. It is the stage's size.
+const inlineRowBytes = MaxObjectSize - inlineOverhead
+
+// Batch builds one batch index in a reusable MaxObjectSize body, which also reads back a stored
+// index after a collision, and fills each row it is offered once into a second reusable buffer,
+// its stage, of inlineRowBytes: the row's whole projection when it has an inline record, else the
+// prefix an oversized row's first fragments are cut from. A row whose complete record only
+// exceeds the body's remaining space stays staged for the next batch. A Batch is not safe for
+// concurrent use.
 type Batch struct {
 	archive    *Archive
 	version    uint32
@@ -55,6 +64,13 @@ type Batch struct {
 	fragmented int
 	published  bool
 	sum        hash.Hash
+	stage      []byte
+	// carrying is a row whose complete projection, carriedLen bytes with SHA-256 carriedSum, the
+	// stage holds since Add answered false for it: it only exceeded a nonempty batch's space.
+	carrying   bool
+	carried    audit.Cursor
+	carriedLen int
+	carriedSum [32]byte
 }
 
 // NewBatch returns an empty batch of projection version that starts after start. It refuses a
@@ -63,15 +79,15 @@ func (a *Archive) NewBatch(version uint32, start audit.Cursor) (*Batch, error) {
 	if version != audit.ProjectionVersion1 {
 		return nil, fmt.Errorf("audit archive batch: version %d: %w", version, ErrUnsupportedVersion)
 	}
-	b := &Batch{archive: a, version: version, body: make([]byte, 0, MaxObjectSize), sum: sha256.New()}
+	b := &Batch{archive: a, version: version, body: make([]byte, 0, MaxObjectSize), stage: make([]byte, inlineRowBytes), sum: sha256.New()}
 	if err := b.Reset(start); err != nil {
 		return nil, err
 	}
 	return b, nil
 }
 
-// Reset empties the batch, keeping its buffer, to start after start: the end cursor a
-// compare-and-set committed, or the same start again after a failure.
+// Reset empties the batch, keeping its buffers and a staged row, to start after start: the end
+// cursor a compare-and-set committed, or the same start again after a failure.
 func (b *Batch) Reset(start audit.Cursor) error {
 	if err := start.Validate(); err != nil {
 		return fmt.Errorf("audit archive batch: %w", err)
@@ -86,13 +102,15 @@ func (b *Batch) Reset(start audit.Cursor) error {
 // Rows is how many logical rows the batch holds.
 func (b *Batch) Rows() int { return b.rows }
 
-// Add appends row, which must follow the batch's last position in the same generation. It
-// streams the row's redacted projection into the buffer and keeps an inline record when the
-// complete record fits. It reports false, leaving the batch as it was, when the batch already
-// holds MaxIndexRows rows or the record exceeds a nonempty batch's remaining space: the caller
-// publishes this batch and adds the row to the next one, from a new projection. A row whose
-// inline record cannot fit even an empty index is written as fragments and a manifest,
-// confirmed, read back and verified, and the batch then holds its manifest record. An error
+// Add appends row, which must follow the batch's last position in the same generation. It fills
+// the row's redacted projection into the stage once, as far as inlineRowBytes, and keeps an
+// inline record when the complete row fits there and its record fits the body. It reports false,
+// leaving the batch as it was, when the batch already holds MaxIndexRows rows or no room for a
+// record, and when the complete record only exceeds a nonempty batch's remaining space: then the
+// stage keeps the row, and the next Add of the same position, in this batch once Reset, packs it
+// without opening it again. A row that does not end within the stage is written as fragments, cut
+// from that staged prefix and the fills after it, and a manifest, confirmed, read back and
+// verified, beside whatever the batch holds; the batch then holds its manifest record. An error
 // leaves the batch as it was; fragments a failed attempt confirmed are reused on retry.
 func (b *Batch) Add(ctx context.Context, row Row) (bool, error) {
 	if b.published {
@@ -105,44 +123,47 @@ func (b *Batch) Add(ctx context.Context, row Row) (bool, error) {
 	if c.Generation != b.start.Generation || c.AuditID <= 0 || c.Compare(b.end) <= 0 {
 		return false, fmt.Errorf("audit archive row %s: not after the batch's last position %s", c.Position(), b.end.Position())
 	}
-	committed := len(b.body)
-	if b.rows == MaxIndexRows || committed+inlineOverhead >= MaxObjectSize {
+	// The body has no room for another record. An inline record's envelope is longer than a whole
+	// manifest record, so once this passes an oversized row's manifest record fits.
+	if b.rows == MaxIndexRows || len(b.body)+inlineOverhead >= MaxObjectSize {
 		return false, nil
 	}
+	if b.carrying && b.carried == c {
+		if !b.fits(b.carriedLen) {
+			return false, nil
+		}
+		b.pack(c, b.stage[:b.carriedLen], &b.carriedSum)
+		b.carrying = false
+		return true, nil
+	}
+	// This row's fill takes the stage.
+	b.carrying = false
 	window, err := row.Open(b.version)
 	if err != nil {
 		return false, fmt.Errorf("audit archive row %s: %w", c.Position(), err)
 	}
-	head := committed + inlineHeadBytes
-	limit := MaxObjectSize - len(recordInlineEnd)
-	buf := b.body[:limit]
 	b.sum.Reset()
-	n := head
-	for {
-		k, done, err := window.Window(ctx, buf[n:limit])
+	n, done := 0, false
+	for !done && n < len(b.stage) {
+		k, last, err := window.Window(ctx, b.stage[n:])
 		if err != nil {
 			return false, fmt.Errorf("audit archive row %s: %w", c.Position(), err)
 		}
-		if k < 0 || k > limit-n || k == 0 && !done {
+		if k < 0 || k > len(b.stage)-n || k == 0 && !last {
 			return false, fmt.Errorf("audit archive row %s: projection window made no valid progress", c.Position())
 		}
-		b.sum.Write(buf[n : n+k])
+		b.sum.Write(b.stage[n : n+k])
 		n += k
-		if done {
-			break
+		done = last
+	}
+	if !done {
+		if err := b.fragment(ctx, c, window, n); err != nil {
+			return false, err
 		}
-		if n == limit {
-			if b.rows > 0 {
-				return false, nil
-			}
-			if err := b.fragment(ctx, c, window, head, n); err != nil {
-				return false, err
-			}
-			return true, nil
-		}
+		return true, nil
 	}
 	key, _ := IndexKey(b.start)
-	root, err := audit.InspectProjectionJSON(b.version, bytes.NewReader(buf[head:n]))
+	root, err := audit.InspectProjectionJSON(b.version, bytes.NewReader(b.stage[:n]))
 	if err != nil {
 		return false, &ArchiveError{Kind: ErrCorrupt, Key: key, Code: "json", Err: err}
 	}
@@ -151,18 +172,31 @@ func (b *Batch) Add(ctx context.Context, row Row) (bool, error) {
 	}
 	var sum [32]byte
 	b.sum.Sum(sum[:0])
-	if envelope := appendRecord(buf[committed:committed], recordInline, c, int64(n-head), &sum); len(envelope) != inlineHeadBytes {
-		return false, errors.New("audit archive batch: inline record envelope has the wrong width")
+	if !b.fits(n) {
+		b.carrying, b.carried, b.carriedLen, b.carriedSum = true, c, n, sum
+		return false, nil
 	}
-	b.body = append(buf[:n], recordInlineEnd...)
-	b.rows++
-	b.end = c
+	b.pack(c, b.stage[:n], &sum)
 	return true, nil
 }
 
-// fragment writes an oversized row whose first n-head bytes are in the buffer after head and
-// whose projection continues in window. The batch is empty, so its whole buffer is free.
-func (b *Batch) fragment(ctx context.Context, c audit.Cursor, window Window, head, n int) error {
+// fits reports whether the inline record of a row of size bytes fits the body's remaining space.
+func (b *Batch) fits(size int) bool { return len(b.body)+inlineOverhead+size <= MaxObjectSize }
+
+// pack appends row's inline record, its projection row and SHA-256 sum, which fits.
+func (b *Batch) pack(c audit.Cursor, row []byte, sum *[32]byte) {
+	b.body = appendRecord(b.body, recordInline, c, int64(len(row)), sum)
+	b.body = append(b.body, row...)
+	b.body = append(b.body, recordInlineEnd...)
+	b.rows++
+	b.end = c
+}
+
+// fragment writes an oversized row whose first n bytes are staged and whose projection continues
+// in window: fragments of audit.ProjectionFragmentBytes cut from the stage, which each later fill
+// of at most one fragment refills, then its manifest, and appends its manifest record. Each fill
+// returns before the fragments it completes are uploaded.
+func (b *Batch) fragment(ctx context.Context, c audit.Cursor, window Window, n int) error {
 	a := b.archive
 	select {
 	case a.oversized <- struct{}{}:
@@ -171,8 +205,8 @@ func (b *Batch) fragment(ctx context.Context, c audit.Cursor, window Window, hea
 	}
 	defer func() { <-a.oversized }()
 	const fragmentBytes = audit.ProjectionFragmentBytes
-	buf := b.body[:cap(b.body)]
-	fill := copy(buf, buf[head:n])
+	buf := b.stage
+	fill := n
 	total := int64(fill)
 	var part int64
 	done := false
@@ -208,7 +242,8 @@ func (b *Batch) fragment(ctx context.Context, c audit.Cursor, window Window, hea
 	b.sum.Sum(sum[:0])
 	// Source EOF is reached and every fragment is confirmed: only now the manifest.
 	key := manifestKey(c, b.version)
-	_, err := a.gcs.Create(ctx, key, manifestContentType, rowMetadata(c, b.version), appendManifest(buf[:0], b.version, c, total, &sum))
+	var manifest [MaxManifestBytes]byte
+	_, err := a.gcs.Create(ctx, key, manifestContentType, rowMetadata(c, b.version), appendManifest(manifest[:0], b.version, c, total, &sum))
 	// Read the row back as every reader does before a record may refer to it. After a collision
 	// or an uncertain answer, this is also the check of the stored manifest's actual bytes.
 	record := indexRecord{form: recordManifest, cursor: c, size: total, sum: sum}
@@ -219,8 +254,10 @@ func (b *Batch) fragment(ctx context.Context, c audit.Cursor, window Window, hea
 		}
 		return verr
 	}
-	b.body = appendRecord(buf[:0], recordManifest, c, total, &sum)
-	b.rows, b.fragmented, b.end = 1, 1, c
+	b.body = appendRecord(b.body, recordManifest, c, total, &sum)
+	b.rows++
+	b.fragmented++
+	b.end = c
 	return nil
 }
 
@@ -249,8 +286,9 @@ func (b *Batch) Publish(ctx context.Context, observe func(Witness) error) (Index
 	if fragmented, err := scanIndex(key, candidate, b.body, nil); err != nil || fragmented != b.fragmented {
 		return IndexSummary{}, fmt.Errorf("audit archive batch: candidate framing: %w", err)
 	}
-	_, err = b.archive.gcs.Create(ctx, key, indexContentType, indexMetadata(candidate), b.body)
+	created, err := b.archive.gcs.Create(ctx, key, indexContentType, indexMetadata(candidate), b.body)
 	if err == nil {
+		candidate.Generation = created.Generation
 		return candidate, nil
 	}
 	collision := errors.Is(err, ErrCollision)

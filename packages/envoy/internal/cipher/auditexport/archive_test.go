@@ -2,6 +2,7 @@ package auditexport_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -834,6 +835,135 @@ func TestTheArchiveVerifierReadsDeepRowsAndRefusesMalformedOnes(t *testing.T) {
 			t.Fatalf("the intact fragmented row: %v, error=%v", witnesses, err)
 		}
 	})
+}
+
+// fillCount records the source operations of one row: each Window call and the buffer it was
+// given.
+type fillCount struct {
+	opens int
+	fills []int
+}
+
+// fillingWindow is one row's projection as the store's source serves it: each call is one source
+// operation that fills the caller's buffer until it is full or the row ends.
+type fillingWindow struct {
+	projection *audit.Projection
+	count      *fillCount
+}
+
+func (w fillingWindow) Window(ctx context.Context, dst []byte) (int, bool, error) {
+	w.count.fills = append(w.count.fills, len(dst))
+	n := 0
+	for n < len(dst) {
+		k, done, err := w.projection.Window(ctx, dst[n:])
+		if err != nil {
+			return 0, false, err
+		}
+		n += k
+		if done {
+			return n, true, nil
+		}
+		if k == 0 {
+			break
+		}
+	}
+	return n, false, nil
+}
+
+// counted is f's row, whose opens and fills count records.
+func counted(f fixture, count *fillCount) auditexport.Row {
+	return auditexport.Row{Cursor: f.cursor, Open: func(version uint32) (auditexport.Window, error) {
+		count.opens++
+		p, err := audit.NewProjection(version, f.identity(), f.source(), audit.Redactor{})
+		if err != nil {
+			return nil, err
+		}
+		return fillingWindow{projection: p, count: count}, nil
+	}}
+}
+
+// TestABatchFillsEachRowOnce: a batch opens each row once and fills it once into its stage. An
+// ordinary row takes one fill. A row whose complete record only overflows a nonempty batch stays
+// staged: once that batch is published and the batch reset to its end, the row is packed without
+// being opened again. An oversized row that meets a nonempty batch is classified by one fill of
+// the inline record budget and cut from that staged prefix into its fragments beside the rows
+// the batch holds, each later fill at most one fragment; it is opened once.
+func TestABatchFillsEachRowOnce(t *testing.T) {
+	t.Parallel()
+	archive, bucket := newArchive(t)
+	start := audit.GenerationStart(testGeneration)
+	overhead := len(inlineRecord(xactRow(1, 1), nil))
+	budget := auditexport.MaxObjectSize - overhead
+	first, mid := small(xactRow(70, 1)), small(xactRow(70, 3))
+	exact, exactRow := padded(t, xactRow(70, 2), budget)
+	large, largeRow := oversized(t, xactRow(70, 4))
+	counts := map[int64]*fillCount{}
+	add := func(t *testing.T, batch *auditexport.Batch, f fixture, want bool) {
+		t.Helper()
+		if counts[f.cursor.AuditID] == nil {
+			counts[f.cursor.AuditID] = &fillCount{}
+		}
+		if added, err := batch.Add(t.Context(), counted(f, counts[f.cursor.AuditID])); err != nil || added != want {
+			t.Fatalf("add %s: added=%v, error=%v; want added=%v", position(f.cursor), added, err, want)
+		}
+	}
+
+	batch := newBatch(t, archive, start)
+	add(t, batch, first, true)
+	add(t, batch, exact, false)
+	if _, held := bucket.Inspect(partKey(exact.cursor, 0)); held {
+		t.Fatal("a row that only overflowed a nonempty batch was fragmented")
+	}
+	one := mustPublish(t, batch)
+	if err := batch.Reset(one.End); err != nil {
+		t.Fatal(err)
+	}
+	add(t, batch, exact, true)
+	two := mustPublish(t, batch)
+	if err := batch.Reset(two.End); err != nil {
+		t.Fatal(err)
+	}
+	add(t, batch, mid, true)
+	add(t, batch, large, true)
+	three := mustPublish(t, batch)
+
+	for _, want := range []struct {
+		start audit.Cursor
+		body  string
+	}{
+		{start, inlineRecord(first.cursor, first.projected(t))},
+		{first.cursor, inlineRecord(exact.cursor, exactRow)},
+		{exact.cursor, inlineRecord(mid.cursor, mid.projected(t)) + manifestRecord(large.cursor, largeRow)},
+	} {
+		if stored, _ := bucket.Inspect(indexKey(want.start)); string(stored.Body) != want.body {
+			t.Fatalf("index after %s holds %d bytes, want the %d-byte records", position(want.start), len(stored.Body), len(want.body))
+		}
+	}
+	if three.Rows != 2 || three.Fragmented != 1 {
+		t.Fatalf("the third index = %+v; want the inline row and the oversized row's manifest record", three)
+	}
+	for part := 0; part*fragmentBytes < len(largeRow); part++ {
+		if stored, _ := bucket.Inspect(partKey(large.cursor, part)); !bytes.Equal(stored.Body, largeRow[part*fragmentBytes:min((part+1)*fragmentBytes, len(largeRow))]) {
+			t.Fatalf("fragment %d does not hold its bytes of the row", part)
+		}
+	}
+	if witnesses, err := verifyAll(t, archive, indexKey(exact.cursor)); err != nil || len(witnesses) != 2 || witnesses[1].Form != auditexport.FormFragmented {
+		t.Fatalf("verify the third index: %v, error=%v", witnesses, err)
+	}
+	for _, f := range []fixture{first, exact, mid} {
+		if c := counts[f.cursor.AuditID]; c.opens != 1 || len(c.fills) != 1 || c.fills[0] != budget {
+			t.Fatalf("row %s: %d opens and fills of %v bytes; want one open and one fill of the %d-byte budget", position(f.cursor), c.opens, c.fills, budget)
+		}
+	}
+	c := counts[large.cursor.AuditID]
+	if c.opens != 1 || len(c.fills) < 2 || c.fills[0] != budget {
+		t.Fatalf("the oversized row: %d opens and fills of %v bytes; want one open, its first fill the %d-byte budget", c.opens, c.fills, budget)
+	}
+	for _, size := range c.fills[1:] {
+		if size > fragmentBytes {
+			t.Fatalf("the oversized row's later fills were %v bytes; want each at most one fragment", c.fills[1:])
+		}
+	}
 }
 
 func replaceAt(s string, at int, with string) string { return s[:at] + with + s[at+1:] }

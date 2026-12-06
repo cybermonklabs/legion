@@ -12,15 +12,17 @@
 // Archive writes and verifies the forms archive.go describes: batch indexes of at most
 // MaxIndexRows logical rows and MaxObjectSize bytes, each record an inline redacted projection
 // or a reference to a row manifest, and an oversized row's fragments and its bounded manifest. A
-// Batch streams each row's projection (audit.Projection) through one reusable MaxObjectSize
-// buffer: a row that only exceeds a nonempty batch's remaining space waits for the next batch,
-// and a row whose inline record exceeds an empty one is cut into audit.ProjectionFragmentBytes
-// fragments of the redacted bytes. Every create is create-only; after a collision or an
-// uncertain answer the writer reads the stored object and compares its actual bytes, and reuses
-// it only when they are the expected ones. The manifest is written after the row's last byte
-// and every fragment are confirmed, and a record refers to it only once the whole row reads
-// back verified. A crash before the manifest leaves only uncounted fragments, which a retry
-// verifies and reuses.
+// Batch fills each row's projection (a Window: audit.Projection, or the store's source over it,
+// one source operation per call) once into one reusable stage of the inline record budget, then
+// packs it into its reusable MaxObjectSize index: a row that only exceeds a nonempty batch's
+// remaining space stays staged for the next batch, and a row whose inline record exceeds the
+// budget is cut into audit.ProjectionFragmentBytes fragments of the redacted bytes, its staged
+// prefix first, never filled again to classify it. Every create is create-only; after a
+// collision or an uncertain answer the writer reads the stored object and compares its actual
+// bytes, and reuses it only when they are the expected ones. The manifest is written after the
+// row's last byte and every fragment are confirmed, and a record refers to it only once the whole
+// row reads back verified. A crash before the manifest leaves only uncounted fragments, which a
+// retry verifies and reuses.
 //
 // VerifyIndex reads actual bytes only: the index, then each selected inline row or manifest and
 // every fragment in order. It checks framing, counts, the complete cursor range, sizes, the
@@ -28,7 +30,9 @@
 // version) and the row's own identity, and reports a Witness only after all of them. Its
 // failures are ArchiveErrors whose Kind says incomplete, corrupt or foreign, or nothing decided.
 //
-// Nothing here opens a database. The exporter closes every source query and transaction before
-// it calls into this package, and commits a batch's end cursor only after Publish confirmed the
-// index.
+// Neither Archive nor Batch opens a database. The Exporter reads and advances export progress
+// through the store on the work pool, each discovery, range read, compare-and-set and lag sample a
+// short transaction of its own that ends before any storage call, and each row's Window ends its
+// source operation before it returns. It commits a batch's end cursor only after Publish confirmed
+// the index and, for another writer's index, the local rows of its range.
 package auditexport

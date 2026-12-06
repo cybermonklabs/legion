@@ -87,7 +87,7 @@ func (a *Archive) readIndex(ctx context.Context, key string, scratch []byte) (*s
 	if sha256.Sum256(body) != summary.SHA256 {
 		return nil, corrupt(key, "sha256")
 	}
-	summary.Bytes = len(body)
+	summary.Bytes, summary.Generation = len(body), object.Generation
 	if summary.Fragmented, err = scanIndex(key, summary, body, nil); err != nil {
 		return nil, err
 	}

@@ -380,7 +380,10 @@ func witnessOf(root audit.ProjectionRoot, version uint32, size int64, sum [32]by
 // commit, and only once the index is confirmed: created by this writer, or read back and fully
 // verified.
 type IndexSummary struct {
-	Key               string
+	Key string
+	// Generation is the stored object's Cloud Storage generation, which the compare-and-set
+	// records beside Key.
+	Generation        int64
 	Start, End        audit.Cursor
 	Rows, Fragmented  int
 	ProjectionVersion uint32

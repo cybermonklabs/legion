@@ -392,6 +392,11 @@ func main() {
 	// live policy, is registered on it once that first load has answered (LoadPolicy).
 	registry := metrics.New()
 	registerDatabasePools(registry, st.Pool, workPool)
+	// The audit export's two series on that registry, and with BROKER_AUDIT_EXPORT_BUCKET set the
+	// exporter itself, on the work pool and the signal's context (startAuditExport). Its row
+	// source, the store's per-row projection source, is the last argument: nil until that source
+	// is connected here, and a set bucket refuses the start meanwhile.
+	fatal(startAuditExport(ctx, cfg, registry, workPool, nil))
 	// The broker's two clients of the Dispatch at BROKER_PROJECT_ACCESS_URL, both nil when it is
 	// unset. Project access is read by the token exchange, every enrollment and secret request, an
 	// approval, a release and every airlock connection, so one cache of Dispatch's answers serves
@@ -1198,6 +1203,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", cfg.ProxyTestRenewalMargin != nil},
 		{"BROKER_JUDGE_TEST_SKIP_CHECKS", cfg.JudgeTestSkipChecks},
+		{config.AuditTestGCSURLSetting, cfg.AuditTestGCSURL != ""},
 	} {
 		if setting.set {
 			return fmt.Errorf("%s is for the broker's local stack alone and is set on a production start (BROKER_SECRETS_STORE=%s is no development store); take it out", setting.name, store.Name())
@@ -1970,13 +1976,19 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return runProfilesCheck(args[2:], stdout, stderr)
+	case auditExportCommand:
+		if len(args) < 2 || args[1] != auditExportVerifyCommand {
+			fmt.Fprintf(stderr, "broker: usage: broker %s\n", auditExportVerifyForm)
+			return exitArchiveUsage
+		}
+		return auditExportVerify(ctx, args[2:], os.Getenv, stdout, stderr)
 	case removedAirlockCheckCommand:
 		fmt.Fprintf(stderr, "broker: %s is removed: the airlock's rules are the kinds of the profiles file now; check that file with broker %s\n",
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, migrateCommand, auditGenerationRotateForm, profilesCheckForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, migrateCommand, auditGenerationRotateForm, auditExportVerifyName, profilesCheckForm)
 	return 2
 }
 

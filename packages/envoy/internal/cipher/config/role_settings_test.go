@@ -106,6 +106,8 @@ var settingRoles = map[string]settingRole{
 	"BROKER_JUDGE_TEST_SKIP_CHECKS":       givesNone("a test-only switch"),
 	"BROKER_RESULT_GRANT_TEST_SECONDS":    givesNone("a test-only lifetime"),
 	"BROKER_LEASE_TEST_SECONDS":           givesNone("a test-only lifetime"),
+	"BROKER_AUDIT_TEST_GCS_URL":           givesNone("a test-only URL"),
+	"BROKER_AUDIT_EXPORT_BUCKET":          givesNone("a storage bucket's name"),
 
 	"BROKER_SECRETS_KMS_KEY_ARN":    givesNone("a KMS key"),
 	"BROKER_SECRETS_KMS_KEY_NAME":   givesNone("a KMS key"),

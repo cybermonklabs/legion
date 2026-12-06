@@ -1,0 +1,478 @@
+package auditexport
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/cipher/audit"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+)
+
+const (
+	// ExportInterval is the pause between two of the exporter's rounds. Each round drains the
+	// work available when it runs through bounded batches; the first runs at start.
+	ExportInterval = 60 * time.Second
+	// LagSampleInterval is the pause between two lag samples; the first is taken at start.
+	LagSampleInterval = 30 * time.Second
+)
+
+// RowSource opens one selected audit row's projection under version, the row identity names:
+// its generation, its audit id and its at, which discovery read. Each Window call on what it
+// returns is one source operation: it selects that one immutable row by identity, fills as much of
+// the caller's buffer as the row has left, and closes every cursor, transaction and connection it
+// opened before it returns, so no database handle is open while the archive writes an object.
+// It refuses a version it has no codec for. The exporter opens a row once for each batch that
+// packs or fragments it and once for each recheck of a stored object's row, under the version the
+// batch or the stored object records.
+type RowSource func(identity audit.ProjectionIdentity, version uint32) (Window, error)
+
+// ExporterConfig is what an Exporter runs on.
+type ExporterConfig struct {
+	// Pool is the work pool (store.Store.WorkPool): every database read and compare-and-set of
+	// the export runs there, never on the request pool.
+	Pool *pgxpool.Pool
+	// Archive is the bucket the rows go to.
+	Archive *Archive
+	// Rows opens each selected row's source.
+	Rows RowSource
+	// Log receives a line for each round that left a generation unexported and each archive-only
+	// row range it preserved. It names keys, positions and codes, never row content.
+	Log *slog.Logger
+}
+
+// Exporter archives every committed audit row of one database once, generation by generation.
+//
+// A round lists the generations, sealed ones first, and drains each through bounded batches.
+// A batch starts from one short REPEATABLE READ discovery snapshot (store.DiscoverAuditExport):
+// the generation's state, its full committed cursor and at most MaxIndexRows candidate
+// identities after it, read in keyset subpages, the snapshot ended and its connection released
+// before anything else. Each candidate's projection, a Window its RowSource opens, is added to
+// one Batch until the batch is full: an ordinary row in one fill of the batch's reused stage, a
+// row that only overflows a nonempty index kept staged for the next batch and not filled again,
+// and a row above the inline bound cut from its staged prefix into its confirmed manifest. The
+// batch is published by conditional create, and the line it logs counts the discovery's keyset
+// reads and the batch's source fills. A created index, or a stored index of the same bytes read
+// back and verified, advances the generation's cursor from exactly the discovered one to its end
+// by a short READ COMMITTED compare-and-set (store.AdvanceAuditExport); a loser of that
+// compare-and-set rediscovers from the committed cursor. A stored index with other content (a
+// winner from the same start) is verified completely and then checked against a fresh snapshot
+// of the local rows its range claims (store.ReadAuditExportRange): every local row must appear in
+// it with the same projection under the object's recorded projection version, recomputed here. An
+// active generation's index may hold no other row; a sealed generation's may hold rows the
+// database no longer does, which are preserved and reported, never claimed as local. Only then
+// does the cursor advance to the winner's end.
+//
+// An unsupported projection version, a malformed or conflicting object, a local row an object
+// leaves out, and an active generation whose cursor is ahead of its database's transactions stop
+// that generation's progress, and only that generation's: the round goes on to the others, a
+// release is never held back, and the lag sample counts the stopped generation's backlog from its
+// last verified position. A storage or database failure ends that generation's round too; the
+// next round tries again. Nothing is kept on local disk; a row whose projection fails part way
+// advances nothing.
+//
+// An Exporter runs one round at a time.
+type Exporter struct {
+	pool    *pgxpool.Pool
+	archive *Archive
+	rows    RowSource
+	log     *slog.Logger
+
+	// round serializes rounds; it guards the fields below it, the reused batch and buffers.
+	round      sync.Mutex
+	batch      *Batch
+	candidates []store.AuditExportCandidate
+	witnesses  []Witness
+	scratch    []byte
+	// fills counts the source operations, Window calls, of the batch being built.
+	fills int
+
+	// mu guards what the lag sample reads beside a round, and the published lag.
+	mu sync.Mutex
+	// verified is the last position each generation's progress was verified at in this process:
+	// a cursor it committed, adopted or found everything before.
+	verified map[audit.SourceGeneration]audit.Cursor
+	// stopped holds, for each generation whose progress failed validation, the position the lag
+	// sample counts its backlog from: its last verified position.
+	stopped map[audit.SourceGeneration]audit.Cursor
+	lag     lagState
+}
+
+// lagState is the last lag sample: absent until one succeeded, then its value and when it was
+// read, and whether a sample has failed since.
+type lagState struct {
+	known   bool
+	value   float64
+	read    time.Time
+	failing bool
+}
+
+// NewExporter returns an exporter of the database Pool reaches into Archive.
+func NewExporter(cfg ExporterConfig) (*Exporter, error) {
+	if cfg.Pool == nil || cfg.Archive == nil || cfg.Rows == nil {
+		return nil, errors.New("audit exporter: a pool, an archive and a row source are required")
+	}
+	log := cfg.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Exporter{
+		pool: cfg.Pool, archive: cfg.Archive, rows: cfg.Rows, log: log,
+		verified: map[audit.SourceGeneration]audit.Cursor{}, stopped: map[audit.SourceGeneration]audit.Cursor{},
+	}, nil
+}
+
+// Run drains once at once, then once every ExportInterval, and samples the lag at once and every
+// LagSampleInterval on a goroutine of its own, until ctx ends. A round's failure is logged; the
+// next round runs as usual.
+func (e *Exporter) Run(ctx context.Context) {
+	sampled := make(chan struct{})
+	go func() {
+		defer close(sampled)
+		e.sampleEvery(ctx)
+	}()
+	defer func() { <-sampled }()
+	ticker := time.NewTicker(ExportInterval)
+	defer ticker.Stop()
+	for {
+		if err := e.Drain(ctx); err != nil && ctx.Err() == nil {
+			e.log.Warn("audit export: a round left work unexported", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (e *Exporter) sampleEvery(ctx context.Context) {
+	ticker := time.NewTicker(LagSampleInterval)
+	defer ticker.Stop()
+	for {
+		sample, cancel := context.WithTimeout(ctx, LagSampleInterval)
+		if err := e.SampleLag(sample); err != nil && ctx.Err() == nil {
+			e.log.Warn("audit export: the lag sample failed", "error", err)
+		}
+		cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// Drain is one round: every generation, sealed ones first, drained through bounded batches until
+// a discovery finds less than a full batch of work. It answers every generation's failure, joined;
+// a generation's failure stops no other.
+func (e *Exporter) Drain(ctx context.Context) error {
+	e.round.Lock()
+	defer e.round.Unlock()
+	generations, err := store.ListAuditExportGenerations(ctx, e.pool)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, generation := range generations {
+		if err := e.drainGeneration(ctx, generation); err != nil {
+			errs = append(errs, fmt.Errorf("audit generation %s: %w", generation, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// drainGeneration exports generation's available rows, one batch per discovery.
+func (e *Exporter) drainGeneration(ctx context.Context, generation audit.SourceGeneration) error {
+	for {
+		found, err := store.DiscoverAuditExport(ctx, e.pool, generation, MaxIndexRows, e.candidates)
+		e.candidates = found.Candidates[:0]
+		if errors.Is(err, store.ErrAuditExportCursorAhead) {
+			e.mu.Lock()
+			from, held := e.verified[generation]
+			if !held {
+				from = audit.GenerationStart(generation)
+			}
+			e.mu.Unlock()
+			return e.stop(generation, from, err)
+		}
+		if err != nil {
+			return err
+		}
+		if len(found.Candidates) == 0 {
+			e.confirm(found.Cursor)
+			return nil
+		}
+		more, err := e.exportBatch(ctx, found)
+		if err != nil {
+			if validationFailure(err) {
+				return e.stop(generation, found.Cursor, err)
+			}
+			return err
+		}
+		if !more {
+			return nil
+		}
+	}
+}
+
+// exportBatch builds, publishes and confirms one batch from found's candidates, and answers
+// whether the generation may hold more work than that batch took: it was full, it was another
+// exporter's, or the compare-and-set lost.
+func (e *Exporter) exportBatch(ctx context.Context, found store.AuditExportDiscovery) (bool, error) {
+	start := found.Cursor
+	if e.batch == nil {
+		batch, err := e.archive.NewBatch(audit.ProjectionVersion1, start)
+		if err != nil {
+			return false, err
+		}
+		e.batch = batch
+	} else if err := e.batch.Reset(start); err != nil {
+		return false, err
+	}
+	e.fills = 0
+	full := len(found.Candidates) == MaxIndexRows
+	for _, candidate := range found.Candidates {
+		added, err := e.batch.Add(ctx, Row{Cursor: candidate.Cursor, Open: e.opener(candidate)})
+		if err != nil {
+			return false, err
+		}
+		if !added {
+			full = true
+			break
+		}
+	}
+	e.witnesses = e.witnesses[:0]
+	summary, err := e.batch.Publish(ctx, func(w Witness) error {
+		e.witnesses = append(e.witnesses, w)
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if summary.Adopted {
+		if err := e.checkCoverage(ctx, summary); err != nil {
+			return false, err
+		}
+	}
+	won, err := store.AdvanceAuditExport(ctx, e.pool, start, summary.End, summary.Key, summary.Generation)
+	if err != nil {
+		return false, err
+	}
+	if !won {
+		// Another exporter moved the cursor first: the next discovery reads where it stands.
+		return true, nil
+	}
+	e.confirm(summary.End)
+	e.log.Info("audit export batch confirmed", "generation", start.Generation.String(), "index", summary.Key,
+		"start", start.Position(), "end", summary.End.Position(), "rows", summary.Rows, "fragmented", summary.Fragmented,
+		"adopted", summary.Adopted, "discovery_reads", found.Reads, "source_fills", e.fills)
+	return full || summary.Adopted, nil
+}
+
+// opener is a batch row's Open: the candidate's projection under the version the batch passes.
+func (e *Exporter) opener(candidate store.AuditExportCandidate) func(uint32) (Window, error) {
+	return func(version uint32) (Window, error) {
+		return e.open(candidate, version)
+	}
+}
+
+// open opens candidate's projection under version through the row source, counting each fill.
+func (e *Exporter) open(candidate store.AuditExportCandidate, version uint32) (Window, error) {
+	window, err := e.rows(identityOf(candidate), version)
+	if err != nil {
+		return nil, err
+	}
+	return countedWindow{inner: window, fills: &e.fills}, nil
+}
+
+// countedWindow counts each source operation of its window.
+type countedWindow struct {
+	inner Window
+	fills *int
+}
+
+func (w countedWindow) Window(ctx context.Context, dst []byte) (int, bool, error) {
+	*w.fills++
+	return w.inner.Window(ctx, dst)
+}
+
+// identityOf is the identity a candidate's projection states and its source selects it by.
+func identityOf(candidate store.AuditExportCandidate) audit.ProjectionIdentity {
+	return audit.ProjectionIdentity{SourceGeneration: candidate.Cursor.Generation, AuditID: candidate.Cursor.AuditID, At: candidate.At}
+}
+
+// checkCoverage checks an adopted index, whose rows Publish verified into e.witnesses, against
+// the local rows of its range read in a fresh snapshot, newer than the winner's: each must appear
+// in it, at the same at and with the same projection, its length and SHA-256 recomputed under the
+// index's recorded projection version. An active generation's index may hold no other row; a
+// sealed generation's rows the database does not hold are preserved and reported.
+func (e *Exporter) checkCoverage(ctx context.Context, summary IndexSummary) error {
+	local, err := store.ReadAuditExportRange(ctx, e.pool, summary.Start.Generation, summary.Start, summary.End, summary.Rows+1, e.candidates)
+	e.candidates = local.Candidates[:0]
+	if err != nil {
+		return err
+	}
+	sealed := local.Sealed
+	if len(local.Candidates) > summary.Rows {
+		return coverageError(summary.Key, coverageMissing)
+	}
+	archiveOnly := 0
+	next := 0
+	for _, row := range local.Candidates {
+		for next < len(e.witnesses) && e.witnesses[next].Cursor().Compare(row.Cursor) < 0 {
+			if !sealed {
+				return coverageError(summary.Key, coverageAbsent)
+			}
+			archiveOnly++
+			next++
+		}
+		if next == len(e.witnesses) || e.witnesses[next].Cursor() != row.Cursor {
+			return coverageError(summary.Key, coverageMissing)
+		}
+		witness := e.witnesses[next]
+		next++
+		if !witness.At.Equal(row.At) {
+			return coverageError(summary.Key, coverageConflict)
+		}
+		size, sum, err := e.digest(ctx, summary.ProjectionVersion, row)
+		if err != nil {
+			return err
+		}
+		if size != witness.Bytes || sum != witness.SHA256 {
+			return coverageError(summary.Key, coverageConflict)
+		}
+	}
+	if remaining := len(e.witnesses) - next; remaining > 0 {
+		if !sealed {
+			return coverageError(summary.Key, coverageAbsent)
+		}
+		archiveOnly += remaining
+	}
+	if archiveOnly > 0 {
+		e.log.Warn("audit export: a sealed generation's archive holds rows this database does not; they are kept in the archive and not claimed as local",
+			"generation", summary.Start.Generation.String(), "index", summary.Key, "archive_only_rows", archiveOnly,
+			"local_rows", len(local.Candidates), "start", summary.Start.Position(), "end", summary.End.Position())
+	}
+	return nil
+}
+
+// digest is the length and SHA-256 of row's projection under version, streamed through one
+// reused audit.ProjectionFragmentBytes buffer: one source operation for each 4 MiB of the row.
+func (e *Exporter) digest(ctx context.Context, version uint32, row store.AuditExportCandidate) (int64, [32]byte, error) {
+	var sum [32]byte
+	window, err := e.open(row, version)
+	if err != nil {
+		return 0, sum, err
+	}
+	if e.scratch == nil {
+		e.scratch = make([]byte, audit.ProjectionFragmentBytes)
+	}
+	hash := sha256.New()
+	var size int64
+	for {
+		n, done, err := window.Window(ctx, e.scratch)
+		if err != nil {
+			return 0, sum, err
+		}
+		if n < 0 || n > len(e.scratch) || n == 0 && !done {
+			return 0, sum, fmt.Errorf("audit row %s: projection window made no valid progress", row.Cursor.Position())
+		}
+		hash.Write(e.scratch[:n])
+		size += int64(n)
+		if done {
+			break
+		}
+	}
+	hash.Sum(sum[:0])
+	return size, sum, nil
+}
+
+// The ways an adopted index can fail to cover the local rows of its range: a local row it leaves
+// out, a row an active generation's database does not hold, and a row whose projection differs.
+const (
+	coverageMissing  = "coverage missing"
+	coverageAbsent   = "coverage absent"
+	coverageConflict = "coverage conflict"
+)
+
+// coverageError is one coverage failure of the index at key: incomplete for a missing local row,
+// foreign for a row the database does not hold, corrupt for a conflicting projection.
+func coverageError(key, code string) error {
+	kind := ErrCorrupt
+	switch code {
+	case coverageMissing:
+		kind = ErrIncomplete
+	case coverageAbsent:
+		kind = ErrForeign
+	}
+	return &ArchiveError{Kind: kind, Key: key, Code: code}
+}
+
+// validationFailure reports whether err is a verdict on stored archive content, which only a
+// change of that content could undo, rather than a failed storage or database call: an archive
+// object found incomplete, corrupt, foreign or of a projection version this binary has no codec
+// for.
+func validationFailure(err error) bool {
+	return errors.Is(err, ErrIncomplete) || errors.Is(err, ErrCorrupt) || errors.Is(err, ErrForeign) || errors.Is(err, ErrUnsupportedVersion)
+}
+
+// stop records that generation's progress failed validation, its backlog counted from from, and
+// answers err.
+func (e *Exporter) stop(generation audit.SourceGeneration, from audit.Cursor, err error) error {
+	e.mu.Lock()
+	e.stopped[generation] = from
+	e.mu.Unlock()
+	e.log.Warn("audit export: a generation's progress stopped", "generation", generation.String(), "verified", from.Position(), "error", err)
+	return err
+}
+
+// confirm records c as its generation's verified position, which clears a stop.
+func (e *Exporter) confirm(c audit.Cursor) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.verified[c.Generation] = c
+	delete(e.stopped, c.Generation)
+}
+
+// SampleLag takes one lag sample (store.SampleAuditExportLag), each stopped generation counted
+// from its last verified position, and publishes it. A failed sample publishes nothing new: the
+// gauge then reads the last successful value plus the time since it.
+func (e *Exporter) SampleLag(ctx context.Context) error {
+	e.mu.Lock()
+	from := make(map[audit.SourceGeneration]audit.Cursor, len(e.stopped))
+	for generation, c := range e.stopped {
+		from[generation] = c
+	}
+	e.mu.Unlock()
+	lag, err := store.SampleAuditExportLag(ctx, e.pool, from)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err != nil {
+		e.lag.failing = true
+		return err
+	}
+	e.lag = lagState{known: true, value: lag, read: time.Now()}
+	return nil
+}
+
+// Lag is cipher_audit_export_lag_seconds: absent until a sample succeeded, then the last
+// successful sample, or, once a later sample failed, that value plus the seconds since it was
+// read, which never falls without a successful sample.
+func (e *Exporter) Lag() (float64, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.lag.known {
+		return 0, false
+	}
+	if e.lag.failing {
+		return e.lag.value + time.Since(e.lag.read).Seconds(), true
+	}
+	return e.lag.value, true
+}

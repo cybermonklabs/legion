@@ -47,7 +47,7 @@ everything the broker depends on, and its generated configuration reference list
 with its default.
 
 `envoy-broker` with no argument serves.
-It takes six subcommands in place of serving; one of them, `envoy-broker versions`, is in the
+It takes seven subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
@@ -93,6 +93,38 @@ The command never chooses a UUID of its own.
 
 Every nonzero exit writes one line to standard error naming the reason.
 Keep the destination stopped after a nonzero exit.
+
+`envoy-broker audit-export verify --bucket <bucket> --index <batch-index-key> --row-id <audit-id>`
+verifies one batch index of the audit archive by its content, the way the exporter's own
+reconciliation does; `--all-rows` in place of `--row-id` verifies every record of the index.
+It reads the index, then each selected row's complete bytes, inline or its manifest and every
+fragment in order, and checks the index's key, metadata, digest and framing, each row's length,
+SHA-256 and JSON to its end under the recorded projection version, and the row's own identity
+against the index's and manifest's claims.
+It reads Cloud Storage with Application Default Credentials and makes GET requests alone, and it
+needs no database, migration, listener, model setting or sign-in credential.
+`BROKER_AUDIT_TEST_GCS_URL` points it at a stand-in instead, and only with a development store
+(`BROKER_SECRETS_STORE=memory`), as for a serving broker.
+Standard output holds one JSON line for each verified row,
+`{"source_generation","xact_id","audit_id","at","projection_version","bytes","sha256","form":"inline"|"fragmented"}`,
+then one last line: `PASS: <n> logical rows, <m> fragmented`, `FAIL: <reason>` or
+`UNKNOWN: <reason>`, the reason an object key and a fixed code.
+It never prints a row's content, caller text or a credential.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every selected row verified |
+| 1 | UNKNOWN: a storage, credential or read error, or a projection version this build has no codec for, decided nothing |
+| 2 | Usage error, or the stand-in under a production store; nothing was read, and standard output is empty |
+| 3 | Incomplete: a missing index, fragment or manifest, or a row id the index does not hold |
+| 4 | Corrupt: a digest, length, size-bound, framing or JSON failure |
+| 5 | Foreign: a reconstructed identity differs from the index's or manifest's claim |
+
+With `BROKER_AUDIT_EXPORT_BUCKET` set, the serving broker exports every committed audit row to
+that bucket once, at start and then every 60 seconds, on its work pool, and reports
+`cipher_audit_export_enabled 1` and `cipher_audit_export_lag_seconds`, the age in seconds of the
+oldest committed row not yet exported, on its metrics port; unset, it reports
+`cipher_audit_export_enabled 0`, no lag series, and makes no storage request.
 
 New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
 the 57 numbered files keep their ids, names and identities.
