@@ -70,7 +70,10 @@ func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[s
 	})
 }
 
-// StatementCounter counts every statement started on the pool it traces (Traced).
+// StatementCounter counts every statement started on the pool it traces (Traced): each statement
+// sent on its own, and each statement of a batch, all of a batch's when the batch is sent
+// (pgx.BatchTracer). A tracer that is a pgx.QueryTracer alone counts no statement of a batch,
+// such as the lock store.ExecLockWait takes and the statement_timeout statements around it.
 type StatementCounter struct{ count atomic.Int64 }
 
 func (c *StatementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -79,6 +82,18 @@ func (c *StatementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ p
 }
 
 func (c *StatementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TraceBatchStart counts each statement the batch holds, once.
+func (c *StatementCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch != nil {
+		c.count.Add(int64(len(data.Batch.QueuedQueries)))
+	}
+	return ctx
+}
+
+func (c *StatementCounter) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *StatementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // Count is how many statements c has counted.
 func (c *StatementCounter) Count() int64 {
