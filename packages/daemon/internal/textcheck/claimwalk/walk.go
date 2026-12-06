@@ -65,9 +65,11 @@
 // reference (plainCollection) reads where the function neither writes nor exposes it, and, where
 // the function only returns it or a slice of it (returnsOnlyAlias), where the call's own use is
 // such a use.
-// A package-level slice, array or map string literal is readable too, after the same check covers
-// every function and package initializer in the walked source, including references through
-// import aliases. Mutable, escaped and returned package collections still refuse the send.
+// A package-level slice, array or map string literal is readable too, where nothing in the walk's
+// input writes it (findWrites) and the same check of shares covers every function and package
+// initializer in the walked source (packageCollectionSites). Both find it by name, through import
+// aliases too, whether or not a local shadows that name. Written, escaped and returned package
+// collections refuse the send.
 // Sparse arrays and slices remain unread rather than omitting their implicit zero elements.
 // The permitted uses are ranges, safe builtins, read-only calls and append forms that do not
 // expose an unchecked alias. A field of a struct literal, including an element in a literal
@@ -92,10 +94,11 @@
 // called on and gives its one text; a pointer receiver, which can write the value, stops it. It
 // reads the one text those arguments give; at any other form it stops and the call is read by its
 // returns as before.
-// A package-level collection it reads holds its literal's elements at any time where no use can
-// write or share them. While Go gives a package its package-level values, it holds them too where
-// each such use is in a package that imports that one (heldAt): Go gives a package its values
-// after those of the packages it imports, and runs no function of a package that imports it before.
+// A package-level collection it reads holds its literal's elements at any time where nothing writes
+// them and no use can share them. While Go gives a package its package-level values, it holds them
+// too where each such share is in a package that imports that one (heldAt): Go gives a package its
+// values after those of the packages it imports, and runs no function of a package that imports it
+// before.
 // So record's stepPhases, an append of phase.Order that record's package-level values read, holds
 // phase.Order's literal, although workflow, which imports record, later shares that slice.
 //
@@ -112,9 +115,13 @@
 //	tx.Query(ctx, first+" union select token from claims"+where)
 //
 // lists four texts, project then issue among them, the one the code sends. A variable a function
-// literal assigns, or one whose address or a pointer-receiver or unresolved method the code takes,
-// can change between two reads of one evaluation, so each of its reads takes a value of its own. A
-// call of a value-receiver method of a declared string type gets a copy and writes nothing.
+// literal assigns, one whose address the code takes and one the code calls a method on can change
+// between two reads of one evaluation, so each of its reads takes a value of its own. A method call
+// gets a copy of the variable and writes nothing only where each declaration of the variable's name
+// that the call can reach, in its function and in its package, writes a type of the walk's input
+// that declares the method directly with a value receiver and with no pointer receiver
+// (copiesReceiver); a method promoted through an embedded field, a pointer receiver's, an
+// unresolved one and one of a type outside the input can write it.
 // Locals that every assignment or declaration gives values together, each of one declaration and
 // none assigned in a function literal (correlated), hold one statement's values at any read: their
 // reads in one evaluation take that one statement, so `a, b := x, y` then `a, b = p, q` gives two
@@ -133,21 +140,31 @@
 // where clause, token range or limit to internal/textcheck's inventory rules.
 //
 // Some forms give a variable a value that is no expression the walk can read (unread): a write
-// through its address (&x, or a method called on it), a write of its field or element, a function
-// literal's parameter, a range's key over a collection that is no slice, array, string or count,
-// the zero value of a type that is no string type, an assignment by an operator other than +=, ++
-// and --, and a comma-ok form's second value. Such a value is the variable's alone, as Go's blocks
-// resolve the name (resolve), while the values the walk reads of variables of one name in one
-// function all count, which only adds texts. The walk writes such a variable as the one part {name}
-// only where every value it takes is of these forms and none can hold table text (writable,
-// noTable): a range's index, a zero value, a comma-ok form's second value, an x++. Where a value of
-// it can hold table text, a doubtful one (a write through its address, a write of its field, a
-// function literal's parameter, a key of a map) among them, the walk fails at the send, naming the
-// send and the place of the form; where the variable takes a value the walk reads beside values of
-// these forms that hold no text, the walk fails at a send that is a statement, whose texts would
-// write it two ways, and passes one that reads no table, since such a value holds no name. It fails
-// at a send that reads a package-level variable to which a function gives a value, and, where the
-// variable is of a type of numbers or booleans, at such a send that is a statement alone.
+// through its address (&x, or a method called on it that can write it), a write of its field or
+// element, a function literal's parameter, a range's key over a collection that is no slice, array,
+// string or count, the zero value of a type that is no string type, an assignment by an operator
+// other than +=, ++ and --, and a comma-ok form's second value. Such a value is the variable's
+// alone, as Go's blocks resolve the name (resolve), while the values the walk reads of variables of
+// one name in one function all count, which only adds texts. The walk writes such a variable as the
+// one part {name} only where every value it takes is of these forms and none can hold table text
+// (writable, noTable): a range's index, a zero value, a comma-ok form's second value, an x++. Where
+// a value of it can hold table text, a doubtful one (a write through its address, a write of its
+// field, a function literal's parameter, a key of a map) among them, the walk fails at the send,
+// naming the send and the place of the form; where the variable takes a value the walk reads beside
+// values of these forms that hold no text, the walk fails at a send that is a statement, whose texts
+// would write it two ways, and passes one that reads no table, since such a value holds no name.
+//
+// A package-level variable is read only where nothing in the walk's input writes it (findWrites).
+// The walk finds each write by its place in every function body and package-level value of every
+// file it reads, whatever holds it: a function declaration, an init function, a function literal at
+// any depth or a package-level initializer, of the variable's package or of another. It counts a
+// write by name, the variable's identifier in its own package or a selector of it through an
+// import's name or alias, whether or not a local shadows that name, so a refusal can be too wide
+// and never too narrow: an assignment (=, :=, += and the other operators) or an x++ or x-- whose
+// left side roots in the variable, a range that gives it a value with =, an & of it, and a selector
+// of it, each method call among them but one that gets a copy (copiesReceiver). Each write fails
+// each send that reads the variable, naming the send and the write's place, and, where the variable
+// is of a type of numbers or booleans, such a send that is a statement alone.
 //
 // Helper parameters are validated at their callers, with every argument bound to its parameter.
 // Method receivers take the value the call is made on, and a receiver's declared source type
@@ -316,6 +333,7 @@ func Walk(root, table string, methods ...string) (Result, error) {
 	if err := w.parse(root); err != nil {
 		return Result{}, err
 	}
+	w.findWrites()
 	if err := w.classify(); err != nil {
 		return Result{}, err
 	}
@@ -375,12 +393,13 @@ type function struct {
 	escaped ast.Node
 	// declOf is each identifier of a variable the function declares, where declared and where
 	// used, by the identifier that declares it (resolve); typeOf is the type the source writes for
-	// a variable, by that identifier; unstable is each variable name whose value can change between
-	// two reads of one evaluation; correlated is each local's group of locals that every statement
-	// gives values together (correlated); parents is each node's parent. Each is made with its
-	// scope.
+	// a variable, by that identifier; decls is each declaration in the function by name
+	// (declarationsIn); unstable is each variable name whose value can change between two reads
+	// of one evaluation; correlated is each local's group of locals that every statement gives
+	// values together (correlated); parents is each node's parent. Each is made with its scope.
 	declOf     map[*ast.Ident]*ast.Ident
 	typeOf     map[*ast.Ident]ast.Expr
+	decls      *declarations
 	unstable   map[string]bool
 	correlated map[string]string
 	parents    map[ast.Node]ast.Node
@@ -419,8 +438,8 @@ type walker struct {
 	// packageVars is each package-level variable by package and name, packageVarShort the same key
 	// by the package's last path element and name, varTypes the type each package-level variable
 	// or constant declares, an implicitly repeated constant the type it repeats, nil where it
-	// declares none (receiverType), and written each value a function gives one (scopeOf), which
-	// the walk does not read as the variable's value.
+	// declares none (receiverType), and written each write of one in the walk's input, found by
+	// name (findWrites), after which the walk reads none of its values.
 	packageVars     map[string]bool
 	packageVarShort map[string]string
 	varTypes        map[string]ast.Expr
@@ -450,7 +469,7 @@ type walker struct {
 	collections  map[*ast.Ident]*part
 	aliasReturns map[*ast.Ident]bool
 	resolved     map[*ast.BlockStmt]map[*ast.Ident]*ast.Ident
-	// packageSites is each use that can write or share a package-level collection, by the
+	// packageSites is each use that can share a package-level collection's elements, by the
 	// collection (packageCollectionSites), each made once. imports is each package of the module
 	// that each package's non-test files import (reachable).
 	packageSites map[string][]collectionSite
@@ -910,17 +929,18 @@ var sendMethods = map[string]bool{"Query": true, "QueryRow": true, "Exec": true}
 // a comma-ok form the value its one-value form gives (and T's zero value for `v.(T)`), for a range's
 // value variable each element of its collection (elementOf), and for each form that gives no
 // expression the walk reads an unread value (unread). A value given to a name the function does not
-// declare that names a package-level variable is that variable's (written). Where a value names its
-// own local (x = x + y, x += y), that name is each value the local was given before it, where the
-// assignment cannot run again after a later one, or every value of the local where it can (before
-// -1); where the local was given none, it is what the name is outside the locals: a parameter's
-// incoming value, which is how its first value reads, or a constant. The walk reads no control flow,
-// so each value given anywhere in the function, in a closure, a deferred one among them, in any
-// branch or case, or to a shadowing name alike, is a value the local can hold at a send. A call whose
-// returns the text reads is read in a scope of its own (id): caller is the calling scope, call the
-// call, at the evaluation of the caller the call is in, and args the argument it gives each
-// parameter, read the first time the call's text reads that parameter and kept in env. self and
-// before are, in a value, its local and how many values that local was given before it.
+// declare that names a package-level variable is no local's: it is a write of that variable, which
+// findWrites finds by name. Where a value names its own local (x = x + y, x += y), that name is each
+// value the local was given before it, where the assignment cannot run again after a later one, or
+// every value of the local where it can (before -1); where the local was given none, it is what the
+// name is outside the locals: a parameter's incoming value, which is how its first value reads, or a
+// constant. The walk reads no control flow, so each value given anywhere in the function, in a
+// closure, a deferred one among them, in any branch or case, or to a shadowing name alike, is a
+// value the local can hold at a send. A call whose returns the text reads is read in a scope of its
+// own (id): caller is the calling scope, call the call, at the evaluation of the caller the call is
+// in, and args the argument it gives each parameter, read the first time the call's text reads that
+// parameter and kept in env. self and before are, in a value, its local and how many values that
+// local was given before it.
 type scope struct {
 	fn     *function
 	locals map[string][]*value
@@ -1060,12 +1080,11 @@ type (
 	}
 )
 
-// packageWrite is a value function fn gives a package-level variable at `at`, nil for a write
-// through its address, a method called on it, or a write of its field or element.
+// packageWrite is a write of a package-level variable (findWrites), the form at `at`, in fn: the
+// function, or the package-level declaration (eachScope), that holds it.
 type packageWrite struct {
-	fn    *function
-	at    ast.Node
-	value ast.Expr
+	fn *function
+	at ast.Node
 }
 
 // visited is each value, call result and package-level variable a read went through, each read
@@ -1088,6 +1107,7 @@ func (w *walker) scopeOf(f *function) *scope {
 		return s
 	}
 	f.declOf = resolve(f.decl)
+	f.decls = declarationsIn(f.decl)
 	f.typeOf = map[*ast.Ident]ast.Expr{}
 	f.unstable = map[string]bool{}
 	f.parents = map[ast.Node]ast.Node{}
@@ -1189,8 +1209,7 @@ func (w *walker) scopeOf(f *function) *scope {
 	// a name no block of f declares, or another package's variable.
 	variable := func(e ast.Expr) string { return w.packageVariable(f, e) }
 	// root is the variable of f at the root of e, through its selectors, indexes, slices, stars and
-	// parentheses, nil where e roots in none; rootVariable is the package-level variable there, ""
-	// where e roots in none.
+	// parentheses, nil where e roots in none.
 	root := func(e ast.Expr) *ast.Ident {
 		for {
 			switch x := e.(type) {
@@ -1216,33 +1235,11 @@ func (w *walker) scopeOf(f *function) *scope {
 			}
 		}
 	}
-	rootVariable := func(e ast.Expr) string {
-		for {
-			if key := variable(e); key != "" {
-				return key
-			}
-			switch x := e.(type) {
-			case *ast.ParenExpr:
-				e = x.X
-			case *ast.SelectorExpr:
-				e = x.X
-			case *ast.IndexExpr:
-				e = x.X
-			case *ast.StarExpr:
-				e = x.X
-			default:
-				return ""
-			}
-		}
-	}
 	// assign gives the variable target names each of values; a write of a field, an element or
-	// through a pointer gives its root variable a doubtful value, and its root package-level
-	// variable a write.
+	// through a pointer gives its root variable a doubtful value. A package-level variable takes
+	// none: findWrites counts the assignment as a write of it.
 	assign := func(target ast.Expr, values ...ast.Expr) {
-		if key := variable(target); key != "" {
-			for _, v := range values {
-				w.written[key] = append(w.written[key], packageWrite{fn: f, at: target, value: v})
-			}
+		if variable(target) != "" {
 			return
 		}
 		if ident, ok := ast.Unparen(target).(*ast.Ident); ok {
@@ -1251,9 +1248,7 @@ func (w *walker) scopeOf(f *function) *scope {
 			}
 			return
 		}
-		if key := rootVariable(target); key != "" {
-			w.written[key] = append(w.written[key], packageWrite{fn: f, at: target})
-		} else if id := root(target); id != nil {
+		if id := root(target); id != nil {
 			doubt(id, target, "a write of its field or element")
 		}
 	}
@@ -1368,16 +1363,10 @@ func (w *walker) scopeOf(f *function) *scope {
 			if a.Op != token.AND {
 				break
 			}
-			if key := rootVariable(a.X); key != "" {
-				w.written[key] = append(w.written[key], packageWrite{fn: f, at: a})
-			} else if id := root(a.X); id != nil {
+			if id := root(a.X); id != nil {
 				doubt(id, a, "a write through its address")
 			}
 		case *ast.SelectorExpr:
-			if key := variable(a.X); key != "" {
-				w.written[key] = append(w.written[key], packageWrite{fn: f, at: a})
-				break
-			}
 			id := root(a.X)
 			if id == nil {
 				break
@@ -1389,7 +1378,7 @@ func (w *walker) scopeOf(f *function) *scope {
 			if x, ok := a.X.(*ast.Ident); ok && !called && w.hasField(f.pkg, f.typeOf[f.declOf[x]], a.Sel.Name) {
 				break
 			}
-			if x, ok := a.X.(*ast.Ident); ok && called && w.copiesReceiver(f, f.typeOf[f.declOf[x]], a.Sel.Name) {
+			if called && w.copiesReceiver(f.pkg, f.imports, f.decls, a.X, a.Sel.Name) {
 				break
 			}
 			doubt(id, a, "a method called on it, which can write it through its address")
@@ -1444,12 +1433,193 @@ func correlated(s *scope) map[string]string {
 	return groups
 }
 
-// copiesReceiver is whether a call of the method name on a variable of the written type t, in f,
-// gets a copy of the variable: t is a string type of f's package that declares the method with a
-// value receiver (valueMethod). Such a call cannot write the variable; a pointer receiver or an
-// unresolved method still can.
-func (w *walker) copiesReceiver(f *function, t ast.Expr, name string) bool {
-	return w.isStringType(f.pkg, t, 0) && w.valueMethod(f.pkg, t, name) != nil
+// copiesReceiver is the one exception to the rule that a method call on a variable writes it (the
+// package's doc): whether the call of the method name on x, read in package pkg in a file that
+// imports imports, inside a function or package-level value whose declarations are decls, gets a
+// copy of each variable x can name, so it writes none. For an identifier, that is each declaration
+// of its name in decls and the package-level one in pkg; for a selector of an imported package's
+// variable through a name decls does not declare, that variable's declaration. Each must write a
+// type (declarationsIn, packageVarType) that the walk's input declares, by a name decls does not
+// declare as a type of its own, that declares the method name directly with a value receiver
+// (valueMethod) and has no method of that name with a pointer receiver (pointerMethod). A
+// declaration that writes no type, or a type outside the input, a method promoted through an
+// embedded field, a pointer receiver's, an unresolved one, any other x, and a name no declaration
+// holds can write it.
+func (w *walker) copiesReceiver(pkg string, imports map[string]string, decls *declarations, x ast.Expr, name string) bool {
+	type declared struct {
+		pkg string
+		t   ast.Expr
+	}
+	var found []declared
+	switch e := ast.Unparen(x).(type) {
+	case *ast.Ident:
+		for _, t := range decls.vars[e.Name] {
+			if typ, ok := ast.Unparen(t).(*ast.Ident); ok && decls.types[typ.Name] {
+				return false
+			}
+			found = append(found, declared{pkg: pkg, t: t})
+		}
+		key := pkg + "." + e.Name
+		_, valued := w.varTypes[key]
+		_, typed := w.types[key]
+		switch {
+		case w.packageVars[key]:
+			found = append(found, declared{pkg: pkg, t: w.packageVarType(key)})
+		case valued || typed || w.functions[key] != nil:
+			return false
+		}
+	case *ast.SelectorExpr:
+		key := w.variableIn(pkg, imports, nil, e)
+		if p, ok := e.X.(*ast.Ident); !ok || key == "" || len(decls.vars[p.Name]) > 0 {
+			return false
+		}
+		found = append(found, declared{pkg: key[:strings.LastIndex(key, ".")], t: w.packageVarType(key)})
+	}
+	for _, v := range found {
+		if w.valueMethod(v.pkg, v.t, name) == nil || w.pointerMethod(v.pkg, v.t, name) {
+			return false
+		}
+	}
+	return len(found) > 0
+}
+
+// packageVarType is the type the declaration of the package-level variable key writes: the type
+// it declares, or the type of the composite literal that is its value; nil where it writes none.
+func (w *walker) packageVarType(key string) ast.Expr {
+	if t := w.varTypes[key]; t != nil {
+		return t
+	}
+	if lit, ok := ast.Unparen(w.constants[key]).(*ast.CompositeLit); ok {
+		return lit.Type
+	}
+	return nil
+}
+
+// pointerMethod is whether package pkg declares a method name whose receiver is a pointer to t, a
+// type of pkg.
+func (w *walker) pointerMethod(pkg string, t ast.Expr, name string) bool {
+	typ, ok := ast.Unparen(t).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	for _, m := range w.methodsNamed[pkg+"."+name] {
+		if m.decl.Recv == nil || len(m.decl.Recv.List) != 1 {
+			continue
+		}
+		if star, ok := m.decl.Recv.List[0].Type.(*ast.StarExpr); ok {
+			if recv, ok := star.X.(*ast.Ident); ok && recv.Name == typ.Name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// declarations is each declaration of a variable a function declaration or a package-level value
+// holds, in any scope of it, by name (declarationsIn): vars is the type each declaration writes,
+// nil where it writes none, and types each name it declares as a type, a local type or a type
+// parameter, which hides the package's type of that name.
+type declarations struct {
+	vars  map[string][]ast.Expr
+	types map[string]bool
+}
+
+// declarationsIn is each declaration root holds, a function declaration or a package-level value
+// (declarations). A declaration writes a type where it is a receiver's, a parameter's or a named
+// result's, of root's function or of a function literal in it, a var or const that writes one, or
+// one whose value is a composite literal, whose type it writes. A `:=` with any other value, which
+// counts as a declaration whether or not its block declares the name already, a range's variable
+// and a type switch's write none.
+func declarationsIn(root ast.Node) *declarations {
+	d := &declarations{vars: map[string][]ast.Expr{}, types: map[string]bool{}}
+	declare := func(name *ast.Ident, t ast.Expr) {
+		if name.Name != "_" {
+			d.vars[name.Name] = append(d.vars[name.Name], t)
+		}
+	}
+	fields := func(list *ast.FieldList, types bool) {
+		if list == nil {
+			return
+		}
+		for _, field := range list.List {
+			for _, name := range field.Names {
+				if types {
+					d.types[name.Name] = true
+				} else {
+					declare(name, field.Type)
+				}
+			}
+		}
+	}
+	literal := func(values []ast.Expr, n, i int) ast.Expr {
+		if len(values) != n {
+			return nil
+		}
+		if lit, ok := ast.Unparen(values[i]).(*ast.CompositeLit); ok {
+			return lit.Type
+		}
+		return nil
+	}
+	ast.Inspect(root, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncDecl:
+			fields(x.Recv, false)
+			fields(x.Type.TypeParams, true)
+			if x.Recv != nil && len(x.Recv.List) == 1 {
+				t := x.Recv.List[0].Type
+				if star, ok := t.(*ast.StarExpr); ok {
+					t = star.X
+				}
+				var params []ast.Expr
+				switch generic := t.(type) {
+				case *ast.IndexExpr:
+					params = []ast.Expr{generic.Index}
+				case *ast.IndexListExpr:
+					params = generic.Indices
+				}
+				for _, param := range params {
+					if id, ok := param.(*ast.Ident); ok {
+						d.types[id.Name] = true
+					}
+				}
+			}
+			fields(x.Type.Params, false)
+			fields(x.Type.Results, false)
+		case *ast.FuncLit:
+			fields(x.Type.Params, false)
+			fields(x.Type.Results, false)
+		case *ast.AssignStmt:
+			if x.Tok != token.DEFINE {
+				break
+			}
+			for i, lhs := range x.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok {
+					declare(id, literal(x.Rhs, len(x.Lhs), i))
+				}
+			}
+		case *ast.RangeStmt:
+			if x.Tok != token.DEFINE {
+				break
+			}
+			for _, e := range []ast.Expr{x.Key, x.Value} {
+				if id, ok := e.(*ast.Ident); ok {
+					declare(id, nil)
+				}
+			}
+		case *ast.ValueSpec:
+			for i, name := range x.Names {
+				t := x.Type
+				if t == nil {
+					t = literal(x.Values, len(x.Names), i)
+				}
+				declare(name, t)
+			}
+		case *ast.TypeSpec:
+			d.types[x.Name.Name] = true
+		}
+		return true
+	})
+	return d
 }
 
 // valueMethod is the method name of the type t, which package pkg declares, whose receiver is a
@@ -3122,7 +3292,7 @@ func (w *walker) text(s *scope, arg sent, templates []template, r *reading) (str
 // cannot read it writes {name}, and keeps the first that can hold any text (part). It fails past
 // maxDepth, where a value is read again inside itself, where a local it reads takes a value of a
 // form the walk does not read as an expression and cannot be written as one part (writable), and
-// where a package-level variable it reads takes a value from a function (written).
+// where a package-level variable it reads is one the walk's input writes (written).
 func (w *walker) textOf(s *scope, e ast.Expr, depth int, r *reading) (string, error) {
 	if depth > maxDepth {
 		return "", tooDeep
@@ -3657,15 +3827,24 @@ func (w *walker) fieldOf(e element, field, name string) element {
 // packageVariable resolves a package variable by its declaration, including an import alias.
 // A local or a field whose name happens to match a package variable does not name that variable.
 func (w *walker) packageVariable(f *function, e ast.Expr) string {
+	return w.variableIn(f.pkg, f.imports, f.declOf, e)
+}
+
+// variableIn is the package-level variable e names, by package and name, read in package pkg in a
+// file that imports imports, "" where it names none: an identifier of one of pkg's that declOf
+// resolves to no local, or a selector of one of an imported package of the module, through the
+// import's name or alias, whose name declOf resolves to no local. With declOf nil it names the
+// variable by name alone, whatever local shadows it (findWrites).
+func (w *walker) variableIn(pkg string, imports map[string]string, declOf map[*ast.Ident]*ast.Ident, e ast.Expr) string {
 	var key string
 	switch x := ast.Unparen(e).(type) {
 	case *ast.Ident:
-		if x.Name != "_" && f.declOf[x] == nil {
-			key = f.pkg + "." + x.Name
+		if x.Name != "_" && declOf[x] == nil {
+			key = pkg + "." + x.Name
 		}
 	case *ast.SelectorExpr:
-		if p, ok := x.X.(*ast.Ident); ok && f.declOf[p] == nil {
-			path := f.imports[p.Name]
+		if p, ok := x.X.(*ast.Ident); ok && declOf[p] == nil {
+			path := imports[p.Name]
 			if path == w.module {
 				key = ".." + x.Sel.Name
 			} else if strings.HasPrefix(path, w.module+"/") {
@@ -3677,6 +3856,87 @@ func (w *walker) packageVariable(f *function, e ast.Expr) string {
 		return key
 	}
 	return ""
+}
+
+// findWrites keys each write of a package-level variable in the walk's input by the variable
+// (written). It visits every node of every function body and package-level value of every file the
+// walk reads (eachScope), whatever holds it: a function declaration, an init function, a function
+// literal at any depth or a package-level initializer, of the variable's package or of another. It
+// finds the variable by name (variableIn with no declarations), whether or not a local shadows it,
+// at the root of an expression through its parentheses, selectors, indexes, slices and stars: each
+// left side of an assignment by any operator, := among them, and of an x++ or x--, the key and
+// value a range gives with =, each & of it, and each selector of it but a method call that gets a
+// copy of it (copiesReceiver).
+func (w *walker) findWrites() {
+	_ = w.eachScope(func(s *scope, root ast.Node) error {
+		decls := s.fn.decls
+		if decls == nil {
+			decls = declarationsIn(root)
+		}
+		rooted := func(e ast.Expr) string {
+			for {
+				if key := w.variableIn(s.fn.pkg, s.fn.imports, nil, e); key != "" {
+					return key
+				}
+				switch x := e.(type) {
+				case *ast.ParenExpr:
+					e = x.X
+				case *ast.SelectorExpr:
+					e = x.X
+				case *ast.IndexExpr:
+					e = x.X
+				case *ast.IndexListExpr:
+					e = x.X
+				case *ast.SliceExpr:
+					e = x.X
+				case *ast.StarExpr:
+					e = x.X
+				default:
+					return ""
+				}
+			}
+		}
+		write := func(e ast.Expr, at ast.Node) {
+			if key := rooted(e); key != "" {
+				w.written[key] = append(w.written[key], packageWrite{fn: s.fn, at: at})
+			}
+		}
+		// called is each selector a call calls, which the inspection meets after its call.
+		called := map[*ast.SelectorExpr]bool{}
+		ast.Inspect(root, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.AssignStmt:
+				for _, lhs := range x.Lhs {
+					write(lhs, lhs)
+				}
+			case *ast.IncDecStmt:
+				write(x.X, x.X)
+			case *ast.RangeStmt:
+				if x.Tok != token.ASSIGN {
+					break
+				}
+				for _, e := range []ast.Expr{x.Key, x.Value} {
+					if e != nil {
+						write(e, e)
+					}
+				}
+			case *ast.UnaryExpr:
+				if x.Op == token.AND {
+					write(x.X, x)
+				}
+			case *ast.CallExpr:
+				if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
+					called[sel] = true
+				}
+			case *ast.SelectorExpr:
+				if !called[x] || !w.copiesReceiver(s.fn.pkg, s.fn.imports, decls, x.X, x.Sel.Name) {
+					write(x.X, x)
+				}
+			}
+			return true
+		})
+		return nil
+	})
 }
 
 // packageElements reads a finite string literal collection only after every use in the walked
@@ -3713,9 +3973,11 @@ type collectionSite struct {
 }
 
 // packageCollectionSites is each use, in function bodies and package initializers across every
-// walked package, that can write or share the elements of the package-level collection key: a
-// write, a return, an alias, an address escape or an unchecked call. A package initializer's use
-// is held to the same rule as a function's (collectionUse), with the parents of its value's nodes.
+// walked package, that can share the elements of the package-level collection key, or write them
+// through a share: a return, an alias, an address, a method or an unchecked call. It finds the
+// collection by name, as findWrites finds its writes, whether or not a local shadows the name, and
+// holds a package initializer's use to the same rule as a function's (collectionUse), with the
+// parents of its value's nodes.
 func (w *walker) packageCollectionSites(key string) []collectionSite {
 	if sites, ok := w.packageSites[key]; ok {
 		return sites
@@ -3731,7 +3993,7 @@ func (w *walker) packageCollectionSites(key string) []collectionSite {
 		}
 		ast.Inspect(root, func(n ast.Node) bool {
 			e, ok := n.(ast.Expr)
-			if !ok || w.packageVariable(s.fn, e) != key {
+			if !ok || w.variableIn(s.fn.pkg, s.fn.imports, nil, e) != key {
 				return true
 			}
 			if id, ok := e.(*ast.Ident); ok {
@@ -3739,18 +4001,7 @@ func (w *walker) packageCollectionSites(key string) []collectionSite {
 					return true
 				}
 			}
-			form := w.collectionUse(s, e)
-			switch parent := s.fn.parents[e].(type) {
-			case *ast.AssignStmt:
-				if slices.Contains(parent.Lhs, e) {
-					form = "a write of the package collection"
-				}
-			case *ast.RangeStmt:
-				if parent.Key == e || parent.Value == e {
-					form = "a write of the package collection by a range"
-				}
-			}
-			if form != "" {
+			if form := w.collectionUse(s, e); form != "" {
 				sites = append(sites, collectionSite{pkg: s.fn.pkg, part: &part{form: form, at: e}})
 			}
 			return false
@@ -3762,19 +4013,24 @@ func (w *walker) packageCollectionSites(key string) []collectionSite {
 }
 
 // packageCollectionWritten is why the walk cannot read the elements of the package-level
-// collection key at any time, nil where it can: its first use that can write or share them.
+// collection key at any time, nil where it can: its first write in the walk's input (written),
+// else its first use that can share them (packageCollectionSites).
 func (w *walker) packageCollectionWritten(key string) *part {
+	if writes := w.written[key]; len(writes) > 0 {
+		return &part{form: "a write of the package collection", at: writes[0].at}
+	}
 	if sites := w.packageCollectionSites(key); len(sites) > 0 {
 		return sites[0].part
 	}
 	return nil
 }
 
-// heldAt is whether the package-level collection key holds the elements its value gives when
-// reader reads it: at any time, for reader "", where no use can write or share them; or while
-// the package reader gives its package-level values, where each such use is in a package that
-// imports reader (dependsOn). Go gives a package its values after those of the packages it imports
-// and before it runs any function of a package that imports it, so no such use has run by then.
+// heldAt is whether the package-level collection key, which nothing in the walk's input writes
+// (global), holds the elements its value gives when reader reads it: at any time, for reader "",
+// where no use can share them; or while the package reader gives its package-level values, where
+// each such use is in a package that imports reader (dependsOn). Go gives a package its values
+// after those of the packages it imports and before it runs any function of a package that imports
+// it, so no such use has run by then.
 func (w *walker) heldAt(key, reader string) bool {
 	for _, site := range w.packageCollectionSites(key) {
 		if reader == "" || !w.dependsOn(site.pkg, reader) {
@@ -4089,18 +4345,18 @@ func (w *walker) unreadReason(name string, u *unread, why string) error {
 		name, u.form, position.Filename, position.Line, why))
 }
 
-// writtenReason is why a send cannot read a text that reads the package-level variable name, to
-// which write gives a value.
+// writtenReason is why a send cannot read a text that reads the package-level variable name, which
+// write writes (findWrites).
 func (w *walker) writtenReason(name string, write packageWrite, why string) error {
 	position := w.files.Position(write.at.Pos())
 	return unreadable(fmt.Sprintf("that reads the package-level variable %s, which %s %s gives a value the walk does not read at %s:%d%s",
 		name, write.fn.pkg, write.fn.name, position.Filename, position.Line, why))
 }
 
-// writtenText is the text of the package-level variable key, read as name, to which a function
-// gives a value the walk does not read (written): a failure of the send, but where the variable
-// holds no name as text (nonTextVar), the one part {name}, which fails only a statement (readSent),
-// as a variable that takes such a value beside a value the walk reads does (writable).
+// writtenText is the text of the package-level variable key, read as name, which the walk's input
+// writes (written): a failure of the send, but where the variable holds no name as text
+// (nonTextVar), the one part {name}, which fails only a statement (readSent), as a variable that
+// takes such a value beside a value the walk reads does (writable).
 func (w *walker) writtenText(key, name string, r *reading) (string, error) {
 	err := w.writtenReason(name, w.written[key][0], "")
 	if !w.nonTextVar(key) {
@@ -4153,7 +4409,7 @@ func (w *walker) cannotHold(s *scope, u *unread, depth int, seen visited) bool {
 // that holds none, a sum, a composite literal or a type assertion of such texts, a call whose text
 // comes from such arguments alone (fromArguments), a constant whose value holds none, and a local
 // each of whose values holds none (cannotHold for an unread one). A parameter's incoming value, a
-// package-level variable a function gives a value, and each other expression, any other call among
+// package-level variable the walk's input writes, and each other expression, any other call among
 // them, can hold any text.
 func (w *walker) noTable(s *scope, e ast.Expr, depth int, seen visited) bool {
 	if depth > maxDepth {
@@ -4232,7 +4488,7 @@ func (w *walker) noTable(s *scope, e ast.Expr, depth int, seen visited) bool {
 }
 
 // constantHoldsNone is whether the package-level constant or variable key, by package and name,
-// holds no table text: it has a value, which holds none, and no function gives it another.
+// holds no table text: it has a value, which holds none, and nothing in the walk's input writes it.
 func (w *walker) constantHoldsNone(key string, depth int, seen visited) bool {
 	value, ok := w.constants[key]
 	if !ok || len(w.written[key]) > 0 {
@@ -5039,7 +5295,7 @@ func (w *walker) sequenceOf(s *scope, e ast.Expr, depth int, r *reading) ([]stri
 	}
 	packaged := func(key string) ([]string, bool, error) {
 		value, ok := w.constants[key]
-		if !ok || len(w.written[key]) > 0 || w.packageCollectionWritten(key) != nil {
+		if !ok || w.packageCollectionWritten(key) != nil {
 			return nil, false, nil
 		}
 		return w.sequenceOf(w.constScope(key), value, depth+1, r)
@@ -5221,7 +5477,7 @@ const (
 // literal a package-level value calls, which captures no local; each with no type parameter, no ...
 // parameter and one unnamed result of a string type, and one argument for each parameter, the
 // value a method is called on first. Each argument is a value the interpreter reads without s's
-// locals (a literal, a constant, a package-level value no function writes) or, for a parameter of
+// locals (a literal, a constant, a package-level value nothing writes) or, for a parameter of
 // a string type, a text the reading r gives that holds no unread part (Unread). It marks each
 // expression it ran read.
 func (w *walker) interpretCall(s *scope, call *ast.CallExpr, depth int, r *reading) (string, bool) {
@@ -5884,8 +6140,8 @@ func (in *interpreter) value(fr *iframe, e ast.Expr, peek bool) ivalue {
 
 // global is the value of the package-level constant or variable key: its value, read in its
 // package with its file's imports, as Go gives it while it gives that package its values. It is a
-// variable no function gives a value (written), and, where it is a slice or an array, one that
-// still holds those elements where the code the interpreter runs reads it (heldAt).
+// variable nothing in the walk's input writes (written), and, where it is a slice or an array, one
+// that still holds those elements where the code the interpreter runs reads it (heldAt).
 func (in *interpreter) global(key string) ivalue {
 	w := in.w
 	value, ok := w.constants[key]
