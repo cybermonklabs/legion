@@ -1502,9 +1502,10 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // GitHub after a request written after the claim was taken, and anything that read brought that
 // changed the record moved its Generation and took the claim away. The holder writes its request
 // once and holds the claim while it waits, so a slow answer is never left below a newer request
-// of the same claim. Generation, not the snapshot, carries the claim: rearm moves it at each change
-// while the claim is held, and it never comes back, so a record whose statuses change and return
-// to what they were is refused, though it hashes as it did.
+// of the same claim. Generation, not the snapshot, carries the claim: rearm moves it at the first
+// record change while a claim of that generation is held, not at later changes after that claim
+// was invalidated. It never comes back, so a record whose statuses change and return to what they
+// were is refused, though it hashes as it did.
 // A request also needs the claim live at now, with more than claimMargin of its life left
 // (claimLive), so an answer for a claim that has run out authorizes nothing whether or not a
 // replica has reclaimed it yet.

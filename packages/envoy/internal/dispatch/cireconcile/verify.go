@@ -116,11 +116,10 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // A limit in force on the App's budget ends the pass with the requests it has not reached left in
 // place; a limit on one installation's budget costs that installation's heads alone. A head the
 // loop cannot answer is read again after verifyRetryAfter, a wait that doubles at each failed
-// answer up to verifyRetryMax, whether or not a request of the episode is written again
-// meanwhile; a new settlement episode of the head is read at once. The loop gives a request up
-// only for a failure no later read mends (permanentVerifyFailure), at once: it logs one ERROR
-// naming the head and why, deletes the request at the revision it read, and deletes every later
-// request of that episode, or every later read request of the head within verifyForget, unread.
+// answer up to verifyRetryMax; a new settlement episode of the head is read at once. The loop gives
+// a request up only for a failure no later read mends (permanentVerifyFailure), at once: it logs one
+// ERROR naming the head and why, deletes the request at the revision it read, and deletes every
+// later request of that episode, or every later read request of the head within verifyForget, unread.
 //
 // Verify touches nothing a reconcile pass takes up: it reads GitHub with the Reconciler's
 // collaborators alone, so it runs beside a pass. Only its own record of failed requests is kept

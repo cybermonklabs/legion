@@ -33,11 +33,12 @@ import (
 // changed the record took the claim away.
 //
 // A claim has that one request, however long Dispatch takes to answer it: the loop never writes it
-// again, so no answer is left below a newer request of the same claim, and Dispatch reads a waiting
-// head once. Generation, never the snapshot, says the claim still stands: rearm moves it at each
-// change of the record while a claim of its generation is held, and it never returns to an earlier
-// value, so a record whose runs or statuses change and come back, even within one millisecond,
-// carries the claim no more, though its snapshot and LastEventAt are what they were.
+// again, so no answer is left below a newer request of the same claim. The listener adds no GitHub
+// reads by rewriting a waiting request; Dispatch keeps its own retries after failures and while
+// check suites run. Generation, never the snapshot, says the claim still stands: rearm moves it at
+// the first change of the record while a claim of that generation is held, and it never returns to
+// an earlier value, so a record whose runs or statuses change and come back, even within one
+// millisecond, carries the claim no more, though its snapshot and LastEventAt are what they were.
 //
 // Revisions order everything, never clocks: within one stream of the bucket a KV revision only
 // grows, an expired or deleted key never gets an old one back, and a revision read before the
@@ -341,7 +342,7 @@ func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revis
 // verifyWait is a settlement the summary loop has claimed and asked Dispatch to verify: the claim's
 // generation and snapshot, which must still be the record's claim at the authorization point; the
 // revision of the claim's one request, which an answer must reach, zero until its write lands;
-// when that write was made or last tried, or the wait last passed a verifyTimeout unanswered,
+// when its request write was made or last tried, or its last unanswered timeout check ran,
 // which the next timeout goes by; when the claim was taken, which says how long the head has
 // waited; how many verifyTimeouts the request has gone unanswered (verifyTimeoutsPerError); and,
 // after an authorization read or a publication that failed, when it looks again

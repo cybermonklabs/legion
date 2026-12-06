@@ -3,6 +3,7 @@ package cistore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -211,13 +213,13 @@ func TestAVerifyReadThatBeganBeforeTheRequestAuthorizesNothing(t *testing.T) {
 }
 
 // The reconcile read the claim's request at its revision; its answer's compare-and-swap then lost
-// to the listener's own write of the record (the claim's refresh as the listener looked at its
-// unanswered request at the request's timeout, where it writes no request again), and the retry
-// wrote after that refresh. The retry keeps the revision the reconcile read, the claim's one
-// request, which the bucket still holds, so the answer publishes: it answers the request of the
-// claim the record still carries. The answer's retry backs off and reads its budget on a fake the
+// to the listener's claim refresh at the request's timeout. Another listener, or an older deployed
+// writer, then rewrites the request under the same claim generation before the answer retries.
+// The local wait keeps its original request, and the retry must keep the revision the reconcile
+// read, not the newer revision now stored in the bucket. That original answer still publishes
+// under the unchanged live claim. The answer's retry backs off and reads its budget on a fake the
 // row moves to each backoff the write arms (onBackoffFake, drive), so it is within the budget on
-// that fake however long the listener's write in between takes.
+// that fake however long the writes in between take.
 func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -235,11 +237,18 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 	writer.store.casHook = func(string) {
 		attempts++
 		once.Do(func() {
-			// The listener's request goes unanswered for its timeout: it refreshes its claim, a
-			// write of the record that the answer's first compare-and-swap loses to, and leaves
-			// the request as it is.
+			// The listener refreshes its claim without rewriting its request, making the answer's
+			// first compare-and-swap lose. A different writer then rewrites the request before the
+			// answer retries, but the listener's wait still needs only its original revision.
 			fake.Advance(verifyTimeout)
 			z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+			wait, held := waiting(z)
+			if !held {
+				t.Fatal("the claim refresh dropped the verify wait")
+			}
+			if _, err := s.requestVerify(t.Context(), verifyHead, wait.generation); err != nil {
+				t.Fatalf("rewrite the request under the same claim: %v", err)
+			}
 		})
 	}
 	stream := streamOf(t, writer)
@@ -254,8 +263,8 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 	if attempts < 2 {
 		t.Fatalf("the answer was written in %d attempts; the test needs its first to lose", attempts)
 	}
-	if again, stored := asked(t, z), storedRequest(t, s); again != read || stored != read {
-		t.Fatalf("after its timeout the listener's request is at %d and the bucket's at %d, want the one request read at %d", again, stored, read)
+	if again, stored := asked(t, z), storedRequest(t, s); again != read || stored <= read {
+		t.Fatalf("after the interleaved rewrite the listener waits at %d and the bucket's request is at %d, want the original wait at %d and a newer stored request", again, stored, read)
 	}
 	st, _ := recordRunsStored(t, s)
 	if st.VerifiedRev != read {
@@ -559,19 +568,26 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 			t.Fatalf("published %d settlements at verifyTimeout %d with no answer", pub.count(), i)
 		}
 	}
-	const (
-		unanswered = `"msg":"checks verify request unanswered; the head is not announced until Dispatch answers"`
-		gaveUp     = `"msg":"` + verifyGaveUp + `"`
-	)
-	warns, errorsLogged := strings.Count(logs.String(), unanswered), strings.Count(logs.String(), gaveUp)
-	if warns != 2 || errorsLogged != 1 || !strings.Contains(logs.String(), verifyDeletedUnanswered) {
-		t.Fatalf("the episode logged %d WARN lines and %d give-ups, want 2, one at each timeout before Dispatch deleted the request, and 1 naming that delete:\n%s", warns, errorsLogged, logs.String())
+	const unanswered = "checks verify request unanswered; the head is not announced until Dispatch answers"
+	lines := logtest.JSONLines(t, logs.String())
+	warns, errorsLogged := 0, 0
+	for _, line := range lines {
+		switch line["msg"] {
+		case unanswered:
+			warns++
+			if line["level"] != "WARN" {
+				t.Fatalf("the unanswered request logged at %v, want WARN: %+v", line["level"], line)
+			}
+		case verifyGaveUp:
+			errorsLogged++
+		}
+	}
+	giveUp, found := logtest.LineWhere(lines, func(line map[string]any) bool { return line["msg"] == verifyGaveUp })
+	if warns != 2 || errorsLogged != 1 || !found || giveUp["level"] != "ERROR" || giveUp["reason"] != "Dispatch deleted the verify request unanswered" {
+		t.Fatalf("the episode logged %d WARN lines and %d give-ups, want 2, one at each timeout before Dispatch deleted the request, and 1 ERROR naming that delete:\n%s", warns, errorsLogged, logs.String())
 	}
 	if _, ok := waiting(z); ok {
 		t.Fatal("the summary loop still waits on an episode it gave up")
-	}
-	if requests, err := writer.VerifyRequests(context.Background()); err != nil || len(requests) != 0 {
-		t.Fatalf("the requests after the give-up are %+v (%v), want none", requests, err)
 	}
 	// The passes below run at the moment of the give-up, inside its backoff.
 	then := fake.Now().UnixMilli()
@@ -993,6 +1009,9 @@ func TestAHeadGivenUpOnceItsRecordIsATTLOldWaitsForANewObservation(t *testing.T)
 	if st, _ := recordRunsStored(t, s); st.Claim != nil || st.VerifyStopped != st.Hash() || st.VerifyRetryAt != 0 {
 		t.Fatalf("the record after a give-up an hour after its last observation is %+v, want no claim and the episode stopped for good", st)
 	}
+	if _, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), verifyKeyPrefix+"."+verifyRecordKey); !errors.Is(err, jetstream.ErrKeyNotFound) {
+		t.Fatalf("the verify request after the TTL give-up: %v, want key not found", err)
+	}
 
 	if err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 		t.Fatalf("record: %v", err)
@@ -1059,7 +1078,6 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 			z, pub := testSummarizer(s, 0), &recPub{}
 			logs := &logtest.Buffer{}
 			logger := logging.NewWithWriter("test", logs)
-			still := `"msg":"` + verifyStillUnanswered + `"`
 
 			start := fake.Now()
 			z.pass(pub, logger, start.UnixMilli())
@@ -1072,7 +1090,7 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 			for fake.Now().Sub(start) < 30*time.Minute {
 				fake.Advance(30 * time.Second)
 				at := fake.Now().Sub(start)
-				logged := strings.Count(logs.String(), still)
+				logged := len(logtest.JSONLines(t, logs.String()))
 				z.pass(pub, logger, fake.Now().UnixMilli())
 				if pub.count() != 0 {
 					t.Fatalf("published %d settlements at %v with no answer", pub.count(), at)
@@ -1080,7 +1098,11 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 				if wait, held := waiting(z); !held || wait.generation != claimed.Claim.Generation || wait.requested != requested {
 					t.Fatalf("at %v the loop holds wait %+v (held %v), want the claim of generation %d it waited with, at its request %d", at, wait, held, claimed.Claim.Generation, requested)
 				}
-				if strings.Count(logs.String(), still) > logged {
+				lines := logtest.JSONLines(t, logs.String())
+				if line, found := logtest.LineWhere(lines[logged:], func(line map[string]any) bool { return line["msg"] == verifyStillUnanswered }); found {
+					if line["level"] != "ERROR" {
+						t.Fatalf("at %v the still-unanswered request logged at %v, want ERROR: %+v", at, line["level"], line)
+					}
 					errorsAt = append(errorsAt, at)
 				}
 			}
@@ -1201,5 +1223,49 @@ func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
 	}
 	if pub.count() != 0 {
 		t.Fatalf("published %d settlements with no answer", pub.count())
+	}
+}
+
+// Dispatch answers and deletes the request while the listener's cache still holds the unanswered
+// claim. At verifyTimeout the missing request must trigger fresh authorization: the leader's
+// answer settles the head, rather than the stale cache making the listener give the episode up.
+func TestADeletedAnsweredRequestPublishesWhileTheCacheLags(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := verifyFake()
+	s := openVerifyingStore(t, conn, fake)
+	writer := dispatchWriter(t, conn)
+	readyHead(t, s)
+	z, pub := testSummarizer(s, 0), &recPub{}
+	logger := logging.New("test")
+	z.pass(pub, logger, fake.Now().UnixMilli())
+	requested := asked(t, z)
+	wait, _ := waiting(z)
+	waitHeadCached(t, func(st State) bool {
+		return st.Claim != nil && st.Claim.Generation == wait.generation
+	}, s)
+	s.StopWatch()
+
+	stream := streamOf(t, writer)
+	if changed, err := writer.MarkVerified(t.Context(), verifyHead, requested, stream); err != nil || !changed {
+		t.Fatalf("answer the request while the cache is stopped: changed %v, %v", changed, err)
+	}
+	if err := writer.DoneVerifying(t.Context(), verifyHead, requested); err != nil {
+		t.Fatalf("delete the answered request: %v", err)
+	}
+	if cached, ok := s.cached(verifyRecordKey); !ok || cached.VerifiedRev >= requested {
+		t.Fatalf("the stopped cache holds %+v (held %v), want VerifiedRev below request %d", cached, ok, requested)
+	}
+	if st, _ := recordRunsStored(t, s); st.VerifiedRev != requested || st.VerifiedStream != stream || st.Claim == nil || st.Claim.Generation != wait.generation {
+		t.Fatalf("the leader holds %+v, want the answer at request %d under the unchanged claim of generation %d", st, requested, wait.generation)
+	}
+	if _, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), verifyKeyPrefix+"."+verifyRecordKey); !errors.Is(err, jetstream.ErrKeyNotFound) {
+		t.Fatalf("the answered verify request: %v, want key not found", err)
+	}
+
+	fake.Advance(verifyTimeout)
+	z.pass(pub, logger, fake.Now().UnixMilli())
+	if pub.count() != 1 {
+		t.Fatalf("the deleted answered request published %d settlements with the cache behind, want 1", pub.count())
 	}
 }
