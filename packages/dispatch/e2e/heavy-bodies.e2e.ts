@@ -120,7 +120,7 @@ function textLength(element: Locator): Promise<number> {
  * can say that the body landed across tasks and name the window it measured.
  *
  * A `MutationObserver` is what sees a batch rather than a poll from this process: each batch is
- * a task of its own (`paintAcrossTasks` in `useRenderedMarkdown.tsx`), and the whole fill of an
+ * a task of its own (`paintAcrossTasks` in `paint-slices.ts`), and the whole fill of an
  * 8,000-item list is a few hundred milliseconds. It watches the document, not the body: a body
  * that has yet to arrive is not in the page when this is installed, and a stored one starts
  * filling in the tasks after the commit that mounted it, with nothing to hold it up.
@@ -153,7 +153,7 @@ function batchesOfTheFill(page: Page): Promise<readonly number[]> {
  * The body landed across tasks, which is the window each row below is about: the reader's place,
  * their own scrolling and their selection all have to survive the batches a long body arrives
  * in. A document of fewer nodes than one batch reaches the page in a single task and leaves no
- * such window (`paintsAcrossTasks` in `useRenderedMarkdown.tsx`), so a row that met none of it
+ * such window (`paintsAcrossTasks` in `paint-slices.ts`), so a row that met none of it
  * measured nothing and reds here rather than passing quietly. The count and the span are kept on
  * the result either way: a runner that lands an 8,000-item list in two batches is read there
  * rather than as a silent green.
@@ -172,7 +172,7 @@ async function expectTheBodyFilledAcrossTasks(page: Page): Promise<void> {
     batches.length,
     "the long body reached the page in one task, so none of the reader's own work happened " +
       "while it was landing: a stored body of 8,000 items is painted in slices " +
-      "(`paintsAcrossTasks` in `useRenderedMarkdown.tsx`)"
+      "(`paintsAcrossTasks` in `paint-slices.ts`)"
   ).toBeGreaterThan(1);
 }
 
@@ -768,7 +768,7 @@ test("Jump to latest keeps a newest long turn under the composer while it fills"
  *
  * What is held is the page's own scheduler, not a switch in the product: a sliced paint asks for
  * its next task with `window.setTimeout(nextSlice, 0)` (`paintAcrossTasks` in
- * `useRenderedMarkdown.tsx`), which is how every long body in every engine lands, and this keeps
+ * `paint-slices.ts`), which is how every long body in every engine lands, and this keeps
  * that call's callback until the press. Nothing in `web/src` knows this row exists.
  *
  * Which timer is the painter's is read from the page rather than guessed: the task that lands a
@@ -897,7 +897,7 @@ test("a long body's text can be selected while its formatting is still landing",
         throw new Error(
           "no body in the page was ever filling, so the drag had nothing to cross while it " +
             "landed: a stored body of 8,000 items is painted in slices (`paintsAcrossTasks` in " +
-            "`useRenderedMarkdown.tsx`)"
+            "`paint-slices.ts`)"
         );
       });
     const from = await start.jsonValue();

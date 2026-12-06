@@ -2284,7 +2284,7 @@ function looseText(container: HTMLElement): string {
  *  slice queued is ahead of this one, so exactly one of them has run when it resolves.
  *
  *  This one stays on the real clock (INFRA-1505). A paint fills one task until its budget runs
- *  out, and that budget is read from `performance.now()` (`useRenderedMarkdown`,
+ *  out, and that budget is read from `performance.now()` (`paint-slices.ts`,
  *  `paintAcrossTasks`), which `jest.useFakeTimers()` freezes: under a fake clock one task
  *  paints the whole body, so the rows below - which read what a single slice left in the
  *  element - would have nothing to read. The rows also drive the parse worker through
