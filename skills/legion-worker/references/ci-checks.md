@@ -49,7 +49,8 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
 - A job the repository runs on a pull request only under a label does not run without it.
   A job that holds its own steps then has a run concluded `skipped`; a job that calls a workflow has only its own run, under its bare name, concluded `skipped`, and no job of the called file starts, so the run a check names (`<caller> / <job>`) is `absent`.
   Follow the repository's own documents for which jobs it holds back, their labels, and when to add or remove each label.
-  If adding a label does not start a run, use a trigger that the repository documents for the current head.
+  If adding a label does not start a run, start the pull request's own run as the repository documents for the current head, such as a push or a close and reopen of the pull request.
+  Never start the repository's whole CI workflow on the branch by hand (`gh workflow run`) for a check: the runs of the pull request and of the merge queue are the checks.
   A `ci_check` reads the named run at each head, so the label of a job that a `ci_check` of the issue names stays on while the check names it.
 
 ## A name that no run answers
