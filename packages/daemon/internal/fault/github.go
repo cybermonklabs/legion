@@ -20,8 +20,6 @@ const (
 	GitHubInstallation             Op = "read_app_installation"
 	GitHubOwnInstallation          Op = "read_own_app_installation"
 	GitHubInstallationRepositories Op = "list_installation_repositories"
-	GitHubCoreCounter              Op = "read_github_core_counter"
-	GitHubInstallationCoreCounter  Op = "read_installation_core_counter"
 	GitHubPullRequest              Op = "read_github_pull_request"
 	GitHubHandoffPullRequest       Op = "read_handoff_pull_request"
 	GitHubRepository               Op = "read_github_repository"
@@ -162,22 +160,10 @@ var (
 	}}
 	githubRefusal = rule[githubAnswer]{input: "other refusal", class: Permanent}
 	githubUnread  = rule[githubAnswer]{input: "other unread answer", class: Transient}
-
-	githubCounter = rule[githubAnswer]{input: "usable core counter headers", matches: func(a githubAnswer) bool {
-		if a.header == nil {
-			return false
-		}
-		_, err := githubrate.CoreBucket(a.header)
-		return err == nil
-	}}
 )
 
 func githubHTTPRules(specific ...rule[githubAnswer]) []rule[githubAnswer] {
 	return slices.Concat([]rule[githubAnswer]{githubRate, github2xx}, specific, []rule[githubAnswer]{githubOutage, githubRefusal})
-}
-
-func githubCounterRules(specific rule[githubAnswer]) []rule[githubAnswer] {
-	return []rule[githubAnswer]{githubCounter, githubRate, github2xx, specific, githubOutage, githubRefusal}
 }
 
 var githubRows = [...]ruleRow[githubAnswer]{
@@ -198,8 +184,6 @@ var githubRows = [...]ruleRow[githubAnswer]{
 		}}, githubMissing,
 	)},
 	{GitHubInstallationRepositories, Controller, githubHTTPRules(githubAuth)},
-	{GitHubCoreCounter, Controller, githubCounterRules(githubMissing)},
-	{GitHubInstallationCoreCounter, Controller, githubCounterRules(githubAuth)},
 	// The mergeability and merge-queue reads come back.
 	{GitHubPullRequest, Architect, []rule[githubAnswer]{githubRate, github2xx, githubUnread}},
 	{GitHubHandoffPullRequest, Architect, []rule[githubAnswer]{githubRate, github2xx,

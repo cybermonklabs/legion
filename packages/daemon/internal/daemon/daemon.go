@@ -3639,7 +3639,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var unread func(string) bool
 	var await func(repo, tree, child, parent string) bool
 	var githubAPI string
-	var tellRefusal func(context.Context, string, *fault.Error)
 	var consumerLag func(context.Context) []intake.ConsumerLag
 	var architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error)
 	var stateRun string
@@ -3666,7 +3665,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		handoffCompleted = workflow.handoffCompleted
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
-		tellRefusal = workflow.tellRefusal
 		consumerLag = workflow.consumers.Lag
 		pauses = workflow.pauses.service
 		architectStalls = workflow.admission.ArchitectStallArms
@@ -3728,7 +3726,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RepositoryRenames:  cfg.RepositoryRenames,
 		Serving:            p.repositories.serving,
 		GitHubAPI:          githubAPI,
-		TellRefusal:        tellRefusal,
 		Grants:             grants,
 		Releaser:           s.supervisor.deps.Runtime,
 		Trees:              st,

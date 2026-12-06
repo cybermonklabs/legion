@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -2311,10 +2312,12 @@ func (w *workflowRuntime) recordedIssue(ctx context.Context, key string) (*recor
 // client-side, at no extra request cost), and a key currently out of that window — moved to
 // backlog, or never past triage — while the daemon was down still needs to be held exactly like
 // one still in it, so a replayed event that predates the move it fell out on cannot be admitted
-// before the move's own event ever arrives.
+// before the move's own event ever arrives. A listing Dispatch refuses for good stops the boot, so
+// reconcile tells of it (tellRefusal), as no other caller of listProjectIssues does.
 func (w *workflowRuntime) reconcile(ctx context.Context) error {
 	issues, err := w.listProjectIssues(ctx)
 	if err != nil {
+		w.tellRefusal(ctx, w.dispatchProject, fault.Dispatch(fault.DispatchReach, err))
 		return fmt.Errorf("list Dispatch issues for admission: %w", err)
 	}
 	refused, err := w.reconcileListing(ctx, issues, nil, true)
@@ -2549,6 +2552,11 @@ func deploymentApps(roles []config.Role) appauth.DeploymentApps {
 // the one place both callers reach — a launch's spec (specs.SpawnSpec) and a working copy's
 // adoption (adoptIdentity) — so neither can mint on an owner the repository has left and fail
 // every launch of a tree open at the transfer.
+//
+// A failed mint is returned and told to nobody: a launch whose own identity it is stops on it and
+// tells the controller itself (specs.workerSpawnSpec), while a launch asking for the other App's
+// identity goes on without it (specs.roleIdentities) and an adoption waits for the next hello
+// (adoptIdentity), so a notice here would spend the key the launch's stop needs.
 func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
 	app, err := appauth.AppRoleFor(role, w.deployed)
 	if err != nil {
@@ -2557,7 +2565,6 @@ func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorde
 	served := w.repositories.serving(recorded)
 	lease, err := w.tokens.Token(ctx, app, served.Owner())
 	if err != nil {
-		appauth.TellStopped(ctx, err)
 		return runtime.GitIdentity{}, fmt.Errorf("mint the %s App lease for %s on %s: %w", app, role, served, err)
 	}
 	return lease.Identity, nil

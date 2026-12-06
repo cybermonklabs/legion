@@ -176,7 +176,8 @@ const tokenRefusedWait = 5 * time.Second
 // still running, or the secrets broker's request for this owner waiting on a person) is the same
 // one-minute RetryLater with no hold: GitHub refused nothing, and the broker answers each owner's
 // grant apart, so a review on another owner is read at once. A mint that fails for any other
-// reason is returned as is.
+// reason is returned as is, and told to nobody: each caller returns it to intake, which delivers
+// the review again, so it is no stop.
 func (w *workflowRuntime) reviewAppClient(ctx context.Context, repository ghrepo.Repository) (githubrest.Client, appauth.Lease, ghrepo.Repository, error) {
 	serving := w.repositories.serving(repository)
 	lease, err := w.tokens.Token(ctx, appauth.Review, serving.Owner())
@@ -191,7 +192,6 @@ func (w *workflowRuntime) reviewAppClient(ctx context.Context, repository ghrepo
 			return githubrest.Client{}, appauth.Lease{}, serving, &intake.RetryLater{After: time.Minute,
 				Err: fmt.Errorf("mint the review App token for %s: a transient failure minting it, retry in %s: %w", serving, time.Minute, err)}
 		}
-		appauth.TellStopped(ctx, err)
 		return githubrest.Client{}, appauth.Lease{}, serving, fmt.Errorf("mint the review App token for %s: %w", serving, err)
 	}
 	return githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(w.githubAPI, serving)}, lease, serving, nil

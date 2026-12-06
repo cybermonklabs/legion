@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -51,8 +50,9 @@ import (
 // with no read of the record between the two. Without those reads the record would read whatever
 // the last attempt left for as long as GitHub takes, and nothing would read the head again until
 // its next event. A last read that failed starts them too, since the record then follows GitHub
-// no better. Their CONFLICTING answer is applied as every read's is, so it records a first
-// conflicting read of the head and queues a new row of this kind.
+// no better; its failure is told to nobody, because those reads mint and read GitHub again. Their
+// CONFLICTING answer is applied as every read's is, so it records a first conflicting read of the
+// head and queues a new row of this kind.
 //
 // The read, its apply, the wait and the follow are the runtime's, which attach gives the outbox:
 // an outbox a test builds by hand has none of them, and the row fails with an error that names the
@@ -111,7 +111,6 @@ func (r *outbox) conflictConfirm(ctx context.Context, row record.OutboxRow, payl
 			row.Issue, payload.Number, delay, attempt, mergeStateLadderReads, readOutcome(failed)))
 	}
 	if failed != nil {
-		appauth.TellStopped(ctx, failed)
 		r.log.Error("outbox conflict confirm: the read of the last attempt failed; the first read is released and the merge state reads follow the head", append(attributes, "error", failed)...)
 	} else {
 		r.log.Info("outbox conflict confirm: GitHub answered unknown at the last attempt; the first read is released and the merge state reads follow the head", attributes...)

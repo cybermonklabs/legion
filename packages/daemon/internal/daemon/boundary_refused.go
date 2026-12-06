@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -46,21 +45,6 @@ func (w *workflowRuntime) tellRefusal(ctx context.Context, target string, failur
 	writeBoundaryRefused(ctx, w.pool, w.records, w.log, target, failure)
 }
 
-func (w *workflowRuntime) tellGitHubRefusal(ctx context.Context, issue string, err error) {
-	tellGitHubStop(ctx, fault.GitHubREST, err, w.boundaryRefusals(issue))
-}
-
-// tellGitHubStop is called only when a GitHub operation stops, not when a
-// transport receives an answer that the caller can still use or retry.
-func tellGitHubStop(ctx context.Context, op fault.Op, err error, tell func(context.Context, *fault.Error)) {
-	if tell == nil {
-		return
-	}
-	if failure := githubrest.FaultOf(op, err); failure != nil && failure.Class == fault.Permanent {
-		tell(ctx, failure)
-	}
-}
-
 func (w *workflowRuntime) boundaryRefusals(target string) func(context.Context, *fault.Error) {
 	return func(ctx context.Context, failure *fault.Error) {
 		w.tellRefusal(ctx, target, failure)
@@ -88,12 +72,12 @@ func (p *projectRefusals) tell(ctx context.Context, failure *fault.Error) {
 	}
 }
 
+// listProjectIssues is Dispatch's listing of the daemon's project, and tells nobody of a refusal:
+// the controller tick (readWaited), a repository's recovery (recoverRepositories) and the follow of
+// Dispatch's resolution (followListing) list again, and the boot's reconcile, which stops on it,
+// tells.
 func (w *workflowRuntime) listProjectIssues(ctx context.Context) ([]dispatch.IssueSummary, error) {
-	issues, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
-	if err != nil {
-		w.tellRefusal(ctx, w.dispatchProject, fault.Dispatch(fault.DispatchReach, err))
-	}
-	return issues, err
+	return w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 }
 
 func tellBoundaryRefused(ctx context.Context, tx pgx.Tx, records record.Store, now time.Time, target string, failure *fault.Error) error {

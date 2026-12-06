@@ -332,12 +332,6 @@ func TestTheGitHubPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 }
 
 func TestTheGitHubPolicyMatchesWhatTheCallerDoes(t *testing.T) {
-	core := http.Header{
-		"X-Ratelimit-Resource": {"core"},
-		"X-Ratelimit-Used":     {"7"},
-		"X-Ratelimit-Limit":    {"5000"},
-		"X-Ratelimit-Reset":    {"1900000000"},
-	}
 	for _, row := range []struct {
 		name   string
 		op     fault.Op
@@ -351,11 +345,6 @@ func TestTheGitHubPolicyMatchesWhatTheCallerDoes(t *testing.T) {
 		{"completion applies unread", fault.GitHubHandoffPullRequest, 403, nil, `{}`, fault.NoFault},
 		{"completion also applies unread after a 408", fault.GitHubHandoffPullRequest, 408, nil, `{}`, fault.NoFault},
 		{"completion hits rate limit", fault.GitHubHandoffPullRequest, 429, nil, `{}`, fault.Transient},
-		{"workflow read uses counter headers", fault.GitHubCoreCounter, 403, core, `{}`, fault.NoFault},
-		{"installation listing uses counter headers", fault.GitHubInstallationCoreCounter, 401, core, `{}`, fault.NoFault},
-		{"refused counter with no headers", fault.GitHubCoreCounter, 403, nil, `{}`, fault.Permanent},
-		{"missing workflow repository without counter headers", fault.GitHubCoreCounter, 404, nil, `{}`, fault.Gone},
-		{"refused installation token without counter headers", fault.GitHubInstallationCoreCounter, 401, nil, `{}`, fault.CallerFault},
 		{"pull request read waits again", fault.GitHubPullRequest, 403, nil, `{}`, fault.Transient},
 		{"review body is redelivered", fault.GitHubReviewBody, 403, nil, `{}`, fault.Transient},
 		{"review body waits for a working token", fault.GitHubReviewBody, 401, nil, `{}`, fault.CallerFault},

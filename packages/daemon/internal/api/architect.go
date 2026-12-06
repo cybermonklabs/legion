@@ -1108,13 +1108,11 @@ func (s *server) cachedIssueReader(operation string) issueReader {
 	}
 }
 
-// listedIssues is Dispatch's listing of the daemon's project, by key.
+// listedIssues is Dispatch's listing of the daemon's project, by key, and tells nobody of a
+// refusal: its routes answer 502 DISPATCH_FAILED for the architect to retry.
 func (s *server) listedIssues(ctx context.Context) (map[string]dispatch.IssueSummary, error) {
 	summaries, err := s.dispatch.ListIssues(ctx, s.dispatchProject, nil)
 	if err != nil {
-		if s.tellRefusal != nil {
-			s.tellRefusal(ctx, s.dispatchProject, fault.Dispatch(fault.DispatchReach, err))
-		}
 		return nil, err
 	}
 	listed := make(map[string]dispatch.IssueSummary, len(summaries))

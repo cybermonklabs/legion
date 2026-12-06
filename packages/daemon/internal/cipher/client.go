@@ -118,7 +118,8 @@ type Client struct {
 	HTTP      *http.Client
 	TokenFile string
 	Log       *slog.Logger
-	// TellRefusal records a permanent reply to a project operation, if configured.
+	// TellRefusal records a permanent reply to an operation its caller stops on (operationRefused),
+	// if configured.
 	TellRefusal func(context.Context, *fault.Error)
 
 	state       atomic.Pointer[loginState]
@@ -312,7 +313,8 @@ func (c *Client) Login(ctx context.Context) (time.Time, error) {
 // (awaitRoute), or because another call's 503 closed the route again after that wait and before
 // the login was sent (send), fails with one too, carrying what is left of that wait. A transport
 // failure that is a fault on the daemon's own side is wrapped the same way, and classify reads it
-// out of the wrapper, so the login loop waits the long schedule for that one.
+// out of the wrapper, so the login loop waits the long schedule for that one. A refusal for good is
+// told to nobody (refusal, not operationRefused), since the login loop logs in again.
 func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 	token, err := c.serviceToken()
 	if err != nil {
@@ -344,7 +346,7 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 		return nil, &brokerUnavailableError{err: refusal(status, body, cut), asked: rateLimitWait(status, header, c.clockOrReal().Now())}
 	}
 	if class != fault.NoFault {
-		return nil, c.operationRefused(ctx, fault.BrokerLogin, status, body, cut)
+		return nil, refusal(status, body, cut)
 	}
 	var answer struct {
 		CredentialID string    `json:"credential_id"`
@@ -608,7 +610,8 @@ type enrollmentAnswer struct {
 // field, is asked once more without the new fields (withoutNewFields), and what that answers is
 // the enrollment: the pod enrols, and its requests stay its own enrollment's, as every pod's were
 // before the claim. Any other refusal, and the second answer whatever it is, is returned as it
-// came.
+// came, and told to nobody (refusal, not operationRefused): supervise's ensureEnrolled waits for
+// the shim's next hello and enrolls again.
 func (c *Client) Enroll(ctx context.Context, e PodEnrollment) (Enrollment, error) {
 	body := enrollmentBody{
 		Kind: "pod", RuntimeID: e.PodUID, Slot: e.Slot, Operator: nil,
@@ -631,7 +634,7 @@ func (c *Client) Enroll(ctx context.Context, e PodEnrollment) (Enrollment, error
 		}
 	}
 	if fault.Broker(fault.BrokerEnroll, status, "", "") != fault.NoFault {
-		return Enrollment{}, c.operationRefused(ctx, fault.BrokerEnroll, status, raw, cut)
+		return Enrollment{}, refusal(status, raw, cut)
 	}
 	var answer enrollmentAnswer
 	if err := json.Unmarshal(raw, &answer); err != nil {
@@ -656,6 +659,12 @@ func (c *Client) Revoke(ctx context.Context, id string) error {
 	return c.operationRefused(ctx, fault.BrokerRevoke, status, raw, cut)
 }
 
+// operationRefused is the broker's refusal of op (refusal), told to TellRefusal where the broker
+// refused it for good. Only the ops whose callers stop on such a refusal call it: revoke_enrollment
+// (no caller asks to revoke that enrollment again), read_broker_answer (the release of a claim's
+// names answers 502), register_pod_session (its keeper writes the registration no more) and
+// release_pod_sessions (its bounded retries end in a 502). The token login and the pod enrollment
+// go on past such a refusal, so they answer refusal alone and tell nobody.
 func (c *Client) operationRefused(ctx context.Context, op fault.Op, status int, body []byte, cut bool) error {
 	err := refusal(status, body, cut)
 	var answer *APIError
