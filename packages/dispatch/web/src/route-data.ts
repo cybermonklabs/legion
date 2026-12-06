@@ -21,7 +21,7 @@ export interface RouteEntry {
   readonly id: string;
   /** Path patterns in React Router's syntax, written as literals. */
   readonly paths: readonly string[];
-  /** The page module's path from web/src: the build manifest's key is `src/<module>`. */
+  /** The page module's path from web/src. */
   readonly module: string;
   /** The module's export that the route draws. */
   readonly component: string;
