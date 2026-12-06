@@ -52,7 +52,7 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/api/state.go":                       {"lockPersonMarks"},
 	"internal/dispatch/dashboard/dashboard.go":             {"lockAssets", "lockAssetsShared"},
 	"internal/dispatch/delivery/changes.go":                {"lockChangesStatement", "queueLockChanges"},
-	"internal/dispatch/delivery/deploys.go":                {"lockDeployRepository"},
+	"internal/dispatch/delivery/deploys.go":                {"lockDeployProgram"},
 	"internal/dispatch/delivery/groups.go":                 {"lockSessionGroups"},
 	"internal/dispatch/delivery/pull_request_heads.go":     {"lockHeadLinkRead", "lockHeadLinkReadOf"},
 	"internal/dispatch/delivery/window_reconcile.go":       {"lockParkableLinkReads", "lockParkableLinkReadsOf"},
@@ -82,6 +82,7 @@ var lockWaitHelperSites = map[string][]string{
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
 	"internal/dispatch/store/repo_rename_pass.go": {"lockRepoRenamePass", "repoRenameLines.lockRows"},
 	"internal/dispatch/store/search_items.go":     {"lockSearchItems", "lockSearchItemsQuery"},
+	"internal/dispatch/textversions/restore.go":   {"lockCursorRow"},
 }
 
 // lockWaitExemption is one statement of lockWaitExemptions: a fragment of its normalised text
@@ -167,6 +168,7 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 	"internal/dispatch/graphcensus/orphans.go": {
 		"StateOrphanedGone": {{"select state from graph_nodes where kind = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/legion/cursor.go": {
+		"lockedCursorQuery": {{"from legion_event_cursors where project = $1 for update", rowLockReadsItsAnswer}},
 		"readPosition": {
 			{"select state_url from legion_settings where project = $1 for share", rowLockReadsItsAnswer},
 			{"from legion_event_cursors where project = $1 for update", rowLockReadsItsAnswer}},

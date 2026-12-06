@@ -98,16 +98,17 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // build's own bound, the migration's declared one or else IndexBuildStatementTimeout
 // (buildStatementTimeout), so the build and the drop of its leftover are bounded whatever the
 // session starts with, the role's default in Dispatch's database or none. The build itself runs
-// with maintenance_work_mem at IndexBuildMaintenanceWorkMem, which says why. Each takes its value
-// whatever the session, a connection option or a database default set. Each of the ten is read
-// first and given its value back on return, under diagnosisCleanupTimeout on l's Clock, so a
-// caller that pinned the session before it (PinSession) has the pinned values on return too,
-// lock_timeout at l's Timeout among them, and its session's own statement_timeout, whatever the
-// build's own code set. The same lock watch diagnoses failures, the drop's as well as the
-// build's, reading every watchInterval of l's IndexBuildTimeout, and a timed-out wait of either
-// comes back as a *LockTimeoutError naming that bound. A statement that outlasts the build's
-// statement bound fails with Postgres's SQLSTATE 57014, prefixed with the migration's file name.
-// signIn has Exec's meaning.
+// with maintenance_work_mem at IndexBuildMaintenanceWorkMem or the session's own, whichever is
+// larger, and with max_parallel_maintenance_workers at 0 (indexBuildMemory), which
+// IndexBuildMaintenanceWorkMem says why. Each takes its value whatever the session, a connection
+// option or a database default set. Each of the ten is read first and given its value back on
+// return, under diagnosisCleanupTimeout on l's Clock, so a caller that pinned the session before it
+// (PinSession) has the pinned values on return too, lock_timeout at l's Timeout among them, and its
+// session's own statement_timeout, whatever the build's own code set. The same lock watch diagnoses
+// failures, the drop's as well as the build's, reading every watchInterval of l's
+// IndexBuildTimeout, and a timed-out wait of either comes back as a *LockTimeoutError naming that
+// bound. A statement that outlasts the build's statement bound fails with Postgres's SQLSTATE
+// 57014, prefixed with the migration's file name. signIn has Exec's meaning.
 // A Timeout or IndexBuildTimeout (timeoutRefusal) or a Migration.StatementTimeout
 // (statementTimeoutRefusal) that Postgres cannot take is refused first, before the settings are
 // read, the session is pinned, a leftover is dropped or a watch starts, so the session is left as

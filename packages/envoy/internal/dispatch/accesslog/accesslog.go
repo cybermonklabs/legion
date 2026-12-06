@@ -43,6 +43,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -110,6 +112,11 @@ type recorder struct {
 	// mu guards optional request facts and the caller, which other goroutines can note or read.
 	mu     sync.Mutex
 	caller callerFacts
+	// Direct sends and delivery accepts record the server-assigned IDs and timings of their message.
+	messageID             string
+	envoyEnvelopeID       string
+	envoyStoredAt         time.Time
+	pluginReceiptAcceptMS float64
 	// Search fields record the request hash, the primary statement and any fallback.
 	searchKey      string
 	searchShape    string
@@ -123,6 +130,10 @@ type recorder struct {
 
 	status  int
 	written int64
+	// Browser timing is opt-in. Only the final writer assigns the ID, outside the keyed answer
+	// whose headers a replay keeps.
+	browserTiming   bool
+	browserTimingID string
 	// request is the request's own context as net/http gave it, which net/http cancels when the
 	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
 	// cancels.
@@ -221,18 +232,45 @@ func (t *Timing) AddRosterWait(waited time.Duration) {
 }
 
 func (rec *recorder) WriteHeader(status int) {
-	if rec.status == 0 {
-		rec.status = status
+	if rec.status == 0 && (status >= http.StatusOK || status == http.StatusSwitchingProtocols) {
+		rec.startResponse(status)
 	}
 	rec.ResponseWriter.WriteHeader(status)
 }
 
+// startResponse records the first final status just before the response headers go out.
+func (rec *recorder) startResponse(status int) {
+	rec.status = status
+	if !rec.browserTiming || rec.closedByClient || rec.request.Err() != nil {
+		return
+	}
+	// A browser revalidating a cached response must replace its old timing ID.
+	if status != http.StatusNotModified && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
+		return
+	}
+	rec.mu.Lock()
+	person := rec.caller.kind == KindUser
+	rec.mu.Unlock()
+	if !person {
+		return
+	}
+	header := rec.Header()
+	if len(header.Values(contracts.IdempotencyReplayedHeader)) > 0 {
+		return
+	}
+	rec.browserTimingID = uuid.NewString()
+	header.Set(contracts.DispatchTimingIDHeader, rec.browserTimingID)
+}
+
 func (rec *recorder) Write(body []byte) (int, error) {
 	if rec.status == 0 {
-		rec.status = http.StatusOK
+		rec.startResponse(http.StatusOK)
 	}
 	written, err := rec.ResponseWriter.Write(body)
 	rec.written += int64(written)
+	if err != nil {
+		rec.browserTimingID = ""
+	}
 	return written, err
 }
 
@@ -240,15 +278,22 @@ func (rec *recorder) Write(body []byte) (int, error) {
 // streams a body with io.Copy, such as an artifact download.
 func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 	from, ok := rec.ResponseWriter.(io.ReaderFrom)
-	if !ok {
-		// Copy through Write, which counts, without handing io.Copy this ReadFrom again.
-		return io.Copy(writerOnly{rec}, body)
+	var written int64
+	var err error
+	if !ok || (rec.browserTiming && rec.status == 0) {
+		// An implicit timed response starts at the first Write, not on an empty or failed
+		// read. Other responses can still use the server's own copy.
+		written, err = io.Copy(writerOnly{rec}, body)
+	} else {
+		if rec.status == 0 {
+			rec.status = http.StatusOK
+		}
+		written, err = from.ReadFrom(body)
+		rec.written += written
 	}
-	if rec.status == 0 {
-		rec.status = http.StatusOK
+	if err != nil {
+		rec.browserTimingID = ""
 	}
-	written, err := from.ReadFrom(body)
-	rec.written += written
 	return written, err
 }
 
@@ -257,6 +302,9 @@ type writerOnly struct{ io.Writer }
 
 func (rec *recorder) Flush() {
 	if flusher, ok := rec.ResponseWriter.(http.Flusher); ok {
+		if rec.status == 0 {
+			rec.startResponse(http.StatusOK)
+		}
 		flusher.Flush()
 	}
 }
@@ -327,10 +375,19 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, sh
 // address reads from r and the time next took on clk, charging its database time on shares.
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, shares *Shares) {
 	start := clk.Now()
-	rec := &recorder{ResponseWriter: w, caller: callerFacts{kind: KindAnonymous}, request: r.Context()}
+	rec := &recorder{
+		ResponseWriter: w,
+		caller:         callerFacts{kind: KindAnonymous},
+		request:        r.Context(),
+		browserTiming:  wantsBrowserTiming(r, route),
+	}
 	completed := false
 	defer func() { rec.write(route, r, address(r), clk.Now().Sub(start), !completed, shares) }()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
+	if rec.browserTiming && rec.status == 0 {
+		// net/http will write an implicit 200 for a handler that returned without an answer.
+		rec.startResponse(http.StatusOK)
+	}
 	completed = true
 }
 
@@ -360,6 +417,29 @@ func Note(ctx context.Context, kind, id string) {
 	caller.kind, caller.id = kind, id
 	caller.tokenID, caller.brokerSession = "", ""
 	rec.mu.Unlock()
+}
+
+// NoteDirectSend records the message and, when present, its settled attempt's Envoy envelope.
+// Both IDs are assigned by the servers. No message content is recorded.
+func NoteDirectSend(ctx context.Context, id, envelopeID string) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.mu.Lock()
+		rec.messageID = id
+		rec.envoyEnvelopeID = envelopeID
+		rec.mu.Unlock()
+	}
+}
+
+// NoteDeliveryAccept records a fresh accept's message ID. A zero storedAt omits both optional
+// fields. The handler supplies only a parsed store time and a validated elapsed duration.
+func NoteDeliveryAccept(ctx context.Context, id string, storedAt time.Time, elapsedMs float64) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.mu.Lock()
+		rec.messageID = id
+		rec.envoyStoredAt = storedAt
+		rec.pluginReceiptAcceptMS = elapsedMs
+		rec.mu.Unlock()
+	}
 }
 
 // NoteToken is Note for a token credential whose own id keys the request's database-time charge
@@ -605,6 +685,8 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	rec.mu.Lock()
 	caller := rec.caller
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
+	messageID := rec.messageID
+	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
 	directMessageID, liveViewMessage := rec.directMessageID, rec.liveViewMessage
 	cut := rec.cut
@@ -651,6 +733,15 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if lineCredential != "" {
 		attrs = append(attrs, "credential", lineCredential)
 	}
+	if messageID != "" {
+		attrs = append(attrs, "message_id", messageID)
+	}
+	if envelopeID != "" {
+		attrs = append(attrs, "envoy_envelope_id", envelopeID)
+	}
+	if !storedAt.IsZero() {
+		attrs = append(attrs, "envoy_stored_at", storedAt.Format(time.RFC3339Nano), "plugin_receipt_to_accept_ms", elapsedMs)
+	}
 	if searchKey != "" {
 		attrs = append(attrs, "search_key", searchKey)
 	}
@@ -665,6 +756,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if build := pageBuild(route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))
+	}
+	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
+		attrs = append(attrs, "request_id", rec.browserTimingID)
 	}
 	if caller.kind == KindUser && status == http.StatusCreated && !aborted {
 		if uploadArtifactID != "" {
@@ -683,6 +777,16 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	kind, key := caller.chargeKey(address)
 	shares.charge(kind, key, database)
 	slog.Info(Message, attrs...)
+}
+
+// wantsBrowserTiming accepts only the fixed opt-in on the routes the dashboard can time.
+// No caller-supplied value becomes part of the ID.
+func wantsBrowserTiming(r *http.Request, route string) bool {
+	values := r.Header.Values(contracts.DispatchTimingHeader)
+	if len(values) != 1 || values[0] != "1" {
+		return false
+	}
+	return contracts.AllowsDispatchTiming(r.Method, route)
 }
 
 // peerAddress is the connection's own address without its port: the hop that reached Dispatch,
