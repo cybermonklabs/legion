@@ -1,10 +1,11 @@
-import type { MessageDelivery } from "../../api/types";
+import type { MessageDelivery, MessageDeliveryMode } from "../../api/types";
 import {
   deliveryMode,
   deliveryOutcomeState,
   keptForRole,
   rowAnsweredWithError,
 } from "../conversation/delivery";
+import type { ReplyDelivery } from "../conversation/ReplyTurn";
 import type { TargetedMessageAttempt } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
@@ -25,8 +26,7 @@ export function withdrawnFromSession(
  *  reached (an agent part, drawn by `AgentName`), so an earlier attempt keeps naming that session
  *  after a role hands off; an attempt that recorded none names `targetName`. `target` is the
  *  message's address, which says whether a queued attempt that recorded no session was kept for
- *  a role (`keptForRole`). Shared by an agent card's conversation and by a broadcast's recipient
- *  list, so a delivery reads the same wherever it is shown. */
+ *  a role (`keptForRole`). */
 export function deliveryAttempts(
   deliveries: readonly MessageDelivery[],
   targetName: AgentPart,
@@ -55,4 +55,20 @@ export function deliveryAttempts(
       withdrawnAt: attempt.withdrawn_at,
     };
   });
+}
+
+/** The Retry row a delivered reply's turn offers (`ReplyTurn`): the modes its target takes, read
+ *  off the capabilities it advertises (`capabilitiesForTarget`; undefined, every capability
+ *  unknown, offers each), and the write that retries it. */
+export function replyRetry(
+  capabilities: readonly string[] | undefined,
+  retry: { readonly mutate: (delivery: MessageDeliveryMode) => void; readonly isPending: boolean }
+): NonNullable<ReplyDelivery["retry"]> {
+  return {
+    canAside: capabilities?.includes("aside") !== false,
+    canBtw: capabilities?.includes("btw") !== false,
+    canSteer: capabilities?.includes("steer") !== false,
+    onRetry: retry.mutate,
+    retrying: retry.isPending,
+  };
 }
