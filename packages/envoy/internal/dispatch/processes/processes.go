@@ -267,8 +267,7 @@ const selectExcerptsOwedByRow = `
 // replaceVersionRefs, refs.ClearExcerpts), so such a process serves no excerpt of an older version
 // and its reconciliation finds the document. A process of a build that registered the same fact
 // in the column server_processes.excerpts_owed_by_document, the text 20261205112557 first shipped
-// with, registers no row either, and counts here as such a build; no such build served
-// production.
+// with, registers no row either, and counts here as such a build.
 func ExcerptsOwedByRow(ctx context.Context, db Querier) (bool, error) {
 	rows, err := db.Query(ctx, selectExcerptsOwedByRow, LiveWindow.Seconds())
 	if err != nil {

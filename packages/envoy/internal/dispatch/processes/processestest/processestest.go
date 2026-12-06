@@ -60,7 +60,7 @@ const (
 // 20261205112557, then the verbatim original text recorded under its original identity, then this
 // build's migrations through 20261206023337, main 8684184e's newest version. Those are this
 // build's files, not main 8684184e's whole set: a later main adds versions below 20261206023337
-// (20261205141619, #7274). It then registers MainProcessID with excerpts_owed_by_document = true
+// (20261205141619). It then registers MainProcessID with excerpts_owed_by_document = true
 // as main's admit did, and runs this build's store.Migrate over it. It is passed to
 // storetest.OpenFrom.
 func MigrateUpgradedFromOriginal(databaseURL string) error {
@@ -79,12 +79,10 @@ func MigrateUpgradedFromOriginal(databaseURL string) error {
 	}
 	defer database.Pool.Close()
 
-	// This build's migrations through main 8684184e's last version below 20261205112557.
 	if err := database.MigrateThrough(ctx, 20261205103102); err != nil {
 		return fmt.Errorf("migrate through 20261205103102: %w", err)
 	}
 
-	// Apply main 8684184e's verbatim 20261205112557 SQL and record its original identity.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin original 20261205112557 transaction: %w", err)
@@ -106,14 +104,12 @@ func MigrateUpgradedFromOriginal(databaseURL string) error {
 		return fmt.Errorf("commit original %s: %w", OriginalMigrationName, err)
 	}
 
-	// This build's migrations through 20261206023337, main 8684184e's newest version; their
-	// judgment of the recorded rows also accepts the original 20261205112557 identity.
+	// These migrations' judgment of the recorded rows accepts the original 20261205112557
+	// identity.
 	if err := database.MigrateThrough(ctx, 20261206023337); err != nil {
 		return fmt.Errorf("migrate through main 8684184e tip (20261206023337): %w", err)
 	}
 
-	// Register a process exactly as main 8684184e's processes.admit wrote it (setting
-	// server_processes.excerpts_owed_by_document = true) before the head's carry migration runs.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
@@ -124,7 +120,6 @@ func MigrateUpgradedFromOriginal(databaseURL string) error {
 		return fmt.Errorf("register main 8684184e process %s: %w", MainProcessID, err)
 	}
 
-	// Upgrade to the head schema (applies 20261206134926_server_process_excerpts_owed_by_document).
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate upgraded database to head: %w", err)
 	}

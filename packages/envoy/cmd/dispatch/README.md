@@ -2900,9 +2900,6 @@ What the operator does:
   A database that ran the earlier text would lack the edit's tables or columns and needs the reset above.
   A separate forward migration can make the edit safe.
   It must supply the new schema, keep the earlier schema, and preserve every earlier reader and writer.
-  For example, `20261205112557_reference_excerpt_owed` now creates `server_process_excerpts_owed_by_document` instead of adding `server_processes.excerpts_owed_by_document`.
-  `20261206134926_server_process_excerpts_owed_by_document` uses `create table if not exists` to supply that table when the earlier text ran.
-  The unused column stays, so both builds can read and write.
   Without that compatible forward migration, reset the database as above.
   The first replaces line names the identity the version first shipped with, and a later line goes after the ones there, in their order; the next boot accepts the row as it is.
   The line names a `<version>_<name>.up.sql` of the file's own version and 64 lower-case hex digits, and the loader refuses the whole set, naming the file and line, for a line that begins `-- replaces:` and is written any other way, and for one that Postgres reads as part of a string literal, a dollar-quoted body or a continued string, where it would declare nothing.
