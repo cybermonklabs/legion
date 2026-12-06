@@ -12,8 +12,8 @@ browser steps in one step, all three at once, rather than in three steps one aft
 None of the three reads another: each earlier build uses a directory of its own
 (build-dispatch-build.sh's archive mode), and the dashboard is the checkout's `build:web`, which
 only the browser steps after the Go step read. A restored earlier
-build is complete, so the script leaves it as it is, and the step then takes about the time of
-the dashboard alone. The keys of the two earlier builds' cache entries hash
+build is complete, so the script leaves it as it is and prints its ORIGIN, and the step then
+takes about the time of the dashboard alone. The keys of the two earlier builds' cache entries hash
 build-dispatch-build.sh, and only ci-caches.yaml's dispatch-builds job fills them, on a push to
 main, so each run of a pull request that edits the script misses both entries and builds both
 before the Go step. In pull-request run 47416283082 (job 145352056766, at d891c765, before this
@@ -28,13 +28,20 @@ published, `ghcr.io/cybermonklabs/legion/envoy:<sha>` (the name derived by
 The cache key's hash of the script makes every pull request that edits the script build both
 earlier builds, and the release already built both parts, the two slowest source-build steps
 (`bun run build:web` and `go build ./cmd/dispatch`). Docker pulls the Linux image for the Go
-architecture, creates a container without starting it, copies the two parts, and removes only
-that container. Docker verifies layer digests and applies layer deletions. Each operation is
+architecture, the script reads the digest its registry gave it (`docker image inspect`), and
+Docker creates a container without starting it, copies the two parts, and removes only that
+container. Docker verifies layer digests and applies layer deletions. Each operation is
 bounded; the script's header states those bounds. The archive still makes the install, the
 contracts, the `dispatch` command and the copies of the test data. Docker and `timeout` are
 optional: without either, on a non-Linux host, or when the image cannot be pulled or copied, the
-script builds from the archive in full and prints the reason. Checkout mode stays source-only.
-Source web builds set `DISPATCH_BUILD=<sha>`; image copies retain the image build's stamp.
+script builds from the archive in full and prints the reason. An image whose server's
+`-X main.buildCommit` names another commit is refused the same way, with the refusal in the log;
+a server built from source that names another commit fails the script. Checkout mode stays
+source-only. Source web builds set `DISPATCH_BUILD=<sha>`; image copies retain the image build's
+stamp. Each build writes `ORIGIN` before `COMMIT`, `source <sha>` or the image's
+`<image>@sha256:<digest>` and platform, and prints it as `ORIGIN <dir>: <origin>` when it builds
+the directory and when it reuses a restored one, so a timing reading names which source each
+earlier build of the run came from.
 
 In pull-request run 47623071304 (job 146000545506), which built both from source, the step took
 161 s (previous 161 s, first-rollout 150 s, dashboard 88 s) and the job 576 s, above its bar of

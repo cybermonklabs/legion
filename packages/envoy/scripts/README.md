@@ -1824,7 +1824,10 @@ so the stamp stays the same across source builds of that commit. Published web b
 image build's stamp instead. The script adds `-buildvcs=false` to its server build, so a build in
 the checkout carries no VCS stamp either, as the archive copy's and the image's carry none.
 From either source it builds the contracts bundle and runs the commit's own
-`packages/envoy-client/scripts/build-dispatch-cli.sh`.
+`packages/envoy-client/scripts/build-dispatch-cli.sh`. From either source, too, the server's
+`-X main.buildCommit`, which `go version -m` reads, must name the commit before the script writes
+`ORIGIN` and `COMMIT`: a server built from source that names another commit fails the script, and
+an image whose server does is refused (archive mode, below).
 
 The script chooses between two modes after its refusals and prints one note on stderr naming the
 mode taken (and, in archive mode at `HEAD`, each condition that failed):
@@ -1844,13 +1847,16 @@ mode taken (and, in archive mode at `HEAD`, each condition that failed):
   published of the commit, `ghcr.io/cybermonklabs/legion/envoy:<full sha>` (the name
   `.github/scripts/repo-paths.sh envoy_image` prints), where `packages/envoy/docker/Dockerfile`
   put them at `/usr/local/bin/envoy-dispatch` and `/srv/dispatch-web`. On Linux with `docker` and
-  `timeout` on PATH, it pulls the image for `linux` and `go env GOARCH`, creates a container that
-  it never starts, copies the two paths into `<dir>/image` with `docker cp`, and removes that
-  container by its ID even when a copy fails. Docker verifies the layer digests and applies layer
-  deletions; the script does not interpret OCI layers itself. The pull is bounded to 120 s and
-  each other Docker operation to 60 s, with a 10 s kill grace. The pulled image stays in Docker's
-  store. Both parts are staged before either is published. A server whose `-X main.buildCommit`
-  names another commit fails the script. CI keys its cache of each earlier build on this script's
+  `timeout` on PATH, it pulls the image for `linux` and `go env GOARCH`, reads the digest its
+  registry gave it (the image's RepoDigest in `ghcr.io/cybermonklabs/legion/envoy`, which
+  `docker image inspect` lists), creates a container that it never starts, copies the two paths
+  into `<dir>/image` with `docker cp`, and removes that container by its ID even when a copy
+  fails. Docker verifies the layer digests and applies layer deletions; the script does not
+  interpret OCI layers itself. The pull is bounded to 120 s and each other Docker operation to
+  60 s, with a 10 s kill grace. The pulled image stays in Docker's store. Both parts are staged
+  before either is published. An image whose server's `-X main.buildCommit` names another commit
+  is refused: the script removes both staged parts, its note names the refusal, and it builds both
+  parts from the archive. CI keys its cache of each earlier build on this script's
   hash, so every pull request that edits the script builds both earlier builds of the
   `dispatch-two-builds` job, and the release already ran the two slowest steps of each,
   `bun run build:web` and `go build`. The image's web app is the one the release served, stamped by
@@ -1858,10 +1864,10 @@ mode taken (and, in archive mode at `HEAD`, each condition that failed):
   that reads it. Docker and `timeout` are optional: without either, on a system other than Linux,
   or when the image is unavailable or a Docker operation fails or times out, the script builds
   both parts from the archive. One note on stderr names the source: the image reference with its
-  image ID, or the archive and why. Then the script extracts `git archive <commit>` into
-  `<dir>/src`, runs `bun install --frozen-lockfile` there, runs the build steps for the parts the
-  image did not give, copies the parts out, and removes `<dir>/src` and `<dir>/image` before
-  writing `COMMIT`. A source build needs only `git`, `tar`, `go` and `bun`.
+  digest and platform, or the archive and why. Then the script extracts `git archive <commit>`
+  into `<dir>/src`, runs `bun install --frozen-lockfile` there, runs the build steps for the parts
+  the image did not give, copies the parts out, and removes `<dir>/src` and `<dir>/image` before
+  writing `ORIGIN` and `COMMIT`. A source build needs only `git`, `tar`, `go` and `bun`.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
@@ -1884,8 +1890,13 @@ absent or empty, or already
 hold a complete build of the same commit, which the script leaves as it is. It then holds
 `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
-the commit, and `COMMIT`, the full sha, written last. Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to
-run the two-build test.
+the commit, then `ORIGIN`, and `COMMIT`, the full sha, written last. `ORIGIN` says where the
+server and the web app came from, `source <sha>` or `image <image>@sha256:<digest> linux/<arch>`;
+`dispatch.js` and the test data come from the commit's tree either way. The script prints it as
+`ORIGIN <dir>: <origin>` on stderr when it builds `<dir>` and when it leaves a complete one as it
+is, and it refuses a `<dir>` whose `COMMIT` names the commit but that holds no `ORIGIN` (an
+earlier version of the script wrote it) rather than guess its source. Point
+`DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 
 `--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals, prints the same
 mode note to stderr, and prints only the full sha on stdout, which CI's `dispatch-two-builds` job
