@@ -19,11 +19,9 @@ import (
 // texts to the daemon's own constants, and none of them reads a text: each reads a copy committed
 // beside it - internal/api/waiting_line_contract_extract.txt,
 // internal/workflow/waiting_line_words_extract.txt, cmd/legion/awaiting_summary_extract.txt and
-// cmd/legion/waiting_line_block_extract.txt - because a test that reads a shipped text needs that
-// text in its Bazel target's data, and an edit of AGENTS.md or a guide page would then rerun every
-// test of that target. This file is the other half: it holds each copy to the text it was taken
-// from, and carries the one check no copy can carry. textcheck_test's data holds the four copies
-// and the texts, each by its label in BUILD.bazel, so a change to one of them reaches these tests.
+// cmd/legion/waiting_line_block_extract.txt.
+// This file reads those four copies and the texts and holds each copy to the text it was taken
+// from, including the one check no copy can carry.
 // Neither half alone is the guarantee: together they hold the shipped texts to the daemon's
 // constants.
 //

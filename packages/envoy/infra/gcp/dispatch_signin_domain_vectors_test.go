@@ -1,8 +1,6 @@
 package gcp_test
 
-// readDispatchDomainVectors reads cmd/dispatch's testdata/signin-domain-vectors.json, which
-// gcp_test's data names (//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json in
-// BUILD.bazel), so a change to it reaches these tests.
+// Reads packages/envoy/cmd/dispatch/testdata/signin-domain-vectors.json.
 
 import (
 	"encoding/json"

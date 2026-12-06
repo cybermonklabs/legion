@@ -538,7 +538,9 @@ One step reads the input: the changes job's step "Keep the event fields this job
 It records `selects_as_pull_request` in the artifact `event-fields`: true on a `pull_request` event and on such a dispatch, whose `pull_request` field then holds the labels with no number and no base, and false on every other event, an approval's `pull_request_review` among them.
 It writes the step's outputs `pull_request` (true, or empty) and `labels` (the labels as JSON, `[]` off a pull request), and every gate that asks whether the run selects as a pull request reads those (the quality-report check's post step also reads the event's head repository).
 The label terms of the slow suites' outputs and `dispatch_browser_pr` read `steps.event.outputs`, and every job after `changes` reads the job's output `pull_request`, as `needs.changes.outputs.pull_request`, or through `ci-ok-changes` in a called workflow.
-No expression of ci.yaml or of a workflow it calls tests `github.event_name == 'pull_request'` or reads the event's labels, but the base step's `if:` and the concurrency keys.
+Of the gates, the base step's `if:` alone tests `github.event_name == 'pull_request'` without the `pull_request` output.
+Six conditions in lint and daemon-go test the event beside that output, so their pull-request work still runs when `changes` fails before writing it.
+No gate reads the event's labels directly; the concurrency keys test the event's name too, and key a pull request's runs on its number.
 Such a dispatch finds its base as any dispatch does (the commit `migration-base` names, else the merge base with main), and a dispatch of a branch has a concurrency group of its own, keyed on its ref.
 
 So such a dispatch does what that pull request's run does:
@@ -565,7 +567,8 @@ Those jobs are a strict subset of what an `every-job` dispatch runs, so the inpu
 
 `.github/scripts/ci-router-outputs.test.sh` runs the event step over the payload each case's event carries and holds this: `["lane:envoy_go"]` runs envoy-go's lane alone of the slow suites, `[]` holds them all back, and an empty value selects what the same dispatch without the input selects.
 Over four answers of the tool and seven label lists, no list makes the dispatch run a slow suite the plain dispatch would not, change any other output, or start a job but the three only a pull request runs, and each selection is that pull request's.
-It also holds the refusals, the three jobs' starts, and that no other gate tests `github.event_name == 'pull_request'` or reads the event's labels.
+It also holds the refusals, the three jobs' starts, the base step's sole event-only condition, and the six conditions that pair the event with the changes job's `pull_request` output.
+No gate reads the event's labels directly.
 `bazel/bazel-select.test.sh` holds the event fields and the refusals, and holds the plan and the answer of such a dispatch equal to a pull request's of the same change.
 `.github/scripts/ci-ok.test.sh` holds its verdict equal to the pull request's.
 
@@ -2589,10 +2592,10 @@ documents package's target runs under Go's cleanup detector (`GODEBUG=checkfinal
 cleanup. The rows of that run that a load on the runner can fail (the xid window tests, the xid
 rig, the API's issue-list bound and the auth service's restart storm) run alone in
 `envoy-go-alone`.
-The 1 MB bound stays here: its heap ratio reads only its own process's allocations, its CPU ratio,
-which load on the cores can move, read 1.1 times the work against its bound of 3 while the step's
-four go test commands ran at once (job 145210735110, before the step ran Bazel targets), and the
-test binary runs it, a serial test, before any parallel test of its package starts. The API's
+The 1 MB bound stays here: its heap ratio reads only its own process's allocations, and its CPU
+ratio measured 1.1 times the work against its bound of 3 with all four test binaries running at
+once.
+The test binary runs it, a serial test, before any parallel test of its package starts. The API's
 mention sender claim model is out of the race build too, and runs in a job of its own,
 `envoy-go-claim-model`; the API's source guards, and `one_expression_guard_test.go` beside them,
 carry that tag as well and run in `text-checks`. `.github/scripts/go_name_lists.py` (rule 3)
@@ -2607,11 +2610,18 @@ That is safe because none of their tests holds a bound on the wall clock, and th
 on the runner can fail stay in envoy-go-alone, as above. Each moved row is still a serial test in
 its own test process, so no other test runs in that process while the row reads its heap or its
 thread's CPU time. Each target keeps its own test log and events file, `-test.run`, GODEBUG and
-database URL, and runs under the step's 8-minute `--test_timeout`, twice the longest target's run
-(the job's comment gives the figures), and `bazel test` names each target that failed and fails
-the step if any did. One step keeps the job within the 27 minutes it had when the four were go
-test commands started at once: as two steps, the pg-stat target's 223 s would follow the other
-targets' instead of running beside them.
+database URL, and runs under the step's 8-minute `--test_timeout`.
+The longest measured binary took about 228 s: `docs_norace_test`'s 103 s plus 88.6 s for the
+settlement past ygo's queue and 35.9 s for the upload past the decode cap.
+`api_pg_stat_test` took up to 223 s, and the other norace binaries up to 128 s.
+Eight minutes is twice the longest measured binary.
+The norace targets' step took up to 322 s, about 194 s beyond its longest binary, so the step
+allows about 4 minutes to compile beside its 8-minute test bound.
+About 2 minutes of setup, the second Postgres's 3-minute bound, the Bazel step's 12 minutes,
+3 minutes for the CPU record and the round-trip probe's 7 (5+2) fit the job's 27-minute limit.
+`bazel test` names each target that failed and fails the step if any did.
+Running all four targets in one step lets the pg-stat target's 223 s run beside the others
+rather than after them.
 
 ## Why envoy-go-race-impossible starts a second Postgres
 
@@ -2636,7 +2646,9 @@ It then starts one sampler per service, with a round trip on each path every 200
 The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
 `pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
 The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
-The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation: a Bazel unit's events file (`.github/actions/bazel-test` writes one per target) holds the CPU rows its window was taken from, and any other events file holds a row of its package whose start is in its time window; where two such windows of one package overlap, as the two `internal/dispatch/api` commands of envoy-go-race-impossible's step did when they ran at once before the step ran Bazel targets, the row goes to the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test; a row still ambiguous or unmatched makes the reader exit 1.
+The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation: a Bazel unit's events file (`.github/actions/bazel-test` writes one per target) holds the CPU rows its window was taken from, and any other events file holds a row of its package whose start is in its time window.
+Where two such windows of one package overlap, the row goes to the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test.
+A row still ambiguous or unmatched makes the reader exit 1.
 `pg/mode.txt` records the mode because the run API does not return dispatch inputs.
 
 The `round-trips` choice defaults to `default`, the mode used on pull requests, merge groups and the daily run.

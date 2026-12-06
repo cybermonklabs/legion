@@ -11,14 +11,7 @@ import (
 	"testing"
 )
 
-// The list of every reader of phase.RoleFor stands here, and not beside the table of what RoleFor
-// answers (internal/workflow's role_for_test.go, TestRoleForAnswersEveryPhaseOfPhaseAll), because
-// the check reads every Go file of packages/daemon, test files included, for the test names the
-// list points at. A test of internal/workflow that read them would need the whole module in
-// workflow_test's data, so an edit of any file of the module would rerun that package's whole
-// suite. textcheck_test's data holds the module already (//packages/daemon:tree in BUILD.bazel),
-// for TestEveryCreatedDatabaseIsAFileCopy among others, and the check needs nothing a product
-// package compiles: it parses source.
+// Reads packages/daemon/**/*.go, including test files.
 
 // readerSite is one function of the daemon that a reader list of this package holds - a reader of
 // phase.RoleFor or one of its forwarders (readsRoleFor), or a reader of an issue's pull request

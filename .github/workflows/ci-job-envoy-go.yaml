@@ -432,15 +432,8 @@ jobs:
     name: envoy-go (race-impossible)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null
     runs-on: ubuntu-24.04-arm
-    # The unit's one bazel test runs its four targets at once. Its step's timeout-minutes of 12 is
-    # the targets' --test_timeout of 8 minutes and about 4 to compile them, after about 2 of setup
-    # and the pg_stat_statements Postgres's own timeout-minutes of 3. Allow 3 for the CPU record and
-    # the round-trip probe's 7 (5+2), so 27. The figures, from this job's Bazel runs when the
-    # pg-stat target had a step of its own: the norace targets' step took up to 322 s (run
-    # 47505700920), whose longest binary ran 128 s, so about 194 s went to compiling;
-    # api_pg_stat_test's binary ran up to 223 s; docs_norace_test's ran up to 103 s, plus 88.6 s and
-    # 35.9 s for the settlement past ygo's queue and the upload past the decode cap, which it runs
-    # since (job 145210735110), so about 228 s. 8 minutes is twice the longest.
+    # why: .github/ci-notes/ci.md#what-envoy-go-race-impossible-runs-in-its-plain-run
+    # 2 setup + 3 Postgres + 12 Bazel + 3 CPU record + 7 round-trip probe = 27 minutes.
     timeout-minutes: 27
     services:
       postgres:
