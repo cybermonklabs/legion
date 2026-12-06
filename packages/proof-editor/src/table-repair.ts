@@ -5,6 +5,7 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { isTheDocumentsOwn } from "./progressive-build";
 import { promotedHeader } from "./table-commands";
+import { DOCUMENT_LOAD_META } from "./table-editing";
 
 /** Let the live Yjs reader construct an incomplete table instead of deleting its Yjs element.
  *  Leave the content match, used by local editing commands, unchanged. */
@@ -90,6 +91,12 @@ export const tableRepairPlugin = $prose(() => {
     },
     appendTransaction(transactions, oldState, state) {
       if (!view?.editable || oldState.doc === state.doc) return;
+      // A load is not an edit: a table it brings, such as a header row alone, waits for the
+      // reader's first edit of it to be repaired, as ./table-editing.ts's repair waits.
+      const load = transactions.some(
+        (tr) => (tr.getMeta("appendedTransaction") ?? tr).getMeta(DOCUMENT_LOAD_META) === true
+      );
+      if (load) return;
       const remote = transactions.some((tr) =>
         isTheDocumentsOwn(tr.getMeta("appendedTransaction") ?? tr)
       );
@@ -105,7 +112,8 @@ export const tableRepairPlugin = $prose(() => {
           if ($at.parent.canReplace(index, index + 1)) repair.delete(at, at + table.nodeSize);
           else repair.replaceWith(at, at + table.nodeSize, paragraph.create());
         } else if (first.type === table_header_row) {
-          // GFM's tableEditing removes a zero-column table in this same batch.
+          // A zero-column table is GFM's tableEditing's to remove, which it does in this same
+          // batch for a table the batch changed.
           if (table.childCount > 1 || first.childCount === 0) continue;
           const empty = paragraph.create();
           const cells = first.children.map((cell) =>

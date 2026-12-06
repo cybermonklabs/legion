@@ -26,11 +26,12 @@
  * write the same repair, each as a version nobody made. y-prosemirror marks a local undo or redo
  * `isChangeOrigin` too, with `isUndoRedoOperation` beside it, so the skip reads both: a table a
  * local undo or redo brings back, such as one the reader deleted, is repaired as after any local
- * change. Another writer's change waits for this reader's edit only where each table it touched
- * lacks nothing but cells, in which `TableMap` finds no problem but a `missing` slot: a table it
- * leaves broken otherwise, with no column or with two cells in one slot, is repaired as it
- * arrives, as `tableEditing` alone repairs it, which ./table-repair.ts relies on to remove a
- * table whose columns concurrent deletes took.
+ * change. Another writer's change waits for this reader's edit only where each table the change
+ * changed, each table `fixTables` repairs, lacks nothing but cells, in which `TableMap` finds no
+ * problem but a `missing` slot: a table it changed and left broken otherwise, with no column or
+ * with two cells in one slot, is repaired as it arrives, as `tableEditing` alone repairs it, which
+ * ./table-repair.ts relies on to remove a table whose columns concurrent deletes took. A table the
+ * change did not change decides nothing, however broken, since `fixTables` does not repair it.
  *
  * ProseMirror calls `appendTransaction` again with only the transactions appended since its last
  * call, each naming the transaction it was appended to as `appendedTransaction`
@@ -73,29 +74,64 @@ import { ySyncPluginKey } from "y-prosemirror";
  *  get their ids. */
 export const DOCUMENT_LOAD_META = "proof-editor:document-load";
 
-/** Whether each table between the first and the last position where `doc` differs from `before`
- *  lacks nothing but cells: prosemirror-tables' `TableMap` finds in it no problem but a `missing`
- *  slot, which `fixTables` would fill. That range holds each table another writer's change
- *  touched, though y-prosemirror brings the change as a whole new document, as
- *  ./table-repair.ts's `changedTables` reads it. */
+/** Whether prosemirror-tables' `TableMap` finds in `table` no problem but a `missing` slot, which
+ *  `fixTables` fills with an empty cell. */
+function tableLacksOnlyCells(table: ProseMirrorNode): boolean {
+  const { problems } = TableMap.get(table);
+  if (problems === null) return true;
+  for (let i = 0; i < problems.length; i++) if (problems[i].type !== "missing") return false;
+  return true;
+}
+
+/** Whether each table in `node`, `node` itself included, lacks nothing but cells: the tables
+ *  `fixTables` repairs in a changed node with no old counterpart, every descendant of which
+ *  `changedDescendants` hands it through `nodesBetween`. */
+function eachTableLacksOnlyCells(node: ProseMirrorNode): boolean {
+  if (node.type.spec.tableRole === "table") return tableLacksOnlyCells(node);
+  if (node.inlineContent) return true;
+  for (let i = 0; i < node.childCount; i++) {
+    if (!eachTableLacksOnlyCells(node.child(i))) return false;
+  }
+  return true;
+}
+
+/** Whether each table that `doc` changed against `before` lacks nothing but cells
+ *  (`tableLacksOnlyCells`), true where it changed none. Those are the tables `fixTables` repairs,
+ *  found as it finds them with prosemirror-tables' `changedDescendants` (`src/fixtables.ts`),
+ *  which it does not export, so its walk is copied here. A child of `doc` is unchanged where it is
+ *  `before`'s own node, found among `before`'s children from the one after the last one found
+ *  through the second after the child's own index; y-prosemirror brings another writer's change
+ *  as a whole new document, which reuses the node of each Yjs type the change did not touch. A
+ *  changed table is read and not walked into. Any other changed node is walked against `before`'s
+ *  next unfound child where that child has the same markup, and else each table in it is read; a
+ *  text block, which holds no table, is not walked. So an unchanged table is not read however
+ *  broken it is, as `fixTables` does not repair it. */
 function lacksOnlyCells(before: ProseMirrorNode, doc: ProseMirrorNode): boolean {
-  const start = before.content.findDiffStart(doc.content);
-  if (start === null) return true;
-  const end = before.content.findDiffEnd(doc.content);
-  if (end === null) return true;
-  let lacksOnly = true;
-  doc.nodesBetween(start, end.b + Math.max(0, start - Math.min(end.a, end.b)), (node) => {
-    if (node.type.spec.tableRole !== "table") return lacksOnly && !node.inlineContent;
-    lacksOnly &&= TableMap.get(node).problems?.every(({ type }) => type === "missing") ?? true;
-    return false;
-  });
-  return lacksOnly;
+  outer: for (let i = 0, j = 0; i < doc.childCount; i++) {
+    const child = doc.child(i);
+    for (let scan = j, end = Math.min(before.childCount, i + 3); scan < end; scan++) {
+      if (before.child(scan) === child) {
+        j = scan + 1;
+        continue outer;
+      }
+    }
+    if (child.type.spec.tableRole === "table") {
+      if (!tableLacksOnlyCells(child)) return false;
+      continue;
+    }
+    if (child.inlineContent) continue;
+    const old = j < before.childCount ? before.child(j) : undefined;
+    if (old?.sameMarkup(child) ? !lacksOnlyCells(old, child) : !eachTableLacksOnlyCells(child)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Whether the repair waits for this reader's first edit after `transactions`, which took the
  *  document from `before` to `doc`, read off each one or off the transaction it was appended to:
- *  after a document load, or after another writer's change where each table it touched lacks
- *  nothing but cells (`lacksOnlyCells`). */
+ *  after a document load, or after another writer's change where each table the change changed,
+ *  each one `fixTables` repairs, lacks nothing but cells (`lacksOnlyCells`). */
 function waitsForAnEdit(
   transactions: readonly Transaction[],
   before: ProseMirrorNode,
@@ -223,10 +259,10 @@ const missingSlotArrows = keydownHandler({
 });
 
 /** `tableEditing({ allowTableNodeSelection: true })` with its key, state and props, whose
- *  `appendTransaction` does nothing after a load, or after another writer's change whose tables
- *  lack nothing but cells (`waitsForAnEdit`), and whose `handleKeyDown` offers each key to
- *  `missingSlotArrows` first, so that a key it answers reaches neither prosemirror-tables nor
- *  the browser. */
+ *  `appendTransaction` does nothing after a load, or after another writer's change where each
+ *  table the change changed, the tables `fixTables` repairs, lacks nothing but cells
+ *  (`waitsForAnEdit`), and whose `handleKeyDown` offers each key to `missingSlotArrows` first, so
+ *  that a key it answers reaches neither prosemirror-tables nor the browser. */
 export const proofTableEditingPlugin = $prose(() => {
   const tables = tableEditing({ allowTableNodeSelection: true });
   const repair = tables.spec.appendTransaction;

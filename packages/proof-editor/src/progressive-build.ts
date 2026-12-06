@@ -54,13 +54,15 @@
  * and the ask content rule (`./ask-content.ts`) - reads the build as what it is, none of it is
  * undoable, and none of it is written back to the Yjs document. Each batch also carries
  * `DOCUMENT_LOAD_META`, as the transaction of `setMarkdown` and `setDocumentJSON` (`./lib.ts`)
- * does, because the build is a load of the document and not an edit of it: prosemirror-tables'
- * `fixTables` repairs no table it brings (`./table-editing.ts`). So a table with a header row
- * alone keeps its empty body row, as every other reader reads it, and the binding, which writes
- * any difference between the editor and the fragment at its first transaction after it adopts,
- * finds no repair to write. A change another person makes while the batches run is applied to
- * the editor in the task it arrives in, for the block it touched, with the reader's cursor
- * kept, so their next keystroke neither writes over it nor writes at a stale index.
+ * does, because the build is a load of the document and not an edit of it: neither
+ * prosemirror-tables' `fixTables` (`./table-editing.ts`) nor `./table-repair.ts` repairs a table
+ * it brings. So a table with a header row alone keeps its empty body row, as every other reader
+ * reads it, or no body row where the room holds none, the shape `relaxTableContentCheck` admits,
+ * and the binding, which writes any difference between the editor and the fragment at its first
+ * transaction after it adopts, finds no repair to write. A change another person makes while the
+ * batches run is applied to the editor in the task it arrives in, for the block it touched, with
+ * the reader's cursor kept, so their next keystroke neither writes over it nor writes at a stale
+ * index.
  */
 import type { Fragment, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
