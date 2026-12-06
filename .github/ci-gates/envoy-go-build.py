@@ -15,11 +15,16 @@ PMDOC = f"{ENVOY}/internal/dispatch/pmdoc"
 PMDOC_FIXTURES_STEP = "Check pmdoc fixtures are up to date"
 PMDOC_TYPECHECK_STEP = "Typecheck pmdoc's generator scripts (bunx tsc --noEmit -p internal/dispatch/pmdoc/gen)"
 PMDOC_DIFF_STEP = "Compare pmdoc's reading with the browser editor's"
+SERVICE_BUILD_PKGS = ["./cmd/dispatch", "./cmd/listener", "./internal/cipher/wake", "./internal/dispatch/envoy",
+                      "./loadtest/listenerclient", "./internal/testnats/cmd/refillrig"]
 
 GATE = gate("envoy_go_build", "envoy-go-build", exact=[
+    # The services, and listenerwire's four envoy client packages, queued right before the
+    # listenerwire step so its clients test's go list -deps -export reads their export data from the
+    # cache where the build has written it.
     pinned_step("envoy-go-build", "Build envoy services", ENVOY,
-                pooled(ENVOY, "build-envoy-services", "go build ./cmd/dispatch ./cmd/listener"), [
-        (ENVOY, ["./cmd/dispatch", "./cmd/listener"], "go build ./cmd/dispatch ./cmd/listener", {"mode": "build"}),
+                pooled(ENVOY, "build-envoy-services", f"go build {' '.join(SERVICE_BUILD_PKGS)}"), [
+        (ENVOY, SERVICE_BUILD_PKGS, f"go build {' '.join(SERVICE_BUILD_PKGS)}", {"mode": "build"}),
     ]),
     # The architecture-note and spec-file rules and their commands: the closure of the six
     # packages, tests, testdata and all, built from the list `.github/go-legs.yaml#elsewhere`

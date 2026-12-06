@@ -17,15 +17,18 @@ name: CI job lint
 # Two groups of steps stay synchronous. Before the first command is queued: the checkout, the
 # fetch of the changes job's filters, Setup Bun and the install (which give the checks those
 # filters and node_modules), the bun.lock check (its bun install --lockfile-only rewrites
-# bun.lock, which check-playwright-version.sh and the tree-wide scans read), and the one step that
-# fetches the base commits the daemon API contract check, ShellCheck and the quality report compare
-# with. That fetch is the job's one fetch with a depth, which writes the checkout's shallow file
-# under a lock, so no second such fetch may run beside it; after it none of those three fetches a
-# commit. Before the five commands that run go: setup-go and the go-notices restore, since each
-# pooled command takes the PATH the steps before it left, and no go command may write the module
-# cache while the restore extracts into it. The quality report's build, and the worktree of HEAD
-# the report reads, are plain steps after those five are queued, and run while they do; the report
-# reads that worktree and writes nothing in the checkout.
+# bun.lock, which check-playwright-version.sh and the tree-wide scans read), on a merge group the
+# step that finds main's commit under the group and fetches it, and the step that fetches each
+# base commit the daemon API contract check, ShellCheck and the quality report compare with that
+# the checkout lacks. Those two are the job's only fetches with a depth, which write the
+# checkout's shallow file under a lock, so no second such fetch may run beside either; after them
+# none of those three fetches a commit. Before the five commands that run go: setup-go and the
+# go-notices restore, since each pooled command takes the PATH the steps before it left, and no go
+# command may write the module cache while the restore extracts into it. The quality report's
+# build, the boundary step (golangci-lint over Dispatch's server) and the worktree of HEAD the
+# report reads are plain steps after those five are queued, and run while they do. The boundary
+# step ends before the report is queued, since both install golangci-lint into one directory and
+# run it; the report reads that worktree and writes nothing in the checkout.
 # The report-only quality report runs in a second pool of its own, in
 # $RUNNER_TEMP/harness-pool/quality, a directory the job's pool does not read, with a wait of its
 # own under continue-on-error: it runs beside the required checks, and nothing it does, a failure,
@@ -45,14 +48,15 @@ on:
         required: true
       changes-result:
         description: >-
-          `.github/workflows/ci.yaml#needs.changes.result`: the two notices steps and the
-          release-path check below run when `changes` did not succeed, as they do in ci.yaml.
+          `.github/workflows/ci.yaml#needs.changes.result`: the two notices steps, the
+          release-path check and the boundary step below run when `changes` did not succeed, as
+          they do in ci.yaml.
         type: string
         required: true
       go_notices:
         description: >-
-          `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the two notices steps and
-          the release-path check below run when that filter matched.
+          `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the two notices steps, the
+          release-path check and the boundary step below run when that filter matched.
         type: string
         required: true
 
@@ -104,33 +108,51 @@ jobs:
             exit 1
           fi
 
+      # A merge group's base is main's commit under the group, which edited-migrations-base.sh
+      # finds and fetches, and not the event's base_sha, the head of the group ahead. It is found
+      # once here, so the daemon API contract check and ShellCheck measure the group from one
+      # commit even if main moves between them. Its fetch is bounded at 3 minutes, as ci.yaml's
+      # base step's is. It stays a plain step before the fetch step below and before either pool:
+      # its fetches have a depth, and two fetches with a depth into one .git at once fail on
+      # .git/shallow.lock. The condition tests `github.event_name`, as ShellCheck's does, and holds
+      # `!cancelled()` as ShellCheck's does, so an earlier failed step (the bun.lock check) does
+      # not skip it and ShellCheck, which still runs then, has its base from here.
+      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
+      - name: Find main's commit under this merge group
+        id: base
+        if: ${{ !cancelled() && github.event_name == 'merge_group' }}
+        timeout-minutes: 3
+        run: |
+          sha=$(.github/scripts/edited-migrations-base.sh)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       # The base commits three checks below compare the change with, each read as its reader reads
-      # it: ShellCheck's BASE; on a merge group, the event payload's merge_group.base_sha, which
-      # .github/scripts/check-daemon-api-contract.sh reads from GITHUB_EVENT_PATH; on a pull
-      # request, HEAD's first parent, off the header lines of git cat-file commit HEAD, as
+      # it: ShellCheck's BASE, which on a merge group is the base step's commit, the one the daemon
+      # API contract check reads there too, as DAEMON_API_CONTRACT_BASE; on a pull request, HEAD's
+      # first parent, off the header lines of git cat-file commit HEAD, as
       # `.github/scripts/check-daemon-api-contract.sh#merge_ref_parent` and
       # `tools/quality/cmd/quality/report.go#firstParent` read it, and only where HEAD has two
       # parents or more: with fewer those two refuse by themselves, and this step fetches nothing
-      # for them. It fetches each commit once, one commit deep and without blobs, in one fetch,
-      # before the pool's first command starts. It exists because a fetch with a depth writes
-      # .git/shallow under .git/shallow.lock, so two such fetches into one .git at once fail. The
-      # contract check (`.github/scripts/check-daemon-api-contract.sh#fetched`) and the report
-      # (`tools/quality/cmd/quality/report.go#ensureCommit`) fetch their base only when the checkout
-      # lacks it, and ShellCheck's own script fetches nothing, so after this step none of the three
-      # fetches a commit, and no pooled command of this job fetches with a depth. It writes no
-      # output: each of the three still reads its own base, and none takes it from here. Its
-      # condition is the union of the three steps' conditions. The checkout keeps no credentials,
-      # so the fetch is anonymous.
+      # for them. It fetches each commit the checkout lacks once, one commit deep and without
+      # blobs, in one fetch, before the pool's first command starts. A commit the checkout holds,
+      # as it holds the base step's, is not fetched again: a fetch of it with a depth would cut the
+      # history the base step fetched under it. The step exists because a fetch with a depth
+      # writes .git/shallow under .git/shallow.lock, so two such fetches into one .git at once
+      # fail. The contract check (`.github/scripts/check-daemon-api-contract.sh#fetched`) and the
+      # report (`tools/quality/cmd/quality/report.go#ensureCommit`) fetch their base only when the
+      # checkout lacks it, and ShellCheck's own script fetches nothing, so after this step none of
+      # the three fetches a commit, and no pooled command of this job fetches with a depth. It
+      # writes no output: each of the three still reads its own base, and none takes it from here.
+      # Its condition is the union of the three steps' conditions. The checkout keeps no
+      # credentials, so the fetch is anonymous.
       - name: Fetch the base commits the daemon API contract check, ShellCheck and the quality report read
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha }}
         run: |
-          shas=("$BASE")
-          if [[ $GITHUB_EVENT_NAME == merge_group ]]; then
-            queued_on=$(jq -er .merge_group.base_sha "$GITHUB_EVENT_PATH")
-            shas+=("$queued_on")
-          else
+          shas=()
+          if [[ -n $BASE ]]; then shas+=("$BASE"); fi
+          if [[ $GITHUB_EVENT_NAME != merge_group ]]; then
             commit=$(git cat-file commit HEAD)
             parents=()
             while IFS= read -r line && [[ -n $line ]]; do
@@ -140,8 +162,10 @@ jobs:
           fi
           fetch=()
           for sha in "${shas[@]}"; do
+            if git cat-file -e "$sha^{commit}" 2>/dev/null; then continue; fi
             if [[ " ${fetch[*]} " != *" $sha "* ]]; then fetch+=("$sha"); fi
           done
+          if ((${#fetch[@]} == 0)); then echo "The checkout holds every base commit, so nothing is fetched"; exit 0; fi
           git fetch --no-tags --depth=1 --filter=blob:none origin "${fetch[@]}"
 
       # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
@@ -160,11 +184,16 @@ jobs:
       # with: this job also runs on the bypass check's dispatched run at main's tip, where the
       # change has already merged. The condition tests `github.event_name` and no output of the
       # `changes` job, which rules 2 and 3 of .github/scripts/check-ci-filters.sh require of a
-      # step in this job. The fetch step above brings the base each half compares with, one commit
-      # deep and without blobs, so neither fetches a commit itself; the contract check reads a
-      # base file's blob, where a rule needs it, through git's lazy fetch of that partial clone,
-      # which passes no depth. The checkout keeps no credentials, so every fetch is anonymous, and
-      # the step needs no token.
+      # step in this job. On a pull request the fetch step above brings the base each half
+      # compares with, one commit deep and without blobs, and the contract check reads a base
+      # file's blob, where a rule needs it, through git's lazy fetch of that partial clone, which
+      # passes no depth. On a merge group each half reads the commit lint's base step found and
+      # fetched, main's commit under the group (DAEMON_API_CONTRACT_BASE for the contract check,
+      # BASE for ShellCheck), so the group checks every entry ahead of it, not its own alone. So
+      # neither half fetches a commit itself. Where the base step found none, it failed and so did
+      # the job: the contract check, which runs only while JOB_STATUS is success, does not run,
+      # and ShellCheck refuses with an ::error rather than fetch with a depth in the pool. The
+      # checkout keeps no credentials, so every fetch is anonymous, and the step needs no token.
       # One pooled command runs the daemon API contract check, only while JOB_STATUS is success
       # (every step before this one passed), then ShellCheck, whatever the contract check did; the
       # entry fails when either failed.
@@ -176,11 +205,13 @@ jobs:
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
         env:
           JOB_STATUS: ${{ job.status }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha }}
+          DAEMON_API_CONTRACT_BASE: ${{ steps.base.outputs.sha }}
           IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
           CHECK: 'for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"'
         run: |
           pooled_shellcheck() {
+            if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -z "$BASE" ]; then echo "::error file=.github/workflows/ci-job-lint.yaml::ShellCheck has no base: lint's step \"Find main's commit under this merge group\" found no commit, and this pooled command fetches none"; exit 1; fi
             [ -n "$(git ls-files ':(attr:quality-class=shell)')" ] || { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing"; exit 1; }
             scope=(diff -z --name-only --no-renames --diff-filter=d "$BASE" HEAD); [ -z "$(git diff --name-only "$BASE" HEAD -- .gitattributes .github/workflows/ci-job-lint.yaml)" ] || scope=(ls-files -z)
             git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$RUNNER_TEMP/shell-files"; echo "ShellCheck reads $(tr -cd '\0' < "$RUNNER_TEMP/shell-files" | wc -c) shell-class files"
@@ -464,6 +495,26 @@ jobs:
       # through go/scanner, with go run.
       - name: Test the citation check, then check every citation under .github is a token whose file holds its name
         run: .github/scripts/harness-pool.sh start ci-citations bash -c '.github/scripts/ci-citations.test.sh && .github/scripts/ci_citations.py'
+
+      # Dispatch's server reaches Envoy only through the module's public packages: golangci-lint, at
+      # the version `tools/quality/internal/tools/golangci.go#GolangciVersion` pins, with
+      # packages/envoy/.golangci-boundaries.yml, refuses a new import of a package under
+      # packages/envoy/internal and a new use of the bus client's raw NATS handles there, and this
+      # step blocks. It runs where the notices step runs, after the go-notices restore, since its go
+      # commands write the module cache that restore names. A plain step after every pooled command
+      # is queued, so it runs while the pool works, and before the quality report is queued, so the
+      # two never run at once: both install golangci-lint into one directory and run it, and a
+      # second golangci-lint started while one runs fails.
+      # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
+      # why: .github/ci-notes/ci-job-lint.md#why-the-boundary-step-ends-before-the-quality-report-starts
+      - name: Dispatch reaches Envoy through public packages
+        if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        working-directory: packages/envoy
+        run: |
+          version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
+          [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
+          GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-$version" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
+          "$RUNNER_TEMP/quality-cache/golangci-lint-$version/golangci-lint" run -c .golangci-boundaries.yml ./internal/dispatch/... ./cmd/dispatch/...
 
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       # A plain step after the go-notices restore, which runs while the pool works: it writes only
