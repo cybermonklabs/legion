@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    Documentation only: correct the `maxGhFile` comment to record the measured pull request body size without claiming a GitHub body limit.
+    The one-mebibyte bound is unchanged.
+time: 2026-12-06T21:23:35Z
+custom:
+    Issue: measured-body-bound
