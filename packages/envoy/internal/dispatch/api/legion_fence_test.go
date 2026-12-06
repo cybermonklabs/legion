@@ -1157,6 +1157,10 @@ type fenceRouteWrite struct {
 	key string
 	// file is the bytes of the file the write uploads, nil for a write that uploads none.
 	file []byte
+	// reads is a POST that computes an answer and writes nothing (POST
+	// /api/v1/projects/{key}/delivery-rank): its read-only transaction commits unchanged after the
+	// raise, so it answers 200 and no transaction of it is counted.
+	reads bool
 }
 
 // TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each route the Legion
@@ -1166,7 +1170,9 @@ type fenceRouteWrite struct {
 // raised to 3; released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row
 // of the database is as it stood once the raise had answered (databaseFingerprint). Beside them, the
 // keyed message POST at /api/v2, whose key's row holds the 409 and nothing else changes, and the
-// upload of a file, which leaves at most its object in the file store, which no row names. Each
+// upload of a file, which leaves at most its object in the file store, which no row names. The
+// delivery rank's POST, which the daemon's client sends and which writes nothing, answers 200 once
+// released and stores nothing, its read-only transaction counted nowhere. Each other
 // write moves the request counter's passed and the transaction counter's stale_epoch by one: its
 // one transaction that wrote was refused at its step.
 func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
@@ -1208,6 +1214,8 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			map[string]any{"body": "A notice of a deposed daemon.", "actor": daemon})},
 		{route: "POST /api/v1/issues/{key}/artifacts", request: write(http.MethodPost, issuePath+"/artifacts",
 			map[string]any{"name": "notes.md", "content": "# Notes\n\nWritten by a deposed daemon.\n", "actor": daemon})},
+		{route: "POST /api/v1/projects/{key}/delivery-rank", reads: true, request: write(http.MethodPost, "/api/v1/projects/"+fenceTestProject+"/delivery-rank",
+			map[string]any{"returned": []string{}, "starting": []string{issue.Key}})},
 		{route: "POST /api/v2/issues/{key}/messages", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-message",
 			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{"body": "A keyed notice of a deposed daemon."})},
 		{route: "POST /api/v1/issues/{key}/artifacts", also: "a file", file: file, request: func(t *testing.T) *http.Request {
@@ -1252,8 +1260,12 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			requireFenceAnswer(t, name+": the raise to 3 while the write is held", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
 			before := databaseFingerprint(t, rig.database)
 			release()
-			requireFenceRefusal(t, name+": the held write once the fence stands at 3", testwait.Receive(t, name+": the held write", answered),
-				http.StatusConflict, contracts.StaleEpochCode, "")
+			if write.reads {
+				wantStatus(t, name+": the held computation once the fence stands at 3", testwait.Receive(t, name+": the held write", answered), http.StatusOK)
+			} else {
+				requireFenceRefusal(t, name+": the held write once the fence stands at 3", testwait.Receive(t, name+": the held write", answered),
+					http.StatusConflict, contracts.StaleEpochCode, "")
+			}
 			awaitBackgroundWrites(t, rig.served)
 			after := databaseFingerprint(t, rig.database)
 			if write.key != "" {
@@ -1281,6 +1293,10 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 				if named := countRows(t, rig.database, `select count(*) from artifact_versions where sha256 = $1`, sha); named != 0 {
 					t.Errorf("%s: %d versions name the refused upload's object, want none", name, named)
 				}
+			}
+			if write.reads {
+				rig.requireChecksCounted(t, name, checks, map[string]int64{"request/passed": 1})
+				return
 			}
 			rig.requireChecksCounted(t, name, checks, map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
 		})
@@ -1394,7 +1410,11 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 		"project": fenceTestProject, "title": "An issue a deposed daemon closes", "spec": closeDecision, "force": true,
 	}))
 	spec := issue.PrimaryArtifactID
-	versions := specVersionCount(t, rig.database, spec)
+	versionsOf := func() int64 {
+		t.Helper()
+		return countRows(t, rig.database, `select count(*) from artifact_versions where artifact_id = $1`, spec)
+	}
+	versions := versionsOf()
 	asksOf := func() int64 {
 		t.Helper()
 		return countRows(t, rig.database, `select count(*) from asks where issue_key = $1`, issue.Key)
@@ -1423,9 +1443,9 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	}))
 	testwait.Receive(t, "the close to settle the spec", reached)
 	settledAsks := asksOf()
-	if settledAsks != asks+1 || owed() != 0 || specVersionCount(t, rig.database, spec) != versions {
+	if settledAsks != asks+1 || owed() != 0 || versionsOf() != versions {
 		t.Fatalf("the close's settlement left the issue with %d asks and the spec owing %d settlements at %d versions, want %d asks, none owed, %d versions",
-			settledAsks, owed(), specVersionCount(t, rig.database, spec), asks+1, versions)
+			settledAsks, owed(), versionsOf(), asks+1, versions)
 	}
 	requireFenceAnswer(t, "the raise to 3 between the settlement and the close", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
 	release()
@@ -1438,7 +1458,7 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	if status == "done" || closedAt != nil {
 		t.Errorf("the refused close left %s %s, closed at %v, want it open", issue.Key, status, closedAt)
 	}
-	if afterAsks, afterOwed, after := asksOf(), owed(), specVersionCount(t, rig.database, spec); afterAsks != settledAsks || afterOwed != 0 || after != versions {
+	if afterAsks, afterOwed, after := asksOf(), owed(), versionsOf(); afterAsks != settledAsks || afterOwed != 0 || after != versions {
 		t.Errorf("after the refused close the issue holds %d asks and the spec owes %d settlements at %d versions, want the settlement's %d asks, none owed, %d versions",
 			afterAsks, afterOwed, after, settledAsks, versions)
 	}
@@ -1569,9 +1589,10 @@ func TestAKeyedDaemonWriteKeepsItsCommitMark(t *testing.T) {
 	rig.requireChecksCounted(t, "the keyed write and its repeat", checks, map[string]int64{"request/passed": 2, "transaction/passed": 1})
 }
 
-// TestTheFenceStepRefusesAnotherIsolationLevel: on a database whose default
-// level is REPEATABLE READ (set on the test's own database, and read by every connection the
-// server's pool opens after it), with FENCEA's fence at 2 and every write at FENCEA/2:
+// TestTheFenceStepRefusesAnotherIsolationLevel: on a server pool each of whose connections starts
+// its transactions at REPEATABLE READ (default_transaction_isolation, set on each connection the
+// pool hands out once the rig has filed its issues, since an issue's create runs triggers that
+// take only READ COMMITTED), with FENCEA's fence at 2 and every write at FENCEA/2:
 //
 //   - a write whose transaction names no level and writes (PUT /api/v1/issues/{key}/role-holders)
 //     is refused at its step: 500, counted isolation, and nothing of it stored;
@@ -1583,20 +1604,26 @@ func TestAKeyedDaemonWriteKeepsItsCommitMark(t *testing.T) {
 func TestTheFenceStepRefusesAnotherIsolationLevel(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	var name string
-	if err := database.Pool.QueryRow(context.Background(), `select current_database()`).Scan(&name); err != nil {
-		t.Fatalf("read the test's database: %v", err)
-	}
-	seedExec(t, database, "the database's default level at REPEATABLE READ",
-		`alter database `+pgx.Identifier{name}.Sanitize()+` set default_transaction_isolation = 'repeatable read'`)
-	// A pool of its own, every connection of which opens after the change and starts at the
-	// database's new default.
-	repeatable := storetest.Reopened(t, database, func(*pgxpool.Config) {})
+	// A pool of its own, each connection of which, once atRepeatable is set, has its default level
+	// set to REPEATABLE READ as the pool hands it out.
+	var atRepeatable atomic.Bool
+	repeatable := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
+			if !atRepeatable.Load() {
+				return true, nil
+			}
+			if _, err := conn.PgConn().Exec(ctx, `set default_transaction_isolation = 'repeatable read'`).ReadAll(); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+	})
+	rig := newFenceRigOn(t, testServerOptions{store: repeatable})
+	atRepeatable.Store(true)
 	var level string
 	if err := repeatable.Pool.QueryRow(context.Background(), `show transaction_isolation`).Scan(&level); err != nil || level != "repeatable read" {
 		t.Fatalf("a connection of the server's pool starts at %q (%v), want repeatable read", level, err)
 	}
-	rig := newFenceRigOn(t, testServerOptions{store: repeatable})
 	requireFenceAnswer(t, "the raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
 	issue := rig.issues[fenceTestProject]
 	checks := rig.checkCounts(t)

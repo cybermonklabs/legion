@@ -234,7 +234,7 @@
 #      would answer for an older key and skip the build that fills this one, leaving it empty.
 #  12. a job of ci.yaml whose `if:` lacks `(github.event_name != 'merge_group' ||
 #      github.run_attempt == '1')`, or, for a job whose `if:` admits merge_group alone (the
-#      one cancel job, `cancel-started`), `github.run_attempt == '1'`: a group is
+#      one cancel job, `cancel-started`, and `worker-image`), `github.run_attempt == '1'`: a group is
 #      tested once, and `gh run rerun --failed` leaves out a `changes` that succeeded and hands
 #      the attempt that job's outputs again, so a job gated on `needs.changes.outputs.<x>`
 #      alone runs in full on a re-run attempt of a merge-group run and posts a ci-ok on a head
@@ -522,15 +522,20 @@
 #      it passes, naming the file and the job, since a call runs the called jobs on the caller's
 #      trigger, with the caller's permissions.
 #      In ci-results.yaml: (n) its job go-checks carries `if: (inputs.depth || 'deep') == 'ci'`,
-#      so the schedule starts no run of it; (i) each job runs on ubuntu-24.04, a GitHub-hosted
-#      runner, which ends with its job, so nothing a branch's code wrote outlives it; (c) no step
-#      saves a cache (actions/cache, actions/cache/save, a setup-go whose cache is not false, or a
-#      local action whose steps save one), since a save carries what a step wrote, a branch's test
-#      code among them, into an entry later runs restore, but job formal-models' step corpus-save,
+#      so the schedule starts no run of it; (i) its job formal-models runs on ubuntu-24.04-arm,
+#      the runner ci-caches.yaml fills the elan home on and ci.yaml's formal-models job
+#      (ci-job-formal-models.yaml) runs the same checks on, and each other job on ubuntu-24.04,
+#      each a GitHub-hosted runner, which ends with its job, so nothing a branch's code wrote
+#      outlives it, the refusal naming the job and the runner it runs on; (c) no step saves a
+#      cache (actions/cache, actions/cache/save, a setup-go whose cache is not false, or a local
+#      action whose steps save one), since a save carries what a step wrote, a branch's test code
+#      among them, into an entry later runs restore, but job formal-models' step corpus-save,
 #      an actions/cache/save pinned by SHA under a key that starts with models-fuzz-corpus-, with
 #      `if: ${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}`, after step upload, so it
-#      saves at the depth deep alone, the schedule's, which runs main's commit. Each job that
-#      reports, one with a step that uses actions/upload-artifact, holds (l) no `name:`, since a
+#      saves at the depth deep alone: on the schedule, which runs main's commit, or on a push run
+#      of a branch whose caller asks for the depth deep, whose entry stays in that branch's own
+#      cache scope. Each job that reports, one with a step that uses actions/upload-artifact,
+#      holds (l) no `name:`, since a
 #      job with no name makes a check run named by its id, `<caller job> / <id>` on a push run,
 #      and Dispatch reads the job of each result from that name; and (j) steps checks, tests and
 #      upload in that order and with no other step between them, tests and upload each with its
@@ -545,7 +550,9 @@
 #      the word test, but a comment, a line of ci_report_rule.py's REPORT_FORMS, and one of them
 #      such a line, naming the step, the line and the list, as rule 26 reads a job
 #      (ci_report_rule.report_lines), since a -v replaces the -test.v=test2json of go test -json
-#      and a test could then print a line that reads as its own pass. In either file: (d) no
+#      and a test could then print a line that reads as its own pass, and job formal-models' line
+#      runs the models command, which writes those go test -json events itself, with `--` before
+#      the model ids so no id a spec file names is read as a flag. In either file: (d) no
 #      expression reads the vars context, since GitHub prints a variable's value unmasked; and (q)
 #      no expression reads the secrets context, in any spelling (secrets.X, secrets['X'],
 #      toJSON(secrets), in any case), no `permissions:` of the file or of a job grants
@@ -706,7 +713,6 @@
 # the pinned version. The engine therefore resolves the toolchain first, once per module
 # directory and GOWORK, under this machine's own GOMODCACHE and GOPROXY (`go env GOROOT`), and runs
 # every go command with that toolchain's own binary under GOTOOLCHAIN=local.
-#
 # A formal model's test module outside the root workspace needs a temporary go.work. The
 # table reads the workspace and module directives with Go's file editors and writes the
 # highest required Go version itself, so writing the workspace does not need that toolchain.

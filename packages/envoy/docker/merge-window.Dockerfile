@@ -18,6 +18,9 @@ WORKDIR /src
 # go.sum holds each module's hash either way.
 ENV GOPROXY=https://proxy.golang.org|direct
 
+# The direct fallback uses Git, which the Alpine Go image does not include.
+RUN apk add --no-cache git
+
 # go-licenses (pinned in go-third-party-notices.sh) in a layer of its own, before any source.
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
 RUN go-third-party-notices.sh --install

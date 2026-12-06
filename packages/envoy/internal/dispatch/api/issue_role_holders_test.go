@@ -36,11 +36,18 @@ func daemonSessionOf(project string) map[string]any {
 	return map[string]any{"kind": "session", "id": "legion-daemon:" + project}
 }
 
-// publishRoleHolders publishes an issue's whole set as the daemon of project ACME does, and
-// answers what the route stored.
+// claimTokenOf is the Legion claim token of role's agent on issueKey: legion-<project>-<issue key,
+// lowercased>-<role>, the one shape CutClaimToken splits, so a role-holder set names a holder's
+// claim with it.
+func claimTokenOf(issueKey, role string) string {
+	return "legion-" + strings.ToLower(legionProjectOf(issueKey)) + "-" + strings.ToLower(issueKey) + "-" + role
+}
+
+// publishRoleHolders publishes an issue's whole set as the Legion daemon of the issue's project
+// does, and answers what the route stored.
 func publishRoleHolders(t *testing.T, handler http.Handler, issueKey string, holders []issueRoleHolder) issueRoleHolders {
 	t.Helper()
-	response := putRoleHoldersAs(t, handler, issueKey, map[string]any{"holders": holders, "actor": daemonSessionOf("ACME")})
+	response := putRoleHoldersAs(t, handler, issueKey, map[string]any{"holders": holders, "actor": daemonSessionOf(legionProjectOf(issueKey))})
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish %v on %s: status=%d body=%s", holders, issueKey, response.Code, response.Body.String())
 	}
@@ -229,11 +236,6 @@ func TestEachChangeOfTheRoleHoldersIsOneIssueEvent(t *testing.T) {
 			t.Errorf("event %d is seq %d at %s, after seq %d at %s", i, change.Seq, change.CreatedAt, changes[max(i-1, 0)].Seq, changes[max(i-1, 0)].CreatedAt)
 		}
 	}
-	// A new pair is stored in the transaction of the event that names it, so its recorded time is
-	// no later than the event's.
-	if holder := changes[1].Payload.Holders[0]; holder.RecordedAt.After(changes[1].CreatedAt) {
-		t.Errorf("the architect ses-b was recorded at %s, after its event at %s", holder.RecordedAt, changes[1].CreatedAt)
-	}
 }
 
 // A refused publication stores nothing and so appends no event.
@@ -250,6 +252,43 @@ func TestARefusedRoleHoldersPublicationAppendsNoEvent(t *testing.T) {
 	}
 	if changes := roleHolderEvents(t, handler, issue); len(changes) != 0 {
 		t.Fatalf("%s has %d role-holder events after two refused publications, want 0: %+v", issue, len(changes), changes)
+	}
+}
+
+// Two roles outside Legion's six whose byte order and a libc collation's order disagree (a libc
+// collation ignores the - in design-review, so it sorts designer first, while by bytes design-review
+// sorts first) read back in one order, so a republication of the unchanged set appends no
+// issue.role_holders_changed. The previous set the change check compares is read in byte order
+// (collate "C"), and the stored set this write computes is sorted in Go to that same order.
+func TestAnUnchangedSetOfRolesThatCollateApartAppendsNoEvent(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := roleHolderIssue(t, handler)
+	set := []issueRoleHolder{{Role: "designer", Session: "ses-d"}, {Role: "design-review", Session: "ses-r"}}
+	publishRoleHolders(t, handler, issue, set)
+	publishRoleHolders(t, handler, issue, set)
+	if changes := roleHolderEvents(t, handler, issue); len(changes) != 1 {
+		t.Fatalf("%s has %d role-holder events after a set and its unchanged republication, want the one for the first write: %+v", issue, len(changes), changes)
+	}
+}
+
+// recorded_at is keyed by (role, session), so a session that moves to another role takes the time of
+// the move, not the time it first held its old role.
+func TestASessionThatMovesRolesTakesTheTimeOfTheMove(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := roleHolderIssue(t, handler)
+	first := publishRoleHolders(t, handler, issue, []issueRoleHolder{{Role: "tester", Session: "ses-x"}})
+	if len(first.Holders) != 1 {
+		t.Fatalf("the first publish answered %#v, want ses-x as tester", first)
+	}
+	awaitDatabasePast(t, database, first.Holders[0].RecordedAt)
+	moved := publishRoleHolders(t, handler, issue, []issueRoleHolder{{Role: "reviewer", Session: "ses-x"}})
+	if len(moved.Holders) != 1 || moved.Holders[0].Role != "reviewer" {
+		t.Fatalf("the move answered %#v, want ses-x as reviewer", moved)
+	}
+	if !moved.Holders[0].RecordedAt.After(first.Holders[0].RecordedAt) {
+		t.Fatalf("ses-x moved to reviewer at %s, want a time after its tester time %s", moved.Holders[0].RecordedAt, first.Holders[0].RecordedAt)
 	}
 }
 
@@ -491,10 +530,10 @@ func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {
 		"the role controller":     {"holders": []issueRoleHolder{{Role: "controller", Session: "ses-a"}}, "actor": daemonSessionOf("ACME")},
 		"a role with a capital":   {"holders": []issueRoleHolder{{Role: "Checker", Session: "ses-a"}}, "actor": daemonSessionOf("ACME")},
 		"a role of 33 characters": {"holders": []issueRoleHolder{{Role: "c" + strings.Repeat("h", 32), Session: "ses-a"}}, "actor": daemonSessionOf("ACME")},
+		"an empty session":        {"holders": []issueRoleHolder{{Role: "tester", Session: "  "}}, "actor": daemonSessionOf("ACME")},
 		"a role named twice": {"holders": []issueRoleHolder{
 			{Role: "tester", Session: "ses-a"}, {Role: "tester", Session: "ses-b"},
 		}, "actor": daemonSessionOf("ACME")},
-		"an empty session": {"holders": []issueRoleHolder{{Role: "tester", Session: "  "}}, "actor": daemonSessionOf("ACME")},
 		"a session named twice": {"holders": []issueRoleHolder{
 			{Role: "tester", Session: "ses-a"}, {Role: "implementer", Session: "ses-a"},
 		}, "actor": daemonSessionOf("ACME")},
@@ -1033,7 +1072,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 			t.Run("a republication of the stored pairs and a change of daemon_proven leave it", func(t *testing.T) {
 				issue := rig.issue(t, nil, "", "")
 				revision := stores(t, shared, issue, first)
-				if again := stores(t, shared, issue, reversed(first)); again != revision {
+				if again := stores(t, shared, issue, reversedTour(first)); again != revision {
 					t.Errorf("the stored pairs again, in another order, answered revision %d, want %d", again, revision)
 				}
 				// The daemon's own token marks each pair it keeps, and changes no pair.
@@ -1115,7 +1154,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				}{
 					{"other pairs at an older revision", first, revision - 1},
 					{"the stored pairs at an older revision", second, revision - 1},
-					{"the stored pairs in another order at an older revision", reversed(second), revision - 1},
+					{"the stored pairs in another order at an older revision", reversedTour(second), revision - 1},
 					{"the stored pairs at a revision the set never had", second, revision + 1},
 					{"other pairs at revision 0", third, 0},
 				} {

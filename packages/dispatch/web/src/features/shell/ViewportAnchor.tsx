@@ -471,9 +471,9 @@ export function claimBox(box: Element, end: () => void): () => void {
  * Firefox and WebKit.
  * Every other change of height above the current row in the same commit, growing or shrinking, is
  * compensated, a row a live update draws there among them, so the place the row left, and the
- * control the press was made on, stay where they stood on screen: the Inbox's **Mark all read**
- * goes with the last unread rows, and below `sm` the header loses the line it stood on, so the
- * view scrolls up by that line.
+ * control the press was made on, stay where they stood on screen. The Inbox's **Mark all read**
+ * goes with the last unread rows and closes no line of the header: below 768 px it stands in the
+ * panel Inbox options opens over the list (`PhoneInboxBar`), and the header has no line for it.
  * Where a press takes the current row itself away, as a thread's own Dismiss does, the row that
  * keeps its place once it has gone (`standInFor`) is held the same way: the row after it, which
  * moves up into its place, else the row before it. A current row that holds the focus and is left

@@ -87,7 +87,6 @@ async function filesTheBuildReads(scratch: string): Promise<string[]> {
   return [...probes].sort()
 }
 
-/** The pathspecs of scripts/build-inputs.txt, under the list's one rule: drop empty and # lines. */
 async function buildInputPathspecs(): Promise<string[]> {
   const pathspecs = (await readFile(join(packageRoot, "scripts", "build-inputs.txt"), "utf8"))
     .split("\n")

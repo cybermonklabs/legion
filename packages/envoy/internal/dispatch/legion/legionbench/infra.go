@@ -118,7 +118,7 @@ func helperActor(n int) string {
 // (migration 20261117100015's trigger), so the title belongs on the actor of each event. It is
 // the shape legiontest.SessionActor writes, held here because a file of this package that is not a
 // test imports no seeder of the test rigs (internal/textcheck's
-// TestOnlyTestFilesImportTheDeliveryAndLegionSeeders).
+// TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram).
 func sessionActor(role, issue string) string {
 	return fmt.Sprintf(`{"kind":"session","id":"s-%s-%s","origin":{"session_title":%q}}`,
 		role, issue, "Legion "+role+" · "+issue)

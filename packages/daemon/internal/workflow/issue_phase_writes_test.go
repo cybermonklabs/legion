@@ -53,10 +53,12 @@ func forgeTaskPlace(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 // place and the phase that place stands in. Each fixture puts the task elsewhere through the store
 // alone, since no write of the workflow can leave the two apart. The writers that move the task
 // before they write (transition and its hold before the retro, closeMerged, leave and
-// beginLinger) or that refuse a task elsewhere themselves (StartHeldRetro, and claimFailed, whose
-// failed role runs no step at the issue's phase while its task stands elsewhere) write the phase
-// the place gives, so no fixture makes them disagree: claimFailed's refusal, which writes no hold
-// and tells the architect, is the last case.
+// beginLinger), that write a task's copy (putScope: the retry of a hold and the hold of a stop,
+// whose copy stands where its task stands, so its write cannot disagree with it) or that refuse a
+// task elsewhere themselves (StartHeldRetro, and claimFailed, whose failed role runs no step at
+// the issue's phase while its task stands elsewhere) write the phase the place gives, so no fixture
+// makes them disagree: claimFailed's refusal, which writes no hold and tells the architect, is the
+// last case.
 func TestAWriteOfAPhaseThatDisagreesWithItsTasksPlaceIsRefused(t *testing.T) {
 	t.Parallel()
 	reviewing := record.TaskPlace{Kind: record.PlaceStep, Position: 3}
@@ -64,32 +66,11 @@ func TestAWriteOfAPhaseThatDisagreesWithItsTasksPlaceIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		at         phase.Phase
-		heldFrom   phase.Phase
 		generation uint64
 		place      record.TaskPlace
 		write      func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error
 		refusal    string
 	}{
-		{
-			name: "the retry of a hold (retryPhase)", at: phase.Held, heldFrom: phase.Implementing, generation: 1, place: reviewing,
-			write: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error {
-				_, err := engine.retryPhase(ctx, tx, issue, "the architect retried the phase", false)
-				return err
-			},
-			refusal: "put LEGION-208 at generation 1: it stands in implementing, and its task a is running at {Kind:step Position:3}, which stands in reviewing",
-		},
-		{
-			name: "the hold of a stop (stopTask)", at: phase.Implementing, generation: 1, place: reviewing,
-			write: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error {
-				w, err := engine.walk(ctx, tx, issue)
-				if err != nil {
-					return err
-				}
-				_, err = engine.stopTask(ctx, tx, issue, w, stopsBy, stopsBy, stepStopped)
-				return err
-			},
-			refusal: "put LEGION-208 at generation 1: it stands in held from implementing, and its task a is stopped at {Kind:step Position:3}, which stands in reviewing",
-		},
 		{
 			name: "a root's wait on a person (enterAwaiting)", at: phase.Admitted, generation: 1, place: implementing,
 			write: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error {
@@ -122,9 +103,6 @@ func TestAWriteOfAPhaseThatDisagreesWithItsTasksPlaceIsRefused(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, tc.at)
-			if tc.heldFrom != "" {
-				holdFrom(t, pool, root.Key, tc.heldFrom)
-			}
 			seedStepsPlan(t, pool, root.Key, tc.generation, "implementer", "tester", "reviewer")
 			forgeTaskPlace(t, pool, root.Key, tc.generation, tc.place)
 			before := issueOf(t, pool, engine, root.Key)

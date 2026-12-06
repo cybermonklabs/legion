@@ -2,58 +2,65 @@ package pgmigrate
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
-	pgparser "github.com/wasilibs/go-pgquery/parser"
 )
 
 type indexStatement struct {
-	Idxname     string `json:"idxname"`
-	Concurrent  bool   `json:"concurrent"`
-	IfNotExists bool   `json:"if_not_exists"`
-	Unique      bool   `json:"unique"`
+	Idxname     string
+	Concurrent  bool
+	IfNotExists bool
+	Unique      bool
 	Relation    struct {
-		Relname    string `json:"relname"`
-		Schemaname string `json:"schemaname"`
-	} `json:"relation"`
+		Relname    string
+		Schemaname string
+	}
 }
 
 // concurrentIndex accepts exactly one idempotent, non-unique concurrent index build. A UNIQUE
 // build validates existing rows and must not receive this mode's census size exception. Keeping
 // this mode idempotent makes a successful statement safe to repeat if recording its version
 // fails: unlike a transactional migration, the statement and version cannot commit atomically.
-func concurrentIndex(sql string) (index indexStatement, err error) {
-	defer func() {
-		if recover() != nil {
-			err = errors.New("cannot parse non-transactional migration")
-		}
-	}()
-	tree, err := pgparser.ParseToJSON(sql)
+func concurrentIndex(sql string) (indexStatement, error) {
+	tree, err := parseTree(sql)
 	if err != nil {
-		return index, fmt.Errorf("parse non-transactional migration: %w", err)
+		return indexStatement{}, concurrentIndexParseError(err)
 	}
-	var parsed struct {
-		Stmts []struct {
-			Stmt map[string]json.RawMessage `json:"stmt"`
-		} `json:"stmts"`
+	// An unreadable tree gives nil statements, which concurrentIndexOf refuses.
+	statements, _ := statementsOf(sql, tree)
+	return concurrentIndexOf(statements)
+}
+
+func concurrentIndexParseError(err error) error {
+	if errors.Is(err, errParserPanicked) {
+		return errors.New("cannot parse non-transactional migration")
 	}
-	if err := json.Unmarshal([]byte(tree), &parsed); err != nil {
-		return index, err
-	}
-	if len(parsed.Stmts) != 1 || len(parsed.Stmts[0].Stmt) != 1 {
+	return fmt.Errorf("parse non-transactional migration: %w", err)
+}
+
+// concurrentIndexOf reads the one CREATE INDEX CONCURRENTLY IF NOT EXISTS of a non-transactional
+// migration from its already-parsed statements, which the census parsed once for the whole
+// migration. It refuses, in this order: a count other than one; a statement that is not an
+// IndexStmt; a UNIQUE index, refused before the flags, keeping the fields read; and a build without
+// CONCURRENTLY, without IF NOT EXISTS, or with no index name or no table name.
+func concurrentIndexOf(statements []statement) (indexStatement, error) {
+	var index indexStatement
+	if len(statements) != 1 {
 		return index, errors.New("non-transactional migration must contain exactly one CREATE INDEX CONCURRENTLY IF NOT EXISTS statement")
 	}
-	body, ok := parsed.Stmts[0].Stmt["IndexStmt"]
-	if !ok {
+	build := statements[0].tree.GetIndexStmt()
+	if build == nil {
 		return index, errors.New("non-transactional migration must be CREATE INDEX CONCURRENTLY IF NOT EXISTS")
 	}
-	if err := json.Unmarshal(body, &index); err != nil {
-		return index, err
-	}
+	index.Idxname = build.GetIdxname()
+	index.Concurrent = build.GetConcurrent()
+	index.IfNotExists = build.GetIfNotExists()
+	index.Unique = build.GetUnique()
+	index.Relation.Relname = build.GetRelation().GetRelname()
+	index.Relation.Schemaname = build.GetRelation().GetSchemaname()
 	if index.Unique {
 		return index, errors.New("non-transactional migration must create a non-unique index; UNIQUE builds cannot bypass the census size limit")
 	}
@@ -85,13 +92,17 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // l's Timeout, which the build's own lock_timeout then replaces, the text settings
 // (textSettings), so Postgres reads the build as the census read it, and session_authorization,
 // role and search_path at the values that RESET gives them (resetSettings), so the build resolves
-// its names as the census did. Each takes its value whatever the session, a connection option or
-// a database default set. Each of the seven is read first and given its value back on return,
-// under diagnosisCleanupTimeout on l's Clock, so a caller that pinned the session before it
-// (PinSession) has the pinned values on return too, lock_timeout at l's Timeout among them,
-// whatever the build's own code set. The same lock watch diagnoses failures, the drop's as well
-// as the build's, reading every watchInterval of l's IndexBuildTimeout, and a timed-out wait of
-// either comes back as a *LockTimeoutError naming that bound. signIn has Exec's meaning.
+// its names as the census did. The build itself runs with maintenance_work_mem at
+// IndexBuildMaintenanceWorkMem or the session's own, whichever is larger, and with
+// max_parallel_maintenance_workers at 0 (indexBuildMemory), which IndexBuildMaintenanceWorkMem
+// says why. Each takes its value whatever the session, a connection option or a database default
+// set. Each of the nine is read first and given its
+// value back on return, under diagnosisCleanupTimeout on l's Clock, so a caller that pinned the
+// session before it (PinSession) has the pinned values on return too, lock_timeout at l's Timeout
+// among them, whatever the build's own code set. The same lock watch diagnoses failures, the
+// drop's as well as the build's, reading every watchInterval of l's IndexBuildTimeout, and a
+// timed-out wait of either comes back as a *LockTimeoutError naming that bound. signIn has
+// Exec's meaning.
 // A Timeout or IndexBuildTimeout that Postgres cannot take (timeoutRefusal) is refused first,
 // before the settings are read, the session is pinned, a leftover is dropped or a watch starts, so
 // the session is left as it was found and nothing is built.
@@ -113,10 +124,11 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	// IndexBuildTimeout for every caller, whatever bound the caller's session carries (the
 	// server's default is none at all), and resolves the index's names as the build does.
 	pinned := l.pinSettings()
-	names := make([]string, 0, len(pinned)+len(resetSettings))
+	names := make([]string, 0, len(pinned)+len(resetSettings)+2)
 	for _, s := range pinned {
 		names = append(names, s.name)
 	}
+	names = append(names, "maintenance_work_mem", "max_parallel_maintenance_workers")
 	// The restore below picks session_authorization and role out by name and gives each back as its
 	// own statement, in the order resetSettings lists them, before the rest go back in one select.
 	// The restore is deferred before the session is pinned, so a pin that fails after one of its
@@ -152,11 +164,15 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if err := l.PinSession(ctx, conn); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	// Session-local, as PinSession's lock_timeout is, which this replaces: the deferred restore
-	// above gives the caller's value back.
+	// Session-local, as PinSession's lock_timeout is, which this replaces, and as the build's
+	// maintenance memory and workers are (indexBuildMemory): the deferred restore above gives the
+	// caller's values back.
 	build, args := setConfig(false, []setting{{"lock_timeout", l.indexBuildTimeoutSetting()}})
 	if _, err := conn.Exec(ctx, build, args...); err != nil {
 		return fmt.Errorf("migration %s: set the index build's lock_timeout: %w", migration.Name, err)
+	}
+	if _, err := conn.Exec(ctx, indexBuildMemory, IndexBuildMaintenanceWorkMem); err != nil {
+		return fmt.Errorf("migration %s: set the index build's maintenance_work_mem and workers: %w", migration.Name, err)
 	}
 	if err := l.dropOwnLeftover(ctx, conn, migration, index, signIn); err != nil {
 		return err

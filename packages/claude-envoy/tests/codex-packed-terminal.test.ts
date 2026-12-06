@@ -67,9 +67,6 @@ afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 }, 60_000)
 
-/** `command login --device --person ada@example.com` in a home of its own against a fresh
- *  stand-in broker, and what a person and the broker see of it: the broker's URL and every time
- *  written as placeholders, so two runs compare. */
 async function deviceLogin(name: string, command: string[]) {
   const home = join(scratch, `home-${name}`)
   await mkdir(home)

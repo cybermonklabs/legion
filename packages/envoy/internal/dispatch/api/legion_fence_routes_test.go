@@ -285,8 +285,8 @@ const daemonClientSource = "packages/daemon/internal/dispatch/client.go"
 // The count of what daemonClientSource writes through today, which daemonClientWriteRoutes holds
 // the client to, so a write route added to the client, or taken out of it, is seen here.
 const (
-	daemonClientWriteRouteCount = 12
-	daemonClientWriteCallCount  = 13
+	daemonClientWriteRouteCount = 13
+	daemonClientWriteCallCount  = 14
 )
 
 // daemonClientWriteRoute is one write route the Legion daemon's client calls: the route a
@@ -315,7 +315,9 @@ func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWrit
 	t.Helper()
 	path := filepath.Join(repositoryRoot(t), daemonClientSource)
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+	// Object resolution ties a path held in a local variable to the statement that declares it
+	// (clientPathExpression).
+	file, err := parser.ParseFile(fset, path, nil, 0)
 	if err != nil {
 		t.Fatalf("parse the daemon's client: %v", err)
 	}
@@ -354,7 +356,12 @@ func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWrit
 		if method == http.MethodGet {
 			return true
 		}
-		pattern, ok := clientPathPattern(call.Args[2])
+		expression, ok := clientPathExpression(file, call.Args[2])
+		if !ok {
+			t.Errorf("%s: c.request's %s path is a variable that is not declared once by := and never assigned again", where, method)
+			return true
+		}
+		pattern, ok := clientPathPattern(expression)
 		if !ok {
 			t.Errorf("%s: c.request's %s path is no concatenation of string literals and operands, starting with a literal", where, method)
 			return true
@@ -390,6 +397,44 @@ func httpMethodName(expression ast.Expr) (string, bool) {
 		return "", false
 	}
 	return strings.ToUpper(strings.TrimPrefix(selector.Sel.Name, "Method")), true
+}
+
+// clientPathExpression is the expression a path argument of c.request stands for: the argument
+// itself, or, for a local variable, the expression its one := declaration gives it. It is false
+// for a variable declared otherwise, or assigned again anywhere in file, whose value at the call
+// the declaration does not say.
+func clientPathExpression(file *ast.File, argument ast.Expr) (ast.Expr, bool) {
+	ident, ok := ast.Unparen(argument).(*ast.Ident)
+	if !ok {
+		return argument, true
+	}
+	if ident.Obj == nil || ident.Obj.Kind != ast.Var {
+		return nil, false
+	}
+	declared, ok := ident.Obj.Decl.(*ast.AssignStmt)
+	if !ok || declared.Tok != token.DEFINE || len(declared.Lhs) != len(declared.Rhs) {
+		return nil, false
+	}
+	var value ast.Expr
+	for index, left := range declared.Lhs {
+		if name, ok := left.(*ast.Ident); ok && name.Obj == ident.Obj {
+			value = declared.Rhs[index]
+		}
+	}
+	reassigned := false
+	ast.Inspect(file, func(node ast.Node) bool {
+		assign, ok := node.(*ast.AssignStmt)
+		if !ok || assign == declared {
+			return true
+		}
+		for _, left := range assign.Lhs {
+			if name, ok := left.(*ast.Ident); ok && name.Obj == ident.Obj {
+				reassigned = true
+			}
+		}
+		return true
+	})
+	return value, value != nil && !reassigned
 }
 
 // clientPathPattern is the pattern a path expression of the client builds: its string literals as

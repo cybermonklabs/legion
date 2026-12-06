@@ -174,6 +174,75 @@ func TestStatusChangeOfRefusesAnEventItCannotDecode(t *testing.T) {
 	}
 }
 
+// FirstStatusChange answers, over each captured log, the first event that changed the status and
+// that the daemon made (byDaemon), or that someone else made, passing over every event that
+// changed nothing and every change of the other side. A log with no such change answers nil.
+func TestFirstStatusChangeIsTheFirstChangeOfTheDaemonOrOfAnotherActor(t *testing.T) {
+	t.Parallel()
+	session := func(id string) dispatch.Actor { return dispatch.Actor{Kind: "session", ID: id} }
+	byDaemon := func(seq int64) *StatusChange {
+		return &StatusChange{Seq: seq, Changed: true, Actor: session(capturedDaemonOfTheIssue), DaemonActor: true}
+	}
+	byOther := func(seq int64, id string) *StatusChange {
+		return &StatusChange{Seq: seq, Changed: true, Actor: session(id)}
+	}
+	for _, tc := range []struct {
+		name string
+		file string
+		// from drops the log's first events, as a read after a later sequence would.
+		from     int
+		byDaemon bool
+		want     *StatusChange
+	}{
+		{name: "the daemon's set-back after a session's close", file: "acme-3021-after-11.json", byDaemon: true, want: byDaemon(14)},
+		{name: "a session's close before the daemon's set-back", file: "acme-3021-after-11.json", want: byOther(13, capturedParentArchitect)},
+		{name: "the controller's close after the daemon's set-back", file: "acme-3021-after-11.json", from: 3, want: byOther(17, capturedController)},
+		{name: "no change of the daemon's after its set-back", file: "acme-3021-after-11.json", from: 3, byDaemon: true},
+		{name: "the daemon's set-back after a later controller's close", file: "acme-2766-after-21.json", byDaemon: true, want: byDaemon(24)},
+		{name: "a later controller's close", file: "acme-2766-after-21.json", want: byOther(23, capturedLaterController)},
+		{name: "no change of the daemon's in a log that moved blocked_by alone", file: "acme-2766-after-40.json", byDaemon: true},
+		{name: "no change of another actor's in a log that moved blocked_by alone", file: "acme-2766-after-40.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := FirstStatusChange(readDispatchEvents(t, tc.file)[tc.from:], tc.byDaemon)
+			if err != nil {
+				t.Fatalf("read the log: %v", err)
+			}
+			if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+				t.Fatalf("FirstStatusChange(%s from #%d, byDaemon %v) = %+v, want %+v", tc.file, tc.from, tc.byDaemon, got, tc.want)
+			}
+		})
+	}
+
+	for _, daemon := range []bool{true, false} {
+		t.Run(fmt.Sprintf("an empty log, byDaemon %v", daemon), func(t *testing.T) {
+			if got, err := FirstStatusChange(nil, daemon); got != nil || err != nil {
+				t.Fatalf("FirstStatusChange(nil, %v) = %+v, %v; want nil, nil", daemon, got, err)
+			}
+		})
+	}
+}
+
+// An event FirstStatusChange cannot read before the change it looks for is StatusChangeOf's
+// error, for either side, so no caller takes a log it cannot read for one with no change in it.
+// A change met before such an event is answered, since the walk stops there.
+func TestFirstStatusChangeRefusesAnEventItCannotDecode(t *testing.T) {
+	t.Parallel()
+	unreadable := json.RawMessage(`{not json`)
+	for _, daemon := range []bool{true, false} {
+		t.Run(fmt.Sprintf("byDaemon %v", daemon), func(t *testing.T) {
+			events := append([]json.RawMessage{unreadable}, readDispatchEvents(t, "acme-3021-after-11.json")...)
+			if got, err := FirstStatusChange(events, daemon); got != nil || err == nil || !strings.Contains(err.Error(), "decode Dispatch event") {
+				t.Fatalf("FirstStatusChange over an unreadable first event = %+v, %v; want nil and StatusChangeOf's error", got, err)
+			}
+			events = append(readDispatchEvents(t, "acme-3021-after-11.json"), unreadable)
+			if got, err := FirstStatusChange(events, daemon); err != nil || got == nil || got.DaemonActor != daemon {
+				t.Fatalf("FirstStatusChange over a log whose unreadable event comes after its changes = %+v, %v; want the first change, byDaemon %v", got, err, daemon)
+			}
+		})
+	}
+}
+
 // statusLogEvent is an issue event of type typ at seq whose labelled issue stands in status under
 // title, as the person wrote it.
 func statusLogEvent(seq int, typ, status, title string) json.RawMessage {

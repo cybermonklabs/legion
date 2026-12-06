@@ -139,15 +139,11 @@ def require_model_tree(rule, label):
 
 
 def check_fuzz_cache(repo):
-    def jobs(name):
-        return yaml.safe_load((repo / f".github/workflows/{name}.yaml").read_text())["jobs"]
-
-    reusable = jobs("ci-job-formal-models")
+    reusable = yaml.safe_load((repo / ".github/workflows/ci-job-formal-models.yaml").read_text())["jobs"]
     select = next(s for s in reusable["formal-models"]["steps"] if s.get("id") == "select")
     legs = reusable["formal-models-legs"]
     restore = next(s for s in legs["steps"] if s.get("name") == "Restore the Go fuzz corpus")
     save = next(s for s in legs["steps"] if s.get("name") == "Save the Go fuzz corpus")
-    cleanup_job = jobs("formal-models-deep")["fuzz-corpus-superseded"]
     assert reusable["formal-models"]["runs-on"] == legs["runs-on"]
     assert restore["with"]["key"] == "${{ matrix.model.fuzz_cache_prefix }}${{ github.run_id }}-${{ github.run_attempt }}"
     assert restore["with"]["restore-keys"] == "${{ matrix.model.fuzz_cache_prefix }}"
@@ -156,10 +152,6 @@ def check_fuzz_cache(repo):
     assert save.get("if") == (
         f"always() && {main_guard} && steps.{restore['id']}.outputs.cache-primary-key != ''"
     ), "fuzz corpus save must require the deep-main gate and a primary key, even after a failure"
-    assert cleanup_job.get("if") == (
-        "${{ !cancelled() && " + main_guard
-        + " && contains(fromJSON(needs.formal-models.outputs.models || '[]').*.fuzz, true) }}"
-    ), "fuzz corpus cleanup must require the deep-main gate and a fuzz model, unless cancelled"
 
     main = "refs/heads/main"
     with TemporaryDirectory() as scratch:
@@ -177,7 +169,7 @@ printf '%s\\n' '[
         output = tmp / "output"
         prefix = select["env"]["FUZZ_KEY_PREFIX"].replace("${{ runner.os }}", "Linux").replace("${{ runner.arch }}", "ARM64")
         env = dict(os.environ, RUNNER_TEMP=scratch, GITHUB_OUTPUT=str(output), FUZZ_KEY_PREFIX=prefix,
-                   MODEL_IDS="", MERGE_GROUP_BASE="", GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1")
+                   MODEL_IDS="")
         for event, depth, ref, can_save in (
             ("workflow_dispatch", "ci", main, False),
             ("schedule", "ci", main, False),
@@ -192,36 +184,94 @@ printf '%s\\n' '[
             assert (outputs.get("save-fuzz-corpus") == "true") == can_save, (event, depth, ref, outputs)
         airlock, airlock_v2, fixture = json.loads(outputs["models"])
         assert airlock["id"] == "airlock/fuzz"
-        airlock_prefix = airlock["fuzz_cache_prefix"]
-        assert airlock_prefix == "formal-models-fuzz-Linux-ARM64-airlock:"
+        assert airlock["fuzz_cache_prefix"] == "formal-models-fuzz-Linux-ARM64-airlock:"
         assert airlock_v2["fuzz_cache_prefix"] == "formal-models-fuzz-Linux-ARM64-airlock-v2:"
         assert "fuzz_cache_prefix" not in fixture
         assert all("fuzz_cache_key" not in model for model in (airlock, airlock_v2, fixture))
+    print("fuzz cache: only a deep run of main saves; the restore and save keys, and each fuzz model's prefix, a colon ending its id")
 
-        # A failed-only rerun can keep the matrix from attempt 1 and run cleanup in attempt 2.
-        entries = [(1, airlock_prefix + "101-1", main), (2, airlock_prefix + "100-2", main),
-                   (3, airlock_prefix + "100-1", main), (4, airlock_v2["fuzz_cache_prefix"] + "99-1", main),
-                   (5, airlock_prefix + "99-1", "refs/heads/topic"), (6, airlock_prefix + "wrong", main)]
-        fake_gh = tmp / "gh"
-        fake_gh.write_text("""#!/usr/bin/env bash
-case "$1 $2" in
-  'cache list') [[ "$3 $4 $5" == "--ref $REF --key" && "$6" == *: ]] || exit 64
-                printf '%s\\n' "$ENTRIES" ;;
-  'cache delete') printf '%s\\n' "$3" >> "$DELETED" ;;
-  *) exit 64 ;;
-esac
-""")
-        fake_gh.chmod(0o755)
-        deleted = tmp / "deleted"
-        cleanup = cleanup_job["steps"][-1]
-        result = subprocess.run(["bash", "-eo", "pipefail", "-c", cleanup["run"]], check=True,
-                                capture_output=True, text=True, cwd=repo,
-                                env=dict(env, GITHUB_RUN_ATTEMPT="2", GH_READ_GH=str(fake_gh),
-                                         REF=main, MODELS=outputs["models"],
-                                         DELETED=str(deleted), ENTRIES=json.dumps([
-                                             dict(id=i, key=k, ref=r) for i, k, r in entries])))
-        assert deleted.read_text().splitlines() == ["3"], result.stdout
-    print("fuzz cache: only deep main saves and prunes; cleanup keeps this attempt, other models, refs and newer entries")
+
+def check_merge_group_base(repo):
+    # A merge group's models are selected against main's commit under the group, the commit the
+    # router's filters are measured against (.github/scripts/edited-migrations-base.sh), and not
+    # against the entry ahead of it: main's queue merges every entry ahead of a group on that
+    # group's green (its grouping strategy is HEADGREEN), so a group whose own entry changes no
+    # model still runs the model an entry ahead of it changed.
+    select = next(s for s in yaml.safe_load((repo / ".github/workflows/ci-job-formal-models.yaml").read_text())
+                  ["jobs"]["formal-models"]["steps"] if s.get("id") == "select")
+
+    # The fixture is judged on git's defaults and the runner's inputs the case sets, wherever the
+    # harness runs: no inherited git, workspace or runner variable reaches git or the step (a Legion
+    # pod sets core.hooksPath through GIT_CONFIG_COUNT, and names its own workspace and GitHub
+    # credential), as edited-migrations-base.test.sh's fixtures are.
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_", "LEGION_", "JJ_", "GH_"))}
+    clean.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+
+    def git(cwd, *args):
+        return subprocess.run(["git", "-c", "user.name=CI test", "-c", "user.email=ci-test@example.com", *args],
+                              cwd=cwd, env=clean, check=True, capture_output=True, text=True).stdout.strip()
+
+    with TemporaryDirectory() as scratch:
+        tmp = Path(scratch)
+        subprocess.run(["go", "-C", "tools", "build", "-buildvcs=false", "-o", str(tmp / "models"), "./models/cmd/models"],
+                       cwd=repo, check=True, capture_output=True, text=True)
+        origin, work = tmp / "origin.git", tmp / "work"
+        work.mkdir()
+        # The tree the models command reads: the manifest and its models, the modules the Go
+        # tests it names are listed in, and the scripts the step runs.
+        paths = ["README.md", "go.work", "go.work.sum", "tools", "tests/models", "packages/envoy",
+                 "packages/daemon/go.mod", "packages/daemon/go.sum", ".github/ci-tools.yaml", ".github/scripts"]
+        tree = subprocess.run(["git", "archive", "HEAD", "--", *paths], cwd=repo, env=clean, check=True,
+                              capture_output=True).stdout
+        subprocess.run(["tar", "-x", "-C", str(work)], input=tree, check=True)
+        # This case checks the merge-group base for fixture and airlock only; a model directory
+        # outside the extracted paths would make manifest.Load refuse the whole manifest.
+        manifest_path = work / "tests/models/manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["models"] = [m for m in manifest["models"] if m["id"] in ("fixture", "airlock")]
+        missing = {"fixture", "airlock"} - {m["id"] for m in manifest["models"]}
+        if missing:
+            raise AssertionError(f"merge group: this case needs {', '.join(sorted(missing))} in the manifest")
+        manifest_path.write_text(json.dumps(manifest) + "\n")
+        git(work, "init", "-q", "-b", "main")
+        git(work, "add", "-A")
+        git(work, "commit", "-qm", "main")
+        main = git(work, "rev-parse", "HEAD")
+        git(tmp, "init", "-q", "--bare", str(origin))
+        # GitHub serves any commit reachable from a ref by its sha; a bare repository serves only
+        # its tips unless told otherwise.
+        git(origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
+        git(work, "remote", "add", "origin", f"file://{origin}")
+        git(work, "push", "-q", "origin", "main")
+        qnt = work / "tests/models/fixture/fixture.qnt"
+        qnt.write_text(qnt.read_text() + "// entry A changes the fixture model\n")
+        git(work, "commit", "-qam", "entry A: the fixture model")
+        ahead = git(work, "rev-parse", "HEAD")
+        readme = work / "README.md"
+        readme.write_text(readme.read_text() + "\nentry B changes no model\n")
+        git(work, "commit", "-qam", "entry B: no model")
+        head = git(work, "rev-parse", "HEAD")
+        queue = f"refs/heads/gh-readonly-queue/main/pr-2-{ahead}"
+        git(work, "push", "-q", "origin", f"{head}:{queue}")
+        output = tmp / "output"
+        env = dict(clean, RUNNER_TEMP=scratch, GITHUB_OUTPUT=str(output), FUZZ_KEY_PREFIX="formal-models-fuzz-",
+                   MODELS_DEPTH="ci", GITHUB_EVENT_NAME="merge_group", GITHUB_SHA=head, GITHUB_REF=queue,
+                   MERGE_GROUP_BASE=ahead, GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1")
+        for ids, want, unwanted in (("", "fixture", "airlock"), ("airlock", "airlock", "fixture")):
+            output.write_text("")
+            result = subprocess.run(["bash", "-e", "-c", select["run"]], cwd=work, capture_output=True, text=True,
+                                    env=dict(env, MODEL_IDS=ids))
+            if result.returncode != 0:
+                raise AssertionError(f"merge group, MODEL_IDS={ids!r}: the select step exited "
+                                     f"{result.returncode}: {result.stderr[-2000:]}")
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            models = {m["model"] for m in json.loads(outputs["models"])}
+            if want not in models or unwanted in models:
+                raise AssertionError(f"merge group, MODEL_IDS={ids!r}: entry B's matrix holds {sorted(models)}, "
+                                     f"not {want} without {unwanted}; main's commit under the group is {main}, "
+                                     f"the entry ahead {ahead}")
+    print("merge group: the select step measures a group against main's commit under it, so the model an "
+          "entry ahead changed stays in the matrix, and named models stay as named")
 
 
 def check_model_workspace_closure(reads, *, outside_workspace=False):
@@ -362,6 +412,7 @@ def check_formal_models(filters):
 
     repo = Path.cwd()
     check_fuzz_cache(repo)
+    check_merge_group_base(repo)
     check_model_workspace_closure(reads)
     check_model_workspace_closure(reads, outside_workspace=True)
     check_missing_model_module(reads)
@@ -557,7 +608,7 @@ ask() {
 # carries the report step and neither may carry the term that skips a job on a re-run attempt of
 # a merge-group run. The third, private-names, is posted on a merge group alone, and under a name
 # of its own on a scheduled run: exempt too, with the name and `if:` of a merge-group check, the
-# attempt term among them. Every job of the fixture is thus in exactly one of ci-ok's three classes.
+# attempt term among them. Every job of the fixture is thus in exactly one of ci-ok's four classes.
 # The site filter gates no job and is kept by hand too (.github/ci-gates/site.py): site.yaml,
 # which PUSH_WORKFLOWS pairs with it, runs on a push whose paths are that filter. The root
 # package.json has the one workspace packages/widget, which WORKSPACES names, since rule 13 holds
@@ -6609,7 +6660,8 @@ READS = (
     ("dispatch_browser", "packages/contracts/fixtures/priority-ids.json",
      "`packages/dispatch/e2e/priorities.e2e.ts#idFixture`"),
     ("daemon_go_tests", "packages/contracts/fixtures/dispatch-results/code-pass.json",
-     "`packages/daemon/internal/dispatch/client_results_test.go#TestIssueResultsReadsEachCheckState`, through its //ci:reads line"),
+     "`packages/daemon/internal/dispatch/client_results_test.go#TestIssueResultsReadsEachCheckState`, through its //ci:reads line, "
+     "and `packages/daemon/internal/record/close_wait_test.go`, which reads the same captured answers"),
 )
 
 # Every JSON file a test of one of these packages imports from outside the package by a
@@ -6810,16 +6862,17 @@ check "and reads the .yml spelling GitHub reads too" \
 
 echo "case: ci-results.yaml and its caller hold rule 27, letter by letter, and each program check names a job of it"
 # The passing ci-results.yaml runs on workflow_call, with the input depth alone, and on the
-# schedule; it has both reporting jobs, go-checks (at the depth ci alone) and formal-models (with
-# its corpus-save after upload, at the depth deep alone), each uploading its report as the
-# artifact named for it, and a spec file with one program check naming go-checks. The passing
-# ci-results-push.yaml runs on a push, and its one job calls main's copy of ci-results.yaml with
-# contents: read and nothing more. Neither file holds a stored secret, an ID token or a join of the
-# tailnet. A stand-in for the results action, which saves no cache, is there for the step of rule
-# (q) that uses it. Each refusal below starts from a fresh copy of both files, makes one change in
-# one of them, and asserts the check fails naming the rule's letter, the file and the job or step.
-# go-checks' tests step and formal-models' both run the go -C "$dir" test -json line, the one line
-# of ci_report_rule.py's REPORT_FORMS, word for word, so rule 27 (j), which holds each job that
+# schedule; it has both reporting jobs, go-checks (at the depth ci alone, on ubuntu-24.04) and
+# formal-models (on ubuntu-24.04-arm, with its corpus-save after upload, at the depth deep alone),
+# each uploading its report as the artifact named for it, and a spec file with one program check
+# naming go-checks. The passing ci-results-push.yaml runs on a push, and its one job calls main's
+# copy of ci-results.yaml with contents: read and nothing more. Neither file holds a stored
+# secret, an ID token or a join of the tailnet. A stand-in for the results action, which saves no
+# cache, is there for the step of rule (q) that uses it. Each refusal below starts from a fresh
+# copy of both files, makes one change in one of them, and asserts the check fails naming the
+# rule's letter, the file and the job or step. go-checks' tests step runs the go -C "$dir" test
+# -json line and formal-models' the "$RUNNER_TEMP/models" run line, the two lines of
+# ci_report_rule.py's REPORT_FORMS, each word for word, so rule 27 (j), which holds each job that
 # reports to a line of that list as rule 26 holds a job that runs the results action, passes over
 # both.
 root=$(fixture ci-results)
@@ -6879,7 +6932,7 @@ jobs:
           path: ${{ runner.temp }}/spec-report/report.jsonl
           retention-days: 7
   formal-models:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
     steps:
@@ -6887,7 +6940,8 @@ jobs:
         run: echo count=1 >> "$GITHUB_OUTPUT"
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
-        run: go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
+        run: |
+          "$RUNNER_TEMP/models" run --depth "$MODELS_DEPTH" --enforce-limit --report "$RUNNER_TEMP/spec-report/report.jsonl" --summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}" || status=$?
       - id: upload
         if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -7045,11 +7099,15 @@ results_refused "a vars expression" "$refused_at job go-checks step checks's env
 caller_refused "a vars expression in the caller" \
   "$caller_refused_at's env.LEVEL reads the vars context in \`vars.LEVEL\`: rule 27 (d)" \
   $'\njobs:\n' $'\nenv:\n  LEVEL: ${{ vars.LEVEL }}\njobs:\n'
-# (i)
-results_refused "a job on ubuntu-latest" "$refused_at job go-checks runs on \"ubuntu-latest\", where every job runs on ubuntu-24.04: rule 27 (i)" \
+# (i) go-checks on ubuntu-latest, and formal-models on ubuntu-24.04, the runner of every other job.
+results_refused "a job on ubuntu-latest" "$refused_at job go-checks runs on \"ubuntu-latest\", where job go-checks runs on ubuntu-24.04: rule 27 (i)" \
   "    runs-on: ubuntu-24.04" "    runs-on: ubuntu-latest"
+results_refused "formal-models on ubuntu-24.04" \
+  "$refused_at job formal-models runs on \"ubuntu-24.04\", where job formal-models runs on ubuntu-24.04-arm: rule 27 (i)" \
+  "    runs-on: ubuntu-24.04-arm" "    runs-on: ubuntu-24.04"
 # (j) The order the rule holds, the if: of a step from tests on, step upload's action and inputs,
-# and the go test lines: a -v in go-checks' tests line, and a job none of whose lines is listed.
+# and the report lines: a -v in go-checks' tests line, a job none of whose lines is listed, and a
+# formal-models tests line with the `--` before the model ids left out, which no go test is.
 results_refused "a step between tests and upload" \
   "$refused_at job go-checks runs checks, tests, extra, upload, where steps checks, tests, upload run in that order with no other step between them: rule 27 (j)" \
   "$(results_step upload)" $'      - id: extra\n        run: echo extra\n'"$(results_step upload)"
@@ -7092,6 +7150,9 @@ results_refused "a -v in go-checks' tests line" \
 results_refused "a reporting job that runs no listed go test line" \
   "$refused_at job go-checks runs no line of ci_report_rule.py's REPORT_FORMS: .*: rule 27 (j)" \
   "$(results_step tests)" $'      - id: tests\n        if: ${{ steps.checks.outputs.count != \'0\' }}\n        run: go run ./tools/make-report'
+results_refused "a formal-models tests line with no -- before the model ids" \
+  "$refused_at job formal-models runs no line of ci_report_rule.py's REPORT_FORMS: .*: rule 27 (j)" \
+  '--summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}"' '--summary "$GITHUB_STEP_SUMMARY" "${models[@]}"'
 # (k) The call's keys, a secret it declares among them, its one input and that input's keys, the
 # one schedule entry, and the caller's push, with its one key and its list.
 results_refused "a workflow_call with a key beside inputs" \
