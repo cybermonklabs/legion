@@ -22,20 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A document whose markdown weighs more than the document service lets a new document weigh -
-// past pmdoc.MaxDocumentBytes or pmdoc.MaxDocumentElements, as an upload's parse weighs it
-// (pmdoc.MeasureDocument) - is one SeedText refuses, as the server refuses such an upload.
-// Production holds such documents all the same: browser edits grow a document past that limit,
-// and no browser edit is weighed (docs' growth.go). At production-10x the largest document of
-// INFRA-3149's copy is one, 56,000 blocks. So the seed grows such a document as a real one grows
-// (dispatch://INFRA-7740/spec R3, growLiveDocument): it makes the document new through the
-// document service with as many of its blocks as a new document may hold, adds the rest as an
-// editing room's updates through the store call a browser's update takes
-// (docs.PgVersioned.AppendUpdatesWithCredit, which docs' websocket.go calls), each written by an
-// editing client of the seed's own as the browser editor writes an edit (pmdoc.Update, which
-// keeps every block the document holds), and has the service settle them as it settles a
-// browser's edit, which mints the ids of the blocks the edits added. It then reads the stored
-// state back and prints one `shape-seed-document {json}` line (R5, documentLine).
+// The new-document limit (pmdoc.MaxDocumentBytes and pmdoc.MaxDocumentElements, as an upload's
+// parse weighs a document, pmdoc.MeasureDocument) bounds what SeedText makes new, not what browser
+// edits grow a document to: no browser edit is weighed (docs' growth.go). So production holds
+// documents past that limit - at production-10x the largest of INFRA-3149's copy, 56,000 blocks -
+// and the seed grows each such document as a browser grows one (dispatch://INFRA-7740/spec R3,
+// growLiveDocument) and prints one `shape-seed-document {json}` line for it (R5, documentLine).
 
 // documentLinePrefix begins the one line the seed prints for each document it grows past the
 // new-document limit: `shape-seed-document {json}` (documentLine).
@@ -60,14 +52,13 @@ const growBlocksPerUpdate = 512
 // the kernel keeps no peak it can reset (residentWatch).
 const residentSample = 10 * time.Millisecond
 
-// documentLine is one shape-seed-document line: the shape the seed was handed (unnamedShape for
-// none), the document (its ref key and artifact id), the blocks its stored state holds, the blocks
-// it was made new with, its editing-room updates, the seconds from its making to the end of its
-// settlement, the seed process's peak resident memory in those seconds and how that peak was read,
-// and its stored state: the structs ygo decoded it into, its rendering's bytes and its rendering's
-// weight against the new-document limits. RenderingElements is a number where the weight was
-// counted, and "more than <limit>" where the upload's parse stopped past the limit, which is where
-// a grown document's rendering weighs.
+// documentLine is one shape-seed-document line. Shape is unnamedShape where the seed was handed
+// none, and NewDocumentBlocks the blocks the document was made new with. Seconds, and the peak
+// resident memory with how it was read (residentWatch), span its making to the end of its
+// settlement. Blocks, StructCount (the structs ygo decoded) and the rendering's bytes and weight
+// are read back from its stored state (readGrownDocument), and the limits are a new document's.
+// RenderingElements is a count, or "more than <limit>" where the upload's parse stopped past the
+// limit, as a grown document's does.
 type documentLine struct {
 	Shape             string          `json:"shape"`
 	Document          string          `json:"document"`
@@ -196,15 +187,14 @@ func (r *seedRun) growAndSettle(ctx context.Context, index, made int) (editingRo
 	return grown, nil
 }
 
-// appendEditingRoomUpdates adds paragraphs from on of copy document index to its stored history as
-// an editing room stores a browser's edits: an editing client (editingClient) opens the document's
-// stored state (PgVersioned.Load), and each update appends the next growBlocksPerUpdate paragraphs
-// to the tree its fragment holds as the browser editor writes an edit, through pmdoc.Update, which
-// keeps every block already there and inserts the new ones after them, with no block id: the
-// browser's own ids are a writer's mint, and the service's settlement mints each one it lacks. Each
-// update goes in through PgVersioned.AppendUpdatesWithCredit, the store call a browser's update
-// takes, marked as one that changes the document's content and observed at a time the plan sets:
-// the document's own, a second later for each update.
+// appendEditingRoomUpdates appends paragraphs from on of copy document index to its stored
+// history, growBlocksPerUpdate at a time, each as one editing-room update that changes the
+// document's content, through the store call a browser's update takes (docs' websocket.go calls
+// PgVersioned.AppendUpdatesWithCredit), observed at the document's own time plus a second for each
+// update. Its editing client (editingClient) opens the stored state and writes each update through
+// pmdoc.Update, with no block id: the settlement mints those. The client is private and takes no
+// remote update, so the tree it reads once before the first update, extended with each update's
+// paragraphs, is the tree its fragment holds.
 func (r *seedRun) appendEditingRoomUpdates(ctx context.Context, index, from int) (editingRoomLine, error) {
 	document := r.plan.documents[index]
 	live := document.LiveSpec
@@ -218,6 +208,10 @@ func (r *seedRun) appendEditingRoomUpdates(ctx context.Context, index, from int)
 		return editingRoomLine{}, fmt.Errorf("open the document in the editing room: %w", err)
 	}
 	fragment := editor.GetXmlFragment(liveFragment)
+	tree, err := pmdoc.Read(fragment)
+	if err != nil {
+		return editingRoomLine{}, fmt.Errorf("read the editing room's tree: %w", err)
+	}
 	observed := r.plan.rowTime(index, len(r.plan.documents))
 	grown := editingRoomLine{Client: uint64(client)}
 	for next := from; next < live.Blocks; next += growBlocksPerUpdate {
@@ -228,10 +222,6 @@ func (r *seedRun) appendEditingRoomUpdates(ctx context.Context, index, from int)
 		}
 		for _, block := range added.Children {
 			delete(block.Attrs, pmdoc.BlockIDAttr)
-		}
-		tree, err := pmdoc.Read(fragment)
-		if err != nil {
-			return editingRoomLine{}, fmt.Errorf("read the editing room's tree: %w", err)
 		}
 		tree.Children = append(tree.Children, added.Children...)
 		before := editor.StateVector()

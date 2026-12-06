@@ -1253,7 +1253,7 @@ func decodedShapeUpdate(t *testing.T, document *crdt.Doc, row map[string]any) st
 	if err := crdt.ApplyUpdateV1(document, update, nil); err != nil {
 		t.Fatalf("apply doc_updates for %s at version %s: %v", row["artifact_id"], row["version"], err)
 	}
-	tree, err := pmdoc.Read(document.GetXmlFragment("prosemirror"))
+	tree, err := pmdoc.Read(document.GetXmlFragment(liveFragment))
 	if err != nil {
 		t.Fatalf("read doc_updates content for %s at version %s: %v", row["artifact_id"], row["version"], err)
 	}

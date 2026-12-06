@@ -144,6 +144,7 @@ func countArtifact(t *testing.T, database *store.Store, id string) int {
 func requireDocumentLine(t *testing.T, attempt int, out string, document documentPlan) documentLine {
 	t.Helper()
 	var lines []documentLine
+	var printed string
 	for text := range strings.Lines(out) {
 		raw, ok := strings.CutPrefix(strings.TrimSuffix(text, "\n"), documentLinePrefix)
 		if !ok {
@@ -156,12 +157,13 @@ func requireDocumentLine(t *testing.T, attempt int, out string, document documen
 			t.Fatalf("grow %d of %s printed a shape-seed-document line that does not decode: %v: %s", attempt, document.RefKey, err, raw)
 		}
 		lines = append(lines, line)
+		printed = raw
 	}
 	if len(lines) != 1 || lines[0].Document != document.RefKey {
 		t.Fatalf("grow %d of %s printed %d shape-seed-document lines, want one naming %s; it printed:\n%s", attempt, document.RefKey, len(lines), document.RefKey, out)
 	}
 	line := lines[0]
-	t.Logf("grow %d: %s%s", attempt, documentLinePrefix, mustJSON(t, line))
+	t.Logf("grow %d: %s%s", attempt, documentLinePrefix, printed)
 	wrong := func(field string, found, want any) {
 		t.Errorf("grow %d: the shape-seed-document line of %s holds %s %v, want %v", attempt, document.RefKey, field, found, want)
 	}
@@ -259,7 +261,7 @@ func requireGrownDocumentStored(t *testing.T, attempt int, database *store.Store
 	if err != nil {
 		t.Fatalf("grow %d: load %s as the service decodes it: %v", attempt, document.RefKey, err)
 	}
-	tree, err := pmdoc.Read(loaded.Doc.GetXmlFragment("prosemirror"))
+	tree, err := pmdoc.Read(loaded.Doc.GetXmlFragment(liveFragment))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,16 +322,6 @@ func storedEditingRoomUpdates(t *testing.T, database *store.Store, artifactID st
 		t.Fatalf("read %d editing-room updates of %s at versions %d to %d, want %d", len(updates), artifactID, span.first, span.last, want)
 	}
 	return updates
-}
-
-// mustJSON is value encoded as JSON, for a log line.
-func mustJSON(t *testing.T, value any) string {
-	t.Helper()
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(encoded)
 }
 
 // updateStruct is one struct of a V1 update as its bytes write it: the client and clock it is at,

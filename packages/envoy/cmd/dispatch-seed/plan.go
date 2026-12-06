@@ -117,9 +117,8 @@ type documentPlan struct {
 // with (seedRun.documents): the author the issue-create steps credit, the markdown seeded as the
 // document, its name and the role it plays (model.ArtifactRoleVerification or
 // model.ArtifactRolePlan, "" for none), the blocks it holds, which bound the wait for its
-// settlement, and, for a copy's document, the number copyDocumentMarkdown writes it as (0 for
-// none), whose paragraphs a document heavier than a new document may be grows by
-// (growLiveDocument).
+// settlement, and, for a copy's document, the document number copyDocumentMarkdown writes it as,
+// zero for none.
 type liveSpecPlan struct {
 	Actor      model.Actor
 	Markdown   string
