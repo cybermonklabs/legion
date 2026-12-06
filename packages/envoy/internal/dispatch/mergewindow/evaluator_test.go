@@ -1569,7 +1569,8 @@ func TestEvaluatorPostOrderKeepsRenewalMintBackoffAcrossReplicas(t *testing.T) {
 	x.grow(mergewindowtest.Repo)
 	x.loading = func(repo string) {
 		if repo == "o/s" {
-			h.Clock.Advance(59*time.Minute + 30*time.Second)
+			// The fake GitHub dates token expiry on the wall clock.
+			h.Clock.Set(time.Now().UTC().Add(59*time.Minute + 30*time.Second))
 			h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 100)
 			x.loading = nil
 		}
