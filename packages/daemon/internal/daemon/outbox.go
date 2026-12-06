@@ -3923,15 +3923,44 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A retired claim is marked too: its mark stands only for this row
 		// (supervise.Claim.SignOffMarked), which the retry below brings it back for. The mark is
 		// the row's own creation time, for the reason the message mark is: a retry of this row after
-		// the merger has been ready, or has taken a turn, writes a mark that does not stand.
+		// the merger has been ready, or has taken a turn, writes a mark that does not stand. The
+		// machine is told the mark the store holds whether it stands or not, since its own record
+		// of this row can be ahead of the store's (a write of StartedBy still owed), and it reads
+		// whether the mark stands.
+		//
+		// A pause's start of the merger carries on the launch of the marked start the pause stopped
+		// (workflow.PauseWakeRow), so it keeps that start's entry and its mark only while that work
+		// stands (signOffCarriedOn). Once the issue has left it, or entered merging again with no new
+		// sign-off, the row runs as any pause's start, and a mark it wrote on an earlier try ends.
+		// Where it does carry the mark, it brings the claim back for that start's work, merging at
+		// this generation, so the machine judges the work again at the launch's admission and where
+		// its park ends (workflowRuntime.phaseHolds holds it to the mark's entry too).
+		carriesSignOff := false
 		if payload.AfterSignOff {
-			markRow, markAt, err := store.MarkClaimSignOff(ctx, r.pool, token, row.ID, row.CreatedAt.UTC())
-			if err != nil {
-				return err
+			entry, carried := payload.Entry, true
+			if payload.WakeKind == pods.WakePause {
+				entry = found.SignOffMarkEntry
+				var err error
+				if carried, err = r.signOffCarriedOn(ctx, issue.Key, payload.Generation, found); err != nil {
+					return err
+				}
+				carriesSignOff = carried
 			}
-			if markRow != 0 {
-				if err := machine.Handle(ctx, supervise.SignOffMarked{Claim: token, Row: markRow, At: markAt}); err != nil {
-					return fmt.Errorf("mark claim %s for the merger's start after the owner's sign-off: %w", token, err)
+			if !carried {
+				if err := machine.EndSignOffMark(ctx, row.ID); err != nil {
+					return fmt.Errorf("end the sign-off mark of claim %s for a pause's start of work the issue left: %w", token, err)
+				}
+				r.log.Info("outbox pause start of the merger carries no sign-off mark: the issue left the work of the start it carries on",
+					"row", row.ID, "issue", issue.Key, "phase", issue.Phase, "entry", entry)
+			} else {
+				mark, err := store.MarkClaimSignOff(ctx, r.pool, token, row.ID, row.CreatedAt.UTC(), entry)
+				if err != nil {
+					return err
+				}
+				if mark.Row != 0 {
+					if err := machine.Handle(ctx, mark); err != nil {
+						return fmt.Errorf("mark claim %s for the merger's start after the owner's sign-off: %w", token, err)
+					}
 				}
 			}
 		}
@@ -3952,6 +3981,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent}
+		if carriesSignOff {
+			work.Phase = phase.Merging
+		}
 		var brought error
 		switch state {
 		case supervise.StateQueued:
@@ -4026,6 +4058,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if errors.Is(brought, supervise.ErrStartLeft) {
+			// The claim was left as it was, so no decision ended this row's sign-off mark.
+			if payload.AfterSignOff {
+				if err := machine.EndSignOffMark(ctx, row.ID); err != nil {
+					return fmt.Errorf("end the sign-off mark of claim %s for the start its issue left: %w", token, err)
+				}
+			}
 			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; finished without acting", "row", row.ID,
 				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
 			return nil
@@ -6607,6 +6645,30 @@ func (r *outbox) phaseRow(ctx context.Context, issue string, role claim.Role) (r
 		return record.PhaseRow{}, fmt.Errorf("read the phase entry of %s's %s: %w", issue, role, err)
 	}
 	return row, nil
+}
+
+// signOffCarriedOn is whether a pause's start of the merger carries on the launch of the marked
+// start the pause stopped (workflow.PauseWakeRow), read on held, the merger's claim before this row
+// marks it: the claim's mark has not ended, and the issue, read afresh with its phases rows in one
+// transaction, stands in merging at generation with the merger on the entry that start was of
+// (signOffEntryHolds). The machine judges the same work again where the launch is admitted and
+// where its park ends (workflowRuntime.phaseHolds).
+func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation uint64, held supervise.Claim) (bool, error) {
+	if held.SignOffMarkAt.IsZero() {
+		return false, nil
+	}
+	var carried bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil || !record.PhaseHolds(issue, phase.Merging, generation) {
+			return err
+		}
+		carried, err = signOffEntryHolds(ctx, r.records, tx, *issue, held.SignOffMarkEntry)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read %s for the work of the merger's start a pause carries on: %w", key, err)
+	}
+	return carried, nil
 }
 
 // issueBranch creates the issue's branch, legion/<KEY>, on GitHub at the repository's default

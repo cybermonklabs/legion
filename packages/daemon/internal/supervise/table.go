@@ -717,14 +717,16 @@ type MessageMarked struct {
 
 // SignOffMarked is the daemon's word that the merger's start the move into merging owes after the
 // owner's sign-off reached this claim: the outbox runs a start row that carries the sign-off's mark
-// (record.SuperviseRequest.AfterSignOff). Row and At are the mark the store holds once the daemon
-// has written it there (Claim.SignOffMarkRow, markSignOff). It writes nothing to the store, and
+// (record.SuperviseRequest.AfterSignOff). Row, At and Entry are the mark the store holds once the
+// daemon has written it there, At zero where that row's mark has ended (Claim.SignOffMarkRow,
+// markSignOff); whether it stands is the machine's to read. It writes nothing to the store, and
 // the daemon posts it before the start it belongs to asks for a launch, so the launch that start
 // raises joins the first queue, and a wake already waiting moves there by the mark alone.
 type SignOffMarked struct {
 	Claim claim.Token
 	Row   int64
 	At    time.Time
+	Entry int64
 }
 
 // RequestStop ends one claim. The tree's root claim is not one it can end: a root ends only with

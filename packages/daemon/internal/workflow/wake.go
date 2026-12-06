@@ -171,9 +171,14 @@ func wakeRow(issue record.Issue, role claim.Role, kind, detail string, pause int
 // finishes without acting once a park, a close or a moved phase has taken the role over (decision
 // 10). The outbox holds it while a pause stands, as it holds every start of a paused project. It
 // carries no task and no detail: the task the role holds pending, if any, is what its launch
-// delivers.
-func PauseWakeRow(issue record.Issue, role claim.Role, pause int64) record.SuperviseRequest {
-	return wakeRow(issue, role, pods.WakePause, "", pause, "")
+// delivers. afterSignOff carries on the sign-off mark of the merger's start whose launch the pause
+// stopped (record.SuperviseRequest.AfterSignOff): the stop's caller sets it only where that mark
+// still stands, since this row is that launch and no later start, and the outbox marks the claim
+// for it only while the issue stands in merging on that start's entry.
+func PauseWakeRow(issue record.Issue, role claim.Role, pause int64, afterSignOff bool) record.SuperviseRequest {
+	row := wakeRow(issue, role, pods.WakePause, "", pause, "")
+	row.AfterSignOff = afterSignOff
+	return row
 }
 
 // A wake report that finds its claim in a release that has not ended is applied again every

@@ -272,19 +272,24 @@ func (m *Machine) markMessage(at time.Time) {
 
 // signOffMarked is the SignOffMarked row (markSignOff).
 func signOffMarked(m *Machine, _ context.Context, ev Event) error {
-	marked := ev.(SignOffMarked)
-	m.markSignOff(marked.Row, marked.At)
+	m.markSignOff(ev.(SignOffMarked))
 	return nil
 }
 
-// markSignOff marks the claim for the merger's start that start row row, made at at, carries after
-// the owner's sign-off (Claim.SignOffMarkRow). Of two marks it keeps the newer, by row and then by
-// time, as the store keeps them (store.MarkClaimSignOff). A wake of the claim that waits in the
-// pacing's second queue, a launch a start raised before the mark came, moves to the first.
-func (m *Machine) markSignOff(row int64, at time.Time) {
+// markSignOff takes the mark the store holds for the merger's start that start row marked.Row,
+// made at marked.At, carries after the owner's sign-off of the merger's entry marked.Entry
+// (Claim.SignOffMarkRow), the zero time for a mark the store holds ended. A newer row's mark
+// replaces the claim's, and an ended mark of the claim's own row ends the claim's copy; nothing
+// marks a row the claim holds already, so a retry of a row whose mark ended never revives it, as
+// the store never marks such a row again (store.MarkClaimSignOff). A wake of the claim that waits
+// in the pacing's second queue, a launch a start raised before the mark came, moves to the first.
+func (m *Machine) markSignOff(marked SignOffMarked) {
 	c := &m.claim
-	if row > c.SignOffMarkRow || row == c.SignOffMarkRow && at.After(c.SignOffMarkAt) {
-		c.SignOffMarkRow, c.SignOffMarkAt = row, at
+	switch {
+	case marked.Row > c.SignOffMarkRow:
+		c.SignOffMarkRow, c.SignOffMarkAt, c.SignOffMarkEntry = marked.Row, marked.At, marked.Entry
+	case marked.Row == c.SignOffMarkRow && marked.At.IsZero():
+		c.endSignOffMark()
 	}
 	if c.SignOffMarked() {
 		m.moveWakeToFirst("supervise: the merger's start after the owner's sign-off marks this claim; its paced wake moves to the first queue",

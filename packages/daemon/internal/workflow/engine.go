@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -247,6 +248,10 @@ type Engine struct {
 	// fact's transaction commits, and facts commit on each consumer's goroutine and the API's, so
 	// the set takes its own lock (intake.RecentKeys).
 	droppedSettlements *intake.RecentKeys[intake.SettlementIdentity]
+	// unprovedStarts counts the merger's starts since this engine was built that kept the second
+	// queue because the backfill could not prove their sign-off (logUnprovedStart), each counted
+	// once its move has committed. The daemon builds one engine at each boot.
+	unprovedStarts atomic.Int64
 }
 
 var _ intake.Handler = (*Engine)(nil)
@@ -3463,6 +3468,12 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 			return intake.Result{}, err
 		}
 	}
+	// The move into merging this sign-off owes takes the obligation (followsSignOff), wherever it
+	// comes: the next move, one past later steps, or a held parent's release.
+	place, _ := w.PlaceOf(phase.Accepting)
+	if err := e.store.MarkSignedOff(ctx, tx, issue.Key, place.StepPlace(w.Task), issue.Generation); err != nil {
+		return intake.Result{}, err
+	}
 	return intake.Result{}, e.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")
 }
 
@@ -3574,26 +3585,46 @@ func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return s, nil, nil
 }
 
-// followsSignOff reports whether this is the first move into merging after the task's latest
-// owner sign-off. The only forward row out of accepting is the sign-off, so an acceptance start
-// newer than the last merge start identifies that move.
-func (e *Engine) followsSignOff(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) (bool, error) {
+// followsSignOff takes what the task's move into to finds of the owner's sign-off
+// (record.Store.TakeSignOff): only the first move into merging at the generation of the latest
+// sign-off takes it, and the take is undone with the move's transaction.
+func (e *Engine) followsSignOff(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) (record.SignOffTaken, error) {
 	if to != phase.Merging {
-		return false, nil
+		return record.SignOffTaken{}, nil
 	}
 	place, ok := s.walk.PlaceOf(phase.Accepting)
 	if !ok {
-		return false, nil
+		return record.SignOffTaken{}, nil
 	}
-	acceptance, err := e.store.StepStarts(ctx, tx, s.issue.Key, place.StepPlace(s.walk.Task))
-	if err != nil || acceptance.Run == "" || acceptance.StartedAt.IsZero() {
-		return false, err
-	}
-	merge, err := e.store.StepStarts(ctx, tx, s.issue.Key, record.TaskPlace{Kind: record.PlaceMerge}.StepPlace(s.walk.Task))
+	return e.store.TakeSignOff(ctx, tx, s.issue.Key, place.StepPlace(s.walk.Task), s.issue.Generation)
+}
+
+// UnprovedStartLine is the line of a merger's start that keeps the second queue because the
+// backfill could prove neither that an earlier release's sign-off was owed nor that it was used.
+const UnprovedStartLine = "workflow: the merger's start keeps the second queue: the records prove neither that an earlier release's sign-off is owed nor that a move into merging used it"
+
+// logUnprovedStart names, once its move has committed, the merger's start of s that keeps the
+// second queue for an unproved sign-off (record.SignOffTaken.Unproved): the issue, its generation,
+// the merger's claim, the reason and the count of such starts since this engine was built. The
+// take cleared the sign-off with the move, so no later move names it again.
+func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason string) error {
+	merger, err := stepClaim(s.issue, s.issue.Key, claim.RoleMerger)
 	if err != nil {
-		return false, err
+		return err
 	}
-	return merge.Run == "" || acceptance.StartedAt.After(merge.StartedAt), nil
+	issue, generation := s.issue.Key, s.issue.Generation
+	store.OnCommit(ctx, func() {
+		e.log.Warn(UnprovedStartLine, "issue", issue, "generation", generation, "claim", string(merger), "reason", reason,
+			"sinceBoot", e.unprovedStarts.Add(1))
+	})
+	return nil
+}
+
+// UnprovedSignOffs is how many issues of the engine's project stand on a sign-off the backfill
+// could not prove (record.Store.UnprovedSignOffs): each merger's start such a sign-off owes will
+// keep the second queue unless a new sign-off of the same run comes first.
+func (e *Engine) UnprovedSignOffs(ctx context.Context, tx pgx.Tx) (int64, error) {
+	return e.store.UnprovedSignOffs(ctx, tx, e.cfg.Project)
 }
 
 func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string) error {
@@ -3859,7 +3890,8 @@ type moveStart struct {
 //     what a move into its phase starts (start): the phase's worker, and for accepting, whose role
 //     is the architect, a child's failed architect started again and the accepting step. The
 //     merger's start that the first move into merging after the owner's latest sign-off owes
-//     carries that sign-off's mark (followsSignOff).
+//     carries that sign-off's mark (followsSignOff); one whose earlier-release sign-off the
+//     backfill could not prove carries none, and the log names it (logUnprovedStart).
 //   - On the line of the retro beside the merge, a move into merging gives the implementer the
 //     retro of the run as a task of no phase beside the merger it started, or beside a merge GitHub
 //     already made, before the move takes that merge, so the retro goes on while the issue waits in
@@ -3887,18 +3919,20 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if _, err := e.clearHandoff(ctx, tx, issue, w, move.role); err != nil {
 		return err
 	}
+	// Taken before the branch, so a merge GitHub already made consumes the sign-off too and leaves
+	// it to no later merger start.
+	taken, err := e.followsSignOff(ctx, tx, s, move.into)
+	if err != nil {
+		return err
+	}
 	if record.MergedInMerging(pr, move.into) {
 		if err := e.startStandingStep(ctx, tx, s); err != nil {
 			return err
 		}
-	} else {
-		// followsSignOff compares against the merge's latest start, which this start raises, so it
-		// is read first.
-		signedOff, err := e.followsSignOff(ctx, tx, s, move.into)
-		if err != nil {
-			return err
-		}
-		if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: signedOff}); err != nil {
+	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed}); err != nil {
+		return err
+	} else if taken.Unproved != "" && move.role == claim.RoleMerger {
+		if err := e.logUnprovedStart(ctx, s, taken.Unproved); err != nil {
 			return err
 		}
 	}

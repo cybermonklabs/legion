@@ -80,21 +80,25 @@ func wantNoReason(t *testing.T, line string) {
 // `acceptance:owner` step is not — and a wake for a waiting message and the relaunch of a role
 // whose own process died still wait in the first. A later start of the merger in merging waits in
 // the second queue once the merger's session has been ready since the sign-off marked its claim,
-// or has taken a turn since, and so does one that runs a start row of its own after the marked
-// start ended with no ready: its launch budget spent, then the held merge's retry, or its work left
-// by the issue while its launch waited, then an unsigned re-entry into merging. The marked row
-// retried after its launch spent its budget, and the boot's relaunch of the marked start's
-// unfinished launch, run no new row and keep the first queue with the reason sign-off. The merger
-// cases are driven through a machine, the start row and the mark, then what ends the mark or not,
-// then a paced launch, so the queue read is the one the launch joined. And with both queues holding
-// places the pacing lets them out first, first, first, second, over and over, each let-out exactly
-// one interval after the one before, at the interval of the shipped default of 8 wakes a minute
-// (config's defaultWorkerWakesPerMinute).
+// or has taken a turn since. So does every start after the marked start ended with no ready: its
+// launch budget spent, then the held merge's retry or the marked row run again, or its work left by
+// the issue while its launch waited, then an unsigned re-entry into merging or the left row run
+// again late. The failure and the left start end the mark and keep its row, and the store's mark
+// of that row told again revives nothing. The boot's relaunch of the marked start's unfinished
+// launch runs no new row and keeps the first queue with the reason sign-off, and so does the
+// marked row run again after the machine's record of that row was owed, which the store does not
+// hold yet. The merger cases are driven through a machine, the start row and the mark, then what
+// ends the mark or not, then a paced launch, so the queue read is the one the launch joined. And
+// with both queues holding places the pacing lets them out first, first, first, second, over and
+// over, each let-out exactly one interval after the one before, at the interval of the shipped
+// default of 8 wakes a minute (config's defaultWorkerWakesPerMinute).
 //
 // Negative controls: WakeQueue answering the first queue for every merger claim fails the merger
 // rows; Claim.SignOffMarked reading no row fails the rows after a spent budget and a left start;
-// answering the first queue for a tester's claim fails the tester's row and the pace; and a share
-// that lets four first-queue wakes out in a row (wakepace's firstRun at 4) fails the pace.
+// a failure or a left start that keeps the mark's time, or a mark told again of a row whose mark
+// ended that revives it, fails the rows that run the same row again; answering the first queue for
+// a tester's claim fails the tester's row and the pace; and a share that lets four first-queue
+// wakes out in a row (wakepace's firstRun at 4) fails the pace.
 func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 	t.Run("a claim with no mark waits in the second queue whatever its role", func(t *testing.T) {
 		for _, role := range []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleTester, claim.RoleReviewer,
@@ -180,12 +184,14 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 	})
 
 	// budgetSpentThenRetried runs the marked start of row 41, whose launch spends its budget, so
-	// the claim fails with no ready; then start row row runs against the claim and retries it, and
-	// the retry's paced launch is let out. Row 42 is the held merge's retry, a row of its own; row
-	// 41 is the marked row the outbox runs again after the launch's refusal.
+	// the claim fails with no ready and ends its mark; then start row row runs against the claim
+	// and retries it, and the retry's paced launch is let out. Row 42 is the held merge's retry, a
+	// row of its own; row 41 is the marked row the outbox runs again after the launch's refusal,
+	// which tells the claim the mark the store still holds of it where the end's write is owed.
 	budgetSpentThenRetried := func(t *testing.T, row int64) *harness {
 		t.Helper()
 		h := pacedHarnessOf(t, mergerClaim(mergerToken, StateQueued))
+		at := h.clock.Now()
 		h.signOffStart(h.m, 41)
 		h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
 		if err := h.handle(RequestSpawn{Claim: h.token}); !errors.Is(err, errBoom) {
@@ -193,11 +199,17 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		}
 		h.wantState(StateFailed)
 		h.wantWakeLine(h.token, "queue=message", "turnsWaited=0", "reason=sign-off")
-		if c := h.claim(); !c.SignOffMarked() {
-			t.Fatalf("the failed claim's mark of row %d at %s does not stand before the next row, so the row is no part of the case",
-				c.SignOffMarkRow, c.SignOffMarkAt)
+		if c := h.claim(); c.SignOffMarked() || c.SignOffMarkRow != 41 || !c.SignOffMarkAt.IsZero() {
+			t.Fatalf("the failed claim holds the mark of row %d at %s, standing %t; want the mark of row 41 ended and its row kept",
+				c.SignOffMarkRow, c.SignOffMarkAt, c.SignOffMarked())
+		}
+		if stored := h.store.load(h.token); stored.SignOffMarkRow != 41 || !stored.SignOffMarkAt.IsZero() {
+			t.Fatalf("the failed claim's write holds the mark of row %d at %s; want the mark of row 41 ended", stored.SignOffMarkRow, stored.SignOffMarkAt)
 		}
 		h.startedBy(h.m, row)
+		if row == 41 {
+			h.mustPostTo(h.m, SignOffMarked{Claim: h.token, Row: 41, At: at})
+		}
 		h.must(RequestRetry{Claim: h.token})
 		h.wantStarts(h.token, 3)
 		h.clock.Advance(wakeInterval + wakePart)
@@ -211,34 +223,73 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		wantNoReason(t, h.wantWakeLine(h.token, "queue=other", "turnsWaited=1"))
 	})
 
-	t.Run("the control: the marked row run again after its launch spent its budget keeps the first queue", func(t *testing.T) {
+	t.Run("the marked row run again after its launch spent its budget waits in the second queue", func(t *testing.T) {
 		h := budgetSpentThenRetried(t, 41)
-		h.wantWakeLine(h.token, "queue=message", "turnsWaited=1", "reason=sign-off")
+		wantNoReason(t, h.wantWakeLine(h.token, "queue=other", "turnsWaited=1"))
 	})
 
-	t.Run("a re-entry after the marked start's work was left during its wait waits in the second queue", func(t *testing.T) {
+	t.Run("the control: the marked row run again after its record of the row was owed keeps the first queue", func(t *testing.T) {
+		h := pacedHarnessOf(t, mergerClaim(mergerToken, StateQueued))
+		h.store.fail("PutClaim", brokenConnection())
+		if err := h.m.StartedBy(h.ctx, 41, nil); err == nil {
+			t.Fatal("the start row's record was written with the store away; want it owed and the row failed for its retry")
+		}
+		h.store.fail("PutClaim", nil)
+		if stored := h.store.load(h.token); stored.LastStartRow == 41 {
+			t.Fatal("the store holds the row whose record the machine owes, so the case owes nothing")
+		}
+		// The row's retry: the machine records the row already, and the outbox tells it the mark
+		// the store holds whether or not the store's last start row is that row yet.
+		h.startedBy(h.m, 41)
+		h.mustPostTo(h.m, SignOffMarked{Claim: h.token, Row: 41, At: h.clock.Now()})
+		h.clock.Advance(time.Second)
+		h.launch()
+		h.wantWakeLine(h.token, "queue=message", "turnsWaited=0", "reason=sign-off")
+	})
+
+	// leftDuringItsWait runs the marked start of row 41, at the moment it answers, whose paced
+	// launch the issue leaves while it waits: its turn starts nothing and suspends the claim
+	// (startLeft), which ends the mark and keeps its row. The issue then comes back to merging.
+	leftDuringItsWait := func(t *testing.T) (*harness, *Machine, StartWork, time.Time) {
+		t.Helper()
 		holds := true
 		h := pacedHarness(t, wakeRate, phaseHoldsAnswering(&holds, nil))
 		merger := h.machineFor(mergerClaim(mergerToken, StateQueued))
 		work := StartWork{Phase: phase.Merging, Generation: 1}
 		h.must(RequestSpawn{Claim: h.token})
+		at := h.clock.Now()
 		h.signOffStart(merger, 41)
 		h.mustPostTo(merger, RequestSpawn{Claim: mergerToken, Start: work})
 		h.wantStarts(mergerToken, 0)
-		// The issue leaves merging while the launch waits, so its turn starts nothing and suspends
-		// the claim (startLeft), with no ready to end the mark.
 		holds = false
 		h.clock.Advance(wakeInterval + wakePart)
 		h.settle(merger)
 		h.wantStarts(mergerToken, 0)
-		if c := h.claimOf(merger); c.State != StateSuspended || !c.SignOffMarked() {
-			t.Fatalf("the left start's claim is %s with its mark standing %t, want it suspended with the mark still standing, so the row is part of the case",
-				c.State, c.SignOffMarked())
+		if c := h.claimOf(merger); c.State != StateSuspended || c.SignOffMarked() || c.SignOffMarkRow != 41 || !c.SignOffMarkAt.IsZero() {
+			t.Fatalf("the left start's claim is %s with the mark of row %d at %s, standing %t; want it suspended with the mark of row 41 ended and its row kept",
+				c.State, c.SignOffMarkRow, c.SignOffMarkAt, c.SignOffMarked())
 		}
-		// The issue comes back to merging with no new sign-off, and that start resumes the merger.
 		holds = true
+		return h, merger, work, at
+	}
+
+	t.Run("a re-entry after the marked start's work was left during its wait waits in the second queue", func(t *testing.T) {
+		h, merger, work, _ := leftDuringItsWait(t)
 		h.startedBy(merger, 42)
 		h.mustPostTo(merger, RequestRuleResume{Claim: mergerToken, Reason: "an unsigned re-entry into merging", Start: work})
+		h.wantStarts(mergerToken, 0)
+		h.clock.Advance(wakeInterval + wakePart)
+		h.settle(merger)
+		h.wantStarts(mergerToken, 1)
+		wantNoReason(t, h.wantWakeLine(mergerToken, "queue=other"))
+	})
+
+	t.Run("the left start's own row run again late waits in the second queue", func(t *testing.T) {
+		h, merger, work, at := leftDuringItsWait(t)
+		// The row run again tells the claim the mark the store holds of it, its end not yet written.
+		h.startedBy(merger, 41)
+		h.mustPostTo(merger, SignOffMarked{Claim: mergerToken, Row: 41, At: at})
+		h.mustPostTo(merger, RequestRuleResume{Claim: mergerToken, Reason: "the left start's row run again", Start: work})
 		h.wantStarts(mergerToken, 0)
 		h.clock.Advance(wakeInterval + wakePart)
 		h.settle(merger)
