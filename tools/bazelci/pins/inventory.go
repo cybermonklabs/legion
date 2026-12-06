@@ -16,14 +16,6 @@ const (
 	BunVersionPath = ".bun-version"
 )
 
-// OutsideReadArgs are the ARGs of the worker image's Dockerfile that readers outside this
-// repository parse out of its `ARG NAME=value` lines at a Legion commit. Each keeps a default that
-// repeats the value `bazel-pins build-args` passes for it from its row, for those readers until
-// they read the rows; every build still passes each value, so no build takes one of these
-// defaults. TestNoWorkerArgHoldsAPinOfARow allows these defaults and no other, and
-// TestOutsideReadDefaultsAreTheirBuildArgs holds each to its row's value.
-var OutsideReadArgs = []string{"JJ_TOOL", "OMP_SHA256", "NODE_VERSION", "NODE_SHA256"}
-
 // Arg is one `ARG` line of a Dockerfile.
 type Arg struct {
 	Name string

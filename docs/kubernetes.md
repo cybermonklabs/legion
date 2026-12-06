@@ -22,7 +22,6 @@ It carries:
 - the pinned OMP fork build the daemon's default `omp_invocation` names
   — the linux-x64 archive of the release the single pin source, the `omp` row of `.github/ci-tools.yaml`, names, fetched at build time from that release's download address and checked against that row's digest, which every build of the image passes as its `OMP_SHA256` (`bazel-pins build-args`; a bump moves the version and the digest in that row in the same commit), and laid out as a tmux host's `mise x github:cybermonklabs/oh-my-pi@<version>` lays it out;
   installed at `/opt/omp/bin/omp` (`LEGION_OMP_PATH`).
-  `.omp-pin` repeats that row's pin (`github:cybermonklabs/oh-my-pi@<version>`) for readers outside this repository until they read the row, and a bump writes it in the same commit; the image's build does not read it.
   A figure measured on that binary names its build: read the source at the fork tag the `omp` row names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `"$LEGION_OMP_PATH" --version` with the pin, since a pod's binary can be another build.
 
 - `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.

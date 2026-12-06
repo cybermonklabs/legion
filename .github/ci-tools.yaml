@@ -10,10 +10,9 @@
 # Each row's `version` agrees with the pin that decides which version a job installs:
 # the crane, changie, elan, pulumi-cli, temurin-jre, bazel-diff, bazel-remote, mise, jj, uv, omp
 # and bazelisk rows are their own pins. Their installers read the row and hold no version of their
-# own, and neither does the worker image: each build of packages/daemon/docker/worker.Dockerfile
-# passes its pins of mise, jj, uv, Oh My Pi, bazelisk and Bazel from these rows, as the `pins:`
-# list below says, and its defaults among them, JJ_TOOL's and OMP_SHA256's, repeat the jj and omp
-# rows for readers outside this repository.
+# own, and neither does the worker image: packages/daemon/docker/worker.Dockerfile declares the
+# pins of mise, jj, uv, Oh My Pi, bazelisk and Bazel as ARGs with no default, and each of its
+# builds passes them from these rows, as the `pins:` list below says.
 #
 # The other rows read their pins from these files:
 # the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
@@ -260,10 +259,7 @@ tools:
   # jj, the fork the worker image ships. Its tools stage installs github:<owner>/<repo>@<version>
   # (JJ_TOOL): the repository of the first release-asset address among `primary`, `mirror_from`
   # and `url` (here `mirror_from`) at this row's version, and the release tag carries a leading
-  # `v` that tool spec does not. worker.Dockerfile's ARG JJ_TOOL repeats that pin as its default
-  # for readers outside this repository; a bump writes it in the same commit, and
-  # tools/bazelci/pins's TestOutsideReadDefaultsAreTheirBuildArgs fails while it names another
-  # build.
+  # `v` that tool spec does not.
   # `primary` is empty because mise fetches the primary bytes: .github/actions/install-jj runs
   # `mise x github:sjawhar/jj@<version>`, and no CI job of this repository reaches that asset
   # itself. The worker image's tools stage fetches the same archive and holds it to
@@ -333,13 +329,6 @@ tools:
   # The install reads the release asset's download address, which spends no GitHub API budget,
   # unlike mise's resolution of the pin through the API, and the second source is a copy, filled
   # from the primary itself, so a release-asset outage fails no job that installs it.
-  # .omp-pin repeats this row, as the one line github:<owner>/oh-my-pi@<version> (OMP_TOOL's
-  # pin), and worker.Dockerfile's ARG OMP_SHA256 repeats its digest as its default, for the readers
-  # of the Oh My Pi pin outside this repository (the deployment repository's pin checks, its pin
-  # bump and its scripts read them at a Legion commit) until they read this row; no reader in this
-  # repository reads either. A bump writes both in the same commit, and tools/bazelci/pins's
-  # TestOmpPinFileNamesTheOmpRow and TestOutsideReadDefaultsAreTheirBuildArgs fail while either
-  # names another build.
   - name: omp
     version: 18.18.6-sami.20261205-220237
     digest: a462fd269f342b5bffd00801f5ba48d171d308f21e7031550545145d44f809f4
@@ -814,12 +803,10 @@ no_second_source:
 # their `digest`, with `digest_of` saying what that digest is of. A row named `<tool>-aarch64` is
 # the arm64 build of the `<tool>` row beside it, at that row's version, as in `tools:`.
 # packages/daemon/docker/worker.Dockerfile declares each pin the image takes from these rows and
-# from `tools:` as an ARG with no default, but the defaults it keeps for readers outside this
-# repository (tools/bazelci/pins's OutsideReadArgs), and .github/workflows/worker-image.yaml,
-# release.yaml's calls of it and //packages/daemon:worker_image pass them all as build arguments
-# that `bazel-pins build-args` (tools/bazelci/cmd/bazel-pins) prints; tools/bazelci/pins lists any
-# other ARG default left holding a pin a row names, and holds each kept default to its row.
-# .github/scripts/check-ci-tools.sh holds these rows
+# from `tools:` as an ARG with no default, and .github/workflows/worker-image.yaml,
+# release.yaml's calls of it and //packages/daemon:worker_image pass them as build arguments that
+# `bazel-pins build-args` (tools/bazelci/cmd/bazel-pins) prints; tools/bazelci/pins lists any
+# ARG default left holding a pin a row names. .github/scripts/check-ci-tools.sh holds these rows
 # to their shape. Raising one of these tools is one commit: its row, and each file a tool writes
 # from it.
 pins:
@@ -850,10 +837,7 @@ pins:
 
   # Node, the LTS line the worker image ships at /opt/node (NODE_VERSION and NODE_SHA256), and the
   # Node the docs build reads. The digest is the one nodejs.org publishes for this archive in the
-  # release's SHASUMS256.txt. worker.Dockerfile's ARG NODE_VERSION and ARG NODE_SHA256 repeat this
-  # row as their defaults for readers outside this repository; a bump writes both in the same
-  # commit, and tools/bazelci/pins's TestOutsideReadDefaultsAreTheirBuildArgs fails while either
-  # names another release.
+  # release's SHASUMS256.txt.
   - name: node
     version: 24.22.1
     url: https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.xz

@@ -21,7 +21,7 @@ filegroup(
 # The unit passes four build arguments with --test_env, as the step computes them: the built
 # commit, the contract entries' merge order (scripts/daemon-contract-order.sh over git history,
 # an input no file holds) and the two plugin versions. The rest are the pins the image shares with
-# CI, which the Dockerfile declares with no default or with one that repeats its row: bazel-pins
+# CI, which the Dockerfile declares with no default: bazel-pins
 # prints them all from the checkout's
 # .github/ci-tools.yaml, go.work, MODULE.bazel.lock and .bun-version, as the push step's pins
 # step does, and the command hands its `--build-arg NAME=value` words to docker after the

@@ -240,9 +240,8 @@ jobs:
           fi
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
 
-      # The pins the image shares with CI, which worker.Dockerfile declares with no default (but
-      # the four tools/bazelci/pins's OutsideReadArgs names, which repeat their rows), so the
-      # build below refuses to run without them: each has one place, a row of
+      # The pins the image shares with CI, which worker.Dockerfile declares with no default, so
+      # the build below refuses to run without them: each has one place, a row of
       # .github/ci-tools.yaml, go.work's go line with MODULE.bazel.lock's Go SDK entry, or
       # .bun-version. bazel-pins prints them from those
       # files, one `--build-arg NAME=value` line each, and this step hands them to the build as

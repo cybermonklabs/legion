@@ -145,9 +145,8 @@ func TestBuildArgsReadAGithubPinFromTheFirstReleaseAsset(t *testing.T) {
 }
 
 // The tree's own pins make the build arguments, one for each ARG of worker.Dockerfile that comes
-// before its first FROM and has no default or is one of OutsideReadArgs, and for no other name:
-// every build that passes them sets each pin the image shares with CI, and none the Dockerfile
-// does not declare.
+// before its first FROM and has no default, and for no other name: every build that passes them
+// sets each pin the image shares with CI, and none the Dockerfile does not declare.
 func TestBuildArgsOfTheTreeAreTheDockerfilesPins(t *testing.T) {
 	in, err := ReadInputs(root)
 	if err != nil {
@@ -163,14 +162,14 @@ func TestBuildArgsOfTheTreeAreTheDockerfilesPins(t *testing.T) {
 	}
 	var declared []string
 	for _, arg := range DockerfileArgs(readTree(t, DockerfilePath)) {
-		if arg.Global && (!arg.HasDefault || slices.Contains(OutsideReadArgs, arg.Name)) {
+		if arg.Global && !arg.HasDefault {
 			declared = append(declared, arg.Name)
 		}
 	}
 	slices.Sort(passed)
 	slices.Sort(declared)
 	if !slices.Equal(passed, declared) {
-		t.Errorf("bazel-pins build-args passes %v, and %s declares %v above its first FROM with no default or as one of %v", passed, DockerfilePath, declared, OutsideReadArgs)
+		t.Errorf("bazel-pins build-args passes %v, and %s declares %v above its first FROM with no default", passed, DockerfilePath, declared)
 	}
 }
 
@@ -209,26 +208,5 @@ func TestClaudeCodePinIsWrittenFromTheRow(t *testing.T) {
 	if locked.Version != row["version"] || locked.Integrity != row["integrity"] || locked.Resolved != row["url"] {
 		t.Errorf("%s/package-lock.json locks %s at %s (%s, %s), and the claude-code row holds %s (%s, %s)",
 			pin, name, locked.Version, locked.Resolved, locked.Integrity, row["version"], row["url"], row["integrity"])
-	}
-}
-
-// ompPinPath is the file that repeats the omp row's pin, from the repository's root.
-const ompPinPath = ".omp-pin"
-
-// .omp-pin repeats the omp row of .github/ci-tools.yaml for the readers of the Oh My Pi pin outside
-// this repository (the deployment repository's pin checks, its pin bump and two of its scripts),
-// which read the file at a Legion commit, until they read the row; no reader in this repository
-// reads it. Its one line is the pin the worker image's OMP_TOOL is, the row's
-// github:<owner>/<repo>@<version> as githubTool reads it, so a bump of the row that leaves the file
-// at the old build fails here.
-func TestOmpPinFileNamesTheOmpRow(t *testing.T) {
-	r := reader{rows: ParseRows(readTree(t, CIToolsPath))}
-	pin := r.githubTool("omp")
-	if r.err != nil {
-		t.Fatal(r.err)
-	}
-	if got := readTree(t, ompPinPath); got != pin+"\n" {
-		t.Errorf("%s holds %q, and the omp row of %s pins %s: write github:<owner>/oh-my-pi@<version> from the row (the owner of its primary address, and its version) as the file's one line:\n%s",
-			ompPinPath, got, CIToolsPath, pin, pin)
 	}
 }

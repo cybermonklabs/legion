@@ -1225,15 +1225,6 @@ exports_files(
     ],
 )
 
-# .omp-pin repeats the omp row of .github/ci-tools.yaml for the readers of the Oh My Pi pin
-# outside this repository until they read the row; no reader in this repository reads it, and
-# tools/bazelci/pins's TestOmpPinFileNamesTheOmpRow holds it to the row.
-# keep
-exports_files(
-    [".omp-pin"],
-    visibility = ["//tools/bazelci/pins:__pkg__"],
-)
-
 # The module file and its lock: bazel-pins reads the Go SDK's archive digest out of the lock for
 # the worker image's GO_SHA256 (//packages/daemon:worker_image, and worker-image.yaml's pins step,
 # whose step target holds it), and tools/bazelci/pins's inventory reads which tools MODULE.bazel

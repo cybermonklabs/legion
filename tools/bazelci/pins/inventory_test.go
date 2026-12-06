@@ -3,7 +3,6 @@ package pins
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -23,63 +22,19 @@ func readTree(t *testing.T, path string) string {
 }
 
 // No ARG of the worker image's Dockerfile defaults a pin of a tool whose pin lives in a row of
-// .github/ci-tools.yaml or in MODULE.bazel, but the ARGs of OutsideReadArgs. Each such ARG takes
-// its value from the build, which reads it from that place (`bazel-pins build-args`), so a pin
-// moves in one place.
+// .github/ci-tools.yaml or in MODULE.bazel. Each such ARG takes its value from the build, which
+// reads it from that place (`bazel-pins build-args`), so a pin moves in one place.
 func TestNoWorkerArgHoldsAPinOfARow(t *testing.T) {
-	var lines []string
-	for _, finding := range Inventory(readTree(t, DockerfilePath), readTree(t, CIToolsPath), readTree(t, ModulePath)) {
-		if !slices.Contains(OutsideReadArgs, finding.Arg.Name) {
-			lines = append(lines, finding.String())
-		}
+	findings := Inventory(readTree(t, DockerfilePath), readTree(t, CIToolsPath), readTree(t, ModulePath))
+	if len(findings) == 0 {
+		return
 	}
-	if len(lines) > 0 {
-		t.Errorf("%d ARG defaults of %s hold a pin that a pin source holds; drop each default, and pass the value with bazel-pins build-args:\n%s",
-			len(lines), DockerfilePath, strings.Join(lines, "\n"))
+	lines := make([]string, len(findings))
+	for i, finding := range findings {
+		lines[i] = finding.String()
 	}
-}
-
-// Each ARG of OutsideReadArgs keeps a default above the Dockerfile's first FROM, and that default
-// is the value `bazel-pins build-args` passes for it: a bump of its row that leaves the default at
-// the old value fails here, naming the row.
-func TestOutsideReadDefaultsAreTheirBuildArgs(t *testing.T) {
-	in, err := ReadInputs(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	args, err := BuildArgs(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	passed := map[string]string{}
-	for _, arg := range args {
-		passed[arg.Name] = arg.Value
-	}
-	declared := map[string]Arg{}
-	for _, arg := range DockerfileArgs(readTree(t, DockerfilePath)) {
-		if arg.Global {
-			declared[arg.Name] = arg
-		}
-	}
-	rows := ParseRows(in.CITools)
-	module := readTree(t, ModulePath)
-	for _, name := range OutsideReadArgs {
-		_, source, _ := pinSource(name, rows, module)
-		value, ok := passed[name]
-		if !ok {
-			t.Errorf("bazel-pins build-args passes no %s, which readers outside this repository parse out of %s", name, DockerfilePath)
-			continue
-		}
-		arg, ok := declared[name]
-		switch {
-		case !ok:
-			t.Errorf("%s declares no ARG %s above its first FROM, which readers outside this repository parse: declare it with the default %s, from %s",
-				DockerfilePath, name, value, source)
-		case !arg.HasDefault || arg.Default != value:
-			t.Errorf("%s:%d: ARG %s defaults to %q, and bazel-pins build-args passes %s=%s from %s: write that value as the default, which readers outside this repository parse",
-				DockerfilePath, arg.Line, name, arg.Default, name, value, source)
-		}
-	}
+	t.Errorf("%d ARG defaults of %s hold a pin that a pin source holds; drop each default, and pass the value with bazel-pins build-args:\n%s",
+		len(findings), DockerfilePath, strings.Join(lines, "\n"))
 }
 
 // browserDockerfilePath is the browser image's Dockerfile, from the repository's root.
