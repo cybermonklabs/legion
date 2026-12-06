@@ -81,11 +81,12 @@ import {
   judgeRequests,
   judgeSignIn,
   judgeSockets,
+  type ListAnswer,
   type ListRead,
   type LiveTab,
   type LostTab,
+  listAnswerOf,
   listFamilyOf,
-  listItems,
   type OwnerIssueRead,
   ownerIssueRead,
   ownerOfRead,
@@ -98,6 +99,7 @@ import {
   type SignInSteps,
   TAB_WORK_GROUPS,
   unansweredPages,
+  unreadAnswer,
   withCrashes,
   withinBound,
 } from "./tab-work/bounds";
@@ -844,7 +846,10 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const log: TabLogEntry[] = [];
   /** Each request a settle waits on, and the tab that sent it. */
   const inFlight = new Map<Request, TabWorkPage>();
-  const listAnswers = new Map<number, number | null>();
+  /** What became of the answer to each request of a list read, by the request's id, taken as its
+   *  read ended or as its page's crash cut it off: a request with none was still unanswered when
+   *  the measure stopped reading its page, or at the run's end. */
+  const listAnswers = new Map<number, ListAnswer>();
   const pending: Promise<unknown>[] = [];
   const lastFrame = new Map<TabWorkPage, number>();
   const frameCount = new Map<TabWorkPage, number>();
@@ -952,6 +957,20 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       chromiumLogFrom = bytes.length;
       lost.push({ cause: "crash", page: name, seq: log.length, where: stepNow, words });
       diagnose(`tab ${name} crashed at ${stepNow}: ${words ?? "Chromium wrote no reason"}`);
+      // Each list read of the tab still in flight loses its answer to the crash, now; a count its
+      // answer still gives as its request ends replaces this.
+      const unread = unreadAnswer(lossOf(name));
+      for (const [request, owner] of inFlight) {
+        const requestId = ids.get(request);
+        if (
+          owner === name &&
+          requestId !== undefined &&
+          request.method() === "GET" &&
+          listFamilyOf(readKey("GET", new URL(request.url()))) !== undefined
+        ) {
+          listAnswers.set(requestId, unread);
+        }
+      }
       closeTab(name, page);
     });
     // A tab that went silent stays open, since it did not crash, and is recorded no more: what it
@@ -997,21 +1016,29 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
           responseBytes: sizes?.responseBodySize ?? 0,
           seq: log.length,
         });
-        const url = new URL(request.url());
         if (
-          !failed &&
-          request.method() === "GET" &&
-          listFamilyOf(readKey("GET", url)) !== undefined
-        ) {
-          // A tab the measure closed, crashed or stopped answering, may no longer answer for its
-          // request: its answer is then none.
-          const response = await request.response().catch((error: unknown) => {
-            if (wasClosed(name)) return null;
-            throw error;
-          });
-          const body: unknown = await response?.json().catch(() => undefined);
-          listAnswers.set(requestId, listItems(body));
+          request.method() !== "GET" ||
+          listFamilyOf(readKey("GET", new URL(request.url()))) === undefined
+        )
+          return;
+        // The answer's count, or the want of one, is taken now, as its read ends: an answer that
+        // went unread takes the page's loss as it stands at this moment (`unreadAnswer`). A
+        // request that failed brought no answer to read; a tab the measure closed, crashed or
+        // stopped answering, may no longer answer for its request; and Chromium may no longer
+        // hold the answer's body.
+        if (failed) {
+          listAnswers.set(requestId, unreadAnswer(lossOf(name)));
+          return;
         }
+        const response = await request.response().catch((error: unknown) => {
+          if (wasClosed(name)) return null;
+          throw error;
+        });
+        const text = await response?.text().catch(() => undefined);
+        listAnswers.set(
+          requestId,
+          text === undefined ? unreadAnswer(lossOf(name)) : listAnswerOf(text)
+        );
       })();
       pending.push(done);
     };
@@ -1998,9 +2025,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const listReads: ListRead[] = log.flatMap((entry) => {
     if (entry.entry !== "request" || entry.method !== "GET") return [];
     const key = readKey(entry.method, new URL(entry.url));
-    return listFamilyOf(key) === undefined
-      ? []
-      : [{ itemsAnswered: listAnswers.get(entry.requestId) ?? null, key, page: entry.page }];
+    if (listFamilyOf(key) === undefined) return [];
+    // A request with no answer recorded was still unanswered when the measure stopped reading its
+    // page, or at the run's end: its items went uncounted, and no crash was seen to cut it off.
+    const answer: ListAnswer = listAnswers.get(entry.requestId) ?? { itemsAnswered: null };
+    return [{ ...answer, key, page: entry.page }];
   });
   const pollsTabs: PollsTab[] = [...quietReads]
     .filter(([page]) => !cutShort(page, "the quiet step"))

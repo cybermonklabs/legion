@@ -6,8 +6,14 @@ import {
   type GroupUnknown,
   type HiddenTab,
   judgeCrash,
+  judgeLists,
   judgeLost,
   judgeSockets,
+  type ListAnswer,
+  type ListRead,
+  type LostJudgment,
+  unreadAnswer,
+  withCrashes,
 } from "../tab-work/bounds";
 import {
   formatLine,
@@ -326,6 +332,74 @@ test("a renderer crash the run names beside another tab whose renderer stopped a
   expect(
     readVerdict(JSON.stringify(run)).unknowns.filter((item) => item.crashOf === undefined)
   ).toEqual([...stoppedAnswering.unknowns]);
+});
+
+// A list read whose answers went uncounted (`judgeLists`): an UNKNOWN of `lists` that names its
+// page and read. The board's crash is its cause only where the run had seen that crash when the
+// answer went unread (`unreadAnswer`): the run then exits 1, as on the crash alone, and on every
+// other uncounted answer it exits 2.
+const BOARD_ISSUES = "GET /api/v1/issues?limit=200&project=P";
+const ROSTER_200 = "GET /api/v1/agents?limit=200";
+/** An answer the board's crash cut off, as the run takes it once it has seen the crash. */
+const cutOffByCrash = unreadAnswer({
+  cause: "crash",
+  page: "board",
+  where: "architecture.sync_failed",
+  words: OOM,
+});
+/** An answer that went unread while the board was still read, before its crash. */
+const lostBeforeCrash = unreadAnswer(undefined);
+const ofBoard = (answer: ListAnswer): ListRead => ({
+  ...answer,
+  key: BOARD_ISSUES,
+  page: "board",
+});
+/** The run of `reads` beside the losses `lost`, by default the board's crash alone. */
+const listsRun = (reads: readonly ListRead[], lost: readonly LostJudgment[] = [crashed]) => {
+  const verdicts = withCrashes([judgeLists(reads)], lost);
+  return verdict({
+    breaches: verdicts.flatMap((item) => item.breaches),
+    unknowns: verdicts.flatMap((item) => item.unknowns),
+  });
+};
+
+test("a list answer its page's crash cut off is that crash's UNKNOWN, naming the page and read, and the run exits 1", () => {
+  const run = listsRun([
+    ofBoard(cutOffByCrash),
+    ofBoard({ itemsAnswered: 40 }),
+    { itemsAnswered: 40, key: ROSTER_200, page: "agents" },
+  ]);
+  expect(exitOf(run)).toBe(1);
+  const report = reportLines(run);
+  expect(report).toContain(
+    `UNKNOWN lists: board: the project's issues, which the board reads: 1 of 2 answers to ${BOARD_ISSUES} went uncounted: the renderer crashed at architecture.sync_failed before they were read`
+  );
+  expect(report.at(-1)).toBe(
+    "tab-work: a checked bound breaks; each UNKNOWN is a renderer crash the run names (exit 1)"
+  );
+});
+
+test("a list answer that went uncounted for any cause but its own page's crash exits 2", () => {
+  // With no crash in the run at all.
+  const alone = judgeLists([{ itemsAnswered: null, key: ROSTER_200, page: "agents" }]);
+  expect(exitOf(verdict({ unknowns: alone.unknowns }))).toBe(2);
+  // Lost while the board was still read: its later crash is no cause of it.
+  expect(exitOf(listsRun([ofBoard(lostBeforeCrash)]))).toBe(2);
+  // Beside one the crash cut off, of the same read; and beside a counted one, which hides it not.
+  expect(exitOf(listsRun([ofBoard(lostBeforeCrash), ofBoard(cutOffByCrash)]))).toBe(2);
+  expect(exitOf(listsRun([ofBoard(lostBeforeCrash), ofBoard({ itemsAnswered: 40 })]))).toBe(2);
+  // Another page's uncounted answer beside the board's crash.
+  const ofAgents: ListRead = { itemsAnswered: null, key: ROSTER_200, page: "agents" };
+  expect(exitOf(listsRun([ofBoard(cutOffByCrash), ofAgents]))).toBe(2);
+  // An answer of a tab whose renderer stopped answering takes no cause, beside the board's crash.
+  const INBOX_50 = "GET /api/v1/inbox?limit=50";
+  const unanswered = unreadAnswer({ cause: "hung", page: "inbox", where: "comment.created" });
+  const ofInbox: ListRead = { ...unanswered, key: INBOX_50, page: "inbox" };
+  const hung = listsRun([ofBoard(cutOffByCrash), ofInbox], [crashed, stoppedAnswering]);
+  expect(
+    hung.unknowns.filter((item) => item.why.includes(INBOX_50)).map((item) => item.crashOf)
+  ).toEqual([undefined]);
+  expect(exitOf(hung)).toBe(2);
 });
 
 test("the summary names each page's totals and each breach and UNKNOWN by name, then each checked group", () => {

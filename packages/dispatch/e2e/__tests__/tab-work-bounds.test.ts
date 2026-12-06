@@ -21,8 +21,10 @@ import {
   judgeSignIn,
   judgeSockets,
   LIST_FAMILIES,
+  type ListRead,
   type LiveTab,
   type LostTab,
+  listAnswerOf,
   listFamilyOf,
   listItems,
   type OwnerIssues,
@@ -35,6 +37,7 @@ import {
   TAB_WORK_GROUPS,
   type TabCrash,
   unansweredPages,
+  unreadAnswer,
   withCrashes,
   withinBound,
 } from "../tab-work/bounds";
@@ -652,6 +655,124 @@ describe("lists", () => {
     expect(listItems([1, 2, 3])).toBe(3);
     expect(listItems({ items: [1, 2], total: 2 })).toBe(2);
     expect(listItems({ login: "alice" })).toBeNull();
+  });
+
+  /** A read of the roster under the bound's limit. */
+  const ROSTER_200 = "GET /api/v1/agents?limit=200";
+
+  test("breach: 201 items answered under a limit of 200, and a limit of 201; 200 items pass", () => {
+    const verdict = judgeLists([
+      { itemsAnswered: 201, key: ROSTER_200, page: "agents" },
+      { itemsAnswered: 10, key: "GET /api/v1/agents?limit=201", page: "agents" },
+    ]);
+    expect(verdict.breaches.map((item) => [item.read, item.why, item.count])).toEqual([
+      [ROSTER_200, "the roster answered more than 200 items", 201],
+      ["GET /api/v1/agents?limit=201", "a read of the roster with limit 201", 1],
+    ]);
+    expect(verdict.unknowns).toEqual([]);
+    expect(judgeLists([{ itemsAnswered: 200, key: ROSTER_200, page: "agents" }])).toEqual({
+      breaches: [],
+      group: "lists",
+      listedApart: [],
+      unknowns: [],
+    });
+  });
+
+  test("UNKNOWN: an answer whose items went uncounted names its page and read, with no cause", () => {
+    const verdict = judgeLists([{ itemsAnswered: null, key: ROSTER_200, page: "agents" }]);
+    expect(verdict.breaches).toEqual([]);
+    expect(verdict.unknowns).toStrictEqual([
+      {
+        classType: null,
+        group: "lists",
+        page: "agents",
+        why: `the roster: 1 of 1 answers to ${ROSTER_200} went uncounted`,
+      },
+    ]);
+  });
+
+  test("a counted answer to the same read hides no uncounted one, in either order, and 201 items still breach beside it", () => {
+    const uncounted: ListRead = { itemsAnswered: null, key: ROSTER_200, page: "agents" };
+    const counted: ListRead = { itemsAnswered: 50, key: ROSTER_200, page: "agents" };
+    const why = `the roster: 1 of 2 answers to ${ROSTER_200} went uncounted`;
+    for (const reads of [
+      [uncounted, counted],
+      [counted, uncounted],
+    ]) {
+      const verdict = judgeLists(reads);
+      expect(verdict.breaches).toEqual([]);
+      expect(verdict.unknowns.map((item) => [item.page, item.why])).toEqual([["agents", why]]);
+    }
+    const over: ListRead = { itemsAnswered: 201, key: ROSTER_200, page: "agents" };
+    const beside = judgeLists([uncounted, over]);
+    expect(beside.breaches.map((item) => [item.why, item.count])).toEqual([
+      ["the roster answered more than 200 items", 201],
+    ]);
+    expect(beside.unknowns.map((item) => item.why)).toEqual([why]);
+    // The same read of another page, its every answer counted, is judged on its own.
+    const ofIssue: ListRead = { itemsAnswered: 50, key: ROSTER_200, page: "issue" };
+    const otherPage = judgeLists([uncounted, ofIssue]);
+    expect(otherPage.unknowns.map((item) => [item.page, item.why])).toEqual([
+      ["agents", `the roster: 1 of 1 answers to ${ROSTER_200} went uncounted`],
+    ]);
+  });
+
+  test("an uncounted answer's cause is its page's crash only where that crash cut off every uncounted answer of the read", () => {
+    const BOARD_ISSUES = "GET /api/v1/issues?limit=200&project=P";
+    const family = "the project's issues, which the board reads";
+    const cutOff: ListRead = {
+      crashedAt: "comment.created",
+      itemsAnswered: null,
+      key: BOARD_ISSUES,
+      page: "board",
+    };
+    const counted: ListRead = { itemsAnswered: 40, key: BOARD_ISSUES, page: "board" };
+    // Every uncounted answer cut off by the crash, beside a counted one: the crash is the cause.
+    expect(judgeLists([cutOff, counted, cutOff]).unknowns).toStrictEqual([
+      {
+        classType: null,
+        crashOf: { page: "board", where: "comment.created" },
+        group: "lists",
+        page: "board",
+        why: `${family}: 2 of 3 answers to ${BOARD_ISSUES} went uncounted: the renderer crashed at comment.created before they were read`,
+      },
+    ]);
+    // An answer lost while the page was still read, before its crash, beside one the crash cut
+    // off: the crash is no cause of the first, so the UNKNOWN has none.
+    const lostBefore: ListRead = { itemsAnswered: null, key: BOARD_ISSUES, page: "board" };
+    expect(judgeLists([lostBefore, cutOff]).unknowns).toStrictEqual([
+      {
+        classType: null,
+        group: "lists",
+        page: "board",
+        why: `${family}: 2 of 2 answers to ${BOARD_ISSUES} went uncounted`,
+      },
+    ]);
+  });
+
+  test("an answer that went unread takes its page's first loss at that moment as its cause where that loss is a crash; one that was read takes none", () => {
+    const crash: LostTab = {
+      cause: "crash",
+      page: "board",
+      where: "comment.created",
+      words: null,
+    };
+    expect(unreadAnswer(crash)).toStrictEqual({
+      crashedAt: "comment.created",
+      itemsAnswered: null,
+    });
+    // A page still read, one that went silent, and one whose renderer stopped answering.
+    const losses: readonly (LostTab | undefined)[] = [
+      undefined,
+      { cause: "silent", missed: "marker", page: "board", where: "comment.created" },
+      { cause: "hung", page: "board", where: "comment.created" },
+    ];
+    for (const loss of losses) expect(unreadAnswer(loss)).toStrictEqual({ itemsAnswered: null });
+    // An answer that was read is counted, or holds no count, whatever crash came after it.
+    expect(listAnswerOf("[1,2,3]")).toStrictEqual({ itemsAnswered: 3 });
+    expect(listAnswerOf('{"items":[1,2],"total":2}')).toStrictEqual({ itemsAnswered: 2 });
+    expect(listAnswerOf("<html>Bad gateway</html>")).toStrictEqual({ itemsAnswered: null });
+    expect(listAnswerOf('{"error":"internal"}')).toStrictEqual({ itemsAnswered: null });
   });
 });
 

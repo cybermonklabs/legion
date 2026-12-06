@@ -145,8 +145,9 @@ export interface GroupUnknown {
   readonly page: TabWorkPage | null;
   readonly classType: EventType | null;
   readonly why: string;
-  /** The crash of a tab's renderer that is this UNKNOWN's one cause (`judgeCrash`); absent where
-   *  the cause is any other, a zero count with no crash among them. */
+  /** The crash of a tab's renderer that is this UNKNOWN's one cause (`judgeCrash`), or that kept
+   *  every uncounted answer of a list read unread (`judgeLists`); absent where the cause is any
+   *  other, a zero count with no crash among them. */
   readonly crashOf?: RendererCrash;
 }
 
@@ -729,28 +730,83 @@ export function listItems(body: unknown): number | null {
   return lengths.length === 0 ? null : Math.max(...lengths);
 }
 
-/** One request of a list read a page made, and the items its answer held. */
-export interface ListRead {
-  readonly page: TabWorkPage;
-  readonly key: string;
-  readonly itemsAnswered: number | null;
+/** What became of the answer to one request of a list read: the items it held, or no count. An
+ *  answer goes uncounted where its request failed, its body could not be read, or the body holds
+ *  no list; `crashedAt` names where the requesting page's renderer crashed, where that crash is
+ *  what kept the answer from being read (`unreadAnswer`). */
+export type ListAnswer =
+  | { readonly itemsAnswered: number }
+  | { readonly itemsAnswered: null; readonly crashedAt?: CrashWhere };
+
+/** One request of a list read a page made, and what became of its answer. */
+export type ListRead = { readonly page: TabWorkPage; readonly key: string } & ListAnswer;
+
+/** The answer of a list request whose body was read (`text`): the items it holds, or no count
+ *  where the body is no JSON or holds no list. An answer that was read has no crash as a cause. */
+export function listAnswerOf(text: string): ListAnswer {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return { itemsAnswered: null };
+  }
+  const items = listItems(body);
+  return items === null ? { itemsAnswered: null } : { itemsAnswered: items };
+}
+
+/** The answer of a list request that went unread, taken at the moment its read failed or was cut
+ *  off, with `loss` the requesting page's first loss at that moment: a crash then is its cause,
+ *  and a page still read, gone silent or stopped answering gives it none. So a crash that comes
+ *  after an answer was lost is no cause of it. */
+export function unreadAnswer(loss: LostTab | undefined): ListAnswer {
+  return loss?.cause === "crash"
+    ? { crashedAt: loss.where, itemsAnswered: null }
+    : { itemsAnswered: null };
+}
+
+/** What `judgeLists` holds of one page's read of a list family. */
+interface ListTally {
+  /** The first request of the read, which names its page and key. */
+  readonly read: ListRead;
+  requests: number;
+  /** The most items one answer held; null where no answer was counted. */
+  most: number | null;
+  uncounted: number;
+  /** Where the page's renderer crashed, or undefined for no crash, for each uncounted answer. */
+  readonly causes: Set<CrashWhere | undefined>;
 }
 
 /** The `lists` group: each read of a list family carries a `limit` of at most 200 and answers at
  *  most 200 items. A read is judged once for each page, its breach counting every request of it
- *  and the most items one answer held. UNKNOWN where no page read any of the families. */
+ *  and the most items one answer held. A read with any answer left uncounted is UNKNOWN for its
+ *  page, naming the read, however many of its other answers were counted, since an uncounted
+ *  answer may have held more than 200 items: its cause is the page's renderer crash only where
+ *  that crash kept every uncounted answer of the read unread. UNKNOWN where no page read any of
+ *  the families. */
 export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
   const breaches: Breach[] = [];
-  const byRead = new Map<string, { read: ListRead; requests: number; most: number | null }>();
+  const unknowns: GroupUnknown[] = [];
+  const byRead = new Map<string, ListTally>();
   for (const read of reads) {
     if (listFamilyOf(read.key) === undefined) continue;
     const id = `${read.page} ${read.key}`;
-    const seen = byRead.get(id) ?? { most: null, read, requests: 0 };
-    const most =
-      read.itemsAnswered === null ? seen.most : Math.max(seen.most ?? 0, read.itemsAnswered);
-    byRead.set(id, { most, read, requests: seen.requests + 1 });
+    const seen: ListTally = byRead.get(id) ?? {
+      causes: new Set<CrashWhere | undefined>(),
+      most: null,
+      read,
+      requests: 0,
+      uncounted: 0,
+    };
+    seen.requests += 1;
+    if (read.itemsAnswered === null) {
+      seen.uncounted += 1;
+      seen.causes.add(read.crashedAt);
+    } else {
+      seen.most = Math.max(seen.most ?? 0, read.itemsAnswered);
+    }
+    byRead.set(id, seen);
   }
-  for (const { most, read, requests } of byRead.values()) {
+  for (const { causes, most, read, requests, uncounted } of byRead.values()) {
     const family = listFamilyOf(read.key);
     const limit = parseReadKey(read.key).url.searchParams.get("limit");
     const asked = limit === null ? Number.NaN : Number(limit);
@@ -774,19 +830,31 @@ export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
         })
       );
     }
+    if (uncounted > 0) {
+      const [cause] = causes;
+      const crashedAt = causes.size === 1 ? cause : undefined;
+      const why = `${family}: ${uncounted} of ${requests} answers to ${read.key} went uncounted`;
+      unknowns.push(
+        crashedAt === undefined
+          ? { classType: null, group: "lists", page: read.page, why }
+          : {
+              classType: null,
+              crashOf: { page: read.page, where: crashedAt },
+              group: "lists",
+              page: read.page,
+              why: `${why}: the renderer crashed at ${crashedAt} before they were read`,
+            }
+      );
+    }
   }
-  const listed = byRead.size;
-  const unknowns: GroupUnknown[] =
-    listed === 0
-      ? [
-          {
-            classType: null,
-            group: "lists",
-            page: null,
-            why: "no page read any of the bounded lists",
-          },
-        ]
-      : [];
+  if (byRead.size === 0) {
+    unknowns.push({
+      classType: null,
+      group: "lists",
+      page: null,
+      why: "no page read any of the bounded lists",
+    });
+  }
   return verdict("lists", breaches, unknowns);
 }
 
