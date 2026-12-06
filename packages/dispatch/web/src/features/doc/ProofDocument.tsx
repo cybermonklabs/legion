@@ -79,6 +79,7 @@ import {
   lastReadDeleteCount,
   recordDeleteCount,
 } from "./connection";
+import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
@@ -234,6 +235,8 @@ export interface ProofDocumentProps {
   artifact: Artifact;
   highlight: Highlight | undefined;
   highlightTerm?: string;
+  /** Enables the insert and table menus, and uploads files into this document. */
+  insertMenus?: boolean;
   isClosed: boolean;
   owner: MarginOwner;
   showDiff: boolean;
@@ -266,6 +269,8 @@ export interface ProofDocumentProps {
   requirementCoverage?: {
     readonly requirements: readonly RequirementCoverage[] | undefined;
   };
+  /** Uses Yjs history for Undo and Redo in this live editor. */
+  sharedUndo?: boolean;
   /** Where this document is drawn. `page` (default) is the document's own page, which claims the
    *  page-level singletons: the margin's document registration, the `document` keymap scope, the
    *  `dispatch-search` highlight registry, the Open-decisions navigator, the version toolbar and
@@ -315,6 +320,7 @@ export function ProofDocument({
   artifact,
   highlight,
   highlightTerm = "",
+  insertMenus = false,
   isClosed,
   owner,
   onAskAnswered,
@@ -324,6 +330,7 @@ export function ProofDocument({
   onUnavailable,
   onVersionChange,
   requirementCoverage,
+  sharedUndo = false,
   showDiff,
   surface = "page",
   user,
@@ -415,10 +422,11 @@ export function ProofDocument({
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
   // The repair replaces this document, so it uploads under the document's own name whatever the
   // picked file is called; a closed issue takes none.
-  const repairUpload = useArtifactUpload(
-    owner.kind === "issue" ? { issue: owner.key } : { project: owner.project },
-    { name: artifact.name, refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null }
-  );
+  const uploadOwner = owner.kind === "issue" ? { issue: owner.key } : { project: owner.project };
+  const repairUpload = useArtifactUpload(uploadOwner, {
+    name: artifact.name,
+    refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null,
+  });
   const [admission, setAdmission] = useState<AdmissionBlock | undefined>(undefined);
   // Set while an admission is blocked: admits again, once the next read of the text succeeds.
   const readmitRef = useRef<(() => void) | undefined>(undefined);
@@ -1190,6 +1198,7 @@ export function ProofDocument({
                     editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
                   );
                 },
+                undo: sharedUndo ? "shared" : "local",
                 ydoc: connection.doc,
               })
                 .then((handle) => {
@@ -1237,6 +1246,7 @@ export function ProofDocument({
     page,
     pendingWaiter,
     queryClient,
+    sharedUndo,
     whenSent,
   ]);
 
@@ -1439,6 +1449,13 @@ export function ProofDocument({
           This document could not load: {shownLoadError}
         </p>
       )}
+      {insertMenus && page ? (
+        <DocumentInsertions
+          editor={editorHandle}
+          enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit" && version === undefined}
+          owner={uploadOwner}
+        />
+      ) : null}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the
       editor already handles keyboard activation of its own links. */}
       <article

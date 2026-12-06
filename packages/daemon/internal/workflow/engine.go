@@ -3476,6 +3476,18 @@ func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
 	return claim.Role(w.Steps[place.Position-2].Role), nil
 }
 
+// oweSlot records the approval with a request for admission to account for its slot in this
+// fact. It updates the issue too, so a start written before admission sees the binding.
+func (e *Engine) oweSlot(ctx context.Context, tx pgx.Tx, issue *record.Issue, binding record.SlotBinding) error {
+	binding.Owed = true
+	if err := e.store.BindSlot(ctx, tx, issue.Key, binding); err != nil {
+		return err
+	}
+	issue.SlotBinding = &binding
+	noteSlotOwed(ctx)
+	return nil
+}
+
 // SignOffRefusal is the refusal the architect's sign_off fact meets as the daemon records its
 // issue now, nil where the sign-off is taken: the fences every architect's request meets
 // (requestRefusal: the tree's architect, the generation and the run of accepting the route read),
@@ -3604,6 +3616,14 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// merge stays the task's place (Row.ToPlace), and nothing starts there.
 	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
 		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, record.StandsAt(issue), stepSite{}, handoff))
+	}
+	if trigger == TriggerReviewApproved && pr != nil && handoff.Decision != nil && e.cfg.SlotRule.OrMain().BindsPastReview {
+		binding := record.SlotBinding{Tree: issue.Tree, Generation: issue.Generation, Task: w.Task,
+			PullRequest: pr.Number, ReviewEntry: handoff.Entry, Head: handoff.Decision.Head, ApprovedAt: e.now()}
+		if err := e.oweSlot(ctx, tx, &s.issue, binding); err != nil {
+			return err
+		}
+		issue = s.issue
 	}
 	// Two counters move here, and they count different things. Every move back to an earlier phase
 	// counts the task a pass: the tester's fail, a review's request for changes and a worker's
