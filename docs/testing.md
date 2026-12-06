@@ -1345,11 +1345,13 @@ neither the call nor the comment. Eight run at once (`storeTestParallelism`).
 A timer of the store's own code that a test waits past runs on a clock the test sets to a
 `clocktest.Fake` and moves: the store's clock or the clock a health probe is given (`HealthyOn`,
 `HealthyOnBy`). The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself (a
-nil Clock as `clock.Real()`) and which `clk()` reads the same way for `lockMigrations`' pause and
-the held time a search items fill batch answers alone. On it run the runner's pause between two
+nil Clock as `clock.Real()`) and which `clk()` reads the same way for `lockMigrations`' pause,
+the held time a search items fill batch answers and the `issue_sessions` fill's retry pause alone.
+On it run the runner's pause between two
 attempts, its lock watch, the bounds of a holder's diagnosis, `lockMigrations`' pause between two
-tries of the migration key and the time a search items fill batch answers it held the shared lock
-(`fillSearchItemsBatch`). No test
+tries of the migration key, the time a search items fill batch answers it held the shared lock
+(`fillSearchItemsBatch`) and the `issue_sessions` fill's retry pause after a batch's nowait lock
+failed (`fillIssueSessionsBatch`). No test
 waits out the key's pauses on the real clock. Where several runners wait for the key at once, the
 test moves the fake past
 their pauses only while no session holds the key (`receiveEveryRunnerMovingPastTheKeyPauses`):
