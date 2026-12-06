@@ -88,6 +88,7 @@ var subcommands = []subcommand{
 	}},
 	{"config", configCommand},
 	{"migrate", migrateCommand},
+	{"merge-window-tail", mergeWindowTail},
 	{"settings", func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {
 			fmt.Fprintf(stderr, "settings: %v\n", err)
