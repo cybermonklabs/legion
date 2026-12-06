@@ -13,13 +13,9 @@
 // listed here before the listener gives it: the listener raises the refusal's exception only for a
 // reason IsNoHolderReason accepts.
 //
-// It also holds how long and how often a role with no live holder is waited for (KeptRoleWindow,
-// MaxRoleKeeps), which the listener and Dispatch both read, so Dispatch reaches them through a
-// package outside the envoy module's internal tree: the listener forwards a kept role copy for
-// KeptRoleWindow (cmd/listener, roleKeepWindow), Dispatch retries a refused role-marked send for
-// as long (internal/dispatch/api, roleHolderWait), its outbox keeps one event's copy for a role at
-// most MaxRoleKeeps times (internal/dispatch/outbox, maxRoleKeeps), and the description of
-// Dispatch's ask answer route names both.
+// KeptRoleWindow and MaxRoleKeeps are in this public package, not in internal/bus, because the
+// depguard rule dispatch-reaches-envoy-through-public-packages (.golangci-boundaries.yml at the
+// module root) keeps Dispatch out of internal/bus. The listener reads KeptRoleWindow only.
 package roleholder
 
 import "time"

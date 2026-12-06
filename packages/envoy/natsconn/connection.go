@@ -7,11 +7,9 @@
 // broker's issuer rule) links none. Like natsurl and natsversion, it is a door for the daemon's
 // module, which Go's internal rule keeps out of the envoy module's internal packages.
 //
-// It also holds how often the bus logs one connection's failed reconnect attempt
-// (ReconnectErrorInterval), which the bus throttles those lines by (internal/bus,
-// reconnectErrThrottle) and Dispatch's settings table prints in the words of its NATS seed
-// setting (cmd/dispatch, settings.go), so Dispatch reaches it through a package outside the envoy
-// module's internal tree.
+// ReconnectErrorInterval is in this public package, not in internal/bus, because the depguard rule
+// dispatch-reaches-envoy-through-public-packages (.golangci-boundaries.yml at the module root)
+// keeps Dispatch out of internal/bus.
 package natsconn
 
 import (
