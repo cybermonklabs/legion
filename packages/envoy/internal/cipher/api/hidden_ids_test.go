@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -256,7 +257,7 @@ func TestARevokeAnswersAPersonAPrivateGrantIsHiddenFromAsForAGrantIDNoGrantHas(t
 		"PRIV": {Visibility: "public", Owner: testApprover},
 	}, nil))
 	held := ts.askPrivate(t, "box-anyone", "SHARED_KEY")
-	judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, map[string]any{"verdict": "grant"})
+	judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, audit.Judged{Verdict: "grant"})
 	if err != nil || judged.GrantID == "" {
 		t.Fatalf("the judge's approval of SHARED_KEY while PRIV is public = %+v, %v; want a grant", judged, err)
 	}

@@ -24,11 +24,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 // MintMessage is logged, at INFO, once for each credential the broker mints for a grant: each
@@ -135,8 +137,8 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 }
 
 // ReleasedMessage is logged, at INFO, once for each release of a grant, once its grant.used row
-// is written, followed by grant=, request=, enrollment= and the fields grantUse.recorded answers,
-// which the row's detail holds too: names=<the names it released>, reason=<the reason the grant's
+// is written, followed by grant=, request=, enrollment= and the fields of that row's detail
+// (releasedAttrs): names=<the names it released>, reason=<the reason the grant's
 // request gave> and then, for the session's release (Values), call_reason=<the reason the
 // session's own call gave, as record.Sanitize leaves it> where that says something the grant's
 // reason does not, and command=<the argument vector the session said the release starts, as
@@ -178,25 +180,31 @@ type grantUse struct {
 	callReason string
 }
 
-// recordedField is one key and value a release records, in its grant.used row's detail and in
-// its ReleasedMessage line alike.
-type recordedField struct {
-	key   string
-	value any
+// event is this release of grantID, which checked read, as its grant.used row, whose detail
+// names the reason of the grant's request beside what use records. Its detail is also every field
+// its ReleasedMessage line writes (releasedAttrs), so a field added here reaches both.
+func (u grantUse) event(grantID string, checked grantRelease) audit.GrantUsed {
+	used := audit.GrantUsed{
+		EnrollmentID: checked.enrollmentID, RequestID: checked.requestID, GrantID: grantID,
+		Actor: "session:" + checked.enrollmentID, Names: u.names, Reason: checked.reason,
+	}
+	if !u.airlock {
+		used.Session = &audit.SessionRelease{CallReason: u.callReason, Command: u.command}
+	}
+	return used
 }
 
-// recorded is every field this release of a grant whose request gave reason records, in the
-// order the line writes them. The row and the line both write exactly these, so a field added
-// here reaches both.
-func (u grantUse) recorded(reason string) []recordedField {
-	fields := []recordedField{{"names", u.names}, {"reason", reason}}
-	if u.airlock {
-		return append(fields, recordedField{"airlock", true})
+// releasedAttrs is the ReleasedMessage line of the release used records: the grant, request and
+// enrollment it names, then the fields of its detail in the order the line writes them.
+func releasedAttrs(used audit.GrantUsed) []any {
+	attrs := []any{"grant", used.GrantID, "request", used.RequestID, "enrollment", used.EnrollmentID, "names", used.Names, "reason", used.Reason}
+	if used.Session == nil {
+		return append(attrs, "airlock", true)
 	}
-	if u.callReason != "" {
-		fields = append(fields, recordedField{"call_reason", u.callReason})
+	if used.Session.CallReason != "" {
+		attrs = append(attrs, "call_reason", used.Session.CallReason)
 	}
-	return append(fields, recordedField{"command", u.command})
+	return append(attrs, "command", used.Session.Command)
 }
 
 // callReasonOf is the reason a session's call gave (said) as its release records it, beside
@@ -422,9 +430,9 @@ func releasedNames(read []releasedName) []string {
 }
 
 // auditGrantUsed writes the one grant.used row a release writes and then its ReleasedMessage
-// line, both holding the fields use records beside the reason of the grant's request
-// (grantUse.recorded). The row says the values did leave the broker, so each caller writes it
-// last, once everything that release hands over is minted and recorded.
+// line, both holding what use records beside the reason of the grant's request (grantUse.event,
+// releasedAttrs). The row says the values did leave the broker, so each caller writes it last,
+// once everything that release hands over is minted and recorded.
 //
 // checkRelease found the grant live before the reads, which can take seconds and may not hold a
 // database transaction, so the grant can end while they run. The row is written in a short READ
@@ -444,14 +452,7 @@ func releasedNames(read []releasedName) []string {
 // holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
 // The line follows the commit, so a release whose row or commit failed logs nothing.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
-	fields := use.recorded(checked.reason)
-	detail := make(auditDetail, len(fields))
-	attrs := make([]any, 0, 6+2*len(fields))
-	attrs = append(attrs, "grant", grantID, "request", checked.requestID, "enrollment", checked.enrollmentID)
-	for _, field := range fields {
-		detail[field.key] = field.value
-		attrs = append(attrs, field.key, field.value)
-	}
+	used := use.event(grantID, checked)
 	// READ COMMITTED whatever the pool's default: the read after the lock must see what a writer
 	// the lock waited for committed, where REPEATABLE READ would fail the lock itself with 40001.
 	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -472,12 +473,12 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err != nil {
 		return err
 	}
-	if err := audit(ctx, tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, "session:"+checked.enrollmentID, detail); err != nil {
+	if err := store.AppendAudit(ctx, tx, used); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	m.logger().Info(ReleasedMessage, attrs...)
+	m.logger().Info(ReleasedMessage, releasedAttrs(used)...)
 	return nil
 }

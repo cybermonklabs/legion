@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -120,15 +121,11 @@ const (
 	checkDispatch = "dispatch"
 )
 
-// check is one check and what it found. Detail says what the check read, and is written for a
-// check that failed; a check that passed is its name and its result. Final is set on a failed
-// check that refuses the request for good, rather than handing it to its person.
-type check struct {
-	Check  string `json:"check"`
-	Passed bool   `json:"passed"`
-	Detail string `json:"detail,omitempty"`
-	Final  bool   `json:"final,omitempty"`
-}
+// check is one check and what it found, as the request.judged row holds it. Detail says what the
+// check read, and is written for a check that failed; a check that passed is its name and its
+// result. Final is set on a failed check that refuses the request for good, rather than handing
+// it to its person.
+type check = audit.JudgedCheck
 
 // Requests is what a run asks of the broker's request machine: the three questions it must ask
 // again before it decides, and the three writes a verdict makes. It is declared here, in the
@@ -177,7 +174,7 @@ type Requests interface {
 
 	// ApplyJudgeDecision writes the approval and its request.judged row in one
 	// transaction, so a grant and the record of why it exists commit together or not at all.
-	ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any) (requests.Decision, error)
+	ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged audit.Judged) (requests.Decision, error)
 
 	// LogJudged writes the request.judged row of a run that decided nothing and hands the
 	// request to its person: it ends the judge's hold in the same transaction. That is a
@@ -189,12 +186,12 @@ type Requests interface {
 	// approval it could not read may still hold the request's row, so the hold runs out by
 	// itself (requests.JudgeHold) and only then is the request its person's. For a row it wrote,
 	// it answers the verdict it wrote, which it reads off the request's state as it writes.
-	LogJudged(ctx context.Context, recordID, modelID string, judged map[string]any) (requests.JudgedLog, error)
+	LogJudged(ctx context.Context, recordID, modelID string, judged audit.Judged) (requests.JudgedLog, error)
 
 	// DenyJudged ends a request the judge holds as the judge's refusal: the denial, why as
 	// its detail for the agent to read, and the request.judged row, in one transaction. It
 	// refuses a request the judge does not hold (requests.ErrJudgeHoldEnded).
-	DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why string) (requests.Decision, error)
+	DenyJudged(ctx context.Context, recordID, modelID string, judged audit.Judged, why string) (requests.Decision, error)
 }
 
 // Options are what a Runner judges with.
@@ -301,9 +298,9 @@ func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
 // What one key's call did, as the row's calls name it: the model granted the key, denied it, or
 // gave no verdict (a fault, a time-out, an answer outside the two words), which is no deny.
 const (
-	callGranted = "granted"
-	callDenied  = "denied"
-	callFailed  = "failed"
+	callGranted = audit.CallGranted
+	callDenied  = audit.CallDenied
+	callFailed  = audit.CallFailed
 )
 
 // keyCall is one model call of a run: the one key it decided, and what the model answered for it.
@@ -315,7 +312,7 @@ type keyCall struct {
 	err     error
 }
 
-func (c keyCall) did() string {
+func (c keyCall) did() audit.CallVerdict {
 	switch {
 	case c.err != nil:
 		return callFailed
@@ -715,62 +712,54 @@ type verdictRow struct {
 	refusal string
 }
 
-// detail is the row's detail object, the one place this package spells its keys. It carries no
-// verdict: the row's verdict is what became of the request, which the row's own transaction reads
-// and sets (requests' decider.judgedRow for a decision, LogJudged's read of the request for every
-// other row), never the model's answer, which is each call's.
-func (v verdictRow) detail(modelID string) map[string]any {
-	detail := map[string]any{
-		"checks": v.checks,
-		"model":  modelID,
-		"asked":  v.asked,
-		"reason": v.verdict.Reason,
+// detail is the row's detail, the one place this package fills it in. It carries no verdict: the
+// row's verdict is what became of the request, which the row's own transaction reads and sets
+// (requests' decider.judgedRow for a decision, LogJudged's read of the request for every other
+// row), never the model's answer, which is each call's.
+func (v verdictRow) detail(modelID string) audit.Judged {
+	detail := audit.Judged{
+		Checks: v.checks,
+		Model:  modelID,
+		Asked:  v.asked,
+		Reason: v.verdict.Reason,
 		// The judge sets no agentloop.Price, which is where every Usage.CostUSD comes
 		// from, so each of them is zero. A zero cost in the row would read as a call
 		// that was free, so the row keeps the counts and says it priced nothing (D13).
-		"priced": false,
+		Priced:    false,
+		RawAnswer: v.raw,
 	}
 	if v.asked {
-		detail["tokens"] = map[string]any{
-			"input": v.usage.Input, "output": v.usage.Output,
-			"cache_write": v.usage.CacheWrite, "cache_read": v.usage.CacheRead,
-			"reasoning": v.usage.Reasoning, "metered": v.usage.Metered,
+		detail.Tokens = &audit.JudgedTokens{
+			Input: v.usage.Input, Output: v.usage.Output,
+			CacheWrite: v.usage.CacheWrite, CacheRead: v.usage.CacheRead,
+			Reasoning: v.usage.Reasoning, Metered: v.usage.Metered,
 		}
 		// Each key's own call: the key, what the call did (callGranted, callDenied, or
 		// callFailed with its error where the model gave no verdict, which is no deny), its
 		// reason, so the row says which key's owner's guidance decided, and the raw answer of
 		// a call whose answer did not parse, whatever the other calls did.
-		calls := make([]map[string]any, 0, len(v.calls))
+		detail.Calls = make([]audit.JudgedCall, 0, len(v.calls))
 		for _, c := range v.calls {
-			call := map[string]any{"key": c.key, "verdict": c.did(), "reason": c.verdict.Reason}
+			call := audit.JudgedCall{Key: c.key, Verdict: c.did(), Reason: c.verdict.Reason, RawAnswer: c.raw}
 			if c.err != nil {
-				call["error"] = record.Sanitize(c.err.Error(), maxRawAnswer)
+				call.Error = new(record.Sanitize(c.err.Error(), maxRawAnswer))
 			}
-			if c.raw != "" {
-				call["raw_answer"] = c.raw
-			}
-			calls = append(calls, call)
+			detail.Calls = append(detail.Calls, call)
 		}
-		detail["calls"] = calls
-	}
-	if v.raw != "" {
-		detail["raw_answer"] = v.raw
 	}
 	if v.err != nil {
-		detail["error"] = record.Sanitize(v.err.Error(), maxRawAnswer)
+		detail.Error = new(record.Sanitize(v.err.Error(), maxRawAnswer))
 	}
-	if v.notPending != "" {
-		detail["not_pending"] = v.notPending
-	}
+	detail.NotPending = v.notPending
 	if v.notApplied != nil {
 		// An approval the state machine refused before its COMMIT wrote nothing, so applied is
 		// false. One whose COMMIT failed may have applied, so applied is unknown, and
 		// requests.Machine.LogJudged reads what that COMMIT left before it writes the row.
-		detail["applied"] = false
+		detail.Applied = audit.AppliedFalse
 		if errors.Is(v.notApplied, requests.ErrCommitUncertain) {
-			detail["applied"] = requests.AppliedUnknown
+			detail.Applied = audit.AppliedUnknown
 		}
-		detail["not_applied"] = record.Sanitize(v.notApplied.Error(), maxRawAnswer)
+		detail.NotApplied = new(record.Sanitize(v.notApplied.Error(), maxRawAnswer))
 	}
 	return detail
 }
@@ -969,7 +958,7 @@ func (r *Runner) logged(p requests.PendingRequest, row verdictRow) {
 	if len(row.calls) > 0 {
 		calls := make([]string, 0, len(row.calls))
 		for _, c := range row.calls {
-			calls = append(calls, c.key+":"+c.did())
+			calls = append(calls, c.key+":"+string(c.did()))
 		}
 		attrs = append(attrs, "calls", strings.Join(calls, ","))
 	}
