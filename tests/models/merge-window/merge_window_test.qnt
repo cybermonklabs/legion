@@ -154,6 +154,121 @@ module merge_window_test {
     }
   }
 
+  // Root R2: a known base conflict is not an unread readiness, and holds nothing outside the queue.
+  run baseConflictUnqueuedTest = init
+    .then(changeBaseConflict(2, true, true))
+    .then(evaluate)
+    .then(inspect(and {
+      readiness(state.facts.prs.get(2)) == { ready: false, unread: "" },
+      not(unreadHolder(state.facts.prs.get(2))), not(namesHolder(4, 2)), current(state, 4), holdersReady,
+    }))
+
+  run baseConflictQueuedTest = init
+    .then(enter(2, true))
+    .then(changeBaseConflict(2, true, true))
+    .then(evaluate)
+    .then(inspect(and {
+      ready(state.facts.prs.get(2)), state.posted.get(2).verdict.members.get(2).kind == "queued",
+      state.posted.get(2).verdict.passes, namesHolder(3, 2), namesHolder(4, 2), queuedConflictNeverFree,
+    }))
+
+  run baseConflictClearedTest = init
+    .then(changeBaseConflict(2, true, true))
+    .then(inspect(not(ready(state.facts.prs.get(2)))))
+    .then(changeBaseConflict(2, false, true))
+    .then(evaluate)
+    .then(inspect(and { ready(state.facts.prs.get(2)), namesHolder(4, 2), state.counts.get("base-conflict") == 2 }))
+
+  run conflictFreeMergeCarriesApprovalTest = init
+    .then(push(2, true, false, 6, true))
+    .then(reconcile)
+    .then(inspect(and {
+      ready(state.facts.prs.get(2)), state.facts.prs.get(2).carriedFrom == Set(2),
+      state.facts.prs.get(2).resolvedFrom == Set(), state.recorded == state.facts,
+    }))
+
+  run resolvingMergeNeedsNewApprovalTest = init
+    .then(push(2, true, true, 6, true))
+    .then(reconcile)
+    .then(inspect(and {
+      readiness(state.facts.prs.get(2)) == { ready: false, unread: "" },
+      state.facts.prs.get(2).carriedFrom == Set(2), state.facts.prs.get(2).resolvedFrom == Set(2),
+    }))
+    .then(approve(2, true))
+    .then(inspect(and { ready(state.facts.prs.get(2)), state.facts.prs.get(2).approvals.contains(6) }))
+
+  // The two planted patches must fail these sound-property assertions at the evaluator call.
+  run baseConflictHoldersReadyTest = init
+    .then(changeBaseConflict(2, true, true))
+    .then(evaluate)
+    .then(inspect(current(state, 4) and holdersReady))
+  pure val resolvedHolderFacts = { ...initialFacts, prs: initialFacts.prs.setBy(2, p => {
+    ...p, head: 6, factsHead: 6, checksHead: 6, carriedFrom: Set(2), resolvedFrom: Set(2),
+  }), conflicts: Set((4, 6)) }
+  action resolvedHolderInit = all { state' = startState(resolvedHolderFacts, List()) }
+  run resolvingMergeHoldersReadyTest = resolvedHolderInit
+    .then(evaluate)
+    .then(inspect(current(state, 4) and holdersReady))
+
+  // Each readiness fault can invent a holder above the sound top ready request.
+  pure def readinessTopFacts(resolving: bool): Facts = { ...initialFacts, conflicts: Set((2, 1)),
+    prs: initialFacts.prs
+      .setBy(1, p => { ...p, approvals: Set(if (resolving) 5 else 1), baseConflict: not(resolving),
+        carriedFrom: if (resolving) Set(5) else Set(), resolvedFrom: if (resolving) Set(5) else Set() })
+      .setBy(3, p => { ...p, status: "closed" }) }
+  action readinessTopInit(resolving: bool): bool = all { state' = startState(readinessTopFacts(resolving), List()) }
+  run baseConflictFaultCoViolationTest = readinessTopInit(false)
+    .then(evaluateWith({ ...SOUND, baseConflictReady: true }))
+    .then(inspect(and { current(state, 2), top(2), namesHolder(2, 1), not(holdersReady), not(highestNeverHeld) }))
+  run resolvingMergeFaultCoViolationTest = readinessTopInit(true)
+    .then(evaluateWith({ ...SOUND, carryAcrossResolution: true }))
+    .then(inspect(and { current(state, 2), top(2), namesHolder(2, 1), not(holdersReady), not(highestNeverHeld) }))
+
+  run baseConflictBudgetTest = init
+    .then(changeBaseConflict(2, true, true))
+    .then(changeBaseConflict(2, false, true))
+    .then(changeBaseConflict(2, true, true)).fail()
+  run baseConflictLostObservationTest = init
+    .then(changeBaseConflict(2, true, false))
+    .then(checks(3, false, true))
+    .then(evaluate)
+    .then(inspect(and {
+      state.facts.prs.get(2).baseConflict, not(state.recorded.prs.get(2).baseConflict),
+      not(state.posted.get(4).facts.prs.get(2).baseConflict), not(current(state, 4)),
+    }))
+    .then(reconcile).then(evaluate)
+    .then(inspect(and { current(state, 4), state.posted.get(4).facts.prs.get(2).baseConflict, not(namesHolder(4, 2)) }))
+
+  run baseConflictAliasesTest = init
+    .then(push(4, false, false, 2, true))
+    .then(changeBaseConflict(2, true, true))
+    .then(inspect(and {
+      state.facts.prs.get(2).baseConflict, state.facts.prs.get(4).baseConflict,
+      state.recorded.prs.get(2).baseConflict, state.recorded.prs.get(4).baseConflict,
+    }))
+    .then(changeBaseConflict(4, false, true))
+    .then(inspect(and { not(state.facts.prs.get(2).baseConflict), not(state.recorded.prs.get(2).baseConflict) }))
+  run pushReusesBaseConflictTest = init
+    .then(changeBaseConflict(2, true, true))
+    .then(push(4, false, false, 2, true))
+    .then(inspect(state.facts.prs.get(4).baseConflict and state.recorded.prs.get(4).baseConflict))
+  run resolvingMergeLostObservationTest = init
+    .then(push(2, true, true, 6, false))
+    .then(evaluate)
+    .then(inspect(and {
+      state.facts.prs.get(2).resolvedFrom == Set(2), state.recorded.prs.get(2).resolvedFrom == Set(),
+      state.posted.get(4).facts.prs.get(2).resolvedFrom == Set(), not(current(state, 4)),
+    }))
+    .then(reconcile).then(evaluate)
+    .then(inspect(and { current(state, 4), state.recorded.prs.get(2).resolvedFrom == Set(2), not(ready(state.facts.prs.get(2))) }))
+  run conflictFreeMergeKeepsResolutionBarrierTest = resolvedHolderInit
+    .then(push(2, true, false, 7, true))
+    .then(reconcile)
+    .then(inspect(and {
+      not(ready(state.facts.prs.get(2))), state.facts.prs.get(2).resolvedFrom == Set(2),
+      ready(approved(state.facts.prs.get(2), 6)),
+    }))
+
   run verdictTest = {
     val f = initialFacts
     val q = { ...f.prs.get(1), approvals: Set(1) }
@@ -330,11 +445,11 @@ module merge_window_test {
     .then(enter(1, true))
     .then(inspect(ready(state.facts.prs.get(1))))
 
-  run pushKeepsUnchangedConflictInputsTest = init.then(push(2, false, 6, true))
+  run pushKeepsUnchangedConflictInputsTest = init.then(push(2, false, false, 6, true))
     .then(inspect(state.facts.conflicts.contains((4, 1))))
 
   run closedExitTest = init.then(enter(2, true)).then(closePR(2, true)).then(inspect(state.lastExit.cause == "closed"))
-  run pushedExitTest = init.then(enter(2, true)).then(push(2, false, 6, true)).then(inspect(state.lastExit.cause == "head-pushed"))
+  run pushedExitTest = init.then(enter(2, true)).then(push(2, false, false, 6, true)).then(inspect(state.lastExit.cause == "head-pushed"))
   run personExitTest = init.then(enter(2, true)).then(removeByPerson(2, true)).then(inspect(state.lastExit.cause == "person"))
   run failedGroupExitTest = init.then(enter(2, true)).then(build).then(groupResult(0, "failed")).then(ejectGroup).then(inspect(state.lastExit.cause == "group-failed"))
   run timedOutGroupExitTest = init.then(enter(2, true)).then(build).then(groupResult(0, "timed-out")).then(ejectGroup).then(inspect(state.lastExit.cause == "group-timed-out"))
@@ -1579,7 +1694,7 @@ module merge_window_test {
     .then(configureCap(1))
     .then(evaluate)
     .then(enter(2, true))
-    .then(push(3, true, 1, true))
+    .then(push(3, true, false, 1, true))
     .then(reconcile)
     .then(failedRead(1, "rank", 2))
     .then(evaluate)

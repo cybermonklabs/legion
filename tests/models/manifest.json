@@ -2991,6 +2991,56 @@
           "patch": "tests/models/merge-window/faults/early-give-way.patch",
           "violates": "giveWayOnlyPastReadGapOnCapGap",
           "timeout": "1800s"
+        },
+        {
+          "name": "base-conflict-ready",
+          "patch": "tests/models/merge-window/faults/base-conflict-ready.patch",
+          "violates": "holdersReadyAtCi"
+        },
+        {
+          "name": "carry-across-resolution",
+          "patch": "tests/models/merge-window/faults/carry-across-resolution.patch",
+          "violates": "holdersReadyAtCi"
+        },
+        {
+          "name": "base-conflict-ready-deep",
+          "patch": "tests/models/merge-window/faults/base-conflict-ready.patch",
+          "violates": "holdersReadyDeep"
+        },
+        {
+          "name": "carry-across-resolution-deep",
+          "patch": "tests/models/merge-window/faults/carry-across-resolution.patch",
+          "violates": "holdersReadyDeep"
+        },
+        {
+          "name": "base-conflict-ready-on-fixtures",
+          "patch": "tests/models/merge-window/faults/base-conflict-ready.patch",
+          "violates": "holdersReadyOnFixtures",
+          "timeout": "1800s",
+          "checks": [
+            {
+              "property": "highestNeverHeld",
+              "stage": "simulate",
+              "co_violation": "An approved unqueued request conflicting with the base is falsely ready and can hold the highest-ranked sound-ready request; baseConflictFaultCoViolationTest observes that hold"
+            },
+            { "property": "windowNeverDequeues", "stage": "simulate" },
+            { "property": "noRaceInOneTransition", "stage": "simulate" }
+          ]
+        },
+        {
+          "name": "carry-across-resolution-on-fixtures",
+          "patch": "tests/models/merge-window/faults/carry-across-resolution.patch",
+          "violates": "holdersReadyOnFixtures",
+          "timeout": "1800s",
+          "checks": [
+            {
+              "property": "highestNeverHeld",
+              "stage": "simulate",
+              "co_violation": "An approval behind a conflict-resolving merge falsely makes its request ready and can hold the highest-ranked sound-ready request; resolvingMergeFaultCoViolationTest observes that hold"
+            },
+            { "property": "windowNeverDequeues", "stage": "simulate" },
+            { "property": "noRaceInOneTransition", "stage": "simulate" }
+          ]
         }
       ],
       "depths": {

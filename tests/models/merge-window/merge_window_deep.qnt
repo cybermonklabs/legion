@@ -148,7 +148,7 @@ module merge_window_deep {
     p.number == n, W::HEADS.contains(p.head), W::HEADS.contains(p.factsHead),
     p.headRef == W::initialPR(n).headRef, BASE_REFS.contains(p.baseRef), not(p.draft),
     p.stack == 0 or p.stack == 1,
-    STATUSES.contains(p.status), p.approvals.subseteq(W::HEADS), p.carriedFrom.subseteq(W::HEADS),
+    STATUSES.contains(p.status), p.approvals.subseteq(W::HEADS), p.carriedFrom.subseteq(W::HEADS), p.resolvedFrom.subseteq(W::HEADS),
     p.failedChecks.subseteq(W::REQUIRED), W::HEADS.contains(p.checksHead) or p.checksHead == 0,
     RANK_UNREAD.contains(p.rank.unread), ISSUE_KEYS.contains(p.rank.issueKey), PROJECTS.contains(p.rank.project),
     PRIORITIES.contains(p.rank.priority), W::BOARD.keys().contains(p.rank.boardRank), p.unread.subseteq(UNREAD),
@@ -185,10 +185,11 @@ module merge_window_deep {
     W::PRS.forall(n => s.facts.prs.get(n).queued iff s.queue.indices().exists(i => s.queue.nth(i) == n)),
     s.groups == List(),
   }
-  // Each event of a behavior's budget at most once, but a read gap at most READ_GAP + 1 times.
+  // Each event at most once, but READ_GAP + 1 gaps and BASE_CONFLICT_CHANGES base-conflict changes.
   pure def bookkeepingTyped(s: W::State, t: int): bool = and {
     s.counts.keys() == W::EVENTS,
-    W::EVENTS.forall(e => s.counts.get(e) >= 0 and s.counts.get(e) <= (if (e == "gap") W::READ_GAP + 1 else 1)),
+    W::EVENTS.forall(e => s.counts.get(e) >= 0 and s.counts.get(e) <=
+      (if (e == "gap") W::READ_GAP + 1 else if (e == "base-conflict") W::BASE_CONFLICT_CHANGES else 1)),
     s.pending == W::PRS or s.pending == Set(), s.ownPush.subseteq(W::PRS), s.wasHeld.subseteq(W::PRS),
     s.landed.subseteq(W::PRS), s.lastExit.members.subseteq(W::PRS), CAUSES.contains(s.lastExit.cause),
     ACTORS.contains(s.lastExit.actor), 0 <= t, t <= 3,
@@ -240,6 +241,7 @@ module merge_window_deep {
   pure val KEYS = tuples(COPIES, W::PRS)
   pure def mkFacts(k: int, heads: (int, int) -> int, factsHead: (int, int) -> int, queued: (int, int) -> bool,
       status: (int, int) -> str, approvals: (int, int) -> Set[int], carried: (int, int) -> Set[int],
+      resolved: (int, int) -> Set[int], baseConflict: (int, int) -> bool,
       failed: (int, int) -> Set[str], checksHead: (int, int) -> int, known: (int, int) -> bool,
       rankUnread: (int, int) -> str, hasIssue: (int, int) -> bool, issueKey: (int, int) -> str,
       project: (int, int) -> str, priority: (int, int) -> int, board: (int, int) -> str,
@@ -251,6 +253,7 @@ module merge_window_deep {
     prs: W::PRS.mapBy(n => { ...W::initialPR(n),
       head: heads.get((k, n)), factsHead: factsHead.get((k, n)), queued: queued.get((k, n)), status: status.get((k, n)),
       approvals: approvals.get((k, n)), carriedFrom: carried.get((k, n)), failedChecks: failed.get((k, n)),
+      resolvedFrom: resolved.get((k, n)), baseConflict: baseConflict.get((k, n)),
       checksHead: checksHead.get((k, n)),
       baseRef: baseRef.get((k, n)), stack: stack.get((k, n)), stackKnown: stackKnown.get((k, n)),
       rank: { known: known.get((k, n)), unread: rankUnread.get((k, n)), hasIssue: hasIssue.get((k, n)),
@@ -273,6 +276,8 @@ module merge_window_deep {
     nondet status = KEYS.setOfMaps(STATUSES).oneOf()
     nondet approvals = KEYS.setOfMaps(W::HEADS.powerset()).oneOf()
     nondet carried = KEYS.setOfMaps(W::HEADS.powerset()).oneOf()
+    nondet resolved = KEYS.setOfMaps(W::HEADS.powerset()).oneOf()
+    nondet baseConflict = KEYS.setOfMaps(Set(true, false)).oneOf()
     nondet failed = KEYS.setOfMaps(W::REQUIRED.powerset()).oneOf()
     nondet checksHead = KEYS.setOfMaps(W::HEADS.union(Set(0))).oneOf()
     nondet known = KEYS.setOfMaps(Set(true, false)).oneOf()
@@ -311,15 +316,15 @@ module merge_window_deep {
     nondet stackLanded = Set(true, false).oneOf()
     nondet tailPending = Set(true, false).oneOf()
     nondet t = 0.to(3).oneOf()
-    val f0 = mkFacts(0, heads, factsHead, queued, status, approvals, carried, failed, checksHead, known,
+    val f0 = mkFacts(0, heads, factsHead, queued, status, approvals, carried, resolved, baseConflict, failed, checksHead, known,
       rankUnread, hasIssue, issueKey, project, priority, board, unread, baseRef, stack, stackKnown,
       conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead,
       rankOrder)
-    val f1 = mkFacts(1, heads, factsHead, queued, status, approvals, carried, failed, checksHead, known,
+    val f1 = mkFacts(1, heads, factsHead, queued, status, approvals, carried, resolved, baseConflict, failed, checksHead, known,
       rankUnread, hasIssue, issueKey, project, priority, board, unread, baseRef, stack, stackKnown,
       conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead,
       rankOrder)
-    val f2 = mkFacts(2, heads, factsHead, queued, status, approvals, carried, failed, checksHead, known,
+    val f2 = mkFacts(2, heads, factsHead, queued, status, approvals, carried, resolved, baseConflict, failed, checksHead, known,
       rankUnread, hasIssue, issueKey, project, priority, board, unread, baseRef, stack, stackKnown,
       conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead,
       rankOrder)
@@ -353,6 +358,8 @@ module merge_window_deep {
     nondet status = ALL_KEYS.setOfMaps(STATUSES).oneOf()
     nondet approvals = ALL_KEYS.setOfMaps(W::HEADS.powerset()).oneOf()
     nondet carried = ALL_KEYS.setOfMaps(W::HEADS.powerset()).oneOf()
+    nondet resolved = ALL_KEYS.setOfMaps(W::HEADS.powerset()).oneOf()
+    nondet baseConflict = ALL_KEYS.setOfMaps(Set(true, false)).oneOf()
     nondet failed = ALL_KEYS.setOfMaps(W::REQUIRED.powerset()).oneOf()
     nondet checksHead = ALL_KEYS.setOfMaps(W::HEADS.union(Set(0))).oneOf()
     nondet known = ALL_KEYS.setOfMaps(Set(true, false)).oneOf()
@@ -402,7 +409,7 @@ module merge_window_deep {
     nondet tailPending = Set(true, false).oneOf()
     nondet t = 0.to(3).oneOf()
     val facts = W::HEADS.union(Set(0, -1)).mapBy(k => mkFacts(if (k == -1) 1 else if (k == 0) 0 else k + 1, heads,
-      factsHead, queued, status, approvals, carried, failed, checksHead, known, rankUnread, hasIssue, issueKey,
+      factsHead, queued, status, approvals, carried, resolved, baseConflict, failed, checksHead, known, rankUnread, hasIssue, issueKey,
       project, priority, board, unread, baseRef, stack, stackKnown, conflicts, unreadConflicts, base,
       mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead, rankOrder))
     val posted = W::HEADS.mapBy(h => if (present.get(h)) {

@@ -581,8 +581,8 @@ func startable(s sequenceState) error {
 			return fmt.Errorf("#%d starts %s, draft %t, queued %t", n, p.status, p.draft, p.queued)
 		case p.stack != 0 || !p.stackKnown || p.baseRef != modelTrunk:
 			return fmt.Errorf("#%d starts in stack %d (read %t) onto %s", n, p.stack, p.stackKnown, p.baseRef)
-		case p.factsHead != p.head || len(p.unread) > 0 || len(p.carriedFrom) > 0:
-			return fmt.Errorf("#%d starts with facts at %d, unread %v, carried from %v", n, p.factsHead, p.unread, p.carriedFrom)
+		case p.factsHead != p.head || len(p.unread) > 0 || len(p.carriedFrom) > 0 || len(p.resolvedFrom) > 0:
+			return fmt.Errorf("#%d starts with facts at %d, unread %v, carried from %v, resolutions after %v", n, p.factsHead, p.unread, p.carriedFrom, p.resolvedFrom)
 		case p.checksHead != 0 && p.checksHead != p.head:
 			return fmt.Errorf("#%d starts with its checks at %d, not its head %d", n, p.checksHead, p.head)
 		case !p.rank.known || p.rank.hasIssue && !modelProjectRule.MatchString(p.rank.project):
@@ -626,6 +626,9 @@ func newModelWorker(t *testing.T, f modelFacts) *conflicts.Client {
 	carries := map[conflicts.ForwardMergePair]bool{}
 	for _, p := range f.prs {
 		for _, c := range p.carriedFrom {
+			if slices.Contains(p.resolvedFrom, c) {
+				continue
+			}
 			carries[conflicts.ForwardMergePair{From: sequenceCommit(c), To: sequenceCommit(p.head)}] = true
 		}
 	}
@@ -832,8 +835,8 @@ func (d *windowDriver) answered(f modelFacts) error {
 		return fmt.Errorf("the model's conflict answers became %v, unread at %v; the replay drives no step that changes the worker's answers", f.conflicts, f.unreadConflicts)
 	}
 	for _, n := range sortedKeys(f.prs) {
-		if len(f.prs[n].carriedFrom) > 0 {
-			return fmt.Errorf("#%d carries approvals from %v; the replay drives no step that carries one", n, f.prs[n].carriedFrom)
+		if p := f.prs[n]; len(p.carriedFrom) > 0 || len(p.resolvedFrom) > 0 {
+			return fmt.Errorf("#%d has carry ancestors %v and resolutions after %v; the replay drives no step that changes either", n, p.carriedFrom, p.resolvedFrom)
 		}
 	}
 	return nil

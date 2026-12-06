@@ -9,12 +9,14 @@ module merge_window {
   // GitHub builds at most BUILD_LIMIT groups at once and merges at most MERGE_LIMIT requests from a passed group.
   pure val BUILD_LIMIT = 3
   pure val MERGE_LIMIT = 2
-  // One of each environment event per behavior, but a read gap, of which a behavior has READ_GAP + 1 so that it can
-  // pass the gap once. A passed group result is not counted: a group passes at most once, and groups are built again
-  // only after a queue change, of which a behavior has finitely many. "order" and "complete" are Dispatch's explicit
-  // merge order and an issue's merge completion (README, "Explicit merge order"); "cap" is a repository's queue cap set
-  // and "gap" a read gap passing (README, "The queue cap and the read gap").
-  pure val EVENTS = Set("push", "approve", "dismiss", "checks", "rank", "issue", "close", "reopen", "unread", "group-failed", "group-timed-out", "person", "lost", "main", "stack", "order", "complete", "cap", "gap")
+  // One of each environment event per behavior, but READ_GAP + 1 read gaps (enough to pass the gap once)
+  // and BASE_CONFLICT_CHANGES base-conflict changes (enough to set and clear it). A passed group result
+  // is not counted: a group passes at most once, and groups are built again only after a queue change,
+  // of which a behavior has finitely many. "order" and "complete" are Dispatch's explicit merge order
+  // and an issue's merge completion; "cap" is its queue-cap setting and "gap" a read gap.
+  pure val EVENTS = Set("push", "approve", "dismiss", "checks", "rank", "issue", "close", "reopen", "unread", "group-failed", "group-timed-out", "person", "lost", "main", "stack", "order", "complete", "cap", "gap", "base-conflict")
+  // Two changes let one behavior both set and clear a head's conflict with the base.
+  pure val BASE_CONFLICT_CHANGES = 2
   // The window's spec, R26: the queue caps a repository's setting can name in this instance. 0 is no cap, the rule
   // before R26.
   pure val CAPS = Set(1, 2)
@@ -41,9 +43,12 @@ module merge_window {
 
   type DeliveryRank = { known: bool, unread: str, hasIssue: bool, issueKey: str, project: str, priority: int, boardRank: str }
   // checksHead 0 is the code's ChecksHead "": no checks fact. unread holds "reviews" and "checks" (plan-window:96).
+  // baseConflict is the head's conflict with the base branch. carriedFrom keeps forward-merge ancestors;
+  // resolvedFrom marks those separated from this head by a conflict-resolving merge. Keeping both lets
+  // the evaluator-call fault restore the old carry rule without changing an event or a property.
   type PullRequest = {
     number: int, head: int, factsHead: int, headRef: str, baseRef: str,
-    draft: bool, queued: bool, status: str, approvals: Set[int], carriedFrom: Set[int],
+    draft: bool, queued: bool, status: str, baseConflict: bool, approvals: Set[int], carriedFrom: Set[int], resolvedFrom: Set[int],
     failedChecks: Set[str], checksHead: int, stack: int, stackKnown: bool,
     rank: DeliveryRank, unread: Set[str],
   }
@@ -124,18 +129,18 @@ module merge_window {
     else if (BOARD.get(a.boardRank) > BOARD.get(b.boardRank)) 1
     else 0
 
-  // plan-window:16 and :171-172: an approval at the head (or carried to it) with no required check failed at
-  // that head, or a place in the queue. "A fact Ready needs and cannot read gives Unread, never Ready": the
-  // rows of TestReadyPullRequest, plan-window:311-325. A pull request with no approval at its head needs no
-  // checks fact, so an unread one gives no Unread; the reconcile reads checks only for a pull request approved
-  // at its head or queued (plan-window:305). Checks read at an older head show no failure at this head
-  // (plan-window:314).
+  // Root R2: queued requests stay ready; an unqueued head conflicting with the base is not ready,
+  // with nothing unread. An approval at the head or carried through conflict-free forward merges
+  // needs no failed required check at that head. A resolving merge requires a new approval.
+  // The other rows follow TestReadyPullRequest (plan-window:311-325): no standing approval needs
+  // no checks fact; checks read at an older head show no failure at this head (plan-window:314).
   pure def readiness(p: PullRequest): Readiness =
     if (p.status != "open") { ready: false, unread: "" }
     else if (p.queued) { ready: true, unread: "" }
+    else if (p.baseConflict) { ready: false, unread: "" }
     else if (p.factsHead != p.head) { ready: false, unread: "state" }
     else if (p.unread.contains("reviews")) { ready: false, unread: "reviews" }
-    else if (not(p.approvals.exists(h => h == p.head or p.carriedFrom.contains(h)))) { ready: false, unread: "" }
+    else if (not(p.approvals.exists(h => h == p.head or (p.carriedFrom.contains(h) and not(p.resolvedFrom.contains(h)))))) { ready: false, unread: "" }
     else if (p.checksHead == 0 or p.unread.contains("checks")) { ready: false, unread: "checks" }
     else { ready: p.checksHead != p.head or p.failedChecks.intersect(REQUIRED).size() == 0, unread: "" }
   pure def ready(p: PullRequest): bool = readiness(p).ready
@@ -228,8 +233,8 @@ module merge_window {
   pure def openAt(f: Facts, h: int): Set[int] = PRS.filter(m => f.prs.get(m).status == "open" and f.prs.get(m).head == h)
   pure def initialPR(n: int): PullRequest = {
     number: n, head: n, factsHead: n, headRef: Map(1 -> "p1", 2 -> "p2", 3 -> "p3", 4 -> "p4").get(n), baseRef: "main", draft: false,
-    queued: false, status: "open", approvals: if (n == 2 or n == 3) Set(n) else Set(5),
-    carriedFrom: Set(), failedChecks: Set(), checksHead: n, stack: 0, stackKnown: true,
+    queued: false, status: "open", baseConflict: false, approvals: if (n == 2 or n == 3) Set(n) else Set(5),
+    carriedFrom: Set(), resolvedFrom: Set(), failedChecks: Set(), checksHead: n, stack: 0, stackKnown: true,
     rank: { ...rank(if (n == 1) 0 else 1, if (n == 3) "B" else "A", if (n == 4) "a" else "U"), issueKey: Map(1 -> "ACME-1", 2 -> "ACME-2", 3 -> "EXAMPLE-1", 4 -> "ACME-3").get(n) },
     unread: Set(),
   }
@@ -250,12 +255,14 @@ module merge_window {
     perMember: bool, perLayerRank: bool, noStacks: bool, topLayerOnly: bool, noInheritance: bool, sameStackAlias: bool,
     noOrderHold: bool, noOrderInheritance: bool, orderAfterEntry: bool, noOrderRelease: bool,
     noCap: bool, capLowestFirst: bool, earlyGiveWay: bool,
+    baseConflictReady: bool, carryAcrossResolution: bool,
   }
   pure val SOUND: Faults = {
     ownPushOnly: false, approvalOnly: false, unreadAsNone: false, ignoreConflicts: false, dequeue: false, noQueueHold: false,
     perMember: false, perLayerRank: false, noStacks: false, topLayerOnly: false, noInheritance: false, sameStackAlias: false,
     noOrderHold: false, noOrderInheritance: false, orderAfterEntry: false, noOrderRelease: false,
     noCap: false, capLowestFirst: false, earlyGiveWay: false,
+    baseConflictReady: false, carryAcrossResolution: false,
   }
   // The window's spec, stacks (R7, version 19), and the native-stack inheritance
   // decision: a ready upper layer lends its rank
@@ -738,7 +745,7 @@ module merge_window {
   // Each event's write to one pull request, applied to GitHub's facts and, when delivered, to Dispatch's.
   // An event clears the unread entry for the fact it carries (plan-window:113).
   pure def approved(p: PullRequest, commit: int): PullRequest = { ...p, approvals: p.approvals.union(Set(commit)), unread: p.unread.exclude(Set("reviews")) }
-  pure def dismissed(p: PullRequest): PullRequest = { ...p, approvals: Set(), carriedFrom: Set(), unread: p.unread.exclude(Set("reviews")) }
+  pure def dismissed(p: PullRequest): PullRequest = { ...p, approvals: Set(), carriedFrom: Set(), resolvedFrom: Set(), unread: p.unread.exclude(Set("reviews")) }
   pure def settled(p: PullRequest, failed: bool, sha: int): PullRequest = {
     ...p, failedChecks: if (failed) Set("ci-ok") else Set(), checksHead: sha, unread: p.unread.exclude(Set("checks")),
   }
@@ -822,10 +829,30 @@ module merge_window {
     val r = { ...state.recorded, prs: state.recorded.prs.setBy(n, p => settled(p, failed, sha)) }
     state' = record(touched(state, "checks"), f, r, delivered),
   }
+  // GitHub's base-conflict fact belongs to a head, so every alias at that head gets the same answer.
+  // A delivered observation updates only rows still recorded at that head, not a head lost with a push.
+  pure def baseConflictAt(f: Facts, h: int): bool = PRS.exists(n => f.prs.get(n).head == h and f.prs.get(n).baseConflict)
+  pure def withBaseConflict(f: Facts, h: int, conflicted: bool): Facts = {
+    ...f, prs: f.prs.keys().mapBy(n => {
+      val p = f.prs.get(n)
+      if (p.head == h) { ...p, baseConflict: conflicted } else p
+    }),
+  }
+  action changeBaseConflict(n: int, conflicted: bool, delivered: bool): bool = all {
+    state.counts.get("base-conflict") < BASE_CONFLICT_CHANGES, lossAllowed(delivered),
+    state.facts.prs.get(n).status == "open", state.facts.prs.get(n).baseConflict != conflicted,
+    val h = state.facts.prs.get(n).head
+    val f = withBaseConflict(state.facts, h, conflicted)
+    val r = withBaseConflict(state.recorded, h, conflicted)
+    state' = record(touched(state, "base-conflict"), f, r, delivered),
+  }
   // On GitHub the new head's checks run and none has failed. The `synchronize` envelope writes the head and
   // takes the request out of the queue (plan-window:285); its checks wait for a settlement or the reconcile.
-  action push(n: int, forward: bool, h: int, delivered: bool): bool = all {
+  // resolved records whether this forward merge of the base resolved a conflict. A clean merge
+  // preserves earlier resolution barriers; a rewrite carries no approval ancestry.
+  action push(n: int, forward: bool, resolved: bool, h: int, delivered: bool): bool = all {
     budget("push"), lossAllowed(delivered), state.facts.prs.get(n).status == "open", h != state.facts.prs.get(n).head,
+    forward or not(resolved),
     nondet edges = CATALOG.oneOf()
     val s = dropQueued(state, withLayersAbove(state.facts, Set(n)), "head-pushed", "github")
     val conflicts = if (PRS.exists(q => s.facts.prs.get(q).head == h)) s.facts.conflicts
@@ -833,13 +860,18 @@ module merge_window {
         .union(edges.filter(pair => pair._1 == h or pair._2 == h))
     val old = s.facts.prs.get(n)
     val carried = if (forward) old.carriedFrom.union(Set(old.head)) else Set()
+    val stopped = if (forward) (if (resolved) old.resolvedFrom.union(carried) else old.resolvedFrom) else Set()
     val f = { ...s.facts, conflicts: conflicts, prs: s.facts.prs.setBy(n, p => {
-      ...p, head: h, factsHead: h, checksHead: h, failedChecks: Set(), carriedFrom: carried,
+      ...p, head: h, factsHead: h, checksHead: h, failedChecks: Set(), carriedFrom: carried, resolvedFrom: stopped,
+      baseConflict: baseConflictAt(s.facts, h),
     }) }
     // The worker answers for commits: at the base Dispatch holds, its answers follow GitHub's when that base is GitHub's.
     val answers = if (state.recorded.base == state.facts.base) conflicts else state.recorded.conflicts
     val answered = { ...state.recorded, conflicts: answers }
-    val r = { ...answered, prs: answered.prs.setBy(n, p => { ...p, head: h, factsHead: h, queued: false, carriedFrom: carried }) }
+    val r = { ...answered, prs: answered.prs.setBy(n, p => {
+      ...p, head: h, factsHead: h, queued: false, carriedFrom: carried, resolvedFrom: stopped,
+      baseConflict: baseConflictAt(answered, h),
+    }) }
     state' = { ...record({ ...touched(s, "push"), recorded: answered }, f, r, delivered),
       ownPush: if (delivered) Set(n) else state.ownPush, lastExit: s.lastExit },
   }
@@ -984,6 +1016,8 @@ module merge_window {
         { ...p,
           failedChecks: if (faults.approvalOnly) Set() else p.failedChecks,
           rank: if (faults.unreadAsNone and p.rank.unread == "issue") noIssue else p.rank,
+          baseConflict: p.baseConflict and not(faults.baseConflictReady),
+          resolvedFrom: if (faults.carryAcrossResolution) Set() else p.resolvedFrom,
           // topLayerOnly reads every base as the trunk, so every landing run is the subject alone;
           // noStacks reads no stack at all, so the layers of one stack count against each other.
           baseRef: if (faults.topLayerOnly or faults.noStacks) TRUNK else p.baseRef,
@@ -1210,7 +1244,8 @@ module merge_window {
       { nondet n = PRS.oneOf() dismiss(n, delivered) },
       { nondet n = PRS.oneOf() nondet failed = Set(true, false).oneOf() checks(n, failed, delivered) },
       { nondet n = PRS.oneOf() nondet forward = Set(true, false).oneOf()
-        nondet nextHead = HEADS.oneOf() push(n, forward, nextHead, delivered) },
+        nondet resolved = (if (forward) Set(true, false) else Set(false)).oneOf()
+        nondet nextHead = HEADS.oneOf() push(n, forward, resolved, nextHead, delivered) },
       { nondet n = PRS.oneOf() nondet priority = Set(0, 1, 5).oneOf()
         nondet board = Set("B", "U", "V", "a").oneOf() changeRank(n, priority, board) },
       { nondet n = PRS.oneOf() nondet hasIssue = Set(true, false).oneOf()
@@ -1222,6 +1257,7 @@ module merge_window {
       { nondet n = PRS.oneOf() nondet base = Set("main", "p1", "p2", "p3", "p4").oneOf()
         nondet stack = Set(0, 1).oneOf() restack(n, base, stack, delivered) },
       { nondet n = PRS.oneOf() removeByPerson(n, delivered) },
+      { nondet n = PRS.oneOf() nondet conflicted = Set(true, false).oneOf() changeBaseConflict(n, conflicted, delivered) },
       mainMoves(delivered),
       { nondet c = CAPS.oneOf() configureCap(c) },
       readGap,

@@ -7,6 +7,7 @@ package mergewindow_test
 import (
 	"maps"
 	"math/big"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -135,17 +136,36 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 	})
 }
 
-// Strict record-shape and unsupported-cap checks remain active after accepting order fields.
+// Strict record shapes and unsupported-producer refusals use actual model data, not a synthetic schema.
 func TestModelDecoderBoundaries(t *testing.T) {
 	trace := rankGapTrace(t)
 	vars := modelVarsOf(t, trace)
 	state := trace.States[0].Vars[vars.state].(modelreplay.Record)
 	facts := state["facts"].(modelreplay.Record)
+	withPull := func(change func(modelreplay.Record)) func(modelreplay.Record) {
+		return func(r modelreplay.Record) {
+			prs := append(modelreplay.Map(nil), r["prs"].(modelreplay.Map)...)
+			p := maps.Clone(prs[0].Value.(modelreplay.Record))
+			change(p)
+			prs[0].Value = p
+			r["prs"] = prs
+		}
+	}
 	for name, change := range map[string]func(modelreplay.Record){
-		"unknown-field":               func(r modelreplay.Record) { r["newFact"] = true },
-		"missing-field":               func(r modelreplay.Record) { delete(r, "ordersKnown") },
-		"malformed-order-pair":        func(r modelreplay.Record) { r["mergeAfter"] = modelreplay.Set{modelreplay.Tuple{"ACME-1"}} },
-		"cap-producer-still-required": func(r modelreplay.Record) { r["queueCap"] = big.NewInt(1) },
+		"unknown-field":                         func(r modelreplay.Record) { r["newFact"] = true },
+		"missing-field":                         func(r modelreplay.Record) { delete(r, "ordersKnown") },
+		"malformed-order-pair":                  func(r modelreplay.Record) { r["mergeAfter"] = modelreplay.Set{modelreplay.Tuple{"ACME-1"}} },
+		"cap-producer-still-required":           func(r modelreplay.Record) { r["queueCap"] = big.NewInt(1) },
+		"missing-base-conflict":                 withPull(func(p modelreplay.Record) { delete(p, "baseConflict") }),
+		"malformed-base-conflict":               withPull(func(p modelreplay.Record) { p["baseConflict"] = "false" }),
+		"missing-resolution-history":            withPull(func(p modelreplay.Record) { delete(p, "resolvedFrom") }),
+		"malformed-resolution-history":          withPull(func(p modelreplay.Record) { p["resolvedFrom"] = true }),
+		"base-conflict-producer-still-required": withPull(func(p modelreplay.Record) { p["baseConflict"] = true }),
+		"resolution-producer-still-required": withPull(func(p modelreplay.Record) {
+			p["approvals"] = modelreplay.Set{big.NewInt(5)}
+			p["carriedFrom"] = modelreplay.Set{big.NewInt(5)}
+			p["resolvedFrom"] = modelreplay.Set{big.NewInt(5)}
+		}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := maps.Clone(facts)
@@ -157,5 +177,51 @@ func TestModelDecoderBoundaries(t *testing.T) {
 			}
 			t.Log(d.err)
 		})
+	}
+}
+
+// The schema migration must keep the saved two-transition lost-enqueue execution intact.
+func TestModelSavedRaceSchema(t *testing.T) {
+	trace := readSavedTrace(t, modelRacePath)
+	if len(trace.States) != 3 {
+		t.Fatalf("the saved race has %d states; want its start and two entries", len(trace.States))
+	}
+	vars := sequenceVarsOf(t, trace)
+	want := []sequenceTaken{
+		{kind: "init", delivered: true},
+		{kind: "enter", n: 1, delivered: false},
+		{kind: "enter", n: 2, delivered: true},
+	}
+	var posts []modelPost
+	for i, raw := range trace.States {
+		s, err := decodeSequenceState(raw, vars)
+		if err != nil {
+			t.Fatalf("saved race state %d: %v", i, err)
+		}
+		if s.taken != want[i] || s.raceEntry != (i == 2) {
+			t.Fatalf("saved race state %d: step %+v, race %t", i, s.taken, s.raceEntry)
+		}
+		if i == 0 {
+			posts = s.posts
+		} else if !reflect.DeepEqual(posts, s.posts) {
+			t.Fatalf("saved race state %d changed a posted verdict or its original facts", i)
+		}
+		for n := 1; n <= 4; n++ {
+			p, r := s.facts.prs[n], s.recorded.prs[n]
+			if p.head != n || r.head != n || p.queued != (n <= i) || r.queued != (i == 2 && n <= 2) {
+				t.Errorf("saved race state %d, #%d: head/queue changed: facts %+v, recorded %+v", i, n, p, r)
+			}
+		}
+		d := &modelDecoder{}
+		state := raw.Vars[vars.state].(modelreplay.Record)
+		if d.flag(state["badEntry"], "badEntry") || d.flag(state["badOrderEntry"], "badOrderEntry") {
+			t.Errorf("saved race state %d reports a current-post violation", i)
+		}
+		if tcount := d.integer(raw.Vars["transitions"], "transitions"); tcount != i {
+			t.Errorf("saved race state %d has %d transitions", i, tcount)
+		}
+		if d.err != nil {
+			t.Fatal(d.err)
+		}
 	}
 }

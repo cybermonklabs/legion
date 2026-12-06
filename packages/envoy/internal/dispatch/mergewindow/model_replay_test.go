@@ -166,9 +166,9 @@ var modelScenarios = []modelScenario{
 // those apart, never as agreement, logs each, goes on through the state and the trace, and states in its log that
 // full conformance stays FAIL while one remains. Any other difference fails the trace at its state, a state that
 // holds a known failure too. A state with a queue cap, a read age past the read gap, a repository never read, or a
-// verdict of the cap or the give-way fails, since those need the code of cybermonklabs/legion#7274 and #7256 on the
-// base (modelDecoder.facts, modelDecoder.verdict): the sample, which sets caps and passes read gaps, cannot pass
-// before then.
+// verdict of the cap or the give-way fails until those producers are on the base (modelDecoder.facts,
+// modelDecoder.verdict). A base conflict or an approval behind a conflict-resolving merge is also refused
+// until the readiness producer is integrated. These failures are not rank exceptions or skipped states.
 func TestVerdictAgreesWithTheModel(t *testing.T) {
 	t.Parallel()
 	quint := modelreplay.Quint(t)
@@ -979,11 +979,14 @@ func modelSnapshot(f modelFacts) (mergewindow.Snapshot, error) {
 		for _, c := range p.approvals {
 			pr.Approvals = append(pr.Approvals, mergewindow.Approval{Reviewer: "model", Commit: modelCommit(c)})
 		}
-		if len(p.carriedFrom) > 0 {
-			pr.CarriedFrom = map[string]bool{}
-			for _, c := range p.carriedFrom {
-				pr.CarriedFrom[modelCommit(c)] = true
+		for _, c := range p.carriedFrom {
+			if slices.Contains(p.resolvedFrom, c) {
+				continue
 			}
+			if pr.CarriedFrom == nil {
+				pr.CarriedFrom = map[string]bool{}
+			}
+			pr.CarriedFrom[modelCommit(c)] = true
 		}
 		if p.stack != 0 {
 			pr.Stack = &mergewindow.StackPlace{Number: p.stack, Trunk: modelTrunk}
@@ -1195,8 +1198,10 @@ type (
 		draft        bool
 		queued       bool
 		stackKnown   bool
+		baseConflict bool
 		approvals    []int
 		carriedFrom  []int
+		resolvedFrom []int
 		failedChecks []string
 		unread       []string
 		rank         modelRank
@@ -1265,15 +1270,16 @@ func (o modelOrderHolder) compare(p modelOrderHolder) int {
 // orderHolders and unenforced) are read and compared with the window's explicit-order evaluator. The
 // fields of the queue cap and the read gap (facts' queueCap, readAge and everRead; a verdict's wait and
 // lowerLayer) are read and must say no cap, no gap and a repository read: those states need the code of
-// cybermonklabs/legion#7274 and #7256 on the base (Verification v28, c-conformance). A rank control
-// (perProject) is merge_window.qnt's PerProject.
+// cybermonklabs/legion#7274 and #7256 on the base (Verification v28, c-conformance). The base-conflict and
+// conflict-resolving-merge fields are strict too; unsupported readiness inputs fail in pull.
+// A rank control (perProject) is merge_window.qnt's PerProject.
 var (
 	modelPostedFields  = []string{"present", "head", "facts", "verdict"}
 	modelVerdictFields = []string{"members", "passes"}
 	modelMemberFields  = []string{"number", "kind", "holders", "orderHolders", "unread", "unenforced", "wait", "lowerLayer"}
 	modelWaitFields    = []string{"length", "cap", "above"}
 	modelFactsFields   = []string{"prs", "conflicts", "unreadConflicts", "base", "mergeAfter", "ordersKnown", "complete", "completionUnread", "queueCap", "readAge", "everRead", "rankOrder"}
-	modelPullFields    = []string{"number", "head", "factsHead", "headRef", "baseRef", "draft", "queued", "status", "approvals", "carriedFrom", "failedChecks", "checksHead", "stack", "stackKnown", "rank", "unread"}
+	modelPullFields    = []string{"number", "head", "factsHead", "headRef", "baseRef", "draft", "queued", "status", "baseConflict", "approvals", "carriedFrom", "resolvedFrom", "failedChecks", "checksHead", "stack", "stackKnown", "rank", "unread"}
 	modelRankFields    = []string{"known", "unread", "hasIssue", "issueKey", "project", "priority", "boardRank"}
 	modelControlFields = []string{"present", "facts", "verdicts"}
 )
@@ -1397,12 +1403,13 @@ func (d *modelDecoder) facts(v modelreplay.Value, path string) modelFacts {
 func (d *modelDecoder) pull(v modelreplay.Value, path string) modelPull {
 	r := d.record(v, path, modelPullFields)
 	rank := d.record(r["rank"], path+".rank", modelRankFields)
-	return modelPull{
+	p := modelPull{
 		number: d.integer(r["number"], path+".number"), head: d.integer(r["head"], path+".head"),
 		factsHead: d.integer(r["factsHead"], path+".factsHead"), checksHead: d.integer(r["checksHead"], path+".checksHead"),
 		stack: d.integer(r["stack"], path+".stack"), headRef: d.text(r["headRef"], path+".headRef"),
 		baseRef: d.text(r["baseRef"], path+".baseRef"), status: d.text(r["status"], path+".status"),
 		draft: d.flag(r["draft"], path+".draft"), queued: d.flag(r["queued"], path+".queued"),
+		baseConflict: d.flag(r["baseConflict"], path+".baseConflict"), resolvedFrom: d.ints(r["resolvedFrom"], path+".resolvedFrom"),
 		stackKnown: d.flag(r["stackKnown"], path+".stackKnown"), approvals: d.ints(r["approvals"], path+".approvals"),
 		carriedFrom: d.ints(r["carriedFrom"], path+".carriedFrom"), failedChecks: d.texts(r["failedChecks"], path+".failedChecks"),
 		unread: d.texts(r["unread"], path+".unread"),
@@ -1413,6 +1420,17 @@ func (d *modelDecoder) pull(v modelreplay.Value, path string) modelPull {
 			priority: d.integer(rank["priority"], path+".rank.priority"),
 		},
 	}
+	// As with cap states, refuse unsupported producer inputs rather than fabricating the old rule's
+	// answer or counting a rank exception as agreement. Decode both fields even on a refused record.
+	if p.baseConflict {
+		d.failf("%s.baseConflict is true: base-conflict readiness needs its producer on the base", path)
+	}
+	if slices.ContainsFunc(p.approvals, func(h int) bool {
+		return h != p.head && slices.Contains(p.carriedFrom, h) && slices.Contains(p.resolvedFrom, h)
+	}) {
+		d.failf("%s carries an approval behind a conflict-resolving merge: readiness needs its producer on the base", path)
+	}
+	return p
 }
 
 // record is v as a record with exactly the fields names.

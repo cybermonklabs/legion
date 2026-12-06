@@ -1,5 +1,5 @@
 /// The models pipeline's two modules. The simulator samples `merge_window_full`, the full
-/// model; TLC checks every state of `merge_window_checks`, twelve fixtures chosen at init. Each module names the
+/// model; TLC checks every state of `merge_window_checks`, eighteen fixtures chosen at init. Each module names the
 /// properties of `merge_window`, so both tools check one text, and each counts
 /// transitions, saturating at 3, to bound the race's length from both sides: no behavior races in one transition,
 /// and one races in two.
@@ -47,7 +47,7 @@ module merge_window_full {
   val someGaveWay = W::someGaveWay
 }
 
-/// TLC's fixtures. Each behavior starts in one of sixteen fixed states, chosen at init, and has one environment action
+/// TLC's fixtures. Each behavior starts in one of eighteen fixed states, chosen at init, and has one environment action
 /// (that fixture's), with the system's actions, the queue and the one lost event. They do not hold every action of
 /// R5: TLC finishes no slice of the full environment at the ci setting (README, "TLC, the full environment"), so
 /// those actions are checked by the simulator only. Each fixture exists for a property or a planted fault that the
@@ -61,7 +61,8 @@ module merge_window_checks {
   var envSlice: str
   var transitions: int
   pure val SLICES = Set("close-holder", "failed-holder", "shared-head", "unread-issue", "top-ready", "stack-run", "stack-rank",
-    "stack-unready", "shared-layer", "order-cycle", "order-chain", "order-queued", "cap-full", "cap-rank", "give-way", "cap-tail")
+    "stack-unready", "shared-layer", "order-cycle", "order-chain", "order-queued", "cap-full", "cap-rank", "give-way", "cap-tail",
+    "base-conflict", "resolved-merge")
   pure val STACK_SLICES = Set("stack-run", "stack-rank", "stack-unready", "shared-layer")
   pure val ORDER_SLICES = Set("order-cycle", "order-chain", "order-queued")
   pure val CAP_GAP_SLICES = Set("cap-full", "cap-rank", "give-way", "cap-tail")
@@ -189,6 +190,14 @@ module merge_window_checks {
     prs: W::initialFacts.prs
       .setBy(1, p => { ...p, queued: true }).setBy(2, p => { ...p, queued: true }).setBy(3, p => { ...p, queued: true })
       .setBy(4, p => { ...p, approvals: Set(4) }) }
+  // Root R2 readiness controls. The first starts with 2 conflicting with the base and clears it.
+  // The second is the result of a resolving forward merge from head 2 to head 6, with the worker's
+  // all-distinct-pairs answer at that head; the environment approves the new head.
+  pure val baseConflictFacts = W::withBaseConflict(closeHolderFacts, 2, true)
+  pure val resolvedMergeFacts = { ...closeHolderFacts, conflicts: Set((4, 6)),
+    prs: closeHolderFacts.prs.setBy(2, p => {
+      ...p, head: 6, factsHead: 6, checksHead: 6, carriedFrom: Set(2), resolvedFrom: Set(2),
+    }) }
   pure def factsOf(s: str): W::Facts =
     if (s == "shared-head") sharedFacts else if (s == "unread-issue") unreadIssueFacts
     else if (s == "top-ready") topReadyFacts else if (s == "stack-run") stackRunFacts
@@ -197,6 +206,7 @@ module merge_window_checks {
     else if (s == "order-queued") orderQueuedFacts
     else if (s == "cap-full") capFullFacts else if (s == "cap-rank") capRankFacts
     else if (s == "give-way") giveWayFacts else if (s == "cap-tail") capTailFacts
+    else if (s == "base-conflict") baseConflictFacts else if (s == "resolved-merge") resolvedMergeFacts
     else closeHolderFacts
   pure def queueOf(s: str): List[int] =
     if (s == "order-queued") List(2) else if (s == "cap-full" or s == "cap-rank") List(1)
@@ -238,6 +248,8 @@ module merge_window_checks {
       all { envSlice == "cap-full" or envSlice == "cap-rank", W::removeByPerson(1, d) },
       all { envSlice == "give-way", W::readGap },
       all { envSlice == "cap-tail", W::configureCap(1) },
+      all { envSlice == "base-conflict", W::changeBaseConflict(2, false, d) },
+      all { envSlice == "resolved-merge", W::approve(2, d) },
     }
   }
   action step = all {
@@ -352,9 +364,9 @@ module merge_window_checks {
   temporal orderHolderWithoutEvaluatorOnOrders = orderHolderWithoutEvaluator
   val someOrderHeldOnOrders = someOrderHeld
   val someOrderReleasedOnOrders = someOrderReleased
-  // `<p>OnFixtures`: the sixteen fixtures from `init`, the starts of the original `ci-states.txt` rows and of the
-  // original faults' observation matrices ("Fault co-violations"), with the four of the queue cap and the read gap, which
-  // the `deep` depth checks here.
+  // `<p>OnFixtures`: the eighteen fixtures from `init`, the starts of the original `ci-states.txt` rows and of the
+  // original faults' observation matrices ("Fault co-violations"), with the four of the queue cap and the read gap
+  // and the two readiness fixtures, which the `deep` depth checks here.
   val entryRespectsCurrentOnFixtures = entryRespectsCurrent
   val holdersReadyOnFixtures = holdersReady
   val holdersHigherOnFixtures = holdersHigher

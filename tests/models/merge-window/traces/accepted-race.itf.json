@@ -31,6 +31,7 @@
         "counts": {
           "#map": [
             ["approve", { "#bigint": "0" }],
+            ["base-conflict", { "#bigint": "0" }],
             ["cap", { "#bigint": "0" }],
             ["checks", { "#bigint": "0" }],
             ["close", { "#bigint": "0" }],
@@ -73,6 +74,8 @@
                 { "#bigint": "1" },
                 {
                   "approvals": { "#set": [{ "#bigint": "5" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "1" },
@@ -102,6 +105,8 @@
                 { "#bigint": "2" },
                 {
                   "approvals": { "#set": [{ "#bigint": "2" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "2" },
@@ -131,6 +136,8 @@
                 { "#bigint": "3" },
                 {
                   "approvals": { "#set": [{ "#bigint": "3" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "3" },
@@ -160,6 +167,8 @@
                 { "#bigint": "4" },
                 {
                   "approvals": { "#set": [{ "#bigint": "5" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "4" },
@@ -226,6 +235,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -255,6 +266,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -284,6 +297,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -313,6 +328,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -397,6 +414,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -426,6 +445,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -455,6 +476,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -484,6 +507,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -568,6 +593,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -597,6 +624,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -626,6 +655,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -655,6 +686,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -739,6 +772,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -768,6 +803,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -797,6 +834,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -826,6 +865,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -910,6 +951,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -939,6 +982,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -968,6 +1013,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -997,6 +1044,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -1058,6 +1107,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -1087,6 +1138,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -1116,6 +1169,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -1145,6 +1200,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -1206,6 +1263,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -1235,6 +1294,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -1264,6 +1325,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -1293,6 +1356,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -1354,6 +1419,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -1383,6 +1450,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -1412,6 +1481,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -1441,6 +1512,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -1503,6 +1576,8 @@
                 { "#bigint": "1" },
                 {
                   "approvals": { "#set": [{ "#bigint": "5" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "1" },
@@ -1532,6 +1607,8 @@
                 { "#bigint": "2" },
                 {
                   "approvals": { "#set": [{ "#bigint": "2" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "2" },
@@ -1561,6 +1638,8 @@
                 { "#bigint": "3" },
                 {
                   "approvals": { "#set": [{ "#bigint": "3" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "3" },
@@ -1590,6 +1669,8 @@
                 { "#bigint": "4" },
                 {
                   "approvals": { "#set": [{ "#bigint": "5" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "4" },
@@ -1643,6 +1724,7 @@
         "counts": {
           "#map": [
             ["approve", { "#bigint": "0" }],
+            ["base-conflict", { "#bigint": "0" }],
             ["cap", { "#bigint": "0" }],
             ["checks", { "#bigint": "0" }],
             ["close", { "#bigint": "0" }],
@@ -1685,6 +1767,8 @@
                 { "#bigint": "1" },
                 {
                   "approvals": { "#set": [{ "#bigint": "5" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "1" },
@@ -1714,6 +1798,8 @@
                 { "#bigint": "2" },
                 {
                   "approvals": { "#set": [{ "#bigint": "2" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "2" },
@@ -1743,6 +1829,8 @@
                 { "#bigint": "3" },
                 {
                   "approvals": { "#set": [{ "#bigint": "3" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "3" },
@@ -1772,6 +1860,8 @@
                 { "#bigint": "4" },
                 {
                   "approvals": { "#set": [{ "#bigint": "5" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "4" },
@@ -1838,6 +1928,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -1867,6 +1959,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -1896,6 +1990,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -1925,6 +2021,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -2009,6 +2107,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -2038,6 +2138,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -2067,6 +2169,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -2096,6 +2200,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -2180,6 +2286,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -2209,6 +2317,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -2238,6 +2348,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -2267,6 +2379,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -2351,6 +2465,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -2380,6 +2496,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -2409,6 +2527,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -2438,6 +2558,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -2522,6 +2644,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -2551,6 +2675,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -2580,6 +2706,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -2609,6 +2737,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -2670,6 +2800,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -2699,6 +2831,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -2728,6 +2862,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -2757,6 +2893,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -2818,6 +2956,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -2847,6 +2987,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -2876,6 +3018,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -2905,6 +3049,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -2966,6 +3112,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -2995,6 +3143,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -3024,6 +3174,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -3053,6 +3205,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -3115,6 +3269,8 @@
                 { "#bigint": "1" },
                 {
                   "approvals": { "#set": [{ "#bigint": "5" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "1" },
@@ -3144,6 +3300,8 @@
                 { "#bigint": "2" },
                 {
                   "approvals": { "#set": [{ "#bigint": "2" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "2" },
@@ -3173,6 +3331,8 @@
                 { "#bigint": "3" },
                 {
                   "approvals": { "#set": [{ "#bigint": "3" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "3" },
@@ -3202,6 +3362,8 @@
                 { "#bigint": "4" },
                 {
                   "approvals": { "#set": [{ "#bigint": "5" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "4" },
@@ -3255,6 +3417,7 @@
         "counts": {
           "#map": [
             ["approve", { "#bigint": "0" }],
+            ["base-conflict", { "#bigint": "0" }],
             ["cap", { "#bigint": "0" }],
             ["checks", { "#bigint": "0" }],
             ["close", { "#bigint": "0" }],
@@ -3297,6 +3460,8 @@
                 { "#bigint": "1" },
                 {
                   "approvals": { "#set": [{ "#bigint": "5" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "1" },
@@ -3326,6 +3491,8 @@
                 { "#bigint": "2" },
                 {
                   "approvals": { "#set": [{ "#bigint": "2" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "2" },
@@ -3355,6 +3522,8 @@
                 { "#bigint": "3" },
                 {
                   "approvals": { "#set": [{ "#bigint": "3" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "3" },
@@ -3384,6 +3553,8 @@
                 { "#bigint": "4" },
                 {
                   "approvals": { "#set": [{ "#bigint": "5" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "4" },
@@ -3450,6 +3621,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -3479,6 +3652,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -3508,6 +3683,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -3537,6 +3714,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -3621,6 +3800,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -3650,6 +3831,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -3679,6 +3862,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -3708,6 +3893,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -3792,6 +3979,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -3821,6 +4010,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -3850,6 +4041,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -3879,6 +4072,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -3963,6 +4158,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -3992,6 +4189,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -4021,6 +4220,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -4050,6 +4251,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -4134,6 +4337,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -4163,6 +4368,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -4192,6 +4399,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -4221,6 +4430,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -4282,6 +4493,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -4311,6 +4524,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -4340,6 +4555,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -4369,6 +4586,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -4430,6 +4649,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -4459,6 +4680,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -4488,6 +4711,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -4517,6 +4742,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -4578,6 +4805,8 @@
                         { "#bigint": "1" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "1" },
@@ -4607,6 +4836,8 @@
                         { "#bigint": "2" },
                         {
                           "approvals": { "#set": [{ "#bigint": "2" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "2" },
@@ -4636,6 +4867,8 @@
                         { "#bigint": "3" },
                         {
                           "approvals": { "#set": [{ "#bigint": "3" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "3" },
@@ -4665,6 +4898,8 @@
                         { "#bigint": "4" },
                         {
                           "approvals": { "#set": [{ "#bigint": "5" }] },
+                          "baseConflict": false,
+                          "resolvedFrom": { "#set": [] },
                           "baseRef": "main",
                           "carriedFrom": { "#set": [] },
                           "checksHead": { "#bigint": "4" },
@@ -4727,6 +4962,8 @@
                 { "#bigint": "1" },
                 {
                   "approvals": { "#set": [{ "#bigint": "5" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "1" },
@@ -4756,6 +4993,8 @@
                 { "#bigint": "2" },
                 {
                   "approvals": { "#set": [{ "#bigint": "2" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "2" },
@@ -4785,6 +5024,8 @@
                 { "#bigint": "3" },
                 {
                   "approvals": { "#set": [{ "#bigint": "3" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "3" },
@@ -4814,6 +5055,8 @@
                 { "#bigint": "4" },
                 {
                   "approvals": { "#set": [{ "#bigint": "5" }] },
+                  "baseConflict": false,
+                  "resolvedFrom": { "#set": [] },
                   "baseRef": "main",
                   "carriedFrom": { "#set": [] },
                   "checksHead": { "#bigint": "4" },
