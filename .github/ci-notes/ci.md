@@ -4523,18 +4523,6 @@ failed, and cancel-started succeeded in all 90, so the act's refusals are not to
 status. The removal act of .github/workflows/merge-group-removed.yaml reads through the same
 ladder, and a read still refused there ends its job red with nothing cancelled.
 
-A deployment can enable a service that receives GitHub's `merge_group` webhook to force-cancel
-the same runs first, by the rules of the same table (.github/merge-group-cancels.cases.json); the
-listener publishes a destroyed group's `reason` for it. Both acts, this one and the removal act,
-stay as CI's independent fallback whether or not a deployment enables one, so the repository's
-CI depends on no deployment. A run such a cancel ended first lists `completed`, and the act cancels
-nothing; a run whose force-cancel GitHub accepted but that still lists unfinished is
-force-cancelled again, and GitHub's 202 or 409 for that call ends the act with no error.
-.github/scripts/cancel-started-act.test.sh holds both cases for each act, and its two `workflow:`
-rows run each act from the step its workflow runs, so a change that removes an act's step from
-its workflow, or makes the step's `run:` stop calling the act, fails a row. The rows do not
-evaluate the `if:` of a job or of a step, so a condition that skips the step fails no row.
-
 ## What the cancel-started job checks out
 
 The job reads nothing of the tree but .github/scripts/cancel-started-act.sh and the
