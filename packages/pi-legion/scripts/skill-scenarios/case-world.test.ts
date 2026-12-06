@@ -5,6 +5,8 @@ import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { gitEnvironment } from "./case-patch";
 import { CaseDispatch, forwardWorldProblems, readForwardWorld } from "./forward-world";
+import { gh, recorded } from "./gh-standin-harness";
+import { STANDIN_LOGIN } from "./scored-runs-contracts";
 
 const issue = "/api/v1/issues/DEMO-7";
 const project = "/api/v1/projects/DEMO";
@@ -480,9 +482,7 @@ test("staging ignores pointer-shaped examples and attributes that are not block 
   const { result } = build({
     ...bundle,
     dispatch: bundle.dispatch.map((entry) =>
-      entry.path === "/api/v1/artifacts/spec-id/versions/2"
-        ? read(entry.path, { markdown })
-        : entry
+      entry.path === "/api/v1/artifacts/spec-id/versions/2" ? read(entry.path, { markdown }) : entry
     ),
   });
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
@@ -713,6 +713,19 @@ test.each(["spec", "verification-md"])("own-work names the missing %s text read"
   });
   expect(result.exitCode).toBe(1);
   expect(result.stderr.toString()).toContain(`${issue}/artifacts/${slug}/text`);
+});
+
+test("an own-work world answers the Legion plugin's capability probe as the stand-in's account", () => {
+  const { output, result } = build(ownCase("own-work-3", "testing", "tester"));
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  // packages/pi-legion/src/capability-report.ts reads the token's login with exactly this call.
+  const probe = ["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"];
+  expect(gh(output, ...probe)).toEqual({ code: 0, stdout: `${STANDIN_LOGIN}\n`, stderr: "" });
+  expect(recorded(output).at(-1)).toMatchObject({ as: "gh", exit: 0 });
+  expect(recorded(output).at(-1)).not.toHaveProperty("no_route");
 });
 
 test("own-work seeds the CI and negative-control overrides in the Verification text", () => {

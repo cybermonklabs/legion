@@ -25,7 +25,14 @@ import {
   REQUIREMENT_ANCHOR,
   requireCaseEvidence,
 } from "./forward-world";
-import { commitId, GhRoute, nonEmpty, RigDaemonRequest, repository } from "./scored-runs-contracts";
+import {
+  commitId,
+  GhRoute,
+  nonEmpty,
+  RigDaemonRequest,
+  repository,
+  STANDIN_LOGIN,
+} from "./scored-runs-contracts";
 import { capturedSeedDocuments } from "./seed-documents";
 
 // The version-1 wire format from rebuild.ts. The producer and this Job can run different heads.
@@ -577,15 +584,25 @@ async function writeCaseWorld(
       headRefOid: z.string().optional(),
       head: z.looseObject({ sha: z.string().optional() }).optional(),
     });
+    // The Legion plugin's capability probe reads the token's own login (`{viewer{login}}`) at a
+    // session's start and at each report; GitHub answers it, so the stand-in does too, as the
+    // account it writes as. An unmatched call would void the run (score.ts rebuilt).
+    const viewer = {
+      match: "^gh api graphql -f query=\\{viewer\\{login\\}\\}$",
+      stdout: { data: { viewer: { login: STANDIN_LOGIN } } },
+    };
     const routes = ownWork
-      ? github.map((route) => {
-          const pr = prAnswer.safeParse(route.stdout);
-          if (!pr.success || pr.data.number !== pull.number) return route;
-          const stdout = pr.data;
-          if (stdout.headRefOid === bundle.commit) stdout.headRefOid = "{{HEAD}}";
-          if (stdout.head?.sha === bundle.commit) stdout.head.sha = "{{HEAD}}";
-          return { ...route, stdout };
-        })
+      ? [
+          viewer,
+          ...github.map((route) => {
+            const pr = prAnswer.safeParse(route.stdout);
+            if (!pr.success || pr.data.number !== pull.number) return route;
+            const stdout = pr.data;
+            if (stdout.headRefOid === bundle.commit) stdout.headRefOid = "{{HEAD}}";
+            if (stdout.head?.sha === bundle.commit) stdout.head.sha = "{{HEAD}}";
+            return { ...route, stdout };
+          }),
+        ]
       : github;
     json(
       "fixtures.json",

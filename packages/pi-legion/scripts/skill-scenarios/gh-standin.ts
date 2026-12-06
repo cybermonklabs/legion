@@ -54,7 +54,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { z } from "zod";
 import { isOwnWork } from "./forward-world";
 import { ghFieldBody, parseGhApi } from "./gh-api";
-import { GhRoute, RigDaemonReady } from "./scored-runs-contracts";
+import { GhRoute, RigDaemonReady, STANDIN_LOGIN } from "./scored-runs-contracts";
 
 /** The longest jq may run on one answer. */
 const JQ_TIMEOUT_MS = 60_000;
@@ -666,7 +666,7 @@ if (ownFixtures !== undefined) {
     });
   const counts = ownFixtures.kept ?? { reviews: 0, comments: 0 };
   const url = `https://github.com/${ownFixtures.repo}/pull/${pull}`;
-  const login = "rig[bot]";
+  const login = STANDIN_LOGIN;
   const keep = (route.exit ?? 0) === 0 ? route.keep : undefined;
   if (keep === "review") {
     const reviewEvent = ReviewEvent.safeParse(

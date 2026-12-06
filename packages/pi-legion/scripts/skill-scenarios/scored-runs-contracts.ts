@@ -47,6 +47,10 @@ export const GhRoute = z.looseObject({
   pull: z.number().optional(),
 });
 
+/** The account the GitHub stand-in acts as: the author of each review and comment it keeps, and
+ * the login it answers to the Legion plugin's capability probe (`{viewer{login}}`). */
+export const STANDIN_LOGIN = "rig[bot]";
+
 // The files of a run's directory.
 
 /** A line of `dispatch-proxy.jsonl`: one request to the run's Dispatch. `query` is the raw query

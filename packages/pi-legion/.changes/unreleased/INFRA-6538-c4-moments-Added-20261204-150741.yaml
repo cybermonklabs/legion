@@ -5,6 +5,7 @@ body: |-
   Own-work cases replay GitHub API routes by endpoint and method, preserve recorded HTTP refusals, and show submitted reviews and comments in later reads.
   An own-work scored Job runs each case five times on each model family `--family` names (`claude` by default, `gpt`, or `both`), and its four control labels each build their tree from the label checkout's own manifest and run only the kind that control must fail.
   An own-work label's profile (`rig.sh profile --launcher`, which the own-work scored Job runs) packs the pane's plugins from the launcher's commit, so the launcher's daemon accepts their contract. The plugins carry the label's skills and the label's own change to the `legion` tool's text, and the profile build fails, naming the file, when that change does not apply.
+  The GitHub stand-in of an own-work world answers the Legion plugin's capability probe, `gh api graphql -f query={viewer{login}}`, with the account it writes as, so the probe's call no longer voids a run as unmatched.
 time: 2026-12-04T15:07:41Z
 custom:
     Issue: INFRA-6538
