@@ -3,17 +3,27 @@
 // (`meta.live`, `api/queries.ts`'s three delivery reads) subscribe to their views (LEGION-690):
 // Dispatch answers each with a snapshot, the matching GET route's body, and from then on sends only
 // what changed, and this client writes both into the query cache with `setQueryData`, so the page
-// renders them as any read. The event feed (`subscribeEvents`) and each agent live view
+// renders them as any read. A list view - the reader's own credential requests or Inbox
+// (`subscribeList`, INFRA-7334) - is answered in the same frames under a key of its own, and each
+// frame is handed to its kind's projection (`api/live-list-projection.ts`), which writes the read
+// the view replaces. The event feed (`subscribeEvents`) and each agent live view
 // (`subscribeAgent`) ride the same socket with handlers of their own. Nothing here reads on a
-// timer: a lost socket reconnects and resumes every subscription, a delivery view from the last
-// change it applied with the revisions it holds and the event feed from the last event it applied,
-// and Dispatch answers what changed since. Dispatch rotates every socket once it reaches its age,
+// timer: a lost socket reconnects and resumes every subscription, a delivery or list view from the
+// last frame it applied with the revisions it holds and the event feed from the last event it
+// applied, and Dispatch answers what changed since. A tab hidden 15 s lets its list views go and
+// resumes them when it shows. Dispatch rotates every socket once it reaches its age,
 // or, behind Identity-Aware Proxy, once the assertion its upgrade carried expires (close 4001); the
 // page reopens at once, with a fresh assertion, and shows nothing of it. The socket's address names
 // the page's build, since a browser sets no header on a websocket, and Dispatch closes the socket of
 // a retired build with 4002: the page stops reconnecting and asks the shell for a reload.
 
-import type { AgentStreamResponder } from "@legion/contracts";
+import type {
+  AgentStreamResponder,
+  CredentialRequestsLiveBody,
+  CredentialRequestsLiveView,
+  InboxLiveBody,
+  InboxLiveView,
+} from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import {
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
@@ -85,6 +95,10 @@ const CALLER_GONE = 1008;
 /** The code the page closes a socket with before it opens another: a silent one, or one whose
  *  process refused a frame of a subscription the page holds. */
 const REPLACED = 4000;
+/** How long a tab stays hidden before it lets its list views go (INFRA-7334, R8): the 15 s poll
+ *  the views replace, after which a hidden tab sent no poll either. A tab hidden for a moment keeps
+ *  its views and pays no resume. */
+const LIST_HIDDEN_MS = 15_000;
 
 /** The status the matching GET route answers each error frame's code with, so the page's error
  *  handling (`isDeliveryNotConfigured`, the shared retry policy) reads a live refusal as it read
@@ -94,7 +108,14 @@ const ERROR_STATUS: Readonly<Partial<Record<string, number>>> = {
   DELIVERY_NOT_CONFIGURED: 404,
   INVALID_FRAME: 400,
   INVALID_QUERY: 400,
+  OAUTH_SCOPE_REQUIRED: 403,
 };
+
+/** What Dispatch's refusal `frame` fails a subscription's read with: the `ApiError` the matching
+ *  GET route answers its code with. */
+function refusal(frame: LiveError): ApiError {
+  return new ApiError(ERROR_STATUS[frame.code] ?? 500, { code: frame.code, error: frame.message });
+}
 
 /** What each subscription of a page whose build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`)
  *  fails with, as Dispatch's refusal of it would read: no socket carries it again until the page
@@ -161,11 +182,53 @@ export interface AgentHandlers {
   onUnavailable(code: string, message: string): void;
 }
 
+/** A list view (INFRA-7334): the reader's own credential requests or Inbox. Dispatch answers it in
+ *  a delivery view's frames, and the page resumes it as one, but its `seq` counts its own
+ *  subscription's frames and it reads no change log. */
+export type LiveListView = CredentialRequestsLiveView | InboxLiveView;
+/** A list view's body. */
+export type LiveListBody = CredentialRequestsLiveBody | InboxLiveBody;
+
+/** A list view's side of its subscription: its kind's projection (`api/live-list-projection.ts`),
+ *  which writes the read the view replaces. */
+export interface LiveListHandlers {
+  /** The hash of the read the view's body is projected into. */
+  readonly readHash: string;
+  /** Each snapshot and delta the subscription takes, once the body it leaves is written under the
+   *  subscription's key. */
+  onFrame(frame: DeliveryLiveSnapshot | DeliveryLiveDelta): void;
+  /** A process refused the subscription (`INVALID_FRAME`), the first time since Dispatch last took
+   *  it: once for each run of such refusals in a row. */
+  onRefused(): void;
+  /** How many rows the read the body is projected into holds now. */
+  projectedRows(): number;
+}
+
+/** What the socket reports of one list subscription for a browser check, numbers alone
+ *  (`window.__dispatchLiveViews.listViews`, by the view's kind). */
+export interface LiveListViewReport {
+  /** The `seq` of the last frame it took; 0 before its snapshot. */
+  readonly seq: number;
+  /** How many rows its body holds. */
+  readonly rows: number;
+  /** How many rows the read its body is projected into holds. */
+  readonly projected: number;
+}
+
 export interface LiveSocket {
   /** Subscribes `queryKey`'s query to the delivery `view`, replacing any subscription it held.
    *  Resolves with the snapshot's body, which is also written to the cache; every later change is
    *  written there. */
   subscribe(queryKey: QueryKey, view: DeliveryLiveView): Promise<DeliveryLiveBody>;
+  /** Subscribes `queryKey`'s query to the list `view`, replacing any subscription it held, and
+   *  hands each frame of it to `handlers` once the body it leaves is written there. Resolves with
+   *  the snapshot's body. A view Dispatch refused for a scope the credential lacks
+   *  (`OAUTH_SCOPE_REQUIRED`) is refused again at once, and nothing is sent. */
+  subscribeList(
+    queryKey: QueryKey,
+    view: LiveListView,
+    handlers: LiveListHandlers
+  ): Promise<LiveListBody>;
   /** Subscribes the event feed; returns the unsubscribe. */
   subscribeEvents(handlers: EventsHandlers): () => void;
   /** Subscribes session `sessionId`'s agent stream; returns the unsubscribe. */
@@ -231,7 +294,32 @@ interface AgentSubscription {
   readonly handlers: AgentHandlers;
 }
 
-type Subscription = DeliverySubscription | EventsSubscription | AgentSubscription;
+interface ListSubscription {
+  readonly kind: "list";
+  /** Its sub on the socket: a new one each time the tab shows after it let the view go, so a frame
+   *  of the subscription it let go is told apart. */
+  id: string;
+  readonly hash: string;
+  readonly queryKey: QueryKey;
+  readonly view: LiveListView;
+  readonly handlers: LiveListHandlers;
+  /** The last frame it took, by its own count, and what the page holds, once a snapshot arrived. */
+  seq: string | null;
+  revs: DeliveryLiveRevs | null;
+  /** The first load's promise, until the snapshot or an error frame settles it. */
+  pending: PendingLoad | null;
+  /** Let go while the tab is hidden (`LIST_HIDDEN_MS`): Dispatch holds it no more, and it keeps
+   *  its seq, revs and body for the subscribe that resumes it when the tab shows. */
+  asleep: boolean;
+  /** Whether a process refused it (`INVALID_FRAME`) since Dispatch last took it. */
+  refused: boolean;
+}
+
+type Subscription =
+  | DeliverySubscription
+  | ListSubscription
+  | EventsSubscription
+  | AgentSubscription;
 
 /** The live route on this page's own origin, as the document socket builds its own, naming the
  *  page's build where it has one. */
@@ -261,7 +349,7 @@ function resubscribeDelayMs(refusals: number): number {
 export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const cache = queryClient.getQueryCache();
   const subs = new Map<string, Subscription>();
-  const byHash = new Map<string, DeliverySubscription>();
+  const byHash = new Map<string, DeliverySubscription | ListSubscription>();
   const listeners = new Set<(state: LiveSocketState) => void>();
   let current: LiveSocketState = {
     state: "closed",
@@ -284,6 +372,16 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   let lastFrameAt = 0;
   let signInCheckedAt = Number.NEGATIVE_INFINITY;
   let nextId = 0;
+  // The tab hidden: what lets its list views go once `LIST_HIDDEN_MS` has passed, while it waits.
+  let cancelListSleep: (() => void) | undefined;
+  // Set once the tab has let its list views go, until it shows.
+  let listsAsleep = false;
+  // The list views Dispatch refused for a scope the credential lacks, by the view's hash, with the
+  // refusal: no socket carries one again, and a later subscribe of it fails at once.
+  const scopeRefused = new Map<string, LiveError>();
+  // The hashes of the reads the list subscriptions are projected into: a change of one is
+  // reported (`reportListViews`).
+  const projectedReads = new Set<string>();
 
   const update = (next: Partial<LiveSocketState>) => {
     current = { ...current, ...next };
@@ -311,6 +409,15 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
           ? { type: "subscribe", sub: sub.id, view: { kind: "events" } }
           : { type: "subscribe", sub: sub.id, view: { kind: "events" }, resume: { since } };
       }
+      case "list":
+        return sub.seq !== null && sub.revs !== null
+          ? {
+              type: "subscribe",
+              sub: sub.id,
+              view: sub.view,
+              resume: { seq: sub.seq, revs: sub.revs },
+            }
+          : { type: "subscribe", sub: sub.id, view: sub.view };
       case "agent":
         return {
           type: "subscribe",
@@ -320,9 +427,10 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     }
   };
 
-  /** Sends `sub` when a socket is open; otherwise the next open sends it. */
+  /** Sends `sub` when a socket is open; otherwise the next open sends it. A list view the hidden tab
+   *  let go waits for the tab to show. */
   const sendSubscribe = (sub: Subscription) => {
-    if (socket === null || !isOpen) return;
+    if (socket === null || !isOpen || (sub.kind === "list" && sub.asleep)) return;
     socket.send(JSON.stringify(subscribeFrame(sub)));
     if (sub.kind !== "events") return;
     sub.cancelRetry?.();
@@ -362,7 +470,37 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     if (changedAt !== current.changedAt) update({ changedAt });
   };
 
+  /** A snapshot or delta of list subscription `sub`: the body it leaves is written under the
+   *  subscription's key, then handed to its kind's projection. Dispatch took the subscription, so
+   *  a run of refusals of it is over. A frame of a subscription the hidden tab let go was in
+   *  flight when it did, and is dropped. It moves no change time (`noteChange`): a list view reads
+   *  no change log, and its `seq` counts its own frames. */
+  const onListFrame = (sub: ListSubscription, frame: DeliveryLiveSnapshot | DeliveryLiveDelta) => {
+    if (sub.asleep) return;
+    if (frame.type === "snapshot") {
+      sub.revs = frame.revs;
+      queryClient.setQueryData(sub.queryKey, frame.body);
+      sub.pending?.resolve(frame.body);
+      sub.pending = null;
+    } else {
+      if (sub.revs === null) {
+        console.error("live socket: a delta arrived before its subscription's snapshot", frame);
+        return;
+      }
+      queryClient.setQueryData<DeliveryLiveBody>(sub.queryKey, (data) =>
+        data === undefined ? data : applyDelta(data, frame)
+      );
+      sub.revs = applyRevs(sub.revs, frame.revs);
+    }
+    sub.seq = frame.seq;
+    sub.refused = false;
+    sub.handlers.onFrame(frame);
+    reportListViews();
+  };
+
   const onSnapshot = (frame: DeliveryLiveSnapshot) => {
+    const list = subs.get(frame.sub);
+    if (list?.kind === "list") return onListFrame(list, frame);
     const sub = held(frame.sub, "delivery");
     if (sub === undefined) return;
     sub.seq = frame.seq;
@@ -374,6 +512,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   const onDelta = (frame: DeliveryLiveDelta) => {
+    const list = subs.get(frame.sub);
+    if (list?.kind === "list") return onListFrame(list, frame);
     const sub = held(frame.sub, "delivery");
     if (sub === undefined) return;
     if (sub.revs === null) {
@@ -421,11 +561,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     sendSubscribe(sub);
   };
 
-  const failDelivery = (sub: DeliverySubscription, frame: LiveError) => {
-    const failure = new ApiError(ERROR_STATUS[frame.code] ?? 500, {
-      code: frame.code,
-      error: frame.message,
-    });
+  const failView = (sub: DeliverySubscription | ListSubscription, frame: LiveError) => {
+    const failure = refusal(frame);
     if (sub.pending !== null) {
       sub.pending.reject(failure);
       sub.pending = null;
@@ -445,12 +582,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   /** Fails `sub` as Dispatch's refusal of it would (`BUILD_RETIRED`), once the page's build is
-   *  retired: a delivery view's first load rejects and an answered one reads as a failed refetch,
-   *  keeping its data (`failDelivery`), and an agent view is let go and told it is unavailable. The
-   *  event feed holds no load to fail; the shell offers Reload. */
+   *  retired: a delivery or list view's first load rejects and an answered one reads as a failed
+   *  refetch, keeping its data (`failView`), and an agent view is let go and told it is
+   *  unavailable. The event feed holds no load to fail; the shell offers Reload. */
   const failRetired = (sub: Subscription) => {
-    if (sub.kind === "delivery") {
-      failDelivery(sub, BUILD_RETIRED);
+    if (sub.kind === "delivery" || sub.kind === "list") {
+      failView(sub, BUILD_RETIRED);
     } else if (sub.kind === "agent") {
       remove(sub, false);
       sub.handlers.onUnavailable(BUILD_RETIRED.code, BUILD_RETIRED.message);
@@ -463,9 +600,30 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       console.error("live socket: Dispatch refused a frame this page sent", frame);
       return;
     }
+    // A refusal of a list view the hidden tab let go was in flight when it did.
+    if (sub.kind === "list" && sub.asleep) return;
     switch (sub.kind) {
       case "delivery":
-        failDelivery(sub, frame);
+        failView(sub, frame);
+        break;
+      case "list":
+        if (frame.code === "OAUTH_SCOPE_REQUIRED") {
+          // The credential lacks the scope the kind needs, which no later socket changes: Dispatch
+          // holds no subscription it refused, so the page lets the view go without telling it, and
+          // refuses a later subscribe of it at once.
+          scopeRefused.set(hashKey([sub.view]), frame);
+          remove(sub, false);
+          failView(sub, frame);
+        } else if (frame.code === "INVALID_FRAME") {
+          // An older build's process: the view stays, for the next socket to send, its first load
+          // still waiting, and its kind reads the route the view replaces once for the run.
+          if (!sub.refused) {
+            sub.refused = true;
+            sub.handlers.onRefused();
+          }
+        } else {
+          failView(sub, frame);
+        }
         break;
       case "agent":
         // Dispatch holds no subscription it refused, so the page lets it go without telling it.
@@ -597,8 +755,44 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     open();
   };
 
+  /** The tab has been hidden `LIST_HIDDEN_MS`: each list subscription is let go, keeping its seq,
+   *  revs and body, and one made while the tab stays hidden starts let go. Delivery views, the
+   *  event feed and agent views stay. */
+  const sleepLists = () => {
+    cancelListSleep = undefined;
+    listsAsleep = true;
+    for (const sub of subs.values()) {
+      if (sub.kind !== "list" || sub.asleep) continue;
+      sub.asleep = true;
+      send({ type: "unsubscribe", sub: sub.id });
+    }
+  };
+
+  /** The tab shows: a wait to let the list subscriptions go stops, and each one let go is
+   *  subscribed again with its resume, under a sub of its own, so that a frame of the subscription
+   *  it let go, still in flight, is not taken for the resume's answer. */
+  const wakeLists = () => {
+    cancelListSleep?.();
+    cancelListSleep = undefined;
+    if (!listsAsleep) return;
+    listsAsleep = false;
+    for (const sub of [...subs.values()]) {
+      if (sub.kind !== "list" || !sub.asleep) continue;
+      subs.delete(sub.id);
+      sub.id = newId();
+      sub.asleep = false;
+      subs.set(sub.id, sub);
+      sendSubscribe(sub);
+    }
+  };
+
   const onVisibility = () => {
-    if (document.visibilityState === "visible") replaceIfSilent();
+    if (document.visibilityState === "visible") {
+      replaceIfSilent();
+      wakeLists();
+    } else {
+      cancelListSleep ??= after(LIST_HIDDEN_MS, sleepLists);
+    }
   };
 
   /** The network went: the socket is let go at once rather than left for the silence check, and
@@ -700,6 +894,9 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     cancelReconnect = undefined;
     cancelStuck?.();
     cancelStuck = undefined;
+    cancelListSleep?.();
+    cancelListSleep = undefined;
+    listsAsleep = false;
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("offline", onOffline);
     window.removeEventListener("online", onOnline);
@@ -724,9 +921,45 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
   reportAgentSubscriptions();
 
+  /**
+   * Reports each list subscription on the same handle, as `listViews`, by its view's kind: the
+   * `seq` of its last frame, the rows its body holds and the rows of the read its kind projects that
+   * body into (`LiveListViewReport`). A browser check reads it to see that a page's existing read
+   * holds the view's rows. Numbers alone, written on each frame, whenever a list subscription is
+   * added or dropped, and whenever a read one is projected into changes; it says nothing of what
+   * any row holds.
+   */
+  const reportListViews = () => {
+    const views: Record<string, LiveListViewReport> = {};
+    for (const sub of subs.values()) {
+      if (sub.kind !== "list") continue;
+      let rows = 0;
+      for (const revisions of Object.values(sub.revs?.items ?? {})) {
+        rows += Object.keys(revisions ?? {}).length;
+      }
+      views[sub.view.kind] = {
+        seq: Number(sub.seq ?? 0),
+        rows,
+        projected: sub.handlers.projectedRows(),
+      };
+    }
+    window.__dispatchLiveViews ??= {};
+    window.__dispatchLiveViews.listViews = views;
+  };
+
+  /** A list subscription was added or dropped: the reads they are projected into are noted again,
+   *  and the list views reported. */
+  const listsChanged = () => {
+    projectedReads.clear();
+    for (const sub of subs.values())
+      if (sub.kind === "list") projectedReads.add(sub.handlers.readHash);
+    reportListViews();
+  };
+
   const add = (sub: Subscription) => {
     subs.set(sub.id, sub);
     if (sub.kind === "agent") reportAgentSubscriptions();
+    if (sub.kind === "list") listsChanged();
     if (retired) {
       // No socket opens for a retired page, so a subscription it makes after fails at once.
       failRetired(sub);
@@ -738,6 +971,10 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       document.addEventListener("visibilitychange", onVisibility);
       window.addEventListener("offline", onOffline);
       window.addEventListener("online", onOnline);
+      // A tab hidden as its socket opens lets its list views go as one hidden after it opened.
+      if (document.visibilityState === "hidden") {
+        cancelListSleep ??= after(LIST_HIDDEN_MS, sleepLists);
+      }
       update({ since: null, state: "connecting", stuck: false });
       open();
     }
@@ -748,13 +985,19 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     if (subs.get(sub.id) !== sub) return;
     subs.delete(sub.id);
     if (sub.kind === "agent") reportAgentSubscriptions();
+    if (sub.kind === "list") listsChanged();
     if (sub.kind === "events") sub.cancelRetry?.();
-    if (sub.kind === "delivery" && byHash.get(sub.hash) === sub) byHash.delete(sub.hash);
+    if ((sub.kind === "delivery" || sub.kind === "list") && byHash.get(sub.hash) === sub) {
+      byHash.delete(sub.hash);
+    }
     // Told even for a feed waiting out a backoff: Dispatch holds a subscription whose events
     // ended against the socket's cap of them until it is unsubscribed, and a page that never
     // said so would spend a slot of every such feed for the socket's life. An unsubscribe for a
-    // sub Dispatch does not hold - one it refused - is no error there.
-    if (unsubscribe) send({ type: "unsubscribe", sub: sub.id });
+    // sub Dispatch does not hold - one it refused - is no error there. A list view the hidden tab
+    // let go was unsubscribed then.
+    if (unsubscribe && !(sub.kind === "list" && sub.asleep)) {
+      send({ type: "unsubscribe", sub: sub.id });
+    }
     if (subs.size > 0 || idleClose) return;
     // A query switching keys drops its old subscription just before it adds its new one, so the
     // socket closes only if nothing subscribes again within this task.
@@ -771,6 +1014,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   const stopCache = cache.subscribe((event) => {
+    if (event.type === "updated" && projectedReads.has(event.query.queryHash)) reportListViews();
     if (event.type !== "observerRemoved" && event.type !== "removed") return;
     // gcTime 0 can collect the query a render built before its observer subscribes; subscribing
     // then builds a second query under the same hash, and the first still reports its own removal
@@ -813,6 +1057,31 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       add(sub);
       return pending.promise;
     },
+    subscribeList(queryKey, view, handlers) {
+      const scope = scopeRefused.get(hashKey([view]));
+      if (scope !== undefined) return Promise.reject(refusal(scope));
+      const hash = hashKey(queryKey);
+      const previous = byHash.get(hash);
+      if (previous !== undefined) remove(previous, true);
+      const pending = Promise.withResolvers<DeliveryLiveBody>();
+      const sub: ListSubscription = {
+        kind: "list",
+        hash,
+        id: newId(),
+        handlers,
+        pending,
+        queryKey,
+        refused: false,
+        revs: null,
+        seq: null,
+        view,
+        // One the tab subscribes once it has let its list views go waits for the tab to show.
+        asleep: listsAsleep,
+      };
+      byHash.set(hash, sub);
+      add(sub);
+      return pending.promise as Promise<LiveListBody>;
+    },
     subscribeEvents(handlers) {
       const sub: EventsSubscription = {
         kind: "events",
@@ -849,8 +1118,10 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     close() {
       stopCache();
       for (const sub of subs.values()) if (sub.kind === "events") sub.cancelRetry?.();
+      const heldLists = projectedReads.size > 0;
       subs.clear();
       reportAgentSubscriptions();
+      if (heldLists) listsChanged();
       byHash.clear();
       shutDown();
     },

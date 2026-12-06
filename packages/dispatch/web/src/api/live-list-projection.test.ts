@@ -1,0 +1,191 @@
+// The projection's state table (INFRA-7334, decision 11): what a list view's frame does to the read
+// it replaces. Each row holds a test kind's view on the client's one socket, as a page's holder
+// does, and reads the read it is projected into, as a page's reader does.
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import type { CredentialRequestsLiveBody } from "@legion/contracts";
+import { hashKey, QueryObserver } from "@tanstack/react-query";
+
+import credentialRequestsDelta from "../../../../contracts/fixtures/live/credential_requests_delta.json";
+import credentialRequestsSnapshot from "../../../../contracts/fixtures/live/credential_requests_snapshot.json";
+import {
+  credentialTestList,
+  type FakeLiveSocket,
+  type FakeLiveSockets,
+  installFakeLiveSockets,
+  listDeltaFrame,
+} from "../__tests__/live-socket-harness";
+import { applyDelta } from "../features/delivery/lib/applyDelta";
+import { type LiveList, listViewQuery, projectedReadQuery } from "./live-list-projection";
+import { liveSocketFor } from "./live-socket";
+import { DispatchQueryClient, holdBackReads } from "./query-client";
+import type { CredentialPendingResponse, DeliveryLiveDelta, DeliveryLiveSnapshot } from "./types";
+
+/** Dispatch's own frames of a credential view (`packages/contracts/fixtures/live`): three requests,
+ *  then a delta that adds two, moves one to expired and drops the third. */
+const snapshotFrame = credentialRequestsSnapshot as unknown as DeliveryLiveSnapshot;
+const deltaFrame = credentialRequestsDelta as unknown as DeliveryLiveDelta;
+const snapshotBody = snapshotFrame.body as CredentialRequestsLiveBody;
+const afterBody = applyDelta(snapshotBody, deltaFrame);
+
+/** The read the test kind's view is projected into (`credentialTestList`). */
+type CredentialRead = CredentialPendingResponse | null;
+
+let sockets: FakeLiveSockets;
+let client: DispatchQueryClient;
+const stops: (() => void)[] = [];
+
+beforeEach(() => {
+  sockets = installFakeLiveSockets({ answerCredentialRequests: false });
+  client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+});
+
+afterEach(() => {
+  for (const stop of stops.splice(0)) stop();
+  liveSocketFor(client).close();
+  client.clear();
+  sockets.restore();
+});
+
+/** Lets the socket's frames, the landings they start and the reads' promises run. */
+async function settle() {
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+}
+
+/** The page holding `list`'s view and reading the read it is projected into; the socket opened for
+ *  it, and the view's subscription on it. */
+async function held(list: LiveList<"pending", CredentialRead>): Promise<{
+  socket: FakeLiveSocket;
+  sub: string;
+  read: QueryObserver<CredentialRead>;
+}> {
+  const view = new QueryObserver(client, listViewQuery(list));
+  const read = new QueryObserver(client, projectedReadQuery(list));
+  stops.push(
+    view.subscribe(() => {}),
+    read.subscribe(() => {})
+  );
+  await settle();
+  const socket = sockets.latest();
+  socket.open();
+  return { socket, sub: socket.subscribed("credential_requests").sub, read };
+}
+
+test("a frame counts as a read of the projected key", async () => {
+  const { list } = credentialTestList();
+  const readHash = hashKey(list.readQuery.queryKey);
+  // What the Inbox counts as Dispatch's answers (`useInboxReads`): each success of a fetch, and no
+  // write of the data by hand.
+  let answers = 0;
+  const attempts: string[] = [];
+  stops.push(
+    client.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.query.queryHash !== readHash) return;
+      if (event.action.type === "success" && event.action.manual !== true) answers += 1;
+    }),
+    client.onAttempt((queryHash) => {
+      if (queryHash === readHash) attempts.push(queryHash);
+    })
+  );
+  const { socket, sub } = await held(list);
+
+  socket.receive({ ...snapshotFrame, sub });
+  await settle();
+  expect(client.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+    pending: snapshotBody.pending,
+  });
+  expect(answers, "answers after the snapshot").toBe(1);
+
+  socket.receive({ ...deltaFrame, sub });
+  await settle();
+  expect(client.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+    pending: afterBody.pending,
+  });
+  expect(answers, "answers after the delta").toBe(2);
+  // Each was a read of the key as its request starts, which `keepAnswer` stamps.
+  expect(attempts).toHaveLength(2);
+});
+
+test("a projection waits for a read hold and lands at its end", async () => {
+  const { list } = credentialTestList();
+  const { socket, sub } = await held(list);
+  socket.receive({ ...snapshotFrame, sub });
+  await settle();
+  const before = client.getQueryData<CredentialRead>(list.readQuery.queryKey);
+
+  const release = holdBackReads(client, { keys: [list.readQuery.queryKey] });
+  socket.receive({ ...deltaFrame, sub });
+  await settle();
+  // The view's body moved, and the read it projects did not while the write's hold stands.
+  expect(client.getQueryData<CredentialRequestsLiveBody>(list.bodyQuery.queryKey)).toEqual(
+    afterBody
+  );
+  expect(client.getQueryData<CredentialRead>(list.readQuery.queryKey)).toBe(before);
+
+  release();
+  await settle();
+  expect(client.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+    pending: afterBody.pending,
+  });
+});
+
+test("a local patch stays until the frame that carries its row", async () => {
+  const { list } = credentialTestList();
+  const { socket, sub } = await held(list);
+  socket.receive({ ...snapshotFrame, sub });
+  await settle();
+  const [first, second] = snapshotBody.pending ?? [];
+  if (first === undefined || second === undefined) throw new Error("the fixture holds 3 requests");
+  const patched = new Set([first.record_id, second.record_id]);
+  const patch = (row: NonNullable<CredentialRequestsLiveBody["pending"]>[number]) =>
+    patched.has(row.record_id) ? { ...row, reason: "held here" } : row;
+
+  // A writer patches two rows of the read, as a Dismiss or a snooze patches its own.
+  client.setQueryData<CredentialPendingResponse | null>(list.readQuery.queryKey, (read) =>
+    read === undefined || read === null ? read : { pending: (read.pending ?? []).map(patch) }
+  );
+
+  // The delta carries the second row (now expired) and not the first: the first keeps its patch,
+  // the second is the frame's.
+  socket.receive({ ...deltaFrame, sub });
+  await settle();
+  expect(client.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+    pending: (afterBody.pending ?? []).map((row) =>
+      row.record_id === first.record_id ? patch(row) : row
+    ),
+  });
+
+  // A frame that carries the first row replaces its patch too.
+  socket.receive(listDeltaFrame(sub, "3", "pending", { upsert: [first] }));
+  await settle();
+  expect(client.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+    pending: afterBody.pending,
+  });
+});
+
+test("the projected read's queryFn sends no request", async () => {
+  const fetches = spyOn(globalThis, "fetch");
+  const { list, routeReads } = credentialTestList();
+  try {
+    const { socket, sub, read } = await held(list);
+    socket.receive({ ...snapshotFrame, sub });
+    await settle();
+
+    // Every way a page asks a read again answers from the view's body.
+    await read.refetch();
+    await client.invalidateQueries({ queryKey: list.readQuery.queryKey });
+    await client.refetchQueries({ queryKey: list.readQuery.queryKey });
+    const second = new QueryObserver(client, projectedReadQuery(list));
+    stops.push(second.subscribe(() => {}));
+    await settle();
+
+    expect(client.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+      pending: snapshotBody.pending,
+    });
+    expect(fetches).not.toHaveBeenCalled();
+    expect(routeReads(), "reads of the route the view replaces").toBe(0);
+    // Nor was the view subscribed again: one subscription answers every read.
+    expect(socket.subscribes()).toHaveLength(1);
+  } finally {
+    fetches.mockRestore();
+  }
+});

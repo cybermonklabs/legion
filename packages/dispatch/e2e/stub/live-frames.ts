@@ -37,10 +37,13 @@ function frame(name: string): Record<string, unknown> {
 
 /** The first frame the server sends for a subscription of each view kind, by that kind. A kind
  *  absent here is one this layer does not answer, and a page that asks for it gets silence - the
- *  same thing it gets from a server that has not answered yet. */
+ *  same thing it gets from a server that has not answered yet. A list view (`credential_requests`,
+ *  `inbox`) gets its kind's snapshot, so a stubbed page that holds one loads its rows. */
 const openingFrames: Record<string, string> = {
   agent: "agent",
+  credential_requests: "credential_requests_snapshot",
   events: "events_start",
+  inbox: "inbox_snapshot",
   timeline: "snapshot",
 };
 

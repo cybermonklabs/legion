@@ -595,16 +595,24 @@ export function isAgentListRefilling(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "ENVOY_REFILLING";
 }
 
-// The retry policy every query in the app shares: an auth outcome (401), a missing architecture
-// source, an unconfigured credential broker or delivery timeline, a stored document outside
-// Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
-// bound, or a GitHub read of a repository without the App installed is definitive or too costly to
-// send again at once; any other failure (dropped connection, a read past its deadline, 5xx, a
-// document holding content this build cannot read yet) is worth a couple of automatic attempts
-// before surfacing a Retry affordance to the user.
+// A credential that lacks the OAuth scope a route or a live view needs (403 OAUTH_SCOPE_REQUIRED):
+// the person scope of the Inbox's view and of the credential requests' view, say. The same
+// credential is refused the same way each time it asks.
+export function isScopeRequired(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 403 && error.code === "OAUTH_SCOPE_REQUIRED";
+}
+
+// The retry policy every query in the app shares: an auth outcome (401), a credential without the
+// scope it needs, a missing architecture source, an unconfigured credential broker or delivery
+// timeline, a stored document outside Proof's schema, a stored history that cannot load, a
+// reference closure or a search cut at its bound, or a GitHub read of a repository without the App
+// installed is definitive or too costly to send again at once; any other failure (dropped
+// connection, a read past its deadline, 5xx, a document holding content this build cannot read
+// yet) is worth a couple of automatic attempts before surfacing a Retry affordance to the user.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
+    !isScopeRequired(error) &&
     !isSourceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
     !isDeliveryNotConfigured(error) &&
