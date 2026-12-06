@@ -242,7 +242,10 @@ ephemeral-range check and no `start` reads it, and a new `stack.json` has none. 
 such a file with one warning per command, never one per sample, and scrapes `/metrics` on
 `ports.dispatch`. `LOADTEST_METRICS_PORT` and `DISPATCH_METRICS_ADDR` set nothing: `setup` and
 every command that starts a stack process warn of each one set, naming the variable and
-`ports.dispatch` and not its value, and nothing listens at it. Each of these warnings records
+`ports.dispatch` and not its value, and nothing listens at it. A `LOADTEST_DISPATCH_ENV` line that
+sets either still reaches Dispatch's environment: each start of Dispatch warns of it, naming the
+variable, the file and `ports.dispatch` and not the value, and says to remove that line from the
+file. Each of these warnings records
 `would_refuse=true`. `start` refuses a port that another process holds: it names the process
 when this PID namespace can see it, and says that it cannot see one when another Legion role of
 the pod, in its own PID namespace, holds the port.
@@ -3416,7 +3419,8 @@ build before the registry, or every scrape skipped) has one row of `-`. A `summa
 `loadgen` before the registry wrote holds `commit_order_lock`, the reading of its commit-order lock
 probe, which is gone with the lock it watched: `tables`, `curves` and `step-check` read the step
 and warn, naming the key and `advisory_locks`, with `would_refuse=true` and nothing of that
-reading, which no table shows.
+reading, which no table shows. The warning says to rerun the step against a Dispatch build with
+the registry.
 
 | Column | Unit | What it shows | Source |
 | --- | --- | --- | --- |

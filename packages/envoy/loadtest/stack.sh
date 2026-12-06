@@ -322,13 +322,18 @@ write_stack_json() {
   stack_set '.root = $root' --arg root "$ROOT"
 }
 
-# Keep the old key for readers from an earlier build. It is not an active port.
 warn_retired_metrics_port() {
   note "WARNING: $STACK records ports.metrics. Read ports.dispatch instead. Dispatch serves /metrics on its API port. The old key remains unused (field=ports.metrics replacement=ports.dispatch would_refuse=true)"
 }
 
+# warn_retired_metrics_variable NAME [FILE]: FILE is the LOADTEST_DISPATCH_ENV file that holds a
+# NAME line. No value is printed, since that file holds Dispatch's keys.
 warn_retired_metrics_variable() {
-  note "WARNING: $1 is retired. Unset it and use ports.dispatch for /metrics (variable=$1 replacement=ports.dispatch would_refuse=true)"
+  if [ -n "${2:-}" ]; then
+    note "WARNING: $2 holds a $1 line. $1 is retired. Remove that line from $2. Use ports.dispatch for /metrics (variable=$1 file=$2 replacement=ports.dispatch would_refuse=true)"
+  else
+    note "WARNING: $1 is retired. Unset it and use ports.dispatch for /metrics (variable=$1 replacement=ports.dispatch would_refuse=true)"
+  fi
 }
 
 warn_retired_metrics_variables() {
@@ -717,7 +722,7 @@ launch_dispatch() {
       case $line in '' | '#'*) continue ;; esac
       [ "${line%%=*}" != "$line" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV holds a line that is not NAME=value: $line"
       case ${line%%=*} in
-        DISPATCH_METRICS_ADDR | LOADTEST_METRICS_PORT) warn_retired_metrics_variable "${line%%=*}" ;;
+        DISPATCH_METRICS_ADDR | LOADTEST_METRICS_PORT) warn_retired_metrics_variable "${line%%=*}" "$LOADTEST_DISPATCH_ENV" ;;
       esac
       dispatch_env+=("$line")
     done <"$LOADTEST_DISPATCH_ENV"
@@ -842,6 +847,7 @@ install_btree_gin() {
 
 cmd_setup() {
   local commit=""
+  warn_retired_metrics_variables
   if [ -n "${LOADTEST_DISPATCH_COMMIT:-}" ]; then
     commit=$(resolve_commit "$LOADTEST_DISPATCH_COMMIT") || exit 1
   fi
@@ -1201,15 +1207,11 @@ esac
 case ${1:-} in
   start | seed | reset | restart-dispatch | replay-seed | replay-get | replay-prepare)
     [ ! -f "$STACK" ] || server_cpus_check "stack.sh $1"
+    warn_retired_metrics_variables
     ;;
 esac
 case ${1:-} in
   seed | reset | restart-dispatch | replay-seed | replay-prepare) gomaxprocs >/dev/null ;;
-esac
-# LOADTEST_METRICS_PORT and DISPATCH_METRICS_ADDR set nothing any more: setup, which read the first,
-# and each command that starts a stack process warn of each one set.
-case ${1:-} in
-  setup | start | seed | reset | restart-dispatch | replay-seed | replay-get | replay-prepare) warn_retired_metrics_variables ;;
 esac
 case ${1:-} in
   setup) cmd_setup ;;

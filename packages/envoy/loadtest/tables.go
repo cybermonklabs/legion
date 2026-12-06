@@ -93,7 +93,7 @@ func readStep(dir string) (stepData, error) {
 		return st, fmt.Errorf("step %s: summary.json: %w", dir, err)
 	}
 	if len(file.CommitOrderLock) > 0 {
-		slog.Warn("loadgen: commit_order_lock is retired. Read advisory_locks for per-lock waits and holds. Rerun the step to record them.",
+		slog.Warn("loadgen: commit_order_lock is retired. Read advisory_locks for per-lock waits and holds. To record them, rerun the step against a Dispatch build that has the advisory-lock registry. A step on an older Dispatch build, or without two working /metrics scrapes, records none.",
 			"file", path, "field", "commit_order_lock", "replacement", "advisory_locks", "would_refuse", true)
 	}
 	if st.sum.Config.Step != "" {
