@@ -22,8 +22,9 @@ import (
 // batch in the write phase.
 
 // ArtifactColumns is the canonical artifact column list ScanArtifact reads. role is read through
-// coalesce because model.Artifact carries it as "" when the document plays no role.
-const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at`
+// coalesce because model.Artifact carries it as "" when the document plays no role, and
+// model.Artifact.Retired as whether artifact_retirements holds a row for the document.
+const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
 
 // ScanArtifact reads ArtifactColumns; extra receives the columns a row carries after them. A
 // session-owned artifact's project is "".
@@ -31,10 +32,10 @@ func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	var artifact model.Artifact
 	var project *string
 	var createdBy []byte
-	targets := make([]any, 0, 12+len(extra))
+	targets := make([]any, 0, 13+len(extra))
 	targets = append(targets,
 		&artifact.ID, &artifact.IssueKey, &project, &artifact.SessionID, &artifact.RefKey, &artifact.Slug,
-		&artifact.Name, &artifact.Kind, &artifact.Primary, &artifact.Role, &createdBy, &artifact.CreatedAt,
+		&artifact.Name, &artifact.Kind, &artifact.Primary, &artifact.Role, &createdBy, &artifact.CreatedAt, &artifact.Retired,
 	)
 	targets = append(targets, extra...)
 	if err := row.Scan(targets...); err != nil {
@@ -324,10 +325,12 @@ func isVersionedSeed(ctx context.Context) bool {
 // none should); any ask block, with an id or without, which the reconciliation indexes, repairs
 // or flags (reconcileAskBlocks); and any check block carrying `ci_check`, which it holds to the
 // four rules (reconcileCICheckBlocks), though the seed's own refusal has held it to them already
-// (refuseCICheckBlocks). The rest of a settlement writes nothing for such a seed: the version is
-// the caller's, at the seed's head, so no content follows it (contentChangedSinceVersion); the
-// parse took out every anchor mark (asUploaded), so the sweep finds none (sweepUnrecordedMarks);
-// and a new document has no ask row, pending author or check result to reconcile.
+// (refuseCICheckBlocks). A check block carrying `ci_repo` carries `ci_check` too, or the seed
+// refuses it (refuseCICheckText), so this counts each check block a settlement holds to the rules
+// of `ci_repo`. The rest of a settlement writes nothing for such a seed: the version is the
+// caller's, at the seed's head, so no content follows it (contentChangedSinceVersion); the parse
+// took out every anchor mark (asUploaded), so the sweep finds none (sweepUnrecordedMarks); and a
+// new document has no ask row, pending author or check result to reconcile.
 func seedOwesSettlement(tree *pmdoc.Node) bool {
 	return pmdoc.BlockIDRepairCount(tree) > 0 || pmdoc.HoldsAskBlock(tree) ||
 		slices.ContainsFunc(checkBlockNodes(tree), func(node *pmdoc.Node) bool {

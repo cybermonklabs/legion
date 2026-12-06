@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -93,8 +95,13 @@ func (r *registeredInstance) get() string {
 // requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
 // the shutdown (endCIVerifyWatch).
+//
+// renames is the rename pairs the boot read. After its heads, each pass reads the CI-results runs
+// an event missed with a reader of CI-results runs (delivery.NewCIResults) built here on the
+// pass's own App client, which reads each project's default repository under those pairs; the
+// pass lists the runs under the same pairs, which it reads from that reader.
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
-	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch, renames refs.Renames) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -131,6 +138,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		Pace:         cireconcile.RequestPace,
 		PassTimeout:  interval,
 		Instance:     instance.get,
+		CIResults:    delivery.NewCIResults(database.Pool, github, renames),
 	}, nil
 }
 
@@ -184,11 +192,26 @@ func newCIVerifyWatch() *cistore.VerifyWatch {
 	return cistore.NewVerifyWatch(logging.New("ci-reconcile"))
 }
 
-// endCIVerifyWatch ends requests at the shutdown, before the NATS client closes, so the consumer
-// its watcher reads through is deleted while the connection still carries the delete, rather than
-// left for the server to delete once its interest is gone (cistore.VerifyWatch.End).
-func endCIVerifyWatch(requests *cistore.VerifyWatch) {
-	ctx, cancel := context.WithTimeout(context.Background(), ciVerifyWatchEnd)
+// endCIVerifyWatch waits for the watch's consumer delete before the publisher closes.
+// Bound the whole wait: even taking the watch's lock can wait behind a stalled publisher.
+// A boot exit has no shared exit deadline and keeps the 5 s cap.
+func endCIVerifyWatch(end func(context.Context), exitDeadline time.Time) {
+	now := time.Now()
+	if !exitDeadline.IsZero() && !now.Before(exitDeadline) {
+		slog.Warn("dispatch: CI verify watch end skipped at exit", "deadline", exitDeadline)
+		return
+	}
+	deadline := now.Add(ciVerifyWatchEnd)
+	if !exitDeadline.IsZero() && exitDeadline.Before(deadline) {
+		deadline = exitDeadline
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	requests.End(ctx)
+	_, answered, err := bus.Bounded(ctx, nil, func() (struct{}, error) {
+		end(ctx)
+		return struct{}{}, nil
+	})
+	if !answered {
+		slog.Warn("dispatch: CI verify watch end timed out at exit", "error", err)
+	}
 }

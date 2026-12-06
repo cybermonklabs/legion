@@ -102,6 +102,12 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     refs: ["dispatch://CORE-9/spec"],
   },
   { body: "(see dispatch://CORE-10).", refs: ["dispatch://CORE-10"] },
+  // Every stop a sentence puts after a reference is dropped: the question and exclamation
+  // marks, the semicolon and the colon as well as the full stop and the comma.
+  {
+    body: "Is it dispatch://CORE-1? Ask dispatch://CORE-2! See dispatch://CORE-3; then dispatch://CORE-4: done.",
+    refs: ["dispatch://CORE-1", "dispatch://CORE-2", "dispatch://CORE-3", "dispatch://CORE-4"],
+  },
   // An issue's address with nothing after its trailing slash is the issue, the sentence's stop
   // after the slash dropped as after any reference. Anything else after the slash that the
   // grammar does not name - a second slash, a word, an empty `artifact/` or `ask/` - names
@@ -128,8 +134,14 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "The conversation: dispatch://CORE-47/conversation, dispatch://CORE-48/log and https://dispatch.test/issues/CORE-54/conversation.",
     refs: ["dispatch://CORE-47", "dispatch://CORE-48", "dispatch://CORE-54"],
   },
+  // The Decisions tab reads the issue's decision nodes, so its address reads as the issue, as a
+  // reference and as the dashboard's page alike.
   {
-    body: "No tab: https://dispatch.test/issues/CORE-49/log, dispatch://CORE-49/plan/, dispatch://CORE-49/Plan, https://dispatch.test/issues/CORE-49/plan/ and dispatch://CORE-49/decisions.",
+    body: "The decisions: dispatch://CORE-55/decisions and https://dispatch.test/issues/CORE-56/decisions.",
+    refs: ["dispatch://CORE-55", "dispatch://CORE-56"],
+  },
+  {
+    body: "No tab: https://dispatch.test/issues/CORE-49/log, dispatch://CORE-49/plan/, dispatch://CORE-49/Plan and https://dispatch.test/issues/CORE-49/plan/.",
     refs: [],
   },
   // A document's page at `artifact/<slug>` is its page at `artifacts/<slug>`, which the issue
@@ -207,6 +219,10 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
   },
   {
     body: "A slug is all of its segment and a version has no leading zero: dispatch://CORE-1/artifact/notes-md!x, dispatch://CORE/artifact/Notes-md, https://dispatch.test/issues/CORE-1/artifacts/notes_md and dispatch://CORE-1/artifact/notes-md@v03",
+    refs: [],
+  },
+  {
+    body: "A slug neither ends in a hyphen nor doubles one: dispatch://CORE-1/artifact/notes-md- and dispatch://CORE-1/artifact/notes--md",
     refs: [],
   },
   {
@@ -306,6 +322,10 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "![shot.png](dispatch://LEGION-1/artifact/shot-png@v1)",
     refs: ["dispatch://LEGION-1/artifact/shot-png@v1"],
   },
+  {
+    body: "![a.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab) ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1)",
+    refs: ["dispatch://LEGION-1/artifact/shot-png@v1"],
+  },
   // A link's or a picture's address ends at the link's own `)`, the first that no `(` in the
   // address opened, as CommonMark reads it: a word typed straight after the link is the link's
   // next word, as every renderer draws it, and never more of its address. So a mention followed
@@ -319,6 +339,10 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
   },
   { body: "[w](dispatch://agent/a(b)c)tail", refs: ["dispatch://agent/a(b)c"] },
   { body: "(see dispatch://CORE-1)", refs: ["dispatch://CORE-1"] },
+  // A `)` that a `(` in the reference opened is the reference's own; the unbalanced one after
+  // it is dropped. A block id is written encoded, so the reference the row names ends in no `)`
+  // for a reader of the row to cut.
+  { body: "(see dispatch://CORE-1/spec#b-a(b)).", refs: ["dispatch://CORE-1/spec#b-a%28b%29"] },
   { body: "dispatch://CORE-1)word", refs: [] },
   {
     body: "see dispatch://CORE-1/spec#b-d%C3%A9cision%3A1.",
@@ -547,6 +571,11 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
   { body: "dispatch://CORE-1/spec#b-ship-it@v01", refs: [] },
   { body: "dispatch://CORE-1/spec#b-ship-it@vx", refs: [] },
   { body: "dispatch://CORE-1/spec#b-a@b", refs: [] },
+  // A version is `@v` and digits to the end of the reference, a document's and a block's alike.
+  {
+    body: "No version: dispatch://CORE-1/artifact/notes-md@2, dispatch://CORE-1/artifact/notes-md@v2x and dispatch://CORE-1/spec#b-ship-it@v2x",
+    refs: [],
+  },
   { body: "dispatch://CORE-1/spec#b-it%40v2", refs: ["dispatch://CORE-1/spec#b-it%40v2"] },
   {
     body: "https://dispatch.test/issues/CORE-1/artifacts/notes-md?v=2#b-ship-it",

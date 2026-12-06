@@ -1,0 +1,362 @@
+# copy: src/dispatch-marks.ts
+# source: sjawhar/proof-sdk:src/dispatch-marks.ts
+# revision: 24a5fc94915cda5704897c497af6312c140db40d
+--- a/src/dispatch-marks.ts
++++ b/src/dispatch-marks.ts
+@@ -16,17 +16,19 @@
+  * direct transaction and rendered via its own toDOM/CSS.
+  */
+ 
+-import { $markSchema, $markAttr, $remark } from "@milkdown/kit/utils";
+ import type {
+   Attrs,
++  MarkType,
+   Mark as ProseMirrorMark,
+   Node as ProseMirrorNode,
+ } from "@milkdown/kit/prose/model";
+ import type { EditorView } from "@milkdown/kit/prose/view";
++import type { ParserState } from "@milkdown/kit/transformer";
++import { $markAttr, $markSchema } from "@milkdown/kit/utils";
++import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
+ 
+-import { generateMarkId } from "./formats/marks.js";
+-import { proofMarkHandler } from "./formats/remark-proof-marks.js";
+-import type { MarkRange } from "./editor/plugins/marks";
++import { generateMarkId } from "proof-sdk-upstream/src/formats/marks";
++import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
+ 
+ // ============================================================================
+ // Public action-hook types (the CreateProofEditorOptions.onMarkAction contract)
+@@ -35,8 +37,41 @@ import type { MarkRange } from "./editor/plugins/marks";
+ export type SelectionBarActionKind = "comment" | "ask" | "suggest";
+ export type PopoverActionKind = "reply" | "resolve" | "unresolve" | "accept" | "reject" | "delete";
+ 
++/** Where a record mark was written, in a form that outlives this editor: the id of the textblock
++ *  that held it, the text the editor read on each side of the selected words at the moment they
++ *  were selected, and how many readings of those words that block held then. With the quote the
++ *  composer carries beside it, that is the ordinary three-part text-quote selector, and a reading
++ *  of those words is the reader's own only where the words and their surroundings both match. A
++ *  remote change arrives as a rebuilt document and a reconnect rebuilds the editor, so nothing the
++ *  editor keeps survives either; a host that keeps this beside the quote can have the mark written
++ *  again over the passage its reader selected rather than another reading of the same words
++ *  (`remarkRecordMark`). */
++export interface RecordMarkPlacement {
++  /** Null for a textblock that carries no id, which leaves a re-anchor the whole document. */
++  readonly blockId: string | null;
++  readonly prefix: string;
++  /** How many readings of the quote the block held when the reader selected one of them. */
++  readonly readings: number;
++  readonly suffix: string;
++}
++
++// `quote-comment` is the selection bar's Comment on a view that takes comments alone
++// (`CreateProofEditorOptions.access` `'comment'`): it writes no mark, so it carries none, and it
++// names the selection by its range alone, for the host to read the quote from it.
+ export type MarkAction =
+-  | { kind: SelectionBarActionKind; markId: string; quote: string; from: number; to: number }
++  | {
++      kind: SelectionBarActionKind;
++      markId: string;
++      quote: string;
++      from: number;
++      to: number;
++      /** Null where there is none to keep: a selection no one textblock's text reads as the
++       *  quote, every selection across a block break among them, which leaves a later re-mark
++       *  the quote alone to go by - matched against the document read as one text across its
++       *  blocks, the way the bar read the quote out of it (`remarkRecordMark`). */
++      placement: RecordMarkPlacement | null;
++    }
++  | { kind: "quote-comment"; from: number; to: number }
+   | { kind: "reply"; markId: string; text: string }
+   | { kind: Exclude<PopoverActionKind, "reply">; markId: string };
+ 
+@@ -60,12 +95,67 @@ type DispatchMarkNode = {
+ 
+ export const dispatchAskAttr = $markAttr("dispatchAsk", () => ({}));
+ 
++/** The asks the markdown parser has open on one parser state: the attrs of those no equal ask
++ *  around them holds, outermost first (`distinct`: a mark set keeps one of two equal marks, so
++ *  these are the ask marks the open asks give, and it is empty when no ask is open); how many of
++ *  each id and author are open; whether the ask marks the state holds are still those of every
++ *  open ask (`intact`), which a node closing ends, since `closeNode` resets the state's open marks
++ *  to none (@milkdown/transformer's `#closeNodeAndPush`); and whether the state owes the marks of
++ *  every open ask (`owed`): an ask ended after a node closed inside it, so the ask marks are to be
++ *  those of the asks around it, and the state holds none of them yet. */
++interface OpenAsks {
++  readonly distinct: Attrs[];
++  readonly counts: Map<string, number>;
++  intact: boolean;
++  owed: boolean;
++}
++
++const openAskSpans = new WeakMap<ParserState, OpenAsks>();
++
++/**
++ * `state`'s open asks, made the first time an ask's runner is handed it, with three of its methods
++ * wrapped; ParserState holds each as a property of its own, so a wrapper replaces it on that one
++ * state. A node that closes marks the asks no longer intact and clears what they owe, since it
++ * drops every open mark, the owed ones with them. `addText` and `addNode` are the two that put the
++ * open marks on a node, so each first opens what the asks owe, outermost first, as the earlier
++ * runner opened them at the owing ask's end: a mark owed is opened only where a node then holds
++ * it. An inline leaf (an image, a piece of HTML, a hard break) holds none in any document this
++ * engine returns (`withoutLeafMarks`, which every import seam applies), so adding one leaves the
++ * debt for the node after it.
++ */
++function openAsksOf(state: ParserState, markType: MarkType): OpenAsks {
++  const known = openAskSpans.get(state);
++  if (known !== undefined) return known;
++  const asks: OpenAsks = { distinct: [], counts: new Map(), intact: true, owed: false };
++  const { addNode, addText, closeNode, openMark } = state;
++  const pay = () => {
++    asks.owed = false;
++    for (const ask of asks.distinct) openMark(markType, ask);
++  };
++  state.closeNode = () => {
++    asks.intact = false;
++    asks.owed = false;
++    return closeNode();
++  };
++  state.addText = (text) => {
++    if (asks.owed) pay();
++    return addText(text);
++  };
++  state.addNode = (nodeType, attrs, content) => {
++    if (asks.owed && !(nodeType.isInline && nodeType.isLeaf)) pay();
++    return addNode(nodeType, attrs, content);
++  };
++  openAskSpans.set(state, asks);
++  return asks;
++}
++
+ export const dispatchAskSchema = $markSchema("dispatchAsk", (ctx) => ({
+   attrs: {
+     id: { default: null },
+     by: { default: "unknown" },
+   },
+   inclusive: false,
++  excludes: "",
+   spanning: true,
+   parseDOM: [
+     {
+@@ -90,12 +180,50 @@ export const dispatchAskSchema = $markSchema("dispatchAsk", (ctx) => ({
+     runner: (state, node, markType) => {
+       const n = node as DispatchMarkNode;
+       const attrs = n.attrs || {};
+-      state.openMark(markType, {
+-        id: attrs.id ?? null,
+-        by: attrs.by ?? "unknown",
+-      });
+-      state.next((n.children as never[]) || []);
+-      state.closeMark(markType);
++      const askAttrs = { id: attrs.id ?? null, by: attrs.by ?? "unknown" };
++      // Two readers' asks may cover the same text, so their spans nest. Once an ask's content is
++      // read, the open ask marks are those of the asks around it, in their order, whatever closed
++      // inside it, as the earlier runner gave them: it closed every ask mark there and opened
++      // each enclosing ask again, about D²/2 marks for an ask D deep. The marks are still the
++      // enclosing asks' and this ask's unless a node closed inside the ask, so the ask closes its
++      // own mark alone: closeMark calls `removeFromSet` on what it is handed
++      // (@milkdown/transformer's ParserState), and a mark's `removeFromSet` removes that mark and
++      // no other. An ask the same as one around it (its id and its author) adds no mark, since
++      // the set keeps one of two equal marks, so it closes none there. A node that closed inside
++      // the ask dropped every open mark, the enclosing asks' with them, and the state then owes
++      // them: `openAsksOf`'s `addText` and `addNode` open them before the next node that holds
++      // marks, so a mark is opened again only where the document holds it. While they are owed,
++      // the state holds no ask mark, and an ask opening adds its own to what is owed.
++      const asks = openAsksOf(state, markType);
++      // No ask open: no ask mark is either, whatever closed since the last one, and none is owed.
++      if (asks.distinct.length === 0) {
++        asks.intact = true;
++        asks.owed = false;
++      }
++      const key = JSON.stringify([askAttrs.id, askAttrs.by]);
++      const around = asks.counts.get(key) ?? 0;
++      if (!asks.owed) state.openMark(markType, askAttrs);
++      if (around === 0) asks.distinct.push(askAttrs);
++      asks.counts.set(key, around + 1);
++      try {
++        state.next((n.children as never[]) || []);
++      } finally {
++        if (around === 0) {
++          asks.distinct.pop();
++          asks.counts.delete(key);
++        } else {
++          asks.counts.set(key, around);
++        }
++        if (!asks.intact) {
++          // The state holds no ask mark of an ask around this one, only those of asks that opened
++          // since the node closed: close those, and owe the rest.
++          state.closeMark(markType);
++          asks.owed = true;
++          asks.intact = true;
++        } else if (around === 0 && !asks.owed) {
++          state.closeMark(markType.create(askAttrs) as unknown as typeof markType);
++        }
++      }
+     },
+   },
+   toMarkdown: {
+@@ -271,13 +399,26 @@ function parseDispatchSpanToken(value: string): DispatchSpanToken | null {
+   };
+ }
+ 
++/** Writes `kept` over `children`, each once, in place, so the list stays the one its parent
++ *  holds. */
++function writeBack(children: MdastNode[], kept: readonly MdastNode[]): void {
++  for (let i = 0; i < kept.length; i++) children[i] = kept[i];
++  children.length = kept.length;
++}
++
++/**
++ * Moves each child that stands between an open `<span data-dispatch>` and its close into the span
++ * it stands in. Each child is read once and the children are written back once: a splice per
++ * moved child would shift every later child each time, about the square of the children for a
++ * paragraph of asks.
++ */
+ function normalizeSplitDispatchSpans(parent: MdastParent): void {
+   const { children } = parent;
++  const kept: MdastNode[] = [];
+   const stack: (MdastNode & DispatchMarkNode)[] = [];
+-  let i = 0;
+ 
+-  while (i < children.length) {
+-    const child = children[i];
++  for (const child of children) {
++    const current = stack[stack.length - 1];
+     if (child.type === "html" && typeof child.value === "string") {
+       const token = parseDispatchSpanToken(child.value);
+       if (token?.type === "open") {
+@@ -287,53 +428,48 @@ function normalizeSplitDispatchSpans(parent: MdastParent): void {
+           attrs: token.attrs,
+           children: [],
+         };
+-
+-        const current = stack[stack.length - 1];
+         if (current) {
+           current.children = current.children ?? [];
+           current.children.push(node);
+-          children.splice(i, 1);
+         } else {
+-          children.splice(i, 1, node);
+-          i += 1;
++          kept.push(node);
+         }
+-
+         stack.push(node);
+         continue;
+       }
+ 
+-      if (token?.type === "close") {
+-        if (stack.length > 0) {
+-          stack.pop();
+-          children.splice(i, 1);
+-          continue;
+-        }
++      if (token?.type === "close" && current) {
++        stack.pop();
++        continue;
+       }
+     }
+ 
+-    if (stack.length > 0) {
+-      const current = stack[stack.length - 1];
++    if (current) {
+       current.children = current.children ?? [];
+       current.children.push(child);
+-      children.splice(i, 1);
+       continue;
+     }
+-    i += 1;
++    kept.push(child);
+   }
++  writeBack(children, kept);
+ }
+ 
++/** Reads every `<span data-dispatch>` of `node`'s subtree into a `dispatchMark`. A block of HTML
++ *  that holds a whole span is put in place by the nodes it reads as, the children written back
++ *  once where one does, rather than a splice that shifts every later child. */
+ function visit(node: MdastNode): void {
+   if (!node.children) return;
+   normalizeSplitDispatchSpans(node as MdastParent);
+   const children = node.children;
++  let rebuilt: MdastNode[] | undefined;
+ 
+   for (let i = 0; i < children.length; i++) {
+     const child = children[i];
+     if (child.type === "html" && typeof child.value === "string" && isDispatchHtml(child.value)) {
+       const parsed = parseDispatchHtml(child.value);
+       if (parsed) {
+-        children.splice(i, 1, ...parsed);
+-        i += parsed.length - 1;
++        rebuilt ??= children.slice(0, i);
++        for (const read of parsed) rebuilt.push(read);
+         continue;
+       }
+     }
+@@ -341,7 +477,9 @@ function visit(node: MdastNode): void {
+     if (child.children) {
+       visit(child);
+     }
++    rebuilt?.push(child);
+   }
++  if (rebuilt) writeBack(children, rebuilt);
+ }
+ 
+ /** Raw remark transformer factory — use directly in a `unified()` pipeline (headless). */
+@@ -351,12 +489,6 @@ export function remarkDispatchMarks() {
+   };
+ }
+ 
+-/** Milkdown-wrapped remark plugin — use in `.use()` alongside `remarkProofMarksPlugin` (browser). */
+-export const remarkDispatchMarksPlugin = $remark(
+-  "remarkDispatchMarks",
+-  () => () => remarkDispatchMarks()
+-);
+-
+ function escapeAttr(value: string): string {
+   return value
+     .replace(/&/g, "&amp;")
+@@ -474,13 +606,17 @@ export function createAskMark(
+   return { id, from: range.from, to: range.to };
+ }
+ 
+-function collectAskMarkRanges(doc: ProseMirrorNode, markId: string): MarkRange[] {
+-  const ranges: MarkRange[] = [];
++interface AskMarkSpan extends MarkRange {
++  mark: ProseMirrorMark;
++}
++
++function collectAskMarkRanges(doc: ProseMirrorNode, markId: string): AskMarkSpan[] {
++  const ranges: AskMarkSpan[] = [];
+   doc.descendants((node, pos) => {
+     if (!node.isText) return true;
+     for (const mark of node.marks as ProseMirrorMark[]) {
+       if (mark.type.name === "dispatchAsk" && mark.attrs.id === markId) {
+-        ranges.push({ from: pos, to: pos + node.nodeSize });
++        ranges.push({ from: pos, to: pos + node.nodeSize, mark });
+       }
+     }
+     return true;
+@@ -495,18 +631,16 @@ export function findAskMarkRange(doc: ProseMirrorNode, markId: string): MarkRang
+   return { from: ranges[0].from, to: ranges[ranges.length - 1].to };
+ }
+ 
+-/** Removes every span of a dispatchAsk mark id. Returns false if none were found. */
++/** Removes every span of a dispatchAsk mark id, and only that mark: another ask may cover the same
++ *  text (the schema's `excludes: ''`), which a removal by type would take with it. Returns false if
++ *  none were found. */
+ export function removeAskMark(view: EditorView, markId: string): boolean {
+   const { state } = view;
+-  const markType = state.schema.marks.dispatchAsk;
+-  if (!markType) return false;
+-
+   const ranges = collectAskMarkRanges(state.doc, markId);
+   if (ranges.length === 0) return false;
+-
+   let tr = state.tr;
+-  for (const range of ranges.slice().reverse()) {
+-    tr = tr.removeMark(range.from, range.to, markType);
++  for (const { from, to, mark } of ranges) {
++    tr = tr.removeMark(from, to, mark);
+   }
+   view.dispatch(tr);
+   return true;

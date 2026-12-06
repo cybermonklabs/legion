@@ -28,6 +28,7 @@ import {
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   ISSUE_STATUSES,
+  MAX_COMMENT_MENTIONS,
   PATH_KEEPS_BYTES,
   PROJECT_KEY_PATTERN,
   SEARCH_KINDS,
@@ -418,9 +419,6 @@ const commentOwner = documentOwnerValidation(true);
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
 
-/** The most mentions one comment carries, and the refusal of one more, both as Dispatch states
- *  them (`validateCommentMentions` in packages/envoy/internal/dispatch/api/comment_create.go). */
-const MAX_COMMENT_MENTIONS = 10;
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
 /** The two forms of a mention's target and the refusal of any other, as Dispatch reads them
@@ -802,13 +800,13 @@ function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string)
 export const DISPATCH_ITEM_BLOCKS = 32768;
 
 /** What a tool that writes a body says about the two bounds the server holds it to and about the
- *  decision block it refuses in one, written once so every such tool says it the same way. */
+ *  ask block it refuses in one, written once so every such tool says it the same way. */
 const BODY_BLOCK_RULE =
   `Each block (a paragraph, list, quote, table or code block) holds at most ${DISPATCH_BLOCK_UNITS} ` +
   `characters and a body at most ${DISPATCH_ITEM_BLOCKS} blocks; Dispatch refuses a longer one and ` +
-  "names it, and `dispatch limits` prints the bounds. A body holding a decision block (`:::ask`) " +
+  "names it, and `dispatch limits` prints the bounds. A body holding an ask block (`:::ask`) " +
   "is refused however short it is, since nobody can answer a question put in a comment or a " +
-  "message: ask the question in the issue's own document, as a decision block there, or open an " +
+  "message: ask the question in the issue's own document, as an ask block there, or open an " +
   "ask with `dispatch ask`.";
 
 /** How dispatch_resolve_comment, dispatch_edit_comment, dispatch_delete_comment,
@@ -1087,8 +1085,9 @@ function resultProblem(value: unknown): string | undefined {
 
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
-  "issue's Verification document. With project, it prints the results that CI jobs stored for " +
-  "checks of the spec files at commit.";
+  "issue's Verification document. With project, it prints the results that CI jobs and " +
+  "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or " +
+  "with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
 
 /** The refusal of the first rule a `dispatch_results` call breaks, or undefined when it keeps
  *  them: one owner, and each form's own arguments alone. */
@@ -1100,14 +1099,17 @@ function resultsProblem(value: unknown): string | undefined {
   if (input["project"] !== undefined) {
     const issueOnly = ["at", "brief", "as_of"].filter((field) => input[field] !== undefined);
     if (issueOnly.length > 0) {
-      return `With project, the read takes commit, check and json alone, and this call also carries ${issueOnly.join(", ")}.`;
+      return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (input["commit"] === undefined) {
-      return "With project, the read needs commit, the 40-character lowercase hex commit whose results it prints.";
+      return "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints.";
+    }
+    if (input["reads"] === true && input["check"] !== undefined) {
+      return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
     }
     return undefined;
   }
-  const projectOnly = ["commit", "check"].filter((field) => input[field] !== undefined);
+  const projectOnly = ["commit", "check", "reads"].filter((field) => input[field] !== undefined);
   return projectOnly.length === 0
     ? undefined
     : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
@@ -1619,7 +1621,7 @@ export const dispatchToolSpecs = [
       "live in. Ask for a decision only when two or more choices are real. Where only one is " +
       "real, make it, and tell the person what you did and why. A question about the design an " +
       "issue's document records is not this tool: write " +
-      "it into that document as a decision block (dispatch doc-edit inserting an ask block at the " +
+      "it into that document as an ask block (dispatch doc-edit inserting an ask block at the " +
       "end of the section it concerns), at every phase, approved spec or not; the block reaches " +
       "the Inbox and its answer lands next to its context. Never give an ask an Approve option: a " +
       "document is approved through dispatch request-approval. Do not use this tool for a status " +
@@ -2044,6 +2046,8 @@ export const dispatchToolSpecs = [
       "the document's margin mark holds no text, each mention delivery still waiting is failed, " +
       "and search stops matching it. A suggestion of it still waiting is rejected out of the " +
       "document before the body goes, so the text an insert suggestion put there goes with it. " +
+      "A retired document takes no new text, so there the suggestion and the margin mark stay " +
+      "as its frozen text holds them, and the delete writes no version of it. " +
       "Every block of it loses the text each revision recorded, so a reference pinned to a block " +
       "of the comment reads none either. A Dispatch of this release keeps the body: " +
       "dispatch read --ref dispatch://KEY/comment/<id> --history then marks the comment deleted " +
@@ -2063,7 +2067,8 @@ export const dispatchToolSpecs = [
     description:
       "Post a note humans must read now: a reply to a human's message or a deliverable that landed. A to-do only a human can " +
       "complete is an ask (dispatch ask), so it reaches their inbox. Never progress or status updates - Dispatch is a high-signal " +
-      "record, not a log. Not a design decision (write it as a decision block in the document) or document feedback (dispatch comment). " +
+      "record, not a log. Not a design question (write it as an ask block in the document), a design decision you made (write it as a " +
+      "`decision` block in the spec's `## Decisions` part), or document feedback (dispatch comment). " +
       "To answer a human's direct message to this session - one sent from the Agents page, which names no issue - pass that message's bare id as " +
       "in_reply_to and no issue; the reply lands in that conversation. Another call with the same in_reply_to and new text posts a follow-up, " +
       "threaded under this session's first reply; the same text again posts nothing. dispatch read --message <id> reads " +
@@ -2207,8 +2212,9 @@ export const dispatchToolSpecs = [
       "Do not use it for review feedback or for reading; use dispatch comment, dispatch suggest, or dispatch doc-read instead. " +
       "For replace, delete, and quote anchors, find text as rendered: inline Markdown (**bold**, `code`) is tolerated and must be balanced; a leading '# ' matches a heading at any level whose whole text is the rest. A find that opens with a list marker ('- ', '5. ', with an optional '[ ] ' or '[x] ' after it) and matches no text as written selects an item of that kind of list whose text starts with the rest, its number not matched and a box matching only a task item in that state. A find or quote anchor stays inside one block, and in a table inside one cell: ' | ' is the boundary markdown writes between two cells, not text a cell holds, so a quote that runs across cells is refused, naming the cells; change several cells with one operation per cell in the same batch, and anchor on one cell's text. replace parses with as markdown, as insert parses its markdown: a with that parses to one paragraph is the new text of the matched span, and one that parses to blocks ('---' over a paragraph, a list, a table, two paragraphs) writes those blocks where the match sits, so a marker of a different kind from the block's own opens the block it names ('4. Design' is an ordered list, which a heading cannot hold) unless you escape it ('4\\. Design'). A with that opens with a marker of the same kind as the matched block's own would write it twice and is INVALID_OP - including prose that merely looks like one ('1999. was a year' into an ordered item), which you write as text by escaping it ('1999\\. was a year'). The exceptions are an item a find's list marker selected (it matched no text as written): replace(find=\"5. Old\", with=\"5. New\") gives the item the text 'New' under its own number, and a with that is the marker alone is INVALID_OP; and a heading rename whose find carried a heading marker: replace(find=\"## Old\", with=\"## New\") gives '## New', where a different level applies only when find named the heading's actual level (find \"## Old\" with \"### New\" makes it an h3), since '# ' selects a heading without naming its level. A task item (`- [ ]` / `- [x]`) is ticked the same way: when find matches from the start of the item's text and with opens with '[x] ' or '[ ] ', the opening sets the item's box and the rest is its new text (replace(find=\"Write it\", with=\"[x] Write it\") ticks it); the same opening over a plain list item or a paragraph stays literal text. Any non-empty with that renders to no text - whitespace alone - is INVALID_OP rather than a silent deletion; pass an empty with to delete the matched text on purpose - a list item, quote, typed block or footnote definition left holding only the emptied paragraph keeps it. " +
       "The blocks a with writes are refused, with the document unchanged, where the block holding the match cannot hold them: a heading and any cell of a table, which hold one line of text, and a typed block whose content rule they break - write that block's new text alone, and insert the blocks beside it. A hard break in with is INVALID_OP when the matched text is in a heading or a table cell, which are written on one line. In a table cell, with is the cell's text: write a | in it bare, in code too, since code whose text has an odd run of backslashes right before a | cannot be stored in a cell and is INVALID_OP, naming the cell. " +
-      "A delete whose find is a block's entire text removes the block (a list emptied of its items goes too); delete with block removes any block by id, and move with block relocates one. A delete or retype that would take an ask block out of the document while its ask is open is refused, with nothing sent. delete_row and delete_column take a table block and a zero-based index, preserving the table block id and refusing to remove cells with open asks or unresolved comments. " +
+      "A delete whose find is a block's entire text removes the block (a list emptied of its items goes too); delete with block removes any block by id, and move with block relocates one. A delete or retype that would take an ask block out of the document while its ask is open is refused, with nothing sent; an answered ask block stays in its document (only a resolved one may be removed, and an agent's removal or retype of an answered one is refused 409 ANSWERED_ASK_KEPT). delete_row and delete_column take a table block and a zero-based index, preserving the table block id and refusing to remove cells with open asks or unresolved comments. " +
       'Insert and move anchors also accept "start", "end", "heading:<exact heading text>", and "block:<id>"; dispatch doc-read --blocks lists every block\'s id, type, opening words and token, and each table\'s rows and cells with the indexes delete_row and delete_column take (GET /api/v1/artifacts/{artifact UUID}/blocks serves the same list). ' +
+      'An insert writes inside a block instead with into, "block:<id>", after that block\'s last child: that is how a reading goes into a decision or an answered ask. ' +
       "Optionally require the state just read: precondition selects exactly one of a document token from dispatch doc-read, or block {id, token} values from dispatch doc-read --blocks. A block guard must include every block the batch changes; Dispatch resolves quote targets and rejects an uncovered batch rather than applying it. Use a document token for insert or move, which depend on document order. Prefer block tokens when the covered content blocks are independent sections. Tokens include inline marks, so a fresh human comment also makes a stale edit fail. PRECONDITION_FAILED means re-read. " +
       `${WRITE_REFUSAL_RETRY} ` +
       `${CI_CHECK_RULE} ` +
@@ -2216,7 +2222,7 @@ export const dispatchToolSpecs = [
       "A batch that leaves the document exactly as it was mints no version, named or not, and the result says nothing changed and names each operation that did nothing. " +
       "A change a browser removes while the edit is in flight is never reported as applied: EDIT_LOST_TO_CONCURRENT_CHANGE means the write was refused and nothing was written, so re-read the document and decide again, as with PRECONDITION_FAILED; lost_ops on a successful result names operations whose text the live document no longer has, because the deletion landed after the version was written. " +
       "Several paragraphs, or a list, go in one replace, since with writes the blocks its markdown names; blocks beside a block go in one insert, since two inserts at one anchor come out reversed. The result prints the markdown of each block the edit wrote, so read that rather than the document again. " +
-      "Each decision block the edit adds gets the related-item check dispatch ask gets, waiting at most five seconds for all of them together: the result prints, after its first line, `Decision block <id>:` and what that check found, that it found nothing, or that it was not made and why. " +
+      "Each ask block the edit adds gets the related-item check dispatch ask gets, waiting at most five seconds for all of them together: the result prints, after its first line, `Ask block <id>:` and what that check found, that it found nothing, or that it was not made and why. " +
       "A block id written as {#id} longer than 256 bytes is stored, but its block is no graph node, so no reference reaches it. " +
       `The spec holds requirements, design, and decisions - never progress, status, or timestamps. Work still to do is a task in the issue's plan, an issue, or an ask, never a separate document that lists it. ${OWNER_REFERENCE} ${SPEC_WRITING_POINTER}`,
     arguments: (z) => ({
@@ -2271,6 +2277,12 @@ export const dispatchToolSpecs = [
                   'Insert or move before this anchor: a quote of the neighbouring block\'s text, or one of "start", "end", "heading:<exact heading text>", "block:<id>".'
                 )
                 .optional(),
+              into: z
+                .string()
+                .describe(
+                  'Insert inside this block, after its last child: "block:<id>" is the one form it takes. The markdown is read as that block\'s content, so it may hold what only that block holds, such as a reading closing a decision or an answered ask: {"op":"insert","into":"block:a1","markdown":":::reading{#r1}\\nThe agent reads the answer as REST for every service.\\n:::"}. An insert names exactly one of after, before and into. A Dispatch server older than into ignores it and refuses that insert with INVALID_OP naming after or before, writing nothing.'
+                )
+                .optional(),
               block: z
                 .string()
                 .describe(
@@ -2308,6 +2320,7 @@ export const dispatchToolSpecs = [
       "Do not use it for issue status, asks, or events; " +
       "use dispatch read instead. Supply ref, issue, or project plus artifact; issue plus an omitted artifact reads the primary document. " +
       "A live read returns its document token for an optional dispatch doc-edit precondition. With blocks it lists the live document's blocks instead of its markdown, in document order: each block's id, type, token, anchored comments and asks, and opening words, a typed block's serves and needs under it, and under a table each row by the index delete_row takes and each cell by its row and the column delete_column takes; block ids, block tokens and those indexes are what dispatch doc-edit takes. " +
+      "A live read's markdown holds no ask block's state or answer, so it uploads back unchanged; beside its document token it prints one `Answered <block id> by <answerer> at <time>: <answer>` line per answered ask block (with the options chosen) and one `Resolved <block id>` line per resolved ask block, each block id JSON-quoted, read from the server's asks. The approval line's content sha256 names the approved version's stored bytes, which differ from a live read's text where they still hold ask attributes; a version read prints those stored bytes and no Answered or Resolved line. " +
       "After the markdown it prints every open thread anchored on the document in full: an open ask with its id and question and each reply's author, time and text, and a comment thread with its root's id, author, time, quote and text and each reply's author, time and text, in order; a resolved thread, and an ask that is answered or resolved, is not printed. " +
       "A picture (an uploaded PNG, JPEG, GIF or WebP of at most 3,750,000 bytes, 5 MB once base64-encoded) comes back as an image you see, with its name, type, size and version, every time you ask, including one a read already showed this session; " +
       "any other file that is not UTF-8 text is described, with the route that serves its bytes. " +
@@ -2405,20 +2418,27 @@ export const dispatchToolSpecs = [
       "nothing, and a different one is refused, since it would rewrite the card the human is " +
       "reading. Approve and Request changes each close the request, so the next call opens a new " +
       "one. Call it once per revision, when the revision is complete, never after each edit. An " +
-      "approval goes stale when the document changes outside its decision blocks after it, until " +
+      "approval goes stale when the document changes outside its ask blocks after it, until " +
       "a later version's text is exactly the approved version's again, as when an accidental " +
-      "edit is undone exactly, and no decision block in it was decided since: that version " +
+      "edit is undone exactly, and no ask block in it was decided since: that version " +
       "carries the approval and the document reads approved at it, so nothing is requested for " +
       "it. When the document does not read approved, request approval again once that revision " +
       "is complete and " +
       HUMAN_AGREED_TO_DOCUMENT +
       ", with a one-sentence summary naming what changed since the earlier approval: the card " +
       "names that approval (version, date, reviewer) and its Show diff control carries the detail. " +
-      "A human's own answer to a decision block carries the approval to the version it writes when " +
-      "that answer is the whole change since the approved version, so nothing is requested for " +
-      "it. A new version of a Legion root spec closes its armed design gate until a human " +
-      "approves it; a carried approval reopens it too. " +
-      "Refused, with nothing sent, while the document holds an open decision block, even when a " +
+      "A human's answer, resolve, decline, close or reopen of an ask writes one version. When " +
+      "the answer, resolve, decline, close or reopen is that version's whole change, the version " +
+      "changes only the server-owned attributes of the ask's block: its state, and who answered " +
+      "and when. An approval carries across the version an answer, a resolve or a decline writes, " +
+      "and the request keeps whoever held its turn. The version carries an approval only when the " +
+      "person's answer, resolve or decline is its whole change. If text that a person was editing " +
+      "in the browser is settled into the same version, the approval does not carry, and the " +
+      "request goes back to its agent. A close's version carries none, so the " +
+      "approval reads stale until the reopen's version carries it. A new " +
+      "version of a Legion root spec closes its armed design gate until a human approves it; a " +
+      "carried approval reopens it too. " +
+      "Refused, with nothing sent, while the document holds an open ask block, even when a " +
       "human asked for approval: the refusal names each block; ask the human to answer or waive " +
       "it first. " +
       "Refused 409 PLAN_APPROVED_BY_REVIEW on an issue's plan, which its plan review approves " +
@@ -2534,6 +2554,7 @@ export const dispatchToolSpecs = [
       role: "implementer",
       verdict: "pass",
       commit: "1111111111111111111111111111111111111111",
+      negative_control: "Removed the guard and the test failed.",
     },
     description:
       "Record one result of one check of an issue's Verification document, or retract a result " +
@@ -2578,6 +2599,10 @@ export const dispatchToolSpecs = [
       "check appears under that check. A closed issue takes a result only for a check whose " +
       "when is after_merge or default_branch, the production check after the merge. It refuses " +
       "every other record with 409 ISSUE_CLOSED. " +
+      "A pass of a before_merge check states its negative_control: the deliberately broken " +
+      "input and the refusal seen. A pass of one with no negative_control, or one of " +
+      "whitespace alone, is 400 NEGATIVE_CONTROL_REQUIRED, which names the field and the " +
+      "check. A pass of an after_merge or default_branch check and any fail may leave it out. " +
       "A check a document version rewords while the result is being written is 409 " +
       "CHECK_CONTENDED, with nothing recorded: run the same command again. " +
       RESULT_RETRACT_RULE +
@@ -2654,7 +2679,9 @@ export const dispatchToolSpecs = [
       observed: z.string().describe("What the command printed.").optional(),
       negative_control: z
         .string()
-        .describe("The deliberately broken input and the refusal seen.")
+        .describe(
+          "The deliberately broken input and the refusal seen. A pass of a before_merge check requires it."
+        )
         .optional(),
       failed: z
         .number({ int: true, min: 0 })
@@ -2775,30 +2802,43 @@ export const dispatchToolSpecs = [
       "A push that moves a pull request's head leaves a result at the commit before it, with " +
       "no write of anyone's: record the check again at the new head. A check CI proves is read " +
       "again at the new head by itself. " +
-      "With project and commit, the read prints each result that CI jobs stored for checks of " +
-      "the project's spec files at that commit, newest first in Dispatch's record order, one " +
+      "With project and commit, the read prints each result that CI jobs and Dispatch's own " +
+      "reads of CI-results runs stored for checks of the project's spec files at that commit, " +
+      "newest first in Dispatch's record order, one " +
       "line each: its record number, the check, the verdict, the job, the leg of the matrix, " +
       "the run and its attempt, and the commit. check limits the read to one check, and json " +
-      "prints the stored results as JSON. " +
+      "prints the stored results array as JSON. With reads, it prints instead each read that " +
+      "Dispatch recorded of a CI-results run of the project at that commit, newest first, one " +
+      "line each: the run and its attempt, the run's workflow file and event, the outcome, " +
+      "with the code and the reason of a refusal or the count of results a recorded read " +
+      "wrote, and the time of the read; a commit with no recorded read says so, check does not " +
+      "go with reads, and json prints the run_reads array as JSON (or the same one-line " +
+      "notice when Dispatch answered no run_reads). " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z
         .string()
         .describe(
-          "A project key such as ACME. With commit, the read prints the results that CI jobs stored for checks of the project's spec files."
+          "A project key such as ACME. With commit, the read prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the project's spec files, or with reads the reads Dispatch recorded of the project's CI-results runs."
         )
         .optional(),
       commit: z
         .string()
         .describe(
-          "With project: the 40-character lowercase hex commit whose results the read prints."
+          "With project: the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, the read prints."
         )
         .optional(),
       check: z
         .string()
         .describe(
-          "With project: the id of one check of the spec files, whose results alone the read prints."
+          "With project: the id of one check of the spec files, whose results alone the read prints. Does not go with reads."
+        )
+        .optional(),
+      reads: z
+        .boolean()
+        .describe(
+          "With project and commit: print each read Dispatch recorded of a CI-results run of the project at that commit in place of the results, newest first. Does not go with check."
         )
         .optional(),
       at: z
@@ -2815,12 +2855,12 @@ export const dispatchToolSpecs = [
         .optional(),
       as_of: asOfArgument(
         z,
-        "It reads the checks and results that Dispatch recorded by that time. It reads nothing from GitHub, so it leaves out what each check is compared with and where each commit stands. Name no --at with it. It goes with issue alone: Dispatch keeps no history of the results CI jobs stored for the spec files."
+        "It reads the checks and results that Dispatch recorded by that time. It reads nothing from GitHub, so it leaves out what each check is compared with and where each commit stands. Name no --at with it. It goes with issue alone: Dispatch keeps no history of the results that CI jobs and its own reads of CI-results runs stored for the spec files."
       ),
       json: z
         .boolean()
         .describe(
-          'Print the full results response as JSON. With issue, this ignores brief and sends the "Left out at <time>:" notice for a historical read to standard error. With project, each stored result is an in-toto statement.'
+          'Print the full results response as JSON. With issue, this ignores brief and sends the "Left out at <time>:" notice for a historical read to standard error. With project, this prints the results array where each stored result is an in-toto statement, or with reads the run_reads array (or the one-line notice when Dispatch answered no run_reads).'
         )
         .optional(),
     }),
@@ -3032,7 +3072,7 @@ export const dispatchToolSpecs = [
     name: "dispatch_related",
     example: { project: "CORE", title: "Retry failed webhook deliveries" },
     description:
-      "Run the related-item check that dispatch issue, dispatch ask and a new decision block in " +
+      "Run the related-item check that dispatch issue, dispatch ask and a new ask block in " +
       "dispatch doc-edit run on their own write, and write nothing: it lists the three items of " +
       "one project most like a title and a text (at most one per issue or document, open ones " +
       "first), each ask with whether it is answered. Use it to check a draft before filing it. " +

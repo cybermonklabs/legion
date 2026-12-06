@@ -44,27 +44,132 @@ var issueStatusCase = issueStatusOrderSQL()
 // after the Envoy roster enrichment and total must count what is left after it. pgx caches a
 // plan for each text, so neither shape replans the other's. A listing at a cut (asof) runs the
 // unpaged or the paged text written for a cut, which reads the priorities live at the cut and no
-// component member (issueSummaryQuery's atCut); a pinned listing at a cut is refused
+// component member (listingAtCut); a pinned listing at a cut is refused
 // (refuseListingFilterAtCut), so it has no such text.
 var (
-	listIssuesQuery           = issueSummaryQuery(false, false, true, false)
-	listPinnedIssuesQuery     = issueSummaryQuery(true, false, true, false)
-	listIssuesPageQuery       = issueSummaryQuery(false, true, true, false)
-	listPinnedIssuesPageQuery = issueSummaryQuery(true, true, true, false)
-	listIssuesQueryAtCut      = issueSummaryQuery(false, false, true, true)
-	listIssuesPageQueryAtCut  = issueSummaryQuery(false, true, true, true)
+	listIssuesQuery           = issueSummaryQuery(false, false, true, listingWalk)
+	listPinnedIssuesQuery     = issueSummaryQuery(true, false, true, listingWalk)
+	listIssuesPageQuery       = issueSummaryQuery(false, true, true, listingWalk)
+	listPinnedIssuesPageQuery = issueSummaryQuery(true, true, true, listingWalk)
+	listIssuesQueryAtCut      = issueSummaryQuery(false, false, true, listingAtCut)
+	listIssuesPageQueryAtCut  = issueSummaryQuery(false, true, true, listingAtCut)
 )
 
-// The texts of GET /api/v2/issues and GET /api/v2/projects/{key}/issues, as the above
-// are /api/v1's, over the filters of /api/v2 (issueListFiltersV2): the same joins, order and
-// page cut, so the two versions answer the same rows for the same filters. /api/v2 answers no
-// listing at a cut (v2AsOf), so it has no text for one.
+// The walking texts of GET /api/v2/issues and GET /api/v2/projects/{key}/issues, as
+// listIssuesQuery and the three beside it are /api/v1's, over the filters of /api/v2
+// (issueListFiltersV2): the same joins, order and page cut, so the two versions answer the same
+// rows for the same filters. /api/v2 answers no listing at a cut (v2AsOf), so it has no text for
+// one.
 var (
-	listIssuesV2Query           = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, false, true, false)
-	listPinnedIssuesV2Query     = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, false, true, false)
-	listIssuesV2PageQuery       = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, true, true, false)
-	listPinnedIssuesV2PageQuery = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, true, true, false)
+	listIssuesV2Query           = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, false, true, listingWalk)
+	listPinnedIssuesV2Query     = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, false, true, listingWalk)
+	listIssuesV2PageQuery       = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, true, true, listingWalk)
+	listPinnedIssuesV2PageQuery = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, true, true, listingWalk)
 )
+
+// listingShapes are the four texts of one source a listing of the present picks from (pick):
+// the unpaged and the paged text, each of them pinned or not.
+type listingShapes struct {
+	unpaged, pinned, paged, pinnedPaged string
+}
+
+// pick is the text of the shape a listing of the present sends: the paged one where SQL cuts the
+// page, and the pinned one where the request lists the reader's pinned issues alone.
+func (shapes listingShapes) pick(pinned, paged bool) string {
+	switch {
+	case pinned && paged:
+		return shapes.pinnedPaged
+	case pinned:
+		return shapes.pinned
+	case paged:
+		return shapes.paged
+	}
+	return shapes.unpaged
+}
+
+// listingShapesV1 are the four texts of source that /api/v1's listing sends (issueSummaryQuery),
+// and listingShapesV2 the four of /api/v2's, over its filters (issueListFiltersV2), as
+// listIssuesV2Query and the three beside it are written.
+func listingShapesV1(source issueListingSource) listingShapes {
+	return listingShapesOf(func(pinned, paged bool) string { return issueSummaryQuery(pinned, paged, true, source) })
+}
+
+func listingShapesV2(source issueListingSource) listingShapes {
+	return listingShapesOf(func(pinned, paged bool) string {
+		return issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, pinned, paged, true, source)
+	})
+}
+
+// listingShapesOf are the four texts write writes for pinned and paged.
+func listingShapesOf(write func(pinned, paged bool) string) listingShapes {
+	return listingShapes{unpaged: write(false, false), pinned: write(true, false), paged: write(false, true), pinnedPaged: write(true, true)}
+}
+
+// listingTexts are the twelve texts one version's listing of the present picks from
+// (selectText): the four shapes walking, stored and resolved.
+//
+// Once the fill of priority_members has recorded itself done (server.priorityMembersFilled), a
+// listing of the present whose request names an `advances` key takes the filter's members and
+// each row's `advances` from that table, in the stored texts (server.listingSource). Until then,
+// at a cut, and for a request that names no `advances` key, it sends the walking texts, which walk
+// issues.parent_key. Once the fill of issue_resolved has recorded itself done too
+// (server.issueResolvedFilled), the listing that would send a stored text sends the resolved one
+// instead, which takes each row's repository, priority and component owner from issue_resolved
+// rather than from the walk up its chain (listingResolved). All three answer the same bytes:
+// TestAPriorityListAnswersAsTheMergeBaseAnswers holds the resolved texts to main's,
+// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill the stored ones, and
+// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill the walking ones.
+type listingTexts struct {
+	walk, stored, resolved listingShapes
+}
+
+// listingTextsV1 are the texts listIssues picks from for a listing of the present, and
+// listingTextsV2 the texts answerIssueListV2 picks from. Each version's walking texts are the ones
+// the package names (listIssuesQuery, listIssuesV2Query and the three beside each).
+var (
+	listingTextsV1 = listingTexts{
+		walk:     listingShapes{unpaged: listIssuesQuery, pinned: listPinnedIssuesQuery, paged: listIssuesPageQuery, pinnedPaged: listPinnedIssuesPageQuery},
+		stored:   listingShapesV1(listingStored),
+		resolved: listingShapesV1(listingResolved),
+	}
+	listingTextsV2 = listingTexts{
+		walk:     listingShapes{unpaged: listIssuesV2Query, pinned: listPinnedIssuesV2Query, paged: listIssuesV2PageQuery, pinnedPaged: listPinnedIssuesV2PageQuery},
+		stored:   listingShapesV2(listingStored),
+		resolved: listingShapesV2(listingResolved),
+	}
+)
+
+// selectText is the text a listing of the present sends from source, one of the three sources of
+// the present (listingSource): the shape pinned and paged pick, walking, stored or resolved. A
+// listing at a cut picks no text here, since it has texts of its own (listIssuesQueryAtCut).
+func (texts listingTexts) selectText(pinned, paged bool, source issueListingSource) string {
+	switch source {
+	case listingStored:
+		return texts.stored.pick(pinned, paged)
+	case listingResolved:
+		return texts.resolved.pick(pinned, paged)
+	}
+	return texts.walk.pick(pinned, paged)
+}
+
+// listingSource says which texts a listing of the present sends. The walking texts, unless the
+// request names an `advances` key (an id, `none` or `any`), the filter the stored members serve,
+// and the fill of priority_members is done (priorityMembersFilled): `own=true` alone names none,
+// and filters nothing, and a listing that names none keeps the walking text, which computes each
+// row's `advances` from the chain it already climbs: the stored text would scan priority_members
+// for the rows it lists, work that filters no row, and can make the generic plan read more. Of a
+// listing that takes the stored members, the resolved texts once the fill of issue_resolved is
+// done too (issueResolvedFilled), and the stored texts, which climb each row's chain for its
+// other values, until then.
+func (s *server) listingSource(ctx context.Context, namesAdvances bool) issueListingSource {
+	switch {
+	case !namesAdvances || !s.priorityMembersFilled(ctx):
+		return listingWalk
+	case !s.issueResolvedFilled(ctx):
+		return listingStored
+	}
+	return listingResolved
+}
 
 // issueSummaryQuery writes one listing statement. `matched` applies every filter to `issues i`
 // and to the terms the `advances` and `priority` filters compute once per request
@@ -120,6 +225,16 @@ var (
 // production's counts of 2026-11-28 (2,060 rows, a walk of 6,478; build Job
 // infra-5609-r4-cuts-2b-6vfbd).
 //
+// The resolved texts (listingResolved) climb no listed row's chain: each row's repository,
+// priority and component owner are its row of issue_resolved, which the same walks' rules wrote
+// (migration 20261205103100), and its `advances` are read from priority_members, as the stored
+// texts read them; only the priority filter keeps its own walk from its candidates
+// (issuePriorityFilterTerms), as in every text. A listed row then costs one read of its stored row
+// in place of a climb of up to parentDepthCap links, which is why the server sends them once the
+// fill of issue_resolved is done (listingSource): TestNoListingShapeReadsMoreThanMainsText holds
+// each shape to main's reads, and TestAPriorityListAnswersWithinItsBoundOnEveryPlan a priority's
+// list to its bound on either plan.
+//
 // The components terms the listing reads sort and group their issue keys in byte order, where every
 // other statement's sort them under the database's collation: the two forms answer the same, and
 // the byte order is cheaper over a list's many keys and dearer for one issue
@@ -136,20 +251,83 @@ var (
 // the text without the read measures the read alone. The move into `backlog` or `icebox` stays in
 // both for the same reason: it is read only under `?moved=true` ($14), and a request without it
 // reads no event.
-// atCut writes the text for a read at a cut: it reads which priorities were live at the cut
-// (prioritiesLiveAtCutTerm) in place of priority_nodes, which keeps only the present state, reads
-// no component member (issueComponentsTermsAtCutOn), and filters in one term
-// (issueListFilteredAtCut).
-func issueSummaryQuery(pinned, paged, readAdvances, atCut bool) string {
-	return issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, pinned, paged, readAdvances, atCut)
+// source is where the text reads the `advances` filter's members, each row's `advances`, and each
+// row's components, repository and priority from (issueListingSource).
+func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSource) string {
+	return issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, pinned, paged, readAdvances, source)
 }
+
+// issueListingSource is where a listing text reads the `advances` filter's members and each
+// row's own and inherited `advances` ids from, and each row's components, repository and priority.
+type issueListingSource int
+
+const (
+	// listingWalk walks issues.parent_key from the relations of the present: down from them for
+	// the filter (issueAdvancesFilterTerms) and up each row's chain for its ids
+	// (issueAdvancesTermsOn) and its other values (subjects_chain).
+	listingWalk issueListingSource = iota
+	// listingStored reads the filter and the ids from priority_members
+	// (issueAdvancesFilterTermsStored, issueAdvancesTermsStored), which holds the membership of the
+	// present alone, so no text reads it at a cut, and walks up each row's chain for its other
+	// values as listingWalk does.
+	listingStored
+	// listingAtCut walks as listingWalk does, for a read at a cut: it reads which priorities were
+	// live at the cut (prioritiesLiveAtCutTerm) in place of priority_nodes, which keeps only the
+	// present state, reads no component member (issueComponentsTermsAtCutOn), and filters in one
+	// term (issueListFilteredAtCut).
+	listingAtCut
+	// listingResolved reads as listingStored does, and takes each row's component owner,
+	// repository and priority from issue_resolved (issueComponentsTermsResolved,
+	// listingValuesResolved), which the walks' own rules wrote, in place of the walk up its chain:
+	// the text climbs no listed row's chain, and only the priority filter keeps its own walk from
+	// its candidates (issuePriorityFilterTerms), as in every text. issue_resolved holds what each
+	// issue resolves now, so no text reads it at a cut either.
+	listingResolved
+)
+
+// listingValues are the columns and the joins that answer a listing row's resolved priority and
+// repository, in issueSummaryRow's order (refs.IssuePriorityColumns, refs.IssueRepoColumns), and
+// attach its component attachment, the term comp, which the statement's terms define before them.
+type listingValues struct {
+	priorityColumns, repoColumns, joins string
+}
+
+// listingValuesWalked read the three from the terms over the walk up each row's chain
+// (refs.IssuePriorityTermsOn, refs.IssueRepoTermsOn, issueComponentsTermsOn).
+var listingValuesWalked = listingValues{
+	priorityColumns: refs.IssuePriorityColumns,
+	repoColumns:     refs.IssueRepoColumns,
+	joins: issueComponentsJoin + `
+	` + refs.IssueRepoJoin + `
+	` + refs.IssuePriorityJoin,
+}
+
+// listingValuesResolved read them from each row's own row of issue_resolved, joined once
+// (issueResolvedJoin), with the project's default repository as refs.IssueRepoJoin reads it, and
+// comp from issueComponentsTermsResolved. The stored row holds the walks' answers,
+// refs.IssueRepoTerms' `owned` and `too_deep` and refs.IssuePriorityTerms' `priority` and
+// `source`, so the repository columns are refs' own rule over it (refs.IssueRepoColumnsOver) and
+// the priority columns read it as refs.IssuePriorityColumns reads the walk: a row the walk
+// resolves no priority for holds null in both, as the walk's left join reads, and an issue with no
+// stored row, which no write leaves once the fill is done, reads as one that resolves nothing.
+var listingValuesResolved = listingValues{
+	priorityColumns: `res.priority, res.priority_source`,
+	repoColumns:     refs.IssueRepoColumnsOver(`res.repo`, `res.repo_too_deep`),
+	joins: issueComponentsJoin + `
+	` + issueResolvedJoin,
+}
+
+// issueResolvedJoin attaches the issue aliased `i`'s row of issue_resolved, and its project's row
+// for its default repository, as refs.IssueRepoJoin attaches the project's.
+const issueResolvedJoin = `left join issue_resolved res on res.issue_key = i.key
+	` + refs.IssueRepoDefaultJoin
 
 // issueListingQuery is issueSummaryQuery over filters, the where clause of `matched`, which
 // binds parameters $1 to $parameters, and priorityTerms, the priority filter's terms over the same
 // project arm (issuePriorityFilterTermsOver): the pinned login and the page bind the parameters
 // after them. /api/v1 passes issueListFilters and issuePriorityFilterTerms, /api/v2
 // issueListFiltersV2 and issuePriorityFilterTermsV2, so the two versions run one statement shape.
-func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances, atCut bool) string {
+func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource) string {
 	parameter := parameters + 1
 	pinnedJoin := ""
 	if pinned {
@@ -157,10 +335,40 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 		parameter++
 	}
 	const chain = "subjects_chain"
-	filterTerms, live, componentsOn, filtered := issueAdvancesFilterTerms, prioritystore.AdvancesLiveJoin, issueComponentsTermsOn, issueListFiltered
-	if atCut {
+	// seed is where the walk up the rows' chains starts (refs.IssueChainTerm): the rows of
+	// `filtered`, which carry every column the walk reads, for the unpaged text, and the page's
+	// issues by their keys for the paged one.
+	seed := "filtered i"
+	if paged {
+		seed = "subjects s join issues i on i.key = s.key"
+	}
+	// walked are the terms of a text that reads its rows' values over one walk up their chains:
+	// the walk, which the `advances` terms read too, and the components terms (componentsOn) and
+	// the repository and priority terms over it.
+	walked := func(componentsOn func(string) string) (walk, valueTerms string) {
+		return refs.IssueChainTerm(chain, seed) + `, `,
+			componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
+	}
+	// Each source names the `advances` filter's terms and the rows' `advances` terms, the walk up
+	// the rows' chains (none where the values are read from issue_resolved), the terms the rows'
+	// other values read, their columns and joins (values), and the `matched` and `filtered` terms.
+	var filterTerms, advancesTerms, walk, valueTerms string
+	values, filtered := listingValuesWalked, issueListFiltered
+	switch source {
+	case listingStored:
+		filterTerms, advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
+		walk, valueTerms = walked(issueComponentsTermsOn)
+	case listingResolved:
+		filterTerms, advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
+		values, valueTerms = listingValuesResolved, issueComponentsTermsResolved
+	case listingAtCut:
 		filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
-		live, componentsOn, filtered = issueAdvancesLiveAtCut, issueComponentsTermsAtCutOn, issueListFilteredAtCut
+		advancesTerms = issueAdvancesTermsOn(chain, issueAdvancesLiveAtCut)
+		filtered = issueListFilteredAtCut
+		walk, valueTerms = walked(issueComponentsTermsAtCutOn)
+	default:
+		filterTerms, advancesTerms = issueAdvancesFilterTerms, issueAdvancesTermsOn(chain, prioritystore.AdvancesLiveJoin)
+		walk, valueTerms = walked(issueComponentsTermsOn)
 	}
 	advancesColumns := issueAdvancesColumns
 	if !readAdvances {
@@ -169,11 +377,10 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	// rowColumns are the columns `filtered` takes of each matched issue: every one the select and
 	// the walk read for the unpaged text, which both read their rows from `filtered`, and the
 	// page's order alone for the paged one, which reads the page's issues by their keys.
-	rowColumns, rows, from, seed := issueListRowColumns, "filtered", "filtered i", "filtered i"
-	pageTerms, columns := "", issueSummaryColumns(advancesColumns)
+	rowColumns, rows, from := issueListRowColumns, "filtered", "filtered i"
+	pageTerms, columns := "", issueSummaryColumns(advancesColumns, values)
 	if paged {
-		rowColumns, rows = `i.key, i.status, i.rank, i.created_at`, "listed"
-		from, seed = "listed join issues i on i.key = listed.key", "subjects s join issues i on i.key = s.key"
+		rowColumns, rows, from = `i.key, i.status, i.rank, i.created_at`, "listed", "listed join issues i on i.key = listed.key"
 		pageTerms = fmt.Sprintf(`, page as (
 		select i.key from filtered i
 		order by %s
@@ -185,16 +392,16 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	)`, issueListOrder, parameter, parameter+1)
 		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
 	}
-	terms := componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
+	terms := valueTerms
 	if readAdvances {
-		terms = issueAdvancesTermsOn(chain, live) + `, ` + terms
+		terms = advancesTerms + `, ` + terms
 	}
 	return `with recursive ` + filterTerms + `, ` + priorityTerms + `, ` + filtered(filters, rowColumns, pinnedJoin) + pageTerms + `, subjects as (
 		select key from ` + rows + `
-	), ` + refs.IssueChainTerm(chain, seed) + `, ` + terms + `
+	), ` + walk + terms + `
 	select ` + columns + `
 	from ` + from + `
-	` + issueSummaryJoins(readAdvances) + `
+	` + issueSummaryJoins(readAdvances, values) + `
 	order by ` + issueListOrder + `
 `
 }
@@ -434,6 +641,43 @@ func issueAdvancesTermsOn(chain, live string) string {
 	return prioritystore.AdvancesTermsJoining(prioritystore.AdvancesChainOf(chain), live)
 }
 
+// issueAdvancesTermsStored are issueAdvancesTermsOn read from priority_members rather than
+// climbed: the term `advances` for each of `subjects`, with the same three columns. The ids are
+// the live priorities the subject's own newest tuple asserts (`own`) and the inherited ids those an
+// issue 1 to parentDepthCap links above it does (`inherited`), each in byte order, the two flags
+// of the stored rows that the climb's depth 0 and depth over 0 mean. The revision is the greatest
+// seq among the subject's own tuples of the relation, whatever their priority and whether they
+// assert it, which the table does not keep, so it is read from the subject's own tuples alone
+// (priority_tuples_current), not from every tuple on its chain.
+var issueAdvancesTermsStored = `advances_held as materialized (
+		select m.issue_key, m.priority_id, m.own, m.inherited
+		from priority_members m
+		` + priorityMembersLive + `
+		where m.issue_key in (select key from subjects)
+	), advances_revision as materialized (
+		select t.from_id as issue_key, max(t.seq) as revision
+		from priority_tuples t
+		where t.from_kind = '` + prioritystore.KindIssue + `' and t.kind = '` + prioritystore.RelationAdvances + `'
+			and t.to_kind = '` + prioritystore.KindPriority + `'
+			and t.from_id in (select key from subjects)
+		group by t.from_id
+	), advances as materialized (
+		select s.key collate "C" as issue_key,
+		       coalesce(array_agg(h.priority_id collate "C" order by h.priority_id collate "C") filter (where h.own), '{}') as ids,
+		       coalesce(max(r.revision), 0) as revision,
+		       coalesce(array_agg(h.priority_id collate "C" order by h.priority_id collate "C") filter (where h.inherited), '{}') as inherited
+		from subjects s
+		left join advances_held h on h.issue_key = s.key
+		left join advances_revision r on r.issue_key = s.key
+		group by s.key collate "C"
+	)`
+
+// priorityMembersLive joins each row of priority_members m to its priority where that priority
+// is live: a priority that has gone is no priority, so its stored rows drop out as the walk drops
+// its relations (prioritystore.AdvancesLiveJoin, issueAdvancesFilterTerms).
+const priorityMembersLive = `join priority_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = m.priority_id
+			and live.state = '` + prioritystore.StateLive + `'`
+
 // prioritiesLiveAtCutTerm is the term priorities_live_at_cut: each priority that was live at the
 // cut, for a read at a cut. priority_nodes keeps only the state that a priority has now, so a
 // priority deleted or restored after the cut would read in its present state. The state of a
@@ -528,6 +772,36 @@ func issueAdvancesFilterTermsJoining(live string) string {
 	)`
 }
 
+// issueAdvancesFilterTermsStored are issueAdvancesFilterTerms read from priority_members rather
+// than walked: the same two terms `matched` tests, over the same parameters ($11 the ids named,
+// $12 none, $13 any, $15 own). The server sends them only for a request that names an `advances`
+// key (server.listingSource), and each arm reads rows only for the keys it answers. A row of the
+// table is an issue that advances a priority, by its own relation or by one above it, so
+// `advancing` is its rows for the live priorities (priorityMembersLive): those of a named id,
+// `named`, and, where the request asks for none or any, the rest too, not `named`, as the walk's
+// seeds are every relation then. `advances_originating` is the issues whose own relation to a
+// live priority no issue 1 to parentDepthCap links above them states too: the stored row's `own`
+// and not its `inherited`, which the table reads over the same climb as advancesOriginTerms. It
+// is read only under `?own=true`.
+var issueAdvancesFilterTermsStored = `advances_originating as (
+		select m.issue_key as key, bool_or(m.priority_id = any($11::text[])) as named
+		from priority_members m
+		` + priorityMembersLive + `
+		where $15::boolean and (cardinality($11::text[]) > 0 or $13::boolean) and m.own and not m.inherited
+			and (m.priority_id = any($11::text[]) or $13::boolean)
+		group by m.issue_key
+	), advancing as (
+		select m.issue_key as key, true as named
+		from priority_members m
+		` + priorityMembersLive + `
+		where not $15::boolean and cardinality($11::text[]) > 0 and m.priority_id = any($11::text[])
+		union all
+		select m.issue_key, false
+		from priority_members m
+		` + priorityMembersLive + `
+		where not $15::boolean and ($12::boolean or $13::boolean) and m.priority_id <> all($11::text[])
+	)`
+
 // advancesOriginTerms are the terms that read which priorities an issue originates: the ones
 // its own row names that no issue above it carries. relations names a term of (key, priority)
 // rows, the live `advances` relations as the issues' own rows state them, and keys a term of the
@@ -597,20 +871,21 @@ var (
 // (issueAdvancesColumns) or the constants of the text that leaves it out
 // (issueAdvancesColumnsUnread), which is why they are a parameter rather than spliced in here.
 // The two cells of the move (issueMovedColumns) stand right behind them, and the priority the
-// issue resolves to and its source (refs.IssuePriorityColumns) behind those.
-func issueSummaryColumns(advances string) string {
+// issue resolves to and its source behind those. values names the columns of the resolved
+// priority and repository (listingValues), over the walk or over issue_resolved.
+func issueSummaryColumns(advances string, values listingValues) string {
 	return `i.key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 	       coalesce(blockers.keys, '{}'),
 	       ` + advances + `,
 	       ` + issueMovedColumns + `,
-	       ` + refs.IssuePriorityColumns + `,
+	       ` + values.priorityColumns + `,
 	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
 	       ` + issueProgressColumns + `,
 	       ` + issueComponentsColumns + `,
-	       ` + refs.IssueRepoColumns + `,
+	       ` + values.repoColumns + `,
 	       to_char(i.due_date, 'YYYY-MM-DD'),
 	       i.closed_at`
 }
@@ -635,7 +910,14 @@ var issueMovedJoin = backlogMoveLateral("i", `$14::boolean and i.status in (`+sq
 // state = 'open' index instead of scanning asks, and the closed-issue rule stays in the select
 // list: a closed issue reports 0 open asks however many it has. The `advances` join is the one a
 // text may leave out (issueSummaryQuery's readAdvances), since nothing else reads its terms.
-func issueSummaryJoins(readAdvances bool) string {
+// values names the joins of the components, repository and priority (listingValues).
+//
+// The open-ask count reads the ask's row's state, not its node's: the one writer of an answer
+// state writes the two in one transaction (asks.Settle), so they differ only inside a roll's
+// window, between a process of the release before writing an answer state to the row alone and
+// the decisions step's catch-up tick that states it on the node; R3 holds the reads that show an
+// answer to the node, and a count shows none.
+func issueSummaryJoins(readAdvances bool, values listingValues) string {
 	joins := `left join (
 		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
 		from issue_links l
@@ -664,9 +946,7 @@ func issueSummaryJoins(readAdvances bool) string {
 		joins += issueListAdvancesJoin + `
 	`
 	}
-	return joins + issueComponentsJoin + `
-	` + refs.IssueRepoJoin + `
-	` + refs.IssuePriorityJoin + `
+	return joins + values.joins + `
 	` + issueMovedJoin
 }
 
@@ -1045,20 +1325,18 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	// SQL cuts the page only when no route_status filter runs after the read: that filter needs
 	// the Envoy roster, which this read cannot reach, and total counts what is left after it.
 	inSQL := page != nil && routeStatus == ""
-	// At a cut the request carries no pinned filter (refuseListingFilterAtCut).
+	// At a cut the request carries no pinned filter (refuseListingFilterAtCut), and the listing
+	// walks the relations at the cut, which priority_members does not hold.
 	_, atCut := asof.CutFrom(r.Context())
-	listQuery := listIssuesQuery
+	var listQuery string
 	switch {
 	case atCut && inSQL:
 		listQuery = listIssuesPageQueryAtCut
 	case atCut:
 		listQuery = listIssuesQueryAtCut
-	case pinned && inSQL:
-		listQuery = listPinnedIssuesPageQuery
-	case pinned:
-		listQuery = listPinnedIssuesQuery
-	case inSQL:
-		listQuery = listIssuesPageQuery
+	default:
+		source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+		listQuery = listingTextsV1.selectText(pinned, inSQL, source)
 	}
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)
@@ -1632,13 +1910,14 @@ func (s *server) loadIssues(ctx context.Context, q queryer, keys []string) (map[
 // priority terms are package-level values of their own, so the concatenation is work a request
 // would repeat for a statement that never differs, and pgx caches a prepared plan per statement
 // text.
-var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms)
+var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, false)
 
 // issueRowStatementAtCut is issueRowStatement for a read at a cut (asof): it reads which
 // priorities were live at the cut (prioritiesLiveAtCutTerm) in place of priority_nodes, which
-// keeps only the present state, and reads no component member (issueComponentsTermsAtCut).
+// keeps only the present state, reads no component member (issueComponentsTermsAtCut), and
+// excludes updates and checkpoints from the decisions document lookup.
 var issueRowStatementAtCut = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
-		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut)
+		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut, true)
 
 // issueRowStatementAt is the issue row's statement for a read under ctx: issueRowStatementAtCut
 // when ctx carries a cut, else issueRowStatement.
@@ -1658,7 +1937,7 @@ func issueRowStatementAt(ctx context.Context) string {
 // issues reads every payload in one round trip (loadIssues). A write reads no cut, so it has no
 // form for one.
 var issueRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
-		       `+issueRowLinksColumn, `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms)
+		       `+issueRowLinksColumn, `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, false)
 
 // issueRowLinksColumn is the external links of the issue aliased `i` as one JSON array, in the
 // order issueExternalLinksStatement reads them, '[]' for none: the column issueRowsStatement,
@@ -1670,8 +1949,9 @@ const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', 
 // and of its key-array form, issueRowsStatement, so the three read every column alike: subjects
 // is the term of the keys whose chains the terms climb, links the columns after every one
 // scanIssueRow scans ("" for none), where the issues the statement answers, advances the terms
-// that answer `advances`, and components the terms that answer `comp`.
-func issueRowSelect(subjects, links, where, advances, components string) string {
+// that answer `advances`, components the terms that answer `comp`, and atCut selects the
+// historical decisions document predicate.
+func issueRowSelect(subjects, links, where, advances, components string, atCut bool) string {
 	return `
 		with recursive subjects as (` + subjects + `),
 		` + advances + `,
@@ -1686,7 +1966,7 @@ func issueRowSelect(subjects, links, where, advances, components string) string 
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedVerificationRole + `), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedPlanRole + `), ''),
-		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedDecisionsRole + `), ''),
+		       coalesce((select a.id::text ` + refs.DecisionsDocumentOf("i.key", atCut) + `), ''), -- kept for one release: compat-objects
 		       i.last_seq, ` + issueClaimColumns + `,
 		       ` + issueProgressColumns + `,
 		       ` + issueComponentsColumns + `,
@@ -1919,10 +2199,13 @@ func scanIssueChildren(rows pgx.Rows) ([]model.IssueChild, error) {
 // which is the order the read answers them in and the order PUT /api/v1/issues/{key}/design-gates
 // answers its own write in (issue_design_gates.go). The order is a parameter rather than a case
 // expression built into the text, so model.GatedStepsKnown stays the one place that order is
-// written. A key no issue carries returns no row, which is what the issue read's first batch
-// requires of every statement beside the issue row's.
+// written. A row of a step outside it, the retired `decisions` step a daemon of the release before
+// wrote, is left out by the step filter, which goes with those rows (design-gate-rows). A key no
+// issue carries returns no row, which is what the issue read's first batch requires of every
+// statement beside the issue row's.
 const issueDesignGatesStatement = `
 		select step, artifact_id, holds from design_gates where issue = $1
+		  and step = any($2::text[]) -- kept for one release: design-gate-rows
 		order by array_position($2::text[], step)
 	`
 

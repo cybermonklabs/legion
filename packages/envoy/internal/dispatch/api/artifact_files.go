@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"log/slog"
@@ -77,23 +78,26 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, writer 
 
 // refuseUploadBeforeItsObject answers, from the pool and locking nothing, the refusal
 // storeArtifact's transaction would make of a file or image upload by writer to target under
-// name, in that transaction's order: a project that does not exist, an issue's role document's
-// name or slug, behind the check of who writes an issue's spec or Verification document
-// (refuseFileUnderRoleName), an artifact the name or slug finds whose kind is not kind, a new
-// artifact whose name or reference key is past its bound, the check of who writes an issue's spec
-// or Verification document (refuseSpecWriterOfDocument), which passes a row of no issue without a
-// read, and last a first upload naming a token (namesToken), which storeArtifact's one statement of
-// that rule refuses (uploadNoTokenRefusal). The writer check judges the row the upload would store
-// or replace as the transaction does: the row the name or slug finds, or a new row with the slug
-// nextArtifactSlug gives it and no role, since only a document takes a role (documentRole) and a
-// document writes no object (putUploadedFile). A file is the issue's Verification document only by
-// its slug (specWriterDocumentName), so a file named verification.md, whose slug reads as that
-// document's, is refused here before its object is written: by the writer check where its writer
-// may not write that document, and else as a file under a role document's name. It reads as that
-// transaction reads, so the two refuse alike whenever nothing writes the owner's artifacts, or the
-// issue's chain and its role holders, between them; the transaction's checks still decide, under
-// the owner's lock. With no refusal it answers the id of the artifact the upload writes a version
-// of, "" for a new one, for the check of the token the upload names (refuseFileBase).
+// name, in that transaction's order: a project that does not exist; for an artifact the name or
+// slug finds, an issue's role document's name or slug, behind the check of who writes an issue's
+// spec or Verification document (refuseFileUnderRoleName), then a retired one
+// (readRetiredDocumentRefusal), then one whose kind is not kind; for a new artifact, a name past
+// its bound, a name on an issue that is a decisions document's (decisionsAreNodes), a role
+// document's slug (refuseFileUnderRoleName), or a reference key past its bound; then the check of
+// who writes an issue's spec or Verification document (refuseSpecWriterOfDocument), which passes
+// a row of no issue without a read; and last a first upload naming a token (namesToken), which
+// storeArtifact's one statement of that rule refuses (uploadNoTokenRefusal). The writer check
+// judges the row the upload would store or replace as the transaction does: the row the name or
+// slug finds, or a new row with the slug nextArtifactSlug gives it and no role, since only a
+// document takes a role (documentRole) and a document writes no object (putUploadedFile). A file
+// is the issue's Verification document only by its slug (specWriterDocumentName), so a file named
+// verification.md, whose slug reads as that document's, is refused here before its object is
+// written: by the writer check where its writer may not write that document, and else as a file
+// under a role document's name. It reads as that transaction reads, so the two refuse alike
+// whenever nothing writes the owner's artifacts, or the issue's chain and its role holders,
+// between them; the transaction's checks still decide, under the owner's lock. With no refusal it
+// answers the id of the artifact the upload writes a version of, "" for a new one, for the check
+// of the token the upload names (refuseFileBase).
 func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifactTarget, writer specWriter, name, kind string, namesToken bool) (string, error) {
 	pool := s.deps.Store.Pool
 	if target.IssueKey == nil && target.Session == "" {
@@ -108,6 +112,9 @@ func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifac
 		if err := refuseFileUnderRoleName(ctx, pool, writer, target, kind, name, &artifact, ""); err != nil {
 			return "", err
 		}
+		if artifact.Retired {
+			return "", readRetiredDocumentRefusal(ctx, pool, artifact, name)
+		}
 		if artifact.Kind != kind {
 			return "", artifactKindMismatch(name, artifact, kind)
 		}
@@ -115,6 +122,9 @@ func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifac
 		return "", err
 	default:
 		if refusal := newArtifactNameRefusal(name); refusal != nil {
+			return "", refusal
+		}
+		if refusal := decisionsAreNodes(target, name); refusal != nil {
 			return "", refusal
 		}
 		slug, err := s.nextArtifactSlug(ctx, pool, target, name)
@@ -187,17 +197,34 @@ const (
 // script, a module or a worker only under a JavaScript type, and under the nosniff every answer
 // carries it refuses a script of any other type, so a person's upload on Dispatch's origin never
 // passes the page policy's script-src 'self' (routes.pageReportPolicy). The stored type is kept.
+//
+// On /api/v1 the answer's ETag is the stored hash, bare, and the route reads no If-None-Match so
+// /api/v1's answers do not change. On /api/v2 it is the entity-tag of the stored hash and filename
+// (versionETag), or of the hash of the row's own bytes where the row records none, and a reader
+// whose If-None-Match names it is answered 304 before the store is asked for the object
+// (versionNotModified).
 func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, download bool, content []byte, contentType, sha *string, size *int64) {
+	cacheControl := versionCacheControl
+	if download {
+		cacheControl = downloadCacheControl
+	}
+	etag, tagged := deref(sha), sha != nil
+	if requestAPIVersion(r) == apiV2 && (sha != nil || content != nil) {
+		stored := etag
+		if sha == nil {
+			stored = files.SHA256(content)
+		}
+		etag, tagged = versionETag(stored, filename), true
+		if versionNotModified(w, r, etag, cacheControl) {
+			return
+		}
+	}
 	headers := func(length int64) {
 		w.Header().Set("Content-Type", versionAnswerType(deref(contentType)))
-		if sha != nil {
-			w.Header().Set("ETag", *sha)
+		if tagged {
+			w.Header().Set("ETag", etag)
 		}
-		if download {
-			w.Header().Set("Cache-Control", downloadCacheControl)
-		} else {
-			w.Header().Set("Cache-Control", versionCacheControl)
-		}
+		w.Header().Set("Cache-Control", cacheControl)
 		w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 		w.WriteHeader(http.StatusOK)
@@ -276,6 +303,39 @@ func versionAnswerType(stored string) string {
 		}
 	}
 	return cmp.Or(stored, "application/octet-stream")
+}
+
+// versionETag is the entity-tag of the bytes GET /api/v2/artifacts/{id}/versions/{number} sends
+// for a file, an image or a document's Markdown download: the hex SHA-256 of stored, a newline and
+// filename, in double quotes. stored is a file version's SHA-256 in hex, or the Markdown itself.
+// The file name is in the tag because the answer carries it: Content-Disposition names filename
+// (attachmentDisposition), and a rename, or a newer version that gives an older one its
+// -v<number> (versionFilename), changes it, so a reader who holds the bytes under the old name is
+// sent them again under the new one, not a 304. The quotes make it an entity-tag (RFC 9110
+// §8.8.3), which is what If-None-Match names (§13.1.2): a bare hash matches nothing there
+// (ifNoneMatchMatches).
+func versionETag(stored, filename string) string {
+	hash := sha256.New()
+	_, _ = io.WriteString(hash, stored)
+	_, _ = io.WriteString(hash, "\n")
+	_, _ = io.WriteString(hash, filename)
+	var sum [sha256.Size]byte
+	return quotedTag(hash.Sum(sum[:0]))
+}
+
+// versionNotModified answers a /api/v2 version read whose If-None-Match names tag 304 with no
+// body, under that ETag and cacheControl, the Cache-Control its 200 carries (RFC 9110 §15.4.5), and
+// reports whether it did. It sets no header where the field does not match, so an answer that
+// fails after it, such as a file store that does not answer, carries no validator of bytes it did
+// not send.
+func versionNotModified(w http.ResponseWriter, r *http.Request, tag, cacheControl string) bool {
+	if !ifNoneMatchMatches(r.Header.Values("If-None-Match"), tag) {
+		return false
+	}
+	w.Header().Set("ETag", tag)
+	w.Header().Set("Cache-Control", cacheControl)
+	w.WriteHeader(http.StatusNotModified)
+	return true
 }
 
 // versionFilename is the name a version saves under, before safeFilename makes it safe for the
