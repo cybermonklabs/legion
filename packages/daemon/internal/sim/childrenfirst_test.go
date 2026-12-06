@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -384,5 +385,196 @@ func TestAnOpenChildStopsAStartedParentWhateverItsGateReads(t *testing.T) {
 			})
 			requireIssues(t, got, map[string]IssueResult{"ACME-1": row.root, "ACME-2": ran(t, "", nil, "")})
 		})
+	}
+}
+
+// An open child is read as the daemon reads it (record.ChildOpen, the same table at
+// legion-v19.57.3, legion-v20.42.5, legion-v22.14.1 and today): a child done or in icebox holds
+// nothing; a child in backlog or triage holds its parent only while the daemon holds no record of
+// it or its record stands in the workflow; a child at any other status holds it. ACME-1 reaches
+// the line at a moment the row names under its tree's gate, open from 08:00, and its planning,
+// an hour long, waits for its child ACME-2 under every rule; the child's record decides when.
+//
+//   - ACME-2 is never worked: the daemon enters it in ACME-1's tree at 09:00, released at todo,
+//     and it leaves the workflow back to backlog at 11:00. A child the daemon recorded and parked
+//     holds nothing, so ACME-1, at the line from 09:00, plans from 11:00 to 12:00 after a two-hour
+//     wait on it.
+//   - ACME-2 implemented from 06:00 to 07:00 and left the workflow at done then, before the
+//     window's start at 08:00; a person sets it back to todo at 09:00 with no new work, and closes
+//     it again at 12:00. Its record left the workflow, but at todo it holds its parent, as any child
+//     that is no tree of its own does, so ACME-1, at the line from 09:30, plans from 12:00 to 13:00
+//     after a wait of two and a half hours.
+func TestAChildHoldsItsParentAsTheDaemonReadsItsStatusAndItsRecord(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		window func(t *testing.T) window.Window
+		want   map[string]IssueResult
+		waits  WaitHours
+	}{
+		{
+			name: "a child the daemon parked",
+			window: func(t *testing.T) window.Window {
+				t.Helper()
+				parent := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Planning, "10:00", "11:00"))
+				parent.Gates = openedGate(t, "08:00")
+				child := &window.Issue{
+					Key: "ACME-2", Project: "ACME",
+					Status:   []window.StatusAt{{At: at(t, "09:00"), Status: "todo"}, {At: at(t, "11:00"), Status: "backlog"}},
+					Parents:  []window.ParentLink{{Parent: "ACME-1", From: at(t, "09:00")}},
+					Timeline: window.IssueTimeline{Entries: entered(t, "ACME-1", "09:00")},
+				}
+				child.Timeline.Leaves = []window.Leave{{At: at(t, "11:00"), Status: "backlog"}}
+				return fixtureWindow(t, 2, parent, child)
+			},
+			want: map[string]IssueResult{
+				"ACME-1": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+				"ACME-2": ran(t, "", nil, ""),
+			},
+			waits: WaitHours{Count: 1, Hours: 2},
+		},
+		{
+			name: "a child done before the window and set back to todo with no work",
+			window: func(t *testing.T) window.Window {
+				t.Helper()
+				parent := fixtureIssue(t, "ACME-1", "09:30", work(t, phase.Planning, "10:00", "11:00"))
+				parent.Gates = openedGate(t, "08:00")
+				child := fixtureIssue(t, "ACME-2", "06:00", work(t, phase.Implementing, "06:00", "07:00"))
+				child.Status = append(child.Status,
+					window.StatusAt{At: at(t, "07:00"), Status: "done"},
+					window.StatusAt{At: at(t, "09:00"), Status: "todo"},
+					window.StatusAt{At: at(t, "12:00"), Status: "done"})
+				child.Parents = []window.ParentLink{{Parent: "ACME-1", From: at(t, "05:00")}}
+				return fixtureWindow(t, 2, parent, child)
+			},
+			want: map[string]IssueResult{
+				"ACME-1": ran(t, "12:00", []string{"12:00-13:00"}, "13:00"),
+				// IssueResult reports no completion before the run's start.
+				"ACME-2": ran(t, "", nil, ""),
+			},
+			waits: WaitHours{Count: 1, Hours: 2.5},
+		},
+	} {
+		for _, admission := range recordedReleases {
+			t.Run(row.name+" under "+admission, func(t *testing.T) {
+				t.Parallel()
+				got := runFixture(t, row.window(t), Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1})
+				requireIssues(t, got, row.want)
+				if waits := childrenWaitsOf(got); waits != row.waits {
+					t.Errorf("the run counted %+v of waits on children; want %+v", waits, row.waits)
+				}
+			})
+		}
+	}
+}
+
+// Today's daemon reads a child whose own close waits in verifying as holding nothing: its work has
+// merged and is on the base already (record.ChildOpen at main). No recorded release read it so.
+// ACME-2 merges from 07:00 to 07:30, where its pull request merges and its close waits until it
+// leaves the workflow at done at 12:00; ACME-1, its parent, reaches the line at 09:00 under its
+// tree's gate, open from 08:00, with an hour of planning. Under the daemon's own rule ACME-1 plans
+// from 09:00 to 10:00, unless the queue still holds the merge until 11:00, when it can start.
+// Under each recorded release ACME-2 holds it until 12:00, and it plans from 12:00 to 13:00.
+func TestAChildWhoseCloseWaitsAfterItsMergeHoldsNothingUnderTheDaemonsOwnRule(t *testing.T) {
+	t.Parallel()
+	held := ran(t, "12:00", []string{"12:00-13:00"}, "13:00")
+	for _, row := range []struct {
+		admission string
+		parent    IssueResult
+		queued    bool
+		unworked  bool
+	}{
+		{admission: "legion-v19.57.3", parent: held},
+		{admission: "legion-v20.42.5", parent: held},
+		{admission: "legion-v22.14.1", parent: held},
+		{admission: "main", parent: ran(t, "09:00", []string{"09:00-10:00"}, "10:00")},
+		{admission: "main", queued: true, parent: ran(t, "11:00", []string{"11:00-12:00"}, "12:00")},
+		{admission: "legion-v22.14.1", queued: true, parent: held},
+		{admission: "main", unworked: true, parent: ran(t, "11:00", []string{"11:00-12:00"}, "12:00")},
+		{admission: "legion-v22.14.1", unworked: true, parent: held},
+	} {
+		t.Run(fmt.Sprintf("%s/queued=%t/unworked=%t", row.admission, row.queued, row.unworked), func(t *testing.T) {
+			t.Parallel()
+			parent := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Planning, "12:00", "13:00"))
+			parent.Gates = openedGate(t, "08:00")
+			merged := work(t, phase.Merging, "07:00", "07:30")
+			merged.EndedBy, merged.Outcome = "held_merge", "pull_request_merged"
+			child := fixtureIssue(t, "ACME-2", "06:30", merged)
+			child.Timeline.Leaves = []window.Leave{{At: at(t, "12:00"), Status: "done"}}
+			child.Status = append(child.Status, window.StatusAt{At: at(t, "12:00"), Status: "done"})
+			child.Parents = []window.ParentLink{{Parent: "ACME-1", From: at(t, "06:00")}}
+			childDone := "12:00"
+			if row.unworked {
+				// The record has no worker segment of this generation, but its own tree
+				// enters verifying at 11:00 and leaves at 12:00.
+				child.Timeline.Segments = nil
+				child.Timeline.Entries = entered(t, child.Key, "06:30")
+				child.Timeline.Moves = []window.PhaseMove{{
+					At: at(t, "11:00"), From: string(phase.Merging), To: string(phase.Verifying),
+				}}
+				childDone = ""
+			}
+			w := fixtureWindow(t, 2, parent, child)
+			if row.queued {
+				w = queuedPull(t, child, queueStay(t, "07:10", "11:00", "merged"))
+				w.Issues[parent.Key] = parent
+			}
+			got := runFixture(t, w, Options{Admission: row.admission, Merge: "recorded", Priority: "rank", Seed: 1})
+			requireIssues(t, got, map[string]IssueResult{"ACME-1": row.parent, "ACME-2": ran(t, "", nil, childDone)})
+		})
+	}
+}
+
+// An unworked child's Dispatch status and daemon record decide when its parent's hour of
+// planning can start. Both exist at 09:00 under an open gate; a recorded child leaves at 11:00
+// where parked is true, and Dispatch closes every child at 12:00. A missing entry does not
+// erase a daemon leave that proves a child was recorded.
+func TestChildStatusAndWorkflowRecordDecideWhenTheParentStarts(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, status, tree, start, done string
+		parked                          bool
+	}{
+		{name: "done", status: "done", start: "09:00", done: "10:00"},
+		{name: "icebox", status: "icebox", start: "09:00", done: "10:00"},
+		{name: "unrecorded backlog", status: "backlog", start: "12:00", done: "13:00"},
+		{name: "unrecorded triage", status: "triage", start: "12:00", done: "13:00"},
+		{name: "recorded live backlog", status: "backlog", tree: "ACME-1", start: "12:00", done: "13:00"},
+		{name: "recorded live triage", status: "triage", tree: "ACME-1", start: "12:00", done: "13:00"},
+		{name: "recorded parked backlog", status: "backlog", tree: "ACME-1", parked: true, start: "11:00", done: "12:00"},
+		{name: "recorded parked triage", status: "triage", tree: "ACME-1", parked: true, start: "11:00", done: "12:00"},
+		{name: "parked member at todo", status: "todo", tree: "ACME-1", parked: true, start: "12:00", done: "13:00"},
+		{name: "parked member at an unknown status", status: "custom", tree: "ACME-1", parked: true, start: "12:00", done: "13:00"},
+		{name: "parked tree root at todo", status: "todo", tree: "ACME-2", parked: true, start: "11:00", done: "12:00"},
+		{name: "parked backlog with a missing entry", status: "backlog", parked: true, start: "11:00", done: "12:00"},
+	} {
+		for _, admission := range recordedReleases {
+			t.Run(row.name+"/"+admission, func(t *testing.T) {
+				t.Parallel()
+				parent := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Planning, "09:00", "10:00"))
+				parent.Gates = openedGate(t, "08:00")
+				child := &window.Issue{
+					Key: "ACME-2", Project: "ACME",
+					Status: []window.StatusAt{
+						{At: at(t, "09:00"), Status: row.status},
+						{At: at(t, "12:00"), Status: "done"},
+					},
+					Parents: []window.ParentLink{{Parent: parent.Key, From: at(t, "09:00")}},
+				}
+				if row.tree != "" {
+					child.Timeline.Entries = entered(t, row.tree, "09:00")
+				}
+				if row.parked {
+					child.Timeline.Leaves = []window.Leave{{At: at(t, "11:00"), Status: "backlog"}}
+				}
+				got := runFixture(t, fixtureWindow(t, 2, parent, child), Options{
+					Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1,
+				})
+				requireIssues(t, got, map[string]IssueResult{
+					parent.Key: ran(t, row.start, []string{row.start + "-" + row.done}, row.done),
+					child.Key:  ran(t, "", nil, ""),
+				})
+			})
+		}
 	}
 }

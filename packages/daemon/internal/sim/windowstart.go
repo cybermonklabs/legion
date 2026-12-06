@@ -23,8 +23,9 @@ import (
 //     the start falls between two. It holds the slot the record shows it holding then, or stands
 //     released for a wait where the record shows its last slot released so (enterSlot), and it is
 //     in flight from the start, with no first start of the run's own.
-//   - an issue the record shows done before the start runs nothing of that stretch, and stands at
-//     its next one where the record shows it reopening.
+//   - an issue the record shows done before the start runs nothing of that stretch, is done at
+//     the moment the record shows it done, and stands at its next one where the record shows it
+//     reopening.
 //
 // An issue in the line at the start needs no entry: it keeps its recorded arrival and the recorded
 // moment its next start falls due, which place it in the line, and the run's first pass, at the
@@ -33,11 +34,9 @@ import (
 // run moves; a stay that stood in a merge queue at the start enters the queue there
 // (run.readQueues).
 //
-// Where the record cannot give the place: a piece of a run that takes its lengths from the models
+// Where the record cannot give the place, a piece of a run that takes its lengths from the models
 // runs the models' length less the part the record ran before the start, and ends at the start
-// where the models give less; and an issue whose recorded work of the stretch had all ended before
-// the start, and that stands in no merge queue there, is done at the start, since no work of it is
-// left to run.
+// where the models give less.
 func (r *run) enter() {
 	entered := false
 	for _, iss := range r.order {
@@ -100,9 +99,14 @@ func (r *run) playedFrom(iss *issueRun) int {
 // passStage takes the issue past the stretch of work it stands at, which the record shows done
 // before the window's start: it stands out of the workflow at the next stretch, which its reopen
 // brings, as an issue the run took out of the workflow does (run.leaveIfOver), and the record
-// made its first start before the window's.
+// made its first start before the window's. A stretch the record shows closed is done at its
+// recorded close, so a link on the issue and a child it is of read it done from the start on.
 func (r *run) passStage(iss *issueRun) {
-	iss.exited = iss.current().exit
+	stage := iss.current()
+	iss.exited = stage.exit
+	if stage.terminal == completed {
+		iss.done = stage.exit
+	}
 	iss.stage++
 	iss.out, iss.entered = true, true
 	iss.dueAt, iss.left = time.Time{}, 0
@@ -122,7 +126,10 @@ func (r *run) passStage(iss *issueRun) {
 // at the start itself ends in the run's first instant, as any piece ends (run.endPiece): the
 // reads the record shows at its end are its own, which it decides there, and the send-back at
 // its end opens its round there. A run that takes its lengths from the models takes no recorded
-// end of a piece: the work it ended comes back to the line at the start.
+// end of a piece: the work it ended comes back to the line at the start. Work running at the
+// start has ended the work the record shows ending before it, which is where its work last came
+// back to the line (run.placeOf). Unfinished work whose every piece ended before the start
+// stands in flight as the record shows it, waiting on the exit the record gives it, or on none.
 func (r *run) enterStage(iss *issueRun) {
 	stage := iss.current()
 	last := 0
@@ -144,6 +151,10 @@ func (r *run) enterStage(iss *issueRun) {
 	switch {
 	case r.now.Before(started.recEnd):
 		iss.piece, iss.ran = last, r.now.Sub(started.recStart)
+		iss.ended = workEndedBy(iss, r.now)
+		if r.lengths != nil && !iss.ended.IsZero() {
+			iss.ended = r.now
+		}
 		iss.left = max(started.length-iss.ran, 0)
 		iss.running, iss.since = true, r.now
 		iss.gen++
@@ -176,14 +187,22 @@ func (r *run) enterStage(iss *issueRun) {
 	if ends {
 		r.endPiece(iss)
 	}
-	// Assumption 6's fallback is confined to initialization: all observed work ended
-	// before the window and the record gives no exit or remaining place in it. Work
-	// exhausted after entry, including a censored segment moved earlier, gets no fallback.
-	if stage.terminal == unfinished && iss.workOver() &&
-		stage.pieces[len(stage.pieces)-1].recEnd.Before(r.w.From) && iss.inQueue == 0 {
-		stage.terminal = completed
-	}
 	r.leaveIfOver(iss)
+}
+
+// workEndedBy is the end of the last piece of iss's recorded work that ended at or before at, the
+// zero time where none had: the moment the record shows its work last coming back to the line
+// by then (recordPlace).
+func workEndedBy(iss *issueRun, at time.Time) time.Time {
+	var last time.Time
+	for _, stage := range iss.stages {
+		for _, each := range stage.pieces {
+			if !each.recEnd.After(at) && each.recEnd.After(last) {
+				last = each.recEnd
+			}
+		}
+	}
+	return last
 }
 
 // stretchOf is the moment the record began the run of pieces past implementing that the piece at

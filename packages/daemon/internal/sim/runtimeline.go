@@ -198,7 +198,8 @@ func (r *run) record() {
 // a turn from the turns it holds and not from the segment around them. It has its pod while a
 // worker of it is in a turn and for the idle period after its last turn ended (idleFrom), as the
 // daemon releases a pod that idle period has passed over; the run models none of the daemon's
-// other holds of an idle pod, a session's background work or work not yet pushed among them.
+// other holds of an idle pod (assumption 11): a delivery waiting, a pause's hold, a bundle that
+// failed to save or to restore and a session's background work among them.
 func (r *run) recordStand(iss *issueRun) {
 	r.waitsDirty.add(iss.place)
 	if !iss.flight.flying && len(iss.course.States) == 0 {
@@ -337,11 +338,17 @@ func (r *run) turnMoved(iss *issueRun) {
 }
 
 // placeOf is what the line's order reads of the issue at the run's moment, as a pass reads it
-// (run.stateIn): the fields a priority rule orders the line by, and none of the chain of
-// blockers, which places no issue of its own.
+// (run.stateIn), but for where its work came back to the line, which the run reads by the rule
+// its record is read by (placed.cameBack, recordPlace): the end of the last work it ran, and,
+// where it holds no slot, the moment its slot was taken back for a wait. None of the chain of
+// blockers places an issue of its own.
 func (r *run) placeOf(iss *issueRun, stand Stand) placed {
 	place := placedOf(r.lineFields(iss))
-	place.returned = place.returned && stand.Waiting
+	var givenForWait time.Time
+	if iss.forWait {
+		givenForWait = iss.givenAt
+	}
+	place.cameBack(stand, iss.ended, givenForWait)
 	return place
 }
 

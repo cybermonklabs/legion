@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -138,10 +139,10 @@ func (r *run) readReaders() {
 				r.facts = append(r.facts, readingTurn{at: at, iss: iss})
 			}
 		}
-		// A Dispatch-only blocker or unworked parent changes waits at its own status
-		// moments, including an arrival before its first worker. These observations make
+		// Status changes of unworked issues and of worked children change measured waits,
+		// including a completed child reopened without new work. These observations make
 		// no admission pass; the next ordinary pass keeps its original timing.
-		if len(iss.stages) == 0 {
+		if len(iss.stages) == 0 || len(iss.in.Parents) > 0 {
 			for _, status := range iss.in.Status {
 				r.schedule(event{at: status.At, kind: passMeasure})
 			}
@@ -245,6 +246,13 @@ func (r *run) turnsOf(iss *issueRun) []time.Time {
 	}
 	out = append(out, entryFacts(in)...)
 	out = append(out, iss.recordedExits()...)
+	if r.shaped && r.rule.verifyingChildClosed && len(iss.stages) == 0 {
+		for _, move := range in.Timeline.Moves {
+			if move.To == string(phase.Verifying) {
+				out = append(out, move.At)
+			}
+		}
+	}
 	return out
 }
 

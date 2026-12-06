@@ -114,8 +114,10 @@ func TestTheChainOfBlockedLinksReadsEachIssueOnceOnAPath(t *testing.T) {
 
 // One parent link stands above an issue at a moment, as Dispatch holds one parent: where a
 // window's links overlap, the run and the window's own record take the same one, the link that
-// came last. The issue enters the workflow as its own tree's root, so that its line stands while
-// the two parents, each done at 09:30, have left theirs.
+// came last. The issue holds no entry of its own, so the tree the daemon names it in is the tree
+// of the parent standing above it, which the line reads its root's rank from; each parent roots
+// a tree of its own, its gate open from 09:00, and the rule starts nothing, so both trees stand
+// and the issue's line with them.
 func TestTheRunAndTheRecordNameOneParent(t *testing.T) {
 	t.Parallel()
 	child := fixtureIssue(t, "ACME-3", "10:00", work(t, phase.Implementing, "11:00", "12:00"))
@@ -123,18 +125,19 @@ func TestTheRunAndTheRecordNameOneParent(t *testing.T) {
 		{Parent: "ACME-1", From: at(t, "09:00")},
 		{Parent: "ACME-2", From: at(t, "09:30")},
 	}
-	child.Timeline.Entries = entered(t, "ACME-3", "10:00")
-	w := fixtureWindow(t, 2,
-		fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Implementing, "09:00", "09:30")),
-		fixtureIssue(t, "ACME-2", "09:00", work(t, phase.Implementing, "09:00", "09:30")),
-		child)
+	parent := func(key string) *window.Issue {
+		in := fixtureIssue(t, key, "09:00", work(t, phase.Implementing, "09:00", "09:30"))
+		in.Gates = openedGate(t, "09:00")
+		return in
+	}
+	w := fixtureWindow(t, 2, parent("ACME-1"), parent("ACME-2"), child)
 
 	rule, kept := watched(t, "test-keeps-the-line-of-two-parents")
 	runFixture(t, w, Options{Admission: rule, Merge: "recorded", Priority: "priority-first", Seed: 1})
 	state := kept.stateOfKey(t, "ACME-3")
-	record := rootAt(w, "ACME-3", at(t, "11:00"))
+	record := treeAt(w, "ACME-3", at(t, "11:00"))
 	if state.Root != "ACME-2" || record != "ACME-2" {
-		t.Errorf("the run reads the root of ACME-3 as %q and the record as %q; want ACME-2 of both, the parent link that came last",
+		t.Errorf("the run reads the tree of ACME-3 as %q and the record as %q; want ACME-2 of both, the parent link that came last",
 			state.Root, record)
 	}
 }

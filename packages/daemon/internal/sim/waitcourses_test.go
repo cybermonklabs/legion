@@ -286,3 +286,51 @@ func TestAParkedBlockersLaterDispatchCloseEndsItsLinkWait(t *testing.T) {
 		Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
 	requireWaitHours(t, got.Scorecard, map[string]WaitHours{EndedByBlockerDone: {Count: 1, Hours: 2.5}})
 }
+
+// A blocker the record shows done before the window's start is done from the start on in the
+// run, as in the record, so a link on it holds no wait. ACME-2 implements from 06:00 to 07:00
+// and leaves the workflow at done then, an hour before the window opens at 08:00; ACME-1, linked
+// blocked by it since 05:00, works its admitted stretch from 09:00 to 14:00 and counts no wait on
+// it, where a run that read the blocker as never done would count one from 09:00 to ACME-1's
+// leave at 14:00, ended by left_workflow.
+func TestABlockerDoneBeforeTheWindowHoldsNoLinkWait(t *testing.T) {
+	t.Parallel()
+	in := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Admitted, "09:00", "14:00"))
+	in.Gates = openedGate(t, "09:00")
+	in.BlockedBy = []window.BlockLink{{Blocker: "ACME-2", From: at(t, "05:00")}}
+	blocker := fixtureIssue(t, "ACME-2", "06:00", work(t, phase.Implementing, "06:00", "07:00"))
+	w := fixtureWindow(t, 2, in, blocker)
+	for _, admission := range recordedReleases {
+		t.Run(admission, func(t *testing.T) {
+			t.Parallel()
+			got := runFixture(t, w, Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1})
+			requireWaitHours(t, got.Scorecard, nil)
+			requireWaitHours(t, Score(w), nil)
+		})
+	}
+}
+
+// The wait on two blockers ends when the last unfinished blocker closes. ACME-2 closed at
+// 07:00, before the 08:00 window start; ACME-3 works from 09:00 to 10:00. ACME-1 is already
+// working at the start, so it waits only from 08:00 to 10:00, ended by blocker_done. The run's
+// timeline retains ACME-2's recorded close, but IssueResult reports no pre-window completion.
+func TestAPreWindowCloseDoesNotDelayTheLastBlockersCompletion(t *testing.T) {
+	t.Parallel()
+	waiter := fixtureIssue(t, "ACME-1", "06:00", work(t, phase.Admitted, "06:00", "14:00"))
+	waiter.BlockedBy = []window.BlockLink{
+		{Blocker: "ACME-2", From: at(t, "05:00")},
+		{Blocker: "ACME-3", From: at(t, "05:00")},
+	}
+	past := fixtureIssue(t, "ACME-2", "06:00", work(t, phase.Implementing, "06:00", "07:00"))
+	last := fixtureIssue(t, "ACME-3", "09:00", work(t, phase.Implementing, "09:00", "10:00"))
+	w := fixtureWindow(t, 3, waiter, past, last)
+	opts := Options{Admission: "legion-v22.14.1", Merge: "recorded", Priority: "rank", Seed: 1}
+	got := runFixture(t, w, opts)
+	requireWaitHours(t, got.Scorecard, map[string]WaitHours{EndedByBlockerDone: {Count: 1, Hours: 2}})
+	if done := got.Issues[past.Key].Done; !done.IsZero() {
+		t.Errorf("the result reports a pre-window completion at %s; want none", clock(done))
+	}
+	if done := runTimeline(t, w, opts).Issues[past.Key].Done; !done.Equal(at(t, "07:00")) {
+		t.Errorf("the timeline closed the past blocker at %s; want 07:00", clock(done))
+	}
+}

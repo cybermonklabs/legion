@@ -703,8 +703,7 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
 - **6.** The issues in flight at the window's start enter in their recorded state.
   Evidence: A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (`window.Window.Before`).
   The run starts there and runs nothing before it: each issue in flight enters at the piece of its work the start falls in, with the part the record ran before the start and the slot the record shows it holding, and each issue in the line keeps its recorded arrival (`run.enter`).
-  Where the record gives no place in the work, an issue whose recorded work had all ended before the start and that stands in no merge queue is done at the start, and a piece whose length a model gives runs that length less the part the record ran.
-  This before-window fallback does not turn parking or work exhausted inside the window into a successful close.
+  A piece whose length a model gives runs that length less the part the record ran.
   If it is wrong, every measure: Sound for one window and not for a steady state: the start state carries the recorded rule's choices into every rule's first day, which favours the recorded rule.
   If it is wrong, `firstDay`: The first day is read apart for this reason, so that a reader can weigh the rest of the window without it.
   The reading that would test it: Read the same measures over the window's first day and over the rest of it, under each rule, and compare the two.
@@ -736,7 +735,7 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
 - **11.** A waiting issue costs no pod after the idle release.
   Evidence: On one recorded day 43 of 110 waiting issues with a pod had had no role turn for more than 10 minutes.
   If it is wrong, every measure: Doubtful: a rule that leaves more work waiting costs more pods than the run charges it.
-  If it is wrong, `waitingPods`: Understated: a run takes a waiting issue's pod away ten minutes after its last role turn, the idle period every recorded release sets by default, and models none of the daemon's other holds of an idle pod, a session's background work and work not yet pushed among them, so it charges fewer pod-hours than the daemon spent where such a hold kept a pod; the pod-hours of waiting issues are given apart from the slots for this reason.
+  If it is wrong, `waitingPods`: Understated: a run takes a waiting issue's pod away ten minutes after its last role turn, the idle period every recorded release sets by default, and models none of the daemon's other holds of an idle pod, a delivery waiting, a pause hold whether or not a role owned it, a bundle that failed to save or restore, a session's background work, the image, the plugin contract, an update round and a turn in progress among them, so it charges fewer pod-hours than the daemon spent where such a hold kept a pod; the pod-hours of waiting issues are given apart from the slots for this reason.
   The reading that would test it: Read the pod of each waiting issue against its last role turn, over a day of the record.
 
 - **12.** An issue that stops working at the window's end would not have finished.

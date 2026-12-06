@@ -570,6 +570,53 @@ func TestAFilingStandsOnceTheParentsWorkReachesIt(t *testing.T) {
 	}
 }
 
+// A child its parent's work files with no work of its own comes into being at that filing too,
+// so it holds its parent only once the parent's work reaches it, as a child with work does
+// (TestAFilingStandsOnceTheParentsWorkReachesIt). ACME-1 plans from 10:00 to 11:00, files ACME-2
+// at 10:30 and implements from 11:30 to 12:30 under its tree's open gate; ACME-2, filed in
+// backlog under it at 10:30 and never worked, is done in Dispatch at 12:00. With no hold ACME-1
+// runs as recorded: the child comes once its planning has started, which no open child holds
+// under the cap rule. A hold of ACME-1 until 11:00 moves its planning, and with it the filing, to
+// 11:30, so the child does not hang under it at 11:00 and its planning starts then, to 12:00,
+// and its implementing at its recorded offset, from 12:30 to 13:30. A run that hung the child
+// under it from its recorded 10:30 would hold ACME-1's first phase on it until 12:00.
+func TestAFilingOfAChildWithNoWorkStandsOnceTheParentsWorkReachesIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		hold   []window.HoldSpan
+		parent IssueResult
+	}{
+		{
+			name:   "the parent runs as recorded",
+			parent: ran(t, "10:00", []string{"10:00-12:30"}, "12:30"),
+		},
+		{
+			name:   "a hold moves the parent's work and its filing by an hour",
+			hold:   []window.HoldSpan{{Start: at(t, "10:00"), End: at(t, "11:00"), EndedBy: "released"}},
+			parent: ran(t, "11:00", []string{"11:00-13:30"}, "13:30"),
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			parent := fixtureIssue(t, "ACME-1", "10:00",
+				work(t, phase.Planning, "10:00", "11:00"), work(t, phase.Implementing, "11:30", "12:30"))
+			parent.Children = []window.ChildFiling{{Child: "ACME-2", At: at(t, "10:30")}}
+			parent.Gates = openedGate(t, "09:00")
+			parent.Holds = row.hold
+			child := &window.Issue{
+				Key: "ACME-2", Project: "ACME",
+				Status:  []window.StatusAt{{At: at(t, "10:30"), Status: "backlog"}, {At: at(t, "12:00"), Status: "done"}},
+				Parents: []window.ParentLink{{Parent: "ACME-1", From: at(t, "10:30")}},
+			}
+			got := runFixture(t, fixtureWindow(t, 2, parent, child), Options{
+				Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seed: 1,
+			})
+			requireIssues(t, got, map[string]IssueResult{"ACME-1": row.parent, "ACME-2": ran(t, "", nil, "")})
+		})
+	}
+}
+
 // A filing of work the run takes out of the issue's work never comes, and the child never
 // comes into being: the work that would have filed it is not work the issue runs.
 //

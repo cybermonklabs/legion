@@ -92,8 +92,8 @@ type IssueState struct {
 	Priority string
 	// Rank is the issue's board rank key.
 	Rank string
-	// Root is the issue at the top of the parent links standing above it, the issue itself
-	// where none stands above it, and RootRank that issue's board rank key.
+	// Root is the root of the tree the daemon's record names the issue in, which the line orders
+	// the work that never started by, and RootRank that root's board rank key.
 	Root     string
 	RootRank string
 	// Blocking is each issue whose start waits on this one at the pass and whose work the run

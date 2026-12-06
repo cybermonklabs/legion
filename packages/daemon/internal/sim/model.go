@@ -628,9 +628,18 @@ func (iss *issueRun) inStage(at time.Time) bool {
 // entryAt is the daemon's entry of the issue in force at at: its latest entry at or before at,
 // nil where none stands.
 func (iss *issueRun) entryAt(at time.Time) *window.Entry {
+	return entryAt(iss.in, at)
+}
+
+// entryAt is the daemon's entry of in in force at at: its latest entry at or before at, nil
+// where none stands, and for an issue the window holds no record of.
+func entryAt(in *window.Issue, at time.Time) *window.Entry {
+	if in == nil {
+		return nil
+	}
 	var entry *window.Entry
-	for place := range iss.in.Timeline.Entries {
-		if each := &iss.in.Timeline.Entries[place]; !each.At.After(at) && (entry == nil || !each.At.Before(entry.At)) {
+	for place := range in.Timeline.Entries {
+		if each := &in.Timeline.Entries[place]; !each.At.After(at) && (entry == nil || !each.At.Before(entry.At)) {
 			entry = each
 		}
 	}
@@ -769,18 +778,17 @@ func (iss *issueRun) firstArrival() time.Time {
 	return iss.recArrival
 }
 
-// exists says whether the run has brought the issue into being by at: an issue whose work the
-// run runs is there from the arrival the run placed for it, and a child its parent's work filed
-// from the filing the run placed, so a child filed by work that moved comes into being with that
-// work; an issue the run runs no work of is there as the record's own links give it.
+// exists says whether the run has brought the issue into being by at: a child its parent's work
+// files exists from that filing, whether or not the record shows work of the child. Other worked
+// issues exist from the arrival the run placed, and unworked issues as the record's links give.
 func (iss *issueRun) exists(at time.Time) bool {
+	if iss.filed {
+		return !iss.filedAt.IsZero() && !at.Before(iss.filedAt)
+	}
 	if len(iss.stages) == 0 {
 		return true
 	}
 	first := iss.stages[0].arrive
-	if iss.filed {
-		first = iss.filedAt
-	}
 	return !first.IsZero() && !at.Before(first)
 }
 

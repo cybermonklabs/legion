@@ -155,6 +155,32 @@ func TestAQueueStayIsOfTheStageWhoseLifeHoldsItAndEveryOtherEntersAtItsRecordedM
 	}
 }
 
+// A stay of a pull request in a merge queue that began before the first recorded work of the
+// stage that holds it is no fact of that work: it enters the queue at the moment the record shows,
+// whenever the run starts the work, and keeps its recorded length. ACME-1 reaches the line at
+// 09:00, a hold keeps it from starting until 10:00, and the record shows its work from 10:00 to
+// 11:00, leaving at done then, with pull request 10 in the queue from 09:30 to 09:45, where a
+// person takes it out. The stay enters at 09:30 and leaves at 09:45, a quarter of an hour, in the
+// run as in the record, and the work runs 10:00 to 11:00, done then. A run that placed the stay at
+// the start of the work it came before would enter it at 10:00 and, its recorded exit past, take
+// it out in that same instant.
+func TestAStayBeforeTheStagesFirstWorkEntersAtItsRecordedMoment(t *testing.T) {
+	t.Parallel()
+	issue := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Implementing, "10:00", "11:00"))
+	issue.Holds = []window.HoldSpan{{Start: at(t, "09:00"), End: at(t, "10:00")}}
+	w := queuedPull(t, issue, queueStay(t, "09:30", "09:45", "dequeued"))
+	requireStays(t, w, startedRun, "09:30:00-09:45:00 removed:dequeued")
+	got := runFixture(t, w, startedRun)
+	requireDone(t, got, "ACME-1", "11:00:00")
+	want := WaitMinutes{MedianMinutes: 15, P90Minutes: 15}
+	if removal := got.Scorecard.Queues[conflictRepo].ToRemoval; removal != want {
+		t.Errorf("the run's wait to removal is %+v, want %+v", removal, want)
+	}
+	if removal := Score(w).Queues[conflictRepo].ToRemoval; removal != want {
+		t.Errorf("the record's wait to removal is %+v, want %+v", removal, want)
+	}
+}
+
 // A pull request stands in its merge queue once at a time. A stay of it that the run brings while
 // an earlier stay of it stands in the queue waits for that one to leave, and enters then; the
 // issue counts it from the moment it comes, so the issue is done only once its last stay has left.
