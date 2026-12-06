@@ -14,7 +14,6 @@ import { readFile, writeFile } from "node:fs/promises";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
 import {
   answerAsk,
-  baseUrl,
   createAsk,
   createIssue,
   createProject,
@@ -52,7 +51,7 @@ import {
 import { inboxAt } from "./inbox-pane-scroll";
 import { replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
-import { viewportAt } from "./issue-page";
+import { issuePagePhone, viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
 import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
@@ -491,24 +490,11 @@ const LONG_QUESTION =
  *  assignee, the reader. */
 async function askAsCarol(key: string): Promise<string> {
   const token = await mintAgentToken("rollout helper", "carol");
-  const response = await fetch(new URL(`/api/v1/issues/${key}/asks`, baseUrl), {
-    body: JSON.stringify({
-      actor: { id: "e2e-carol-helper", kind: "session" },
-      question: LONG_QUESTION,
-    }),
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    method: "POST",
-  });
-  const created: unknown = await response.json();
-  if (
-    response.status !== 201 ||
-    typeof created !== "object" ||
-    created === null ||
-    !("id" in created) ||
-    typeof created.id !== "string"
-  ) {
-    throw new Error(`carol's ask was not created: ${response.status} ${JSON.stringify(created)}`);
-  }
+  const created = await createAsk(
+    key,
+    { question: LONG_QUESTION },
+    { actor: { id: "e2e-carol-helper", kind: "session" }, as: "agent", token }
+  );
   return created.id;
 }
 
@@ -576,7 +562,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
   {
     name: "today's Conversation",
     async open(page, seed, long) {
-      if (hasReadingPane(page)) await wide(page);
+      if (!issuePagePhone(page)) await wide(page);
       await page.goto(conversation(seed));
       return { card: turn(page, long), question: LONG_QUESTION };
     },
@@ -584,7 +570,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
   {
     name: "Dashboard",
     async open(page, seed, long) {
-      if (hasReadingPane(page)) await wide(page);
+      if (!issuePagePhone(page)) await wide(page);
       await page.goto(`/issues/${seed.key}/dashboard`);
       return {
         card: page.getByTestId(`dashboard-item-question-${long}`),
@@ -597,7 +583,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
     // (dispatch://INFRA-1196/spec#b-r-one-component).
     name: "the new page's Threads",
     async open(page, seed, long) {
-      if (hasReadingPane(page)) await wide(page);
+      if (!issuePagePhone(page)) await wide(page);
       await page.goto(`${threadsPath(seed.key, long)}?issue_page=new`);
       return { card: openedRecord(page), question: LONG_QUESTION };
     },

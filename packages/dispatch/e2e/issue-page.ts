@@ -53,6 +53,13 @@ export function viewportAt(width: number): { height: number; width: number } {
   return { height: width >= 768 ? 900 : 844, width };
 }
 
+/** Whether the page is at a phone's width for the issue page and its dialogs: below 768 px,
+ *  where the design gives every control its phone height (Part 3, 15.1). The Inbox splits its
+ *  own layout at another width (`reading-pane.ts`'s `SPLIT_WIDTH`). */
+export function issuePagePhone(page: Page): boolean {
+  return (page.viewportSize()?.width ?? 0) < 768;
+}
+
 /** The rows that have run a `phase`. The automatic `freshDatabase` fixture (`e2e/test.ts`)
  *  empties the database before each row, so a row's first `phase` seeds it as that fixture left
  *  it, and only a later `phase` of the same row empties it again. */

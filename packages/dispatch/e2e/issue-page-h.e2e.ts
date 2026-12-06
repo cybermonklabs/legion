@@ -34,15 +34,18 @@ import {
 } from "./api";
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
+import { issueReferencedBy } from "./issue-details";
 import {
   closeDetails,
   filterRow,
   gotoIssue,
   issueRead,
+  issueSidebar,
   marginShell,
   openDetails,
   phase,
   showWholeHistory,
+  sidebarFold,
   viewportAt,
 } from "./issue-page";
 import {
@@ -55,7 +58,6 @@ import {
   legionBlock,
   legionLine,
   marginSection,
-  marginSlot,
   ONE_PAST_PAGE,
   OTHER_LINK,
   PINNED_FIRST_LINE,
@@ -90,24 +92,24 @@ import { assertWhole } from "./unclipped";
  *  11.1 keeps them in the header, and 11.7 moves the assignee, the labels and the children's
  *  progress out of the header's properties line into these groups. */
 const ONE_SIDEBAR_ROWS = [
-  "Assignee",
-  "Claimed by",
-  "Messages go to",
-  "Collaborators",
-  "Advances",
-  "Parent",
+  PROPERTY_LABELS.assignee,
+  PROPERTY_LABELS.claim,
+  PROPERTY_LABELS.route,
+  PROPERTY_LABELS.collaborators,
+  PROPERTY_LABELS.advances,
+  PROPERTY_LABELS.parent,
   "Children",
   "All under it",
-  "Due date",
-  "Checklist",
-  "Blocked by",
-  "Blocks",
+  PROPERTY_LABELS.due_date,
+  PROPERTY_LABELS.tasks,
+  PROPERTY_LABELS.blocked_by,
+  PROPERTY_LABELS.blocks,
   "Pull requests",
-  "Links",
-  "Repository",
-  "Components",
-  "Files and documents",
-  "Opened by",
+  PROPERTY_LABELS.external_links,
+  PROPERTY_LABELS.repository,
+  PROPERTY_LABELS.components,
+  PROPERTY_LABELS.files,
+  PROPERTY_LABELS.opened_by,
   "Updated",
 ];
 
@@ -176,6 +178,13 @@ async function expectInsideSideways(page: Page, locator: Locator, what: string):
   ).toBeLessThanOrEqual(width + 1);
 }
 
+/** The link inside `scope` to the issue `key`. An issue's link is named by its status word, its
+ *  key, its status word and its title, with no space between them, so the key is matched where
+ *  it stands and no longer key begins with it (`DET-4` is not `DET-40`). */
+function issueLink(scope: Locator, key: string): Locator {
+  return scope.getByRole("link", { name: new RegExp(`${key}(?!\\d)`, "u") });
+}
+
 // The glyph column each row of the Details panel drew, the fonts it was read in and the
 // status's mark in its pill were read here. They go with the panel: the design's 11.2 draws a
 // field as "its 12 px label, then its value as plain 14 px text beside it", and the design
@@ -227,7 +236,7 @@ test("the sidebar draws the properties and holds no conversation @phone", async 
       await page.setViewportSize(viewportAt(1440));
       const traffic = watchRequests(page);
       await gotoIssue(page, `/issues/${one}/conversation`);
-      await expect(marginSlot(page)).toHaveCount(1);
+      await expect(issueSidebar(page)).toHaveCount(1);
       await expect
         .poll(() => traffic.settled(), { message: "the load's reads never ended" })
         .toBe(true);
@@ -254,11 +263,15 @@ test("the sidebar draws the properties and holds no conversation @phone", async 
 
       // (2) Every group of the design's 11.2 drawn once, through a fold and an opening, and
       // nothing of the conversation. People is the first group ("People, Labels, Where it sits,
-      // Review, Code, About, History").
+      // Review, Code, About, History"). The page folds the groups only from 761 to 1279 px
+      // (11.2), so they are folded and opened at 1024 px, and the row reads on at 1440 px.
       await expect(
-        marginSlot(page).locator("[data-sidebar-group]").first(),
+        issueSidebar(page).locator("[data-sidebar-group]").first(),
         "the sidebar does not open on People"
       ).toHaveAttribute("data-sidebar-group", "People");
+      await page.setViewportSize(viewportAt(1024));
+      await expect(sidebarFold(page), "the page draws no fold at 1024 px").toBeVisible();
+      await openDetails(page);
       for (let round = 0; round < 2; round += 1) {
         for (const group of SIDEBAR_GROUPS) {
           await expect(
@@ -269,19 +282,20 @@ test("the sidebar draws the properties and holds no conversation @phone", async 
         await closeDetails(page);
         await openDetails(page);
       }
-      await expect(marginSlot(page).getByRole("tab", { name: /^(Comments|Pinned)\b/ })).toHaveCount(
-        0
-      );
+      await page.setViewportSize(viewportAt(1440));
       await expect(
-        marginSlot(page).getByText(UNPINNED_COMMENT, { exact: false }),
+        issueSidebar(page).getByRole("tab", { name: /^(Comments|Pinned)\b/ })
+      ).toHaveCount(0);
+      await expect(
+        issueSidebar(page).getByText(UNPINNED_COMMENT, { exact: false }),
         "the sidebar draws a comment of the issue"
       ).toHaveCount(0);
       await expect(
-        marginSlot(page).getByText(QUESTION, { exact: false }),
+        issueSidebar(page).getByText(QUESTION, { exact: false }),
         "the sidebar draws a question of the issue"
       ).toHaveCount(0);
       expect(
-        await marginSlot(page)
+        await issueSidebar(page)
           .locator("[title]")
           .evaluateAll((held) =>
             held.map((element) => {
@@ -348,7 +362,7 @@ test("the sidebar draws the properties and holds no conversation @phone", async 
     await blockersBox.press("Escape");
     await nextFrames(page);
     await expect(
-      marginSlot(page),
+      issueSidebar(page),
       "Escape in the blocked-by box took the sidebar away"
     ).toBeVisible();
     await expect(blockersBox, "Escape in the blocked-by box left its editor open").toHaveCount(0);
@@ -359,7 +373,7 @@ test("the sidebar draws the properties and holds no conversation @phone", async 
     // names it: the elements that stick out and hold nothing else that does, each with the row
     // it stands in and how far past the box it runs.
     expect(
-      await marginSlot(page).evaluate((groups) => {
+      await issueSidebar(page).evaluate((groups) => {
         if (groups.scrollWidth <= groups.clientWidth) return [];
         const room = groups.getBoundingClientRect();
         const over = [...groups.querySelectorAll("*")].filter(
@@ -444,7 +458,7 @@ test("every property with a value is visible in Details at every width @phone", 
       // them.
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       expect(
-        await marginSlot(page)
+        await issueSidebar(page)
           .locator("[data-sidebar-row]")
           .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-sidebar-row") ?? "")),
         `the sidebar's rows are out of order at ${width} px`
@@ -453,7 +467,7 @@ test("every property with a value is visible in Details at every width @phone", 
       // "+N" on a phone (the design's 11.2: "Up to 10, then '+N'"; "On a phone each list in it
       // shows 3 entries, then '+N'"), so what the group draws is the first of them, whole, and
       // the count names the rest.
-      const shown = TWENTY_LABELS.slice(0, width < 768 ? 3 : 10);
+      const shown = TWENTY_LABELS.slice(0, width < 768 ? 3 : LAYOUT_GROUP_MAX);
       const labels = detailsRow(page, PROPERTY_LABELS.labels).locator("[data-author-text]");
       await expect
         .poll(async () =>
@@ -566,7 +580,7 @@ test("every property with a value is visible in Details at every width @phone", 
         ],
         [
           "Referenced by's control",
-          page.locator("[data-issue-references]").getByRole("button", {
+          issueReferencedBy(page).getByRole("button", {
             exact: true,
             name: referencedByControlName(undefined),
           }),
@@ -706,12 +720,7 @@ test("every property with a value is visible in Details at every width @phone", 
     ).toEqual([]);
     // Each issue that waits on ONE, by its key as the way to it and its own title after it.
     for (const [index, key] of seeded.keys.blocks.entries()) {
-      const link = detailsRow(page, PROPERTY_LABELS.blocks).getByRole("link", {
-        // The link's name is its status word, its key, its status word and its title, with no
-        // space between them, so the key is matched where it stands and no longer key begins
-        // with it (`DET-4` is not `DET-40`).
-        name: new RegExp(`${key}(?!\\d)`, "u"),
-      });
+      const link = issueLink(detailsRow(page, PROPERTY_LABELS.blocks), key);
       await expect(link, `Blocks draws no ${key}`).toHaveCount(1);
       await expect(link, `Blocks draws ${key} without its title`).toContainText(
         seeded.titles.blocks[index] ?? ""
@@ -730,7 +739,7 @@ test("every property with a value is visible in Details at every width @phone", 
       buildIssuePath({ key: one, kind: "artifact", slug: firstDocument?.slug ?? "" })
     );
     // Referenced by's control opens the list of what references ONE.
-    const referencedBy = page.locator("[data-issue-references]").getByRole("button", {
+    const referencedBy = issueReferencedBy(page).getByRole("button", {
       name: /Referenced by/,
     });
     await expect(referencedBy).toHaveAttribute("aria-expanded", "false");
@@ -826,18 +835,14 @@ test("every property with a value is visible in Details at every width @phone", 
         // The parent is one link too - status mark, key, status word and title (11.2) - so it
         // is named by the key it holds, as a blocker's is below.
         "the parent",
-        detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
-          name: new RegExp(`${parent}(?!\\d)`, "u"),
-        }),
+        issueLink(detailsRow(page, PROPERTY_LABELS.parent), parent),
         inTheSidebar,
       ],
       [
         // The blocker is one link - status mark, key, status word and title (11.2) - so it is
         // named by the key it holds.
         "a blocker's key",
-        detailsRow(page, PROPERTY_LABELS.blocked_by).getByRole("link", {
-          name: new RegExp(`${three}(?!\\d)`, "u"),
-        }),
+        issueLink(detailsRow(page, PROPERTY_LABELS.blocked_by), three),
         inTheSidebar,
       ],
       ["a key of Blocks", blocking.first(), inTheSidebar],
@@ -1054,7 +1059,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     ).toHaveAttribute("aria-expanded", "true");
     // No drawer opens over the page: the key reaches the Labels group in the sidebar, where
     // every field stands (the design's 11.4, "Nothing is in a Details panel").
-    await expect(marginSlot(page), "l did not reach the sidebar's Labels group").toBeVisible();
+    await expect(issueSidebar(page), "l did not reach the sidebar's Labels group").toBeVisible();
     await page.keyboard.press("Escape");
     // The list of keys Keys opens names `l` by what it does.
     await closeDetails(page);
@@ -1113,9 +1118,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     ).toHaveAttribute("aria-label", CONTROL_LABELS.edit_parent);
     // One link for the parent: its status mark, key, status word and title (11.2), so the key
     // it holds names it.
-    await expect(
-      parentRow.getByRole("link", { name: new RegExp(`${one}(?!\\d)`, "u") })
-    ).toBeVisible();
+    await expect(issueLink(parentRow, one)).toBeVisible();
     const advancesRow = detailsRow(page, PROPERTY_LABELS.advances);
     await expect(advancesRow).toContainText(PRIORITY_TITLE);
     await expect(advancesRow).toContainText(CONTROL_LABELS.advances_inherited);
@@ -1138,7 +1141,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await page.evaluate(() => {
       (window as Window & { detailsStayed?: boolean }).detailsStayed = true;
     });
-    await parentRow.getByRole("link", { name: new RegExp(`${one}(?!\\d)`, "u") }).click();
+    await issueLink(parentRow, one).click();
     await expect(page).toHaveURL(buildIssuePath({ key: one, kind: "issue" }));
     await issueRead(page);
     expect(
@@ -1203,9 +1206,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await reopen(two);
     // Each issue of the row is one link: its status mark, key, status word and title (the
     // design's 11.2), so it is named by the key it holds and its key is what is bold in it.
-    const blocker = detailsRow(page, PROPERTY_LABELS.blocked_by).getByRole("link", {
-      name: new RegExp(`${three}(?!\\d)`, "u"),
-    });
+    const blocker = issueLink(detailsRow(page, PROPERTY_LABELS.blocked_by), three);
     await expect(blocker).toBeVisible();
     expect(
       Number(
@@ -1223,7 +1224,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await expect(detailsRow(page, PROPERTY_LABELS.advances).getByRole("link")).toHaveCount(0);
     await togglePriority(
       page,
-      marginSlot(page).getByRole("button", { name: priorityTriggerName(three, true) }),
+      issueSidebar(page).getByRole("button", { name: priorityTriggerName(three, true) }),
       PRIORITY_TITLE,
       true
     );
@@ -1834,7 +1835,7 @@ test("the Details panel holds the Legion block with the phase, every role and th
 
     // No list of runs or handoffs: its one list is the roles', and the run Details lists is not
     // in it.
-    await expect(marginSlot(page), `Details lists no run of ${one}`).toContainText(RUN_AGENT);
+    await expect(issueSidebar(page), `Details lists no run of ${one}`).toContainText(RUN_AGENT);
     await expect(block.getByRole("list")).toHaveCount(1);
     await expect(block, "the block draws a run").not.toContainText(RUN_AGENT);
     await expect(
@@ -1844,7 +1845,7 @@ test("the Details panel holds the Legion block with the phase, every role and th
     // A block of its own, beside the history: in none of the three sections, directly above the
     // history, and with no control that folds it.
     await expect(
-      marginSlot(page).locator('[data-margin-section] [data-testid="legion-block"]')
+      issueSidebar(page).locator('[data-margin-section] [data-testid="legion-block"]')
     ).toHaveCount(0);
     await expect(block.getByRole("button"), "the block holds a control").toHaveCount(0);
     expect(

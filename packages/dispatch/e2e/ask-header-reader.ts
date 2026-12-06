@@ -5,9 +5,8 @@
 // holds that host's widths alone - `STEP` px at a time, the way a host of that width would draw
 // it; a switch-width row is that reading at the widths a layout switches at alone; and a
 // host-width row is one reading at the width its host draws the header at. Each reading fails
-// on the seven checks `ask-header-sweep.e2e.ts`'s head names, and, where a place names a part
-// that stands on a line of its own (`Drawn.alone`), on that part's line. What each place draws
-// (`Drawn`) and what each row holds it to stay beside the rows, in those two files and in
+// on the seven checks `ask-header-sweep.e2e.ts`'s head names. What each place draws (`Drawn`)
+// and what each row holds it to stay beside the rows, in those two files and in
 // `ask-header-rows.ts`, which holds what both share: this module is what they read with, and
 // holds no row.
 import { expect, type Locator } from "@playwright/test";
@@ -34,11 +33,6 @@ export type Lines = readonly (readonly [from: number, least: number, most: numbe
 
 /** What one header draws in its place, for the reader to hold at every width. */
 export interface Drawn {
-  /** A part the header draws on a line of its own, under the copy control's line, as a selector
-   *  inside the header: a failed copy's words (`useCopyControl` in `AskHeader.tsx`). A reading
-   *  fails where no such part is drawn, where it starts above the copy control's foot, and where
-   *  any other part stands beside it. */
-  readonly alone?: string;
   /** Each field the header draws there, by name, as a selector inside the header. */
   readonly fields: Readonly<Record<string, string>>;
   /** The lines the row draws, where the place's layout decides them; a record's sentence wraps
@@ -78,7 +72,7 @@ export interface FieldReading {
 /** What a header draws at one width: the reading every assertion of `ask-header-sweep.e2e.ts`
  *  and `ask-header-at-width.e2e.ts` is made on. */
 export interface Reading {
-  /** Each failure of the seven `ask-header-sweep.e2e.ts`'s head names, and of `Drawn.alone`. */
+  /** Each failure of the seven `ask-header-sweep.e2e.ts`'s head names. */
   readonly failures: readonly string[];
   /** Each field of `Drawn.fields` the header draws, by name. */
   readonly fields: Readonly<Record<string, FieldReading>>;
@@ -171,11 +165,10 @@ function readHeader(
       : element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   const drawnAtAll = (rect: Box) => rect.right - rect.left > 0.5 && rect.bottom - rect.top > 0.5;
   // The inset a `clip-path` cuts what a box draws to, as `[top, right, bottom, left]` in px of
-  // its border box (`box`), or null where it has none. The header's clips are written as
-  // `inset()` in px (`CLIPPED_START` in `AskHeader.tsx`) or in percent of the box (the
-  // `sr-only` of a status only a screen reader reads, `inset(50%)`, which draws nothing); any
-  // other clip is refused, so a clip the reader cannot read fails the row rather than passing
-  // for no clip.
+  // its border box (`box`), or null where it has none. A clip the reader reads is written as
+  // `inset()`, in px or in percent of the box (the `sr-only` of a status only a screen reader
+  // reads, `inset(50%)`, which draws nothing); any other clip is refused, so a clip the reader
+  // cannot read fails the row rather than passing for no clip.
   const insetOf = (clip: string, box: Box): readonly [number, number, number, number] | null => {
     if (clip === "none") return null;
     const lengths = /^inset\(([^)]*)\)(?: border-box)?$/.exec(clip)?.[1]?.trim().split(/\s+/);
@@ -414,16 +407,13 @@ function readHeader(
       fail(`no row matches ${drawn.row}`);
     } else {
       const control = row.querySelector(HEADER_CONTROL);
-      // A part on a line of its own (`Drawn.alone`) is none of the row's: its own check below
-      // holds it, and the row's lines are the ones the place draws without it. Nor is a part
-      // placed against a frame outside the header (`placed`). The "⋯" menu's open panel is no
-      // part at all (`parts`), so no line of the row is its.
+      // A part placed against a frame outside the header (`placed`) is none of the row's. The
+      // "⋯" menu's open panel is no part at all (`parts`), so no line of the row is its.
       const inRow = all.filter(
         (part) =>
           row.contains(part.element) &&
           !part.placed &&
           part.element.closest("[data-copy-ref]") === null &&
-          (drawn.alone === undefined || part.element.closest(drawn.alone) === null) &&
           part.rects.length > 0
       );
       // The header's control holds the row's first line, the line of its first part: the kind
@@ -491,9 +481,8 @@ function readHeader(
       const runs: { name: string; rect: Box; baseline: number; size: string }[] = [];
       for (const { parent, text } of shownTexts(row)) {
         if (
-          parent.closest(
-            "[data-copy-ref], [data-ask-avatar], [data-ask-glyph], [data-ask-more-menu]"
-          ) !== null
+          parent.closest(`[data-copy-ref], [data-ask-avatar], [data-ask-glyph], ${MENU_PANEL}`) !==
+          null
         ) {
           continue;
         }
@@ -592,28 +581,6 @@ function readHeader(
       };
     }
 
-    // A part that stands on a line of its own (`Drawn.alone`): it starts under the foot of the
-    // copy control, and nothing else the header draws stands beside it.
-    if (drawn.alone !== undefined) {
-      const alone = root.querySelector(drawn.alone);
-      const own = alone === null ? [] : drawnIn(alone);
-      if (alone === null || own.length === 0) {
-        fail(`no ${drawn.alone} is drawn`);
-      } else {
-        const span = spanOf(own);
-        for (const part of all) {
-          if (alone.contains(part.element) || part.element.contains(alone)) continue;
-          if (part.rects.some((rect) => sameLine(rect, span))) {
-            fail(`${part.name} stands beside ${drawn.alone}`);
-          }
-        }
-        const control = root.querySelector(HEADER_CONTROL);
-        if (control !== null && span.top < control.getBoundingClientRect().bottom - SLACK) {
-          fail(`${drawn.alone} starts above the header's control`);
-        }
-      }
-    }
-
     return {
       failures,
       fields,
@@ -660,8 +627,8 @@ interface Failure {
   readonly width: number;
 }
 
-/** Every failure of the seven `ask-header-sweep.e2e.ts`'s head names, and of `Drawn.alone`, in
- *  `readings`, with the width it was read at. */
+/** Every failure of the seven `ask-header-sweep.e2e.ts`'s head names in `readings`, with the
+ *  width it was read at. */
 function failuresOf(readings: readonly Reading[]): Failure[] {
   return readings.flatMap(({ failures, width }) => failures.map((message) => ({ message, width })));
 }

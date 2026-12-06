@@ -4,7 +4,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../web/src/features/ask-body/ask-body-words";
-import { type RelativeTimeForm, relativeTimeLabel } from "../web/src/features/refs/relative-time";
+import { relativeTimeLabel } from "../web/src/features/refs/relative-time";
 import { type FakeSession, getSentMessages, plannerMention, setLiveSessions } from "./agents";
 import { answerAsk, createAsk, createComment, createIssue, createProject, resolveAsk } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
@@ -112,10 +112,9 @@ const ASKED_BEFORE_MS = 45 * 60_000;
  *  The words are the rendered text (`innerText`), so a word the place leaves out, or hides, is
  *  missing here whatever its attributes say.
  *
- *  The time's words are the form the place draws at its own width (`Timestamp`'s `shortUnder`:
- *  the card's short form under 32rem of body), so the places compare the instant, and each
- *  time's drawn words are checked here as one reported check each: they are `relativeTimeLabel`
- *  of that instant in the form the place draws, at the page's own clock. */
+ *  The byline says its time in its long form at every width (the design's Part 2, 9.2 row 4),
+ *  so the places compare the instant, and each time's drawn words are checked here as one
+ *  reported check each: they are `relativeTimeLabel` of that instant, at the page's own clock. */
 async function headerFacts(place: Locator): Promise<Record<string, string | undefined>> {
   // One read is enough: each row holds the page's clock, so a drawn time's words do not move
   // once the card is drawn, and the read returns that clock beside them.
@@ -147,12 +146,7 @@ async function headerFacts(place: Locator): Promise<Record<string, string | unde
     held.asker = wordsOf(bylines, "[data-one-line-name]");
     const times = bylines.flatMap((byline) => {
       const time = byline.querySelector("time");
-      if (time === null) return [];
-      // A time whose two forms are the same words draws them once, with no form of its own.
-      const drawn = [...time.querySelectorAll<HTMLElement>("[data-time-form]")].find(shown);
-      return [
-        { at: time.dateTime, short: drawn?.dataset.timeForm === "short", text: time.innerText },
-      ];
+      return time === null ? [] : [{ at: time.dateTime, text: time.innerText }];
     });
     held.at = joined(times.map((time) => time.at));
     const quote = node.querySelector("blockquote");
@@ -160,11 +154,10 @@ async function headerFacts(place: Locator): Promise<Record<string, string | unde
     // Run in the page by `evaluate`: the page's own clock, which each time's words were read at.
     return { held, now: Date.now(), times };
   });
-  for (const { at, short, text } of times) {
-    const form: RelativeTimeForm = short ? "short" : "long";
+  for (const { at, text } of times) {
     expect
-      .soft(text.trim(), `the time of ${at} says its ${form} form`)
-      .toBe(relativeTimeLabel(new Date(at), now, form));
+      .soft(text.trim(), `the time of ${at} says its long form`)
+      .toBe(relativeTimeLabel(new Date(at), now));
   }
   return held;
 }

@@ -33,6 +33,7 @@ import {
   resolveComment,
 } from "./api";
 import { conversationFilter, holdFirstRequest } from "./editor";
+import { agentsFollowing } from "./issue-details";
 import { expectNoneOf } from "./none-of";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -109,11 +110,7 @@ test("Conversation owns the route, lists one card per message newest first, and 
     // The header's Details panel is gone: its fields stand in the sidebar, and who follows the
     // issue in the header's "⋯" menu, under "Agents following (N)" (the design's 11.2 and
     // 11.4, "The Subscribers field").
-    await page
-      .getByTestId("issue-header")
-      .getByRole("button", { exact: true, name: "More" })
-      .click();
-    await page.getByRole("button", { name: "Agents following (1)" }).click();
+    await (await agentsFollowing(page, 1)).click();
     const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
     await expect(subscribedAgents.getByText("Planner (e2e)", { exact: true })).toBeVisible();
     await expect(subscribedAgents.getByText("ghost-session-0000", { exact: true })).toHaveCount(0);

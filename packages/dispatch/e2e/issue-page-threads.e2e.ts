@@ -35,7 +35,6 @@ import {
   gotoIssue,
   issuePage,
   marginShell,
-  openDetails,
   openMenu,
   phase,
   presetChooser,
@@ -43,6 +42,7 @@ import {
   presetMenuItem,
   presetRow,
   presetToggles,
+  showWholeHistory,
   viewportAt,
 } from "./issue-page";
 import {
@@ -1943,11 +1943,10 @@ test("an agent's note and a thread between agents are drawn in Threads and nowhe
   await phase(browser, seedThreads, async (page, seed) => {
     await gotoIssue(page, presetPath(seed.key, "conversation"));
     await expectIssuePageDrawn(page);
-    await openDetails(page);
     // The sidebar's History group holds "the three newest events, then 'Show the history',
     // which opens the whole list in place" (the design's Part 2, 11.2), and a thread is of the
     // whole list: the press draws it.
-    await page.getByRole("button", { exact: true, name: "Show the history" }).click();
+    await showWholeHistory(page);
     await expect(
       panelEntry(page, "Planning started."),
       "the history holds no daemon's thread"

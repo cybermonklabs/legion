@@ -31,7 +31,7 @@ import {
 import { documentEditor, marginCard } from "./editor";
 import { askCard, inboxPane } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
-import { issueSidebar } from "./issue-page";
+import { marginSection } from "./issue-page-h";
 import { sessionIds } from "./session-ids";
 import { asUser } from "./users";
 
@@ -184,17 +184,24 @@ test("a read-only decision block's header is one wrapping row where its line fit
       if (expected === undefined) throw new Error(`no layout is written down for ${width} px`);
       await page.setViewportSize({ height: viewport.height, width });
       // Each width is one reported check of the row, so a run names every width whose layout
-      // moved rather than stopping at the first.
+      // moved rather than stopping at the first. The poll keeps the height of its last reading,
+      // which the check below holds: nothing changes the page between the two.
+      let height = Number.NaN;
       await expect.soft
-        .poll(() => blockLayout(header), {
-          message: `the block header's rows at ${width} px`,
-        })
+        .poll(
+          async () => {
+            const layout = await blockLayout(header);
+            height = layout.height;
+            return layout;
+          },
+          { message: `the block header's rows at ${width} px` }
+        )
         .toMatchObject(expected);
       // And no taller than `main` drew it at that width, which is what the row's name says.
       const main = MAIN_BLOCK_HEIGHT[width];
       if (main !== undefined) {
         expect
-          .soft((await blockLayout(header)).height, `the block header at ${width} px against main`)
+          .soft(height, `the block header at ${width} px against main`)
           .toBeLessThanOrEqual(main);
       }
     }
@@ -219,7 +226,7 @@ test("a closed issue's answered block in the narrowest reading pane draws its ca
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The pane shows from 1280 px (`READING_PANE_QUERY`), where its narrowest is narrowest.
+    // The pane shows from 1280 px (`SIDEBAR_BESIDE_BODY_QUERY`), where its narrowest is narrowest.
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto("/");
     const row = page.locator(`[data-inbox-row="${replyRowId(blockAsk.id)}"]`);
@@ -314,8 +321,8 @@ async function seedTurns() {
 
 /** An ask card's byline at the width its host draws it, read as every sweep reads it: the width
  *  of its ask body, the one condition that picks its layout (`CARD_BYLINE`: the line above the
- *  question's words at every width, its time in its long form from `ASK_BODY_WIDE` and its
- *  short form below it), the viewport's width, which does not pick it and which a row reads
+ *  question's words at every width, its time in its long form, its parts wrapping under
+ *  `ASK_BODY_WIDE`), the viewport's width, which does not pick it and which a row reads
  *  only to say which reader it stands for, and whether the asker's name is drawn whole. The
  *  copy control is no part of this line: it stands in the card's head, inside its "⋯" menu
  *  (the design's Part 2, 9.2 rows 2 and 4), and the row reads it there. */
@@ -424,11 +431,9 @@ test("on a phone the Inbox card's copy control is in its head's menu, the asker'
       expect(line.failures, `${turn}: the phone card's byline at its own width`).toEqual([]);
       // A phone: the byline above the question's words, on one line at the body's width. The
       // viewport check does not pick that layout; it says this row reads the card as a phone
-      // does. `main` held the phone card's body under 20rem, where its header stood who asked
-      // and when on a line of their own under the kind (`CardAskHeader`'s
-      // `@max-[20rem]/ask-body`). The byline draws no kind and switches at no 20rem, and the
-      // card fills the phone's width, its body 12 px inside its frame on each side as its head
-      // is (`AskCard`'s `max-md:px-3`; the design's Part 5, 21.2 rule 1): 364 px at 390 px. The
+      // does. The byline draws no kind and switches at no width but 32rem, and the card fills
+      // the phone's width, its body 12 px inside its frame on each side as its head is
+      // (`AskCard`'s `max-md:px-3`; the design's Part 5, 21.2 rule 1): 364 px at 390 px. The
       // row holds it to that width, the card's frame less its two 12 px content edges read from
       // the page, so a body narrowed inside its card fails here.
       expect(line.viewport, `${turn}: the viewport is under md`).toBeLessThan(768);
@@ -487,8 +492,7 @@ test("on a phone the empty Request changes reason box and the empty answer box a
     // (`ask-body/AskBody.tsx`'s `approvalActions`). Below 761 px the groups stand after the body
     // and nothing folds them away.
     await page.goto(`/issues/${issue.key}`);
-    await issueSidebar(page)
-      .locator('[data-sidebar-group="Review"]')
+    await marginSection(page, "Review")
       .getByRole("button", { exact: true, name: "Request changes" })
       .click();
     const reason = await textBox(

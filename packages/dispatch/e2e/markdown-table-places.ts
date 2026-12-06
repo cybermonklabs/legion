@@ -29,7 +29,7 @@ import { connectedDot, documentEditor, indexedBlockAsk, openSpec, setSheet } fro
 import { seedFakeGithub } from "./fake-github-helpers";
 import { askCard, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
-import { openIssueDetails } from "./issue-details";
+import { issueReferencedBy } from "./issue-details";
 import { blockNode, focusRow, nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
 import { daemonOf, historyItem, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
@@ -107,7 +107,7 @@ const noBlockTable: Partial<Record<DispatchReadingSurface, string>> = {
     "ThreadCard uses inline MarkdownBody under the diff host, which paints plain text",
   "margin-thread-preview": "PostPreview of a closed thread",
   // The Reply thread's subject line went with the bold head that drew the thread's first
-  // message a second time (c-fixes row 19), so this part draws no `my-reply-subject` surface:
+  // message a second time (c-fixes row 19), so the page draws no `my-reply-subject` surface:
   // those words are read where the column draws them now, as `inbox-thread-turn`.
   "not-architectural-reason": "AttachmentLists draws the reason with inline MarkdownBody",
   "person-node-title": "A first line drawn by MarkdownPreview",
@@ -420,9 +420,8 @@ export async function visitTablePlaces(
         {
           // An approval request's question in the Inbox's reading column is this same mount:
           // the column hands the shared ask card the test id it marks the question with and
-          // draws none of its own, so the one surface holds both (this part's
-          // `dispatch-reading-surfaces.ts`, where `approval-ask-question` is folded into
-          // `ask-card-question`).
+          // draws none of its own, so the one surface holds both (`dispatch-reading-surfaces.ts`,
+          // where `approval-ask-question` is folded into `ask-card-question`).
           name: "approval request",
           open: async () => {
             const { artifact } = await createIssueArtifact(
@@ -636,11 +635,13 @@ export async function visitTablePlaces(
           if (width !== size.width) await page.setViewportSize({ ...size, width });
         }
         await page.goto(`/issues/${target.key}`);
-        const details = await openIssueDetails(page);
-        await details.getByRole("button", { name: /^Referenced by/ }).click();
-        const panel = details.getByRole("region", { name: "Referenced by" });
-        await panel.getByRole("button", { name: "Show more" }).click();
-        return panel;
+        // "Referenced by (N)" stands at the foot of the page, under the body (the design's
+        // 11.3), not in the sidebar. The page draws each excerpt whole there, with no clamp and
+        // no Show more (`refs/ReferencedBy.tsx`'s `Excerpt`, `whole`), so the panel holds the
+        // whole table once it opens.
+        const foot = issueReferencedBy(page);
+        await foot.getByRole("button", { name: /^Referenced by/ }).click();
+        return foot.getByRole("region", { name: "Referenced by" });
       }),
       "resolved-ask": inbox(async () => {
         const asked = await ask(markdown);

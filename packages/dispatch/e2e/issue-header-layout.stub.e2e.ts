@@ -10,8 +10,7 @@ import { expect, type Page } from "@playwright/test";
 
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { expectTimeout } from "./expect-timeout";
-import { issueDetailsButton } from "./issue-details";
-import { issueSidebar } from "./issue-page";
+import { issueSidebar, sidebarFold } from "./issue-page";
 import { pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
@@ -69,7 +68,7 @@ test("today's issue header below its title, with Details closed, is at most 360 
       // header: at 360 and 1280 px the sidebar's groups are always drawn outside the header, and
       // the page carries no control that opens them. The fold, what is left of Details' control,
       // stands only from 761 to 1279 px (11.2), as `issue.e2e.ts` reads at 390 px.
-      await expect(issueDetailsButton(page)).toHaveCount(0);
+      await expect(sidebarFold(page)).toHaveCount(0);
       // The header's bottom less the title block's bottom, and where each group sits inside the
       // header (its top and height), for the record.
       const measured = await header.evaluate((element) => {
