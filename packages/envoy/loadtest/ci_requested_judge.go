@@ -80,6 +80,17 @@ func (l crLogLine) uint(key string) uint64 {
 	n, _ := strconv.ParseUint(l.Fields[key], 10, 64)
 	return n
 }
+
+// count is the whole number a field of the line holds, as an int, and an error where the field
+// holds none, or one below zero or past what an int holds: a counter the judge cannot read is
+// never taken as zero.
+func (l crLogLine) count(key string) (int, error) {
+	n, err := strconv.Atoi(l.Fields[key])
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("its %s %q is no count", key, l.Fields[key])
+	}
+	return n, nil
+}
 func (l crLogLine) head() string {
 	owner, repo := l.Fields["owner"], l.Fields["repo"]
 	number := l.Fields["number"]
@@ -901,9 +912,19 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 			continue
 		}
 		started := l.T.Add(-duration)
+		counters := map[string]int{}
+		for _, key := range []string{"heads_unread", "heads", "heads_failed", "heads_waiting", "heads_held"} {
+			if counters[key], err = l.count(key); err != nil {
+				break
+			}
+		}
+		if err != nil {
+			invalid = append(invalid, fmt.Sprintf("reconcile pass line of %s at %s: %v, so its background state is not known", l.Process, l.T.Format(time.RFC3339Nano), err))
+			continue
+		}
 		pass := crReconcilePass{T: l.T, Started: started, Duration: duration, Process: l.Process, Window: crWindow(l.T, run.T0, run.Kill.SignalAt, run.MeasuredEnd),
-			HeadsUnread: int(l.uint("heads_unread")), Heads: int(l.uint("heads")), HeadsFailed: int(l.uint("heads_failed")),
-			HeadsWaiting: int(l.uint("heads_waiting")), HeadsHeld: int(l.uint("heads_held")), Deadline: l.Fields["deadline_reached"] == "true"}
+			HeadsUnread: counters["heads_unread"], Heads: counters["heads"], HeadsFailed: counters["heads_failed"],
+			HeadsWaiting: counters["heads_waiting"], HeadsHeld: counters["heads_held"], Deadline: l.Fields["deadline_reached"] == "true"}
 		j.ReconcileLines = append(j.ReconcileLines, pass)
 		if j.ReconcilePasses == 0 {
 			j.ReconcileHeldMin = pass.HeadsHeld

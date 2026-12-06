@@ -592,6 +592,8 @@ func TestCIRequestedBaselineRequiresBackgroundCoverage(t *testing.T) {
 		{"a baseline whose new holder's held pass started after the window", "baseline", takeover(100 * time.Millisecond), "INVALID", []string{newHolder}},
 		{"a pass line with no readable duration", "baseline", func(e *crEvidence) { e.passes[0].Duration = -time.Second }, "INVALID",
 			[]string{"has no readable duration"}},
+		{"a pass line whose counter is no count", "baseline", func(e *crEvidence) { e.passes[0].HeadsHeld = -1 }, "INVALID",
+			[]string{"its heads_held \"-1\" is no count"}},
 		{"a fixed run that keeps no held or waiting head", "fixed", func(e *crEvidence) {
 			for i := range e.passes {
 				e.passes[i].HeadsHeld, e.passes[i].HeadsWaiting = 0, 0
@@ -614,12 +616,12 @@ func TestCIRequestedBaselineRequiresBackgroundCoverage(t *testing.T) {
 			}
 			readable := 0
 			for _, pass := range e.passes {
-				if pass.Duration >= 0 {
+				if pass.Duration >= 0 && pass.HeadsHeld >= 0 {
 					readable++
 				}
 			}
 			if len(j.ReconcileLines) != readable {
-				t.Errorf("%d reconcile pass lines posted, want each of the %d with a readable duration", len(j.ReconcileLines), readable)
+				t.Errorf("%d reconcile pass lines posted, want each of the %d with a readable duration and counters", len(j.ReconcileLines), readable)
 			}
 			for _, pass := range j.ReconcileLines {
 				if pass.Window != e.window(pass.T) || !pass.Started.Equal(pass.T.Add(-pass.Duration)) {
