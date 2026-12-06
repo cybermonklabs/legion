@@ -119,9 +119,9 @@ func ReviewRootOf(dir string) (string, error) {
 // role-init is the one provision of its pod's review clone, and a git fetch reads a shared clone
 // that another role's git writes at that moment as git reads any repository it shares. Log, when
 // set, is told each stale lock a refresh removes, each review clone made again because it named
-// another object store, because its head is only at origin or because it holds more commits than
-// its bound, and each bound past which a provision fetches no tree that jj's reads of the review
-// would read (reviewTreeCommits).
+// another object store, because its head is only at origin, because it holds more commits than
+// its bound or because jj could not update its stale working copy, and each bound past which a
+// provision fetches no tree that jj's reads of the review would read (reviewTreeCommits).
 type ReviewRequest struct {
 	Clone, Dir           string
 	Repo                 ghrepo.Repository
@@ -243,15 +243,17 @@ const oldReviewStagingPrefix = ".review-"
 // from request.Origin straight into the new clone, whose configuration only this provision has
 // written so far, its git reading no configuration of the shared clone's, and of the shared
 // clone's objects only the delta bases origin's pack names (fetchFromOrigin), and so is each
-// parent of it that the shared clone lacks (walkGitHubFrontier). Then GitHub's remote beside
-// origin (ReviewGitHubRemote), the trees jj's reads of the review need, in one transfer
-// (fetchReviewTrees), a checkout of the head, detached, which fetches the head's blobs in one
-// transfer, and jj colocated with it, since the shim's adoption of the working copy and every
-// role's prompt run jj in the workspace; jj takes each shallow root as a root of the history. It
-// is made under a temporary sibling and renamed into place only once whole, so a clone that
-// stands at Dir is a finished one, and one that stands there without its .jj is no clone of this
-// function's, and is removed and made again; a temporary sibling an earlier attempt left when it
-// was killed is removed before the next is made.
+// parent of it that the shared clone lacks (walkGitHubFrontier); after each such fetch the
+// promisor remote git records for request.Origin's URL is removed (fetchFromGitHub), so the
+// shared clone stays the clone's one promisor remote and no lazy read goes to GitHub. Then
+// GitHub's remote beside origin (ReviewGitHubRemote), the trees jj's reads of the review need,
+// in one transfer (fetchReviewTrees), a checkout of the head, detached, which fetches the head's
+// blobs in one transfer, and jj colocated with it, since the shim's adoption of the working copy
+// and every role's prompt run jj in the workspace; jj takes each shallow root as a root of the
+// history. It is made under a temporary sibling and renamed into place only once whole, so a
+// clone that stands at Dir is a finished one, and one that stands there without its .jj is no
+// clone of this function's, and is removed and made again; a temporary sibling an earlier
+// attempt left when it was killed is removed before the next is made.
 //
 // A clone already there is brought to the head as a fresh one would stand, at every provision, so
 // a reviewer never starts on the head its clone was first made at: the git lock files a reviewer's
@@ -262,19 +264,24 @@ const oldReviewStagingPrefix = ".review-"
 // new clone's is (boundReviewHistory); the trees jj's reads of the review need (fetchReviewTrees)
 // and the blobs of the head's tree that the clone lacks are fetched, each in one transfer, since jj
 // reads no object a partial clone lacks and fetches none; jj's index is built again (`jj debug
-// reindex`), since jj reads no history that a fetch added below a root it imported; and `jj new
-// <head>` puts the working copy on the head, leaving what the reviewer wrote there before in a
-// change of its own. Three such clones are made again instead, each with a line to request.Log.
-// One whose object store names another (objects/info/alternates, which on the tmux runtime any
-// pane can write, every pane running as one user; remakeNamingAnotherStore) is removed first, so
-// it neither reaches the reviewer nor stops every start of it after. One whose head the shared
-// clone does not hold, where request.Origin is to fetch it (errHeadOnlyAtOrigin), is made again
-// beside it and replaces it once whole (makeReviewClone), so that fetch, which carries a
-// credential, reads only a configuration this provision has just made, and a head that still
-// cannot be had leaves the clone there as it was. One that holds more commits than its bound
+// reindex`), since jj reads no history that a fetch added below a root it imported; a working copy
+// jj finds stale is updated (`jj workspace update-stale`), since a provision cut off after its jj
+// recorded an operation and before it updated the working copy leaves one, which `jj new` refuses;
+// and `jj new <head>` puts the working copy on the head, leaving what the reviewer wrote there
+// before in a change of its own. Four such clones are made again instead, each with a line to
+// request.Log. One whose object store names another (objects/info/alternates, which on the tmux
+// runtime any pane can write, every pane running as one user; remakeNamingAnotherStore) is removed
+// first, so it neither reaches the reviewer nor stops every start of it after. One whose head the
+// shared clone does not hold, where request.Origin is to fetch it (errHeadOnlyAtOrigin), is made
+// again beside it and replaces it once whole (makeReviewClone), so that fetch, which carries a
+// credential, reads only a configuration this provision has just made, and a head that still cannot
+// be had leaves the clone there as it was. One that holds more commits than its bound
 // (reviewCommitBound), as a clone of an earlier release's does (errOverReviewBound), is made again
-// beside it and replaces it once whole, its history bounded from its first fetch, and where the
-// new clone is over the bound too the provision is refused, leaving the clone there as it was.
+// beside it and replaces it once whole, its history bounded from its first fetch, and where the new
+// clone is over the bound too the provision is refused, leaving the clone there as it was.
+// One whose stale working copy jj cannot update (errStaleWorkingCopy), as where @ was moved to a
+// commit whose files the clone lacks, which jj reads and never fetches, is made again beside it
+// and replaces it once whole.
 // Whichever way a clone comes to the head, its HEAD is then read, and a clone that stands anywhere
 // but the head is refused, naming both commits (requireReviewHead).
 //
@@ -355,6 +362,10 @@ func provisionReviewClone(ctx context.Context, run Runner, request ReviewRequest
 		case errors.Is(err, errOverReviewBound):
 			if request.Log != nil {
 				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, its history bounded from its first fetch, and replaces it once whole", request.Dir, err))
+			}
+		case errors.Is(err, errStaleWorkingCopy):
+			if request.Log != nil {
+				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, and replaces it once whole", request.Dir, err))
 			}
 		default:
 			return err
@@ -481,6 +492,11 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 	return nil
 }
 
+// errStaleWorkingCopy is a refresh's answer where `jj workspace update-stale` could not update the
+// review clone's stale jj working copy, as where @ was moved to a commit whose files the clone
+// lacks, which jj reads and never fetches: the clone is made again (ProvisionReviewClone).
+var errStaleWorkingCopy = errors.New("jj could not update the review clone's stale working copy")
+
 // refreshReviewClone brings the review clone at request.Dir to the head (ProvisionReviewClone):
 // the stale locks under its git directory removed, origin set again to the shared clone, its
 // upload-pack and its refspec (restoreSharedOrigin), and, under the shared clone's store lock, its
@@ -488,9 +504,11 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 // origin's branches and the head again from the shared clone; then the commits whose trees jj's
 // reads of the review need (reviewTreeCommits), and, in a checkout place, those trees
 // (fetchReviewTrees) and the head's blobs the clone lacks, each fetched in one transfer, jj's index
-// built again (`jj debug reindex`), and `jj new <head>` in the clone. A clone that holds more than
-// commitBound commits, as a clone of an earlier release's does, which holds every commit of the
-// shared clone, answers errOverReviewBound.
+// built again (`jj debug reindex`), the working copy updated where jj finds it stale (`jj workspace
+// update-stale`), and `jj new <head>` in the clone. A clone that holds more than commitBound
+// commits, as a clone of an earlier release's does, which holds every commit of the shared clone,
+// answers errOverReviewBound, and one whose stale working copy jj cannot update answers
+// errStaleWorkingCopy.
 func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, commitBound int) error {
 	log := request.Log
 	if log == nil {
@@ -527,20 +545,28 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, 
 		// keeps it one after a fetch has added history below it: jj would neither show that
 		// history nor find a common ancestor in it, so a merge whose parents meet there would read
 		// as a conflict. `jj debug reindex` builds the index again from the clone's commits as git
-		// now reads them. The runner guards each jj as every jj it starts with -R
-		// (execRunner.Run): the clone's .jj held to a real directory, and each legacy
-		// configuration file jj would migrate, the repository's and the workspace's, removed
-		// first.
-		for _, argv := range [][]string{
-			{"jj", "debug", "reindex", "--color=never", "-R", request.Dir},
-			{"jj", "new", head, "--color=never", "-R", request.Dir},
-		} {
+		// now reads them. A provision cut off after its jj recorded an operation and before that
+		// jj updated the working copy leaves the working copy stale, and jj refuses `jj new` there,
+		// as every command that reads the working copy, so every later launch would fail: `jj
+		// workspace update-stale` updates it to the operation's @, and exits 0 where it is not
+		// stale. jj reindexes a stale clone all the same, so it runs after the reindex. Where
+		// update-stale fails, as where @ was moved to a commit whose files the clone lacks, the
+		// refresh answers errStaleWorkingCopy, and the clone is made again. The runner guards each
+		// jj as every jj it starts with -R (execRunner.Run): the clone's .jj held to a real
+		// directory, and each legacy configuration file jj would migrate, the repository's and the
+		// workspace's, removed first.
+		jj := func(argv ...string) error {
 			result, err := runCommandTimeout(ctx, run, argv, request.jjEnv, request.Dir, bound)
-			if _, err := checkedResult(argv, result, err); err != nil {
-				return err
-			}
+			_, err = checkedResult(argv, result, err)
+			return err
 		}
-		return nil
+		if err := jj("jj", "debug", "reindex", "--color=never", "-R", request.Dir); err != nil {
+			return err
+		}
+		if err := jj("jj", "workspace", "update-stale", "--color=never", "-R", request.Dir); err != nil {
+			return fmt.Errorf("%w: %w", errStaleWorkingCopy, err)
+		}
+		return jj("jj", "new", head, "--color=never", "-R", request.Dir)
 	})
 	if err != nil {
 		return err
@@ -1034,12 +1060,24 @@ func (h *reviewHistory) fetchCommit(commit string) (bool, string, error) {
 }
 
 // fetchFromGitHub fetches commit from request.Origin, the issue's repository, alone, into a clone
-// this provision made (fetchFromOrigin), settles the clone's history (settle), and answers why the
-// clone does not hold it then, "" where it does: commit is then one whose parents the clone must
-// hold, from the shared clone or from GitHub (walkGitHubFrontier).
+// this provision made (fetchFromOrigin), removes from the clone's configuration the promisor
+// remote git recorded there for request.Origin's URL (the section remote.<url>), settles the
+// clone's history (settle), and answers why the clone does not hold it then, "" where it does:
+// commit is then one whose parents the clone must hold, from the shared clone or from GitHub
+// (walkGitHubFrontier). git's lazy fetch asks each promisor remote in turn for what the one before
+// it did not send, so with that remote left a read of a tree or blob the shared clone cannot
+// answer would go to GitHub. With it removed origin, the shared clone, stays the clone's one
+// promisor remote: no lazy read goes to GitHub, and none needs a network or a credential. git
+// writes the section at every such fetch, so a removal that fails refuses the provision with
+// git's error. It writes it before it fetches, so a fetch that fails leaves it too, but the
+// provision is then refused, and the clone it was making goes with its temporary directory
+// (makeReviewClone).
 func (h *reviewHistory) fetchFromGitHub(commit string) (string, error) {
 	if failed := fetchFromOrigin(h.ctx, h.run, h.request, h.dir, commit); failed != "" {
 		return failed, nil
+	}
+	if _, err := RunChecked(h.ctx, h.run, []string{"git", "--git-dir=" + filepath.Join(h.dir, ".git"), "config", "--remove-section", "remote." + h.request.Origin.URL}, reviewProvisionEnv, h.dir); err != nil {
+		return "", err
 	}
 	if err := h.settle(); err != nil {
 		return "", err
@@ -1547,10 +1585,12 @@ func lackingCommits(ctx context.Context, run Runner, dir string, commits []strin
 // those from origin, the shared clone, and the head's checkout its blobs. GitHub refuses a file
 // over 100 MiB, so the limit leaves out no blob; a local repository's upload-pack takes no filter,
 // warns, and sends every one. git records the URL as a promisor remote in the new clone's
-// configuration (remote.<url>.promisor and partialclonefilter; for a local repository's path it
-// warns that a remote's name cannot begin with '/', and fetches all the same): no fetch of a
-// provision reads it, each naming origin, and git's lazy fetch asks origin, the promisor its
-// configuration names first.
+// configuration before it fetches (remote.<url>.promisor and partialclonefilter; for a local
+// repository's path it warns that a remote's name cannot begin with '/', and fetches all the
+// same), and fetchFromGitHub removes that section once the fetch is done, so origin, the shared
+// clone, stays the clone's one promisor remote: no lazy read of the clone goes to GitHub, and none
+// needs a network or a credential. origin's pack stays a promisor pack (its .promisor file), which
+// is all the fetch's connectivity check needed.
 func fetchFromOrigin(ctx context.Context, run Runner, request ReviewRequest, dir, commit string) string {
 	url := request.Origin.URL
 	protocols := ""

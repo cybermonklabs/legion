@@ -102,6 +102,17 @@ func (f reviewFixture) lacking(t *testing.T, dir string) []string {
 	return missing
 }
 
+// onlyOriginIsAPromisor fails the test where the review clone at dir names a promisor remote
+// (remote.<name>.promisor) other than origin, the shared clone: git records the URL a provision
+// fetched a head from as one (fetchFromOrigin), and a read the shared clone cannot answer would
+// then go there.
+func (f reviewFixture) onlyOriginIsAPromisor(t *testing.T, dir string) {
+	t.Helper()
+	if promisors := strings.TrimSpace(f.setup.Out(dir, f.git, "config", "--get-regexp", `^remote\..*\.promisor$`)); promisors != "remote.origin.promisor true" {
+		t.Errorf("the review clone at %s names the promisor remotes %q, want origin alone", dir, promisors)
+	}
+}
+
 // commitFile commits a file of its own, name holding its name, on origin's current branch and
 // answers the commit. A diff of the commit reads that one file's blob, which a review clone holds
 // where its head holds the file, its checkout having fetched the head's blobs.
@@ -1226,13 +1237,14 @@ func TestAReviewCloneStandsOnTheHeadTheDaemonGives(t *testing.T) {
 // a review clone it has just made, with the credential the request names: the tmux daemon's read
 // lease, asked only when that fetch runs and removed after it, or a pod reviewer's own GitHub
 // credential helper. A clone already there is made again for it, with a log line, so the fetch
-// reads only a configuration the provision has just made, and the reviewer starts on the head. The
-// fetch's own git reads no configuration of the shared clone's: its url.<base>.insteadOf (for
-// GitHub, and for this test's local origin), its http.proxy and its remote.origin.url, each another
-// role's plant, change nothing, and the shared clone is not written. Only a head origin does not
-// hold either is refused, naming it and the commit the shared clone records for the issue's
-// branch; and an origin URL that is neither GitHub over https nor a local repository is never
-// fetched from.
+// reads only a configuration the provision has just made, and the reviewer starts on the head,
+// in a clone whose one promisor remote is the shared clone, its origin, though git recorded the
+// URL it fetched from as one. The fetch's own git reads no configuration of the shared clone's:
+// its url.<base>.insteadOf (for GitHub, and for this test's local origin), its http.proxy and its
+// remote.origin.url, each another role's plant, change nothing, and the shared clone is not
+// written. Only a head origin does not hold either is refused, naming it and the commit the
+// shared clone records for the issue's branch; and an origin URL that is neither GitHub over
+// https nor a local repository is never fetched from.
 func TestAReviewCloneFetchesAHeadTheSharedCloneLacksFromOrigin(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1278,6 +1290,7 @@ func TestAReviewCloneFetchesAHeadTheSharedCloneLacksFromOrigin(t *testing.T) {
 			if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != second {
 				t.Fatalf("the review clone stands on %s, want the head given %s", at, second)
 			}
+			f.onlyOriginIsAPromisor(t, f.request.Dir)
 			if holds(second) {
 				t.Errorf("the shared clone holds %s, want it untouched: the fetch from origin goes into the review clone", second)
 			}
@@ -1303,6 +1316,7 @@ func TestAReviewCloneFetchesAHeadTheSharedCloneLacksFromOrigin(t *testing.T) {
 			if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != third {
 				t.Fatalf("the fresh review clone stands on %s, want the head given %s", at, third)
 			}
+			f.onlyOriginIsAPromisor(t, f.request.Dir)
 
 			nowhere := strings.Repeat("ab", 20)
 			f.request.Head = nowhere
@@ -1342,7 +1356,8 @@ func TestAReviewCloneFetchesAHeadTheSharedCloneLacksFromOrigin(t *testing.T) {
 // clone, and the clone stands on the head with the head's files. In the third row GitHub holds the
 // head's parent too, which the shared clone lacks as well: the provision fetches it from GitHub
 // (walkGitHubFrontier), and their parent from the shared clone, so the head's log shows all
-// three.
+// three. In each row the clone then names the shared clone, its origin, as its one promisor
+// remote, though git recorded GitHub's URL as one at each fetch from it.
 func TestAPodReviewersCloneFetchesAHeadTheSharedCloneLacksWithItsOwnCredentialHelper(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1393,6 +1408,7 @@ func TestAPodReviewersCloneFetchesAHeadTheSharedCloneLacksWithItsOwnCredentialHe
 					t.Errorf("the review clone's working copy holds %s = %q (%v), want the head's %q", name, body, err, want)
 				}
 			}
+			f.onlyOriginIsAPromisor(t, f.request.Dir)
 			if tc.behind {
 				logged := strings.Fields(f.setup.With("GIT_NO_LAZY_FETCH=1").Run(f.request.Dir, f.git, "log", "--format=%H", second))
 				for name, commit := range map[string]string{"the head": second, "its parent from GitHub": behind, "their parent from the shared clone": f.first} {
@@ -1600,6 +1616,74 @@ func TestAReviewCloneIsBroughtToTheCurrentHeadAtEachProvision(t *testing.T) {
 	request.DefaultBranch = "release/v7"
 	if err := ProvisionReviewClone(context.Background(), f.run, request); err == nil || !strings.Contains(err.Error(), Bookmark(request.Issue)) || !strings.Contains(err.Error(), "release/v7") {
 		t.Fatalf("a provision with neither branch at origin = %v, want a refusal naming both", err)
+	}
+}
+
+// A review clone whose jj working copy is stale is brought to the next head all the same. A
+// provision cut off after its jj recorded an operation and before that jj updated the working copy
+// leaves one, and jj refuses every later command that reads the working copy, the refresh's `jj
+// new <head>` among them, so each later launch failed. Here the clone stands on the first head,
+// then on a second, so it holds the files of both, and a jj that ignores the working copy moves @
+// to a new change on another commit, which records an operation and leaves the working copy
+// stale, as `jj status` then says. The next provision, at a third head, stands the clone on that
+// head with a working copy jj no longer finds stale. In the first row @ moves onto the first head,
+// whose files the clone holds, and the refresh updates the working copy. In the second it moves
+// onto the default branch's commit, whose file the clone lacks and jj never fetches, so jj cannot
+// update the working copy, and the clone is made again, with a log line naming the stale working
+// copy.
+func TestAReviewCloneWhoseJJWorkingCopyIsStaleIsBroughtToTheNextHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		remade bool
+	}{
+		{"@ on a commit whose files the clone holds", false},
+		{"@ on a commit whose files the clone lacks", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			review := f.request.Dir
+			var logged []string
+			f.request.Log = func(line string) { logged = append(logged, line) }
+			f.provision(t, f.request)
+			f.request.Head = f.commit(t, "base\nfirst\nsecond\n")
+			f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+			f.provision(t, f.request)
+
+			home := t.TempDir()
+			if err := os.WriteFile(filepath.Join(home, reviewJJConfig), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			jj := f.setup.With(reviewJJEnv(home)...)
+			onto := f.first
+			if tc.remade {
+				onto = f.base
+			}
+			jj.Run(review, f.jj, "--ignore-working-copy", "new", onto, "--color=never", "-R", review)
+			if status, err := jj.Try(review, f.jj, "status", "--color=never", "-R", review); err == nil || !strings.Contains(status, "The working copy is stale") {
+				t.Fatalf("jj status in the review clone, after a jj that ignored its working copy moved @ = %v\n%s\nwant the stale working copy, else this test made no stale clone", err, status)
+			}
+
+			f.request.Head = f.commit(t, "base\nfirst\nsecond\nthird\n")
+			f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+			logged = nil
+			if err := ProvisionReviewClone(context.Background(), f.run, f.request); err != nil {
+				t.Fatalf("a provision at %s of a review clone whose jj working copy is stale: %v", f.request.Head, err)
+			}
+			if at := f.setup.Run(review, f.git, "rev-parse", "HEAD"); at != f.request.Head {
+				t.Fatalf("the review clone stands on %s, want the later head %s", at, f.request.Head)
+			}
+			if status, err := jj.Try(review, f.jj, "status", "--color=never", "-R", review); err != nil || strings.Contains(status, "stale") {
+				t.Fatalf("jj status in the review clone after the provision = %v\n%s\nwant a working copy jj does not find stale", err, status)
+			}
+			remade := slices.ContainsFunc(logged, func(line string) bool {
+				return strings.Contains(line, "made again") && strings.Contains(line, "stale working copy")
+			})
+			if remade != tc.remade {
+				t.Errorf("the provision logged %q, want a line saying the clone is made again for its stale working copy: %t", logged, tc.remade)
+			}
+		})
 	}
 }
 

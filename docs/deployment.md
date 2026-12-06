@@ -1472,13 +1472,21 @@ only the blobs the review reads. git fetches any other tree or blob from the sha
 first read; jj fetches none. A refresh builds jj's index again (`jj debug reindex`) before it
 moves the working copy to the head: jj keeps each shallow root it imported as a root until then,
 and would neither show the history a refresh fetched below it nor find a common ancestor there.
+It then runs `jj workspace update-stale` before `jj new <head>`: a provision cut off after its jj
+recorded an operation and before it updated the working copy leaves that working copy stale, and
+jj refuses `jj new` there, so every later launch of the reviewer would fail. Where jj cannot update
+it, as where @ was moved to a commit whose files the clone lacks, which jj never fetches, the clone
+is made again beside it, with a log line, and replaces it once whole.
 The head is the head of the issue's pull request that the daemon records; a head the shared
 clone lacks is fetched from GitHub alone straight into a clone made for it, with the implement
 App's read token, and never through the shared clone's configuration, and so is each parent of
 it that the shared clone lacks too, until the commits from GitHub meet the shared clone's
 history. That fetch takes `--filter=blob:limit=1g`, which leaves out no blob GitHub serves but
 keeps its pack a promisor pack, so git accepts the trees GitHub leaves out as those of commits
-the clone holds, and the provision fetches them from the shared clone after. Where the
+the clone holds, and the provision fetches them from the shared clone after. git records GitHub's
+URL as a promisor remote in the clone's configuration at that fetch, and the provision removes it
+after, so the shared clone stays the clone's one promisor remote: no later read of a tree or blob
+the clone lacks goes to GitHub, and none needs a network or a credential. Where the
 daemon records no pull request, the head is the issue's branch as the shared clone last fetched it,
 or else the default branch. The launch is refused, naming both commits, where `git rev-parse HEAD`
 in the clone is not that head. Every git command the reviewer runs reads no global or system
