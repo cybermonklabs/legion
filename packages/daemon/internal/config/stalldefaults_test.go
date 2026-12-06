@@ -1,8 +1,6 @@
 package config
 
-// The golden this package pins, packages/contracts/fixtures/daemon-api/stall-defaults.json, is in
-// config_test's data (//packages/contracts:files_fixtures_daemon_api_any in BUILD.bazel), so a
-// change to it reaches this test; the write is under -update, which CI never passes.
+// Reads packages/contracts/fixtures/daemon-api/stall-defaults.json.
 
 import (
 	"flag"

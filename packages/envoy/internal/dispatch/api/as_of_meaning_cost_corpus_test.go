@@ -93,8 +93,9 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // asOfSyntheticCorpus.busyIssue. The corpus is written as production's log, into corpus.events,
 // and the present tables are derived from it and the keyword table filled as
 // TestAsOfCostOnACorpusCopy derives and fills its copy (deriveAsOfCorpus, fillTextVersionsPast).
-// Each window of embeddings is one row, embedded after its item last changed, with
-// embeddings_cosine dropped while the rows load and built again after.
+// Each window of embeddings is one row, embedded after its item last changed, with every HNSW
+// index of embeddings (asOfSyntheticVectorIndexes) dropped while the rows load and built again
+// after.
 //
 // To run it: make an empty database on a server with pgvector (createdb, or create database
 // through psql) and name it in DISPATCH_ASOF_SYNTHETIC_URL. DISPATCH_ASOF_SYNTHETIC_SCALE (a
@@ -102,7 +103,7 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // writes 1.65 million vectors of 6 KB each, which needs a machine with room for them and their
 // index. DISPATCH_ASOF_SYNTHETIC_MAINTENANCE_WORK_MEM (default 1GB) and
 // DISPATCH_ASOF_SYNTHETIC_WORKERS (default 2) are the maintenance_work_mem and the
-// max_parallel_maintenance_workers of the index's build. DISPATCH_ASOF_SYNTHETIC_QUERY, when set,
+// max_parallel_maintenance_workers of the indexes' builds. DISPATCH_ASOF_SYNTHETIC_QUERY, when set,
 // is the one query the test times in place of asOfSyntheticQueries, embedded and checked as they
 // are. DISPATCH_ASOF_SYNTHETIC_CUT, when set, is the one cut the test times: present times the
 // present search alone, newest the search at the corpus's newest event alone, and an RFC 3339 time
@@ -161,7 +162,8 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `
 		select exists (select from public.embeddings),
 		       exists (select from public.events) or to_regclass('corpus.events') is not null,
-		       to_regclass('public.embeddings_cosine') is not null`).Scan(&embedded, &logged, &indexed); err != nil {
+		       (select bool_and(to_regclass('public.' || n) is not null) from unnest($1::text[]) n)`,
+		asOfSyntheticVectorIndexes).Scan(&embedded, &logged, &indexed); err != nil {
 		t.Fatalf("read whether the database holds the synthetic corpus: %v", err)
 	}
 	switch {
@@ -174,7 +176,7 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 			"and the reads are timed on it as it stands", windows)
 		steps = append(steps, "the corpus's build skipped: an earlier run built it")
 		if !indexed {
-			t.Logf("embeddings_cosine is missing (a build that stopped while it built the index): building it")
+			t.Logf("a vector index is missing (a build that stopped while it built the indexes): building each missing one")
 			steps = append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 		}
 	case logged:
@@ -368,9 +370,7 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 	steps = append(steps, fmt.Sprintf("fill %v", time.Since(started).Round(time.Millisecond)))
 
 	started = time.Now()
-	if _, err := database.Pool.Exec(ctx, `drop index if exists public.embeddings_cosine`); err != nil {
-		t.Fatalf("drop embeddings_cosine before the load: %v", err)
-	}
+	dropAsOfSyntheticVectorIndexes(t, database)
 	windows := corpus.loadEmbeddings(t, database)
 	steps = append(steps, fmt.Sprintf("load %v (%d windows)", time.Since(started).Round(time.Millisecond), windows))
 	return append(steps, asOfSyntheticFinish(t, database, memory, workers)...)

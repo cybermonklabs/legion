@@ -104,7 +104,6 @@ test(
     const env = rowEnvironment();
     const repo = await fixtureRepository(
       {
-        "docs/testing.md": "",
         "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
         "packages/dispatch/package.json": JSON.stringify({
           scripts: { "root-called": "bun scripts/target.ts" },
@@ -140,7 +139,6 @@ test(
     const env = rowEnvironment();
     const repo = await fixtureRepository(
       {
-        "docs/testing.md": "",
         "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
         "packages/dispatch/package.json": JSON.stringify({ scripts }),
         "packages/dispatch/scripts/odd-blanks.sh": `\ufeff${Object.values(scripts).join("\n")}\n`,

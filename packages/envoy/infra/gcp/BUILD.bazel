@@ -88,6 +88,7 @@ go_test(
         "clusteredhub_own_listener_test.go",
         "clusteredhub_ping_live_test.go",
         "clusteredhub_refusals_test.go",
+        "clusteredhub_relabel_test.go",
         "clusteredhub_route_live_test.go",
         "clusteredhub_route_test.go",
         "clusteredhub_routecheck_fixture_live_test.go",

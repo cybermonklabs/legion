@@ -53,10 +53,8 @@ go_library(
         "coverage.go",
         "credential_requests.go",
         "dashboard_builds.go",
+        "decision_entries.go",
         "decisions.go",
-        "decisions_cut.go",
-        "decisions_memo.go",
-        "decisions_versions.go",
         "decode_v2.go",
         "delivery.go",
         "delivery_live_diff.go",
@@ -112,6 +110,7 @@ go_library(
         "issue_patch.go",
         "issue_queries.go",
         "issue_rank.go",
+        "issue_references.go",
         "issue_refs.go",
         "issue_repo.go",
         "issue_resolved_fill.go",
@@ -134,6 +133,7 @@ go_library(
         "live_subscriptions.go",
         "maintenance.go",
         "markdown_round_trip.go",
+        "merge_window_tail.go",
         "message_corrections.go",
         "message_delivery.go",
         "message_queue_publish.go",
@@ -162,6 +162,7 @@ go_library(
         "project_scope.go",
         "projects.go",
         "put_unchanged_v2.go",
+        "question_map_etag.go",
         "read_classes.go",
         "reference_targets.go",
         "references.go",
@@ -360,6 +361,7 @@ go_library(
         "route_api_v1_me_replies+get.go",
         "route_api_v1_me_state+get.go",
         "route_api_v1_me_threads_{id}_read+put.go",
+        "route_api_v1_merge-window_repos_{owner}_{name}_tail+get.go",
         "route_api_v1_messages_{id}+delete.go",
         "route_api_v1_messages_{id}+get.go",
         "route_api_v1_messages_{id}+patch.go",
@@ -688,6 +690,7 @@ go_library(
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
+        "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/docs",
@@ -704,6 +707,7 @@ go_library(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legionfacts",
+        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -787,6 +791,7 @@ go_test(
         "anchors_test.go",
         "answer_ended_by_delete_test.go",
         "answer_node_test.go",
+        "answered_ask_kept_test.go",
         "answered_delivery_store_test.go",
         "answers_test.go",
         "api_codes_test.go",
@@ -847,6 +852,7 @@ go_test(
         "ask_blocks_test.go",
         "ask_decline_test.go",
         "ask_edit_test.go",
+        "ask_event_scope_test.go",
         "ask_events_test.go",
         "ask_followers_test.go",
         "ask_node_reads_test.go",
@@ -911,6 +917,7 @@ go_test(
         "comment_body_party_route_test.go",
         "comment_delete_orphaned_insert_test.go",
         "comment_delete_renamed_version_test.go",
+        "comment_delete_retired_test.go",
         "comment_delete_settle_test.go",
         "comment_delete_suggestion_kind_test.go",
         "comment_delete_test.go",
@@ -955,6 +962,7 @@ go_test(
         "consented_token_test.go",
         "contract_test.go",
         "conversation_read_callers_test.go",
+        "conversion_approval_test.go",
         "copy_lock_order_test.go",
         "correction_events_other_posts_test.go",
         "coverage_test.go",
@@ -964,7 +972,11 @@ go_test(
         "decision_block_checks_test.go",
         "decision_block_route_guard_test.go",
         "decision_block_test.go",
-        "decisions_memo_test.go",
+        "decision_census_test.go",
+        "decision_entries_test.go",
+        "decision_heading_keep_test.go",
+        "decision_keep_test.go",
+        "decision_node_test.go",
         "decisions_test.go",
         "decode_v2_test.go",
         "delivery_bound_send_test.go",
@@ -1025,6 +1037,8 @@ go_test(
         "every_question_reaches_a_person_test.go",
         "excerpt_answers_test.go",
         "file_upload_precondition_test.go",
+        "file_upload_project_refusals_test.go",
+        "file_upload_refusals_test.go",
         "files_test.go",
         "github_app_installation_test.go",
         "going_answer_test.go",
@@ -1087,6 +1101,7 @@ go_test(
         "issue_pull_request_test.go",
         "issue_read_batch_test.go",
         "issue_read_count_statement_test.go",
+        "issue_references_link_kinds_test.go",
         "issue_refs_test.go",
         "issue_repo_grammar_test.go",
         "issue_repo_label_test.go",
@@ -1154,6 +1169,7 @@ go_test(
         "messages_test.go",
         "mixed_concurrency_stress_test.go",
         "module_source_test.go",
+        "move_resolvers_test.go",
         "near_copy_checks_test.go",
         "near_copy_replay_test.go",
         "new_issue_settings_test.go",
@@ -1218,17 +1234,20 @@ go_test(
         "priority_history_test.go",
         "priority_id_fixture_test.go",
         "priority_id_length_test.go",
+        "priority_in_flight_index_test.go",
         "priority_list_bound_test.go",
         "priority_list_corpus_test.go",
         "priority_list_equality_test.go",
         "priority_list_harness_test.go",
         "priority_list_plan_stable_test.go",
+        "priority_members_append_cost_test.go",
         "priority_members_fill_test.go",
         "priority_newest_event_test.go",
         "priority_node_test.go",
         "priority_plans_test.go",
         "priority_read_bound_test.go",
         "priority_read_corpus_test.go",
+        "priority_read_fields_fill_test.go",
         "priority_read_harness_test.go",
         "priority_read_merge_base_test.go",
         "priority_read_plan_stable_test.go",
@@ -1253,6 +1272,7 @@ go_test(
         "query_plan_test.go",
         "question_map_bench_test.go",
         "question_map_cache_test.go",
+        "question_map_conditional_test.go",
         "question_map_cost_test.go",
         "question_reference_create_test.go",
         "queued_delivery_store_test.go",
@@ -1268,6 +1288,7 @@ go_test(
         "read_classes_test.go",
         "read_only_token_test.go",
         "readers_first_test.go",
+        "reading_approval_test.go",
         "rebuild_test.go",
         "reference_excerpts_test.go",
         "reference_targets_citation_test.go",
@@ -1336,6 +1357,12 @@ go_test(
         "results_subject_test.go",
         "results_test.go",
         "results_token_test.go",
+        "retire_advice_test.go",
+        "retire_close_test.go",
+        "retire_document_test.go",
+        "retire_race_test.go",
+        "retire_threads_test.go",
+        "retire_walkers_test.go",
         "review_order_guard_test.go",
         "review_write_guard_test.go",
         "reviews_content_test.go",
@@ -1451,6 +1478,7 @@ go_test(
         "spec_form_workload_test.go",
         "spec_results_test.go",
         "spec_source_test.go",
+        "spec_tie_test.go",
         "spec_writer_file_upload_test.go",
         "spec_writer_route_guard_test.go",
         "spec_writer_test.go",
@@ -1484,11 +1512,14 @@ go_test(
         "thread_read_project_lock_test.go",
         "tree_depth_test.go",
         "typed_block_trees_test.go",
+        "typed_nodes_catch_up_test.go",
+        "types_creatable_test.go",
         "upload_lock_test.go",
         "upload_precondition_test.go",
         "upload_refusal_order_test.go",
         "upload_version_bench_test.go",
         "user_agent_pin_test.go",
+        "v1_ask_bytes_test.go",
         "v1_if_none_match_test.go",
         "v1_successor_test.go",
         "v2_acceptance_test.go",
@@ -1539,9 +1570,11 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//:bun_install_inputs",  # keep
         # The workspace and module files the host go reads where a test runs it: go run of
         # cmd/cipher-refgen, go list of cmd/dispatch and go test -c of this package.
         "//:go_work",  # keep
+        "//packages/cipher-client:srcs",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_live_any",  # keep
@@ -1554,6 +1587,9 @@ go_test(
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         "//packages/contracts:schemas/dispatch-openapi.json",  # keep
         "//packages/contracts:schemas/dispatch-openapi-v2.json",  # keep
+        "//packages/contracts:srcs",  # keep
+        "//packages/envoy-client:dispatch_cli",  # keep
+        "//packages/envoy-client:srcs",  # keep
         "//packages/envoy/cmd/cipher:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/cipherd:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
@@ -1578,6 +1614,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/routes:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/envoy/internal/dispatch/textversions:rules.go",  # keep
     ],
     embed = [":api"],
     embedsrcs = [
@@ -1591,6 +1628,13 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],  # keep
+    # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command (`bun
+    # packages/envoy-client/bin/dispatch.ts`, runDispatchCLI) with the pinned Bun and @bun_deps'
+    # install in the checkout (bazel/tools/defs.bzl).
+    tools = [
+        "bun",
+        "bun_checkout",
     ],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).
@@ -1638,6 +1682,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/cireconcile",
+        "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed",
         "//packages/envoy/internal/dispatch/delivery/deliverytest",
@@ -1667,6 +1712,7 @@ go_test(
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/legionfacts",
+        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
@@ -1674,6 +1720,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
+        "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
@@ -1806,11 +1853,15 @@ go_test_part(
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
 )
 
-# The two tests of the work of the walks of the list of terms, which read raceEnabled: the plain
-# build counts each walk's statements in a counted test binary it builds with the host go in the
-# checkout (spec_form_terms_counted_test.go); and the read route's 1 MB bound, a ratio of the
-# judging thread's CPU time and of the process's heap allocation (spec_form_bound_plain_test.go,
-# //go:build !race): at full size, for envoy-go's race-impossible unit.
+# The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
+# service's Postgres. Only two of them read raceEnabled, the two tests of the work of the walks of
+# the list of terms: the plain build counts each walk's statements in a counted test binary it
+# builds with the host go in the checkout (spec_form_terms_counted_test.go). The other four are in
+# //go:build !race files: the read route's 1 MB bound, a ratio of the judging thread's CPU time and
+# of the process's heap allocation (spec_form_bound_plain_test.go); the two tests of the priorities
+# read across the fill of the fields priority_members stores (priority_read_fields_fill_test.go);
+# and the test of what that fill costs an append (priority_members_append_cost_test.go, which skips
+# unless DISPATCH_APPEND_COST is 1).
 # keep
 go_test_part(
     name = "api_norace_test",
@@ -1818,7 +1869,10 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
+            "TestAnAppendWaitsAtMostOneFillBatchWithThePairStored",
             "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
+            "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
+            "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
             "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
         ]),

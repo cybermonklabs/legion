@@ -35,6 +35,7 @@ go_library(
 go_test(
     name = "textversions_test",
     srcs = [
+        "ask_scope_payload_test.go",
         "bodies_test.go",
         "corrections_test.go",
         "fill_test.go",
@@ -92,4 +93,15 @@ go_test_part(
         "-test.parallel=1",
     ],
     tags = ["exclusive"],
+)
+
+# File read by //packages/envoy/internal/dispatch/api (ask_event_scope_test.go).
+# keep
+exports_files(
+    [
+        "rules.go",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
 )

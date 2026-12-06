@@ -274,6 +274,7 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@in_gopkg_evanphx_json_patch_v4//:json-patch_v4",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@io_k8s_api//apps/v1:apps",
         "@io_k8s_api//authentication/v1:authentication",

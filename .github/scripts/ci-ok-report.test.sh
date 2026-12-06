@@ -117,7 +117,7 @@ env:
   CI_OK_EXEMPT: '["ci-ok"]'
 jobs:
   changes:
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
   lint:
     if: (github.event_name != 'merge_group' || github.run_attempt == '1')
   typecheck:

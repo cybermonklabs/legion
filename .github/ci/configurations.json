@@ -204,6 +204,7 @@
             "//packages/claude-envoy:bun_test_build_inputs",
             "//.github/scripts:release_push_fold_check",
             "//scripts:bun_test_semantic_line_breaks_guides",
+            "//scripts:typecheck_guide_layout",
             "//scripts/dispatch:lint",
             "//scripts/dispatch:typecheck",
             "//scripts/github-apps:lint",

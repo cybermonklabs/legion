@@ -79,7 +79,7 @@ jobs:
   # why: .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
   changes:
     name: changes
-    if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     # The copy's 25 minutes, which the ci-images job held for it, and the plan's queries. The
@@ -211,7 +211,7 @@ jobs:
   shard:
     name: shard (${{ matrix.entry.entry }})
     needs: changes
-    if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ${{ matrix.entry.runs_on }}
     # The reader role's session lasts one hour, so the job ends within that hour.
     timeout-minutes: 60
@@ -352,7 +352,7 @@ jobs:
   browser:
     name: browser (${{ matrix.entry.entry }})
     needs: changes
-    if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ${{ matrix.entry.runs_on }}
     # The reader role's session lasts one hour, so the job ends within that hour.
     timeout-minutes: 60
@@ -435,7 +435,7 @@ jobs:
   lint:
     name: lint
     needs: changes
-    if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ${{ matrix.entry.runs_on }}
     # The lint configuration's targets, which the lint job's Bazel steps ran in 10.3 minutes at
     # most on green pull-request runs, the Runner.Worker case, the uploads, and the quality report,
@@ -568,7 +568,7 @@ jobs:
   browser-report:
     name: browser-report
     needs: [changes, shard, browser]
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-browser-report-job
@@ -683,12 +683,12 @@ jobs:
           changes: ${{ toJSON(needs.changes) }}
           job-status: ${{ job.status }}
 
-  # Runs on every non-draft run, also when `changes` failed.
+  # Runs on every run, also when `changes` failed.
   # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
   priority-conflicts:
     name: priority-conflicts
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
@@ -728,7 +728,6 @@ jobs:
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
     # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
-    if: ${{ !github.event.pull_request.draft }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
@@ -789,7 +788,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
-  # A pull request's draft runs it too.
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   changelog-fragments:
     name: changelog-fragments
@@ -860,13 +858,6 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
-
-      # why: .github/ci-notes/ci.md#why-a-draft-pull-request-is-refused-in-a-step
-      - name: Refuse a draft pull request
-        if: ${{ github.event.pull_request.draft }}
-        run: |
-          echo "::error::ci-ok is failure because this pull request is a draft: the jobs required by ci-ok did not run. Mark the pull request ready for review: that starts a run of every job and concludes a real verdict over it."
-          exit 1
 
       # why: .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step
       - name: Refuse a re-run attempt of a merge-group run

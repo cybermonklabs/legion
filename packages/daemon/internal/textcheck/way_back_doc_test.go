@@ -1,13 +1,8 @@
 package textcheck
 
-// internal/daemon/upgrade_phase_entry_way_back_test.go reads no text outside its own package:
-// upgrade_way_back_extract.txt and upgrade_architect_entry_way_back_extract.txt stand in its own
-// directory. This file holds those copies to the guide, and textcheck_test's data holds the
-// copies, the guide and the rollback files
-// (//packages/daemon/internal/daemon:upgrade_way_back_extract.txt,
-// //packages/daemon/internal/daemon:upgrade_architect_entry_way_back_extract.txt,
-// //:docs/kubernetes.md and //:reads_daemon_textcheck in BUILD.bazel), so a change to one of them
-// reaches this test.
+// Reads packages/daemon/internal/daemon/upgrade_way_back_extract.txt,
+// packages/daemon/internal/daemon/upgrade_architect_entry_way_back_extract.txt,
+// docs/kubernetes.md and docs/rollbacks/*.md.
 
 import (
 	"errors"
@@ -26,13 +21,11 @@ import (
 // The way back of store migration 20261111225552 stands in the migration's header, which ships
 // it with the migration, and in a fenced block of docs/kubernetes.md, which is where an operator
 // reads it at a rollback; internal/daemon's
-// TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide holds the two to one text. That
-// comparison is in two halves, because a test that reads the guide needs the guide in its Bazel
-// target's data, and a documentation-only edit would then rerun every test of that target. The
-// product half compares the migration's header with internal/daemon/upgrade_way_back_extract.txt,
-// a copy of the guide's block committed beside it; this half holds that copy to the block the
-// guide carries, byte for byte. Neither half alone is the guarantee: together they hold the
-// header's block and the guide's to one text.
+// TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide holds the two to one text. The product
+// half compares the migration's header with internal/daemon/upgrade_way_back_extract.txt, a copy
+// of the guide's block committed beside it; this half holds that copy to the block the guide
+// carries, byte for byte. Neither half alone is the guarantee: together they hold the header's
+// block and the guide's to one text.
 //
 // The way back of contract 146 stands the same way, in the headers of its four migrations and in
 // a fenced block of the guide of its own, and is held the same way: internal/daemon's

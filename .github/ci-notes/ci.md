@@ -290,7 +290,7 @@ run the ci-ok job's last step then
 sets every ci-ok check run on the head that is not its own to its own conclusion, so one
 verdict stands at the end of every attempt. pr-title, another check that ruleset requires, is
 the `pr-title` job at the end of this file, in the same shape and for the same reason: it runs
-check-pr-text.sh on a pull request that is not a draft and on the merge queue's group, the two
+check-pr-text.sh on a pull request and on the merge queue's group, the two
 events this workflow runs that carry a pull request's text, and its own check run is the report,
 so it posts nothing. pr-title.yaml carries that same check when the pull request is edited, the
 event this workflow does not run on, as its own job's check run too; its header says why it runs
@@ -327,7 +327,7 @@ The browser jobs run on x86-64, since the browser targets run Playwright's brows
 
 No `paths:`: every change starts this workflow, and run policy alone holds back the sixteen slow suites on ordinary pull requests. No `branches:`
 on pull_request: a pull request on any base is tested. No `edited`: a title or body edit starts
-no run (pr-title.yaml checks those). `ready_for_review` starts the run a draft skipped. No
+no run (pr-title.yaml checks those). `ready_for_review` starts a run, as a push does. No
 `closed`: tests-closed.yaml cancels a closed pull request's run
 (.github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled).
 merge_group runs the router on the merge queue's commit of each queued group, the entries ahead
@@ -629,7 +629,7 @@ are all it runs.
 A pull request labelled `priority` merges first. No other change may land ahead of it a conflict
 with it, which would leave the priority pull request, once approved or queued, to resolve a
 conflict it did not make. The priority-conflicts job runs .github/scripts/priority-conflicts.sh on
-every pull request that is not a draft and on every merge group, and no output of changes gates it, so
+every pull request and on every merge group, and no output of changes gates it, so
 ci-ok fails with it and the check is required without a change to main's ruleset. A person
 asked for exactly that: a blocking check that holds every other change to the priority pull
 requests all the time. The script's header says what it reads, what counts as a change's
@@ -834,7 +834,7 @@ that are no target of the lint configuration: whether the report becomes one is 
 decided.
 
 The steps run in the lint job, which every pull-request run already starts, and not in a job of
-their own: a job of its own would add one runner allocation and one queue wait to every non-draft
+their own: a job of its own would add one runner allocation and one queue wait to every
 push, and the shared runner pool is full at its busiest hours; it would repeat the checkout and
 setup this job has already done; and it would hold the daemon's read of the head's checks open
 while it ran (`packages/daemon/internal/daemon/merge_state_query.go#headChecks` waits on every
@@ -1156,7 +1156,12 @@ tests of their code stay in the race build. Those are out of the race build alto
 list of terms read raceEnabled too: the race build walks each of their sizes and holds what each
 walk found, and the API's target in the step (`api_norace_test`) counts each walk's statements in a
 build of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the
-service's Postgres, and runs the 1 MB bound. The API's second target in the step
+service's Postgres, and runs the 1 MB bound. On the same Postgres it runs the API's three tests
+of the fill of the fields priority_members stores (`//go:build !race`): the priorities read keeps
+its answer while the fill runs, and answers as the walk over a row of an issue gone before it, on
+the corpus of production's counts its binary builds (priority_read_fields_fill_test.go), and the
+cost of an append beside the fill, which skips unless DISPATCH_APPEND_COST is 1
+(priority_members_append_cost_test.go). The API's second target in the step
 (`api_pg_stat_test`) runs the four on the Postgres the job's step "Start a Postgres that preloads
 pg_stat_statements" starts (DISPATCH_PG_STAT_DATABASE_URL, which the target's env names as its
 server's variable, storetest's DatabaseURLFromEnv): the bound's test reads each statement's
@@ -1178,10 +1183,10 @@ documents package's target runs under Go's cleanup detector (`GODEBUG=checkfinal
 cleanup. The rows of that run that a load on the runner can fail (the xid window tests, the xid
 rig, the API's issue-list bound and the auth service's restart storm) run alone in
 `envoy-go-alone`.
-The 1 MB bound stays here: its heap ratio reads only its own process's allocations, its CPU ratio,
-which load on the cores can move, read 1.1 times the work against its bound of 3 while the step's
-four go test commands ran at once (job 145210735110, before the step ran Bazel targets), and the
-test binary runs it, a serial test, before any parallel test of its package starts. The API's
+The 1 MB bound stays here: its heap ratio reads only its own process's allocations, and its CPU
+ratio measured 1.1 times the work against its bound of 3 with all four test binaries running at
+once.
+The test binary runs it, a serial test, before any parallel test of its package starts. The API's
 mention sender claim model is out of the race build too, and runs in a job of its own,
 `envoy-go-claim-model`; the API's source guards, and `one_expression_guard_test.go` beside them,
 carry that tag as well and run in `text-checks`. `.github/scripts/go_name_lists.py` (rule 3)
@@ -1196,11 +1201,12 @@ That is safe because none of their tests holds a bound on the wall clock, and th
 on the runner can fail stay in envoy-go-alone, as above. Each moved row is still a serial test in
 its own test process, so no other test runs in that process while the row reads its heap or its
 thread's CPU time. Each target keeps its own test log and events file, `-test.run`, GODEBUG and
-database URL, and runs under the step's 8-minute `--test_timeout`, twice the longest target's run
-(the job's comment gives the figures), and `bazel test` names each target that failed and fails
-the step if any did. One step keeps the job within the 27 minutes it had when the four were go
-test commands started at once: as two steps, the pg-stat target's 223 s would follow the other
-targets' instead of running beside them.
+database URL, and runs under the step's 8-minute `--test_timeout`.
+The test timeout is derived in
+[the targets' timing note](ci-job-envoy-go.md#why-the-race-impossible-targets-have-an-eight-minute-test-timeout).
+`bazel test` names each target that failed and fails the step if any did.
+Running all four targets in one step lets the pg-stat target's 223 s run beside the others
+rather than after them.
 
 ## Why every shard job starts a second Postgres
 
@@ -1307,10 +1313,12 @@ before a PR claimed it. Its product code is still race-instrumented wherever a r
 compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
 of pmdoc's own tests.
 
-No job of this lane installs Bun. pmdoc's Go tests read committed fixtures without Bun; the
-fixture check and the differential that uses the browser editor run in envoy-go-build.
-The delivery, bus, natscred and auth service tests run NATS in the test process
-(internal/testnats), so no job here needs a container runtime of its own.
+No job of this lane installs Bun: the API's TestAReadingIsAChildNodeOfTheDecisionItReads runs this
+tree's dispatch command under the pinned Bun, which `api_test` holds as a tool
+(bazel/tools/defs.bzl), with @bun_deps' install in the checkout. pmdoc's
+Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
+browser editor run in envoy-go-build. The delivery, bus, natscred and auth service tests run NATS
+in the test process (internal/testnats), so no job here needs a container runtime of its own.
 
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
 kvwatch, natscred, the NATS auth service, the sign-in code flow and the test NATS servers share
@@ -1659,8 +1667,8 @@ pr-title, another check main's ruleset requires of this router, and with `ci-ok`
 `private-names` one of the jobs of this file named for a required check. A pull request's title, body and commit
 messages reach main's squash commit, the generated release notes and GitHub's pages, and its
 comments and reviews are public on its page, so this job checks them, and that the title is a
-conventional commit subject, at every push to a pull request that is not a draft, when a
-draft is marked ready, and on the merge queue's group. It holds no secret, so it checks the
+conventional commit subject, at every push to a pull request, when a draft is marked ready,
+and on the merge queue's group. It holds no secret, so it checks the
 rules check-private-names.sh spells; .github/workflows/private-names.yaml checks the same text
 and the head's files with the deployment's own list, and reports `private-names` on each pull
 request's head (.github/ci-notes/private-names.md).
@@ -1687,11 +1695,10 @@ scope, where a POST needs `checks: write`, which a fork's run's read-only GITHUB
 not carry. A dispatched run and a scheduled run carry
 neither a pull request nor a group and have no text to check, so there the checkout and the check
 are skipped and the job does nothing: it runs on them only so that GitHub evaluates its name,
-`pr-title (dispatch)` or `pr-title (schedule)`, which no ruleset reads. Its `if:` is the draft
-term alone, since the job runs on every event this workflow runs on. A job GitHub skips still posts
+`pr-title (dispatch)` or `pr-title (schedule)`, which no ruleset reads. It carries no `if:`,
+since the job runs on every event this workflow runs on. A job GitHub skips still posts
 a check run, and a skipped one is a pass; GitHub does not evaluate the name of a job it skips,
-so on a draft's run, which skips this one, the check run carries its `name:` expression's own
-text and not `pr-title`
+so a skipped run of this one would carry its `name:` expression's own text and not `pr-title`
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
 
 ## What the pr-title job's scopes are for
@@ -1842,26 +1849,22 @@ is hold that failure until the group is the front of the queue: a failing ci-ok 
 behind the front makes the queue build on the failed entry, and decides nothing sooner (the
 "Hold a failing verdict until this group is the front of the queue" step says why).
 
-This job's `if:` is `always()` and nothing else. On a draft every job it needs skips, and the
-advisory `changelog-fragments` job runs independently of the verdict.
+This job's `if:` is `always()` and nothing else. The advisory `changelog-fragments` job runs
+independently of the verdict.
 Every job but `pr-title` and this one is skipped on a re-run attempt of a merge-group run by
 `github.run_attempt == '1'`
 (.github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step says
 why); this
-job carries neither. A job an `if:` holds back is skipped, and a skipped job's check run is a
-passing required check, so either term would leave the head a ci-ok nothing judged: a merge
-group would merge on it, and a draft would carry it as a pass. An `if:` can only take the job
-away, while what both cases must get is a verdict, so the job runs on both and a step of it
-concludes the failure: the two refusal steps, "Refuse a draft pull request" and "Refuse a re-run attempt of a merge-group run", one for a draft pull request and one for an
+job does not carry that term. A job an `if:` holds back is skipped, and a skipped job's check run is a
+passing required check, so the term would leave the head a ci-ok nothing judged: a merge
+group would merge on it. An `if:` can only take the job
+away, while what that attempt must get is a verdict, so the job runs on it and a step of it
+concludes the failure: the refusal step "Refuse a re-run attempt of a merge-group run", for an
 attempt above the first. `pr-title`, another job named for a check that ruleset requires,
 holds no attempt term for the same reason and refuses such an attempt in a step of its own too;
 `private-names` runs on a merge group's first attempt and on the daily run alone, under a name
 that is `private-names` on that attempt alone, so a skipped run of it posts no check of that name
 (#the-private-names-job-on-a-merge-group).
-
-On a draft, the required test jobs skip. The draft-refusal step fails so the draft does not
-carry a passing ci-ok. Marking the pull request ready for review starts a run of every job and
-a verdict over it.
 
 `checks: write` and `actions: read`: the verdict step reads this run's check runs and their
 annotations, to tell a job a runner shutdown killed from one the change broke (ci-ok.sh's
@@ -1879,21 +1882,6 @@ The job reads nothing of the tree but ci-ok.sh, ci-ok-classes.sh, ci-ok-classes.
 ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the always-run list is read off),
 and the gh-read.sh and runner-shutdown.sh they source, so the .github cone is the whole checkout
 it needs.
-
-## Why a draft pull request is refused in a step
-
-A draft pull request skips the jobs `ci-ok` judges, through the draft term in `changes` or in
-each job's own condition. The advisory `changelog-fragments` job still runs, but `ci-ok` does not
-judge it. The refusal is a step and not a term of this job's
-`if:`, as .github/ci-notes/ci.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
-says: the `if:` would skip the job, and a skipped
-job's check run is a passing required check, so the draft would carry a green ci-ok
-nothing judged.
-
-It comes before the merge-group refusal, the order a change meets the two cases in, and
-the order decides nothing anyway: no run meets both. A merge_group event carries no
-`github.event.pull_request`, so this term is false on the queue's runs, and a draft
-cannot be queued.
 
 ## Why a re-run attempt of a merge-group run is refused in a step
 
@@ -2000,23 +1988,19 @@ other ci-ok on this head to this job's conclusion", is skipped, since every ci-o
 set is the pull request's or the queue's. GitHub evaluates a job's name only when the job runs.
 ci-ok runs on every event, so it is `ci-ok` on every run but a dispatch off main, and GitHub
 evaluates its name when the job is queued, after its needs: on scratch run 44872165102 the queued
-check run 136750697832 was already named ci-ok. pr-title runs on every run but a draft's, and is
+check run 136750697832 was already named ci-ok. pr-title runs on every event, and is
 named `pr-title (dispatch)` on a dispatch, main's included, `pr-title (schedule)` on a scheduled
 run (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip) and pr-title on every other
-run. A draft's run
-skips it, leaves its name unevaluated, and its check run carries the text of the expression,
-`github.event_name == 'workflow_dispatch' && … || 'pr-title'`, with the conclusion skipped:
-check run 136755360755 of draft scratch run 44874260916, whose own ci-ok, 136755360774,
-concluded failure (read 2026-11-21). A dispatch skipped it too until #5231 (check run
+run. A run that skipped it would leave its name unevaluated, and its check run would carry the
+text of the expression, `github.event_name == 'workflow_dispatch' && … || 'pr-title'`, with the
+conclusion skipped. A dispatch skipped it until #5231 (check run
 136745386648 of scratch dispatch run 44871030917, and the dispatch run of #5231's head 1bca361a),
-and a check run named by an expression's literal text reads as a defect on the head, so the job's
-`if:` admits workflow_dispatch and its steps check nothing there. Either way it is not named
-pr-title, so a draft's head carries no pr-title from this file, and
-marking the pull request ready starts the run that checks it. (pr-title.yaml, which runs on an
-edit of a pull request, draft or not, still posts its own.) pr-title needs no job, so its name
+and a check run named by an expression's literal text reads as a defect on the head, so the job
+carries no `if:` and its steps check nothing on a dispatch. (pr-title.yaml, which runs on an
+edit of a pull request, still posts its own.) pr-title needs no job, so its name
 can read nothing but the event, and what keeps a skipped pr-title from posting a pass named
-pr-title is that its name is an expression at all. Rule 16 of check-workflow-files.sh holds the job
-to that one `if:` (`.github/scripts/ci_workflow_rules.py#PR_TITLE_IF`).
+pr-title is that its name is an expression at all. Rule 16 of check-workflow-files.sh refuses
+an `if:` on the job (`.github/scripts/ci_workflow_rules.py#check_ci_ok`).
 Which dispatch is of main is read by a shell test, not by an expression. GitHub's expression
 `==` and `!=` ignore case, so `github.ref != 'refs/heads/main'` is false for the branches
 refs/heads/Main and refs/heads/MAIN, which git accepts (`git check-ref-format` passes both),

@@ -629,8 +629,7 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     path under runner.temp, github.workspace or ~ (RUNNER_REWRITTEN): the runner gives the
     container job's steps those as other paths than the saving job's, so the entry's version or
     the directory it unpacks into differs, and the restore never brings back what the fill saved.
-    The browser shard and alone jobs restored setup-bazel's caches under runner.temp and logged
-    "Cache not found" for every key the bare jobs of the same run restored (run 47506943674)."""
+    Setup-bazel's shared caches use the same absolute path in bare and container jobs."""
     workflows = directory_workflows()
     fills = {path: workflows[path] for path in CACHE_WORKFLOWS if path in workflows}
     if not fills:
@@ -1468,10 +1467,10 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 #
 # Each of the two carries the one `name:` DISPATCH_NAMES gives it, and no other. GitHub evaluates
 # a job's name only when the job runs. ci-ok runs on every event, and is named `ci-ok` on every
-# run but a dispatch of any ref other than exactly refs/heads/main. pr-title runs on every run but
-# a draft's (PR_TITLE_IF), and its steps check nothing on a dispatch or a scheduled run, where it
-# carries a name of its own. A draft's run skips it, leaves the name unevaluated, and its check
-# run carries the expression's text, which is no pr-title either. A dispatch of a branch tests the
+# run but a dispatch of any ref other than exactly refs/heads/main. pr-title carries no `if:`, so it
+# runs on every event, and its steps check nothing on a dispatch or a scheduled run, where it
+# carries a name of its own. A run that skipped it would leave the name unevaluated, and its check
+# run would carry the expression's text, which is no pr-title either. A dispatch of a branch tests the
 # branch's own tree, not its merge with the base, and its check runs land on the branch's head,
 # which is a pull request's head: under the plain name that commit would carry a second ci-ok with
 # another tree's verdict.
@@ -1499,9 +1498,6 @@ DISPATCH_NAMES = {
     "pr-title": ("${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || "
                  "github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}"),
 }
-# pr-title's one `if:`: every event this file runs on, a draft's pull request apart, so its name is
-# evaluated on a dispatch and a scheduled run too.
-PR_TITLE_IF = "${{ !github.event.pull_request.draft }}"
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
 # `if:` it carries: it runs after a failed verdict (always()), on no dispatch but one of exactly
 # refs/heads/main, since every other ci-ok on such a head is a pull request's or the queue's, and
@@ -1647,11 +1643,11 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                             f"requires: its own check run is that check on a pull request and on a merge group, "
                                             f"and the queue cannot merge a group nothing reports it on"))
     title = jobs.get("pr-title")
-    if isinstance(title, dict) and str(title.get("if", "")) != PR_TITLE_IF:
+    if isinstance(title, dict) and "if" in title:
         problems.append(error(WORKFLOW, f"job pr-title carries `if: {squash(str(title.get('if', '')))}`: give it "
-                                        f"`if: {PR_TITLE_IF}`, so that it runs on a dispatch too and its check run is "
-                                        f"named pr-title (dispatch), not the name expression's literal text, which "
-                                        f"GitHub writes for a job it skips"))
+                                        f"no `if:`, so that it runs on every event and its check run is named "
+                                        f"pr-title (dispatch) on a dispatch, not the name expression's literal text, "
+                                        f"which GitHub writes for a job it skips"))
     for check in MERGE_GROUP_CHECKS:
         merge_job = jobs.get(check)
         if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_JOB_IF:
