@@ -334,6 +334,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DashboardEntry:         opts.DashboardEntry,
 		Build:                  opts.Build,
 		BuildCommit:            opts.BuildCommit,
+		QuestionMapETagKeys:    opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
 		DashboardAssets:        dashboardAssets,
 		ParentStatusRule:       opts.ParentStatusRule,
 	})
