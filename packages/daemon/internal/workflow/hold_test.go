@@ -163,7 +163,7 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 // reason instead, as R5 has it, while the controller's copy of it carries the failure record,
 // since that copy is all the controller is told of what killed that architect
 // (dispatch://INFRA-1117 R9), and so names no sentence in its reason; and the one that ends a
-// closed issue's production-check look carries no failure record either, since its reason
+// merged issue's production-check look carries no failure record either, since its reason
 // already names the cause.
 func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 	t.Parallel()

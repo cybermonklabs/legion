@@ -123,7 +123,8 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bfrom\s+components\s+c\s+join\s+architecture_sources\b`)},
 	"GET /api/v1/projects/{key}/spec-sources": {target: "/api/v1/projects/$project/spec-sources",
 		statement: statementOf(`\bfrom\s+spec_sources\s+where\s+project_key\s*=\s*\$1\s+order\s+by\s+repo\b`)},
-	// A project's spec check results at one commit, which only a CI run's results token writes.
+	// A project's spec check results at one commit, which a CI run's results token or Dispatch's
+	// read of a CI-results run writes.
 	"GET /api/v1/projects/{key}/results": {target: "/api/v1/projects/$project/results?commit=0123456789abcdef0123456789abcdef01234567",
 		statement: statementOf(`\bfrom\s+spec_check_results\s+where\s+project_key\b`)},
 	"GET /api/v1/projects/{key}/plans": {target: "/api/v1/projects/$project/plans",
@@ -137,6 +138,10 @@ var readRowDrives = map[string]rowDrive{
 		volatile: []volatileMember{{"computed_at", readTime}}},
 	"GET /api/v1/delivery/runs/{id}": {target: "/api/v1/delivery/runs/$pipelineRun",
 		statement: statementOf(`\bfrom\s+delivery_run_jobs\s+where\s+repo\s*=\s*\$1\s+and\s+run_id\s*=\s*\$2\b`)},
+	// The plan of the merge window's repository at its cap, from the queue the seed recorded.
+	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {target: "/api/v1/merge-window/repos/" + driveWindowRepo + "/tail",
+		statement: statementOf(`\bfrom\s+merge_window_queues\s+where\s+repo\s*=\s*\$1\b`),
+		volatile:  []volatileMember{{"made_at", readTime}}},
 	"GET /api/v1/ci-reconcile/passes": {target: "/api/v1/ci-reconcile/passes", statement: statementOf(`\bci_reconcile_passes\b`)},
 	"GET /api/v1/me/agent-tokens":     {target: "/api/v1/me/agent-tokens", statement: statementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
 	"GET /api/v1/users":               {target: "/api/v1/users", statement: statementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},
@@ -167,10 +172,10 @@ var readRowDrives = map[string]rowDrive{
 	// refs.questionMap's one statement, which starts from the document's id as a one-row values list.
 	"GET /api/v1/references/questions": {target: "/api/v1/references/questions?kind=artifact&id=$spec", statement: statementOf(`\bfrom\s+\(values\s+\(\$1::uuid\)\)\s+d\s+\(id\)`)},
 	"GET /api/v1/reference-targets":    {target: "/api/v1/reference-targets?ref=$issueRef&ref=$specRef", statement: statementOf(`\ba\.ref_key,\s*a\.issue_key\b`)},
-	"GET /api/v1/block-links":          {target: "/api/v1/block-links?from=$decisionsRef&to=$specRef", statement: statementOf(`\bblock_refs\b`)},
+	"GET /api/v1/block-links":          {target: "/api/v1/block-links?from=$linksRef&to=$specRef", statement: statementOf(`\bblock_refs\b`)},
 	"GET /api/v1/issues/{key}/subscribers": {target: "/api/v1/issues/$issue/subscribers",
 		fromMemory: "it lists the listener's interests and sessions, and reads no row"},
-	"GET /api/v1/issues/{key}/artifacts": {target: "/api/v1/issues/$issue/artifacts", statement: statementOf(`\bfrom\s+artifacts\s+where\s+issue_key\s*=\s*\$1\s+order\s+by\b`)},
+	"GET /api/v1/issues/{key}/artifacts": {target: "/api/v1/issues/$issue/artifacts", statement: statementOf(`\bfrom\s+artifacts\s+where\s+issue_key\s*=\s*\$1\s+and\s+not\s+exists\s*\(\s*select\s+1\s+from\s+artifact_retirements\b`)},
 	// The after_merge and default_branch checks' read of whether a commit is on their branch.
 	"GET /api/v1/issues/{key}/results": {target: "/api/v1/issues/$issue/results", statement: statementOf(`\bfrom\s+branch_commits\s+where\s+repo\b`),
 		volatile: []volatileMember{

@@ -264,6 +264,7 @@ var settingsExcluded = map[string]string{
 	"Variant.MemoryBlock":                "derived: whether the arm is the `memory` block's rather than the `experiments` key's, set by config.Project.ExperimentsDeclared, which the settings already tell by carrying the block under `memory` and the key under `experiments`",
 	"Config.Revision":                    "not a setting: the commit this binary was built from, which `legion start` sets from cmd/legion's link-time revision and no legion.yaml key names",
 	"Config.GitHubGraphQLShare":          "not shown yet: the pace of the daemon's own GraphQL reads of GitHub, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"Config.GitHubSessionRESTBudget":     "not shown: github_session_rest_budget reaches each role through its runtime-owned LEGION_GH_SESSION_REST_BUDGET, not the state API; no plugin reads this setting from GET /legion/v1/state",
 	"GitHubApps.OneAppForBothRoles":      "not shown: github_apps.one_app_for_both_roles, a test deployment's setting that only the daemon's boot reads (its logins read) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 
 	// The cache's bucket and the account holding its grant, which no pod but a cache pod reads.

@@ -2512,7 +2512,7 @@ grep -q -- "artifact --issue TEST-1 --name ${part##*/} --path $part" "$fake/disp
 # The evidence stays on the pod: the steps tar leaves it out, and collect leaves it in place. (Each
 # listing is read whole before grep -q, so its early exit cannot fail tar with SIGPIPE.)
 grep -qx 'reads/stored-order.json' <<<"$(tar -tf "$part")" || fail "the steps tar lacks reads/stored-order.json: $(tar -tf "$part" | tr '\n' ' ')"
-! tar -tf "$part" | grep -q stored-order-evidence || fail "the steps tar, which collect uploads, holds the stored-order evidence"
+! tar -tf "$part" | grep stored-order-evidence >/dev/null || fail "the steps tar, which collect uploads, holds the stored-order evidence"
 [ -f "$ev/$so_mismatch/doc_updates.csv.gz" ] || fail "collect did not leave the stored-order evidence in the step directory"
 [ "$(logged_steps 'tables -tops=false')" = "smoke reads r16" ] ||
   fail "collect's TABLES.md lists the steps as '$(logged_steps 'tables -tops=false')', not in the order they ran (smoke reads r16)"
@@ -3209,7 +3209,7 @@ mark=$(wc -l <"$fake/kubectl.log")
 FAKE_QUIET=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
 ((RC == 0)) || fail "replay-prepare on a seed with the public names exited $RC: $(cat "$tmp/out")"
 od_line "$mark" "to_regclass('loadtest.replay_ids')" >/dev/null
-! tail -n "+$((mark + 1))" "$fake/kubectl.log" | grep -qE 'alter table|drop schema' ||
+! tail -n "+$((mark + 1))" "$fake/kubectl.log" | grep -E 'alter table|drop schema' >/dev/null ||
   fail "replay-prepare changed a seed that has the public names: $(tail -n "+$((mark + 1))" "$fake/kubectl.log" | grep -E 'alter table|drop schema')"
 [ "$(wc -l <"$fake/replay-ids-move.sql")" = 1 ] || fail "replay-prepare moved the id map of a seed that has the public names"
 ! grep -qF 'loadtest.replay_ids' "$tmp/out" || fail "replay-prepare said it moved the id map of a seed that has the public names: $(cat "$tmp/out")"
@@ -3240,7 +3240,7 @@ pass "replay --open-docs starts the drive in the replay bundle's project after t
 run_cluster collect --namespace "$ns"
 ((RC == 0)) || fail "collect of the drive's run exited $RC"
 part=$run_dir/upload/cluster-load-test-$run-raw-open-docs.tar.zst.part00
-{ [ -f "$part" ] && tar -tf "$part" | grep -qx 'od-pass/REPORT.md'; } || fail "collect did not pack the phase open-docs with od-pass/REPORT.md"
+{ [ -f "$part" ] && tar -tf "$part" | grep -x 'od-pass/REPORT.md' >/dev/null; } || fail "collect did not pack the phase open-docs with od-pass/REPORT.md"
 curves=" $(logged_steps 'curves -out') "
 for s in od-pass od-miss od-step od-step-miss od-dead od-replay; do
   [[ $curves != *" $s "* ]] || fail "collect's curves took the drive's step $s:$curves"
@@ -3359,9 +3359,9 @@ grep -qF "the drive's pod drive-x7k2p is gone before it held its documents" "$tm
 grep -qF "the drive's pod drive-x7k2p is gone with no exit status recorded" "$tmp/od-gone.out" ||
   fail "drive_finish did not report the gone pod: $(cat "$tmp/od-gone.out")"
 [ ! -s "$fake/sleep.log" ] || fail "waiting on a gone drive pod slept instead of returning at once: $(cat "$fake/sleep.log")"
-! tail -n "+$((mark + 1))" "$fake/kubectl.log" | grep -qF 'kill -TERM' ||
+! tail -n "+$((mark + 1))" "$fake/kubectl.log" | grep -F 'kill -TERM' >/dev/null ||
   fail "drive_finish sent SIGTERM to a pod that was already gone"
-! tail -n "+$((mark + 1))" "$fake/kubectl.log" | grep -qF 'cat /work/out/open-docs.json' ||
+! tail -n "+$((mark + 1))" "$fake/kubectl.log" | grep -F 'cat /work/out/open-docs.json' >/dev/null ||
   fail "drive_finish tried to copy back from a pod that was already gone"
 pass "a drive pod that is gone ends drive_wait_holding (naming it), drive_wait_end and drive_finish at once, skipping SIGTERM, the grace and the copy-back"
 
