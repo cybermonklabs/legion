@@ -663,8 +663,10 @@ func listedProjects(t *testing.T, send rlsSend) []string {
 
 // hiddenMarks is what an answer naming a row of one of projects carries: the row's key and
 // project in the members that name them, its project's own word, and the id of each of its
-// objects. A key written in public text (a blocked_by list, a body) is not one of them: plan D13
-// accepts it.
+// objects. Only free text a person writes (a body) is public text, which the root's residual
+// accepts naming a hidden key in. A checked reference field (parent, blocked_by) is not public
+// text: it names no issue its reader does not see (issue_sight.go), which the rows of
+// rls_hidden_parent_test.go hold, since this world files no reference across its projects.
 func (w *rlsWorld) hiddenMarks(projects ...string) []string {
 	var marks []string
 	for _, project := range projects {

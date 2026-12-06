@@ -211,7 +211,11 @@ func IssueUnchangedAfter(issue, cut string) string {
 // table's one kind, issue_links_kind_check). A write of blocked_by deletes the issue's links and
 // inserts the new set (writeBlockedBy, api/issue_parent.go), each with the write's now(); so a
 // present row whose created_at is at or before the cut is the row as it stood, and a link whose
-// row was written again since takes the time of the payload's own event, at which it stood.
+// row was written again since takes the time of the payload's own event, at which it stood. As
+// the table's policy reads a link through both its issues, the shadow reads the target's present
+// row too, under the viewer's row security: a link to an issue the viewer does not see is no
+// link of the shadow, as it is no row of the table. Every target a payload names is an issue,
+// which a write refuses otherwise, so the owner reads every link the payload names.
 func issueLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		'blocked_by'::text as kind,
@@ -220,6 +224,7 @@ func issueLinksShadow(cut string) string {
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as b(target_key)
+	join public.issues target on target.key = b.target_key
 	left join public.issue_links l on l.issue_key = i.key and l.kind = 'blocked_by'
 		and l.target_key = b.target_key and l.created_at <= ` + cut
 }

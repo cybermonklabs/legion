@@ -499,10 +499,13 @@ const issueListFiltersParameters = 17
 
 // issueListFilterTerms are the filters $2 to $13, $15 (`own`) and the label filter's map at $16
 // and $17, which both versions' listings write alike; $14 between them is the move read's gate
-// and no filter.
+// and no filter. The parent filter ($3) compares each row's parent with $3 only where the reader
+// reads that issue (a row of issues under its row security), so a parent the reader does not see
+// answers as a key no issue holds: no row. The key is read once, in a subquery that names no row
+// of the listing, and only when $3 is set.
 const issueListFilterTerms = `
 		  and (cardinality($2::text[]) = 0 or i.status = any($2::text[]))
-		  and ($3 = '' or i.parent_key = $3)
+		  and ($3 = '' or i.parent_key = (select seen.key from issues seen where seen.key = $3))
 		  and ($4::timestamptz is null or i.updated_at >= $4)
 		  and ($5::text[] = '{}' or (select array_agg(translate(label, $16::text, $17::text)) from unnest(i.labels) as label) @> $5)
 		  and ` + issueListOpenFilter + `
@@ -1483,7 +1486,8 @@ func (r *issueSummaryRow) resolve() (model.IssueSummary, error) {
 }
 
 // scanIssueSummaries runs an unpaged list query and returns its rows with the pooled connection
-// already released, so the listener read that follows holds nothing.
+// already released, so the listener read that follows holds nothing. A row's parent the request's
+// viewer does not see reads null (maskHiddenIssues), in a read of its own once the rows are read.
 func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]model.IssueSummary, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
 	if err != nil {
@@ -1502,14 +1506,21 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 		}
 		issues = append(issues, issue)
 	}
-	return issues, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := maskHiddenIssues(ctx, s.deps.Store.Pool, issueSummaryParents(issues)...); err != nil {
+		return nil, err
+	}
+	return issues, nil
 }
 
 // scanIssuePage runs a paged list query and returns the page's rows and the count of every issue
 // the filters match, which the same statement made of the same snapshot. The row the statement
 // answers for an empty page carries that count alone: it is dropped before it is resolved, so a
 // parent chain of an issue off the page refuses nothing. No row at all is an empty filtered set,
-// whose count is 0.
+// whose count is 0. A row's parent reads as scanIssueSummaries reads it.
 func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any) ([]model.IssueSummary, int, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
 	if err != nil {
@@ -1533,7 +1544,14 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 		}
 		issues = append(issues, issue)
 	}
-	return issues, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	rows.Close()
+	if err := maskHiddenIssues(ctx, s.deps.Store.Pool, issueSummaryParents(issues)...); err != nil {
+		return nil, 0, err
+	}
+	return issues, total, nil
 }
 
 // getIssue answers the issue page's read. Its database work is two batches, each one round trip
@@ -1741,7 +1759,8 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 // that the issue's key alone addresses; the second, what only the first's answers name. The
 // issue's artifacts are read only where parts names them, so a read that names neither the
 // artifacts nor the open asks names nothing for the second batch and sends none. A key no issue
-// carries answers pgx.ErrNoRows.
+// carries answers pgx.ErrNoRows. Between the two, a parent the request's viewer does not see is
+// set to null (maskHiddenIssues), a read of its own for a viewer that does not see every project.
 func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
 	var read issueRead
 	var links []model.ExternalLink
@@ -1830,6 +1849,10 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
+	// A parent the reader does not see reads null, as a parent that does not exist reads.
+	if err := maskHiddenIssues(ctx, s.deps.Store.Pool, &read.issue.Parent); err != nil {
+		return issueRead{}, err
+	}
 
 	if err := s.readIssueDetails(ctx, who, artifactPointers(read.artifacts), askReadPointers(read.asks)); err != nil {
 		return issueRead{}, err
