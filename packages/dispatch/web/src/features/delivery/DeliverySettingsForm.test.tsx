@@ -9,6 +9,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { seedDeliveryReads } from "../../__tests__/live-socket-harness";
+import { boxTakes, serverTakes } from "../../__tests__/repository-rows";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -181,6 +182,24 @@ test("Save sends the fields trimmed and each list split into its entries", async
     cleanup();
     getDeliverySettings.mockRestore();
     putDeliverySettings.mockRestore();
+  }
+});
+
+// The deploy repository box holds the value as typed to its `pattern`, the server's own rule,
+// which the browser checks untrimmed before the form submits, and `required` refuses an empty box:
+// a repository the server would refuse is refused at the box rather than by a round trip.
+test("the deploy repository box takes exactly the repositories the server takes", async () => {
+  const user = userEvent.setup();
+  const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValue(null);
+
+  try {
+    renderForm();
+    await screen.findByRole("button", { name: "Save delivery settings" });
+    const box = screen.getByLabelText<HTMLInputElement>("Deploy repository");
+    expect(await boxTakes(user, box)).toEqual(serverTakes);
+  } finally {
+    cleanup();
+    getDeliverySettings.mockRestore();
   }
 });
 

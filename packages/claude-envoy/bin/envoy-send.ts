@@ -20,7 +20,6 @@ import {
  *  message names. */
 const EXIT_UNCONFIRMED = 75
 
-/** `name`'s value in this process's environment, where it is set and not empty. */
 function setting(name: string): string | undefined {
   const value = process.env[name]
   return value === undefined || value === "" ? undefined : value
@@ -69,7 +68,6 @@ function wentWithout(error: unknown): string {
   return `Claude Envoy sent the message without this machine's Envoy credential, which this listener does not ask for; ${why}: ${messageFor(error)}\n`
 }
 
-// Every line this command writes passes the scrub of the secrets it holds.
 scrubProcessStreams()
 
 let send: SendArguments | undefined
@@ -125,7 +123,6 @@ try {
     process.exitCode = 1
   } else {
     process.stdout.write(`Sent Envoy message to ${send.targetSession}.\n`)
-    // Stored, so it exits 0; but a send that went without its credential says why, once.
     if (sent.withoutCredential !== undefined)
       process.stderr.write(wentWithout(sent.withoutCredential))
   }

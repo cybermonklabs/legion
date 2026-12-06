@@ -840,11 +840,9 @@ type request struct {
 type child struct {
 	generation uint64
 	pid        int
-	// agent is the generation's agent executable, the start's AgentExecutable with its links
-	// resolved, as a process's exe link reads it (resolveAgentExecutable): what the pod's
-	// classifier knows the role's agent by (podClassifier, memoryguard.Class.Agent), "" for a
-	// Claude Code start and for a start that names none. It is set once, at the start, and never
-	// written again.
+	// agent is the executable the pod classifier expects in the process's exe link.
+	// resolveAgentExecutable resolves links and returns omp.real for a marked installation wrapper.
+	// agent is empty when the resolver finds no executable or returns an error. It is set only at start.
 	agent string
 	// process is the generation's own handle, through which the launcher signals it: once its
 	// wait has reaped it, a signal through the handle reaches nothing (Go holds the process's
@@ -1307,7 +1305,8 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 }
 
 // holdRoleNamespace opens the user namespace of a microVM generation's role-init, which the
-// launcher holds for the generation's sweep (child.user). A test replaces it with one that fails.
+// launcher holds for the generation's sweep (child.user), or of a microVM pod's pack's init, held
+// for the pack's sweep (gitLockSweep.pack). A test replaces it with one that fails.
 var holdRoleNamespace = func(roleInit int) (*os.File, error) {
 	return os.Open("/proc/" + strconv.Itoa(roleInit) + "/ns/user")
 }

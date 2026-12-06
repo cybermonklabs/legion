@@ -796,8 +796,10 @@ that in more than half of its runs (85 of 149 between 03:31 and 05:30 UTC on 202
 changes job restores the entry of its base commit, and the generation reads it in place of
 generating the base tree, but only when its commit file names that base: the same command over
 the same tree on the same runner, run with the base's own Go and Bun, so the file is the one the
-generation would write. A base no push to main left, such as a merge group's base that is the group
-ahead of it, has no entry and is generated as before. The fill looks the exact key up first and
+generation would write. A merge group's base is main's commit under the group, which a push to
+main left (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), so its entry is there
+once that push's fill has saved it; for a base whose entry no fill has saved, or GitHub has
+dropped, the generation generates the base tree itself. The fill looks the exact key up first and
 computes nothing when the entry is there, as the lookups of ci-caches.yaml do. The lookup's key is
 the changes job's restore key word for word, its `steps.base.outputs.sha` this commit, which the
 fill's step of that id names, so rule 11 holds the two to one text. An entry is about 20 KB, and
