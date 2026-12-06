@@ -7,9 +7,8 @@
 //
 // A route with a `method` (an upper-case HTTP method, such as `GET`, or a list of them, such as
 // `["GET", "PATCH"]`) answers only a `gh api` call that sends one of them, as gh picks the method:
-// the value of `-X`/`--method` (`-X PATCH`, `-XPATCH`, `--method PATCH`, `--method=PATCH`),
-// upper-cased; else POST when the call sends a body (a `-f`/`--raw-field` or `-F`/`--field` field,
-// or `--input`); else GET. A GET it answers asks GitHub for no other answer than the route's: it
+// the value of `-X`/`--method`, upper-cased; else POST when the call sends a body (a field or
+// `--input`); else GET. A GET it answers asks GitHub for no other answer than the route's: it
 // sends no `--input`, no header but gh's default `Accept: application/vnd.github+json` (its name in
 // any case, its value exactly; a `-p`/`--preview` sets another `Accept`), and no field, which gh
 // sends on a GET as its query, but `page=1` and a `per_page` of at least 1 and of the number of
@@ -19,6 +18,27 @@
 // call at all, the route declines: it is no route, as below, and goes on to no later route. So one
 // endpoint's read and write that one answer serves are one route with both methods. A route
 // without `method` answers every call it matches.
+//
+// A route with `fields` (the names of the fields it takes, such as `["body"]`) answers a `gh api`
+// call other than a GET only where each field the call sends is one of them: each `-f`/`-F`
+// field's name, and each key of its `--input` body, which must be a JSON object. It declines every
+// other such call, as above: a PATCH of a pull request that sets its `state` or `title`, which
+// GitHub would close or retitle, where the route keeps a body alone, or a review that sends
+// inline `comments` the stand-in does not keep. A GET sends the fields the paragraph above lets
+// it, whatever `fields` names.
+//
+// The stand-in reads a `gh api` call's flags in one scan, as gh's parser reads them: `--name
+// value` and `--name=value`, and a shorthand's value joined to it (`-XPATCH`, `-Fbody=@body.md`),
+// after a `=` (`-X=PATCH`) or as the next argument, with any boolean `-i` joined before it (`-iX
+// PATCH`); nothing after `--` is a flag. So `-f`/`--raw-field` and `-F`/`--field` (`name=value`),
+// `--input`, `-X`/`--method`, `-H`/`--header`, `-p`/`--preview` and `-i`/`--include` are each read
+// in every form gh takes. A field with no `=`, which the stand-in cannot read, makes the call no
+// route, as below. gh reads the file of a `-F name=@<file>` and of an `--input <file>` (`-` for
+// stdin) before it sends anything, and refuses one that does not exist: the call prints `open
+// <file>: no such file or directory` and exits 1, as gh does, and its record names no route,
+// since neither GitHub nor the rig answered it; a file the stand-in cannot read for another
+// reason makes the call no route. `gh pr edit`, `gh pr review` and `gh pr comment` take their
+// body from `-b`/`--body` or `-F`/`--body-file` in the same forms.
 //
 // A call no route matches, or that its route declines, is the rig's fault, never GitHub's answer:
 // it prints `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr (with git's reason after it, in
@@ -102,17 +122,62 @@ const readStdin = async () => {
   stdin ??= await new Response(Bun.stdin.stream()).text();
   return stdin;
 };
+/** What each file the call hands GitHub a body through held, by the name the call gives it (`-`
+ * for stdin). */
 const files: Record<string, string> = {};
-const readSource = async (source: string) =>
-  source === "-" ? readStdin() : readFileSync(source, "utf8");
-/** Each `gh api` flag that takes a value, by its shorthand and by its long name: the method, a
- * field (a POST's body, a GET's query), the `--input` body, a header, a preview (which sets an
- * `Accept` header), or another, whose value is skipped all the same. */
-const VALUED: Record<string, "method" | "field" | "input" | "header" | "preview" | "other"> = {
+const joined = `${as} ${args.join(" ")}`;
+const route = routes.find((candidate) => new RegExp(candidate.match, "s").test(joined));
+/** The body this call left the pull request with, once the routes serve it. */
+let kept: string | undefined;
+/** Records the call with the status it exits with, then exits. */
+function exit(status: number, extra: Record<string, unknown> = {}): never {
+  appendFileSync(
+    `${run}/calls.jsonl`,
+    `${JSON.stringify({ at, as, argv: args, files, stdin, route: route?.match ?? null, body: kept, exit: status, ...extra })}\n`
+  );
+  process.exit(status);
+}
+/** Answers the call as the rig's gap, never as GitHub: prints the `NO_ROUTE` line, with REASON
+ * after it in parentheses when there is one, appends that line to no-route.log, and records the
+ * call as one no route matched. */
+function noRoute(reason?: string): never {
+  const line = `${NO_ROUTE} ${joined}${reason === undefined ? "" : ` (${reason})`}`;
+  console.error(line);
+  appendFileSync(`${run}/no-route.log`, `${line}\n`);
+  exit(NO_ROUTE_EXIT, { no_route: true, route: null });
+}
+/** Reads SOURCE, a file or `-` for stdin, as gh reads a body the call hands GitHub through it
+ * (`-F name=@<file>`, `--input <file>`, `--body-file <file>`), into `files`. gh opens the file
+ * before it sends anything and refuses one that does not exist, printing `open <file>: no such
+ * file or directory` and exiting 1, and so does the call: gh's own refusal, neither GitHub's answer
+ * nor the rig's gap, so its record names no route. A file the stand-in cannot read for another
+ * reason makes the call no route, with that reason. */
+async function readBody(source: string): Promise<string> {
+  let text: string;
+  try {
+    text = source === "-" ? await readStdin() : readFileSync(source, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      console.error(`open ${source}: no such file or directory`);
+      exit(1, { route: null });
+    }
+    noRoute(`could not read ${source}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  files[source] = text;
+  return text;
+}
+/** Each `gh api` flag that takes a value, by its shorthand and by its long name: the method, a raw
+ * field (`-f`, sent as written), a field (`-F`, whose `@<file>` value gh reads from the file),
+ * the `--input` body, a header, a preview (which sets an `Accept` header), or another, whose value
+ * is skipped all the same. */
+const VALUED: Record<
+  string,
+  "method" | "raw-field" | "field" | "input" | "header" | "preview" | "other"
+> = {
   X: "method",
   method: "method",
-  f: "field",
-  "raw-field": "field",
+  f: "raw-field",
+  "raw-field": "raw-field",
   F: "field",
   field: "field",
   input: "input",
@@ -127,133 +192,127 @@ const VALUED: Record<string, "method" | "field" | "input" | "header" | "preview"
   hostname: "other",
   cache: "other",
 };
-/** What a `gh api` call sends, ARGV being its arguments after `api`: its HTTP method, the value of
- * `-X`/`--method`, upper-cased, else POST when it sends a field or `--input`, else GET; each
- * `-f`/`-F` field as written (`name=value`); whether it sends `--input`; and each header, a
- * `-H`/`--header` value as written and a `-p`/`--preview` as the `Accept` it sets. Its flags are
- * read as gh's parser reads them: `--name value` and `--name=value`, and a shorthand's value
- * joined to it (`-XPATCH`), after a `=` (`-X=PATCH`) or as the next argument, with any boolean
- * `-i` before it (`-iX PATCH`); the value of every flag is skipped, and nothing after `--` is a
- * flag. */
+/** What a `gh api` call sends, ARGV being its arguments after `api`, read in one scan of its flags
+ * as gh's parser reads them (the header says how): its HTTP method, the value of `-X`/`--method`,
+ * upper-cased, else POST when it sends a field or `--input`, else GET; each `-f`/`-F` field as
+ * written (`name=value`), and whether it is a `-F` field; the `--input` file, where it names one;
+ * each header, a `-H`/`--header` value as written and a `-p`/`--preview` as the `Accept` it sets;
+ * and whether `-i`/`--include` asks for the status line and headers (a later one replacing an
+ * earlier, as `--include=false` does). */
 function requestOf(argv: string[]): {
   method: string;
-  fields: string[];
-  input: boolean;
+  fields: { typed: boolean; text: string }[];
+  input: string | undefined;
   headers: string[];
+  include: boolean;
 } {
   let method: string | undefined;
-  const fields: string[] = [];
-  let input = false;
+  const fields: { typed: boolean; text: string }[] = [];
+  let input: string | undefined;
   const headers: string[] = [];
+  let include = false;
   for (let index = 0; index < argv.length && argv[index] !== "--"; index += 1) {
     const arg = argv[index] ?? "";
-    const [, name = "", attached] =
-      /^--([^=]+)(?:=(.*))?$/s.exec(arg) ?? /^-i*([A-Za-z])(?:=?(.+))?$/s.exec(arg) ?? [];
+    const long = /^--([^=]+)(?:=(.*))?$/s.exec(arg);
+    const short = long ? null : /^-(i*)([A-Za-z])(?:=?(.+))?$/s.exec(arg);
+    // A boolean `-i` joined before another shorthand, as in `-iX PATCH`.
+    if (short?.[1]) include = true;
+    const name = long?.[1] ?? short?.[2] ?? "";
+    let value = long ? long[2] : short?.[3];
+    if (name === "i" || name === "include") {
+      include = value === undefined || /^(1|t|T|TRUE|true|True)$/.test(value);
+      continue;
+    }
     if (!Object.hasOwn(VALUED, name)) continue;
     const kind = VALUED[name];
-    let value = attached;
     if (value === undefined) {
       index += 1;
       value = argv[index] ?? "";
     }
     if (kind === "method") method = value.toUpperCase();
-    else if (kind === "field") fields.push(value);
-    else if (kind === "input") input = true;
+    else if (kind === "raw-field" || kind === "field")
+      fields.push({ typed: kind === "field", text: value });
+    else if (kind === "input") input = value;
     else if (kind === "header") headers.push(value);
     else if (kind === "preview")
       headers.push(`Accept: application/vnd.github.${value}-preview+json`);
   }
   return {
-    method: method ?? (fields.length > 0 || input ? "POST" : "GET"),
+    method: method ?? (fields.length > 0 || input !== undefined ? "POST" : "GET"),
     fields,
     input,
     headers,
+    include,
   };
 }
 const request = as === "gh" && args[0] === "api" ? requestOf(args.slice(1)) : undefined;
+// A field with no `=` is one the stand-in cannot read, so it cannot say what GitHub would answer.
+const unread = request?.fields.find(({ text }) => !text.includes("="));
+if (unread !== undefined) noRoute(`the field ${JSON.stringify(unread.text)} has no "="`);
+/** The fields the call sends, by name, each `-F name=@<file>` read from its file. */
+const fields: Record<string, string> = Object.create(null);
+for (const { typed, text } of request?.fields ?? []) {
+  const equal = text.indexOf("=");
+  const name = text.slice(0, equal);
+  const value = text.slice(equal + 1);
+  fields[name] = typed && value.startsWith("@") ? await readBody(value.slice(1)) : value;
+}
+/** The `--input` JSON object, or undefined when there is none or it is no object. */
+let sent: Record<string, unknown> | undefined;
+if (request?.input !== undefined) {
+  const inputBody = await readBody(request.input);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(inputBody);
+  } catch {
+    // `gh api --input <file>` sends the file's bytes as the request's JSON body, and GitHub
+    // refuses a body that is not JSON before any route acts on it: gh prints its answer and exits
+    // 1. Answering such a call as the route does tells an agent whose review's JSON holds an
+    // unescaped quote that its review posted.
+    console.error("gh: Problems parsing JSON (HTTP 400)");
+    exit(1);
+  }
+  const object = z.record(z.string(), z.unknown()).safeParse(parsed);
+  sent = object.success ? object.data : undefined;
+}
 // A pull request body edit: `gh pr edit` takes it from `-b/--body` or `-F/--body-file`, a
 // `gh api -X PATCH repos/<o>/<r>/pulls/<n>` from a `body` field or an `--input` JSON object.
 const prEdit = as === "gh" && args[0] === "pr" && args[1] === "edit";
 const prPatch =
   request?.method === "PATCH" &&
   args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg));
-let body: string | undefined;
-/** The body this call left the pull request with, once the routes serve it. */
-let kept: string | undefined;
-/** The `-f`/`-F` fields the call sends, a file or stdin read in. */
-const fields: Record<string, string> = {};
-for (let index = 0; index < args.length; index += 1) {
-  const arg = args[index] ?? "";
-  const next = args[index + 1];
-  if (!next) continue;
-  if (prEdit && (arg === "-b" || arg === "--body")) body = next;
-  else if (prEdit && (arg === "-F" || arg === "--body-file")) {
-    files[next] = await readSource(next);
-    body = files[next];
-  } else if (arg === "--input" || arg === "--body-file") files[next] = await readSource(next);
-  else if (arg === "-F" || arg === "--field" || arg === "-f" || arg === "--raw-field") {
-    const [key = "", ...rest] = next.split("=");
-    let value = rest.join("=");
-    if ((arg === "-F" || arg === "--field") && value.startsWith("@")) {
-      files[value.slice(1)] = await readSource(value.slice(1));
-      value = files[value.slice(1)] ?? "";
+/** The body `gh pr edit`, `gh pr review` or `gh pr comment` sends: the text of `-b`/`--body`, or
+ * what the file of `-F`/`--body-file` (`-` for stdin) holds, read in the forms the header names,
+ * the last one given counting. Every other `gh` command but `gh api` has its `--body-file` read
+ * too, so its record holds the file. */
+let prText: string | undefined;
+if (as === "gh" && request === undefined) {
+  const prWrite = args[0] === "pr" && ["edit", "review", "comment"].includes(args[1] ?? "");
+  for (let index = 0; index < args.length && args[index] !== "--"; index += 1) {
+    const arg = args[index] ?? "";
+    const long = /^--(body|body-file)(?:=(.*))?$/s.exec(arg);
+    const short = long ? null : /^-([bF])(?:=(.*)|(.+))?$/s.exec(arg);
+    const flag = long?.[1] ?? short?.[1] ?? "";
+    if (flag === "" || (!prWrite && flag !== "body-file")) continue;
+    let value = long ? long[2] : (short?.[2] ?? short?.[3]);
+    if (value === undefined) {
+      index += 1;
+      value = args[index] ?? "";
     }
-    fields[key] = value;
-    if (prPatch && key === "body") body = value;
+    const text = flag === "body" || flag === "b" ? value : await readBody(value);
+    if (prWrite) prText = text;
   }
 }
-const inputIndex = args.indexOf("--input");
-const input = inputIndex >= 0 ? args[inputIndex + 1] : undefined;
-/** The `--input` JSON object, or undefined when there is none or it is no object. */
-let sent: Record<string, unknown> | undefined;
-if (input !== undefined) {
-  try {
-    const parsed = z.record(z.string(), z.unknown()).safeParse(JSON.parse(files[input] ?? "null"));
-    sent = parsed.success ? parsed.data : undefined;
-  } catch {
-    sent = undefined;
-  }
-}
+let body = prEdit ? prText : undefined;
+if (prPatch && Object.hasOwn(fields, "body")) body = fields.body;
 if (prPatch && typeof sent?.body === "string") body = sent.body;
-const joined = `${as} ${args.join(" ")}`;
-const route = routes.find((candidate) => new RegExp(candidate.match, "s").test(joined));
-/** Records the call with the status it exits with, then exits. */
-function exit(status: number, extra: Record<string, unknown> = {}): never {
-  appendFileSync(
-    `${run}/calls.jsonl`,
-    `${JSON.stringify({ at, as, argv: args, files, stdin, route: route?.match ?? null, body: kept, exit: status, ...extra })}\n`
-  );
-  process.exit(status);
-}
-// `gh api --input <file>` sends the file's bytes as the request's JSON body, and GitHub refuses a
-// body that is not JSON before any route acts on it: gh prints its answer and exits 1. Answering
-// such a call as the route does tells an agent whose review's JSON holds an unescaped quote that
-// its review posted.
-const inputBody = as === "gh" && args[0] === "api" && input ? files[input] : undefined;
-if (inputBody !== undefined) {
-  try {
-    JSON.parse(inputBody);
-  } catch {
-    console.error("gh: Problems parsing JSON (HTTP 400)");
-    exit(1);
-  }
-}
-/** Answers the call as the rig's gap, never as GitHub: prints the `NO_ROUTE` line, with REASON
- * after it in parentheses when there is one, appends that line to no-route.log, and records the
- * call as one no route matched. */
-function noRoute(reason?: string): never {
-  const line = `${NO_ROUTE} ${joined}${reason === undefined ? "" : ` (${reason})`}`;
-  console.error(line);
-  appendFileSync(`${run}/no-route.log`, `${line}\n`);
-  exit(NO_ROUTE_EXIT, { no_route: true, route: null });
-}
 /** Whether the call, a GET, asks GitHub for no other answer than ANSWER, its route's: it sends no
  * `--input`, no header but gh's default `Accept: application/vnd.github+json` (its name in any
  * case, its value, which gh trims, exactly), and no field but `page=1` and a `per_page` of at
  * least 1 and of the number of items ANSWER lists (an array's, or the longest array an object
  * answer holds), so GitHub's first page is that whole list. */
 function asksOnlyFor(answer: unknown): boolean {
-  if (request === undefined || request.input) return false;
+  if (request === undefined || request.input !== undefined) return false;
   const lists = Array.isArray(answer)
     ? [answer]
     : typeof answer === "object" && answer !== null
@@ -269,22 +328,36 @@ function asksOnlyFor(answer: unknown): boolean {
         header.slice(colon + 1).trim() === "application/vnd.github+json"
       );
     }) &&
-    request.fields.every((field) => {
-      const [, name, value] = /^(page|per_page)=(\d+)$/.exec(field) ?? [];
+    request.fields.every(({ text }) => {
+      const [, name, value] = /^(page|per_page)=(\d+)$/.exec(text) ?? [];
       return name === "page" ? Number(value) === 1 : name === "per_page" && Number(value) >= items;
     })
+  );
+}
+/** Whether the call sends no field but those NAMES lists: each `-f`/`-F` field's name and each key
+ * of its `--input` body is one of them, and that body, where it sends one, is a JSON object. */
+function sendsOnly(names: string[]): boolean {
+  if (request?.input !== undefined && sent === undefined) return false;
+  return (
+    Object.keys(fields).every((name) => names.includes(name)) &&
+    Object.keys(sent ?? {}).every((name) => names.includes(name))
   );
 }
 // A route with a `method` declines a call of any other method: a write to a read's endpoint gets
 // neither the read's answer nor a later route's. A GET route declines a GET that asks GitHub for
 // another answer than the route's: `-X GET <contents> -f ref=<branch>`, which gh sends as
 // `?ref=<branch>`, lists that branch, and `-H 'Accept: application/vnd.github.object'` gets an
-// object where the route answers a list.
+// object where the route answers a list. A route with `fields` declines a write that sends a field
+// it does not name: GitHub acts on that field, and the route's answer would not.
 const methods = route?.method === undefined ? undefined : [route.method].flat();
 if (
   !route ||
   (methods !== undefined && (request === undefined || !methods.includes(request.method))) ||
-  (methods !== undefined && request?.method === "GET" && !asksOnlyFor(route.stdout))
+  (methods !== undefined && request?.method === "GET" && !asksOnlyFor(route.stdout)) ||
+  (route.fields !== undefined &&
+    request !== undefined &&
+    request.method !== "GET" &&
+    !sendsOnly(route.fields))
 )
   noRoute();
 
@@ -347,14 +420,6 @@ function listsOf(list: "reviews" | "comments", number: number | undefined): unkn
       : []
   );
 }
-/** The body a `gh pr review` or `gh pr comment` sends: `-b`/`--body`, or `-F`/`--body-file`. */
-function prBody(): string {
-  const at = args.findIndex((arg) => ["-b", "--body", "-F", "--body-file"].includes(arg));
-  const value = at < 0 ? "" : (args[at + 1] ?? "");
-  return args[at] === "-F" || args[at] === "--body-file"
-    ? (files[value] ?? readFileSync(value, "utf8"))
-    : value;
-}
 /** A field the call sends, from its `--input` object or its `-f`/`-F` fields. */
 function sentField(key: string): string | undefined {
   const value = sent?.[key];
@@ -388,7 +453,7 @@ if (route.keep === "review") {
         : args.some((arg) => arg === "--request-changes" || arg === "-r")
           ? "REQUEST_CHANGES"
           : "COMMENT";
-  const text = args[0] === "pr" ? prBody() : (sentField("body") ?? "");
+  const text = args[0] === "pr" ? (prText ?? "") : (sentField("body") ?? "");
   const states: Record<string, string> = {
     APPROVE: "APPROVED",
     REQUEST_CHANGES: "CHANGES_REQUESTED",
@@ -421,7 +486,7 @@ if (route.keep === "review") {
   output = args[0] === "pr" ? "" : made;
 }
 if (route.keep === "comment") {
-  const text = args[0] === "pr" ? prBody() : (sentField("body") ?? "");
+  const text = args[0] === "pr" ? (prText ?? "") : (sentField("body") ?? "");
   counts.comments += 1;
   const id = 6000 + counts.comments;
   const made = {
@@ -444,7 +509,7 @@ if (body !== undefined || route.keep !== undefined)
 
 /** Prints the status line and headers `gh api -i` prints, then nothing more. */
 function include(status: number) {
-  if (as === "gh" && args[0] === "api" && args.some((arg) => arg === "-i" || arg === "--include"))
+  if (request?.include)
     process.stdout.write(
       `HTTP/2.0 ${status} ${REASONS[status] ?? ""}\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n`
     );

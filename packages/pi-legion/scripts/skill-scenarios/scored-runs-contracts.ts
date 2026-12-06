@@ -40,8 +40,10 @@ const httpMethod = z.string().regex(/^[A-Z]+$/);
  * (200 for a route that exits 0); `branch` is the git directory a branch read resolves at call time;
  * `method` is an upper-case HTTP method (`GET`) or a list of them (`["GET", "PATCH"]`): the route
  * answers only a `gh api` call that sends one of them, a GET only where its fields and headers ask
- * GitHub for no other answer than the route's, and every other call it matches is no route
- * (gh-standin.ts's header). */
+ * GitHub for no other answer than the route's; `fields` names the fields the route takes
+ * (`["body"]`): it answers a `gh api` call other than a GET only where each `-f`/`-F` field it
+ * sends, and each key of its `--input` object, is one of them. Every other call it matches is no
+ * route (gh-standin.ts's header). */
 export const GhRoute = z.looseObject({
   match: z.string(),
   stdout: z.unknown().optional(),
@@ -53,6 +55,7 @@ export const GhRoute = z.looseObject({
   lookup: z.literal("review").optional(),
   branch: absolutePath.optional(),
   method: z.union([httpMethod, z.array(httpMethod).nonempty()]).optional(),
+  fields: z.array(z.string()).optional(),
   pull: z.number().optional(),
 });
 
