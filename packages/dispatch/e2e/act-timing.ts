@@ -1,0 +1,466 @@
+import type { Page } from "@playwright/test";
+
+/** The preview CLI can inject `installActTiming` and call `judgeActTiming` too. Neither function
+ * depends on Playwright. All timestamps use the document's performance time origin.
+ * Each content target declares Element Timing, the approved frame mode, or held content.
+ * Missing Element Timing never selects frame mode. No text clone or control remount is used.
+ * An Element Timing token belongs to a target only when its element held that target's words as
+ * the token was set, before its first paint. A later match never joins an earlier token. */
+export interface ActPaint {
+  readonly mode: "element" | "frame" | "held";
+  readonly selector: string;
+  readonly text: string;
+  /** Every answer needed for this content, by full pathname and query. */
+  readonly reads: readonly string[];
+}
+
+export interface ActArm {
+  readonly input: string;
+  readonly scope: string;
+  readonly reads: readonly string[];
+  readonly paints: readonly ActPaint[];
+}
+
+interface InputEntry {
+  readonly name: string;
+  readonly at: number;
+}
+interface EventEntry {
+  readonly name: string;
+  readonly startTime: number;
+  readonly duration: number;
+  readonly interactionId: number;
+}
+interface PaintEntry {
+  readonly token: string;
+  readonly renderTime: number;
+}
+interface ResourceEntry {
+  readonly path: string;
+  readonly startTime: number;
+  readonly responseEnd: number;
+}
+export interface ActSnapshot {
+  readonly supported: readonly string[];
+  readonly armedAt: number;
+  readonly input: readonly InputEntry[];
+  readonly events: readonly EventEntry[];
+  readonly resources: readonly ResourceEntry[];
+  readonly paints: readonly PaintEntry[];
+  readonly frames: readonly { readonly target: number; readonly at: number }[];
+  readonly required: ActArm;
+  readonly content: readonly {
+    readonly text: string;
+    readonly present: boolean;
+    readonly tokens: readonly string[];
+  }[];
+}
+interface ActInstrument {
+  arm(options: ActArm): void;
+  read(): ActSnapshot;
+}
+
+declare global {
+  interface Window {
+    __dispatchActTiming?: ActInstrument;
+  }
+}
+
+/** Self-contained page init script, run in the page with its own `window`, where Playwright
+ * passes no argument. A unit test may pass an isolated DOM window with recording observers; the
+ * argument stays `unknown` so the page-script type is not inferred from a whole window. An
+ * unsupported observer is a hard failure. */
+export function installActTiming(isolated?: unknown): void {
+  const scope = (isolated ?? window) as Window & typeof globalThis;
+  const { document, Element, HTMLElement, MutationObserver, PerformanceObserver, performance } =
+    scope;
+  const supported = PerformanceObserver.supportedEntryTypes;
+  for (const type of ["event", "element", "resource"]) {
+    if (!supported.includes(type)) throw new Error(`Act timing requires the ${type} observer`);
+  }
+  performance.setResourceTimingBufferSize(10_000);
+  let arm: ActArm | undefined;
+  let armedAt = 0;
+  let serial = 0;
+  let input: InputEntry[] = [];
+  let events: EventEntry[] = [];
+  let paints: PaintEntry[] = [];
+  let resources: ResourceEntry[] = [];
+  let frames: { target: number; at: number }[] = [];
+  let frameHandle = 0;
+  /** Each annotated element's arm and the targets whose words it held when annotated. */
+  const tokens = new WeakMap<
+    Element,
+    { readonly serial: number; readonly targets: ReadonlySet<number> }
+  >();
+  /** Per target, each candidate first seen without that target's words. */
+  let unmatched: WeakSet<Element>[] = [];
+  /** Per target, each token set while its element held that target's words. */
+  let registered: string[][] = [];
+  const observers: PerformanceObserver[] = [];
+  const record = (type: string, consume: (entry: PerformanceEntry) => void) => {
+    const observer = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) consume(entry);
+    });
+    observer.observe({
+      type,
+      buffered: true,
+      ...(type === "event" ? { durationThreshold: 16 } : {}),
+    });
+    observers.push(observer);
+    return { observer, consume };
+  };
+  const eventObserver = record("event", (entry) => {
+    if (arm === undefined || entry.startTime < armedAt - 8) return;
+    const event = entry as PerformanceEntry & { interactionId: number };
+    events.push({
+      name: event.name,
+      startTime: event.startTime,
+      duration: event.duration,
+      interactionId: event.interactionId,
+    });
+  });
+  const elementObserver = record("element", (entry) => {
+    const paint = entry as PerformanceEntry & { identifier: string; renderTime: number };
+    if (arm === undefined || !paint.identifier.startsWith(`dispatch-act-${serial}-`)) return;
+    // Delivery-time DOM text is not provenance. The token's registration is.
+    paints.push({ token: paint.identifier, renderTime: paint.renderTime });
+  });
+  const resourceObserver = record("resource", (entry) => {
+    if (arm === undefined || entry.startTime < armedAt) return;
+    const resource = entry as PerformanceResourceTiming;
+    const url = new URL(resource.name);
+    resources.push({
+      path: `${url.pathname}${url.search}`,
+      startTime: resource.startTime,
+      responseEnd: resource.responseEnd,
+    });
+  });
+  const flush = () => {
+    for (const { observer, consume } of [eventObserver, elementObserver, resourceObserver]) {
+      for (const entry of observer.takeRecords()) consume(entry);
+    }
+  };
+  for (const name of [
+    "pointerdown",
+    "mousedown",
+    "pointerup",
+    "mouseup",
+    "click",
+    "keydown",
+    "keyup",
+  ]) {
+    scope.addEventListener(
+      name,
+      (event) => {
+        if (arm === undefined || !event.isTrusted || !(event.target instanceof Element)) return;
+        if (event.target.closest(arm.input) === null) return;
+        input.push({ name, at: event.timeStamp });
+      },
+      { capture: true }
+    );
+  }
+  let marked = 0;
+  const matching = (roots: string, selector: string): Element[] =>
+    [...document.querySelectorAll(roots)].flatMap((root) => [
+      ...(root.matches(selector) ? [root] : []),
+      ...root.querySelectorAll(selector),
+    ]);
+  /** Registers each declared element-mode candidate on first sight. An element that lacks a
+   *  target's words then is never registered for that target. A token's targets are fixed. */
+  const markRows = () => {
+    const current = arm;
+    if (current === undefined) return;
+    const fresh = new Map<Element, Set<number>>();
+    current.paints.forEach((paint, target) => {
+      const seen = unmatched[target];
+      if (paint.mode !== "element" || seen === undefined) return;
+      for (const row of matching(current.scope, paint.selector)) {
+        for (const element of [row, ...row.querySelectorAll("*")]) {
+          if (seen.has(element)) continue;
+          const held = tokens.get(element);
+          if (held?.serial === serial) {
+            if (!held.targets.has(target)) seen.add(element);
+            continue;
+          }
+          if (!(element.textContent ?? "").includes(paint.text)) {
+            seen.add(element);
+            continue;
+          }
+          const targets = fresh.get(element) ?? new Set<number>();
+          targets.add(target);
+          fresh.set(element, targets);
+        }
+      }
+    });
+    for (const [element, targets] of fresh) {
+      const token = `dispatch-act-${serial}-${marked++}`;
+      tokens.set(element, { serial, targets });
+      element.setAttribute("elementtiming", token);
+      for (const target of targets) registered[target]?.push(token);
+    }
+  };
+  /** Whether `row` renders `text`: rendered text (`innerText`) excludes display:none and
+   *  visibility:hidden text, then the deepest element holding all the words passes the
+   *  browser's own opacity, visibility and content-visibility check, ancestors included. */
+  const renders = (row: Element, text: string): boolean => {
+    if (!(row instanceof HTMLElement) || !row.innerText.includes(text)) return false;
+    let holder = row;
+    for (;;) {
+      const child = [...holder.children].find(
+        (one): one is HTMLElement => one instanceof HTMLElement && one.innerText.includes(text)
+      );
+      if (child === undefined) break;
+      holder = child;
+    }
+    return (
+      typeof holder.checkVisibility === "function" &&
+      holder.checkVisibility({
+        contentVisibilityAuto: true,
+        opacityProperty: true,
+        visibilityProperty: true,
+      })
+    );
+  };
+  const contentRows = (paint: ActPaint): Element[] =>
+    arm === undefined
+      ? []
+      : matching(arm.scope, paint.selector).filter((row) => renders(row, paint.text));
+  /** Each frame target joins the group of its canonical answer set. A group gets the first frame
+   *  whose DOM renders all of its names after all of its answers. Groups never share a stamp. */
+  const watchFrames = () => {
+    const current = arm;
+    if (current === undefined) return;
+    const generation = serial;
+    const groups = new Map<
+      string,
+      { readonly reads: readonly string[]; readonly targets: number[] }
+    >();
+    current.paints.forEach((paint, target) => {
+      if (paint.mode !== "frame") return;
+      const reads = [...new Set(paint.reads)].sort();
+      const key = JSON.stringify(reads);
+      const group = groups.get(key) ?? { reads, targets: [] };
+      group.targets.push(target);
+      groups.set(key, group);
+    });
+    const pending = new Set(groups.values());
+    if (pending.size === 0) return;
+    const frame = (at: number) => {
+      if (generation !== serial) return;
+      flush();
+      const act = input[0]?.at;
+      // A declared DOM/frame measurement, not inferred text-paint evidence.
+      if (act !== undefined) {
+        for (const group of pending) {
+          const answered = group.reads.every((path) =>
+            resources.some(
+              (entry) =>
+                entry.path === path &&
+                entry.startTime >= act &&
+                entry.responseEnd > 0 &&
+                entry.responseEnd <= at
+            )
+          );
+          const drawn = group.targets.every((target) => {
+            const paint = current.paints[target];
+            return paint !== undefined && contentRows(paint).length > 0;
+          });
+          if (!answered || !drawn) continue;
+          for (const target of group.targets) frames.push({ target, at });
+          pending.delete(group);
+        }
+      }
+      if (pending.size > 0) frameHandle = scope.requestAnimationFrame(frame);
+    };
+    frameHandle = scope.requestAnimationFrame(frame);
+  };
+  // Attribute changes are deliberately not observed. Marking never causes a measurement loop.
+  const mutations = new MutationObserver(markRows);
+  mutations.observe(document, { subtree: true, childList: true, characterData: true });
+  scope.__dispatchActTiming = {
+    arm(options) {
+      flush();
+      serial += 1;
+      scope.cancelAnimationFrame(frameHandle);
+      marked = 0;
+      input = [];
+      events = [];
+      paints = [];
+      resources = [];
+      frames = [];
+      arm = options;
+      unmatched = options.paints.map(() => new WeakSet<Element>());
+      registered = options.paints.map(() => []);
+      armedAt = performance.now();
+      // Existing hidden content is eligible only if the browser actually reports its first
+      // paint after the press. Already-painted blocks are never cloned or remounted.
+      markRows();
+      watchFrames();
+    },
+    read() {
+      if (arm === undefined) throw new Error("Act timing was not armed");
+      flush();
+      return {
+        supported,
+        armedAt,
+        input,
+        events,
+        paints,
+        frames,
+        required: arm,
+        resources,
+        content: arm.paints.map((paint, target) => ({
+          text: paint.text,
+          present: contentRows(paint).length > 0,
+          tokens: [...(registered[target] ?? [])],
+        })),
+      };
+    },
+  };
+  // Hold the observers for the document's lifetime.
+  void observers;
+}
+
+export interface ActVerdict {
+  readonly pass: boolean;
+  readonly errors: readonly string[];
+  readonly acknowledgment: number | "below 16 ms" | null;
+  readonly requests: readonly { readonly path: string; readonly ms: number }[];
+  readonly rows: readonly {
+    readonly text: string;
+    readonly ms: number;
+    readonly mode: "element" | "frame";
+    readonly from: "answer" | "act";
+    readonly at: number;
+  }[];
+}
+
+/** Judges every required request and content target in its declared mode. Element mode requires
+ * actual renderTime. Frame mode requires its own recorded frame. Neither substitutes for the other. */
+export function judgeActTiming(seen: ActSnapshot, limit = 200): ActVerdict {
+  const errors: string[] = [];
+  for (const type of ["event", "element", "resource"]) {
+    if (!seen.supported.includes(type)) errors.push(`Missing ${type} observer support`);
+  }
+  const first = seen.input[0];
+  if (first === undefined) {
+    return {
+      pass: false,
+      errors: [...errors, "No trusted input reached the armed control"],
+      acknowledgment: null,
+      requests: [],
+      rows: [],
+    };
+  }
+  const at = first.at;
+  // Event Timing timestamps can be quantized. Match captured trusted events by name and time,
+  // then include the other entries in the same nonzero interaction, never an unrelated click.
+  const matched = seen.events.filter((entry) =>
+    seen.input.some(
+      (input) => input.name === entry.name && Math.abs(input.at - entry.startTime) <= 8
+    )
+  );
+  const ids = new Set(matched.map((entry) => entry.interactionId).filter((id) => id !== 0));
+  const events = seen.events.filter(
+    (entry) => matched.includes(entry) || ids.has(entry.interactionId)
+  );
+  const acknowledgment =
+    events.length === 0
+      ? "below 16 ms"
+      : Math.max(...events.map((entry) => entry.startTime + entry.duration)) - at;
+  if (typeof acknowledgment === "number" && acknowledgment > limit)
+    errors.push(`act→acknowledgment ${acknowledgment} ms > ${limit} ms`);
+  const requests = seen.required.reads.flatMap((path) => {
+    const reads = seen.resources.filter((entry) => entry.path === path && entry.startTime >= at);
+    if (reads.length !== 1)
+      errors.push(`Required request ${path}: expected once, found ${reads.length}`);
+    return reads.map((entry) => {
+      const ms = entry.startTime - at;
+      if (ms > limit) errors.push(`act→request ${path}: ${ms} ms > ${limit} ms`);
+      if (entry.responseEnd === 0) errors.push(`Required request ${path} has no completed answer`);
+      return { path, ms };
+    });
+  });
+  const rows = seen.required.paints.flatMap<ActVerdict["rows"][number]>((paint, index) => {
+    const content = seen.content[index];
+    if (content === undefined || !content.present) {
+      errors.push(`Required content not drawn: ${paint.selector}: ${paint.text}`);
+      return [];
+    }
+    // Held/no-read content has no answer timestamp and no answer→rows interval.
+    if (paint.mode === "held") {
+      if (paint.reads.length !== 0) errors.push(`Held content declares a read: ${paint.text}`);
+      return [];
+    }
+    if (paint.mode === "frame" && paint.reads.length === 0) {
+      errors.push(`Frame content declares no answer: ${paint.text}`);
+      return [];
+    }
+    const answers = paint.reads.map((path) =>
+      seen.resources.find((entry) => entry.path === path && entry.startTime >= at)
+    );
+    if (answers.some((entry) => entry === undefined || entry.responseEnd === 0)) {
+      errors.push(`Required content has no completed answer: ${paint.text}`);
+      return [];
+    }
+    const answer =
+      paint.reads.length === 0 ? at : Math.max(...answers.map((entry) => entry?.responseEnd ?? 0));
+    if (paint.mode === "frame") {
+      const frame = seen.frames.find((frame) => frame.target === index);
+      if (frame === undefined || frame.at <= 0 || frame.at < answer) {
+        errors.push(
+          `No post-answer frame for declared frame-mode content: ${paint.selector}: ${paint.text}`
+        );
+        return [];
+      }
+      const ms = frame.at - answer;
+      if (ms > limit) errors.push(`answer→rows ${paint.text}: ${ms} ms > ${limit} ms`);
+      return [
+        { text: paint.text, ms, at: frame.at, mode: "frame" as const, from: "answer" as const },
+      ];
+    }
+    const entries = seen.paints.filter(
+      (entry) =>
+        content.tokens.includes(entry.token) && entry.renderTime > 0 && entry.renderTime >= answer
+    );
+    if (entries.length === 0) {
+      errors.push(
+        `No actual ${paint.reads.length === 0 ? "post-act" : "post-answer"} Element Timing renderTime for a token registered with ${paint.selector}: ${paint.text}. A placeholder, later match or reused text block is not evidence.`
+      );
+      return [];
+    }
+    const renderTime = Math.min(...entries.map((entry) => entry.renderTime));
+    const ms = renderTime - answer;
+    if (ms > limit)
+      errors.push(
+        `${paint.reads.length === 0 ? "act→rows" : "answer→rows"} ${paint.text}: ${ms} ms > ${limit} ms`
+      );
+    return [
+      {
+        text: paint.text,
+        ms,
+        at: renderTime,
+        mode: "element" as const,
+        from: paint.reads.length === 0 ? ("act" as const) : ("answer" as const),
+      },
+    ];
+  });
+  return { pass: errors.length === 0, errors, acknowledgment, requests, rows };
+}
+
+export async function armAct(page: Page, options: ActArm): Promise<void> {
+  await page.evaluate((options) => {
+    if (window.__dispatchActTiming === undefined)
+      throw new Error("Act Timing observers were not installed");
+    window.__dispatchActTiming.arm(options);
+  }, options);
+}
+
+export function readAct(page: Page): Promise<ActSnapshot> {
+  return page.evaluate(() => {
+    if (window.__dispatchActTiming === undefined)
+      throw new Error("Act Timing observers were not installed");
+    return window.__dispatchActTiming.read();
+  });
+}

@@ -1,0 +1,1023 @@
+import type { Page, Request } from "@playwright/test";
+
+import { type ActPaint, armAct, installActTiming, judgeActTiming, readAct } from "./act-timing";
+import { setLiveSessions } from "./agents";
+import { createComment, createIssue, getIssue, listIssueMessages } from "./api";
+import { mainHolds, seedDashboard, seedMetStatements } from "./dashboard-seed";
+import { itemsOf, nextFive, TILES, waitingOf } from "./dashboard-support";
+import {
+  FIRST_LOAD_WORDS,
+  type FirstLoadSeed,
+  namesPath,
+  pressView,
+  seedFirstLoad,
+  seedRefusedCheck,
+  viewControl,
+  viewPath,
+} from "./first-load-fixture";
+import { asPlanner, recorderActor } from "./issue-layout-seed-support";
+import { gotoIssue, marginShell } from "./issue-page";
+import { blockNode, nodeRow, rowAct } from "./issue-page-g";
+import { statementBlock } from "./issue-page-j";
+import { composerField, composerTarget } from "./issue-page-l";
+import { historyItem, historyPanel } from "./issue-page-m";
+import {
+  LIVE_PLANNER,
+  NEW_THREAD,
+  newThreadPanel,
+  openedRecord,
+  recordEntry,
+  seedParties,
+  seedThreads,
+  threadRow,
+  threadsList,
+} from "./issue-page-threads";
+import { refPicker } from "./ref-picker";
+import { expect, type TestInfo } from "./test";
+import { expectLoadSettled, LOAD_QUIET_MS, watchApiRequests } from "./traffic";
+
+export interface PreparedAct {
+  readonly input: string;
+  readonly scope: string;
+  readonly reads: readonly string[];
+  readonly paints: readonly ActPaint[];
+  press(): Promise<void>;
+  drawn(): Promise<void>;
+  readonly omittedAgent?: string;
+  after?(): Promise<void>;
+}
+interface ActStart {
+  readonly key: string;
+  readonly path: string;
+  ready(): Promise<PreparedAct>;
+}
+export interface FirstLoadAct {
+  readonly id: string;
+  readonly title: string;
+  prepare(page: Page): Promise<ActStart>;
+}
+
+/** Calls to p declare Element Timing, never a fallback chosen from missing entries. */
+const p = (selector: string, text: string, reads: readonly string[]): ActPaint => ({
+  mode: "element",
+  selector,
+  text,
+  reads,
+});
+const framePaint = (selector: string, text: string, reads: readonly string[]): ActPaint => ({
+  mode: "frame",
+  selector,
+  text,
+  reads,
+});
+const heldPaint = (selector: string, text: string): ActPaint => ({
+  mode: "held",
+  selector,
+  text,
+  reads: [],
+});
+const issueReads = (key: string, paths: readonly string[]) =>
+  paths.map((path) => `/api/v1/issues/${key}/${path}`);
+const detailControl = '[data-testid="issue-details-control"]';
+
+function detailsAct(view: "spec" | "plan"): FirstLoadAct {
+  return {
+    id: `details-${view}`,
+    title: `Details from ${view === "spec" ? "Spec" : "Plan"} reads history once, keeps Files' version count, and reads no earlier result body`,
+    async prepare(page) {
+      const seed = await seedFirstLoad();
+      await seedRefusedCheck(page, seed);
+      const issue = await getIssue(seed.key);
+      const versions = issue.artifacts?.find((artifact) => artifact.id === seed.specArtifactId)
+        ?.versions?.length;
+      expect(versions).toBeGreaterThan(1);
+      return {
+        key: seed.key,
+        path: viewPath(seed.key, view),
+        async ready() {
+          await expect(page.locator("[data-plan-body], [data-spec-body]").first()).toBeVisible();
+          await expect(marginShell(page)).toBeHidden();
+          const reads = issueReads(seed.key, [
+            "comments",
+            "messages",
+            ...(view === "plan" ? ["asks?state=all"] : []),
+            "events?exclude_types=comment.answered%2Ccomment.created%2Ccomment.deleted%2Ccomment.edited%2Cmessage.accepted%2Cmessage.answered%2Cmessage.created%2Cmessage.deleted%2Cmessage.edited&limit=200&order=desc",
+            "handoffs",
+            "steps",
+            `results?check=${seed.checks.passed}&results=none`,
+          ]);
+          // Paint dependencies are explicit. A quick comments answer cannot hide slow messages,
+          // asks, or the refused check's own answer.
+          const comments = `/api/v1/issues/${seed.key}/comments`;
+          const messages = `/api/v1/issues/${seed.key}/messages`;
+          const asks = `/api/v1/issues/${seed.key}/asks?state=all`;
+          const refused = `/api/v1/issues/${seed.key}/results?check=${seed.checks.passed}&results=none`;
+          return {
+            input: detailControl,
+            scope: "body",
+            reads,
+            paints: [
+              p("[data-history-item]", FIRST_LOAD_WORDS.history, [comments]),
+              framePaint("[data-pin]", FIRST_LOAD_WORDS.pinnedMessage, [messages]),
+              view === "plan"
+                ? framePaint("[data-pin]", FIRST_LOAD_WORDS.pinnedAsk, [asks])
+                : heldPaint("[data-pin]", FIRST_LOAD_WORDS.pinnedAsk),
+              view === "plan"
+                ? framePaint("[data-event-seq]", FIRST_LOAD_WORDS.pinnedAsk, [asks])
+                : heldPaint("[data-event-seq]", FIRST_LOAD_WORDS.pinnedAsk),
+              framePaint("[data-event-seq]", FIRST_LOAD_WORDS.refused, [refused]),
+            ],
+            async press() {
+              // This probe checks Files in the opening commit. It supplies no answer→rows time.
+              await page.evaluate(() => {
+                const state = { seen: false, text: "" };
+                (window as Window & { __firstLoadFiles?: typeof state }).__firstLoadFiles = state;
+                const frame = () => {
+                  const files = document.querySelector<HTMLElement>('[data-testid="issue-files"]');
+                  if (files === null || files.getClientRects().length === 0)
+                    requestAnimationFrame(frame);
+                  else {
+                    state.seen = true;
+                    state.text = files.textContent ?? "";
+                  }
+                };
+                requestAnimationFrame(frame);
+              });
+              await page.locator(detailControl).click();
+            },
+            async drawn() {
+              await expect(marginShell(page)).toBeVisible();
+              await expect(historyPanel(page)).toContainText(FIRST_LOAD_WORDS.history);
+              await expect(historyPanel(page)).toContainText(FIRST_LOAD_WORDS.pinnedAsk);
+              await expect(historyPanel(page)).toContainText(FIRST_LOAD_WORDS.refused);
+              await expect(page.getByTestId("issue-pins")).toContainText(
+                FIRST_LOAD_WORDS.pinnedAsk
+              );
+              await expect(page.getByTestId("issue-pins")).toContainText(
+                FIRST_LOAD_WORDS.pinnedMessage
+              );
+              await expect
+                .poll(() =>
+                  page.evaluate(
+                    () =>
+                      (window as Window & { __firstLoadFiles?: { seen: boolean; text: string } })
+                        .__firstLoadFiles
+                  )
+                )
+                .toMatchObject({ seen: true });
+              const opening = await page.evaluate(
+                () =>
+                  (window as Window & { __firstLoadFiles?: { text: string } }).__firstLoadFiles
+                    ?.text ?? ""
+              );
+              expect(opening).toContain(`v${versions}`);
+              await expect(page.getByTestId("issue-files")).toContainText(`v${versions}`);
+              await expect(historyPanel(page)).not.toContainText(FIRST_LOAD_WORDS.earlier);
+              // Keep a literal assertion for the comments read as well as the paints it enables.
+              expect(reads).toContain(comments);
+            },
+          };
+        },
+      };
+    },
+  };
+}
+
+function earlierAct(addressed = false): FirstLoadAct {
+  return {
+    id: addressed ? "addressed-earlier" : "earlier-results",
+    title: addressed
+      ? "a link to a check with earlier results reads them at the press"
+      : "N earlier results on Verification reads that check and draws both earlier bodies",
+    async prepare(page) {
+      const seed = await seedFirstLoad();
+      const id = blockNode(seed.verificationSlug, seed.checks.passed);
+      return {
+        key: seed.key,
+        path: `${viewPath(seed.key, "verification")}${addressed ? `#b-${seed.checks.passed}` : ""}`,
+        async ready() {
+          const row = page.locator(`[data-verification-check][data-node-id="${id}"]`).first();
+          await expect(row).toContainText(FIRST_LOAD_WORDS.latest);
+          const control = row.locator("[data-verification-earlier]");
+          await expect(control).toHaveText("2 earlier results");
+          await expect(control).toHaveAttribute("aria-expanded", "false");
+          await expect(row).not.toContainText(FIRST_LOAD_WORDS.earlier);
+          if (addressed) await expect(row).toBeFocused();
+          await control.scrollIntoViewIfNeeded();
+          const read = `/api/v1/issues/${seed.key}/results?check=${seed.checks.passed}`;
+          return {
+            input: `[data-verification-check][data-node-id="${id}"] [data-verification-earlier]`,
+            scope: `[data-verification-check][data-node-id="${id}"]`,
+            reads: [read],
+            paints: [
+              p(
+                `[data-verification-result][data-node-id="${seed.earlierResult}"] [data-node-words]`,
+                FIRST_LOAD_WORDS.earlier,
+                [read]
+              ),
+            ],
+            press: () => control.click(),
+            async drawn() {
+              await expect(control).toHaveAttribute("aria-expanded", "true");
+              await expect(row).toContainText(FIRST_LOAD_WORDS.earlier);
+              await expect(row.locator("[data-verification-result]")).toHaveCount(3);
+            },
+          };
+        },
+      };
+    },
+  };
+}
+
+/** Literal references of the seeded target views, independently of production's tree walker. */
+function transitionNames(
+  seed: FirstLoadSeed,
+  to: "conversation" | "spec" | "verification" | "decisions"
+): string {
+  const root = `dispatch://${seed.key}`;
+  const statements = [
+    "r1",
+    "r2",
+    "r3",
+    "r4",
+    "r5",
+    "r6",
+    "r7",
+    "r8",
+    "r9",
+    "r10",
+    "r11",
+    "r12",
+    "r-cites",
+  ].map((id) => `${root}/spec#b-${id}`);
+  const cited = `${root}/artifact/${seed.documents.cited}`;
+  const decisions = seed.decisions.map((id) => `${root}/artifact/decisions-md#b-${id}`);
+  const asks = [`${root}/ask/${seed.answeredAskId}`, `${root}/ask/${seed.openQuestion.askId}`];
+  if (to === "spec") return namesPath([root, `${root}/spec#b-summary`, ...statements, cited]);
+  if (to === "verification")
+    return namesPath([
+      root,
+      ...statements,
+      cited,
+      ...["c1", "c2", "c3", "c4", "c5", "c6"].map(
+        (id) => `${root}/artifact/${seed.verificationSlug}#b-${id}`
+      ),
+    ]);
+  if (to === "decisions")
+    return namesPath([
+      root,
+      ...decisions,
+      ...asks,
+      ...["r1", "r2", "r3", "r4", "r5", "r6"].map((id) => `${root}/spec#b-${id}`),
+    ]);
+  return namesPath([
+    root,
+    `${root}/spec#b-summary`,
+    ...statements,
+    cited,
+    ...decisions,
+    ...asks,
+    ...["c2", "c3", "c4", "c5"].map((id) => `${root}/artifact/${seed.verificationSlug}#b-${id}`),
+    ...["t2", "t3", "t4", "t5", "t9"].map((id) => `${root}/artifact/${seed.planSlug}#b-${id}`),
+    ...seed.comments.threads.map((id) => `${root}/comment/${id}`),
+    `${root}/comment/${seed.comments.anchored}`,
+    `${root}/message/${seed.messages.root}`,
+  ]);
+}
+
+function viewAct(
+  from: "spec" | "plan",
+  to: "conversation" | "spec" | "verification" | "decisions"
+): FirstLoadAct {
+  return {
+    id: `${from}-to-${to}`,
+    title: `${from === "spec" ? "Spec" : "Plan"} to ${to[0]?.toUpperCase()}${to.slice(1)} sends its missing whole reads and draws the answer`,
+    async prepare(page) {
+      const seed = await seedFirstLoad();
+      const paths =
+        to === "conversation"
+          ? [
+              "comments",
+              "messages?outline=true",
+              "results?results=standing",
+              ...(from === "plan" ? ["asks?state=all", "coverage"] : []),
+            ]
+          : to === "verification"
+            ? ["results?results=drawn", "coverage"]
+            : to === "spec"
+              ? ["asks?state=all", "coverage"]
+              : ["asks?state=all"];
+      return {
+        key: seed.key,
+        path: viewPath(seed.key, from),
+        async ready() {
+          const input = await viewControl(page, to);
+          const reads = [
+            ...issueReads(seed.key, paths),
+            transitionNames(seed, to),
+            ...(to === "conversation"
+              ? issueReads(seed.key, ["events?limit=1&order=desc&fields=marks"])
+              : []),
+            ...(to === "conversation" || to === "decisions"
+              ? [`/api/v1/me/replies?issue=${seed.key}&limit=200`]
+              : []),
+            ...(to === "verification" ? [`/api/v1/agents?id=${recorderActor.id}`] : []),
+          ];
+          const text =
+            to === "conversation"
+              ? "Thread 1 opens here."
+              : to === "spec"
+                ? "Requirement 9 of the redesign"
+                : to === "verification"
+                  ? FIRST_LOAD_WORDS.latest
+                  : "All of them.";
+          const required =
+            to === "conversation"
+              ? issueReads(seed.key, ["comments"])
+              : to === "spec"
+                ? issueReads(seed.key, ["coverage"])
+                : to === "verification"
+                  ? issueReads(seed.key, ["results?results=drawn"])
+                  : issueReads(seed.key, ["asks?state=all"]);
+          return {
+            input,
+            scope: "[data-issue-page]",
+            reads,
+            paints: [
+              p("[data-node-row]", text, required),
+              ...(to === "spec"
+                ? [
+                    framePaint(
+                      "[data-spec-body]",
+                      "All of them.",
+                      issueReads(seed.key, ["asks?state=all"])
+                    ),
+                  ]
+                : []),
+            ],
+            press: () => pressView(page, to),
+            async drawn() {
+              await expect(
+                page
+                  .locator(`[data-${to === "conversation" ? "issue-tree" : `${to}-body`}]`)
+                  .or(page.getByRole("tree", { name: "Issue tree", exact: true }))
+                  .first()
+              ).toBeVisible();
+              await expect(page.locator("[data-issue-page]")).toContainText(text);
+              if (to === "spec")
+                await expect(page.locator("[data-spec-body]")).toContainText("All of them.");
+            },
+          };
+        },
+      };
+    },
+  };
+}
+
+const unfold: FirstLoadAct = {
+  id: "conversation-results",
+  title:
+    "Conversation's check unfold reads result bodies only when they are drawn, including the phone counted line",
+  async prepare(page) {
+    const seed = await seedFirstLoad();
+    const id = blockNode(seed.verificationSlug, seed.checks.passed);
+    return {
+      key: seed.key,
+      path: `${viewPath(seed.key, "conversation")}#b-${seed.checks.passed}`,
+      async ready() {
+        const row = nodeRow(page, id).first();
+        await expect(row).toBeVisible();
+        const control = row.locator("[data-node-bullet]");
+        await expect(control).toHaveAttribute("aria-expanded", "false");
+        const read = `/api/v1/issues/${seed.key}/results?check=${seed.checks.passed}`;
+        const phone = (page.viewportSize()?.width ?? 1440) < 768;
+        if (phone) {
+          const before = watchApiRequests(page);
+          await control.click();
+          await expect(page.locator("[data-branch-more]").first()).toBeVisible();
+          expect(
+            before.requests.filter(({ method, path }) => method === "GET" && path === read)
+          ).toEqual([]);
+        }
+        const acted = phone ? page.locator("[data-branch-more]").first() : control;
+        await acted.scrollIntoViewIfNeeded();
+        return {
+          input: phone ? "[data-branch-more] button" : `[data-node-id="${id}"] [data-node-bullet]`,
+          scope: "[data-issue-page]",
+          reads: [read],
+          paints: [
+            p(
+              `[data-node-id="${seed.earlierResult}"] [data-node-words]`,
+              FIRST_LOAD_WORDS.earlier,
+              [read]
+            ),
+          ],
+          press: () => acted.click(),
+          async drawn() {
+            await expect(nodeRow(page, seed.earlierResult)).toContainText(FIRST_LOAD_WORDS.earlier);
+          },
+        };
+      },
+    };
+  },
+};
+
+const mention: FirstLoadAct = {
+  id: "mention-picker",
+  title:
+    "the mention picker reads all agents and draws an eligible agent absent from the named answer",
+  async prepare(page) {
+    const seed = await seedFirstLoad();
+    await setLiveSessions([
+      { session_id: "issue-layout-planner", title: "Planner (issue layout)" },
+      { session_id: "issue-layout-reviewer", title: "Reviewer (issue layout)" },
+      { session_id: "issue-layout-tester", title: "Tester (issue layout)" },
+      { session_id: "first-load-eligible", title: "Eligible only in the whole list" },
+    ]);
+    return {
+      key: seed.key,
+      path: viewPath(seed.key, "spec"),
+      async ready() {
+        const field = composerField(page);
+        await expect(field).toBeVisible();
+        await field.focus();
+        const reads = [
+          "/api/v1/agents",
+          `/api/v1/issues/${seed.key}/collaborators`,
+          "/api/v1/users",
+        ];
+        return {
+          omittedAgent: "first-load-eligible",
+          input: '[data-testid="issue-composer"] textarea',
+          scope: '[role="listbox"][aria-label="References"]',
+          reads,
+          paints: [p('[role="option"]', "Eligible only in the whole list", ["/api/v1/agents"])],
+          press: () => field.press("@"),
+          async drawn() {
+            await expect(
+              refPicker(page).getByRole("option", { name: /Eligible only in the whole list/ })
+            ).toBeVisible();
+          },
+        };
+      },
+    };
+  },
+};
+
+const newThread: FirstLoadAct = {
+  id: "new-thread",
+  title:
+    "Threads' New thread reads all agents and draws an eligible agent absent from the named answer",
+  async prepare(page) {
+    const seed = await seedThreads();
+    await seedParties(seed);
+    await setLiveSessions([
+      LIVE_PLANNER,
+      {
+        session_id: "first-load-eligible",
+        title: "Eligible only in the whole list",
+        capabilities: ["aside"],
+      },
+    ]);
+    return {
+      key: seed.key,
+      path: viewPath(seed.key, "threads"),
+      async ready() {
+        await expect(threadsList(page)).toBeVisible();
+        const reads = ["/api/v1/agents", `/api/v1/issues/${seed.key}/collaborators`];
+        return {
+          omittedAgent: "first-load-eligible",
+          input: "[data-thread-list] button",
+          scope: "[data-new-thread]",
+          reads,
+          paints: [
+            p("[data-thread-party]", "Eligible only in the whole list", [
+              "/api/v1/agents",
+              `/api/v1/issues/${seed.key}/collaborators`,
+            ]),
+          ],
+          press: () =>
+            threadsList(page).getByRole("button", { name: NEW_THREAD, exact: true }).click(),
+          async drawn() {
+            await expect(
+              newThreadPanel(page).locator('[data-thread-party="session:first-load-eligible"]')
+            ).toBeVisible();
+          },
+        };
+      },
+    };
+  },
+};
+
+const thread: FirstLoadAct = {
+  id: "partial-thread",
+  title: "a partial Threads record opens and unfolds its own reply words, not their quoted words",
+  async prepare(page) {
+    const seed = await seedThreads();
+    await createComment(
+      seed.key,
+      {
+        body: "The quoting reply keeps its own answer after the quote.",
+        reply_to: seed.comments.textQuote,
+      },
+      asPlanner
+    );
+    return {
+      key: seed.key,
+      path: viewPath(seed.key, "threads"),
+      async ready() {
+        const root = seed.comments.text;
+        await expect(threadRow(page, root)).toBeVisible();
+        const read = `/api/v1/comments/${root}`;
+        return {
+          input: `[data-thread-row="${root}"] a`,
+          scope: "[data-thread-record]",
+          reads: [read],
+          paints: [
+            p(
+              `[data-thread-entry="${seed.comments.textReply}"]`,
+              "Yes, the larger id comes first.",
+              [read]
+            ),
+            p(`[data-thread-entry="${seed.comments.textQuote}"]`, "Which id, the root's?", [read]),
+          ],
+          press: () => threadRow(page, root).getByRole("link").click(),
+          async drawn() {
+            await expect(openedRecord(page)).toHaveAttribute("data-thread-record", root);
+            await expect(recordEntry(page, seed.comments.textReply)).toBeVisible();
+            await expect(recordEntry(page, seed.comments.textQuote)).toBeVisible();
+            await expect(recordEntry(page, seed.comments.textQuote)).toContainText(
+              "Which id, the root's?"
+            );
+            await expect(recordEntry(page, seed.comments.textQuote)).not.toHaveText("larger id");
+            await expect(openedRecord(page)).not.toHaveAttribute("aria-busy", "true");
+          },
+        };
+      },
+    };
+  },
+};
+
+function partialFamilyAct(kind: "message" | "ask"): FirstLoadAct {
+  return {
+    id: `partial-${kind}`,
+    title: `a partial Threads ${kind} record reads its whole thread only when opened`,
+    async prepare(page) {
+      const seed = await seedThreads();
+      const root = kind === "message" ? seed.messages.first : seed.asks.open;
+      const reply = kind === "message" ? seed.messages.firstAgentReply : seed.asks.openReply;
+      const words = kind === "message" ? "Yes, each author once." : "Which threads does it begin?";
+      const read = `/api/v1/${kind === "message" ? "messages" : "asks"}/${root}`;
+      return {
+        key: seed.key,
+        path: viewPath(seed.key, "threads"),
+        async ready() {
+          await expect(threadRow(page, root)).toBeVisible();
+          return {
+            input: `[data-thread-row="${root}"] a`,
+            scope: "[data-thread-record]",
+            reads: [read],
+            paints: [p(`[data-thread-entry="${reply}"]`, words, [read])],
+            press: () => threadRow(page, root).getByRole("link").click(),
+            async drawn() {
+              await expect(openedRecord(page)).toHaveAttribute("data-thread-record", root);
+              await expect(recordEntry(page, reply)).toContainText(words);
+            },
+          };
+        },
+      };
+    },
+  };
+}
+
+function tileAct(next: boolean): FirstLoadAct {
+  return {
+    id: next ? "next-twenty" : "tile",
+    title: next
+      ? "Statements met's next twenty reads and names only entries 21 to 25"
+      : "Statements met opens twenty of 25 met statements and reads no name past twenty",
+    async prepare(page) {
+      const seed = await seedMetStatements(await mainHolds());
+      return {
+        key: seed.key,
+        path: viewPath(seed.key, "dashboard"),
+        async ready() {
+          const tile = page.getByRole("button", { name: /^Statements met/ });
+          await expect(tile).toContainText("25");
+          const list = page.getByRole("list", { exact: true, name: TILES.met });
+          if (next) {
+            await tile.click();
+            await expect(list.getByRole("listitem")).toHaveCount(20);
+            for (const words of seed.metWords.slice(0, 20)) await expect(list).toContainText(words);
+          }
+          const entries = next ? seed.metWords.slice(20) : seed.metWords.slice(0, 20);
+          const refs = next ? seed.metRefs.slice(20) : seed.metRefs.slice(0, 20);
+          const read = namesPath(refs);
+          const control = next ? page.getByRole("button", { name: /^Show the next 20/ }) : tile;
+          await control.scrollIntoViewIfNeeded();
+          return {
+            input: next
+              ? "[data-dashboard] button"
+              : '[data-dashboard] button[aria-expanded="false"]',
+            scope: "[data-dashboard]",
+            reads: [read],
+            paints: entries.map((words) => framePaint("li", words, [read])),
+            press: () => control.click(),
+            async drawn() {
+              await expect(list.getByRole("listitem")).toHaveCount(next ? 25 : 20);
+              for (const words of entries) await expect(list).toContainText(words);
+              if (!next)
+                for (const words of seed.metWords.slice(20))
+                  await expect(list).not.toContainText(words);
+            },
+          };
+        },
+      };
+    },
+  };
+}
+
+const five: FirstLoadAct = {
+  id: "next-five",
+  title: "Show the next five reads and draws the newly shown items' names",
+  async prepare(page) {
+    const seed = await seedDashboard(await mainHolds());
+    return {
+      key: seed.key,
+      path: viewPath(seed.key, "dashboard"),
+      async ready() {
+        const waiting = waitingOf(page.locator("[data-dashboard]"));
+        await expect(itemsOf(waiting)).toHaveCount(5);
+        const read = namesPath([
+          `dispatch://${seed.key}/spec#b-r1`,
+          `dispatch://${seed.key}/spec#b-r3`,
+          `dispatch://${seed.key}/spec#b-r4`,
+        ]);
+        await nextFive(waiting).scrollIntoViewIfNeeded();
+        return {
+          input: "[data-dashboard] button",
+          scope: "[data-dashboard]",
+          reads: [read],
+          paints: [
+            framePaint(
+              `[data-testid="dashboard-item-decision-${seed.decisions.first.id}"]`,
+              "Dashboard lists what waits on the person, newest first.",
+              [read]
+            ),
+          ],
+          press: () => nextFive(waiting).click(),
+          async drawn() {
+            await expect(itemsOf(waiting)).toHaveCount(seed.items.length);
+            await expect(waiting).toContainText("What does the line say when nothing waits?");
+            await expect(waiting).toContainText(
+              "Dashboard lists what waits on the person, newest first."
+            );
+          },
+        };
+      },
+    };
+  },
+};
+
+function replyAct(place: "conversation" | "history" | "threads"): FirstLoadAct {
+  return {
+    id: `reply-${place}`,
+    title: `Reply from ${place === "history" ? "Details history" : place === "threads" ? "an opened Threads record" : "Conversation"} uses the held post and sends no read`,
+    async prepare(page) {
+      const seed = await seedFirstLoad();
+      return {
+        key: seed.key,
+        path: viewPath(seed.key, place === "threads" ? "threads" : "conversation"),
+        async ready() {
+          let input: string;
+          let press: () => Promise<void>;
+          let source: string;
+          if (place === "history") {
+            await page.locator(detailControl).click();
+            await expect(historyItem(page, seed.pinnedMessage)).toContainText(
+              FIRST_LOAD_WORDS.pinnedMessage
+            );
+            const control = historyItem(page, seed.pinnedMessage).getByRole("button", {
+              exact: true,
+              name: "Reply",
+            });
+            input = `[data-history-item="${seed.pinnedMessage}"] button`;
+            press = () => control.click();
+            source = FIRST_LOAD_WORDS.pinnedMessage;
+          } else if (place === "threads") {
+            await expect(threadRow(page, seed.comments.threads[0] ?? "")).toBeVisible();
+            await threadRow(page, seed.comments.threads[0] ?? "")
+              .getByRole("link")
+              .click();
+            await expect(recordEntry(page, seed.comments.threads[0] ?? "")).toContainText(
+              "Thread 1 opens here."
+            );
+            const control = recordEntry(page, seed.comments.threads[0] ?? "").getByRole("button", {
+              name: "Reply",
+              exact: true,
+            });
+            input = "[data-thread-entry] button";
+            press = () => control.click();
+            source = "Thread 1 opens here.";
+          } else {
+            const row = nodeRow(page, seed.comments.threads[0] ?? "").first();
+            await row.focus();
+            await expect(row).toContainText("Thread 1 opens here.");
+            input = `[data-node-id="${seed.comments.threads[0]}"] [data-row-action="reply"]`;
+            press = () => rowAct(row, "reply").click();
+            source = "Thread 1 opens here.";
+          }
+          return {
+            input,
+            scope: "body",
+            reads: [],
+            paints: [],
+            press,
+            async drawn() {
+              const field =
+                place === "threads"
+                  ? openedRecord(page).locator("textarea:visible").first()
+                  : composerField(page);
+              await expect(field).toBeFocused();
+              await expect(page.locator("[data-issue-page]")).toContainText(source);
+              if (place === "conversation")
+                await expect(composerTarget(page)).toContainText("alice");
+            },
+            ...(place !== "history"
+              ? {}
+              : {
+                  async after() {
+                    const body = "The history reply preserves the root target and delivery.";
+                    await composerField(page).fill(body);
+                    await composerField(page).press("Enter");
+                    await expect
+                      .poll(async () => {
+                        const threads = await listIssueMessages(seed.key);
+                        const reply = threads
+                          .flatMap((thread) => thread.replies ?? [])
+                          .find((reply) => reply.body === body);
+                        return reply === undefined
+                          ? undefined
+                          : {
+                              in_reply_to: reply.in_reply_to,
+                              target: reply.target,
+                              delivery: reply.deliveries?.find((attempt) => attempt.attempt === 1)
+                                ?.delivery,
+                            };
+                      })
+                      .toMatchObject({
+                        in_reply_to: seed.pinnedMessage,
+                        target: "session:issue-layout-reviewer",
+                        delivery: "aside",
+                      });
+                  },
+                }),
+          };
+        },
+      };
+    },
+  };
+}
+
+const treeNames: FirstLoadAct = {
+  id: "tree-unfold-names",
+  title: "a Conversation unfold draws a held reply body and reads its newly visible citation name",
+  async prepare(page) {
+    const seed = await seedFirstLoad();
+    const cited = await createIssue({
+      project: "LAY",
+      title: "A citation named only by the unfold",
+      spec: statementBlock("r-unfold", "Unfold-only name."),
+    });
+    const reference = `dispatch://${cited.key}/spec#b-r-unfold`;
+    const root = seed.comments.threads[0];
+    if (root === undefined) throw new Error("The unfold fixture holds no comment head");
+    const body = `Held words cite ${reference}.`;
+    const reply = await createComment(seed.key, { body, reply_to: root });
+    const held = page
+      .waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          response.request().method() === "GET" &&
+          url.pathname === `/api/v1/issues/${seed.key}/comments` &&
+          url.search === ""
+        );
+      })
+      .then(async (response) => {
+        const rows: unknown = await response.json();
+        if (!Array.isArray(rows)) throw new Error("The whole comments read did not hold a list");
+        expect(
+          rows.find((row) => typeof row === "object" && row !== null && row.id === reply.id)
+        ).toMatchObject({ id: reply.id, body });
+      });
+    return {
+      key: seed.key,
+      path: viewPath(seed.key, "conversation"),
+      async ready() {
+        await held;
+        const head = nodeRow(page, root).first();
+        const fold = head.locator("[data-node-bullet]");
+        await expect(fold).toHaveAttribute("aria-expanded", "false");
+        const read = namesPath([
+          reference,
+          ...[seed.comments.replies[0], seed.comments.replies[2], reply.id].map(
+            (id) => `dispatch://${seed.key}/comment/${id}`
+          ),
+        ]);
+        const phone = (page.viewportSize()?.width ?? 1440) < 768;
+        if (phone) {
+          const before = watchApiRequests(page);
+          await fold.click();
+          await expect(page.locator("[data-branch-more] button").first()).toBeVisible();
+          expect(before.requests.filter(({ path }) => path === read)).toEqual([]);
+        }
+        const control = phone ? page.locator("[data-branch-more] button").first() : fold;
+        await control.scrollIntoViewIfNeeded();
+        const words = `[data-node-id="${reply.id}"] [data-node-words]`;
+        return {
+          input: phone
+            ? "[data-branch-more] button"
+            : `[data-node-id="${root}"] [data-node-bullet]`,
+          scope: "[data-issue-page]",
+          reads: [read],
+          paints: [p(words, "Held words cite", []), framePaint(words, "Unfold-only name.", [read])],
+          press: () => control.click(),
+          async drawn() {
+            await expect(nodeRow(page, reply.id)).toContainText("Held words cite");
+            await expect(nodeRow(page, reply.id)).toContainText("Unfold-only name.");
+          },
+        };
+      },
+    };
+  },
+};
+
+export const FIRST_LOAD_ACTS: readonly FirstLoadAct[] = [
+  detailsAct("spec"),
+  detailsAct("plan"),
+  viewAct("spec", "conversation"),
+  earlierAct(),
+  earlierAct(true),
+  unfold,
+  treeNames,
+  mention,
+  newThread,
+  tileAct(false),
+  tileAct(true),
+  five,
+  thread,
+  partialFamilyAct("message"),
+  partialFamilyAct("ask"),
+  ...(["spec", "verification", "decisions", "conversation"] as const).map((to) =>
+    viewAct("plan", to)
+  ),
+  replyAct("conversation"),
+  replyAct("history"),
+  replyAct("threads"),
+];
+
+/** Real answers only. The pending-load variant holds a shell read's actual response, not an
+ * invented answer. It releases that read after the act's required content has drawn. */
+export async function runFirstLoadAct(
+  page: Page,
+  act: FirstLoadAct,
+  info: TestInfo,
+  timing: boolean,
+  pending = false,
+  variant?: {
+    readonly viewport: { readonly width: number; readonly height: number };
+    readonly rate: number;
+  }
+): Promise<void> {
+  if (timing && variant === undefined)
+    throw new Error("A timed act requires an explicit viewport and CPU rate");
+  const viewport =
+    variant?.viewport ??
+    (info.project.name === "iphone" ? { width: 390, height: 844 } : { width: 1440, height: 900 });
+  await page.setViewportSize(viewport);
+  const cpu = timing ? await page.context().newCDPSession(page) : undefined;
+  let release = () => {};
+  let held = false;
+  try {
+    await cpu?.send("Emulation.setCPUThrottlingRate", { rate: variant?.rate ?? 1 });
+    if (timing) await page.addInitScript(installActTiming);
+    const start = await act.prepare(page);
+    const gate = Promise.withResolvers<void>();
+    release = gate.resolve;
+    if (pending) {
+      await page.route("**/api/v1/credential-requests?approver=me", async (route) => {
+        const response = await route.fetch();
+        held = true;
+        await gate.promise;
+        await route.fulfill({ response });
+      });
+    }
+    // Settle every other initial API read while the selected real shell read stays out. This
+    // is only a prerequisite clock. It contributes no interval to the timing evidence.
+    const initialInFlight = new Set<Request>();
+    let lastInitialAnswer = Date.now();
+    const agentAnswers: Promise<unknown>[] = [];
+    const namedRows: unknown[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname.startsWith("/api/") && url.pathname !== "/api/v1/credential-requests")
+        initialInFlight.add(request);
+    });
+    const finished = (request: Request) => {
+      if (initialInFlight.delete(request)) lastInitialAnswer = Date.now();
+    };
+    page.on("requestfinished", finished);
+    page.on("requestfailed", finished);
+    page.on("response", (response) => {
+      const url = new URL(response.url());
+      if (url.pathname === "/api/v1/agents" && url.search !== "")
+        agentAnswers.push(
+          response.json().then((rows: unknown) => {
+            if (!Array.isArray(rows)) throw new Error("Named agents did not answer a list");
+            namedRows.push(...rows);
+          })
+        );
+    });
+    const traffic = watchApiRequests(page);
+    await gotoIssue(page, start.path);
+    const ready = await start.ready();
+    if (pending)
+      await expect
+        .poll(
+          () =>
+            held && initialInFlight.size === 0 && Date.now() - lastInitialAnswer >= LOAD_QUIET_MS,
+          { message: "The non-held initial reads never settled beside the outstanding read" }
+        )
+        .toBe(true);
+    else await expectLoadSettled(traffic);
+    const initial = traffic.requests
+      .filter(({ method }) => method === "GET")
+      .map(({ path }) => path);
+    if (ready.omittedAgent !== undefined) {
+      await Promise.all(agentAnswers);
+      expect(agentAnswers.length, "The named-agent answer was never exercised").toBeGreaterThan(0);
+      expect(
+        namedRows.some(
+          (row) =>
+            typeof row === "object" &&
+            row !== null &&
+            "session_id" in row &&
+            row.session_id === ready.omittedAgent
+        )
+      ).toBe(false);
+      expect(initial.some((path) => path === "/api/v1/agents")).toBe(false);
+      expect(
+        initial
+          .filter((path) => path.startsWith("/api/v1/agents?"))
+          .every(
+            (path) =>
+              !new URL(path, "http://test.invalid").searchParams
+                .getAll("id")
+                .includes(ready.omittedAgent ?? "")
+          )
+      ).toBe(true);
+    }
+    // Every cold deferred read must really be absent before the act.
+    for (const path of ready.reads)
+      expect(initial, `Deferred read sent before ${act.title}: ${path}`).not.toContain(path);
+    traffic.reset();
+    if (timing)
+      await armAct(page, {
+        input: ready.input,
+        scope: ready.scope,
+        reads: ready.reads,
+        paints: ready.paints,
+      });
+    await ready.press();
+    await ready.drawn();
+    release();
+    await expectLoadSettled(traffic);
+    if (timing) {
+      const snapshot = await readAct(page);
+      const verdict = judgeActTiming(snapshot);
+      await info.attach("act-timing", {
+        body: JSON.stringify({ id: act.id, pending, snapshot, verdict }, null, 2),
+        contentType: "application/json",
+      });
+      expect(
+        traffic.requests
+          .filter(({ method }) => method === "GET")
+          .map(({ path }) => path)
+          .sort()
+      ).toEqual([...ready.reads].sort());
+      expect(verdict.errors, JSON.stringify(verdict, null, 2)).toEqual([]);
+    }
+    if (!timing)
+      expect(
+        traffic.requests
+          .filter(({ method }) => method === "GET")
+          .map(({ path }) => path)
+          .sort()
+      ).toEqual([...ready.reads].sort());
+    await ready.after?.();
+  } finally {
+    release();
+    await cpu?.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+    await cpu?.detach();
+  }
+}

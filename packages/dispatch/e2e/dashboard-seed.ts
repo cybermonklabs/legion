@@ -936,6 +936,91 @@ export async function seedDashboard(
   };
 }
 
+/** The tile-paging fixture: 25 statements, each met at HEAD_SHA. The ordinary five-statement
+ * fixture and every existing caller keep their defaults. Show the next five uses the unchanged
+ * seedDashboard fixture, separately from these added statements and results. */
+export async function seedMetStatements(holds: MainHolds): Promise<
+  DashboardSeed & {
+    readonly metWords: readonly string[];
+    readonly metRefs: readonly string[];
+  }
+> {
+  const seed = await seedDashboard(holds);
+  const extra = Array.from({ length: 20 }, (_, index) => ({
+    id: `r${index + 6}`,
+    check: `c${index + 8}`,
+    words: `Met statement ${index + 6} keeps its own name in the tile.`,
+  }));
+  await editArtifact(seed.specArtifactId, {
+    ops: [
+      {
+        after: "block:r5",
+        markdown: extra
+          .map(({ id, words }) => `:::requirement{#${id}}\n${words}\n:::`)
+          .join("\n\n"),
+        op: "insert",
+      },
+    ],
+  });
+  await editArtifact(seed.verificationArtifactId, {
+    ops: [
+      {
+        after: "block:c7",
+        markdown: extra
+          .map(
+            ({ id, check }) =>
+              `:::check{#${check} serves="dispatch://${seed.key}/spec#b-${id}" surface="browser" run="${RUN}" negative_control="Remove the statement and the row fails."}\nThe tile names ${id} at its press.\n:::`
+          )
+          .join("\n\n"),
+        op: "insert",
+      },
+    ],
+  });
+  for (const check of [...CHECKS.map(({ id }) => id), ...extra.map(({ check }) => check)]) {
+    await recordCheckResult(
+      seed.key,
+      {
+        check,
+        commit: HEAD_SHA,
+        failed: 0,
+        negative_control: "Removed the statement and the row failed.",
+        observed: `${check} passed at the named commit.`,
+        role: "tester",
+        run: RUN,
+        surface: "browser",
+        verdict: "pass",
+      },
+      asTester
+    );
+  }
+  const ids = [...Object.keys(REQUIREMENTS), ...extra.map(({ id }) => id)];
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    const checks = (await getIssueResults(seed.key)).checks ?? [];
+    if (checks.length === 27 && checks.every((check) => checkStanding(check).state === "passed"))
+      break;
+    if (Date.now() > deadline)
+      throw new Error(`${seed.key} did not hold 27 passing checks for 25 met statements`);
+    await pause(100);
+  }
+  return {
+    ...seed,
+    metRefs: ids.map((id) => `dispatch://${seed.key}/spec#b-${id}`),
+    metWords: [
+      ...Object.entries(REQUIREMENTS).map(([id, words]) => (id === "r4" ? R4_AGAIN : words)),
+      ...extra.map(({ words }) => words),
+    ],
+    tiles: {
+      ...seed.tiles,
+      met: { ids, whole: 25 },
+      passed: {
+        ids: [...CHECKS.map(({ id }) => id), ...extra.map(({ check }) => check)],
+        whole: 27,
+      },
+    },
+  };
+}
+
 /** A `decision` block of the spec, as every write of a decision where decisions are nodes formats
  *  it: the statements it shapes, its heading and its words, and `replaced` where a later
  *  decision took its place. */
