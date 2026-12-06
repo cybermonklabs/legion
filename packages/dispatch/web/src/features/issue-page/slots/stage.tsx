@@ -288,6 +288,28 @@ export const SLOT_FILLED: SlotsFilled = {
 /** A slot's tree itself, which holds the focus only where it has no row to give it to. */
 const SLOT_TREE = '[role="tree"]';
 
+/** A row that holds its tree's one tab stop wherever it stands, inside the tree element or
+ *  outside it, among the rows the tree owns (`aria-owns`). */
+const OWNED_TAB_STOP_ROW = '[role="treeitem"][tabindex="0"]';
+
+/** The tab-stop row a tree of `stage` owns from outside its element (`aria-owns`), as the
+ *  Decisions view's foot rows stand after its tree element (`DecisionsFilterBody.tsx`). It is
+ *  read only where no row inside a tree element holds the tab stop. Each id a tree's `aria-owns`
+ *  names is an element of the stage that is that row or holds it. Null where no such row is. */
+function ownedTabStopRowIn(stage: HTMLElement): HTMLElement | null {
+  for (const tree of stage.querySelectorAll(`${SLOT_TREE}[aria-owns]`)) {
+    for (const id of tree.getAttribute("aria-owns")?.split(/\s+/u) ?? []) {
+      const owned = id === "" ? null : stage.ownerDocument.getElementById(id);
+      if (owned === null || !stage.contains(owned)) continue;
+      const row = owned.matches(OWNED_TAB_STOP_ROW)
+        ? owned
+        : owned.querySelector<HTMLElement>(OWNED_TAB_STOP_ROW);
+      if (row !== null) return row;
+    }
+  }
+  return null;
+}
+
 /**
  * One view, drawn where the outline is, which takes the keyboard focus on its tree's tab-stop
  * row once that row is drawn, where the tester found the focus left on the page's body: a page
@@ -404,11 +426,12 @@ export function ViewStage({
       if (!focusIsLoose(stage) && !onTree) return true;
       const to =
         stage.querySelector<HTMLElement>(TAB_STOP_ROW) ??
+        ownedTabStopRowIn(stage) ??
         stage.querySelector<HTMLElement>(FAILED_READ_RETRY);
       // While the landing is undecided no row takes the focus but the row of the node the address
       // names, whose focus is the landing; a Retry drawn with no row does. A row the take finds
       // once the render that drew it has marked the box decided was never on the page undecided.
-      if (waits && to?.matches(TAB_STOP_ROW) === true && !isAddressedRow(stage, to)) {
+      if (waits && to?.matches(OWNED_TAB_STOP_ROW) === true && !isAddressedRow(stage, to)) {
         if (stage.getAttribute(ADDRESS_LANDING) === LANDING_MARKS.undecided) held = true;
         return false;
       }
@@ -461,6 +484,7 @@ export function ViewStage({
       const from = event.relatedTarget;
       if (from instanceof Node && from !== placed && stage.contains(from)) return;
       if (stage.querySelector(TAB_STOP_ROW) !== null) return;
+      if (ownedTabStopRowIn(stage) !== null) return;
       bring = !takesOpeningFocus(target);
       watch();
     };

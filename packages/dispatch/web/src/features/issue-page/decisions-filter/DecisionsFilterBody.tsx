@@ -81,7 +81,7 @@ const NOTHING = (): void => {};
  * It is one list in four parts, each under its own heading and in this order: the open
  * questions; the decisions that wait for the reader's review, each with Keep and Change; the
  * reader's decisions, newest first, where another person's entry stands too, with that person's
- * name on its row; and, folded at the foot, the agents' decisions that no statement rests on.
+ * name on its row; and, unfolded at the foot, the agents' decisions that no statement rests on.
  * Which entry stands in which part is `decisions-parts.ts`, which is pure, read through the seam
  * (`decisions-entries.ts`); this draws it. A part that holds nothing is not drawn, and no
  * sentence explains the parts: their headings are the whole of it (R22). Before the parts
@@ -107,7 +107,7 @@ const NOTHING = (): void => {};
  * element keeps no focus while the list draws a row, nor while it draws the foot once the reads
  * that say which questions and decisions there are hold their answers: a focus on it goes on to
  * the tab stop, or to the foot's control where the list draws no row, which is how `t d` reaches
- * a list that holds only the foot. A page opened on one reaches that control by the same rule
+ * a list that holds only the folded foot. A page opened on one reaches that control by the same rule
  * where nothing holds the focus: on the page itself, or on the app's main element, which holds
  * the list and which the app focuses when a link inside it opens the page (`focusIsLoose`). On
  * an issue the view draws nothing for, with no row and no foot, there is nowhere to pass it, and
@@ -235,13 +235,16 @@ export function DecisionsFilterBody({
   const footControl = useRef<HTMLButtonElement | null>(null);
   const headings = useId();
 
+  // jscpd:ignore-start: the list's focus, tab stop and pins, held as IssueTree.tsx holds the
+  // outline's; the foot shown at first (R26) made this copy of main's new
   const [focused, setFocused] = useState<string | undefined>(undefined);
   // Where the list's one tab stop rests, which outlives the focus leaving it (R9).
   const [stop, setStop] = useState<string | undefined>(undefined);
   const [pinned, setPinned] = useState<ReadonlySet<string>>(() => new Set());
-  const [footShown, setFootShown] = useState(false);
-  // The key that cycles how much is drawn: the list as it opens, then everything - the foot
-  // unfolded and every body open - then the list as it opens again.
+  const [footShown, setFootShown] = useState(true);
+  // jscpd:ignore-end
+  // The key that cycles how much is drawn: every body open, then only focused or pinned bodies
+  // open again, as the view opens; the foot unfolded on both presses (R26).
   const [everything, setEverything] = useState(false);
   // The node a key or the page is taking the reader to, once its row is drawn.
   const [wanted, setWanted] = useState<string | undefined>(undefined);
@@ -457,7 +460,7 @@ export function DecisionsFilterBody({
   }, [readsHeld]);
   // The tree element takes the focus only to pass it on: to the list's tab stop, else to the
   // foot's control where `placeFoot` lets it take it. `t d` focuses the tree where it finds no
-  // tab stop in it (`useIssueKeymap.ts`), and a list that holds only the foot has none. Where
+  // tab stop in it (`useIssueKeymap.ts`), and a list that holds only the folded foot has none. Where
   // neither takes it the tree keeps the focus, which leaves it in the list: until the reads
   // hold, and on an issue the view draws nothing for. A focus that came up from a row is the
   // row's own.
@@ -470,7 +473,7 @@ export function DecisionsFilterBody({
     },
     [placeFoot]
   );
-  // A page opened on a list that holds only the foot has no row for the stage to focus
+  // A page opened on a list that holds only the folded foot has no row for the stage to focus
   // (`slots/stage.tsx`), so the foot's control takes the focus once, on the stage's own terms:
   // no address names an entry and nothing holds the focus. Nothing holds it on the page itself,
   // or on an element that holds the list (`focusIsLoose`): the app focuses its main element at
@@ -680,12 +683,8 @@ export function DecisionsFilterBody({
     editing: false,
     holdsEscape,
     onCycle: () => {
-      // Folding the foot takes its rows away, and a focus on one of them would drop to the
-      // page: it goes to the foot's control, which stays where the rows were.
-      if (everything && focused !== undefined && partOf.get(focused) === "agents")
-        footControl.current?.focus({ preventScroll: true });
       setEverything(!everything);
-      setFootShown(!everything);
+      setFootShown(true);
     },
     // Enter on a row goes to its node in the conversation, where the node is edited: this
     // filter draws each entry and edits none (the prototype's `openDecItem`).
