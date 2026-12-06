@@ -40,15 +40,16 @@ var mergeOrderDependentsRead = `
 // mergeOrderDependentsStatement is mergeOrderDependentsRead of every such issue, at any status, in
 // key order. A write that names a nonempty merge_after reads with it
 // (refuseUnenforcedMergeOrderOf, refuseUnenforcedMergeOrderOfNew), so that write is refused
-// whatever the issue's status after it, a PATCH that closes the issue beside it included.
+// whatever the issue's status after it, a PATCH that closes the issue beside it included. A
+// reopen of an issue holding a merge order reads with it too (refuseUnenforcedReopen).
 var mergeOrderDependentsStatement = mergeOrderDependentsRead + `
 	order by i.key`
 
 // openMergeOrderDependentsStatement is mergeOrderDependentsRead of the open issues alone
 // (closed_at is null), in key order, which a move reads (readMergeOrderMove,
-// refuseUnenforcedMove). A closed issue merges nothing more, so no window need enforce its order,
-// and its relation lists take no write (409 ISSUE_CLOSED), so a refusal for it would tell the
-// caller to make a write that no write can make.
+// refuseUnenforcedMove). A closed issue merges nothing more, so no window need enforce its order
+// while it stays closed. Its order is judged again when it reopens (refuseUnenforcedReopen), and a
+// clear of the order (merge_after: [], which a closed issue takes) answers that refusal.
 var openMergeOrderDependentsStatement = mergeOrderDependentsRead + `
 	and i.closed_at is null
 	order by i.key`
@@ -113,48 +114,53 @@ func (s *server) mergeWindowSources(q queryer) (mergewindow.RulesSource, mergewi
 }
 
 // refuseUnenforcedMergeOrder refuses, 409 MERGE_ORDER_UNAVAILABLE, a write that leaves any issue of
-// dependents with a merge order that the merge window of its repository does not enforce. The
-// window enforces it only where the issue resolves to a repository DISPATCH_MERGE_WINDOW_REPOS
-// names and the window's rules observation of that repository is enforced
-// (mergewindow.CoverageOf): fresh, read for the window's exact trunk, and requiring merge-window
-// bound to the App the window's active writer posts as. The caller runs it in the write's
-// transaction tx after the write's own statements, so the refusal rolls back both relation lists
-// and every other change of the write. It reads the observation through its source, in tx, never
-// GitHub, and each repository once.
+// dependents with a merge order that the merge window of its repository does not enforce
+// (mergeOrderUnenforced). The caller runs it in the write's transaction tx after the write's own
+// statements, so the refusal rolls back both relation lists and every other change of the write.
 func (s *server) refuseUnenforcedMergeOrder(ctx context.Context, tx pgx.Tx, dependents []mergeOrderDependent) error {
 	judged := map[string]mergewindow.Coverage{}
 	for _, dependent := range dependents {
-		why := ""
-		switch {
-		case dependent.tooDeep:
-			why = "its parent chain is too deep to resolve its repository"
-		case dependent.repo == nil:
-			why = "it resolves to no repository, and only a repository's merge window enforces a merge order"
-		default:
-			repo := strings.ToLower(*dependent.repo)
-			if !slices.Contains(s.deps.MergeWindowRepos, repo) {
-				why = fmt.Sprintf("its repository %s is not one this Dispatch runs a merge window for (DISPATCH_MERGE_WINDOW_REPOS)", repo)
-				break
-			}
-			coverage, seen := judged[repo]
-			if !seen {
-				coverage = s.windowCoverage(ctx, tx, repo)
-				judged[repo] = coverage
-			}
-			if !coverage.Enforced {
-				why = fmt.Sprintf("on its repository %s, %s (%s)", repo, mergeOrderReasons[coverage.Reason], coverage.Reason)
-			}
+		why := s.mergeOrderUnenforced(ctx, tx, judged, dependent)
+		if why == "" {
+			continue
 		}
-		if why != "" {
-			name := dependent.key
-			if dependent.name != "" {
-				name = dependent.name
-			}
-			return errorf(apicode.MergeOrderUnavailable,
-				"%s cannot hold a merge order (merge_after): %s. %s", name, why, mergeOrderUnavailableRule)
+		name := dependent.key
+		if dependent.name != "" {
+			name = dependent.name
 		}
+		return errorf(apicode.MergeOrderUnavailable,
+			"%s cannot hold a merge order (merge_after): %s. %s", name, why, mergeOrderUnavailableRule)
 	}
 	return nil
+}
+
+// mergeOrderUnenforced is why the merge window does not enforce dependent's merge order, as a
+// refusal says it, or "" where the window enforces it. The window enforces it only where the issue
+// resolves to a repository DISPATCH_MERGE_WINDOW_REPOS names and the window's rules observation of
+// that repository is enforced (mergewindow.CoverageOf): fresh, read for the window's exact trunk,
+// and requiring merge-window bound to the App the window's active writer posts as. It reads the
+// observation through its source, in q, never GitHub, and keeps each repository's coverage in
+// judged, so a write that judges several issues reads each repository once.
+func (s *server) mergeOrderUnenforced(ctx context.Context, q queryer, judged map[string]mergewindow.Coverage, dependent mergeOrderDependent) string {
+	switch {
+	case dependent.tooDeep:
+		return "its parent chain is too deep to resolve its repository"
+	case dependent.repo == nil:
+		return "it resolves to no repository, and only a repository's merge window enforces a merge order"
+	}
+	repo := strings.ToLower(*dependent.repo)
+	if !slices.Contains(s.deps.MergeWindowRepos, repo) {
+		return fmt.Sprintf("its repository %s is not one this Dispatch runs a merge window for (DISPATCH_MERGE_WINDOW_REPOS)", repo)
+	}
+	coverage, seen := judged[repo]
+	if !seen {
+		coverage = s.windowCoverage(ctx, q, repo)
+		judged[repo] = coverage
+	}
+	if coverage.Enforced {
+		return ""
+	}
+	return fmt.Sprintf("on its repository %s, %s (%s)", repo, mergeOrderReasons[coverage.Reason], coverage.Reason)
 }
 
 // mergeOrderUnavailableRule is what the 409 MERGE_ORDER_UNAVAILABLE refusal tells its caller to
@@ -191,6 +197,59 @@ func (s *server) refuseUnenforcedMergeOrderOfNew(ctx context.Context, tx pgx.Tx,
 	return s.refuseUnenforcedMergeOrder(ctx, tx, dependents)
 }
 
+// mergeOrderReopenRule is what the 409 MERGE_ORDER_UNAVAILABLE refusal of a reopen tells its
+// caller to do instead: clear the order beside the status, which a closed issue takes, or first
+// move the issue back to a repository whose window enforces the order. A closed issue takes no
+// write of its own repository or parent, so that move is a write of the issue above it or of its
+// project's default repository.
+const mergeOrderReopenRule = "Send merge_after: [] beside the status to clear the order. " +
+	"To keep the order, first move the issue back to a repository whose merge window enforces merge order, " +
+	"through the issue above it or its project's default repository"
+
+// refuseUnenforcedReopen refuses, 409 MERGE_ORDER_UNAVAILABLE, a reopen that leaves key holding a
+// merge order that the merge window of the repository it resolves to does not enforce
+// (mergeOrderUnenforced). A move reads open issues alone (readMergeOrderMove), so it can carry a
+// closed issue holding an order to such a repository, and a window can stop enforcing an order
+// while its issue is closed: the order is judged again here, when the issue reopens. The refusal
+// names the issue and its order, and says how to reopen it (mergeOrderReopenRule). writeIssue runs
+// it in the write's transaction after the write's own statements, so it reads the issue as the
+// write left it, at any status (mergeOrderDependentsStatement): a reopen that clears the order is
+// not refused, and a refusal rolls back the whole write.
+//
+// Every judgement of a merge order runs under the dependency lock (lockIssueDependencyWrite),
+// which every move takes too, so a move and a reopen cannot each judge the other's old state.
+// locked is whether the write holds it: writeIssue takes it for a write that reopens an issue it
+// read, before any lock, as closed and holding an order. An issue that was closed holding an order
+// after that read finds no dependency lock held here, and the write cannot take one behind its
+// owner lock, so it is refused 409 ISSUE_CHANGED, to be sent again.
+func (s *server) refuseUnenforcedReopen(ctx context.Context, tx pgx.Tx, key string, locked bool) error {
+	dependents, err := readMergeOrderDependents(ctx, tx, mergeOrderDependentsStatement, []string{key})
+	if err != nil || len(dependents) == 0 {
+		return err
+	}
+	if !locked {
+		return errorf(apicode.IssueChanged,
+			"%s was closed holding a merge order (merge_after) after this write began. Send the write again", key)
+	}
+	why := s.mergeOrderUnenforced(ctx, tx, map[string]mergewindow.Coverage{}, dependents[0])
+	if why == "" {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `
+		select target_key from issue_links where issue_key = $1 and kind = $2 order by target_key
+	`, key, mergeAfterLink.name)
+	if err != nil {
+		return fmt.Errorf("read the merge order of %s: %w", key, err)
+	}
+	order, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the merge order of %s: %w", key, err)
+	}
+	return errorf(apicode.MergeOrderUnavailable,
+		"%s cannot reopen while it holds a merge order (merge_after: %s): %s. %s",
+		key, strings.Join(order, ", "), why, mergeOrderReopenRule)
+}
+
 // mergeOrderMove is the open issues holding a merge order that a move can carry to another
 // repository, each with the repository it resolved to before the move: a change of an issue's own
 // repository or of its parent moves the issue and every issue under it that inherits its
@@ -200,8 +259,9 @@ type mergeOrderMove map[string]*string
 
 // readMergeOrderMove reads, in tx before the move's write, each open issue holding a merge order
 // among keys and the repository it resolves to (openMergeOrderDependentsStatement). A closed issue
-// is left out: it merges nothing more, and its relation lists take no write, so a move judges no
-// order of its.
+// is left out: it merges nothing more, so a move judges no order of its. Its order is judged again
+// when it reopens (refuseUnenforcedReopen), and a clear of the order (merge_after: [], which a
+// closed issue takes) answers that refusal.
 func readMergeOrderMove(ctx context.Context, tx pgx.Tx, keys []string) (mergeOrderMove, error) {
 	dependents, err := readMergeOrderDependents(ctx, tx, openMergeOrderDependentsStatement, keys)
 	if err != nil {
@@ -217,10 +277,11 @@ func readMergeOrderMove(ctx context.Context, tx pgx.Tx, keys []string) (mergeOrd
 // refuseUnenforcedMove reads, in tx after the move's write, each issue before names again, open
 // issues alone (openMergeOrderDependentsStatement), and refuses the write where one now resolves
 // to another repository whose window does not enforce its merge order. An issue the write closed
-// is left out, as readMergeOrderMove leaves out one closed before it: it merges nothing more. An
-// issue whose repository the move left as it was keeps its order whatever the window observes now:
-// the move changed nothing the window judges, and an order whose coverage was lost is the window's
-// to report, not a write's to refuse.
+// is left out, as readMergeOrderMove leaves out one closed before it: it merges nothing more, and
+// its order is judged again when it reopens (refuseUnenforcedReopen). An issue whose repository
+// the move left as it was keeps its order whatever the window observes now: the move changed
+// nothing the window judges, and an order whose coverage was lost is the window's to report, not a
+// write's to refuse.
 func (s *server) refuseUnenforcedMove(ctx context.Context, tx pgx.Tx, before mergeOrderMove) error {
 	if len(before) == 0 {
 		return nil
