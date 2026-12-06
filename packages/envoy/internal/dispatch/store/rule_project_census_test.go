@@ -217,6 +217,12 @@ var boundaryWrites = []string{
 		('BNDB-1', 'BNDB', 1, 'Other', '{"kind":"user","id":"alice@example.com"}', 'a', ` + boundaryAt + `, ` + boundaryAt + `)`,
 	`insert into going_requests (id, author, project, words, created_at, ends_at) values
 		('8a0b6b52-6d55-4f3c-9f0e-000000000001', '{"kind":"user","id":"alice@example.com"}', 'BNDL', 'about a later project', ` + boundaryAt + `, ` + boundaryEnds + `)`,
+	// project is unbounded text: the author's rule accepts a value no projects key can hold.
+	// Keep this poorly compressible value in every boundary's writes, not only the index test.
+	`insert into going_requests (id, author, project, words, created_at, ends_at)
+		select '8a0b6b52-6d55-4f3c-9f0e-000000000005', '{"kind":"user","id":"alice@example.com"}',
+			string_agg(md5(n::text), '' order by n), 'about an unknown long project', ` + boundaryAt + `, ` + boundaryEnds + `
+		from generate_series(1, 512) n`,
 	`insert into projects (key, name, default_assignee, created_at) values ('BNDL', 'Boundary later', 'alice@example.com', ` + boundaryAt + `)`,
 	`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at) values
 		('8a0b6b52-6d55-4f3c-9f0e-000000000002', 'BNDA-1', 'BNDA', 'spec', 'spec.md', 'doc', '{"kind":"user","id":"alice@example.com"}', ` + boundaryAt + `)`,
@@ -319,7 +325,15 @@ func TestEachMigrationBoundaryAcceptsEveryWrite(t *testing.T) {
 		t.Run(strings.TrimSuffix(migration.Name, ".up.sql"), func(t *testing.T) {
 			t.Parallel()
 			for _, role := range roles {
-				rows, err := boundaryRows(openMigratedTestStore(t, migration.Version), tables, role.settings, role.values)
+				// Clone the same base template used for want, then run this boundary's migrations.
+				// Separately built through-version templates stamp their schema seed rows at
+				// different times. Those are not differences caused by this change's migrations,
+				// and normalizing the whole columns would hide the supplied times we must compare.
+				database := openMigratedTestStore(t, base.Version)
+				if err := database.migrate(context.Background(), migrationsThrough(t, migration.Version)); err != nil {
+					t.Fatalf("migrate a clone of the base through %s: %v", migration.Name, err)
+				}
+				rows, err := boundaryRows(database, tables, role.settings, role.values)
 				if err != nil {
 					t.Errorf("a database migrated through %s refuses, as %s, a write of the release before that the base takes: %v", migration.Name, role.name, err)
 					continue
@@ -328,6 +342,191 @@ func TestEachMigrationBoundaryAcceptsEveryWrite(t *testing.T) {
 					t.Errorf("as %s, through %s, %s holds rows the base does not:\nat the base:\n%s\nthrough %s:\n%s",
 						role.name, migration.Name, table, want[role.name][table], migration.Name, rows[table])
 				}
+			}
+		})
+	}
+}
+
+// TestTheGoingProjectIndexKeepsUnboundedProjects checks both the build over a value the base
+// accepted and a later insert. Hex-encoded MD5 digests of successive integers give 16 KiB of text
+// with little repetition, unlike repeat('x', ...), which a B-tree entry can compress to fit.
+func TestTheGoingProjectIndexKeepsUnboundedProjects(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base, _ := ruleProjectBase(t)
+	database := openMigratedTestStore(t, base.Version)
+	var before string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into going_requests (id, author, project, words, created_at, ends_at)
+		select '8a0b6b52-6d55-4f3c-9f0e-000000000006', '{"kind":"user","id":"alice@example.com"}',
+			string_agg(md5(n::text), '' order by n), 'before the index', `+boundaryAt+`, `+boundaryEnds+`
+		from generate_series(1, 512) n returning project`).Scan(&before); err != nil {
+		t.Fatalf("the base refuses the unbounded project: %v", err)
+	}
+	if len(before) != 16384 {
+		t.Fatalf("project is %d bytes, want 16384", len(before))
+	}
+	if err := database.migrate(ctx, migrationsThrough(t, 20261206171411)); err != nil {
+		t.Fatalf("build the going_requests project index over the base's long value: %v", err)
+	}
+	var method string
+	var valid bool
+	if err := database.Pool.QueryRow(ctx, `
+		select a.amname::text, x.indisvalid from pg_class c
+		join pg_am a on a.oid = c.relam join pg_index x on x.indexrelid = c.oid
+		where c.oid = 'public.going_requests_project'::regclass`).Scan(&method, &valid); err != nil {
+		t.Fatal(err)
+	}
+	if method != "hash" || !valid {
+		t.Fatalf("going_requests_project is %s, valid %t, want a valid hash index", method, valid)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into going_requests (id, author, project, words, created_at, ends_at)
+		values ('8a0b6b52-6d55-4f3c-9f0e-000000000007', '{"kind":"user","id":"alice@example.com"}',
+			$1, 'after the index', `+boundaryAt+`, `+boundaryEnds+`)`, before); err != nil {
+		t.Fatalf("insert a long project after the index build: %v", err)
+	}
+	var preserved int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from going_requests where project = $1 and id in (
+			'8a0b6b52-6d55-4f3c-9f0e-000000000006', '8a0b6b52-6d55-4f3c-9f0e-000000000007')`,
+		before).Scan(&preserved); err != nil {
+		t.Fatal(err)
+	}
+	if preserved != 2 {
+		t.Fatalf("%d requests preserve the whole long project, want both", preserved)
+	}
+	// The control proves this value exercises the B-tree entry limit, not just TOAST storage.
+	if _, err := database.Pool.Exec(ctx, `create index going_project_btree_control on going_requests (project)`); err == nil {
+		t.Fatal("a B-tree accepted the long project: the fixture does not exercise its entry-size limit")
+	} else if pgErr, ok := err.(interface{ SQLState() string }); !ok || pgErr.SQLState() != "54000" {
+		t.Fatalf("the B-tree control answered %v, want 54000 (index entry too large)", err)
+	}
+}
+
+// TestTheCopiedProjectIndexesKeepUnboundedIssueKeys checks the three new indexes over issue-key
+// text that has no foreign key or length bound. Each must build over a poorly compressible 16 KiB
+// value the base accepts, preserve it whole, and accept a different long value afterward.
+func TestTheCopiedProjectIndexesKeepUnboundedIssueKeys(t *testing.T) {
+	t.Parallel()
+	base, _ := ruleProjectBase(t)
+	for _, row := range []struct {
+		table, column, index, insert string
+		version                      int
+	}{
+		{
+			"search_term_queue", "issue_key", "search_term_queue_issue_key",
+			`insert into search_term_queue (id, kind, issue_key) values ($2, 'issue', $1)`,
+			20261206171406,
+		},
+		{
+			"pull_request_attribution_moves", "from_key", "pull_request_attribution_moves_from_key",
+			`insert into pull_request_attribution_moves (repo, number, from_key, source)
+				values ('acme/long-key', $2, $1, 'title')`,
+			20261206171409,
+		},
+		{
+			"pull_request_attribution_moves", "to_key", "pull_request_attribution_moves_to_key",
+			`insert into pull_request_attribution_moves (repo, number, to_key, source)
+				values ('acme/long-key', $2, $1, 'title')`,
+			20261206171410,
+		},
+	} {
+		t.Run(row.table+"."+row.column, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := openMigratedTestStore(t, base.Version)
+			var before string
+			if err := database.Pool.QueryRow(ctx,
+				`select string_agg(md5(n::text), '' order by n) from generate_series(1, 512) n`).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			if len(before) != 16384 {
+				t.Fatalf("the fixture is %d bytes, want 16384", len(before))
+			}
+			if _, err := database.Pool.Exec(ctx, row.insert, before, 1); err != nil {
+				t.Fatalf("the base refuses the long %s: %v", row.column, err)
+			}
+			if err := database.migrate(ctx, migrationsThrough(t, row.version)); err != nil {
+				t.Fatalf("build %s over the base's long value: %v", row.index, err)
+			}
+			var method string
+			var valid bool
+			if err := database.Pool.QueryRow(ctx, `
+				select a.amname::text, x.indisvalid from pg_class c
+				join pg_am a on a.oid = c.relam join pg_index x on x.indexrelid = c.oid
+				where c.oid = $1::text::regclass`, "public."+row.index).Scan(&method, &valid); err != nil {
+				t.Fatal(err)
+			}
+			if method != "hash" || !valid {
+				t.Fatalf("%s is %s, valid %t, want a valid hash index", row.index, method, valid)
+			}
+			after := before + "-after"
+			if _, err := database.Pool.Exec(ctx, row.insert, after, 2); err != nil {
+				t.Fatalf("insert another long %s after the index build: %v", row.column, err)
+			}
+			table := pgx.Identifier{"public", row.table}.Sanitize()
+			column := pgx.Identifier{row.column}.Sanitize()
+			for _, value := range []string{before, after} {
+				var preserved int
+				if err := database.Pool.QueryRow(ctx, "select count(*) from "+table+" where "+column+" = $1", value).Scan(&preserved); err != nil {
+					t.Fatal(err)
+				}
+				if preserved != 1 {
+					t.Fatalf("%s preserves %d rows with the whole %d-byte value, want one", row.column, preserved, len(value))
+				}
+			}
+			// The value must actually exceed a B-tree entry's limit, rather than compress to fit.
+			if _, err := database.Pool.Exec(ctx, "create index copied_project_btree_control on "+table+" ("+column+")"); err == nil {
+				t.Fatal("a B-tree accepted the long key: the fixture does not exercise its entry-size limit")
+			} else if pgErr, ok := err.(interface{ SQLState() string }); !ok || pgErr.SQLState() != "54000" {
+				t.Fatalf("the B-tree control answered %v, want 54000 (index entry too large)", err)
+			}
+		})
+	}
+}
+
+// TestCopiedProjectMigrationsGiveUpBeforeAReadOrWriteCycleDeadlocks uses the shipped migrations
+// and runner, including its SHARE UPDATE EXCLUSIVE first locks. Those locks let the hand
+// transaction through; each migration's later upgrade closes the concrete read/write cycle.
+// Its 500 ms local bound must lose with retryable 55P03 before deadlock_timeout can abort either
+// participant with 40P01, after which the runner retries and applies the migration.
+func TestCopiedProjectMigrationsGiveUpBeforeAReadOrWriteCycleDeadlocks(t *testing.T) {
+	for _, row := range []struct {
+		name, held, next, mode, waiting string
+		before, through                 int
+	}{
+		{"copy columns against a document read", "artifacts", "artifact_versions", "access share", "AccessExclusiveLock", 20261206171403, 20261206171404},
+		{"writer columns against a dashboard read", "dashboard_builds", "server_processes", "access share", "AccessExclusiveLock", 20261206171400, 20261206171401},
+		{"arrival triggers against a deregistration", "server_processes", "dashboard_builds", "row exclusive", "ShareRowExclusiveLock", 20261206171402, 20261206171403},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			database := openMigratedTestStore(t, row.before)
+			logs := captureLogs(t)
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(ctx)
+			if _, err := holder.Exec(ctx, "lock table public."+row.held+" in "+row.mode+" mode"); err != nil {
+				t.Fatal(err)
+			}
+			migrated := make(chan error, 1)
+			go func() { migrated <- database.migrate(ctx, migrationsThrough(t, row.through)) }()
+			waitForQueuedLock(t, database, row.held, row.waiting)
+			if _, err := holder.Exec(ctx, "lock table public."+row.next+" in "+row.mode+" mode"); err != nil {
+				t.Fatalf("the live transaction lost instead of the migration's shorter bound: %v", err)
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-migrated; err != nil {
+				t.Fatalf("the migration's retry failed: %v", err)
+			}
+			if text := logs.String(); !strings.Contains(text, "the runner tries it again") ||
+				!strings.Contains(text, fmt.Sprintf("migration=%d_", row.through)) || !strings.Contains(text, "attempt=1") {
+				t.Fatalf("the migration did not give up at its own lock bound and retry:\n%s", text)
 			}
 		})
 	}

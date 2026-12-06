@@ -34,8 +34,15 @@
 -- lists its columns (plan section 8), so it neither reads nor writes a copy. Rollback is an image
 -- rollback: the columns stay empty under the release before.
 --
--- Locks: each ALTER takes its table ACCESS EXCLUSIVE for the catalog write, held to the commit,
--- bounded by the runner's lock_timeout; no row is read.
+-- Locks: each ALTER takes its table ACCESS EXCLUSIVE until commit; no row is read. A request can
+-- read artifacts before artifact_versions (api/issue_as_of.go), opposite to these ALTERs, and
+-- close a cycle while the migration holds artifact_versions and waits for artifacts. As in
+-- 20261109022248, 500 ms is shorter than deadlock_timeout (1 s): the migration gives up first with
+-- 55P03 and nothing applied, which the runner retries, rather than either side losing with 40P01.
+-- The runner's earlier SHARE UPDATE EXCLUSIVE locks keep their own 2 s bound; ordinary reads
+-- wait on none of those first locks.
+set local lock_timeout = '500ms';
+
 alter table public.artifact_reviews add column rule_project text;
 alter table public.artifact_versions add column rule_project text;
 alter table public.artifacts add column rule_project text;

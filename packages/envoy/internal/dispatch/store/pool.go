@@ -599,22 +599,25 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // intake's legion-state-events and legion-state-private-events) and the server process
 // registry's prune (processes.RunPrune), the embeddings project_key fill
 // (api.RunEmbeddingProjectKeyFill), the search items fill
-// (api.RunSearchItemsFill, lease search-items-fill), the display tree fill
+// (api.RunSearchItemsFill, lease search-items-fill), the fill of INFRA-7591's copied projects
+// (api.RunRuleProjectFill, lease rule-project-fill), the display tree fill
 // (texttreefill.fillLease), the merge window reconcile (delivery.WindowReconcile, lease
 // merge-window-reconcile), the merge window's evaluator (mergewindow.Run, lease merge-window) and
 // the one-time fix of parents' statuses at boot
 // (api.RunParentStatusFixAtBoot, lease parent-status-fix) - one caller each, since each intake
 // takes its own durable's name from its own goroutine, so each of them can be inside Exclusive
-// at once. The two fills are the ones that are no loop of a cadence: the embeddings fill labels
+// at once. The three fills are the ones that are no loop of a cadence: the embeddings fill labels
 // in a single pass of one to two hours and the search items fill writes the row of every
 // searchable item in a single pass, each holds its connection for the whole of its pass, tries
 // for its lease again every five minutes while another process makes that pass, and gives the
-// connection back for good once its record reads done, so each is counted here like any other
-// caller. The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
-// lease, since the transaction lock each of its batches and each of the fill's batches takes
-// serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
-// cursor row each of its pages holds for update serialises two processes by itself
-// (api/suggestion_outcomes.go).
+// connection back for good once its record reads done; the copied projects' fill holds its
+// connection for each pass it makes, the pass at each start and each full pass its watcher starts
+// after an earlier build's arrival, and tries for its lease again every minute while another
+// process's pass holds it, so each is counted here like any other caller. The search items worker
+// (api.RunSearchItemsWorker) is not among them: it takes no lease, since the transaction lock
+// each of its batches and each of the fill's batches takes serialises them by itself. Nor is the
+// suggestion outcome sweep: it takes no lease, since the cursor row each of its pages holds for
+// update serialises two processes by itself (api/suggestion_outcomes.go).
 //
 // Each of the four held durables - the two delivery intakes' and the Legion state intake's two -
 // also holds its hold, whose every statement is one statement on a connection of this pool for
@@ -645,13 +648,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold's renewal (legion.ReserveLeases) - the keyword fill's hold two more, the CI verify loop one
 // more, the parents' status fix at boot one more, the reference forms drain one more, the
 // per-issue Legion facts one more, the merge window reconcile one more, the merge window's
-// evaluator one more and the search items fill one more, and that is what they cost the instance:
-// a serving process opens at most 127 (ConnectionsPerProcess), where it opened 112 without them.
-// The default tier's 500 connections less PostgreSQL's 3 reserved slots admitted four app pods
-// holding connections at once at 112 (448 of 497) and refused five (560); at 127 they admit three
-// (381) and refuse four (508), so these callers move that replica boundary down by one pod. A
-// deployment on another tier reads SHOW max_connections against its own roll, as systemPoolSize's
-// note says.
+// evaluator one more, the search items fill one more and the copied projects' fill one more, and
+// that is what they cost the instance: a serving process opens at most 128
+// (ConnectionsPerProcess), where it opened 112 without them. The default tier's 500 connections
+// less PostgreSQL's 3 reserved slots admitted four app pods holding connections at once at 112
+// (448 of 497) and refused five (560); at 128 they admit three (384) and refuse four (512), so
+// these callers move that replica boundary down by one pod. A deployment on another tier reads
+// SHOW max_connections against its own roll, as systemPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -665,7 +668,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 36
+const LeasePoolSize = 37
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

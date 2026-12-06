@@ -482,6 +482,20 @@ async function resetDatabaseOnce(): Promise<void> {
           tries := tries + 1;
           -- A failed try rolls back this block, releasing every lock it took.
           BEGIN
+            -- INFRA-7591's copied projects off, as an earlier build's arrival turns them off, in
+            -- this same transaction and before the deletes below: the delete of every graph node
+            -- that holds a project is one graph_nodes_refuse_project_move answers with 0A000 while
+            -- the copies are on. The gate first (store.RuleProjectGateNamespace 0x5250524A and
+            -- store.RuleProjectGateKey 0), exclusively, then the mark's row, then the reading row,
+            -- the order every path that writes the switch takes, so the server's watcher, whose
+            -- full pass takes the gate before it turns the copies on again, waits for this commit
+            -- and turns them on only once the deletes have committed; that pass then fills every
+            -- copy the next row writes. Nothing that waits on the gate holds a table this block
+            -- locks, so the waits below still close no cycle. A failed try rolls this back with
+            -- the rest, and the next try turns them off again.
+            PERFORM pg_advisory_xact_lock(1380995658, 0);
+            UPDATE rule_project_earlier_mark SET writing = false, generation = generation + 1 WHERE singleton;
+            UPDATE rule_project_reading SET reading = false WHERE singleton;
             IF contended IS NOT NULL THEN
               -- PostgreSQL checks a wait for a deadlock after deadlock_timeout (1 s by default);
               -- this wait holds none of the tables' locks, so no cycle can run through it.

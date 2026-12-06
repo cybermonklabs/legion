@@ -50,8 +50,13 @@
 -- the triggers stay: its publishes and registrations take the gate and turn the copies off, which
 -- is the state its own writes need, and no transaction of that release holds the gate.
 --
--- Locks: each CREATE TRIGGER takes its table SHARE ROW EXCLUSIVE until the commit; both tables take
--- a write only at a process's boot and on its heartbeat. No row is read, rewritten or refused.
+-- Locks: each CREATE TRIGGER takes its table SHARE ROW EXCLUSIVE until commit; no row is read,
+-- rewritten or refused. A server_processes delete holds that table before its last_live trigger
+-- writes dashboard_builds (20261130115613), opposite to the trigger creation order below. As in
+-- 20261109022248, 500 ms is shorter than the default deadlock_timeout: the migration loses that
+-- race with retryable 55P03 before either side can meet 40P01. The runner's first locks keep their
+-- separate 2 s bound, and rule_project_registration keeps its own 5 s runtime bound below.
+set local lock_timeout = '500ms';
 
 create function public.rule_project_arrival() returns trigger
 language plpgsql security definer

@@ -1,0 +1,29 @@
+// The negative controls of TestNoForUpdateOnOwnerTables' entry for the fill of INFRA-7591's copied
+// projects (plan section 12's owner-row lock guard), read as the fill's own file
+// (internal/dispatch/store/rule_project_fill.go): ruleProjectFillBatch takes an issues row for key
+// share with nowait, which the entry admits, and the same lock with the modifier taken out, which
+// both rules refuse as anywhere else; lockIssuesOutsideTheBatch takes the nowait lock at a site the
+// list does not name, which is refused. No build compiles this file: it is a .go.txt under
+// testdata, which the module's source walk does not read.
+package fixture
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// ruleProjectFillBatch is the entry's site: its first lock never waits, its second does.
+func ruleProjectFillBatch(ctx context.Context, tx pgx.Tx, keys []string) error {
+	if _, err := tx.Exec(ctx, `select from public.issues s where s.key = any($1) order by s.key for key share of s nowait`, keys); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `select from public.issues s where s.key = any($1) order by s.key for key share of s`, keys)
+	return err
+}
+
+// lockIssuesOutsideTheBatch takes the batch's nowait lock at a site ownerRowLockSites does not name.
+func lockIssuesOutsideTheBatch(ctx context.Context, tx pgx.Tx, keys []string) error {
+	_, err := tx.Exec(ctx, `select from public.issues s where s.key = any($1) order by s.key for key share of s nowait`, keys)
+	return err
+}

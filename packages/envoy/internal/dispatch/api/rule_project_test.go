@@ -83,23 +83,6 @@ func openRuleProjectBase(t *testing.T) *store.Store {
 	})
 }
 
-// openRuleProjectCopiesOff is a store this tree's runner migrated whole and on which no pass of R1's
-// fill ran, so writing and reading are false as migration (0c)'s literal rows leave them (P13):
-// the database storetest.OpenCopiesOff names (section 12's setup), which T3 adds, and which
-// replaces this once it does.
-func openRuleProjectCopiesOff(t *testing.T) *store.Store {
-	t.Helper()
-	return storetest.OpenFrom(t, "this tree's runner, with no pass of R1's fill (INFRA-7591's copies off)", func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		defer database.Pool.Close()
-		return database.Migrate(ctx)
-	})
-}
-
 // policyFunctionKind is one kind of section 2's map of the functions a policy calls.
 type policyFunctionKind string
 
@@ -1717,7 +1700,7 @@ func nothingOfOursWaitsWhileWritingIsOff(t *testing.T, inventory *ruleProjectInv
 	}
 
 	t.Run("each_switch_trigger_turns_the_copies_off_again", func(t *testing.T) {
-		database := openRuleProjectCopiesOff(t)
+		database := storetest.OpenCopiesOff(t)
 		ctx := context.Background()
 		drives := []struct {
 			says   string
@@ -1781,8 +1764,8 @@ func nothingOfOursWaitsWhileWritingIsOff(t *testing.T, inventory *ruleProjectInv
 			continue
 		}
 		t.Run(trigger.key(), func(t *testing.T) {
-			drive(t, openRuleProjectCopiesOff(t), false)
-			database := openRuleProjectCopiesOff(t)
+			drive(t, storetest.OpenCopiesOff(t), false)
+			database := storetest.OpenCopiesOff(t)
 			if _, err := database.Pool.Exec(context.Background(), `update public.rule_project_earlier_mark set writing = true`); err != nil {
 				t.Fatalf("turn writing on for the negative control: %v", err)
 			}
@@ -2186,10 +2169,15 @@ func (s sqlTokens) turnsTheCopiesOff() bool {
 }
 
 // copiesTurnedOff is each statement of sources that turns the copies off, and each string that
-// names a switch table and that PostgreSQL's lexer cannot read.
+// names a switch table and that PostgreSQL's lexer cannot read. store/storetest is left out: it is
+// test support that only tests import, and its WithCopiesOff turns the copies off for a fixture's
+// write as the browser suite's reset does (plan section 12), which no server statement does.
 func copiesTurnedOff(sources []sourcetest.Source, constants map[string]string) []string {
 	var sites []string
 	for _, source := range sources {
+		if strings.Contains(filepath.ToSlash(source.Path), "/internal/dispatch/store/storetest/") {
+			continue
+		}
 		for _, located := range rawStatements(source.File, constants) {
 			if !mentions(located.Statement, "rule_project_earlier_mark") && !mentions(located.Statement, "rule_project_reading") {
 				continue

@@ -1134,6 +1134,10 @@ func main() {
 	// loop, and it holds its connection for the one pass of one to two hours it makes, so it
 	// reserves a caller of its own here as the loops do.
 	embeddingProjectKeyFillLeases := reserve("embeddings project key fill")
+	// INFRA-7591's fill of the copied projects (api.RunRuleProjectFill): leased like the
+	// embeddings fill above it, it holds its connection for the length of each pass it makes, the
+	// pass at each start and each full pass its watcher starts, so it reserves a caller of its own.
+	ruleProjectFillLeases := reserve("rule project fill")
 	// The search items fill (api.RunSearchItemsFill): leased like the embeddings fill above it,
 	// it holds its connection for the whole of its one pass over every searchable item and gives
 	// it back for good once its record reads done, so it reserves a caller of its own here. The
@@ -1436,6 +1440,19 @@ func main() {
 	// the search items fill are the leased callers here that stop of their own accord, so each
 	// one's goroutine and its connection of the lease pool go back for good once its pass is over.
 	go api.RunEmbeddingProjectKeyFill(systemWork, database, embeddingProjectKeyFillLeases)
+	// INFRA-7591's R1 copies onto each row of its class the project its row-security rule reads,
+	// and the copies act only while no build without them serves (store.FillRuleProjects). The
+	// pass this start owes them runs here, among the loops, in the background on the system pool as
+	// the owner, as the server's own work (systemWork): a full pass where no full pass has ended
+	// since the copies were last turned off, which waits while an earlier build may serve and then
+	// for every older transaction, and which on a deployment of millions of rows is minutes of
+	// batches; otherwise the pass at start, which sets each copy a race left empty. Readiness waits
+	// for neither, since each reader answers as #6138 does until reading is on. Under the lease
+	// rule-project-fill one process of a roll makes a pass while the other keeps its own pending
+	// (runLeasedFill). Once its pass has run, the goroutine keeps watching the switch and runs a full
+	// pass whenever an earlier build's arrival or the last graceful deregistration turned the copies
+	// off; it stops with ctx.
+	go api.RunRuleProjectFill(systemWork, database, ruleProjectFillLeases, buildCommit)
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, for the indexes a later release builds on the filled table;
 	// nothing in this release reads it. Two writers keep it, both started here, among the loops,

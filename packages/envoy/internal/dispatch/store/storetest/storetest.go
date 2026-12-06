@@ -92,26 +92,41 @@ var shared struct {
 // (migrateWithThisTree).
 const openKey = "this tree's runner (storetest.Open)"
 
-// Open returns a store on a new database carrying every migration, dropped after t ends. It skips
-// t when DISPATCH_TEST_DATABASE_URL is unset.
+// Open returns a store on a new database carrying every migration, dropped after t ends, with
+// INFRA-7591's R1 copies acting (MakeCopiesActing), as production stands once its first full pass
+// of the copied projects' fill has ended. It skips t when DISPATCH_TEST_DATABASE_URL is unset.
+// OpenCopiesOff is the same database as the migration leaves it, for the tests whose subject is
+// R1's switch or its fill.
 func Open(t testing.TB) *store.Store {
 	t.Helper()
 	return openTemplate(t, openKey, makeOpen)
 }
 
-// migrateWithThisTree migrates the database databaseURL names with this tree's runner, and turns
-// autovacuum off for embeddings (embeddingsStatistics): Open's template. It closes its pool before
-// it returns, so the template is left with no connection.
+// migrateWithThisTree migrates the database databaseURL names with this tree's runner, turns
+// autovacuum off for embeddings (embeddingsStatistics) and brings R1's copies to acting
+// (MakeCopiesActing, plan section 12's one setup): Open's template, so every database Open,
+// OpenFilled and RunEager clone starts with the copies acting. It closes its pool before it
+// returns, so the template is left with no connection.
 func migrateWithThisTree(databaseURL string) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		if err := database.Migrate(ctx); err != nil {
+		if err := migrateCopiesOff(ctx, database); err != nil {
 			return err
 		}
-		if _, err := database.Pool.Exec(ctx, embeddingsStatistics); err != nil {
-			return fmt.Errorf("turn autovacuum off for embeddings: %w", err)
-		}
-		return nil
+		return MakeCopiesActing(ctx, database, nil)
 	})
+}
+
+// migrateCopiesOff migrates database with this tree's runner and turns autovacuum off for
+// embeddings (embeddingsStatistics), leaving R1's switch as the migration stamps it: OpenCopiesOff's
+// template, and the first step of Open's.
+func migrateCopiesOff(ctx context.Context, database *store.Store) error {
+	if err := database.Migrate(ctx); err != nil {
+		return err
+	}
+	if _, err := database.Pool.Exec(ctx, embeddingsStatistics); err != nil {
+		return fmt.Errorf("turn autovacuum off for embeddings: %w", err)
+	}
+	return nil
 }
 
 // throughStore runs write on a store opened on the database databaseURL names, and closes the

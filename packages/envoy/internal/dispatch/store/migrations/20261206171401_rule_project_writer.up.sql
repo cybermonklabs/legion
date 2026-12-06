@@ -17,8 +17,13 @@
 -- writes the column. Rollback is an image rollback: the columns stay, and the release before's rows
 -- read 0, as they should.
 --
--- Locks: each ALTER takes its table ACCESS EXCLUSIVE for the catalog write until the commit; both
--- tables take a write only at a process's boot and on its heartbeat.
+-- Locks: each ALTER takes its table ACCESS EXCLUSIVE until commit. A dashboard retirement read
+-- takes dashboard_builds before server_processes (api/dashboard_builds.go), opposite to these
+-- ALTERs. Bound the lock upgrade below the default deadlock_timeout (1 s), as 20261109022248 does:
+-- 55P03 retries the whole migration before either side can lose a cycle with 40P01. The runner's
+-- first locks retain their separate 2 s bound.
+set local lock_timeout = '500ms';
+
 alter table public.server_processes
 	add column rule_project_writer integer not null default 0;
 

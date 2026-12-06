@@ -47,10 +47,28 @@ var ownerRowTables = []string{"issues", "artifacts", "projects"}
 // and read `done`, and a create whose share lock ran first makes the close's update wait, and the
 // close's second read then sees the new child. It takes no lock in the read phase and replaces no
 // advisory lock. Every other declaration and function of ownerlock.go is under the rule.
+//
+// The fill of INFRA-7591's copied projects is the last site: its batch statements
+// (store.ruleProjectFillBatch, the statements of store.FillRuleProjects' batches), which take an
+// artifacts row `for update nowait` where another lookup reads its copy and an issue row `for key
+// share nowait` as a source of the batch's rows (plan section 6, "Order"; section 12's owner-row
+// lock guard). Both rules admit them only while every lock clause they hold carries nowait or
+// skip locked (ownerRowLockSitesThatNeverWait): a lock that never waits cannot stand in the room
+// lock's deadlock, a `for update` waiting beside the room lock, and the batch is one bounded
+// background transaction, not a writer's read phase, so it holds no transaction id across one.
+// The entry is no general exemption for nowait: the same statement anywhere else is refused.
 var ownerRowLockSites = map[string][]string{
-	"internal/dispatch/api/issue_create.go": {"createIssueFrom"},
-	"internal/dispatch/events/broker.go":    {"lockEventOwner"},
-	"internal/dispatch/store/ownerlock.go":  {"ownerLockExclusive", "ownerLockShared", "ownerLockTry"},
+	"internal/dispatch/api/issue_create.go":        {"createIssueFrom"},
+	"internal/dispatch/events/broker.go":           {"lockEventOwner"},
+	"internal/dispatch/store/ownerlock.go":         {"ownerLockExclusive", "ownerLockShared", "ownerLockTry"},
+	"internal/dispatch/store/rule_project_fill.go": {"ruleProjectFillBatch"},
+}
+
+// ownerRowLockSitesThatNeverWait are the sites of ownerRowLockSites, by file and function, whose
+// statements both rules admit only while every lock clause they hold carries nowait or skip
+// locked (lockClausesNeverWait), and refuse as anywhere else otherwise.
+var ownerRowLockSitesThatNeverWait = map[string]bool{
+	"internal/dispatch/store/rule_project_fill.go ruleProjectFillBatch": true,
 }
 
 var (
@@ -58,6 +76,9 @@ var (
 	rowLockClause   = regexp.MustCompile(`\bfor (?:update|no key update|share|key share)\b`)
 	ownerLockTable  = regexp.MustCompile(`\b(?:` + strings.Join(ownerLockTables, "|") + `)\b`)
 	ownerRowTable   = regexp.MustCompile(`\b(?:` + strings.Join(ownerRowTables, "|") + `)\b`)
+	// lockClauseModifier is what a lock clause that never waits carries after its strength: its
+	// `of` list where it names one, then nowait or skip locked.
+	lockClauseModifier = regexp.MustCompile(`^(?:\s+of\s+[a-z_][a-z0-9_]*(?:\s*,\s*[a-z_][a-z0-9_]*)*)?\s+(?:nowait|skip\s+locked)\b`)
 )
 
 // TestNoForUpdateOnOwnerTables enforces two prohibitions over every statement of this module.
@@ -131,17 +152,41 @@ func TestNoForUpdateOnOwnerTables(t *testing.T) {
 			if _, repeat := seen[offence]; repeat {
 				continue
 			}
-			if locksOwnerTableForUpdate(located.Statement) {
+			forUpdate, rowLock := ownerLockOffence(path, located)
+			if forUpdate {
 				seen[offence] = struct{}{}
 				forUpdates = append(forUpdates, offence)
 				continue
 			}
-			if locksOwnerRow(located.Statement) && !ownerRowLockSite(path, located) {
+			if rowLock {
 				seen[offence] = struct{}{}
 				rowLocks = append(rowLocks, offence)
 			}
 		}
 	}
+	t.Run("the_fill_batch_entry_admits_only_locks_that_never_wait", func(t *testing.T) {
+		// The negative controls of the fill's entry (plan section 12's owner-row lock guard): a
+		// fixture whose ruleProjectFillBatch takes an issues row for key share with nowait, which
+		// the entry admits, and without it, which both rules refuse as anywhere else, and whose
+		// lockIssuesOutsideTheBatch takes the same nowait lock at a site the list does not name,
+		// which is refused. The fixture is read as the fill's own file, so its function names
+		// meet the entry.
+		fixture := sourcetest.ParseFixture(t, filepath.Join("testdata", "rule_project", "owner_row_lock_controls.go.txt"))
+		var refused []string
+		for _, located := range sourcetest.SQLStatementsByFunction(fixture.File, constants) {
+			forUpdate, rowLock := ownerLockOffence("packages/envoy/internal/dispatch/store/rule_project_fill.go", located)
+			if forUpdate || rowLock {
+				refused = append(refused, located.Function+": "+located.Statement)
+			}
+		}
+		want := []string{
+			"ruleProjectFillBatch: select from public.issues s where s.key = any($1) order by s.key for key share of s",
+			"lockIssuesOutsideTheBatch: select from public.issues s where s.key = any($1) order by s.key for key share of s nowait",
+		}
+		if !slices.Equal(refused, want) {
+			t.Fatalf("the guard refused %q in the fixture, want %q: the fill's entry admits a lock clause on an owner table only with nowait or skip locked, and only in ruleProjectFillBatch", refused, want)
+		}
+	})
 	if len(forUpdates) > 0 {
 		t.Errorf("`for update` is refused on %s:\n\t%s\n"+
 			"Take a weaker level - unless this transaction deletes the row or changes a key "+
@@ -154,6 +199,36 @@ func TestNoForUpdateOnOwnerTables(t *testing.T) {
 			"and read the row plainly in the statement after it.",
 			strings.Join(ownerRowTables, ", "), strings.Join(rowLocks, "\n\t"))
 	}
+}
+
+// ownerLockOffence is the guard's judgment of one statement located in the file at path: whether
+// it locks issues, artifacts, projects or asks `for update` (the first rule), or takes any row lock
+// on issues, artifacts or projects outside ownerRowLockSites (the second). A statement of a site
+// of ownerRowLockSitesThatNeverWait is admitted by both while every lock clause it holds carries
+// nowait or skip locked, and judged as anywhere else otherwise.
+func ownerLockOffence(path string, located sourcetest.LocatedStatement) (forUpdate, rowLock bool) {
+	neverWaits := lockClausesNeverWait(located.Statement)
+	if site, listed := ownerRowLockSiteOf(path, located); listed && ownerRowLockSitesThatNeverWait[site] {
+		if neverWaits {
+			return false, false
+		}
+		return locksOwnerTableForUpdate(located.Statement), !locksOwnerTableForUpdate(located.Statement) && locksOwnerRow(located.Statement)
+	}
+	if locksOwnerTableForUpdate(located.Statement) {
+		return true, false
+	}
+	return false, locksOwnerRow(located.Statement) && !ownerRowLockSite(path, located)
+}
+
+// lockClausesNeverWait reports whether every row-lock clause of one normalised statement carries
+// nowait or skip locked after its strength and its `of` list.
+func lockClausesNeverWait(statement string) bool {
+	for _, clause := range rowLockClause.FindAllStringIndex(statement, -1) {
+		if !lockClauseModifier.MatchString(statement[clause[1]:]) {
+			return false
+		}
+	}
+	return true
 }
 
 // locksOwnerTableForUpdate reports whether one normalised statement locks `for update` with an
@@ -171,18 +246,28 @@ func locksOwnerRow(statement string) bool {
 }
 
 // ownerRowLockSite reports whether the statement located, declared in the file at path, is in a
-// function or a package-level value the owner-row rule allows (ownerRowLockSites).
+// function or a package-level value the owner-row rule allows (ownerRowLockSites), and, at a site
+// of ownerRowLockSitesThatNeverWait, whether every lock clause it holds never waits.
 func ownerRowLockSite(path string, located sourcetest.LocatedStatement) bool {
+	site, listed := ownerRowLockSiteOf(path, located)
+	return listed && (!ownerRowLockSitesThatNeverWait[site] || lockClausesNeverWait(located.Statement))
+}
+
+// ownerRowLockSiteOf names the site of ownerRowLockSites the statement located, declared in the
+// file at path, is in, as "<file> <function or value>", and whether it is in one.
+func ownerRowLockSiteOf(path string, located sourcetest.LocatedStatement) (string, bool) {
 	for file, sites := range ownerRowLockSites {
 		if !strings.HasSuffix(path, "/"+file) {
 			continue
 		}
-		if located.Function != "" && slices.Contains(sites, located.Function) ||
-			located.Value != "" && slices.Contains(sites, located.Value) {
-			return true
+		if located.Function != "" && slices.Contains(sites, located.Function) {
+			return file + " " + located.Function, true
+		}
+		if located.Value != "" && slices.Contains(sites, located.Value) {
+			return file + " " + located.Value, true
 		}
 	}
-	return false
+	return "", false
 }
 
 // statementAt names a statement as a failure prints it: its file, the function or package-level

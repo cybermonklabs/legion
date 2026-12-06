@@ -14,11 +14,11 @@ import (
 
 // leasedFill is what one boot fill names of its own for the loop that makes its pass, a pass the
 // boot starts in the background (cmd/dispatch/main.go) and that is over for good once the fill's
-// record reads done. Four functions build one, each running its fill on a given clock:
-// runEmbeddingProjectKeyFillOn (the project_key labels of embeddings) and runSearchItemsFillOn
-// (search_items) hand theirs to runLeasedFill, which makes the pass under the lease the fill
-// names; runPriorityMembersFillOn (priority_members) and runIssueResolvedFillOn (issue_resolved)
-// hand theirs to runUnleasedFill, which takes no lease, so those two leave lease empty.
+// record reads done. Five functions build one, each running its fill on a given clock:
+// runEmbeddingProjectKeyFillOn (the project_key labels of embeddings), runSearchItemsFillOn
+// (search_items) and runRuleProjectFillOn (copied row projects) hand theirs to runLeasedFill,
+// which makes the pass under the lease the fill names; runPriorityMembersFillOn (priority_members)
+// and runIssueResolvedFillOn (issue_resolved) hand theirs to runUnleasedFill, leaving lease empty.
 type leasedFill struct {
 	// lease is the lease runLeasedFill makes the pass under; runUnleasedFill never reads it.
 	lease string
@@ -35,15 +35,20 @@ type leasedFill struct {
 	// the table that row lives in, which the line that says so names.
 	gone  error
 	table string
+	// waits, where set, is the store's sentinel for a pass that could not finish yet and logged
+	// its own wait (store.ErrRuleProjectFleetNotOneBuild for the copied projects' fill): the loop
+	// gives the lease back, writes no failure line and tries again at its retry, as for a try
+	// that found the lease held.
+	waits error
 	// The loop's own lines: a pass that failed, a read of done that failed, and the progress row
 	// gone (progressRowGone).
 	failedLine, doneFailedLine, goneLine string
 }
 
-// runLeasedFill makes fill's pass under its lease, and keeps trying for that lease until the pass
-// reads done, whichever process finishes it, the progress row is gone, or ctx ends. Its wait
-// between two tries runs on c. The embeddings project_key fill (RunEmbeddingProjectKeyFill) and
-// the search items fill (RunSearchItemsFill) make their passes through it.
+// runLeasedFill makes fill's pass under its lease, and keeps trying until the pass finishes,
+// reads done, its progress row is gone, or ctx ends. Its wait between tries runs on c. The
+// embeddings project_key fill, search items fill and copied row projects fill use it. A fleet
+// wait of the copied projects fill releases the lease before this retry, as a failed pass does.
 //
 // Why it tries again rather than making one attempt. duty.Exclusive makes exactly one: a
 // process that finds the lease held logs duty's own "leased pass skipped" line and is done with
@@ -96,6 +101,9 @@ func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, fill 
 				if gone = fill.progressRowGone(err); gone {
 					return
 				}
+				if fill.waits != nil && errors.Is(err, fill.waits) {
+					return
+				}
 				slog.Error(fill.failedLine, "error", err, "rows", rows)
 				return
 			}
@@ -140,18 +148,17 @@ func (fill leasedFill) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // progressRowGone answers whether err is the fill's progress row not being there to read - the
 // row gone, or the table it lives in gone (fill.gone, the store's sentinel for that fill:
 // store.ErrEmbeddingProjectKeyProgressGone, store.ErrSearchItemsFillGone,
-// store.ErrPriorityMembersProgressGone or store.ErrIssueResolvedProgressGone) - and writes the line
-// that says so when it is, which is why it is called in place of each failure's own log line
-// rather than beside it. Both loops call it, for all four fills: runLeasedFill and runUnleasedFill
-// on a failure of the pass, and waitThenDone, the tail both end a try with, on a failure of the
+// store.ErrPriorityMembersProgressGone, store.ErrIssueResolvedProgressGone or
+// store.ErrRuleProjectFillGone) - and writes the line that says so. Both loops call it on a failure
+// of the pass, and waitThenDone, the tail both end a try with, on a failure of the
 // read of done; the loop stops when it answers true. What the two absences mean is the store's to
 // say, and it says it in one sentinel every read of that row answers with (store's
 // progressRowGone), rather than in a SQLSTATE this package would have to match for itself.
 //
-// It is a reason to stop rather than to try again. Nothing in this release deletes any of the four
-// records: one migration creates each table and inserts its one row -
-// embeddings_project_key_backfill (20261109120100), search_items_fill (20261201082431),
-// priority_members_fill (20261203101734) and issue_resolved_fill (20261205103102) - and no
+// It is a reason to stop rather than to try again. Nothing in this release deletes these records:
+// one migration creates each table and inserts its rows - embeddings_project_key_backfill
+// (20261109120100), search_items_fill (20261201082431), priority_members_fill (20261203101734),
+// issue_resolved_fill (20261205103102) and rule_project_fill (20261206171400) - and no
 // statement outside the tests removes any of them. So a database without one is one somebody
 // repaired by hand, one restored from a dump taken before that migration, or one somebody is in
 // the middle of moving; it is not a binary newer than its database, since the boot migrates before
