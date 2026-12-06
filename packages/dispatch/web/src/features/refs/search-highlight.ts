@@ -4,7 +4,7 @@ import { createContext } from "react";
  *  (`pmdoc.DisplayHighlightMark`). It is a mark of the display tree alone: no document stores
  *  it, no write accepts it, and Proof's own schema therefore has no node for it. The serializer
  *  appends it under Proof's own name for it (`DISPLAY_HIGHLIGHT_MARK` of
- *  `@legion/proof-editor/display`); the entry reads it here (`useRenderedMarkdown.tsx`), since an
+ *  `@legion/proof-editor/display`); the entry reads it here (`early-name-reads.tsx`), since an
  *  import of Proof's schema would pull that schema's chunk into the entry. */
 export const SEARCH_HIGHLIGHT_MARK = "searchHighlight";
 

@@ -18,7 +18,7 @@ import { cutText } from "@legion/contracts/text-cut";
 import type { DisplayTree } from "../../api/types";
 
 /** The blocks whose text is code, in which the document editor reads no reference, and nor do
- *  the names a body reads before the engine draws it (`useRenderedMarkdown`): the node types
+ *  the names a body reads before the engine draws it (`early-name-reads.tsx`): the node types
  *  Proof's schema marks `code` - a fenced or indented code block and the document's front
  *  matter. */
 export const CODE_BLOCKS: ReadonlySet<string> = new Set(["code_block", "frontmatter"]);

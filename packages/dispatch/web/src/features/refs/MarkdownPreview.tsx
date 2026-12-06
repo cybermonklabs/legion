@@ -3,6 +3,7 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { EarlyNameReads } from "./early-name-reads";
 import { markdownClassName } from "./markdown-engine";
 import { usePlainHeadline } from "./plain-text";
 import { RecordIssue } from "./role-holders";
@@ -10,7 +11,6 @@ import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-hi
 import type { TextSource } from "./text-references";
 import {
   type DecorateMarkdown,
-  EarlyNameReads,
   type PaintMarkdown,
   useRenderedMarkdown,
 } from "./useRenderedMarkdown";

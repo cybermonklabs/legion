@@ -135,7 +135,7 @@ export interface LinkReads {
  * not, the label the naming rule draws (`useReferenceLabel`), a post as its citation only where
  * the words are its `address`; and its href (`useReferenceHref`). Under a host that names the link
  * (`held`) nothing is read for it but its href. The names a body reads before the engine draws its
- * links are read through this one hook too (`useRenderedMarkdown`), so each is read under the
+ * links are read through this one hook too (`early-name-reads.tsx`), so each is read under the
  * link's own keys and options, and the link finds it answered or still out.
  */
 export function useLinkReads(
@@ -465,7 +465,7 @@ export interface LinkReading {
  * (`referenceReading`), formatted as `formatting` says; a `bare` link is an address standing on
  * its own that the link pass wrapped (`linkifyDispatchRefs`), whose words are no author's, and
  * reads as the target's name. The names a body reads before the engine draws its links read each
- * link by this same function (`useRenderedMarkdown`).
+ * link by this same function (`early-name-reads.tsx`).
  */
 export function linkReading(
   href: string,
@@ -497,13 +497,13 @@ export function linkReading(
  *  (`namedWithoutPage`). The one gate `collectReferenceAnchors` keeps an anchor behind - as a
  *  link where `referenceHref` names a page, and otherwise as a `<span>` - `linksReference` links
  *  a reference standing on its own behind, and the names a body reads before the engine draws its
- *  links are read behind (`useRenderedMarkdown`). */
+ *  links are read behind (`early-name-reads.tsx`). */
 export function keepsLink(route: DispatchReferenceRoute, reads: ReferenceReading): boolean {
   return referenceHref(route) !== undefined || (reads !== "words" && namedWithoutPage(route));
 }
 
 /** Whether the link pass links `reference`: the one filter both its passes read, and the names a
- *  body reads before the engine draws its links (`useRenderedMarkdown`). */
+ *  body reads before the engine draws its links (`early-name-reads.tsx`). */
 export function linksReference(reference: TextReference, cited: ReadonlySet<string>): boolean {
   return (
     reference.reference !== undefined &&
