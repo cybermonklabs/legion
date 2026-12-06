@@ -1,18 +1,21 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
 
-import { type ClassReport, main } from "./search-speed";
-import { nearestRank, searchQueryClasses } from "./search-speed-input";
+import { type ClassReport, main } from "../../scripts/search-speed";
+import { nearestRank, searchQueryClasses } from "../../scripts/search-speed-input";
+import { rowLimit, runBounded } from "./bounded-subprocess";
 
 // Each row drives the command's own `main` against a stand-in Dispatch this file serves on
 // loopback, and reads what reached the stand-in and the lines the command printed. The wall
 // times are the machine's, so no row reads an exit status that a slow run could change: a row
 // reads `failures`, and the exit status only where a failure decides it.
 
+const script = fileURLToPath(new URL("../../scripts/search-speed.ts", import.meta.url));
 const commit = "0123456789abcdef0123456789abcdef01234567";
 const token = "stand-in-token";
 const directory = temporaryDirectory("search-speed");
@@ -221,29 +224,33 @@ test("each line gives took_ms's 50th and 95th percentile beside the wall time's"
   expect(() => nearestRank([], 50)).toThrow("No measurements.");
 });
 
-test("an option, mode, count or filter the command does not take is refused before it sends anything", async () => {
-  asked = [];
-  const base = ["--base", server.url.origin];
-  const refusals: [string[], string][] = [
-    [[...base, "--bogus"], "--bogus"],
-    [[...base, "stray"], "stray"],
-    [[], "--base"],
-    [[...base, "--mode", "fast"], '--mode takes keyword or whole, not "fast"'],
-    [[...base, "--count", "capped"], '--count takes only none, not "capped"'],
-    [[...base, "--filter", "kind=issue"], 'not "kind"'],
-    [[...base, "--filter", "project"], '--filter project has no "="'],
-    [[...base, "--filter", "project="], "--filter project= needs a value"],
-    [[...base, "--filter", "updated_since=yesterday"], "needs an RFC 3339 time, not yesterday"],
-    [[...base, "--filter", "project=A", "--filter", "project=B"], "--filter names project twice"],
-  ];
-  for (const [args, message] of refusals) await expect(main(args)).rejects.toThrow(message);
-  expect(asked).toEqual([]);
+test(
+  "an option, mode, count or filter the command does not take is refused before it sends anything",
+  async () => {
+    asked = [];
+    const base = ["--base", server.url.origin];
+    const refusals: [string[], string][] = [
+      [[...base, "--bogus"], "--bogus"],
+      [[...base, "stray"], "stray"],
+      [[], "--base"],
+      [[...base, "--mode", "fast"], '--mode takes keyword or whole, not "fast"'],
+      [[...base, "--count", "capped"], '--count takes only none, not "capped"'],
+      [[...base, "--filter", "kind=issue"], 'not "kind"'],
+      [[...base, "--filter", "project"], '--filter project has no "="'],
+      [[...base, "--filter", "project="], "--filter project= needs a value"],
+      [[...base, "--filter", "updated_since=yesterday"], "needs an RFC 3339 time, not yesterday"],
+      [[...base, "--filter", "project=A", "--filter", "project=B"], "--filter names project twice"],
+    ];
+    for (const [args, message] of refusals) await expect(main(args)).rejects.toThrow(message);
+    expect(asked).toEqual([]);
 
-  // The command itself prints the refusal and exits 1.
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, "search-speed.ts"), "--bogus"], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-  expect([exitCode, stderr]).toEqual([1, "Unknown option '--bogus'\n"]);
-});
+    // The command itself prints the refusal and exits 1.
+    const { code, stderr } = await runBounded({
+      argv: [process.execPath, script, "--bogus"],
+      bound: "short",
+      from: import.meta.url,
+    });
+    expect([code, stderr]).toEqual([1, "Unknown option '--bogus'\n"]);
+  },
+  rowLimit("short")
+);
