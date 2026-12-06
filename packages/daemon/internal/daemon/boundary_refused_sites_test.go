@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -238,19 +240,7 @@ func TestSandboxCredentialRefreshRefusalsDoNotTellTheController(t *testing.T) {
 func TestASuperviseWorkspaceProvisionRefusalDoesNotTellTheController(t *testing.T) {
 	t.Parallel()
 	ctx, pool := t.Context(), isolatedOutboxPool(t)
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, map[string]string{"git": git})
-	r := &outbox{
-		log: quietLogger(), stateDir: t.TempDir(),
-		tokens:     struct{ appauth.Tokens }{refusingImplementMint(t, pool)},
-		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime()}},
-		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
-			return workspace.Provision(ctx, run, request)
-		},
-	}
+	r := hostProvisioner(t, refusingImplementMint(t, pool))
 	recorded := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main"}
 	for range 2 {
 		if err := r.provisionWorkspace(ctx, recorded); err == nil || !strings.Contains(err.Error(), "mint the implement App") || !strings.Contains(err.Error(), "installation cannot mint a token") {
@@ -336,20 +326,99 @@ func TestARetriedGitHubReadWritesNoNoticeAndTheLaunchStopWritesOne(t *testing.T)
 	}
 	noNotice("the default branch read's refused mint")
 
-	git, err := exec.LookPath("git")
+	launch := hostProvisioner(t, apps)
+	if err := launch.ensureWorkspace(ctx, "LEGION-208", repo, "main"); err == nil || !strings.Contains(err.Error(), "installation cannot mint a token") {
+		t.Fatalf("issue workspace provision = %v, want the refused provisioning mint", err)
+	}
+	checkControllerBoundaryRefusal(t, pool, "github", fault.GitHubExchange, "403")
+}
+
+// A refused mint of the other App's identity stops nothing: the launch goes on with its own App's
+// roles alone (roleIdentities), and a working copy's adoption waits for the next hello
+// (adoptIdentity), so neither writes a refusal notice. The notice's key is still unspent when a
+// launch stops because the mint of its own identity is refused (workerSpawnSpec), which writes the
+// one notice: every App's token exchange is one key, so a notice either path wrote would leave the
+// launch's stop nothing to write.
+func TestARefusedOtherAppIdentityTellsNobodyAndTheLaunchsOwnStopTellsOnce(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), isolatedOutboxPool(t)
+	repo := ghrepo.MustParse("acme/widgets")
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	workflow := &workflowRuntime{tokens: refusingEveryMint(t, pool), repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, log: quietLogger(),
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
+		},
+		identity: workflow.identity}
+	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, map[string]string{"git": git})
-	launch := &outbox{
-		log: quietLogger(), stateDir: t.TempDir(),
-		tokens:     struct{ appauth.Tokens }{apps},
-		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime()}},
-		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
-			return workspace.Provision(ctx, run, request)
-		},
+	c := supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleImplementer}
+	noNotice := func(path string) {
+		t.Helper()
+		if got := outboxRowsOfKind(t, pool, "LEGION", record.OutboxKindControllerNotice); got != 0 {
+			t.Fatalf("%s wrote %d controller notices, want 0", path, got)
+		}
 	}
-	if err := launch.ensureWorkspace(ctx, "LEGION-208", repo, "main"); err == nil || !strings.Contains(err.Error(), "installation cannot mint a token") {
+
+	own := appIdentities[appauth.Implement]
+	for range 2 {
+		identities, err := s.roleIdentities(ctx, c, repo, own)
+		if err != nil {
+			t.Fatalf("roleIdentities with the review App's mint refused = %v, want no error: the launch goes on", err)
+		}
+		if want := map[claim.Role]runtime.GitIdentity{claim.RoleImplementer: own, claim.RoleMerger: own}; !maps.Equal(identities, want) {
+			t.Fatalf("roleIdentities with the review App's mint refused = %v, want the implement App's roles alone, %v", identities, want)
+		}
+	}
+	noNotice("the launch's refused other App identity")
+
+	adopt := adoptIdentity(workflow.identity, func(context.Context, string) (ghrepo.Repository, string, error) {
+		return repo, "main", nil
+	})
+	if _, err := adopt(ctx, claim.RoleReviewer, "S1-2"); err == nil || !strings.Contains(err.Error(), "installation cannot mint a token") {
+		t.Fatalf("adoptIdentity = %v, want the refused mint", err)
+	}
+	noNotice("the adoption's refused identity")
+
+	if _, err := s.SpawnSpec(ctx, c); err == nil || !strings.Contains(err.Error(), "installation cannot mint a token") || !strings.Contains(err.Error(), string(token)) {
+		t.Fatalf("SpawnSpec = %v, want the launch's own refused mint, naming the claim %s", err, token)
+	}
+	checkControllerBoundaryRefusal(t, pool, "github", fault.GitHubExchange, "403")
+}
+
+// A review's permission read (reviewerCanWrite, through readPermission) and its body read
+// (reviewBody) return a refused review App mint to intake, which delivers the review again, so
+// neither writes a refusal notice however often it meets the refusal. The notice's key is still
+// unspent when a launch stops on the same refusal (ensureWorkspace): every App's token exchange is
+// one key, so a notice either read wrote would leave the launch's stop nothing to write.
+func TestAReviewReadsRefusedMintWritesNoNoticeAndTheLaunchStopWritesOne(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), reviewPermissionPool(t)
+	apps := refusingEveryMint(t, pool)
+	workflow := &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"}, tokens: apps,
+		log: quietLogger(), reviewAppLogin: "legion-reviewer[bot]", repositories: newRepositories("LEGION", ghrepo.Renames{})}
+	// Twice each, as intake delivers a review again after its read fails.
+	for range 2 {
+		var later *intake.RetryLater
+		canWrite, err := workflow.reviewerCanWrite(ctx, intake.PullRequestReview{Repo: "acme/widgets", Number: 42, Author: "alice"})
+		if canWrite || err == nil || errors.As(err, &later) || !strings.Contains(err.Error(), "installation cannot mint a token") {
+			t.Fatalf("reviewerCanWrite = %v, %v; want false and the refused mint, for intake to deliver again", canWrite, err)
+		}
+		body, err := workflow.reviewBody(ctx, intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7, Author: "legion-reviewer[bot]", Body: "capped", BodyTruncated: true})
+		if body != "" || err == nil || errors.As(err, &later) || !strings.Contains(err.Error(), "installation cannot mint a token") {
+			t.Fatalf("reviewBody = %q, %v; want no body and the refused mint, for intake to deliver again", body, err)
+		}
+	}
+	if got := outboxRowsOfKind(t, pool, "LEGION", record.OutboxKindControllerNotice); got != 0 {
+		t.Fatalf("the review reads' refused mints wrote %d controller notices, want 0", got)
+	}
+
+	if err := hostProvisioner(t, apps).ensureWorkspace(ctx, "LEGION-208", ghrepo.MustParse("acme/widgets"), "main"); err == nil || !strings.Contains(err.Error(), "installation cannot mint a token") {
 		t.Fatalf("issue workspace provision = %v, want the refused provisioning mint", err)
 	}
 	checkControllerBoundaryRefusal(t, pool, "github", fault.GitHubExchange, "403")
@@ -369,6 +438,42 @@ func refusingImplementMint(t *testing.T, pool *store.Pool) *appauth.Manager {
 		http.Error(w, `{"message":"installation cannot mint a token"}`, http.StatusForbidden)
 		return true
 	})
+}
+
+// refusingEveryMint is a Manager on which both Apps find installation 77 on acme, whose token
+// exchange GitHub refuses for good: one notice key (project, github, exchange_app_token, 403)
+// for every mint of either App.
+func refusingEveryMint(t *testing.T, pool *store.Pool) *appauth.Manager {
+	t.Helper()
+	return appWithControllerRefusals(t, pool, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) {
+		installed(w)
+	}, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || r.URL.Path != "/app/installations/77/access_tokens" {
+			return false
+		}
+		http.Error(w, `{"message":"installation cannot mint a token"}`, http.StatusForbidden)
+		return true
+	})
+}
+
+// hostProvisioner is an outbox that provisions an issue's workspace on the daemon's host with git,
+// minting on tokens: the provision both a launch's ensureWorkspace and supervise's
+// provisionWorkspace run.
+func hostProvisioner(t *testing.T, tokens appauth.Tokens) *outbox {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, map[string]string{"git": git})
+	return &outbox{
+		log: quietLogger(), stateDir: t.TempDir(),
+		tokens:     struct{ appauth.Tokens }{tokens},
+		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime()}},
+		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
+			return workspace.Provision(ctx, run, request)
+		},
+	}
 }
 
 func appWithControllerRefusals(t *testing.T, pool *store.Pool, discover func(http.ResponseWriter, *http.Request, string, int), answer func(http.ResponseWriter, *http.Request) bool) *appauth.Manager {

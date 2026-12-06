@@ -2549,6 +2549,11 @@ func deploymentApps(roles []config.Role) appauth.DeploymentApps {
 // the one place both callers reach — a launch's spec (specs.SpawnSpec) and a working copy's
 // adoption (adoptIdentity) — so neither can mint on an owner the repository has left and fail
 // every launch of a tree open at the transfer.
+//
+// A failed mint is returned and told to nobody: a launch whose own identity it is stops on it and
+// tells the controller itself (specs.workerSpawnSpec), while a launch asking for the other App's
+// identity goes on without it (specs.roleIdentities) and an adoption waits for the next hello
+// (adoptIdentity), so a notice here would spend the key the launch's stop needs.
 func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
 	app, err := appauth.AppRoleFor(role, w.deployed)
 	if err != nil {
@@ -2557,7 +2562,6 @@ func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorde
 	served := w.repositories.serving(recorded)
 	lease, err := w.tokens.Token(ctx, app, served.Owner())
 	if err != nil {
-		appauth.TellStopped(ctx, err)
 		return runtime.GitIdentity{}, fmt.Errorf("mint the %s App lease for %s on %s: %w", app, role, served, err)
 	}
 	return lease.Identity, nil
