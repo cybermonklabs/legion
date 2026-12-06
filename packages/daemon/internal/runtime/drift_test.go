@@ -10,7 +10,7 @@ import (
 var (
 	drainingKinds = []DriftKind{
 		DriftImage, DriftResources, DriftVolumes, DriftMounts, DriftDisk, DriftSandbox, DriftRoleOverlays,
-		DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed, DriftRoles,
+		DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed, DriftRoles, DriftCredentialWait,
 	}
 	breakingKinds = []DriftKind{
 		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftEnrollment, DriftExchangeIdentity,
@@ -18,23 +18,17 @@ var (
 	}
 	// startWaitKinds are the kinds a start waits on, which open a round at once whether or not
 	// they break.
-	startWaitKinds = []DriftKind{DriftRoles}
+	startWaitKinds = []DriftKind{DriftRoles, DriftCredentialWait}
 )
 
 // Each kind of drift is declared once, as one a pod's roles keep working under (it drains) or one
 // they cannot (it breaks), with the reason beside it. The image, the resources, the volumes, the
 // mounts, the disk, the sandbox class, the role overlays, the leak check digest, a GitHub owner
-// the pod lacks, an exchange identity its roles are still served a credential under and the roles
-// a pod was built without (every role it was built with keeps working in it) drain; the account,
-// the two gh layouts from before contract 152, the enrollment, the exchange identity a launch into
-// the pod is refused for (R7 of #5285, spec v26), the session store, a recorded shape that cannot
-// be read, the floor and a repository the issue's record has left (R3 of #3712) break. The roles a
-// pod was built without are the one kind a start waits on (a role of the deployment defined since
-// cannot start in the pod, nor can a start on a task's own branch in a pod that lacks task-branch
-// adoption, whose reason is of this kind too), so they open a round at once
-// (DriftReasons.OpensRound) though they drain, and that round's read keeps a pod that holds work. A
-// kind no declaration names breaks, and no start waits on it, since nothing shows its roles can
-// keep working under it.
+// the pod lacks, an exchange identity still serving credentials, missing slots or roles and
+// task-branch adoption, and launchers named by DriftCredentialWait drain. The account, old gh
+// layouts, enrollment, refused exchange identity, session store, unreadable shape, floor and
+// changed repository break. DriftRoles and DriftCredentialWait open a round for waiting starts
+// although they drain; an undeclared kind breaks and no start waits on it.
 func TestTheDriftKindDeclarations(t *testing.T) {
 	seen := map[DriftKind]bool{}
 	for _, d := range DriftDeclarations() {

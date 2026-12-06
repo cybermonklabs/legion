@@ -66,7 +66,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAMissingPullRequestIsOfTheCompletingTask", "TestAHeldTaskIsNotToldItsPullRequestIsMissing"}},
 	{file: "internal/daemon/outbox.go", fn: "outbox.pausedCancel"}: {calls: 1, tests: []string{
 		"TestPausedCancelReadsEachTasksStepsAgent"}},
-	{file: "internal/daemon/outbox.go", fn: "outbox.startPhaseRow"}: {calls: 1, tests: []string{
+	{file: "internal/daemon/outbox.go", fn: "startRowOf"}: {calls: 1, tests: []string{
 		"TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry", "TestANewsOnlyStartIsWeighedAgainstTheEntryOfItsOwnStep"}},
 	// Whether the suspended claim's issue has a running step that takes work, before the pause stop
 	// asks whether that claim works one and gets a backstop (getsBackstop, workedStep).
@@ -147,10 +147,13 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/catch_up.go", fn: "readyStepOf"}: {calls: 1, tests: []string{
 		"TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep", "TestAReadyWorkersResumeStartNamesTheClaimThatWorksTheStep",
 		"TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim"}},
-	// The worker, the scope and the row of each open step, which the repairs over phase workers
-	// read: admission's selection, the boot's resume and the silence repairs.
+	// The worker, scope and row of each open step, read by admission, the boot's resume, silence
+	// repairs and refused-launch recovery. Count the one OpenStepsOf read inside this declaration,
+	// not the number of callers that use it.
 	{file: "internal/workflow/engine.go", fn: "OpenStepWorkers"}: {calls: 1, tests: []string{
-		"TestEachRepairStartsTheStepOfItsOwnClaimAndRow", "TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow"}},
+		"TestEachRepairStartsTheStepOfItsOwnClaimAndRow", "TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow",
+		"TestALaunchItsPodRefusedQueuesAStartWhereNoQueuedStartBringsTheClaimBack",
+		"TestARefusedLaunchOfTheRolesWorkerIsSentTheOwedEntryWhateverClaimItsRowNames"}},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
 	// The task a start of a phase worker that names no plan task is of: the running step of its
 	// claim's agent, whose round a reviewer's start names (ReviewerTask).

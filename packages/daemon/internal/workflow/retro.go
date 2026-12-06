@@ -73,12 +73,11 @@ func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) s
 	return fmt.Sprintf("%s:retros-ended:%s", LingerEventID(root, generation), ended.UTC().Format(time.RFC3339Nano))
 }
 
-// retroAgentRole is the role whose agent does issue's retro after its close: the one place that
-// chooses it, so the close, the start and the claim the close keeps all name the same agent. It is
-// the role that works the retro phase (phase.RoleFor), the implementer, whose row the retro's entry
-// raises; the claim that row names is retroAgent's, the owner's where the task that merges has no
-// implementation step.
-func (e *Engine) retroAgentRole(issue record.Issue) claim.Role {
+// RetroAgentRole is the role whose agent does an issue's retro after its close. Every start
+// of that agent gives its claim this role, including a cancelled release's resume. It is the
+// role whose phases row the retro's entry raises; retroAgent resolves the claim, which is the
+// owner's where the task that merges has no implementation step.
+func RetroAgentRole() claim.Role {
 	return phase.RoleFor(phase.Retro)
 }
 
@@ -92,7 +91,7 @@ func (e *Engine) retroAgentRole(issue record.Issue) claim.Role {
 // of an earlier run reads only that run's plan through stepRunsOn. A run with no plan rows keeps
 // the retro role's recorded worker.
 func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, rs TaskScope) (claim.Role, claim.Token, error) {
-	role := e.retroAgentRole(issue)
+	role := RetroAgentRole()
 	retro := record.TaskPlace{Kind: record.PlaceRetro}
 	rs.walk = retroWalk(rs.walk)
 	if rs.issue.Generation != issue.Generation {

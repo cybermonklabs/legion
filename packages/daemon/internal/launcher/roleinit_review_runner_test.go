@@ -206,7 +206,7 @@ func TestReviewRunnerHelper(t *testing.T) {
 	}
 	told := map[string]string{
 		"PATH": plan.Bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LEGION_WORKSPACE": plan.Workspace,
-		"LEGION_ISSUE": plan.Issue, "LEGION_DEFAULT_BRANCH": "main", reviewProbeEnv: plan.Record,
+		"LEGION_ISSUE": plan.Issue, "LEGION_DEFAULT_BRANCH": "main", "LEGION_ROLE": string(claim.RoleReviewer), reviewProbeEnv: plan.Record,
 	}
 	if plan.TempDir != "" {
 		told["TMPDIR"] = plan.TempDir
@@ -219,7 +219,7 @@ func TestReviewRunnerHelper(t *testing.T) {
 		}
 	}
 	_ = os.Unsetenv(workspace.ReviewHeadEnv)
-	err := roleWorkspace(context.Background(), RoleInitConfig{Role: string(claim.RoleReviewer)})
+	err := roleWorkspace(context.Background())
 	fmt.Println("helper role-init:", err)
 	if plan.Plain != "" {
 		if err := os.Setenv(reviewProbeEnv, plan.Plain); err != nil {

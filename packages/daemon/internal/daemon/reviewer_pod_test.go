@@ -116,7 +116,7 @@ func TestAReviewerStartInAPodBelowTheFloorReplacesThePodFirst(t *testing.T) {
 			}
 			replaced := rig.awaitReplacement(1, "through the reviewer whose start waits on it")
 			if got := replaced[0].Pod; got.Claim != token || got.Locator == nil ||
-				!reflect.DeepEqual(*got.Locator, awaitedLocator(token, podUpdatePod, generation)) {
+				!reflect.DeepEqual(*got.Locator, awaitedLocator(token, podUpdateIssue, podUpdatePod, generation)) {
 				t.Fatalf("ReplacePod was asked %+v, want the refused reviewer's own locator in pod %s", got, podUpdatePod)
 			}
 			rig.awaitClaim(tc.role, "the round's end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
