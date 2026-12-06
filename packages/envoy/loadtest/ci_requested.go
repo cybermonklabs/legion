@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 const crMeasuredDuration = 2 * time.Hour
@@ -482,8 +484,16 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	if err != nil {
 		return err
 	}
+	listener := &listenerclient.Client{URL: crURL(p.Listener), Token: apiToken, HTTP: &http.Client{Timeout: 10 * time.Second}}
 	if err := crEventually(ctx, time.Minute, func(ctx context.Context) error {
-		return crHTTPReady(ctx, crURL(p.Listener)+"/v1/sessions", apiToken, false)
+		status, _, err := listener.Sessions(ctx)
+		if err != nil {
+			return err
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("listener %s%s: HTTP %d", listener.URL, listenerclient.SessionsRoute, status)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
