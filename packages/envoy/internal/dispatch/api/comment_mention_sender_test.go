@@ -30,7 +30,7 @@ func newMentionSenderOnStandIn(t *testing.T) (*mentionSender, *mentionSendStandI
 	t.Helper()
 	stand := &mentionSendStandIn{started: make(chan struct{}), finish: make(chan struct{})}
 	stand.letGo = sync.OnceFunc(func() { close(stand.finish) })
-	sender := newMentionSender(t.Context(), time.Hour, stand.send,
+	sender := newMentionSender(t.Context(), nil, time.Hour, stand.send,
 		func(context.Context, []mentionClaim) ([]mentionClaim, error) { return nil, nil },
 		rereadNone, stand.release)
 	t.Cleanup(func() {
