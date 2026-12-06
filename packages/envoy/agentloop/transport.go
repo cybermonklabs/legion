@@ -77,10 +77,10 @@ type modelTransport struct {
 	// never nil: newModelTransport puts slog.Default() in place of a nil one.
 	log *slog.Logger
 	// clock is what the retry's pause runs on and what the wait a response names is read
-	// against: the run's Request.Clock, and the wall clock for a decision.
+	// against: the run's Request.Clock, or the decision's DecideRequest.clock.
 	clock Clock
-	// end is the run's end on clock, which the retry's pause must come before (waitable), and
-	// zero for a decision, whose context reports its own deadline.
+	// end is the end of the run or the decision on clock, which the retry's pause must come
+	// before (waitable), and zero where a caller sets none, whose context reports its deadline.
 	end time.Time
 	// onWait is the run's Request.OnWait, which the retry's pause tells of a wait on a 429
 	// (pause), and nil for a run with none and for a decision.
@@ -142,13 +142,13 @@ func (t *modelTransport) contentFilterWords() string {
 }
 
 // newModelTransport is the transport one Run or one Decide makes its model calls through, over
-// the default transport, for the endpoint whose protocol, token, query parameters and base URL it
-// carries, the run's Final, which a decision has none of, and log, the run's Request.Log, which
-// takes inFinalOrder's warning and which a decision passes as nil: with no schema, inFinalOrder
-// never warns for it. rateLimited logs a 429 on the default logger, whatever log is. A nil log is
-// slog.Default(), resolved here once for both callers. c is the clock the run's waits run on and
-// end the run's end on it; a decision passes the wall clock and no end, since the context it
-// calls on reports its deadline. Run and Decide set the deployment a 429 is logged with
+// the default transport, which Run and Decide replace with the request's base where it names one,
+// for the endpoint whose protocol, token, query parameters and base URL it carries, the run's
+// Final, which a decision has none of, and log, the run's Request.Log, which takes inFinalOrder's
+// warning and which a decision passes as nil: with no schema, inFinalOrder never warns for it.
+// rateLimited logs a 429 on the default logger, whatever log is. A nil log is slog.Default(),
+// resolved here once for both callers. c is the clock the waits of the run or the decision run on
+// and end its end on that clock. Run and Decide set the deployment a 429 is logged with
 // (deploymentOf).
 func newModelTransport(endpoint Endpoint, final json.RawMessage, log *slog.Logger, c Clock, end time.Time) *modelTransport {
 	return &modelTransport{

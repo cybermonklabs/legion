@@ -59,6 +59,9 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	c := cmp.Or[Clock](req.Clock, clock.Real())
 	end := c.Now().Add(req.Bounds.Time)
 	transport := newModelTransport(req.Model.Endpoint, req.Final, req.Log, c, end)
+	if req.base != nil {
+		transport.base = req.base
+	}
 	transport.deployment, transport.streamLimit = deploymentOf(req.Model), req.StreamLimit
 	model, options, err := languageModel(req, transport.client())
 	if err != nil {

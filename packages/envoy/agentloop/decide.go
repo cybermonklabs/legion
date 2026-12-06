@@ -2,6 +2,7 @@ package agentloop
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -60,6 +60,12 @@ type DecideRequest struct {
 	// request, with no loop to count and no stream to cut. Reaching it ends the call with
 	// FaultTime rather than an error.
 	Bounds Bounds
+
+	// clock is the clock the call's time bound and its retry's wait run on, as Request.Clock is
+	// a run's, and base the transport its request goes out through: clock.Real() and
+	// http.DefaultTransport where nil, as every caller outside this package leaves them.
+	clock Clock
+	base  http.RoundTripper
 }
 
 // Decision is one answer, decoded straight from the response's answer object, so its fields are
@@ -146,7 +152,18 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 	if err != nil {
 		return DecideResult{}, fmt.Errorf("agentloop: the request's state and questions: %w", err)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, req.Bounds.Time)
+	// A decision carries no schema, so inFinalOrder never warns for it, and it is given no
+	// logger; rateLimited logs a 429 on the default logger, as it does for a run. Its time bound
+	// and its retry's wait run on one clock, and the retry reads the call's end on it, as a run's
+	// does (Run), since a context a clock other than the wall clock made need not report its
+	// deadline.
+	c := cmp.Or[Clock](req.clock, clock.Real())
+	transport := newModelTransport(req.Model.Endpoint, nil, nil, c, c.Now().Add(req.Bounds.Time))
+	if req.base != nil {
+		transport.base = req.base
+	}
+	transport.deployment = deploymentOf(req.Model)
+	callCtx, cancel := c.WithTimeout(ctx, req.Bounds.Time)
 	defer cancel()
 	url := strings.TrimSuffix(req.Model.Endpoint.BaseURL, "/") + decidePath
 	post, err := http.NewRequestWithContext(callCtx, http.MethodPost, url, bytes.NewReader(body))
@@ -154,11 +171,6 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 		return DecideResult{}, fmt.Errorf("agentloop: the %s endpoint: %w", SystemOne, shownFailure(req.Model.Endpoint.BaseURL, err))
 	}
 	post.Header.Set("Content-Type", "application/json")
-	// A decision carries no schema, so inFinalOrder never warns for it, and it is given no
-	// logger; rateLimited logs a 429 on the default logger, as it does for a run. Its retry runs
-	// on the wall clock, and its call's context reports the deadline the retry reads.
-	transport := newModelTransport(req.Model.Endpoint, nil, nil, clock.Real(), time.Time{})
-	transport.deployment = deploymentOf(req.Model)
 
 	resp, err := transport.client().Do(post)
 	var raw []byte

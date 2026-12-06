@@ -70,21 +70,24 @@
 //
 // Both of the SDK's retry layers are off, and this package retries once itself: on a transport
 // error or an outage status (a 408, a 429, a 5xx), decided from the response status before any of
-// the body is read, and
-// only while Bounds.Time is left. A stream that breaks after its first byte is FaultProviderError
-// and is never retried, so a caller's OnText never sees the same text twice. A FaultProviderError
-// whose last call was answered with an error status carries that status in Result.Status, read
-// by the transport off the response, so a caller can tell a request the provider refuses outright
-// (a 400) from one it failed to serve. Where that status is an outage whose response named a wait
-// the run did not wait out - one longer than the run had time for, or one named on the retry's
-// refusal - Result.RetryAfter carries the wait, so a caller that makes the call again waits it
-// first. Each 429 is logged at WARN as the transport reads it, "agentloop: the model service
-// answered 429, its rate limit", once for each attempt, with the deployment the request names,
-// the attempt, the wait before the retry and whether the call is made again, so every caller's
-// 429, the command bar agent's and the server's short answers' alike, is logged in this one
-// place. A 429 the run waits out itself is told to Request.OnWait twice: with the moment the wait
-// ends as it begins, and with the zero time once it ended, before the retry, so a caller can say
-// that the call waits for the model service, and until when.
+// the body is read, and only while Bounds.Time is left. The wait before the retry runs on the
+// clock its Bounds.Time runs on: a run's Request.Clock, the wall clock where it is nil, and the
+// wall clock for a decision from any caller outside this package. The retry is made only where
+// both the end on that clock and any deadline of the caller's own context leave more than the
+// wait. A stream that breaks after its first byte is FaultProviderError and is never retried, so
+// a caller's OnText never sees the same text twice. A FaultProviderError whose last call was
+// answered with an error status carries that status in Result.Status, read by the transport off
+// the response, so a caller can tell a request the provider refuses outright (a 400) from one it
+// failed to serve. Where that status is an outage whose response named a wait the run did not
+// wait out - one longer than the run had time for, or one named on the retry's refusal -
+// Result.RetryAfter carries the wait, so a caller that makes the call again waits it first. Each
+// 429 is logged at WARN as the transport reads it, "agentloop: the model service answered 429,
+// its rate limit", once for each attempt, with the deployment the request names, the attempt, the
+// wait before the retry and whether the call is made again, so every caller's 429, the command
+// bar agent's and the server's short answers' alike, is logged in this one place. A 429 the run
+// waits out itself is told to Request.OnWait twice: with the moment the wait ends as it begins,
+// and with the zero time once it ended, before the retry, so a caller can say that the call waits
+// for the model service, and until when.
 //
 // # The provider's own chunks
 //

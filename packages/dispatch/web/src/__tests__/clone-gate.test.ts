@@ -1,21 +1,23 @@
 /**
  * The scan and the marks of the clone gate (packages/dispatch/web/scripts/clone-gate.ts, its
- * parts (1) and (2)), and the base its ratchet reads on a `workflow_dispatch` run (part (3)). The
- * scan finds a copy in each file it lists, whatever ignore file, git attribute or jscpd
- * configuration sits beside it, and fails by name on a listed file it cannot read. A copy kept on
- * purpose passes only between a start mark that says why on its own line (up to the first end of
- * a block comment, a `*` followed by a `/`, or to the end of the line) and an end mark, and the
- * gate reads marks only in the files its scan reads, so a test file, which the scan leaves out,
- * holds no mark the gate reads.
+ * parts (1) and (2)), and the base its ratchet reads on a `workflow_dispatch` run and on a merge
+ * group (part (3)). The scan finds a copy in each file it lists, whatever ignore file, git
+ * attribute or jscpd configuration sits beside it, and fails by name on a listed file it cannot
+ * read. A copy kept on purpose passes only between a start mark that says why on its own line (up
+ * to the first end of a block comment, a `*` followed by a `/`, or to the end of the line) and an
+ * end mark, and the gate reads marks only in the files its scan reads, so a test file, which the
+ * scan leaves out, holds no mark the gate reads.
  *
  * Each row runs the gate's own script, copied into a git repository of the row's own laid out as
  * packages/dispatch and packages/proof-editor are, which starts with a baseline that holds no
- * clone. Every row but the `workflow_dispatch` one takes the head commit as the ratchet's base, so
- * only the scan and the marks decide it; that row commits a baseline that grew and reads its base
- * from the event.
+ * clone. Every row but the `workflow_dispatch` and merge-group ones takes the head commit as the
+ * ratchet's base, so only the scan and the marks decide it; those rows commit a baseline that grew
+ * and read their base from the event, the merge-group row through
+ * .github/scripts/edited-migrations-base.sh and the fetch it runs, copied into its repository
+ * beside the gate.
  */
 import { expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { hostTool } from "@legion/test-fixtures/host-tools";
@@ -24,6 +26,8 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 
 const PACKAGE_DIR = resolve(import.meta.dir, "..", "..", "..");
 const GATE = join(PACKAGE_DIR, "web", "scripts", "clone-gate.ts");
+/** The repository's own .github/scripts, whose base script the merge-group row copies. */
+const SCRIPTS = resolve(PACKAGE_DIR, "..", "..", ".github", "scripts");
 const START = "jscpd:ignore-start";
 const END = "jscpd:ignore-end";
 
@@ -379,4 +383,41 @@ test("a workflow_dispatch that names migration-base compares the push with that 
   expect(itself.out).toContain("is its own base");
   expect(itself.out).not.toContain("is new");
   expect(itself.code).toBe(0);
+});
+
+// The queue builds the second group on the head of the first, E1, which the second group's
+// payload names as its base_sha. Compared with E1, the second group's own entry grows nothing and
+// passes; the queue could then land E1's grown baseline on the second group's pass.
+test("a merge group behind another holds the ratchet to main's commit under it, not to the head of the group ahead", () => {
+  if (GIT === null) throw new Error("this host has no git");
+  const repo = repository();
+  const root = resolve(repo.dispatch, "..", "..");
+  for (const script of ["edited-migrations-base.sh", "fetch-depth-if-shallow.sh"]) {
+    const into = join(root, ".github", "scripts", script);
+    mkdirSync(dirname(into), { recursive: true });
+    copyFileSync(join(SCRIPTS, script), into);
+    chmodSync(into, 0o755);
+  }
+  commit(repo, "the base script");
+  run(root, repo.env, [GIT, "branch", "-M", "main"]);
+  const main = run(root, repo.env, [GIT, "rev-parse", "HEAD"]).trim();
+  run(root, repo.env, [GIT, "checkout", "-q", "-b", "gh-readonly-queue/main/pr-2-ahead"]);
+  writeFileSync(
+    join(repo.dispatch, "web/scripts/jscpd-baseline.json"),
+    `${JSON.stringify({ version: 1, fingerprints: { ffffffffffffffff: 1 } }, null, 2)}\n`
+  );
+  commit(repo, "the first entry, which grows the baseline");
+  const ahead = run(root, repo.env, [GIT, "rev-parse", "HEAD"]).trim();
+  writeFileSync(join(repo.dispatch, "web", "src", "second.ts"), "export const second = 2;\n");
+  commit(repo, "the second entry, which grows nothing");
+  // origin is the repository itself, whose main is still at the commit under both entries.
+  run(root, repo.env, [GIT, "remote", "add", "origin", root]);
+  const payload = join(scratch("events"), "group.json");
+  writeFileSync(payload, JSON.stringify({ merge_group: { base_sha: ahead } }));
+  const behind = gate(repo, { GITHUB_EVENT_NAME: "merge_group", GITHUB_EVENT_PATH: payload });
+  expect(behind.out).toContain(`edited-migrations base: ${main}, the merge base of HEAD`);
+  expect(behind.out).toContain(`base ${main.slice(0, 12)} holds`);
+  expect(behind.out).toContain("fingerprint ffffffffffffffff is new");
+  expect(behind.out).not.toContain(`base ${ahead.slice(0, 12)} holds`);
+  expect(behind.code).toBe(1);
 });
