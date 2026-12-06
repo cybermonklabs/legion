@@ -385,12 +385,11 @@ alone, as information.
 against stand-ins of every tool the steps after it start.
 
 The paged work table starts its first page and one whole read together. It draws the first page
-as soon as it answers, and swaps to the whole list when the whole read answers. Until then no
-filter, sort, queue place or Start next applies: no row draws Start next, and the selection bar's
-Start next waits and says so, so an action cannot choose a predecessor from part of Legion's
-queue, and the Queue column draws no place counted over part of it. Once the whole list is in,
-nothing reads the first page again: a refresh, `listAll` and Start next use the whole read. The
-hold adds no request to an ordinary load or to an action on a table whose whole read is in.
+as soon as it answers, and swaps to the whole list when the whole read answers; what waits for the
+whole read is written once, on `AllInContext` (`web/src/features/project/issues-table-columns.tsx`).
+Once the whole list is in, nothing reads the first page again: a refresh, `listAll` and Start next
+use the whole read. The wait adds no request to an ordinary load or to an action on a table whose
+whole read is in.
 
 `e2e/acceptance/priority-page-production.sh` is the driver of the check `c-paged-page-production`:
 it measures in production the server's time for the read the priority page draws its first rows

@@ -18,6 +18,11 @@
  *    within 30 s, every read sent;
  *  - `firstRowMs`: the time from navigation to the first row shown, by this process's clock.
  *
+ *  It reads a load, and closes its context, only once every read in `sent` has settled: its
+ *  response and its body in, or the read failed. A read still out when the context closes is one
+ *  the browser cut, which the server logs as closed by its client (499) in place of its own
+ *  status, and the script fails a load on any read that did not answer 200 (`load_reads`).
+ *
  *  One more context (`priority-page-lab/whole`) opens the page as it opens, on the open issues,
  *  waits until the table says every issue is in, sets the Assignee filter to
  *  `PRIORITY_PAGE_LAB_ASSIGNEE` and records whether it shows `PRIORITY_PAGE_LAB_ASSIGNED`, the last
@@ -37,7 +42,11 @@
  *  let through, and once every issue is in it records the rows drawn again (`after`). A table that
  *  sorts or filters the rows in so far draws a part of the result as
  *  the whole; this one draws no row and says it waits. It writes all of that as JSON to
- *  `PRIORITY_PAGE_LAB_OUT`; the script prints the check's lines from it. */
+ *  `PRIORITY_PAGE_LAB_OUT`; the script prints the check's lines from it.
+ *
+ *  @stack real its claim is the time the real server takes to answer the priority's first page
+ *  and its whole read over R1's corpus, which the script's harness serves, and the script finds
+ *  each read's `elapsed_ms` in that server's access log by its user agent */
 import { writeFileSync } from "node:fs";
 import { expect, type Page, type Request, test } from "@playwright/test";
 
@@ -73,15 +82,7 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     await signIn(context, "alice");
     const page = await context.newPage();
     const sent: Request[] = [];
-    const answers = new Map<Request, Promise<string[]>>();
     await recordFirstRowReads(page, priority, sent);
-    page.on("response", (response) => {
-      if (!isIssueList(response.url())) return;
-      answers.set(
-        response.request(),
-        response.json().then(keysOf, () => [])
-      );
-    });
     const start = Date.now();
     await page.goto(`/priorities/${priority}`);
     let firstRowMs: number | null = null;
@@ -94,10 +95,12 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     const shown = new Set(firstRowMs === null ? [] : await drawnKeys(page));
     // The first rows come from the read whose answer the page had first among those whose rows
     // hold them: the first page, unless the whole read answered before it. Each answer's end is
-    // its request's start plus its response's end, both by the browser's own clock.
+    // its request's start plus its response's end, both by the browser's own clock. The loop
+    // waits for each read the page sent to settle, so none is still out when the context closes.
     const holding: { index: number; end: number }[] = [];
     for (const [index, request] of sent.entries()) {
-      const keys = (await answers.get(request)) ?? [];
+      const response = await request.response();
+      const keys = response === null ? [] : await response.json().then(keysOf, () => []);
       if (firstRowMs !== null && !keys.some((key) => shown.has(key))) continue;
       const { startTime, responseEnd } = request.timing();
       holding.push({

@@ -7,11 +7,11 @@
 # information. The 75 ms lab bound stands for production's 200 ms: production's server answers
 # these reads slower than the lab's by a factor measured on the same statements.
 #
-# Run from packages/dispatch, where Postgres, Go, Bun and Playwright's Chromium are installed: a
-# build Job, as the issue's other lab checks run. DISPATCH_TEST_DATABASE_URL names a loopback
-# Postgres server on which this run makes a database of its own and drops it at its end. NODE_NAME,
-# which the build Job sets to its node's name (the downward API's spec.nodeName), names the node in
-# the listAll timing line; unset, the line names it `unnamed`.
+# Run from packages/dispatch, where Postgres, Go, Bun and Playwright's Chromium are installed: it
+# runs in a build Job. DISPATCH_TEST_DATABASE_URL names a loopback Postgres server on which this
+# run makes a database of its own and drops it at its end. NODE_NAME, which the build Job sets to
+# its node's name (the downward API's spec.nodeName), names the node in the listAll timing line;
+# unset, the line names it `unnamed`.
 #
 # The form in which the checkout's web app reads the in-flight fault list is an input of the run,
 # read before the seed; listAll is the whole read in both forms. By default the list draws a first
@@ -59,15 +59,15 @@
 #     (and, where a read of a load answered other than 200, `the first rows: reads answered other
 #      than 200 (...)`, which fails the run)
 #   navigation to the first row: p90 N ms over M loads
-#   paged: every load sends a first-page read with a limit of at most 200
+#   paged: every load sent a first-page read with a limit of at most 200 that answered 200
 #     (or `paged: N of 20 loads sent no first-page read with a limit of at most 200 that answered
 #      200`)
 #   whole result: the assignee filter shows the issue on the last page   (or `does not show`)
 #   whole result: the key sort shows the highest key first               (or `does not show`)
-#   while pages load: the filter and the sort show no partial result, then the whole result
-#            (or `while pages load: a filter or a sort shows a partial result (...)`, or `... does
-#            not show the whole result once the whole read is in (...)`, or `... not measured; held
-#            no whole read and an earlier check failed`)
+#   while the whole read is held: the filter and the sort show no partial result, then the whole result
+#            (or `while the whole read is held: a filter or a sort shows a partial result (...)`,
+#            or `... does not show the whole result once the whole read is in (...)`, or `... not
+#            measured; held no whole read and an earlier check failed`)
 #   the in-flight fault list: p90 N ms over M reads, at most 75 ms       (or `, over 75 ms`)
 #   the parked fault list: p90 N ms over M reads, at most 75 ms          (or `, over 75 ms`)
 #   listAll: the table actions send only the whole read timed here
@@ -370,7 +370,7 @@ fi
 
 # The shared verdict also requires real intercepted requests in paged mode. A prior functional
 # failure keeps exit 1, so a bad first-page limit is not replaced by a secondary harness error.
-held_pages_line "$work/browser.json" "$reads_whole" "$highest" "$assigned" "$failed"
+held_whole_read_line "$work/browser.json" "$reads_whole" "$highest" "$assigned" "$failed"
 
 # The reads outside the page's first rows. A listing read in pages counts both its requests.
 for form in in-flight parked listall; do

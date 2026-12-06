@@ -1,10 +1,10 @@
 /** What `e2e/acceptance/priority-page-lab.sh`, the driver of the check c-paged-page, decides before
- *  it seeds anything: the form in which the checkout's web app reads the in-flight fault list and
- *  `listAll`, which the script's fourth step sends them in. By default the checkout must export
- *  `ISSUE_PAGE_ROWS` from `web/src/api/issue-pages.ts`, and a checkout that does not cannot be
- *  measured, whatever made its import fail; `READS_WHOLE=1`, which only the check's control at the
- *  merge base sets, names the whole form, and a checkout that exports the count cannot be measured
- *  under it.
+ *  it seeds anything: the form in which the checkout's web app reads the in-flight fault list,
+ *  which the script's fourth step sends it in (`listAll` is the whole read in both forms). By
+ *  default the checkout must export `ISSUE_PAGE_ROWS` from `web/src/api/issue-pages.ts`, and a
+ *  checkout that does not cannot be measured, whatever made its import fail; `READS_WHOLE=1`,
+ *  which only the check's control at the merge base sets, names the whole form, and a checkout
+ *  that exports the count cannot be measured under it.
  *
  *  Every row runs the script from a checkout of its own, which holds what the script reads before
  *  its seed: `package.json`, `e2e/`, `../envoy/` and the row's `web/src/api/issue-pages.ts`, or none.
@@ -34,7 +34,7 @@ const directories = temporaryDirectories("priority-page-lab");
 /** The tools the script requires that a row stands in for: each records its arguments and fails. */
 const standIns = ["bunx", "curl", "go", "psql"] as const;
 
-/** The module of a checkout whose web app asks for pages of 200 rows. */
+/** The module of a checkout whose web app draws a first page of 200 rows beside its whole read. */
 const paging = "export const ISSUE_PAGE_ROWS = 200;\n";
 
 /** What one run printed, and the arguments of each call of each stand-in, a line each. */
@@ -199,7 +199,8 @@ test(
   rowLimit("short")
 );
 
-/** Exercise the driver's real held-page verdict step without its database/server setup. */
+/** Exercise the driver's real verdict on the table while the whole read is held
+ *  (`held_whole_read_line`), without its database/server setup. */
 async function heldCase(whole: number, failed: number): Promise<Printed> {
   const dir = directories();
   const file = join(dir, "browser.json");
@@ -217,8 +218,8 @@ async function heldCase(whole: number, failed: number): Promise<Printed> {
       argv: [
         "bash",
         "-c",
-        'source "$1"; held_pages_line "$2" "$3" CORE-9 CORE-5 "$4"; exit "$failed"',
-        "held-pages",
+        'source "$1"; held_whole_read_line "$2" "$3" CORE-9 CORE-5 "$4"; exit "$failed"',
+        "held-whole-read",
         join(dispatchPackage, "e2e/acceptance/lib.sh"),
         file,
         String(whole),
@@ -231,7 +232,7 @@ async function heldCase(whole: number, failed: number): Promise<Printed> {
 }
 
 test(
-  "a paged held-pages case with zero held requests cannot measure",
+  "a paged load that held no whole read cannot measure",
   async () => {
     const looked = await heldCase(0, 0);
     expect(looked.code, said(looked)).toBe(2);
@@ -302,7 +303,7 @@ test(
       "no /api/v1/issues?advances=priority-01&limit=500&offset=0",
       "no /api/v1/issues?advances=priority-01&limit=200&offset=200",
       "no /api/v1/issues?advances=priority-01&limit=0&offset=0",
-      "paged: every load sends a first-page read with a limit of at most 200",
+      "paged: every load sent a first-page read with a limit of at most 200 that answered 200",
       "paged: 20 of 20 loads sent no first-page read with a limit of at most 200 that answered 200",
     ]);
   },
@@ -335,6 +336,40 @@ test(
       "first=0 lines=503 12 200 40",
       `read 0 503 ${first}`,
       "first=1 refused=0",
+    ]);
+  },
+  rowLimit("short")
+);
+
+// A read the browser cut before the server answered it is logged as closed by its client, 499
+// (`StatusClientClosed`): it answered other than 200, so `load_reads` names it as it names any
+// refused read, a cut first page is no first page, and the driver fails the run on it. The
+// browser run waits for each read of a load to settle before it closes the load, so a correct page
+// logs no 499 line; no rule here forgives one.
+test(
+  "a read logged 499, closed by its client, is a read that did not answer 200: it is named, and a cut first page is no first page",
+  async () => {
+    const first = "/api/v1/issues?advances=priority-01&open=true&limit=200&offset=0";
+    const whole = "/api/v1/issues?advances=priority-01&open=true";
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a bash array expansion, not a template's
+    const named = 'load_reads 1; echo "first=$load_first"; printf "%s\\n" "${load_refused[@]}"';
+    const looked = await libCase(
+      [
+        'agent_prefix=priority-page-lab; jq -n --arg a "$1" --arg b "$2" "{sent: [\\$a, \\$b]}" >"$work/load.json"',
+        'printf "priority-page-lab/1/0 200 12\\npriority-page-lab/1/1 499 40\\n" >"$work/reads"',
+        named,
+        'printf "priority-page-lab/1/0 499 12\\npriority-page-lab/1/1 200 40\\n" >"$work/reads"',
+        named,
+      ].join("; "),
+      first,
+      whole
+    );
+    expect(looked.code, said(looked)).toBe(0);
+    expect(looked.lines).toEqual([
+      "first=1",
+      `read 1 499 ${whole}`,
+      "first=0",
+      `read 0 499 ${first}`,
     ]);
   },
   rowLimit("short")

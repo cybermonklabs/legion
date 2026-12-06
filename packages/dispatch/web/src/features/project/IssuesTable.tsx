@@ -292,14 +292,10 @@ export function IssuesTable({
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
   const loaded = !loading && !failed;
   // A listing read in pages draws its first page as soon as it is in, in the server's order,
-  // while its whole read is out (`useListingRead`), as long as the view asks for nothing its read
-  // does not answer (`viewAnsweredByRead`). A view that sorts, filters, searches, groups, narrows
-  // the rows any other way or shows a page past the rows in waits for the whole read and draws no
-  // row until then: it would otherwise answer over part of the listing. Every sort and filter of
-  // the table says it waits while the whole read is out (`ISSUE_ROWS_WAIT`), and the notice under
-  // the toolbar says how much is in. Nothing that counts the rows - the status bar, the pager,
-  // Select all N matching - counts them until the whole read is in, nor after it failed: it
-  // would count part of the listing as the whole.
+  // while its whole read is out (`useListingRead`). What waits for that read is `AllInContext`'s
+  // rule, which `loadingRest` and `waitingForRows` carry here: a view its read does not answer yet
+  // (`viewAnsweredByRead`) draws no row. Nothing counts the rows after the whole read failed
+  // either: it would count part of the listing as the whole.
   const loadingRest = paged && loaded && !issues.allIn;
   const rowsIn = issues.data?.length ?? 0;
   const waitingForRows =

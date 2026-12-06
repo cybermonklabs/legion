@@ -18,7 +18,12 @@ import { useKeymapScope } from "../shell/keymap";
 import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
 import { PriorityMargin } from "./PriorityMargin";
-import { buildPriorityItems, ownerOf, type PriorityItem } from "./priorities-model";
+import {
+  buildPriorityItems,
+  ownerOf,
+  type PriorityItem,
+  usePriorityTitles,
+} from "./priorities-model";
 import { PRIORITIES_PATH } from "./priority-routes";
 import { textWriteLabel, usePriorityWrites } from "./priority-writes";
 
@@ -118,11 +123,8 @@ function PriorityView({ id }: { id: string }): ReactNode {
     return grouped;
   }, [workRows]);
   // Each priority's title by its id, which the work table's Advances column names every priority
-  // a row advances by. Built once a read, so the table's columns are not rebuilt every render.
-  const titles = useMemo(
-    () => new Map((priorities.data?.priorities ?? []).map((row) => [row.id, row.title])),
-    [priorities.data]
-  );
+  // a row advances by.
+  const titles = usePriorityTitles(priorities.data?.priorities);
   // The priority and every owner the priorities name, which the owner's field offers, built once
   // a read too: the work's first page and its whole read each draw this view again as they land,
   // and the priority as it is shown (`PriorityShown`) draws again only when what it is handed

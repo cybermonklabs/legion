@@ -594,7 +594,7 @@ first_page_read() {
 # shellcheck disable=SC2154 # most_rows is set by the check that sources this file
 paged_line() {
   if (($1 == 0)); then
-    printf 'paged: every load sends a first-page read with a limit of at most %d\n' "$most_rows"
+    printf 'paged: every load sent a first-page read with a limit of at most %d that answered 200\n' "$most_rows"
   else
     printf 'paged: %d of %d loads sent no first-page read with a limit of at most %d that answered 200\n' \
       "$1" "$2" "$most_rows"
@@ -629,7 +629,8 @@ load_reads() {
 }
 
 # read_issue_page_rows MODULE [FORM]: the shared page-size import for both checks. FORM=whole
-# allows a checkout with no export, but refuses one whose app still pages these reads.
+# allows a checkout with no export, but refuses one that exports the count, whose app draws a
+# first page beside the whole read.
 # Every failed paged import uses the same failure report.
 read_issue_page_rows() {
   local module="$1" form="${2:-paged}" valid=0
@@ -802,10 +803,11 @@ listall_line() {
   fi
 }
 
-# held_pages_line FILE WHOLE HIGHEST ASSIGNED FAILED: validate the lab browser's held-page
-# observations, print its verdict, and update failed. Kept here so the real driver step can be
-# exercised in a bounded subprocess without starting its database or server.
-held_pages_line() {
+# held_whole_read_line FILE WHOLE HIGHEST ASSIGNED FAILED: validate what the lab browser saw of the
+# table while it held each load's whole read, print its verdict, and update failed. Kept here so
+# the real driver step can be exercised in a bounded subprocess without starting its database or
+# server.
+held_whole_read_line() {
   local file="$1" whole_form="$2" highest="$3" assigned="$4" held_ok whole_ok
   failed="$5"
   jq -e '.waiting.sorted.held and .waiting.filtered.held' "$file" >/dev/null ||
@@ -816,7 +818,7 @@ held_pages_line() {
   if ((!whole_form)) && ! jq -e '.waiting | [.sorted, .filtered]
     | all((.heldRequests | type) == "number" and .heldRequests > 0)' "$file" >/dev/null; then
     if ((failed)); then
-      printf 'while pages load: not measured; held no whole read and an earlier check failed\n'
+      printf 'while the whole read is held: not measured; held no whole read and an earlier check failed\n'
       return 0
     fi
     cannot_measure "cannot measure: a paged load held no whole read"
@@ -828,14 +830,14 @@ held_pages_line() {
   whole_ok="$(jq -r --arg highest "$highest" --arg assigned "$assigned" '.waiting
     | .sorted.after[0] == $highest and .filtered.after == [$assigned]' "$file")"
   if [[ "$held_ok" != true ]]; then
-    printf 'while pages load: a filter or a sort shows a partial result (%s)\n' \
+    printf 'while the whole read is held: a filter or a sort shows a partial result (%s)\n' \
       "$(jq -r '.waiting | "the key sort drew \(.sorted.held | length) rows, first \(.sorted.held[0] // "none"), saying \(.sorted.says // "nothing"); the assignee filter with it drew \(.filtered.held | length), saying \(.filtered.says // "nothing")"' "$file")"
     failed=1
   elif [[ "$whole_ok" != true ]]; then
-    printf 'while pages load: a filter or a sort does not show the whole result once the whole read is in (%s)\n' \
+    printf 'while the whole read is held: a filter or a sort does not show the whole result once the whole read is in (%s)\n' \
       "$(jq -r --arg highest "$highest" '.waiting | "the key sort first \(.sorted.after[0] // "no row"), not \($highest); the assignee filter \(.filtered.after | if . == [] then "no row" else join(", ") end)"' "$file")"
     failed=1
   else
-    printf 'while pages load: the filter and the sort show no partial result, then the whole result\n'
+    printf 'while the whole read is held: the filter and the sort show no partial result, then the whole result\n'
   fi
 }

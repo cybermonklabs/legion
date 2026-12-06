@@ -32,9 +32,8 @@ import { columnFilterSpec, type Item } from "./issues-table-model";
  *  held while a table action is out (`busy`, `heldPress`) as a `StepButton` is, and for the same
  *  reason: from its own press until the list read again moves its issue up the queue and takes
  *  it away, so it keeps the focus while its write is out and its going is the press's doing. A
- *  row draws Start next only once every issue of the listing is in (`AllInContext`), and then
- *  only behind the head of Legion's whole queue: a queue counted over part of the listing would
- *  name the wrong head, and the rows would gain or lose the button when the rest arrives. */
+ *  row draws Start next only behind the head of Legion's queue, and waits for every issue of the
+ *  listing (`AllInContext`). */
 export function IssueRow({
   busy,
   index,

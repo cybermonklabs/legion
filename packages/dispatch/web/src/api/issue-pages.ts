@@ -2,8 +2,8 @@
  * How many issues the first page of the web app's paged issue reads asks for: the listings a
  * table reads in pages (`readsInPages`: the priority page's work and the priorities page's work
  * in flight under no priority, through `listingFirstPageQuery`), which draw that page while their
- * one whole read is out. 200 is the most rows a page of the paged lists holds, under this route's
- * own most of 250 (`MAX_ISSUE_PAGE_LIMIT`).
+ * one whole read is out. It asks for no more rows than the route answers a page with
+ * (`MAX_ISSUE_PAGE_LIMIT`).
  *
  * A module of its own, holding this alone and importing nothing, because of who else reads it,
  * each from the checkout it runs from: `e2e/acceptance/priority-page-lab.sh` sends the in-flight

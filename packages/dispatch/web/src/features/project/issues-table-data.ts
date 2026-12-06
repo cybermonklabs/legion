@@ -103,9 +103,9 @@ export interface ListingRead {
  * listing whole (`issueListingQuery`). A listing read in pages (`readsInPages`) also reads its
  * first page (`listingFirstPageQuery`), but only while the whole read has not answered: the table
  * draws the first page as soon as it answers, in the server's order (lifecycle status, then rank),
- * and swaps to the whole list when the whole read answers. Until then `allIn` is false, so no
- * filter, sort, queue place or Start next applies. Once the whole read holds the listing, nothing
- * reads the first page again: a refresh reads the whole read alone.
+ * and swaps to the whole list when the whole read answers. Until then `allIn` is false, and what
+ * waits for it is `AllInContext`'s rule. Once the whole read holds the listing, nothing reads the
+ * first page again: a refresh reads the whole read alone.
  *
  * The priority page's table and its links out of the scope both take this read of the work under
  * the priority, so the two share one set of requests. The priorities page's table of the work in

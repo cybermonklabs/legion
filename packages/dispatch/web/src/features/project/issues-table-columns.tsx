@@ -63,10 +63,20 @@ declare module "@tanstack/react-table" {
 }
 
 /** Whether every issue of the table's listing is in (`ListingRead.allIn`), which `IssuesTable`
- *  provides: the one channel its Queue cells, its rows' Start next and its selection bar read.
- *  Until it is, a queue place counted over part of Legion's queue would be wrong, so none is
- *  drawn and no row draws Start next. "Select all N matching" is drawn, and the bar's Start next
- *  can be pressed, only once every issue is in; until then Start next says it waits. */
+ *  provides: the one channel its Queue cells, its rows' Start next and its selection bar read,
+ *  and the one place the rule of what waits for it is written. A listing read in pages draws its
+ *  first page while its whole read is out, and until that read is in nothing answers over part of
+ *  the listing as if over all of it:
+ *  - a view that sorts, filters, searches, groups, narrows the rows any other way or shows a page
+ *    past the rows in draws no row, and every sort and filter says it waits (`IssuesTable`,
+ *    `ISSUE_ROWS_WAIT`);
+ *  - nothing counts the rows: the status bar, the pager, the filters' counts;
+ *  - no Queue cell draws a place and no row draws Start next: a queue counted over part of the
+ *    listing would name the wrong head, and the rows would gain or lose the button when the rest
+ *    arrives;
+ *  - the selection bar draws no "Select all N matching", which counts the rows the filters match,
+ *    and its Start next, which places issues in Legion's whole queue, says it waits and cannot be
+ *    pressed. */
 export const AllInContext = createContext(true);
 
 /** A row's place in Legion's queue, drawn once every issue is in (`AllInContext`). */
