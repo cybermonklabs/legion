@@ -1,5 +1,5 @@
 /**
- * The draft matrix, comment edit row (INFRA-1503).
+ * The draft matrix, comment edit row.
  *
  * Every composer host is held to one rule (`useKeptDrafts`): a move of the host's carries nothing:
  * the text stays with the address it was written for, and is there when the reader comes back to

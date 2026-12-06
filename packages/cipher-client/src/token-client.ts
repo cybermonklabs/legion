@@ -783,7 +783,11 @@ export class BrokerTokenClient {
    * would land with less than the window and be renewed at its half life ({@link renewalAt}),
    * with less of its subject left each time. A device login caps that ask
    * (`DeviceLoginIdentity.spend` says at what, and why).
-   * A refresh this ask brings on can end other processes' read tokens before they renew them.
+   *
+   * A refresh this ask brings on can end other processes' read tokens before they renew them:
+   * such a process's next Dispatch request is refused once with `401 BROKER_TOKEN_NOT_ACTIVE`
+   * and sent again on a fresh trade, by `DispatchClient`'s `#send`
+   * (packages/envoy-client/src/dispatch-http.ts).
    */
   async #trade(signal: AbortSignal | undefined): Promise<BrokerToken> {
     this.#gated();

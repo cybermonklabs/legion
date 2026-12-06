@@ -1,6 +1,6 @@
 /**
  * The draft matrix, issue page row: the docked composer and the phone thread composer as the
- * issue page draws them (INFRA-1503).
+ * issue page draws them.
  *
  * Every composer host is held to one rule (`useKeptDrafts`): a move of the host's carries nothing:
  * the text stays with the address it was written for, and is there when the reader comes back to

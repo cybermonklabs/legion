@@ -1,5 +1,5 @@
 /**
- * The draft matrix, docked composer row (INFRA-1503).
+ * The draft matrix, docked composer row.
  *
  * Every composer host is held to one rule (`useKeptDrafts`): the reader's own move with the
  * composer's own control takes the draft with it, and a move of the host's carries nothing: the
