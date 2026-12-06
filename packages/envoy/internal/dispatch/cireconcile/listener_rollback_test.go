@@ -85,9 +85,9 @@ func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingList
 	advance := h.clockAt(time.Now())
 	stale := head(990)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
-	suite := atHead(gitHubRepository, stale.sha, checkSuite(990, "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
+	suite := atHead(gitHubRepository, stale.sha, checkSuite(990, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z"))
 	h.post("check_suite", webhookFor("check_suite", suite, stale.number), "stale-mark-1")
-	listed := checkSuite(990, "completed", "success", otherApp, "2026-11-05T03:01:00Z")
+	listed := checkSuite(990, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")
 	listed["head_sha"] = stale.sha
 	listed["latest_check_runs_count"] = 0
 	h.github.setCheckRuns(gitHubRepository, stale.sha)

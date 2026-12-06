@@ -161,7 +161,7 @@ func (m *newsModel) endInherited(w newsModelWrite) {
 
 // truth is the version of the spec the model says rec's agent took of prompts in the run its issue
 // stands in: from the version the record started that run from (base), through every pair they
-// told, and, where closed says so, through every version since that changed only decision blocks,
+// told, and, where closed says so, through every version since that changed only ask blocks,
 // which a holder knows without being told. It is what the record is held never to pass with the
 // prompts its agent was told (closed), and to reach with the prompts whose credit stands (not
 // closed).
@@ -277,7 +277,7 @@ func (m *newsModel) check() {
 		}
 		m.settleFinals(row, lagging)
 		for _, rec := range row.records {
-			m.checkRecord(row, rec, stored, told[toldKey{row.issue, row.audience, rec.agent}], lagging)
+			m.checkRecord(row, rec, stored, told[record.ToldKey{Issue: row.issue, Audience: row.audience, Agent: rec.agent}], lagging)
 		}
 		ambiguous = lagging || ambiguous
 	}

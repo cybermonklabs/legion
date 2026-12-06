@@ -655,7 +655,7 @@ func TestTheRefusalNamesNoCureAForwardWrappedLifetimeAlreadyMeets(t *testing.T) 
 }
 
 // TestADevicePollReadsItsAnswerAsXOAuth2Does: devicePoll reads a token endpoint's answer as
-// x/oauth2 v0.37.0 reads it (internal/token.go:258-333). A 2xx whose JSON, form or text body holds
+// x/oauth2 v0.38.0 reads it (internal/token.go:258-333). A 2xx whose JSON, form or text body holds
 // an access_token and names no error is the token. Any other status, and a 2xx naming an error,
 // is the broker's answer, an *oauth2.RetrieveError with the error its body names. A 2xx whose body
 // does not parse or holds no access_token, and an answer cut off while it is read, is a plain

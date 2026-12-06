@@ -23,8 +23,6 @@ source "$script_dir/test-lib.sh"
 # ci_citations.py refuses wherever it stands under .github.
 colon=':'
 
-# fixture <name>: a tree that passes — the root and two workspaces on zod 4.3.6 (one of them as a
-# devDependency), and a workspace that declares no zod. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -70,7 +68,6 @@ run_check() {
   set -e
 }
 
-# set_zod <file> <version>: rewrites the one zod declaration in a fixture manifest.
 set_zod() {
   sed -i "s/\"zod\": \"[^\"]*\"/\"zod\": \"$2\"/" "$1"
 }

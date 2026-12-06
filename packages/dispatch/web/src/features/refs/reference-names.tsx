@@ -138,6 +138,9 @@ export interface PublishedReferences {
   readonly gone: ReadonlySet<string>;
   /** How the read names each target that has a name, by its reference. */
   readonly readings: ReadonlyMap<string, ReferenceNameReading>;
+  /** Each issue's status the read answered, by the issue's reference: what the mark beside a
+   *  reference to the issue draws. Empty where the read names no issue. */
+  readonly statuses: ReadonlyMap<string, string>;
   /** The references the read answered with no words to name them by - another issue's block it
    *  sent no reading of - which is no answer that the target has no name: a surface reads each
    *  one itself, as a link to it does (`RefLink`, R8). */
@@ -177,6 +180,7 @@ export interface KnownReferences {
    *  such text, and it names an ask, so an ask alone among the names has one, its question.
    *  Every other target reads by its name there too. */
   readonly pointers: ReadonlyMap<string, string>;
+  readonly statuses: ReadonlyMap<string, string>;
   readonly unnamed: ReadonlySet<string>;
 }
 
@@ -185,6 +189,7 @@ const NO_REFERENCES: ReadonlySet<string> = new Set();
 const NO_READINGS: ReadonlyMap<string, ReferenceNameReading> = new Map();
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 const NO_DELETED: ReadonlyMap<string, PostDeletion> = new Map();
+const NO_STATUSES: ReadonlyMap<string, string> = new Map();
 const NO_CITED: ReadonlyMap<string, CitedPost> = new Map();
 
 /** What the store holds while no page publishes, and what a surface that publishes nothing hands
@@ -196,6 +201,7 @@ export const NOTHING_PUBLISHED: PublishedReferences = {
   edited: NO_REFERENCES,
   gone: NO_REFERENCES,
   readings: NO_READINGS,
+  statuses: NO_STATUSES,
   unnamed: NO_REFERENCES,
 };
 
@@ -210,6 +216,7 @@ const NOTHING_KNOWN: KnownReferences = {
   lines: NO_NAMES,
   names: NO_NAMES,
   pointers: NO_NAMES,
+  statuses: NO_STATUSES,
   unnamed: NO_REFERENCES,
 };
 
@@ -270,20 +277,23 @@ function union(parts: readonly ReadonlySet<string>[], kept: ReadonlySet<string>)
   return joined.size === kept.size && holdsEvery(kept, joined) ? kept : joined;
 }
 
-/** The readings of every value still published, `kept` where it holds the same readings. Where
- *  two publishers name one reference, the one that published last stands: a publisher publishes
- *  again each time its read answers anew, so the last to publish holds the newest answer. */
-function readingsOf(
-  published: readonly PublishedReferences[],
-  kept: ReadonlyMap<string, ReferenceNameReading>
-): ReadonlyMap<string, ReferenceNameReading> {
-  const held = published.map((value) => value.readings).filter((map) => map.size > 0);
-  const joined =
-    held.length > 1 ? new Map(held.flatMap((map) => [...map])) : (held[0] ?? NO_READINGS);
+/** The join of one map of every value still published, `kept` where the join holds the same
+ *  entries, so a reader is handed the map it already holds. A publisher's own map is the join
+ *  where it alone holds any entry, so no copy is made, and `none` is the join where none holds
+ *  one. Where two publishers name one reference, the one that published last stands: a publisher
+ *  publishes again each time its read answers anew, so the last to publish holds the newest
+ *  answer. The store joins the readings and the issues' statuses by this rule (`merged`). */
+function lastStanding<V>(
+  maps: readonly ReadonlyMap<string, V>[],
+  kept: ReadonlyMap<string, V>,
+  none: ReadonlyMap<string, V>
+): ReadonlyMap<string, V> {
+  const held = maps.filter((map) => map.size > 0);
+  const joined = held.length > 1 ? new Map(held.flatMap((map) => [...map])) : (held[0] ?? none);
   const same =
     joined === kept ||
     (joined.size === kept.size &&
-      [...joined].every(([reference, reading]) => kept.get(reference) === reading));
+      [...joined].every(([reference, value]) => kept.get(reference) === value));
   return same ? kept : joined;
 }
 
@@ -401,7 +411,16 @@ function merged(
       published.map((value) => value.gone),
       previous.gone
     ),
-    readings: readingsOf(published, previous.readings),
+    readings: lastStanding(
+      published.map((value) => value.readings),
+      previous.readings,
+      NO_READINGS
+    ),
+    statuses: lastStanding(
+      published.map((value) => value.statuses),
+      previous.statuses,
+      NO_STATUSES
+    ),
     unnamed: union(
       published.map((value) => value.unnamed),
       previous.unnamed
@@ -598,7 +617,7 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
       pointers: pointers.size === 0 ? NO_NAMES : pointers,
     };
   }, [version]);
-  const { ambiguous, asked, deleted, edited, gone, readings, unnamed } = value;
+  const { ambiguous, asked, deleted, edited, gone, readings, statuses, unnamed } = value;
   const known = useMemo<KnownReferences>(
     () => ({
       ambiguous,
@@ -610,9 +629,10 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
       lines: projected.lines,
       names: projected.names,
       pointers: projected.pointers,
+      statuses,
       unnamed: including(unnamed, projected.blank),
     }),
-    [ambiguous, asked, cited, deleted, edited, gone, projected, unnamed]
+    [ambiguous, asked, cited, deleted, edited, gone, projected, statuses, unnamed]
   );
   // Drawn again only where the readings, or the deletes a post's citation ends on, do, so a
   // publisher that publishes the same readings again projects none of them again.
@@ -670,10 +690,10 @@ export function usePublishReferenceNames(published: PublishedReferences | undefi
  * page's read waits on that read for every reference the page asks it for, from its first
  * render, and mounts no read of its own for one (`plain-text.tsx`). A name is the store's alone,
  * since only its projection names one, and so are its marks (`edited`, `deleted`), which come from
- * the read that named it. What the subtree reads changes only where a part of it does, so a page
- * that publishes the same references again, in sets made anew, draws no row again: the one value
- * this hands on is the store's own wherever the store already holds every reference the page's
- * holds.
+ * the read that named it, and its status, which names nothing without it. What the subtree reads
+ * changes only where a part of it does, so a page that publishes the same references again, in
+ * sets made anew, draws no row again: the one value this hands on is the store's own wherever the
+ * store already holds every reference the page's holds.
  */
 export function PublishedReferenceNames({
   children,
@@ -695,6 +715,7 @@ export function PublishedReferenceNames({
       lines: known.lines,
       names: known.names,
       pointers: known.pointers,
+      statuses: known.statuses,
       unnamed: including(known.unnamed, unnamed),
     };
     const kept =

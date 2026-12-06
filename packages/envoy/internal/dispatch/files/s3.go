@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/awsbody"
 )
 
-// S3 is a Store over one bucket.
 type S3 struct {
 	client *s3.Client
 	bucket string
@@ -112,8 +111,6 @@ func (s *S3) Put(ctx context.Context, sha, mime string, body []byte) error {
 	return nil
 }
 
-// mediaType is the media type of a Content-Type value, or application/octet-stream when the
-// value does not parse as one.
 func mediaType(contentType string) string {
 	parsed, _, err := mime.ParseMediaType(contentType)
 	if err != nil || parsed == "" {
@@ -122,10 +119,6 @@ func mediaType(contentType string) string {
 	return parsed
 }
 
-// Get opens the object under sha. The call that fetches its headers is bounded by OpenTimeout;
-// the body is read at the caller's pace and bounded by ctx alone, and closing it ends the
-// request. The body is verified as it is read (VerifyingReader), on top of the SDK's own check of
-// the stored checksum, so a body that reaches its end hashed to sha.
 func (s *S3) Get(ctx context.Context, sha string) (*Object, error) {
 	// The timer bounds the open alone: it is stopped once the headers are in, so the body's
 	// transfer is not cut at OpenTimeout, and the context is cancelled when the body is closed.

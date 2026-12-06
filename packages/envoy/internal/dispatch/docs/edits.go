@@ -126,7 +126,7 @@ func (e *ErrQuoteNotFound) Unwrap() error { return pmdoc.ErrTargetNotFound }
 type ErrBlockNotFound struct {
 	opIndex
 	// Block is the id the operation wrote, Op the operation that wrote it, and Field the
-	// operation field it stood in: "after", "before" or "block".
+	// operation field it stood in: "after", "before", "into" or "block".
 	Block string
 	Op    string
 	Field string
@@ -1073,7 +1073,20 @@ func readBlockTokens(ids []string, tokens map[string]string) []model.EditBlockPr
 // of it: a delete what its removal takes (deletePreconditionBlocks), and a move the list or quote
 // its block's leaving empties (anchoredPreconditionBlocks). A replace removes no block: it rewrites
 // the typed block its with names under that block's own id (rewrittenTypedBlock).
+// An insert into a block requires that block alone, the one whose children the insert closes
+// (intoBlock).
 func operationPreconditionBlocks(tree *batchTree, op model.EditOp) (required []string, removed []int, rewritten []string, err error) {
+	into, inside, err := intoBlock(op)
+	switch {
+	case err != nil:
+		return nil, nil, nil, err
+	case inside:
+		// An insert into a block changes that block, whose guard covers what it writes.
+		if err := requireBlock(tree, op, "into", into); err != nil {
+			return nil, nil, nil, err
+		}
+		return []string{into}, nil, nil, nil
+	}
 	switch op.Op {
 	case "replace":
 		r, at, _, byMarker, err := findEditQuote(tree, op)
@@ -2194,12 +2207,19 @@ func withLineFeeds(op model.EditOp) model.EditOp {
 // pmdoc call of it that would validate the tree takes the batch's one validation of it instead
 // (batchTree).
 func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
+	into, inside, err := intoBlock(op)
+	if err != nil {
+		return nil, err
+	}
 	switch op.Op {
 	case "replace":
 		return applyReplace(tree, op, budget)
 	case "insert":
 		if op.Markdown == "" {
 			return nil, invalidOp("markdown")
+		}
+		if inside {
+			return insertInto(tree, op, into, budget)
 		}
 		anchor, after, err := anchorOf(op)
 		if err != nil {
@@ -2416,11 +2436,15 @@ type deleteTarget struct {
 }
 
 // deleteOperation writes the delete op over tree, and answers what it removed, the one reading of
-// it (resolveDelete) that the batch records (applyBatch). A delete naming both a block and a find
-// is refused before either is read, as the write always has refused it. A block guard reads such
-// a delete by its block (operationPreconditionBlocks), so a guarded one naming a block the
-// document does not carry is refused naming that block.
+// it (resolveDelete) that the batch records (applyBatch). A delete naming into, which is an
+// insert's alone (intoBlock), or naming both a block and a find, is refused before either is
+// read, as the write always has refused it. A block guard reads such a delete by its block
+// (operationPreconditionBlocks), so a guarded one naming a block the document does not carry is
+// refused naming that block.
 func deleteOperation(tree *batchTree, op model.EditOp) (deleteTarget, *pmdoc.Node, error) {
+	if _, _, err := intoBlock(op); err != nil {
+		return deleteTarget{}, nil, err
+	}
 	if op.Block != "" && op.Find != "" {
 		return deleteTarget{}, nil, &ErrInvalidOp{Field: "find", Reason: "delete takes find or block, not both"}
 	}
@@ -2533,15 +2557,74 @@ func deleteHeldBlock(tree *batchTree, op model.EditOp, target deleteTarget) (*pm
 	return out, invalidSchemaOp(target.field, blockNotFound(tree, op, target.field, target.block, err))
 }
 
-// anchorOf returns the one insert or move anchor an operation names.
+// anchorOf returns the one anchor beside a block an insert or a move names, after or before. An
+// insert that names neither goes into a block, which intoBlock reads, or is refused naming all
+// three.
 func anchorOf(op model.EditOp) (anchor string, after bool, err error) {
 	if (op.After == "" && op.Before == "") || (op.After != "" && op.Before != "") {
+		if op.Op == "insert" {
+			return "", false, &ErrInvalidOp{Field: "after, before or into", Reason: "an insert names exactly one of after, before and into"}
+		}
 		return "", false, invalidOp("after or before")
 	}
 	if op.After != "" {
 		return op.After, true, nil
 	}
 	return op.Before, false, nil
+}
+
+// intoBlock is the block an insert's into names and whether the operation names one. into puts
+// the insert's markdown inside that block, after its last child, where after and before put it
+// beside one, so it takes `block:<id>` alone, and an insert names it alone of the three: into on
+// another operation, beside after or before, or naming a quote, a heading or a document edge is
+// refused naming into.
+func intoBlock(op model.EditOp) (blockID string, inside bool, err error) {
+	if op.Into == "" {
+		return "", false, nil
+	}
+	if op.Op != "insert" {
+		return "", false, &ErrInvalidOp{Field: "into", Reason: "into is an insert's alone: it names the block the insert's markdown goes inside"}
+	}
+	if op.After != "" || op.Before != "" {
+		return "", false, &ErrInvalidOp{Field: "into", Reason: "an insert names exactly one of after, before and into: into writes inside a block, after and before beside one"}
+	}
+	blockID, named := strings.CutPrefix(op.Into, "block:")
+	if !named || blockID == "" {
+		return "", false, &ErrInvalidOp{Field: "into", Reason: fmt.Sprintf(
+			`%q names no block: into takes "block:<id>" alone, the block the markdown goes inside; a quote, a heading: anchor, start and end name places beside blocks, which after and before take`, op.Into)}
+	}
+	return blockID, true, nil
+}
+
+// insertInto is an insert whose into names the block its markdown closes (pmdoc.InsertInto): the
+// markdown is read as content of that block's type, not as a document of its own, so one insert
+// into a decision's or an answered ask's block writes a reading of it, which stands nowhere at a
+// document's level. The checks every insert gets run on what it leaves: a block id the markdown
+// repeats and a document that reads back otherwise here, and a reading in an ask that holds no
+// answer on the write path (refuseReadingsWithoutAnswers).
+func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
+	valid, err := tree.validated("InsertInto")
+	if err != nil {
+		return nil, invalidSchemaOp("markdown", err)
+	}
+	out, with, err := valid.InsertInto(blockID, func(parent string) (*pmdoc.Node, error) {
+		fragment, err := uploadedInput(pmdoc.ParseFragmentInto(op.Markdown, parent, budget, tree.node))
+		return fragment, invalidMarkdownOp("markdown", err)
+	})
+	if errors.Is(err, pmdoc.ErrHoldsNoBlocks) {
+		return nil, &ErrInvalidOp{Field: "into", Reason: err.Error() + `: into names a block that holds others, such as a decision or an ask, and the markdown closes it; write beside this one with after or before`}
+	}
+	if err != nil {
+		return nil, invalidSchemaOp("markdown", blockNotFound(tree, op, "into", blockID, err))
+	}
+	if err := pmdoc.RepeatedBlockID(tree.node, out, with); err != nil {
+		return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
+	}
+	// What is stored is the document's rendering, as for every insert.
+	if err := pmdoc.RefuseMisreadWrite(tree.node, out); err != nil {
+		return nil, invalidSchemaOp("markdown", err)
+	}
+	return out, nil
 }
 
 // anchorField names the operation field an anchor came from, for the errors it produces.

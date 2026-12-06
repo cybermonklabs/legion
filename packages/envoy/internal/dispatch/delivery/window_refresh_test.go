@@ -524,6 +524,72 @@ func (b windowFirstBackend) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 
 func (windowFirstBackend) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+type windowPauseEventWrite struct {
+	beforeWrite func()
+}
+
+func (p windowPauseEventWrite) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "insert into pull_request_window_facts") {
+		p.beforeWrite()
+	}
+	return ctx
+}
+
+func (windowPauseEventWrite) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAnEventWrittenAfterAReadStartsSurvivesThatRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, payload, wantHead, wantReview string
+	}{
+		{"synchronize", `{"kind":"pr","action":"synchronize","repo":"acme/widgets","number":"7","head_sha":"head-7b","base_ref":"main"}`, "head-7b", ""},
+		{"submitted review", `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"head-7","author":"alice","state":"CHANGES_REQUESTED","review_id":"8","commit_id":"head-7","submitted_at":"2025-01-01T00:00:00Z"}`, "head-7", "CHANGES_REQUESTED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := newWindowTestReconcile(t, &windowTestCI{})
+			repo, err := settingRepo("acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			recordWindowPayload(t, t.Context(), r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "7", "head_sha": "head-7", "base_ref": "main"})
+			entered, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(resume)
+			p := storetest.Traced(t, r.pool, windowPauseEventWrite{beforeWrite: sync.OnceFunc(func() {
+				close(entered)
+				<-release
+			})}, nil)
+			written := make(chan error, 1)
+			go func() {
+				_, err := RecordWindowEnvelope(t.Context(), p, []string{repo.full}, tc.payload)
+				written <- err
+			}()
+			testwait.Receive(t, "event transaction before its first facts write", entered)
+			started, err := r.windowClock(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			resume()
+			if err := testwait.Receive(t, "committed event", written); err != nil {
+				t.Fatal(err)
+			}
+			_, err = r.writePull(t.Context(), repo, windowGitHubPull{Number: 7, Head: "head-7", BaseRef: "main"}, true, started)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var head, review string
+			if err := r.pool.QueryRow(t.Context(), `select head_sha, coalesce((
+				select state from pull_request_reviews where repo = $1 and number = 7 and review_id = 8), '')
+				from pull_request_window_facts where repo = $1 and number = 7`, repo.full).Scan(&head, &review); err != nil {
+				t.Fatal(err)
+			}
+			if head != tc.wantHead || review != tc.wantReview {
+				t.Fatalf("event state after the overlapping read = (%s, %q), want (%s, %q)", head, review, tc.wantHead, tc.wantReview)
+			}
+		})
+	}
+}
+
 // A mark a null answer for #7 asks for (markUnread) is fenced off by an event that reached #7's
 // row after the read began, also when that event commits while the mark waits on the row. An
 // event (writeWindowFacts) holds a newer version of #7's row uncommitted on one connection; the

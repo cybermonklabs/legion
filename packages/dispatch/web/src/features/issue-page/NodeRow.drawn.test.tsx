@@ -16,13 +16,21 @@ import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
-import type { Actor, Agent, DisplayTree, IssueChild, ReferenceTarget } from "../../api/types";
+import type {
+  Actor,
+  Agent,
+  Decision,
+  DisplayTree,
+  IssueChild,
+  ReferenceTarget,
+} from "../../api/types";
 import { pageKindBullet, pageKindTag } from "../../theme/classes";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
 import { decision, KEY } from "../decision-card/decision-fixture";
-import { actorLabelText } from "../refs/AgentName";
+import { actorLabelText, useAgentText } from "../refs/AgentName";
+import { agentsQuery } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import * as markdownEngine from "../refs/markdown-engine";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -35,14 +43,22 @@ import {
 } from "../refs/reference-names";
 import { measureNearWords } from "./clamp-fixtures";
 import {
+  AGENT,
   artifact,
-  DECISIONS_DOCUMENT,
   decisionsRead,
   issueDetails,
+  SPEC_SLUG,
   shaped,
 } from "./decisions-filter/decisions-fixtures";
 import { FIRST_LINE_LIMIT } from "./first-line";
-import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "./issue-tree";
+import {
+  buildIssueTree,
+  type IssueTreeReads,
+  type NodeChip,
+  type ParentLine,
+  type TreeNode,
+} from "./issue-tree";
+import { NodeGlyph } from "./NodeGlyph";
 import { KeepOpen, NodeOptions, NodeRow, useRowOnScreen } from "./NodeRow";
 import { NoTooltips } from "./NoTooltips";
 import * as nodeRowChip from "./node-row-chip";
@@ -55,6 +71,9 @@ import {
   CONTROL_LABELS,
   DECLARED_WORDS,
   type GapKind,
+  GLYPH_NAMES,
+  GLYPH_TOKENS,
+  isReader,
   NODE_TYPE_NAMES,
   type NodeType,
   PRESET_NAMES,
@@ -63,10 +82,11 @@ import {
 import { publishedChips, publishedNames } from "./projection-fixture";
 import { RowText } from "./RowText";
 import { ProvidersSlot } from "./slots/providers";
+import { blockNodeId } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";
 import { nodesInOrder } from "./tree-keys";
 import { treeDocumentIds, useIssueTree } from "./useIssueTree";
-import { overflowing, wordsScrollRules, wordsScrollSheet } from "./words-scroll-fixtures";
+import { overflowing, wordsScrollSheet } from "./words-scroll-fixtures";
 
 /**
  * What one row of the tree draws, read as a reader reads it (R1, R6, R9,
@@ -307,6 +327,127 @@ test("an author is drawn by a name and a shape of its own kind", () => {
     text: "Author unknown",
     title: null,
     token: "author-unknown",
+  });
+});
+
+/** One row of the tree as `ConversationRows` draws it, its body open: the node as the tree model
+ *  built it, its author named by the page's one rule for naming one (`AgentText.author`). */
+function TreeRow({ node: drawn }: { node: TreeNode }): ReactNode {
+  const agentText = useAgentText();
+  return (
+    <NodeRow
+      author={{
+        kind: authorKind(drawn.author),
+        name: agentText.author(drawn.author),
+        reader: isReader(drawn.author, undefined),
+      }}
+      body
+      context={false}
+      focused={false}
+      isClosed={false}
+      level={1}
+      node={drawn}
+      onFocus={() => {}}
+      onPin={() => {}}
+      onToggle={() => {}}
+      ownAnswer={false}
+      pinned={false}
+      rowKey="row"
+      tabStop={false}
+    />
+  );
+}
+
+// R9: an agent's decision is drawn with who decided it as the decisions read's entry for it
+// records (`DecisionEntry.decided_by`), which the read's `decisions` member does not carry. The
+// session that wrote it is named by the title the page's sessions read gives it, as any agent's
+// is: its role's word on the row and its whole title in the opened body (ruling 6). A session no
+// registry lists any longer is named by the title it stamped on what it wrote, which the entry
+// carries (`decided_by.title`), in the same two places. A decision whose entry names nobody draws
+// no author on its row, and its opened body says "Author unknown" (ruling 5).
+test("an agent's decision draws the session its entry names as its decider, by the title it stamped where no registry lists it, and Author unknown where it names none", () => {
+  const title = "Legion architect · CORE-1";
+  const storedTitle = "Legion planner · CORE-1";
+  const named = decision("d-named");
+  const unnamed = decision("d-unnamed");
+  const stored = decision("d-stored");
+  const read = decisionsRead([named, unnamed, stored]);
+  const root = buildIssueTree({
+    decisions: {
+      ...read,
+      entries: (read.entries ?? []).map((entry) => {
+        if (entry.ref === unnamed.ref) return { ...entry, decided_by: null };
+        if (entry.ref !== stored.ref) return entry;
+        return {
+          ...entry,
+          decided_by: { id: "session-gone", kind: "session", title: storedTitle },
+        };
+      }),
+    },
+    issue: issueDetails(),
+  });
+  const registered: Agent = {
+    capabilities: [],
+    dir: "/w",
+    host: "host",
+    last_activity: null,
+    last_seen: Date.now(),
+    machine_id: "host",
+    open_asks: 0,
+    roles: [],
+    session_id: AGENT.id,
+    state: "live",
+    title,
+  };
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(agentsQuery().queryKey, [registered]);
+  const drawn = (made: Decision) => {
+    const id = blockNodeId(SPEC_SLUG, made.block_id);
+    const shown = root.children.find((child) => child.id === id);
+    if (shown === undefined) throw new Error(`the tree draws no decision ${id}`);
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <NoTooltips>
+            <TreeRow node={shown} />
+          </NoTooltips>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    try {
+      const text = (selector: string) =>
+        view.container.querySelector(selector)?.textContent ?? null;
+      return {
+        body: text("[data-node-body] [data-node-author]"),
+        kind: view.container.querySelector("[data-author-kind]")?.getAttribute("data-author-kind"),
+        row: text("[data-node-margin] [data-node-author]"),
+        title: text("[data-node-author-title]"),
+        type: view.container.querySelector("[data-node-row]")?.getAttribute("data-node-type"),
+      };
+    } finally {
+      view.unmount();
+    }
+  };
+  expect(drawn(named)).toEqual({
+    body: null,
+    kind: "agent",
+    row: "architect",
+    title,
+    type: "decision",
+  });
+  expect(drawn(unnamed)).toEqual({
+    body: CONTROL_LABELS.unknown_author,
+    kind: "unknown",
+    row: null,
+    title: null,
+    type: "decision",
+  });
+  expect(drawn(stored)).toEqual({
+    body: null,
+    kind: "agent",
+    row: "planner",
+    title: storedTitle,
+    type: "decision",
   });
 });
 
@@ -728,6 +869,57 @@ test("a plan's requirement row reads requirement with no statement mark, and a s
   });
 });
 
+// R34, R9: a reading is a typed node - an agent's reading of a person's answer, inside the ask or
+// the decision it reads - so its row draws its kind as one tag, its word and a shape no other
+// kind draws; and it is always an agent's words, so its bullet and its tag take an agent's quiet
+// grey, never the colour of the question or the decision it reads, and it never reads as the
+// person's decision itself.
+test("a reading row draws its own word and shape, in an agent's grey", () => {
+  const drawn = (type: NodeType) => {
+    const view = renderRow(node({ id: `spec#b-${type}`, text: "Keep the rail.", type }));
+    try {
+      const tag = view.container.querySelector("[data-node-margin] [data-node-tag]");
+      const dot = view.container.querySelector("[data-node-bullet] i");
+      return {
+        agentBullet: dot?.classList.contains(pageKindBullet.agent) ?? null,
+        agentTag: tag?.classList.contains(pageKindTag.agent) ?? null,
+        shape: tag?.querySelector("svg path")?.getAttribute("d") ?? null,
+        tag: tag?.textContent ?? null,
+        token: tag?.querySelector("svg")?.getAttribute("data-glyph") ?? null,
+      };
+    } finally {
+      view.unmount();
+    }
+  };
+  const reading = drawn("reading");
+  expect(reading).toMatchObject({
+    agentBullet: true,
+    agentTag: true,
+    tag: NODE_TYPE_NAMES.reading,
+    token: "reading",
+  });
+  // The negative controls: the question and the decision a reading reads draw their own colours,
+  // and no other shape the page draws - a kind's, a state's or an author's - is the reading's.
+  for (const type of ["ask", "decision"] as const) {
+    expect(drawn(type), `the ${type} drew an agent's grey`).toMatchObject({
+      agentBullet: false,
+      agentTag: false,
+    });
+  }
+  const shapes = Object.keys(GLYPH_NAMES)
+    .filter((token) => token !== GLYPH_TOKENS.types.reading)
+    .map((token) => {
+      const view = render(<NodeGlyph token={token} />);
+      try {
+        return view.container.querySelector("path")?.getAttribute("d") ?? null;
+      } finally {
+        view.unmount();
+      }
+    });
+  expect(shapes.length).toBeGreaterThan(0);
+  expect(shapes, "another shape the page draws is a reading's").not.toContain(reading.shape);
+});
+
 // R1, ruling 1: a folded branch is the one place a row draws one line of its node: the first
 // line, cut at its first sentence end, and how many nodes it holds. The focus draws its words
 // whole, and keeps the count of what the fold still hides after them.
@@ -1033,10 +1225,12 @@ test("a two-paragraph block reads alike in a plain line and a link, and its chip
 test("a whole document reads alike in a plain line and a link, and by the page's word in every chip", async () => {
   const spec = `dispatch://${KEY}/spec`;
   const notes = `dispatch://${KEY}/artifact/notes-md`;
-  const decisions = `dispatch://${KEY}/artifact/${DECISIONS_DOCUMENT.slug}`;
+  const decisions = `dispatch://${KEY}/artifact/decisions-md`;
   const title = "Draw one ordered body";
   const notesFile = { ...artifact("artifact-notes", "notes-md"), name: "notes.md" };
-  const decisionsFile = { ...DECISIONS_DOCUMENT, name: "decisions.md" };
+  // A decisions document an earlier release stored plays no part of the issue: it is another
+  // document, named by the page's word for one.
+  const decisionsFile = { ...artifact("artifact-decisions", "decisions-md"), name: "decisions.md" };
   const issue = issueDetails();
   const held = (issue.artifacts ?? []).filter((one) => one.id !== decisionsFile.id);
   const reads = {
@@ -1093,7 +1287,7 @@ test("a whole document reads alike in a plain line and a link, and by the page's
       </MemoryRouter>
     </QueryClientProvider>
   );
-  const pageWords = [PRESET_NAMES.spec, NODE_TYPE_NAMES.document, PRESET_NAMES.decisions];
+  const pageWords = [PRESET_NAMES.spec, NODE_TYPE_NAMES.document, NODE_TYPE_NAMES.document];
   const inWords = (reference: string) =>
     view.container.querySelector(`[data-node-words] a[data-row-reference="${reference}"]`)
       ?.textContent;
@@ -1439,7 +1633,7 @@ test("an answer drawn through the renderer reads word for word, its text and its
 test("a decision the model marks unsure says so in one word", () => {
   const unsure = (marked: boolean) => {
     const view = renderRow(
-      node({ id: "decisions-md#b-d3", type: "decision", ...(marked ? { unsure: true } : {}) })
+      node({ id: "spec#b-d3", type: "decision", ...(marked ? { unsure: true } : {}) })
     );
     try {
       return view.container.querySelector("[data-node-unsure]")?.textContent ?? null;
@@ -1594,7 +1788,7 @@ const MARKED_DRAWN = {
 // paragraph after it.
 test("a decision whose text holds bold draws no literal asterisks", () => {
   const decision = node({
-    id: "decisions-md#b-d1",
+    id: "spec#b-d1",
     text: MARKED,
     tree: displayTree(MARKED),
     type: "decision",
@@ -1704,23 +1898,27 @@ test("a node whose read sends no reading of its text draws nothing while the eng
 // read, since no DOM of a unit test lays any out.
 test("a table and a code block in a row's words each scroll sideways on their own", () => {
   const text = "| One | Two |\n| --- | --- |\n| 1 | 2 |\n\n```\nconst wide = true;\n```";
-  const view = renderRow(
-    node({ id: "notes-md#b-n1", text, tree: displayTree(text), type: "callout" })
-  );
+  const sheet = wordsScrollSheet();
   try {
-    const rules = wordsScrollRules().filter(({ declared }) =>
-      ["display: block", "max-width: 100%"].every((one) => declared.has(one))
+    document.head.append(sheet);
+    const view = renderRow(
+      node({ id: "notes-md#b-n1", text, tree: displayTree(text), type: "callout" })
     );
-    for (const block of ["table", "pre"]) {
-      const drawn = view.container.querySelector(`[data-node-words] ${block}`);
-      if (drawn === null) throw new Error(`the row's words draw no ${block}`);
-      expect(
-        rules.some(({ selectors }) => [...document.querySelectorAll(selectors)].includes(drawn)),
-        `no rule of styles.css scrolls the ${block} in a row's words sideways on its own`
-      ).toBe(true);
+    try {
+      for (const block of ["table", "pre"]) {
+        const drawn = view.container.querySelector(`[data-node-words] ${block}`);
+        if (drawn === null) throw new Error(`the row's words draw no ${block}`);
+        const style = getComputedStyle(drawn);
+        expect(
+          [style.display, style.maxWidth, style.overflowX],
+          `no rule of styles.css scrolls the ${block} in a row's words sideways on its own`
+        ).toEqual(["block", "100%", "auto"]);
+      }
+    } finally {
+      view.unmount();
     }
   } finally {
-    view.unmount();
+    sheet.remove();
   }
 });
 
@@ -1768,15 +1966,15 @@ test("out of the tab order, a focused row's code block and table keep their tab 
   }
 });
 
-// Part G's R4, the tester's F20: a decision's text holds the source of a typed block its section
-// quotes, and the row draws the block's words but none of its source lines, whether it draws the
-// text from the page's parse or from its reading.
+// Part G's R4, the tester's F20: a decision's text holds the source of a typed block inside its
+// own block, and the row draws the block's words but none of its source lines, whether it draws
+// the text from the page's parse or from its reading.
 test("a decision whose text quotes a typed block draws none of its source lines", async () => {
   const text = "It names the statement.\n\n:::requirement{#r1}\nThe page draws no raw source.\n:::";
   for (const tree of [undefined, displayTree(text)]) {
     const view = renderRow(
       node({
-        id: "decisions-md#b-d1",
+        id: "spec#b-d1",
         text,
         type: "decision",
         ...(tree === undefined ? {} : { tree }),
@@ -1834,7 +2032,7 @@ test("a chip names its target by its first words and never by an address", async
     },
   ];
   const view = renderRow(
-    node({ chips, id: "decisions-md#b-d1", text: "Keep one reading.", type: "decision" }),
+    node({ chips, id: "spec#b-d1", text: "Keep one reading.", type: "decision" }),
     { body: false, published: publishedChips(chips) }
   );
   try {
@@ -1879,7 +2077,7 @@ test("a chip of an ambiguous short reference draws the reference as written, not
   const view = renderRow(
     node({
       chips: [ambiguous],
-      id: "decisions-md#b-d1",
+      id: "spec#b-d1",
       text: "Keep one reading.",
       type: "decision",
     }),
@@ -2084,7 +2282,7 @@ const AGENT_CHIP: NodeChip = {
 };
 
 /** The live session `AGENT_CHIP` names, as the registry lists it. */
-const AGENT = { roles: [], session_id: AGENT_SESSION, title: "Planner" } as unknown as Agent;
+const PLANNER = { roles: [], session_id: AGENT_SESSION, title: "Planner" } as unknown as Agent;
 
 /** The address a reference to a person is written as: no page shows one (R5). */
 const PERSON_REFERENCE = "dispatch://person/alice@example.com";
@@ -2101,7 +2299,7 @@ test("a chip naming a person draws its words with no link, beside an agent's chi
       text: "Keep one reading.",
       type: "decision",
     }),
-    { body: false, parties: { login: "alice@example.com", session: AGENT } }
+    { body: false, parties: { login: "alice@example.com", session: PLANNER } }
   );
   try {
     await waitFor(() =>
@@ -2134,7 +2332,7 @@ test("a parent line naming a person draws its words with no link, beside an agen
       text: "Keep one reading.",
       type: "comment",
     }),
-    { body: false, parties: { session: AGENT } }
+    { body: false, parties: { session: PLANNER } }
   );
   try {
     const parent = view.container.querySelector("[data-node-parent-line]");
@@ -2166,6 +2364,7 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
     edited: new Set(),
     gone: new Set(),
     readings: new Map([[target, { tree: readingOf("1. Stand the harness up and read the rows") }]]),
+    statuses: new Map(),
     unnamed: new Set(),
   };
   const queryClient = new QueryClient({
@@ -2228,6 +2427,7 @@ test("the read's names are named as chips once per answer, not once per row", as
     edited: new Set(),
     gone: new Set(),
     readings,
+    statuses: new Map(),
     unnamed: new Set(),
   };
   const target = "dispatch://CORE-1/spec#b-r0";
@@ -2844,10 +3044,11 @@ test("an option's press keeps the focus, and only a waiting question's are in th
 });
 
 // R9, and a reference's host: an option's words are the ask's stored text, drawn by the renderer,
-// so a reference in them reads as its target. In an option the reader presses the press is the
-// option's, so the reference sits in a `control` host and draws no link inside the button. In
-// an option nobody presses it is a link, out of the tab order as every control inside a row is,
-// and in it at the default order in a view whose rows take tab stops (`tabStops`).
+// so a reference in them reads as its target: an issue as its status mark and its key, its title
+// in its accessible name. In an option the reader presses the press is the option's, so the
+// reference sits in a `control` host and draws no link inside the button. In an option nobody
+// presses it is a link, out of the tab order as every control inside a row is, and in it at the
+// default order in a view whose rows take tab stops (`tabStops`).
 test("a reference in an option draws no link inside its press, and elsewhere a link in the tab order only with tabStops", async () => {
   const label = "Follow dispatch://CORE-7";
   const asked = node({
@@ -2878,13 +3079,20 @@ test("a reference in an option draws no link inside its press, and elsewhere a l
       </QueryClientProvider>
     );
   };
+  const name = "CORE-7, In progress, Draw the header";
   const pressable = drawOptions(writer, false);
   try {
     const option = pressable.container.querySelector(`[data-pick-option="${label}"]`);
     if (option === null) throw new Error("the open question draws no option to press");
-    await waitFor(() => expect(option.textContent).toContain("CORE-7 Draw the header"));
+    const reference = await waitFor(() => {
+      const found = option.querySelector('[data-dispatch-ref="dispatch://CORE-7"]');
+      expect(found?.getAttribute("aria-label")).toBe(name);
+      return found;
+    });
+    expect(reference?.querySelector('svg[data-status-glyph="◐"]')).not.toBeNull();
+    expect(reference?.textContent).toBe(" CORE-7");
+    expect(option.textContent).not.toContain("Draw the header");
     expect(option.querySelector("a"), "a reference inside the option's press is a link").toBeNull();
-    expect(option.querySelector('[data-dispatch-ref="dispatch://CORE-7"]')).not.toBeNull();
   } finally {
     pressable.unmount();
   }
@@ -2893,7 +3101,8 @@ test("a reference in an option draws no link inside its press, and elsewhere a l
     try {
       const link = await waitFor(() => {
         const found = view.container.querySelector('[data-node-option] a[href="/issues/CORE-7"]');
-        expect(found?.textContent).toBe("CORE-7 Draw the header");
+        expect(found?.getAttribute("aria-label")).toBe(name);
+        expect(found?.textContent).toBe(" CORE-7");
         return found;
       });
       await waitFor(() =>
@@ -2905,6 +3114,55 @@ test("a reference in an option draws no link inside its press, and elsewhere a l
     } finally {
       view.unmount();
     }
+  }
+});
+
+// A worded link draws the issue's status mark in a rendered body only: a row's words keep a link
+// whose words its author wrote exactly as written, with no status mark, even once the issue's
+// summary is read, while the bare address beside it, which the row's own pass links, draws the mark
+// and the key, its title in its accessible name.
+test("a worded link to an issue in a row's words keeps its words with no status mark, beside a bare address that draws one", async () => {
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Fix the thing",
+  });
+  const text = "It follows [the warm one](dispatch://CORE-1) and dispatch://CORE-1.";
+  const view = renderRow(
+    node({ id: "comment-1", text, tree: displayTree(text), type: "comment" }),
+    {
+      published: {
+        ...publishedNames(new Map([["dispatch://CORE-1", "Fix the thing"]])),
+        statuses: new Map([["dispatch://CORE-1", "in_progress"]]),
+      },
+    }
+  );
+  try {
+    const words = () => view.container.querySelector("[data-node-words]");
+    const bare = await waitFor(() => {
+      const found = words()?.querySelector('a[data-row-reference="dispatch://CORE-1"]');
+      expect(found?.getAttribute("aria-label")).toBe("CORE-1, In progress, Fix the thing");
+      return found;
+    });
+    expect(bare?.querySelector('svg[data-status-glyph="◐"]')).not.toBeNull();
+    expect(bare?.textContent).toBe(" CORE-1");
+    // The worded link's own read of the issue has answered, so a mark it drew would be there.
+    await waitFor(() =>
+      expect(view.queryClient.getQueryData(["issue-summary", "CORE-1"])).toBeDefined()
+    );
+    await act(async () => {});
+    const worded = Array.from(words()?.querySelectorAll("a") ?? []).find(
+      (link) => link.textContent === "the warm one"
+    );
+    expect(worded, "the row's words draw the worded link as written").toBeDefined();
+    expect(worded?.querySelector("svg[data-status-glyph]")).toBeNull();
+    expect(worded?.hasAttribute("aria-label")).toBe(false);
+    expect(words()?.querySelectorAll("svg[data-status-glyph]")).toHaveLength(1);
+  } finally {
+    view.unmount();
+    summary.mockRestore();
   }
 });
 

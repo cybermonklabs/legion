@@ -1024,17 +1024,17 @@ func TestMemoryGuardTheAcknowledgementBytesDecode(t *testing.T) {
 
 // Each number of the settings is refused one below its minimum and one above its maximum, by a
 // refusal that names the member and its range, and taken at either bound. The defaults, the
-// controller pod's wait among them, are inside every range.
+// controller pod's act share and wait among them, are inside every range.
 func TestMemoryGuardSettingsValidateRefusesEachSideOfEachBound(t *testing.T) {
 	defaults := LauncherMemoryGuard{
-		ActPercent: MemoryGuardActDefault, FloorPercent: MemoryGuardFloorDefault,
+		ActPercent: MemoryGuardIssueActDefault, FloorPercent: MemoryGuardFloorDefault,
 		WaitSeconds: MemoryGuardWaitDefault, IntervalMilliseconds: MemoryGuardIntervalDefault,
 	}
 	if err := defaults.Validate(); err != nil {
 		t.Fatalf("the defaults are refused: %v", err)
 	}
 	controller := defaults
-	controller.WaitSeconds = MemoryGuardControllerWaitDefault
+	controller.ActPercent, controller.WaitSeconds = MemoryGuardControllerActDefault, MemoryGuardControllerWaitDefault
 	if err := controller.Validate(); err != nil {
 		t.Fatalf("the controller pod's defaults are refused: %v", err)
 	}
@@ -1221,26 +1221,167 @@ func TestMemoryKillAReportWithNoCauseIsTheGuardsOwn(t *testing.T) {
 	}
 }
 
-// A cause other than the three MemoryKillCause values is one no note says, and the frame's own
-// rule refuses it, naming the cause; the three it knows are taken.
+// A cause other than the four MemoryKillCause values is one no note says, and the frame's own
+// rule refuses it, naming the cause; the four it knows are taken.
 func TestMemoryKillValidateRefusesACauseItDoesNotKnow(t *testing.T) {
-	for _, cause := range []MemoryKillCause{MemoryKillCauseGuard, MemoryKillCauseKernel, MemoryKillCauseKernelProtected} {
+	for _, cause := range []MemoryKillCause{MemoryKillCauseGuard, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected} {
 		k := memoryKill()
 		k.Cause = cause
 		if err := k.Validate(); err != nil {
 			t.Fatalf("cause %q is refused: %v", cause, err)
 		}
 	}
-	for _, cause := range []MemoryKillCause{"guard", "Kernel", " kernel", "oom", "protected", "kernel-Protected", "kernel-protected "} {
+	for _, cause := range []MemoryKillCause{"guard", "Kernel", " kernel", "oom", "protected", "kernel-Protected", "kernel-protected ",
+		"agent", "Guard-agent", "guard-agent ", "guard_agent"} {
 		t.Run(string(cause), func(t *testing.T) {
 			k := memoryKill()
 			k.Cause = cause
 			err := k.Validate()
-			want := fmt.Sprintf("launcher_memory_kill cause is %q, not \"kernel\", \"kernel-protected\" or none", cause)
+			want := fmt.Sprintf("launcher_memory_kill cause is %q, not \"guard-agent\", \"kernel\", \"kernel-protected\" or none", cause)
 			if !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), want) {
 				t.Fatalf("Validate = %v, want ErrMalformedFrame naming %q", err, want)
 			}
 		})
+	}
+}
+
+// guardAgentKillLine is a launcher's report of a role's agent its memory guard ended, as it crosses
+// the wire: the guard's report with the cause last.
+const guardAgentKillLine = `{"type":"launcher_memory_kill","guard":"3f2a9c1d5e7b8a60","sequence":1,"pid":4242,"executable":"python3",` +
+	`"sizeBytes":1048576000,"readingBytes":3774873600,"counterBytes":4089446400,"limitBytes":4294967296,"at":"2026-11-14T03:00:00Z","cause":"guard-agent"}`
+
+// The report of a role's agent that the guard ended carries a cause of its own, guard-agent, which
+// the frame's own rule takes, and it crosses the wire whole, through the writer and the reader a
+// launcher and the daemon speak, with that cause.
+func TestMemoryKillValidateTakesTheGuardAgentCause(t *testing.T) {
+	kill := memoryKill()
+	kill.Cause = MemoryKillCauseGuardAgent
+	if err := kill.Validate(); err != nil {
+		t.Fatalf("Validate of a guard-agent report = %v, want nil", err)
+	}
+	var wire bytes.Buffer
+	if err := NewWriter(&wire).WriteFrame(kill); err != nil {
+		t.Fatal(err)
+	}
+	if wire.String() != guardAgentKillLine+"\n" {
+		t.Fatalf("the writer wrote %s, want %s", wire.String(), guardAgentKillLine)
+	}
+	line, err := NewReader(&wire).ReadLine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(line)
+	if err != nil {
+		t.Fatalf("Decode(%s): %v", line, err)
+	}
+	if !reflect.DeepEqual(decoded, kill) {
+		t.Fatalf("Decode(%s) = %#v, want %#v", line, decoded, kill)
+	}
+	if err := decoded.(LauncherMemoryKill).Validate(); err != nil {
+		t.Fatalf("the decoded guard-agent report does not validate: %v", err)
+	}
+}
+
+// An acknowledgement carries agentKills, the daemon's word that it reads a guard-agent report,
+// after every member before it; one whose AgentKills is false carries no such member, so it is
+// byte for byte the acknowledgement a daemon built before the member writes, and such an
+// acknowledgement, with settings and kernelKills or with neither, decodes with AgentKills false.
+func TestLauncherHelloAckCarriesAgentKillsAndAnAckWithoutItDecodes(t *testing.T) {
+	settings := &LauncherMemoryGuard{ActPercent: 75, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
+	const withAgentKills = `{"type":"launcher_hello_ack","memoryGuard":{"actPercent":75,"floorPercent":10,"waitSeconds":5,"intervalMilliseconds":100},"kernelKills":true,"agentKills":true}`
+	const without = `{"type":"launcher_hello_ack","memoryGuard":{"actPercent":75,"floorPercent":10,"waitSeconds":5,"intervalMilliseconds":100},"kernelKills":true}`
+	for _, tc := range []struct {
+		ack  LauncherHelloAck
+		line string
+	}{
+		{LauncherHelloAck{MemoryGuard: settings, KernelKills: true, AgentKills: true}, withAgentKills},
+		{LauncherHelloAck{MemoryGuard: settings, KernelKills: true}, without},
+		{LauncherHelloAck{AgentKills: true}, `{"type":"launcher_hello_ack","agentKills":true}`},
+		{LauncherHelloAck{}, `{"type":"launcher_hello_ack"}`},
+	} {
+		line, err := json.Marshal(tc.ack)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(line) != tc.line {
+			t.Fatalf("%+v encodes as %s, want %s", tc.ack, line, tc.line)
+		}
+		decoded, err := Decode([]byte(tc.line))
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", tc.line, err)
+		}
+		if !reflect.DeepEqual(decoded, tc.ack) {
+			t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.ack)
+		}
+	}
+}
+
+// A launcher's hello carries actsAfterGiveUp, its word that its guard acts again after it gave a
+// rise up, after every member before it; one whose ActsAfterGiveUp is false carries no such member,
+// so it is byte for byte the hello a launcher built before the member writes, and such a hello
+// decodes with ActsAfterGiveUp false.
+func TestLauncherHelloCarriesActsAfterGiveUpAndAHelloWithoutItDecodes(t *testing.T) {
+	const opening = `{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1"`
+	bare := LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1"}
+	earlier := bare
+	earlier.ResumesBySession, earlier.ReadsWorkspace, earlier.CredentialWait = true, true, true
+	this := earlier
+	this.ActsAfterGiveUp = true
+	for _, tc := range []struct {
+		hello LauncherHello
+		line  string
+	}{
+		{this, opening + `,"resumesBySession":true,"readsWorkspace":true,"credentialWait":true,"actsAfterGiveUp":true}`},
+		{earlier, opening + `,"resumesBySession":true,"readsWorkspace":true,"credentialWait":true}`},
+		{bare, opening + `}`},
+	} {
+		line, err := json.Marshal(tc.hello)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(line) != tc.line {
+			t.Fatalf("%+v encodes as %s, want %s", tc.hello, line, tc.line)
+		}
+		decoded, err := Decode([]byte(tc.line))
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", tc.line, err)
+		}
+		if !reflect.DeepEqual(decoded, tc.hello) {
+			t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.hello)
+		}
+	}
+}
+
+// olderLauncherHelloAck is the acknowledgement as a launcher built before agentKills models it:
+// every member but agentKills.
+type olderLauncherHelloAck struct {
+	MemoryGuard *LauncherMemoryGuard `json:"memoryGuard,omitempty"`
+	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
+	KernelKills bool                 `json:"kernelKills,omitempty"`
+}
+
+func (olderLauncherHelloAck) FrameType() string { return TypeLauncherHelloAck }
+
+// The releases meet: a launcher built before agentKills decodes an acknowledgement that carries it
+// through the decode it has always run (decodeInto, which Decode calls for every modelled frame and
+// which refuses no member it does not know), reads every member it knows and ignores agentKills,
+// so a daemon of this release answers an older launcher as it answered it before.
+func TestAnOlderLaunchersAckDecodesAnAckWithAgentKills(t *testing.T) {
+	settings := &LauncherMemoryGuard{ActPercent: 75, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
+	trim := &LauncherVolumeTrim{HighPercent: 85, LowPercent: 70, MinAgeMinutes: 120, IntervalSeconds: 60}
+	line, err := json.Marshal(LauncherHelloAck{MemoryGuard: settings, VolumeTrim: trim, KernelKills: true, AgentKills: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(line, []byte(`"agentKills":true`)) {
+		t.Fatalf("the acknowledgement encodes as %s, want it to carry agentKills", line)
+	}
+	decoded, err := decodeInto[olderLauncherHelloAck](line)
+	if err != nil {
+		t.Fatalf("an older launcher's decode of %s: %v", line, err)
+	}
+	if want := (olderLauncherHelloAck{MemoryGuard: settings, VolumeTrim: trim, KernelKills: true}); !reflect.DeepEqual(decoded, want) {
+		t.Fatalf("an older launcher decodes %s as %#v, want %#v", line, decoded, want)
 	}
 }
 

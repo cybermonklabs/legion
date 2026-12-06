@@ -52,9 +52,11 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // tree runs (record.RunningRoots), since a lingering tree's claims wait for its re-admission and
 // a queued root's members for its promotion, each of which starts every mid-phase member (admit's
 // startMidPhaseMembers); its phase is not finished (PhaseFinished), since a merged pull request's
-// merge closes the issue and leaves the merger nothing to do; and the owner's claim at the issue's
-// generation stands suspended. Of those owners it selects each merger the old build left so, by
-// all of these:
+// merge takes the issue out of merging — into `verifying`, where its close waits for its checks,
+// or into `done` where nothing holds that close — and leaves the merger nothing to do, as a merge
+// into another issue's branch (record.PullRequest.MergedIntoIssueBase) does too, though it moves
+// nothing; and the owner's claim at the issue's generation stands suspended. Of those owners it
+// selects each merger the old build left so, by all of these:
 //   - the issue stands in merging, whose owner is the merger. The migration put every
 //     awaiting_merge issue there, and a hold from merging is the architect's to retry, which
 //     starts the merger (restart).
@@ -63,7 +65,8 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 //     holds for the operator. The owners' read answers no live claim, which the boot relaunches
 //     onto this daemon's plugin and whose ready gives it its phase's task (readyWorkerTask), and
 //     no failed claim, which waits for the architect.
-//   - its pull request record is open: the merger merges an open pull request, and the architect
+//   - the record of the pull request of its task that merges is open
+//     (record.Store.MergePullRequestRow): the merger merges an open pull request, and the architect
 //     is told of one closed unmerged.
 //   - the merger's phase row holds a READY head (HandoffCommit): the old build moved the issue
 //     to awaiting_merge on that completion.
@@ -128,7 +131,7 @@ func (e *Engine) cutoverMergerRepair(ctx context.Context, tx pgx.Tx, _ intake.Cu
 			if err := e.oweCutoverMerger(ctx, tx, owner); err != nil {
 				return intake.Result{}, err
 			}
-			owed = append(owed, owner.issue.Key)
+			owed = append(owed, owner.scope.issue.Key)
 		}
 	}
 	msg := fmt.Sprintf("cutover merger repair: owed a start to %d mergers", len(owed))
@@ -143,15 +146,15 @@ func (e *Engine) cutoverMergerRepair(ctx context.Context, tx pgx.Tx, _ intake.Cu
 // tree (suspendedPhaseOwners), is a merger the cutover left stopped, by the terms of its own that
 // cutoverMergerRepair states.
 func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner suspendedOwner) (bool, error) {
-	issue := owner.issue
+	issue, w := owner.scope.issue, owner.scope.walk
 	if issue.Phase != phase.Merging || owner.run.Claim.SuspendedBy != supervise.SuspendedByReleased {
 		return false, nil
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil || pr == nil || pr.State != record.PullRequestOpen {
 		return false, err
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleMerger)
+	row, err := e.phaseRowOn(ctx, tx, issue, w, claim.RoleMerger)
 	if err != nil || row.HandoffCommit == "" {
 		return false, err
 	}
@@ -163,19 +166,17 @@ func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner susp
 }
 
 // oweCutoverMerger owes the stopped merger owner its merging task (cutoverMergerRepair): it
-// clears the merger's handoff, reads the merger's phases row, owes the start the boot gives a
-// claim the daemon itself suspended (startSuspendedOwner) from the entry that row names, posts the
-// cutover's message on the issue, and logs on commit the slot mark the queued start carries, read
-// back from the merger's queued rows, since the mark is StartOrOwe's to set.
+// clears the merger's handoff on its phases row where the task of owner's scope stands, owes the
+// start the boot gives a claim the daemon itself suspended (startSuspendedOwner) from the entry
+// the row the clear leaves names, posts the cutover's message on the issue, and logs on commit the
+// slot mark the queued start carries, read back from the merger's queued rows, since the mark is
+// StartOrOwe's to set.
 func (e *Engine) oweCutoverMerger(ctx context.Context, tx pgx.Tx, owner suspendedOwner) error {
-	issue := owner.issue
-	if err := e.clearHandoff(ctx, tx, issue.Key, claim.RoleMerger); err != nil {
-		return err
-	}
-	// The row is read after the clear, so the row the start is built from is the row the
-	// transaction leaves. The clear moves no entry, and the merger's run is the one the selection
-	// read: nothing between the two writes a queued row or the claim.
-	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleMerger)
+	issue, w := owner.scope.issue, owner.scope.walk
+	// The start is built from the row the transaction leaves, the one the clear answers. The clear
+	// moves no entry, and the merger's run is the one the selection read: nothing between the two
+	// writes a queued row or the claim.
+	row, err := e.clearHandoff(ctx, tx, issue, w, claim.RoleMerger)
 	if err != nil {
 		return err
 	}
@@ -185,7 +186,7 @@ func (e *Engine) oweCutoverMerger(ctx context.Context, tx pgx.Tx, owner suspende
 	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: cutoverMergerTold}); err != nil {
 		return err
 	}
-	run, err := e.store.RoleRun(ctx, tx, owner.token, issue.Key, claim.RoleMerger, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, owner.token, issue, claim.RoleMerger)
 	if err != nil {
 		return err
 	}

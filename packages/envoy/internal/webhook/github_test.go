@@ -467,7 +467,7 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 		`"head_sha":"abcdef1234567890abcdef1234567890abcdef12","pull_requests":[{"number":42}]},` +
 		`"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
 	checkSuite := `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
-		`"updated_at":"2026-09-07T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":77},` +
+		`"updated_at":"2026-09-07T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":15368},` +
 		`"pull_requests":[{"number":42}]},"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
 	tooLarge := fmt.Errorf("publish: %w", bus.ErrTooLarge)
 	unavailable := errors.New("nats: no response from stream")
@@ -939,7 +939,7 @@ func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 				"conclusion": "success",
 				"updated_at": "2026-09-07T03:01:00Z",
 				"head_sha": "abcdef1234567890abcdef1234567890abcdef12",
-				"app": {"id": 77},
+				"app": {"id": 15368},
 				"pull_requests": [{"number": 42}]
 			},
 			"repository": {"name": "example-repo", "owner": {"login": "example-org"}}
@@ -969,7 +969,7 @@ func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 			Number:     "42",
 			SHA:        "abcdef1234567890abcdef1234567890abcdef12",
 			SuiteID:    "900",
-			AppID:      "77",
+			AppID:      "15368",
 			Status:     "completed",
 			Conclusion: "success",
 			ObservedAt: "2026-09-07T03:01:00Z",
@@ -1011,6 +1011,91 @@ func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 		}
 		if len(pub.published) != 1 || len(rec.calls) != 0 {
 			t.Fatalf("non-CI published=%d recorded=%d", len(pub.published), len(rec.calls))
+		}
+	})
+}
+
+// The listener records a check suite only when its App can hold a head
+// (contracts.GithubSuiteCanHold): GitHub Actions' or one naming no App. It reads the App from the
+// signed body (check_suite.app.id), never from the delivery's target headers, which the signature
+// does not cover. So one signed suite of App 900 is left out whichever webhook delivers it: App
+// 900's, App 901's, a repository's or one with no target headers. The same copies of an Actions
+// suite and of a suite naming no App are each recorded, App 900's check runs (the merge window's
+// `merge-window`) are recorded, and an unsigned body is refused before anything is recorded.
+func TestNonHoldingSuiteIsIgnoredForEveryWebhookTarget(t *testing.T) {
+	suite := func(app string) []byte {
+		field := ""
+		if app != "" {
+			field = `"app": {"id": ` + app + `}, `
+		}
+		return fmt.Appendf(nil, `{
+			"action": "completed",
+			"check_suite": {"id": 9300, "status": "completed", "conclusion": "success", "updated_at": "2026-11-29T03:00:00Z",
+				"head_sha": "abcdef1234567890abcdef1234567890abcdef12", %s"pull_requests": [{"number": 42}]},
+			"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"}
+		}`, field)
+	}
+	targets := []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"through App 900's webhook", appDelivery("900")},
+		{"through App 901's webhook", appDelivery("901")},
+		{"through a repository webhook", map[string]string{"X-GitHub-Hook-Installation-Target-Type": "repository", "X-GitHub-Hook-Installation-Target-ID": "4242"}},
+		{"with no target headers", nil},
+	}
+	for _, tc := range []struct {
+		name, app string
+		recorded  bool
+	}{
+		{"App 900's suite", "900", false},
+		{"an Actions suite", "15368", true},
+		{"a suite naming no App", "", true},
+	} {
+		body := suite(tc.app)
+		for i, target := range targets {
+			t.Run(tc.name+" "+target.name, func(t *testing.T) {
+				rec := &mockRecorder{}
+				pub := &mockPublisher{}
+				handler := GitHubHandler("s", "@legion", "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
+				postDelivery(t, handler, "check_suite", fmt.Sprintf("d-suite-%s-%d", tc.app, i), body, target.headers)
+				want := 0
+				if tc.recorded {
+					want = 1
+				}
+				if len(rec.suiteCalls) != want || len(rec.calls) != 0 || len(pub.published) != 0 {
+					t.Fatalf("the delivery made %d RecordSuite calls (%+v), %d Record calls and %d publishes, want %d, none and none",
+						len(rec.suiteCalls), rec.suiteCalls, len(rec.calls), len(pub.published), want)
+				}
+				if want == 1 && (rec.suiteCalls[0].SuiteID != "9300" || rec.suiteCalls[0].AppID != tc.app) {
+					t.Fatalf("recorded %+v, want suite 9300 of App %q", rec.suiteCalls[0], tc.app)
+				}
+			})
+		}
+	}
+	t.Run("App 900's merge-window check run is recorded", func(t *testing.T) {
+		rec := &mockRecorder{}
+		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, rec, NewBodyBudget(DefaultBodyBudget, nil))
+		postDelivery(t, handler, "check_run", "d-merge-window", []byte(`{
+			"action": "completed",
+			"check_run": {"id": 555, "name": "merge-window", "status": "completed", "conclusion": "failure", "completed_at": "2026-11-29T03:00:00Z",
+				"head_sha": "abcdef1234567890abcdef1234567890abcdef12", "app": {"id": 900}, "check_suite": {"id": 9300}, "pull_requests": [{"number": 42}]},
+			"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"}
+		}`), appDelivery("900"))
+		if len(rec.calls) != 1 || rec.calls[0].CheckName != "merge-window" || rec.calls[0].AppID != "900" || len(rec.suiteCalls) != 0 {
+			t.Fatalf("recorded runs %+v and suites %+v, want App 900's merge-window run alone", rec.calls, rec.suiteCalls)
+		}
+	})
+	t.Run("an unsigned body is refused before recording", func(t *testing.T) {
+		rec := &mockRecorder{}
+		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, rec, NewBodyBudget(DefaultBodyBudget, nil))
+		req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(suite("15368")))
+		req.Header.Set("X-GitHub-Delivery", "d-unsigned")
+		req.Header.Set("X-GitHub-Event", "check_suite")
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized || len(rec.suiteCalls) != 0 || len(rec.calls) != 0 {
+			t.Fatalf("an unsigned Actions suite answered %d and made %d RecordSuite and %d Record calls, want 401 and none", rr.Code, len(rec.suiteCalls), len(rec.calls))
 		}
 	})
 }

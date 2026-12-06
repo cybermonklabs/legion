@@ -156,8 +156,6 @@ const ANSWERS_BY_MS = SESSION_ANSWERS_DEADLINE_MS
  *  Dispatch answers at once. A read that answers in this time is carried; one that does not costs
  *  the session at most this much past the start-up. */
 const ANSWERS_LEAST_WAIT_MS = 150
-/** How long after the hook's print deadline a read that answered past it may still write
- *  `answers.json` for the next hook before the process exits. */
 const ANSWERS_SETTLE_MS = 50
 /**
  * The host whose envoy.json this hook reads, and its mode and the mode's own arguments, from
@@ -167,11 +165,8 @@ const ANSWERS_SETTLE_MS = 50
  */
 const { host: HOST, mode, modeArguments } = parseHookArguments(process.argv.slice(2))
 
-/** The refresher's lock, holding its pid, and what it read for the hooks, in the session's
- *  Dispatch state directory. */
 const REFRESH_LOCK = "answers-refresh.lock"
 const REFRESH_OUTCOME = "answers-refresh.json"
-/** How often a hook waiting on the refresher looks for what it read. */
 const REFRESH_POLL_MS = 20
 /** How long the refresher waits on its read: past the read's own 10 s timeout, which ends it. */
 const REFRESH_READ_MS = 12_000
@@ -185,7 +180,6 @@ const RefreshOutcome = z.object({
    *  hook compares with, whether or not the token command then failed; null when envoy.json names
    *  none. A hook carries only an outcome read for the URL envoy.json names to it. */
   dispatch_url: z.string().nullable(),
-  /** `readSessionAnswers`' message; null when there was nothing to show. */
   text: z.string().nullable(),
   /** `readSessionAnswers`' notice that the Dispatch has no answers route, which the hook writes to
    *  stderr; null or absent when the read gave none. */
@@ -229,7 +223,6 @@ function armedWait(
   return ms
 }
 
-/** Writes `timing`, `armedWaits` and `startedRefresher` to `ANSWERS_TIMING_FILE` when that is set. */
 function writeAnswersTiming(timing: Record<string, number | null>): void {
   const timingFile = process.env[ANSWERS_TIMING_FILE]
   if (timingFile === undefined) return
@@ -282,8 +275,6 @@ function envFileText(envFile: string): string {
   }
 }
 
-/** Appends `line` to the env file as a line of its own, `written` being what `envFileText` read:
- *  a file not ending in a newline gets one first, so the line never joins the last one. */
 function appendLine(envFile: string, written: string, line: string): void {
   const separator = written === "" || written.endsWith("\n") ? "" : "\n"
   appendFileSync(envFile, `${separator}${line}\n`)
@@ -321,8 +312,6 @@ function replaceOnce(envFile: string, prefix: string, line: string): void {
 async function openAsks(raw: unknown): Promise<void> {
   const input = OpenAsksInput.parse(raw)
   const envFile = process.env["CLAUDE_ENV_FILE"]
-  // A file location that cannot be worked out hands nothing on: the open-asks summary below says
-  // why Dispatch is unavailable.
   const chosen = sessionConfigFile(HOST, process.env)
   if (envFile) {
     appendOnce(envFile, DISPATCH_HOST_LINE)
@@ -436,8 +425,6 @@ async function dispatchFirst(raw: unknown): Promise<void> {
   )
 }
 
-/** Whether a refresher holds `lock`: it exists, is younger than `REFRESH_LOCK_STALE_MS`, and the
- *  pid in it is alive or not yet written. A lock its refresher died holding is stale at once. */
 function refreshLockHeld(lock: string): boolean {
   let age: number
   let text: string
@@ -459,7 +446,6 @@ function refreshLockHeld(lock: string): boolean {
   }
 }
 
-/** Takes `lock` for this process, replacing a stale one; false when another refresher holds it. */
 function takeRefreshLock(lock: string): boolean {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -474,21 +460,17 @@ function takeRefreshLock(lock: string): boolean {
   return false
 }
 
-/** What the refresher read, when it finished after `since` (epoch ms), whichever Dispatch it read. */
 function refreshOutcome(file: string, since: number): z.infer<typeof RefreshOutcome> | undefined {
   let value: unknown
   try {
     value = JSON.parse(readFileSync(file, "utf8"))
   } catch {
-    // None written yet: nothing to carry from it now.
     return undefined
   }
   const outcome = RefreshOutcome.safeParse(value)
   return outcome.success && outcome.data.finished_at >= since ? outcome.data : undefined
 }
 
-/** What the refresher gave the hook: its message (undefined: nothing to show) and the notice the
- *  hook reports, or why none. */
 type Refreshed =
   | { readonly text: string | undefined; readonly notice: string | undefined }
   | { readonly reason: string }
@@ -550,11 +532,6 @@ async function refreshedAnswers(
   }
 }
 
-/** The answers hook's message for `session`, and the notice it reports on stderr when the Dispatch
- *  has no answers route. Dispatch is read first without running any `!` command; when that is off
- *  with an error, the refresher's message stands, or, when it has not landed by `by`, the last list
- *  read from the Dispatch URL envoy.json names now (resolved without the token), never another's,
- *  or the failure line naming why. */
 async function answersMessage(
   session: string,
   cwd: string,
@@ -591,10 +568,7 @@ async function answersMessage(
   })
 }
 
-/** The answers mode: never throws, and ends the process with status 0. */
 async function answers(text: string): Promise<never> {
-  // The print deadline: `ANSWERS_BY_MS` after the process started, or `ANSWERS_LEAST_WAIT_MS`
-  // from now when the start-up already spent that.
   const began = performance.now()
   const by = Math.max(ANSWERS_BY_MS, began + ANSWERS_LEAST_WAIT_MS)
   const startedAt = Date.now() - performance.now()

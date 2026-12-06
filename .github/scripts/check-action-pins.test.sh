@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-action-pins.sh`: every remote `uses:` in a workflow or composite action is
-# pinned to a 40-character commit SHA, but the one call at main that the script's header admits,
-# and every actions/setup-go step carries `go-download-base-url: https://go.dev/dl` and
-# `token: ''`.
-#
-# Each case builds a miniature repository under a temporary directory and symlinks the real
-# script into it, so the script under test is the file CI runs.
-#
-# Run from anywhere: .github/scripts/check-action-pins.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -27,7 +17,6 @@ colon=':'
 
 SHA=fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
-# fixture <name>: an empty tree with the script linked in. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -163,8 +152,6 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job-level call" "$(contains "$out" "octo-org/octo-repo/.github/workflows/build.yaml@v1' is pinned to 'v1'")"
 
-# results_caller <root> <file> <uses>: a workflow at .github/workflows/<file> whose one job calls
-# <uses> on line 5, in the shape of ci-results-push.yaml's one job.
 results_caller() {
   local root=$1 file=$2 uses=$3
   printf 'name: CI results push\non: push\njobs:\n  ci-results:\n    uses: %s\n' "$uses" > "$root/.github/workflows/$file"
@@ -195,7 +182,6 @@ check "exits 1" "$(is "$status" 1)"
 check "names the file and the uses" \
   "$(contains "$out" "^::error::.github/workflows/ci-results-push.yaml${colon}5: 'cybermonklabs/legion/.github/workflows/ci.yaml@main' is pinned to 'main', not a 40-character commit SHA")"
 
-# ci-results-push.yaml calling ci-results.yaml at a ref that is not main: another branch, and a tag.
 for ref in develop v1; do
   echo "case: ci-results-push.yaml calling ci-results.yaml at '$ref' fails"
   root=$(fixture "results-call-at-$ref")
@@ -234,9 +220,6 @@ check "exits 1" "$(is "$status" 1)"
 check "names the file, without a traceback" "$(contains "$out" 'is not valid YAML')"
 check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
-# setup_go_workflow <root> <with: lines>: a workflow whose one step uses actions/setup-go on line
-# 7, with the given lines (each already indented under `with:`) as its inputs; no lines leaves the
-# step with no `with:` at all.
 setup_go_workflow() {
   local root=$1 inputs=$2
   {

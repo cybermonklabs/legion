@@ -1599,16 +1599,6 @@ func (s *Store) markOverflowed(key string) error {
 	return err
 }
 
-// githubActionsAppID is the id of the GitHub App GitHub Actions runs as (15368), the same on every
-// repository. An Actions suite that is not completed holds the head, run or none (suiteHolds). The
-// one such suite a path records is a workflow run waiting for approval, written waiting
-// (approvalWaitStatus); else a repository or organization webhook receives only completed check
-// suites, a check_run delivery records its run and not its suite, and Dispatch's CI reconcile
-// skips every suite GitHub reports not completed. So beyond that form the rule guards only a
-// record written before this change, should one hold such a suite. Keeping a head from settling
-// before its workflow's first run is a separate change.
-const githubActionsAppID = "15368"
-
 // approvalWaitStatus is the status a workflow run waiting for a person to approve it
 // (awaitsApproval) is written with (recordSuite): GitHub's own status word for a check that waits
 // on a person or a rule before it runs. GitHub reports that suite completed, with the conclusion
@@ -1619,11 +1609,11 @@ const githubActionsAppID = "15368"
 const approvalWaitStatus = "waiting"
 
 // awaitsApproval reports whether suite, as GitHub reports it, is a workflow run waiting for a
-// person to approve it: GitHub Actions' (githubActionsAppID, or no App named, as suiteHolds reads
+// person to approve it: GitHub Actions' (contracts.GithubSuiteCanHold, or no App named, as suiteHolds reads
 // it), completed, concluded action_required, and with no pull request listed on it
 // (NoPullRequest). recordSuite writes such a suite with the status approvalWaitStatus.
 func awaitsApproval(suite Suite) bool {
-	actions := suite.AppID == "" || suite.AppID == githubActionsAppID
+	actions := contracts.GithubSuiteCanHold(suite.AppID)
 	return actions && suite.Status == "completed" && suite.Conclusion == "action_required" && suite.NoPullRequest
 }
 
@@ -1658,7 +1648,7 @@ func settlementReady(st State) bool {
 
 // suiteHolds reports whether suite holds its head from settling, in either of two cases.
 //
-// It is not completed, and it is GitHub Actions' (githubActionsAppID) or the record names no App
+// It is not completed, and it is GitHub Actions' (contracts.GithubSuiteCanHold) or the record names no App
 // for it, which fails safe, since such a suite may be Actions'. Every recorded run holds the head
 // until it finishes, whatever its suite (terminal). Another App's suite that is not completed
 // holds nothing: GitHub creates a suite for each App that may write checks, on every push, whether
@@ -1699,7 +1689,7 @@ func suiteHolds(suite Suite) bool {
 	if suite.Status == "completed" {
 		return awaitsApproval(suite)
 	}
-	return suite.AppID == "" || suite.AppID == githubActionsAppID
+	return contracts.GithubSuiteCanHold(suite.AppID)
 }
 
 // hasCheckRunID reports whether one of st's checks has a run id; a record whose checks have none

@@ -379,10 +379,11 @@ func (r *taskRelay) relayPending() {
 // relayKey relays key's current record to the holder of role key, when the bucket holds a record
 // of key, role key's claim record names a holder this listener relays (sessionRelays.wanted), and
 // that record has not already been relayed to that holder. The claim is read from the role bucket
-// within roleHolderReadTimeout (roleLaneClaims.RoleClaim), only for a key the bucket holds and only
-// while this listener holds its machine's durable binding, without which it relays no session. A
-// claim that could not be read, or a frame that could not be published, is relayed again at the
-// key's next record or the role's next change in the copy (a renewal, or the copy's repair).
+// within listenerClaimReadTimeout (roleLaneClaims.RoleClaim), only for a key the bucket holds and
+// only while this listener holds its machine's durable binding, without which it relays no
+// session. A claim that could not be read, or a frame that could not be published, is relayed
+// again at the key's next record or the role's next change in the copy (a renewal, or the copy's
+// repair).
 func (r *taskRelay) relayKey(key string) {
 	r.mu.Lock()
 	record, held := r.records[key]

@@ -27,6 +27,7 @@ func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T,
 	repo = filepath.Join(root, "repo")
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(fixture, "git", repo)
 	files := map[string]string{"README.md": "one\n"}
 	maps.Copy(files, held)
 	base = commitFiles(t, fixture, repo, files, "the commit the destination holds")
@@ -538,6 +539,7 @@ func TestAFilesRecordsCarryItsPath(t *testing.T) {
 	repo := filepath.Join(root, "repo")
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(fixture, "git", repo)
 	write := func(name, content string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
@@ -728,6 +730,7 @@ func TestACommitThatMovesThousandsOfFilesIsReadForItsLine(t *testing.T) {
 	repo := filepath.Join(root, "repo")
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(fixture, "git", repo)
 	blob := func(name, content string) string {
 		t.Helper()
 		file := filepath.Join(root, name)
