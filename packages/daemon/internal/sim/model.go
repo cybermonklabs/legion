@@ -207,13 +207,11 @@ func newIssueRun(in *window.Issue, end time.Time, turns []window.Span) *issueRun
 }
 
 // arrivalOf is the moment the record shows in first able to start: the first moment it stands at
-// todo with the project's label, the first entry into the workflow where its status course shows
-// none, and the start of its first recorded work where it shows neither.
+// todo with the project's label (labelledTodo), the first entry into the workflow where its
+// status course shows none, and the start of its first recorded work where it shows neither.
 func arrivalOf(in *window.Issue) time.Time {
-	for _, status := range in.Status {
-		if status.Status == candidateStatus && labelled(in, status.At) {
-			return status.At
-		}
+	if at, shown := labelledTodo(in); shown {
+		return at
 	}
 	if len(in.Timeline.Entries) > 0 {
 		return in.Timeline.Entries[0].At
@@ -222,6 +220,17 @@ func arrivalOf(in *window.Issue) time.Time {
 		return in.Timeline.Segments[0].Start
 	}
 	return time.Time{}
+}
+
+// labelledTodo is the first moment in's status course shows it at todo with the project's label,
+// and whether it shows one.
+func labelledTodo(in *window.Issue) (time.Time, bool) {
+	for _, status := range in.Status {
+		if status.Status == candidateStatus && labelled(in, status.At) {
+			return status.At, true
+		}
+	}
+	return time.Time{}, false
 }
 
 // labelled says whether in carried the project's label at at. An issue whose label course says

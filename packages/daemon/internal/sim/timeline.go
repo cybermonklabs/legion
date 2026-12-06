@@ -47,9 +47,12 @@ type Course struct {
 	// Slots is each moment the issue took one of the cap's slots, in time order.
 	Slots []time.Time
 	// Todo is when the issue reached the line and Done when it reached done, each the zero
-	// time for a moment the timeline never shows.
-	Todo time.Time
-	Done time.Time
+	// time for a moment the timeline never shows. InLine says the issue stood in Legion's line
+	// at some moment of the window's reach (stoodInLine): only such an issue counts in the
+	// issues done, whatever Done says.
+	Todo   time.Time
+	Done   time.Time
+	InLine bool
 	// Priority is the priority the line read of the issue while it waited for its first slot:
 	// the most urgent of the priorities the window shows it at from its todo to that slot,
 	// which the wait of urgent work counts it in.
@@ -192,7 +195,7 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time) *Course {
 		course.Slots = append(course.Slots, slot.Start)
 	}
 	slices.SortFunc(course.Slots, time.Time.Compare)
-	course.Done = recordedDone(in)
+	course.Done, course.InLine = recordedDone(in), stoodInLine(w, in)
 	course.Priority = urgentPriority(in, course.Todo, firstOf(course.Slots, end))
 	if len(flights) == 0 {
 		return course
@@ -499,30 +502,59 @@ func recordedLeaves(in *window.Issue) []time.Time {
 	return leaves
 }
 
-// recordedDone is when the record shows in's status reaching done for the last time: its last
-// leave of the workflow at done (leftDone), its last move to done, or the last move of its
-// Dispatch status to done, which Dispatch records whether or not a daemon line shows the close;
-// the zero time for an issue it never shows reaching done. An issue that reopens and finishes
-// again is done when it finishes, as a run of it is (run.leaveIfOver). A run reads an issue it
-// runs no work of as done here too (run.timeline).
+// recordedDone is when the record shows in reaching done for the last time, the zero time for an
+// issue it never shows reaching done. Where a daemon line shows the issue leaving the workflow at
+// done (leftDone) or moving to done, the last of those is the moment, and a Dispatch write of
+// done after it is that same close arriving late; only where Dispatch shows the issue leaving
+// done after that moment and reaching done again is it done at the last such close. Where no
+// daemon line shows a done, it is done at the last move of its Dispatch status to done, which
+// Dispatch records whether or not a daemon line shows the close. An issue that reopens and
+// finishes again is done when it finishes, as a run of it is (run.leaveIfOver). A run reads an
+// issue it runs no work of as done here too (run.timeline).
 func recordedDone(in *window.Issue) time.Time {
-	done := time.Time{}
+	daemon := time.Time{}
 	for _, leave := range in.Timeline.Leaves {
-		if leftDone(leave.Status) && leave.At.After(done) {
-			done = leave.At
+		if leftDone(leave.Status) && leave.At.After(daemon) {
+			daemon = leave.At
 		}
 	}
 	for _, move := range in.Timeline.Moves {
-		if move.To == string(phase.Done) && move.At.After(done) {
-			done = move.At
+		if move.To == string(phase.Done) && move.At.After(daemon) {
+			daemon = move.At
 		}
 	}
+	// The issue stands at done from the daemon's moment on: a later status that is not done
+	// takes it out of done, and the next done is a close of its own. A status at or before
+	// that moment is of the work the daemon's close ended.
+	done, atDone := daemon, !daemon.IsZero()
 	for _, status := range in.Status {
-		if status.Status == "done" && status.At.After(done) {
-			done = status.At
+		if !daemon.IsZero() && !status.At.After(daemon) {
+			continue
+		}
+		switch {
+		case status.Status != "done":
+			atDone = false
+		case !atDone:
+			done, atDone = status.At, true
 		}
 	}
 	return done
+}
+
+// stoodInLine says whether in is an issue of w's project that stood in Legion's line at some
+// moment of the window's reach: one the reader recorded entering the workflow
+// (window.IssueTimeline.Entries), at todo with the project's label or with a tree that stands in
+// the workflow, or one whose status course shows it at todo with that label (labelledTodo), which
+// a window written by hand gives in place of the entries. Only such an issue counts in the issues
+// done (Course.InLine), on the record and on a run alike: R2's input is each issue's arrival in
+// the line, so an issue that never arrived is no work the simulator runs and no rule moves it,
+// and another project's issue is in the window only as a blocker or a parent.
+func stoodInLine(w window.Window, in *window.Issue) bool {
+	if in.Project != w.Project {
+		return false
+	}
+	_, todo := labelledTodo(in)
+	return todo || len(in.Timeline.Entries) > 0
 }
 
 // leftDone says whether a leave of the workflow at status reaches done: a leave that puts the

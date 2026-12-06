@@ -145,12 +145,14 @@ type Scorecard struct {
 	// FirstDay is the same measures over the window's first day alone, the day its start state
 	// weighs on most (assumption 6); nil for a window of a day or less.
 	FirstDay *Scorecard `json:"firstDay,omitempty"`
-	// Done is how many issues reach done in the span, a leave at backlog, triage or icebox
-	// being none, and DoneWithoutWork how many of them stood in flight at no moment of the span:
-	// issues no rule moves, whose share of Done a reader sees apart. WorkLeft is how many issues
-	// are in flight at the span's end, which assumption 12 asks to be given apart, and
-	// NeverStarted how many issues of the window the record never started, which R2's scenario
-	// gives its work (assumption 8).
+	// Done is how many issues of the window's project that stood in Legion's line
+	// (stoodInLine) reach done in the span, a leave at backlog, triage or icebox being none: at
+	// the moment the record shows the issue done (recordedDone), or, in a run that runs its
+	// work, at the run's own leave of it. DoneWithoutWork is how many of them stood in flight at
+	// no moment of the span: issues no rule moves, whose share of Done a reader sees apart.
+	// WorkLeft is how many issues are in flight at the span's end, which assumption 12 asks to
+	// be given apart, and NeverStarted how many issues of the window the record never started,
+	// which R2's scenario gives its work (assumption 8).
 	Done            int `json:"done"`
 	DoneWithoutWork int `json:"doneWithoutWork"`
 	WorkLeft        int `json:"workLeft"`

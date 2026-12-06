@@ -35,6 +35,14 @@ const (
 var measureFacts = map[string][]testdoc.Fact{
 	"done": {
 		{Fact: "the issues that reach done", Phrase: "the issues that reach done in the window"},
+		{Fact: "that done counts only the project's issues that stood in Legion's line",
+			Phrase: "only the issues of the window's project that stood in Legion's line"},
+		{Fact: "that an issue is done at the daemon's close, a later write of done in Dispatch being that same close",
+			Phrase: "a later write of done in Dispatch is that same close"},
+		{Fact: "that the last close counts where Dispatch shows the issue reopened after the daemon's close",
+			Phrase: "the last close counts"},
+		{Fact: "that Dispatch's moment counts where the daemon shows no done",
+			Phrase: "where the daemon shows no done, Dispatch's own moment does"},
 		{Fact: "that a leave at backlog, triage or icebox is no done",
 			Phrase: "A leave at backlog, triage or icebox is no done"},
 		{Fact: "the issues done with no work in the window, counted apart", Phrase: "doneWithoutWork"},

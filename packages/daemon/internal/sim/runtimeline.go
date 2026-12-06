@@ -413,7 +413,7 @@ func (r *run) timeline() Timeline {
 		iss := r.issues[key]
 		course := &iss.course
 		course.Todo = arrivalOf(iss.in)
-		course.Done = iss.done
+		course.Done, course.InLine = iss.done, stoodInLine(r.w, iss.in)
 		if len(iss.stages) == 0 {
 			// An issue the run runs no work of is done where the record shows it done: no
 			// rule moves it, and the scorecard gives such issues apart (DoneWithoutWork).

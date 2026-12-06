@@ -406,9 +406,10 @@ ACME-2, at P1, implements from 10:00 to 10:30 with a slot, waits on ACME-9 from 
 ACME-3, at P2, implements from 10:30 to 12:00 with a slot and merges from 12:00 to 12:20; its pull request 11 enters the queue at 12:00 and is removed at 12:20 for a conflict, and the record shows no leave, so it is in flight at the window's end.
 ACME-4 and ACME-9 have no recorded work, so `neverStarted` is 2.
 ACME-9's Dispatch status moves from `in_progress` to `done` at 11:00, inside the window, and no daemon line shows it.
-Three issues reach done: ACME-1 leaves at done at 11:30, ACME-2 at 12:00, and ACME-9's status reaches done at 11:00, so `done` is 3.
-ACME-9 never stands in flight, so it is the one issue done that did no work in the window, and `doneWithoutWork` is 1.
-This file gave `done` as 2 and `doneWithoutWork` as 0 until the record read Dispatch's status history: the record read a close from the daemon's leaves and phase moves alone, so the close of ACME-9, which only Dispatch records, counted in neither.
+ACME-9's status never says `todo` and it carries no `legion` label, so it never stands in Legion's line: the window holds it as ACME-2's blocker, and `done` counts only the project's issues that stood in the line.
+Two issues reach done: ACME-1 leaves at done at 11:30 and ACME-2 at 12:00, so `done` is 2.
+Both stand in flight before they finish, so no issue done did no work in the window, and `doneWithoutWork` is 0.
+This file gave `done` as 3 and `doneWithoutWork` as 1 while the record counted every close Dispatch's status history shows: it counted ACME-9's close at 11:00, of an issue that never stood in the line, which no rule can move.
 The hours in flight are 1.5, 2 and 3.5, so `inFlight.hours` is 7 and the average is 1.75, and all three stand in flight from 10:30 to 11:30, a maximum of 3.
 Slots are held in a turn for one hour by ACME-1, half an hour and half an hour by ACME-2 and an hour and a half by ACME-3, so `slotHours.inTurn` is 3.5 and no slot is held outside a turn.
 ACME-2 holds no slot from 10:30 to 11:30 and stands before its review, so `startedWithoutSlot.hours` is 1.

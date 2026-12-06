@@ -99,7 +99,7 @@ func (m measuring) span(from, to time.Time) Scorecard {
 	var firstStarts, returns []float64
 	for _, key := range m.keys {
 		course := m.tl.Issues[key]
-		if !course.Done.IsZero() && !course.Done.Before(from) && course.Done.Before(to) {
+		if course.InLine && !course.Done.IsZero() && !course.Done.Before(from) && course.Done.Before(to) {
 			card.Done++
 			if !course.inFlightOver(from, to) {
 				card.DoneWithoutWork++
