@@ -3,6 +3,7 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1523,7 +1524,7 @@ func TestTheCheckTaskAsksForARecordedResultAndNoRetiredLine(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
 	check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", OpenedAt: checkOpened, Looks: 1}
 	for _, last := range []bool{false, true} {
-		task := checkTask(issue, check, checkTaskLookID, wakeMerge, "", last, nil)
+		task := checkTask(issue, check, checkTaskLookID, wakeMerge, "", last, nil, "")
 		for _, retired := range []string{"Production: line", "pending deploy of", "proof array"} {
 			if strings.Contains(task, retired) {
 				t.Errorf("the check task (last %t) still says %q", last, retired)
@@ -1534,6 +1535,89 @@ func TestTheCheckTaskAsksForARecordedResultAndNoRetiredLine(t *testing.T) {
 				t.Errorf("the check task (last %t) omits %q", last, want)
 			}
 		}
+	}
+}
+
+// A look a check's wake starts reads the issue's newest read of its checks (lookChecks), as the
+// boot's new task of an open look does. Where that read is not usable, none stored or one that
+// failed, the look asks for a fresh read in the same transaction, one row for the issue due now,
+// and its task names the cause and tells the role to read the checks itself with dispatch
+// results, never that the document names no check. Over a decoded read that names no check a look
+// runs the look asks for no read, and its task says the read names none.
+func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) {
+	t.Parallel()
+	const namesNoCheck = "\nThe newest read of the Verification document names no check for this look to run."
+	for _, tc := range []struct {
+		name string
+		// failure is why the newest stored read failed, and read is the checks a read that
+		// answered holds. Neither is set for no read at all.
+		failure string
+		read    []dispatch.CheckBlock
+		// unread is the cause the look's task names, "" for a read whose answer decodes.
+		unread string
+	}{
+		{name: "no read", unread: "no read of the checks"},
+		{name: "a read that failed", failure: "502 BAD_GATEWAY", unread: "the read failed: 502 BAD_GATEWAY"},
+		{name: "a decoded read whose checks are each before_merge or CI's", read: []dispatch.CheckBlock{
+			{BlockID: "c-before", ArtifactID: "verification", When: dispatch.CheckBeforeMerge},
+			{BlockID: "c-after-ci", ArtifactID: "verification", When: dispatch.CheckAfterMerge, CICheck: "deploy"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckRig(t)
+			wake := lookBootWoken.Add(2 * time.Hour)
+			rig.clock.now = wake
+			child, seeded := lookBootChild(), lookBootCheck()
+			seeded.LookOpen, seeded.WakeAt = false, &wake
+			seedIssue(t, rig.pool, lookBootRoot())
+			seedIssue(t, rig.pool, child)
+			putProductionCheck(t, rig.pool, seeded)
+			if tc.read != nil || tc.failure != "" {
+				read := record.CheckRead{Issue: child.Key, Generation: child.Generation, ReadAt: lookBootWoken, Failure: tc.failure, RecordedAt: lookBootWoken}
+				if tc.failure == "" {
+					answer, err := json.Marshal(record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child.Key, Checks: tc.read}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					read.Answer = answer
+				}
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					_, err := record.NewStore().PutCheckRead(t.Context(), tx, read)
+					return err
+				})
+			}
+
+			rig.apply("wake", intake.CheckWakeDue{Issue: child.Key, Look: 2, OpenedAt: seeded.OpenedAt, WakeAt: wake, Reason: "the deploy has not carried the merge"})
+			check := productionCheck(t, rig.pool, child.Key)
+			starts := lookStarts(t, rig.pool, child.Key)
+			if check == nil || check.Looks != 3 || !check.LookOpen || len(starts) != 1 || starts[0].CheckLook != 3 {
+				t.Fatalf("the check after its wake = %+v with look starts %+v, want look 3 open and its one start row", check, starts)
+			}
+			task := starts[0].Task
+			reads := issueOutboxOf(t, rig.pool, child.Key, string(record.OutboxKindCloseRead))
+			if tc.unread == "" {
+				if len(reads) != 0 {
+					t.Fatalf("%s's reads of its checks after the look started = %+v, want none: its newest read decodes", child.Key, reads)
+				}
+				if !strings.Contains(task, namesNoCheck) {
+					t.Fatalf("the look's task over a decoded read that names no check a look runs =\n%s\nwant it to say %q", task, namesNoCheck)
+				}
+				return
+			}
+			var asked record.CloseRead
+			if len(reads) != 1 || json.Unmarshal(reads[0].payload, &asked) != nil || asked.Generation != child.Generation || reads[0].nextAt.After(wake) {
+				t.Fatalf("%s's reads of its checks after the look started = %+v, want one at its generation %d, due now (%s)", child.Key, reads, child.Generation, wake)
+			}
+			for _, want := range []string{"is not usable", tc.unread, "The daemon asked for a fresh read of the checks.", "`dispatch results --issue " + child.Key + "`"} {
+				if !strings.Contains(task, want) {
+					t.Fatalf("the look's task over a read that is not usable =\n%s\nwant it to say %q", task, want)
+				}
+			}
+			if strings.Contains(task, namesNoCheck) {
+				t.Fatalf("the look's task over a read that is not usable =\n%s\nwant no word that the document names no check", task)
+			}
+		})
 	}
 }
 
