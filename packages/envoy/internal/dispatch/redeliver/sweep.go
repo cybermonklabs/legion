@@ -46,8 +46,12 @@
 // whatever minute the adopted entry was keyed to (decide). A listed delivery whose GUID the bucket
 // cannot key is not among them either: it is left out of the sweep with a WARN line (keyRefusal).
 // The line's listing_requests= counts the listing requests the sweep sent, one for each page of up
-// to 100 attempts, and listed_attempts= every attempt they returned, OK or failed, where
-// failed_attempts= counts the failed ones alone.
+// to 100 attempts, and deliveries_in_window= the attempts GitHub made from the start of its window
+// on, its cursor less cursorOverlap or the 72 hours GitHub keeps with no cursor, each once by its
+// delivery ID and none older, whatever the listing returned (Report.DeliveriesInWindow);
+// failed_attempts= counts the failed attempts listed. A listing that ends where its window starts
+// sends at most deliveries_in_window/100+1 requests: one for each hundred attempts in the window,
+// and one for the page that reaches past them.
 //
 // A delivery's GUID, event and action are GitHub's text, and so is every key that holds a GUID, so
 // each line and error of this package shows them as githubapp.ShownBody shows GitHub's text: whole
@@ -198,8 +202,15 @@ type Report struct {
 	Since time.Time
 	// Listed counts the failed attempts the listing returned.
 	Listed int
-	// ListedAttempts counts every attempt the listing returned, OK or failed.
-	ListedAttempts int
+	// DeliveriesInWindow counts the attempts the listing returned that GitHub made at or after the
+	// start of the sweep's window, each once by its delivery ID: the running sweep's cursor less
+	// cursorOverlap, or the 72 hours GitHub keeps with no cursor, and Options.Since for a sweep
+	// given a window of its own. GitHub can make several attempts of one delivery GUID, and each is
+	// counted. The window is reckoned apart from Since, the moment the listing reaches back to, so
+	// an attempt older than the window is not counted whatever the listing returned: a listing that
+	// reached past the window would send more requests and add nothing here, and only one that ends
+	// where the window starts keeps ListingRequests at most DeliveriesInWindow/100+1.
+	DeliveriesInWindow int
 	// ListingRequests counts the listing requests the sweep sent GitHub, one for each page of up
 	// to 100 attempts, which is what the listing cost the App's rate limit. A request a recorded
 	// limit held back was never sent, and is not counted.
@@ -342,7 +353,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 		"deliveries", len(report.Decisions),
 		"index_entries", report.IndexEntries,
 		"listing_requests", report.ListingRequests,
-		"listed_attempts", report.ListedAttempts,
+		"deliveries_in_window", report.DeliveriesInWindow,
 	}
 	for _, outcome := range Outcomes {
 		attrs = append(attrs, outcome.logKey(), report.Count(outcome))
@@ -398,6 +409,13 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		// there and then (openRedelivered), however far off its index entry is.
 		since = floor
 	}
+	// window is where the sweep's window starts, which DeliveriesInWindow counts from: the running
+	// sweep's floor, and Options.Since for a sweep given a window of its own. It is set from floor
+	// and not from since, so the count is of the window whatever the listing reached back to.
+	window := opts.Since
+	if continuous {
+		window = floor
+	}
 	report := Report{Since: since, Complete: true}
 	read, recorded, err := s.readBackoff(ctx)
 	if err != nil {
@@ -421,11 +439,16 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		githubreads.NoteFailure(ctx, err)
 		return Report{}, err
 	}
-	report.ListedAttempts = len(listed)
+	// inWindow holds the delivery ID of each listed attempt GitHub made at or after window, so an
+	// attempt the listing returned twice counts once.
+	inWindow := make(map[int64]struct{}, len(listed))
 	byGUID := map[string][]githubapp.Delivery{}
 	delivered := map[string]bool{}
 	var order []string
 	for _, delivery := range listed {
+		if !delivery.DeliveredAt.Before(window) {
+			inWindow[delivery.ID] = struct{}{}
+		}
 		if delivery.Status == "OK" {
 			delivered[delivery.GUID] = true
 			continue
@@ -436,6 +459,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		}
 		byGUID[delivery.GUID] = append(byGUID[delivery.GUID], delivery)
 	}
+	report.DeliveriesInWindow = len(inWindow)
 	// The running sweep reads the records the index says are due in its window, and those of the
 	// deliveries whose OK redelivery alone its listing returns; a sweep given a window of its own
 	// reads every record, as it always has, since an operator asking what the sweep would do with

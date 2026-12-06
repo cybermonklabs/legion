@@ -1,6 +1,7 @@
 package redeliver_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -8,16 +9,31 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 )
 
-// deliverEvery records an OK attempt every gap from window ago up to now, oldest first, as GitHub
-// records the attempts of an App webhook the receiver takes.
+// deliver records an OK attempt GitHub made at at, as GitHub records an attempt of an App webhook
+// the receiver takes.
+func (h *harness) deliver(at time.Time) {
+	h.webhook.Record(githubapptest.Attempt{GUID: fmt.Sprintf("guid-ok-%d", at.UnixNano()), Event: "check_run", Payload: []byte(`{}`)},
+		"completed", 7, http.StatusOK, at)
+}
+
+// deliverEvery records an OK attempt every gap from window ago up to now, oldest first.
 func (h *harness) deliverEvery(gap, window time.Duration) {
 	for ago := window; ago > 0; ago -= gap {
-		h.webhook.Record(githubapptest.Attempt{GUID: fmt.Sprintf("guid-ok-%d", h.clock.Now().Add(-ago).UnixNano()), Event: "check_run", Payload: []byte(`{}`)},
-			"completed", 7, http.StatusOK, h.clock.Now().Add(-ago))
+		h.deliver(h.clock.Now().Add(-ago))
+	}
+}
+
+// deliverEvenly records n OK attempts spread evenly from from up to, not including, to, oldest
+// first, the first of them at from.
+func (h *harness) deliverEvenly(n int, from, to time.Time) {
+	gap := to.Sub(from) / time.Duration(n)
+	for i := range n {
+		h.deliver(from.Add(time.Duration(i) * gap))
 	}
 }
 
@@ -38,7 +54,7 @@ func (h *harness) attemptsSince(since time.Time) int {
 // it. Here GitHub delivered an event every ten seconds for seventy minutes before the first sweep
 // and for the interval after it, so the window Lookback names holds about four hundred attempts and
 // the window back to the cursor two dozen. The running sweep's pass line names the requests it
-// sent.
+// sent and the deliveries in its window.
 func TestASweepWithACursorListsOnlyBackToIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -63,8 +79,89 @@ func TestASweepWithACursorListsOnlyBackToIt(t *testing.T) {
 		t.Fatalf("one sweep with a cursor sent %d listing requests, want %d: the %d attempts since its cursor less the overlap, 100 to a page, and the page that reaches past them",
 			listings, want, sinceCursor)
 	}
-	if got := h.logs.count("webhook redelivery sweep", fmt.Sprintf(" listing_requests=%d", listings), fmt.Sprintf(" listed_attempts=%d", sinceCursor)); got != 1 {
-		t.Fatalf("the pass line names listing_requests=%d and listed_attempts=%d %d times, want once:\n%s", listings, sinceCursor, got, h.logs)
+	if got := h.logs.count("webhook redelivery sweep", fmt.Sprintf(" listing_requests=%d ", listings), fmt.Sprintf(" deliveries_in_window=%d ", sinceCursor)); got != 1 {
+		t.Fatalf("the pass line names listing_requests=%d and deliveries_in_window=%d %d times, want once:\n%s", listings, sinceCursor, got, h.logs)
+	}
+}
+
+// One sweep with a cursor sends at most one listing request for each hundred deliveries in its
+// window, the attempts GitHub made at or after its cursor less cursorOverlap, and one more for the
+// page that reaches past them. deliveries_in_window counts that window alone, whatever the listing
+// reached back to, so the bound its pass line is read against holds the listing to the window.
+// Here GitHub's log holds 250 attempts in the window, the oldest at its very start, and 500 older
+// ones in the hour before it, all inside the hour and six minutes Lookback names: a sweep that
+// listed back to Lookback would send 8 requests for the same 250 deliveries in its window, where
+// the bound allows 3, since the older attempts it brings add requests and nothing to the count.
+func TestASweepWithACursorListsNoFurtherThanItsWindowNeeds(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	firstSweep := h.clock.Now()
+	start := firstSweep.Add(-redeliver.CursorOverlap)
+	h.deliverEvenly(500, start.Add(-time.Hour), start)
+	h.deliverEvenly(125, start, firstSweep)
+	h.sweep(redeliver.Options{})
+	if cursor := h.cursor(); !cursor.Equal(firstSweep) {
+		t.Fatalf("the first sweep wrote the cursor %s, want its start %s", cursor.Format(time.RFC3339Nano), firstSweep.Format(time.RFC3339Nano))
+	}
+	h.clock.Advance(redeliver.Interval)
+	h.deliverEvenly(125, firstSweep, h.clock.Now())
+	inWindow := h.attemptsSince(start)
+	if older := h.attemptsSince(h.clock.Now().Add(-redeliver.Lookback)) - inWindow; inWindow != 250 || older != 500 {
+		t.Fatalf("GitHub's log holds %d attempts in the window and %d older ones inside Lookback, want 250 and 500", inWindow, older)
+	}
+
+	before := h.webhook.Listings()
+	runningSweep(h.sweeper())
+	listings := h.webhook.Listings() - before
+
+	bound := inWindow/100 + 1
+	t.Logf("listing requests of one sweep with a cursor: %d for %d deliveries in its window, bound %d", listings, inWindow, bound)
+	if got := h.logs.count("webhook redelivery sweep", fmt.Sprintf(" listing_requests=%d ", listings), fmt.Sprintf(" deliveries_in_window=%d ", inWindow)); got != 1 {
+		t.Fatalf("the pass line names listing_requests=%d, the requests GitHub served, and deliveries_in_window=%d, the attempts at or after the cursor less the overlap and none older, %d times, want once:\n%s",
+			listings, inWindow, got, h.logs)
+	}
+	if listings > bound {
+		t.Fatalf("one sweep with a cursor sent %d listing requests for %d deliveries in its window, above the bound of %d: one for each hundred of them and one for the page that reaches past them",
+			listings, inWindow, bound)
+	}
+}
+
+// listedTwice is GitHub serving every attempt of the listing twice, as a listing can serve one
+// attempt on two pages.
+type listedTwice struct{ redeliver.GitHub }
+
+func (g listedTwice) Deliveries(ctx context.Context, since time.Time, before func() error) ([]githubapp.Delivery, error) {
+	listed, err := g.GitHub.Deliveries(ctx, since, before)
+	if err != nil {
+		return nil, err
+	}
+	twice := make([]githubapp.Delivery, 0, 2*len(listed))
+	for _, delivery := range listed {
+		twice = append(twice, delivery, delivery)
+	}
+	return twice, nil
+}
+
+// deliveries_in_window counts attempts, each once by its delivery ID: two attempts of one delivery
+// GUID count twice, and one attempt the listing returns twice counts once. Here a delivery failed,
+// the first sweep asked GitHub for it again, and GitHub's redelivery is a second attempt under its
+// GUID, both inside the window of the sweep after it, whose listing returns each attempt twice.
+func TestTheWindowCountsEachAttemptOnceByItsDeliveryID(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.fail("guid-redelivered", http.StatusServiceUnavailable, time.Minute)
+	h.sweep(redeliver.Options{})
+	if got := len(h.webhook.Log()); got != 2 {
+		t.Fatalf("GitHub's log holds %d attempts, want 2: the failed attempt and the redelivery the first sweep asked for", got)
+	}
+	h.clock.Advance(redeliver.Interval)
+
+	sweeper := h.sweeper()
+	sweeper.GitHub = listedTwice{sweeper.GitHub}
+	runningSweep(sweeper)
+	if got := h.logs.count("webhook redelivery sweep", " deliveries_in_window=2 "); got != 1 {
+		t.Fatalf("the pass line names deliveries_in_window=2 %d times, want once: the failed attempt and GitHub's redelivery of it, two attempts of one GUID, each counted once though the listing returned it twice:\n%s",
+			got, h.logs)
 	}
 }
 
