@@ -37,10 +37,18 @@ import (
 // the pod's launcher makes the same read (runtime.PodWorkspaceReader, R6 of
 // #5285), and a decline tells the issue's architect (declineFor).
 //
+// The idle release of a pod a stop of a project's pause covers makes the launcher's read of every
+// head of the disk (payload.Launcher with payload.AllHeads, R7 of dispatch://INFRA-6576): a role
+// the pause stopped can have left a commit on a head that no working copy and no bookmark reaches,
+// which no role's shim reads. Its decline tells nobody and keeps the pod under the idle release's
+// names, since live roles run in it (declineFor).
+//
 // A read that finds nothing lets the release go on to its role stops and its teardown, which
 // deletes the pod's disk: nothing on it is lost, since all of it is on origin. A read that finds
 // work declines the release, and so does a read that fails, since it cannot show that the
-// workspace holds nothing (declineRelease). The daemon pushes nothing on a role's behalf.
+// workspace holds nothing (declineRelease). The daemon pushes nothing on a role's behalf. The line
+// of either names the read: who made it, its scope, the pod it was made in and what it found
+// (checkRead, workspaceRead.attrs).
 //
 // A check of a release that is over does nothing. One that finds the project paused cancels the
 // release as before, and so does one that finds the pod given work since the release's mark — a
@@ -83,13 +91,14 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 		// The launcher read a pod that took the place of the one the release was marked over: its
 		// answer is evidence of that pod alone, which no pass decided, so it declines nothing and
 		// lets nothing through, and the release is cancelled for the next pass to decide afresh.
-		r.log.Info("outbox: the launcher read another pod than the one the release of a pod no claim owns was marked over; the read is discarded and the release cancelled",
-			"issue", row.Issue, "markedPod", payload.PodUID, "readPod", work.PodUID)
+		r.log.Info("outbox: the launcher read another pod than the one the release was marked over; the read is discarded and the release cancelled",
+			"issue", row.Issue, "markedPod", payload.PodUID, "readPod", work.PodUID, "workspaceReadScope", readScope(payload.AllHeads))
 		hold, why := releaseHold(store.ReleaseCauseOvertaken)
 		return r.cancelRelease(ctx, row.Issue, payload.Tree, hold, why)
 	}
-	if failed != nil || work.HoldsWork() {
-		return r.declineRelease(ctx, row.Issue, payload, readAt, work, failed)
+	read := r.checkRead(row.Issue, payload, readAt, work, failed)
+	if !read.clean() {
+		return r.declineRelease(ctx, row.Issue, payload, !decision.SuspendsNoRole, read)
 	}
 	// The workspace holds none of the work an earlier decline named, so that decline goes: kept,
 	// it would hold the pod for work the daemon's own newer read found gone, whatever becomes of
@@ -97,11 +106,39 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 	if err := r.trees.ForgetIdleDecline(ctx, r.project, row.Issue); err != nil {
 		return err
 	}
-	// The release goes on: after a launcher's read (payload.Launcher) to its teardown alone, since
-	// it stops no role, and after a role's read to its role stops.
+	// The release goes on: after the read of the release of a pod no claim owns to its teardown
+	// alone, since it stops no role, and after an idle release's read to its role stops.
 	r.log.Info("outbox: the release read the issue's workspace and found nothing that no branch or tag on origin holds; the release goes on",
-		"issue", row.Issue, "role", payload.Role, "launcher", payload.Launcher, "head", work.Head)
+		append([]any{"issue", row.Issue, "role", payload.Role, "launcher", payload.Launcher, "head", work.Head}, read.attrs()...)...)
 	return nil
+}
+
+// checkRead is the read a release's or a close's workspace check made at readAt, as the lines of
+// the acts after it name a read (workspaceRead.attrs, the words of an update round's lines): who
+// made it, payload's role or the pod's launcher; its scope (payload.AllHeads); the pod it was made
+// in; and what it found (work), or the error it failed with (failed). A launcher's read names the
+// pod it read (readPod), and a role's read names none, so the pod the runtime holds for the issue
+// now stands for it (livePod), as the role's decline records it (roleDecline).
+func (r *outbox) checkRead(issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) workspaceRead {
+	read := workspaceRead{pod: readPod(payload, work), at: readAt, work: work, err: failed, allHeads: payload.AllHeads}
+	if !payload.Launcher {
+		read.role, read.pod = payload.Role, r.livePod(issue)
+	}
+	return read
+}
+
+// livePod is the uid of the pod the runtime holds for issue now, and "" where it cannot say
+// (issuePods).
+func (r *outbox) livePod(issue string) string {
+	podRuntime, ok := r.supervisor.deps.Runtime.(issuePods)
+	if !ok {
+		return ""
+	}
+	pod, read := podRuntime.IssuePod(issue)
+	if !read {
+		return ""
+	}
+	return pod
 }
 
 // readIssueWorkspace is the workspace check's one read, and the error of a read that could not be
@@ -206,7 +243,7 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 	var why string
 	if declines {
 		var err error
-		if decline, hold, why, err = r.declineFor(ctx, row.Issue, payload, readAt, work, failed); err != nil {
+		if decline, hold, why, err = r.declineFor(ctx, row.Issue, payload, !payload.Launcher, r.checkRead(row.Issue, payload, readAt, work, failed)); err != nil {
 			return err
 		}
 	}
@@ -264,28 +301,39 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 	})
 }
 
-// declineFor is the decline a workspace check records for what its read found (work, failed nil)
-// or for a read that failed (failed), and the hold and the sentence it is recorded under: the
-// silent decline of the read of every head of an unused post-pause pod's disk (silentKeptDecline,
-// under the unowned_ names) where payload.AllHeads, the pod's launcher's (keptDecline) where
-// payload.Launcher, else the role's (roleDecline).
-func (r *outbox) declineFor(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
+// declineFor is the decline a workspace check records for its read (checkRead), which found work
+// or failed, and the hold and the sentence it is recorded under: the silent decline of a read of
+// every head (silentKeptDecline) where payload.AllHeads, the pod's launcher's (keptDecline) where
+// payload.Launcher, else the role's (roleDecline). liveRoles is whether live roles run in the pod,
+// as in the pod of an idle release or of a left pod's close read through a role, whose holds take
+// the idle release's names (declineHold).
+//
+// A read of every head is made of a pod a project's pause holds unused, by the release of a pod no
+// claim owns, or of a pod a stop of a project's pause covers, by that release or by the idle
+// release (R7 of dispatch://INFRA-6576). Its decline tells nobody, as the update round's keep after
+// the same read does (recordPodKept): the work it finds may be a stopped role's, on a head that no
+// working copy and no bookmark reaches, and the daemon starts no turn of a role to push a stopped
+// role's work (R3). The check's row names no role to tell either, since the pod's launcher reads
+// it. Its hold takes the idle release's names where live roles run in the pod, so the records tell
+// such a pod apart from a pod no role runs in, held under the unowned_ names.
+func (r *outbox) declineFor(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, liveRoles bool, read workspaceRead) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
 	if payload.AllHeads {
-		decline := silentKeptDecline(readPod(payload, work), readAt, work, failed)
-		hold, why := declineHold(true, work, failed)
+		decline := silentKeptDecline(read.pod, read.at, read.work, read.err)
+		hold, why := declineHold(!liveRoles, read.work, read.err)
 		return decline, hold, why, nil
 	}
 	if payload.Launcher {
-		return r.keptDecline(ctx, issue, readAt, work, failed)
+		return r.keptDecline(ctx, issue, read.at, read.work, read.err)
 	}
-	return r.roleDecline(issue, payload.Role, readAt, work, failed)
+	return r.roleDecline(issue, payload.Role, read)
 }
 
 // silentKeptDecline is the Kept decline of the read at at of pod (declineOf) that tells nobody: it
-// names the issue's architect and carries no message. The read of every head of the disk of a pod
-// a pause's hold stands on while the pod is unused records it, whether the unowned release's check
-// made that read (declineFor) or an update round's (recordPodKept): a notice would wake the
-// architect the pause stopped, only to tell it of a disk the pod keeps.
+// names the issue's architect and carries no message. A read of every head of a pod's disk records
+// it, whether a release's check made that read (declineFor) or an update round's (recordPodKept):
+// of a pod a pause's hold stands on while the pod is unused, a notice would wake the architect the
+// pause stopped, only to tell it of a disk the pod keeps; and of a pod a stop of a project's pause
+// covers, the work may be the stopped role's, which no role is asked to push (R3).
 func silentKeptDecline(pod string, at time.Time, work runtime.WorkspaceWork, failed error) store.IdleReleaseDecline {
 	decline := declineOf(claim.RoleArchitect, pod, at, work, failed)
 	decline.Kept = true
@@ -342,30 +390,24 @@ func readError(failed error) string {
 	return strconv.Quote(storetext.FarSideErrorEnds(failed.Error()))
 }
 
-// roleDecline is the decline of a check read through a live role's shim. Its pod is the one the
-// runtime holds for the issue now, so a later pass can tell a decline taken in a pod a relaunch
-// since replaced (pods.IdleDecline.Stands). The role is told that the release waits for its push
-// (declineMessage), and the store queues that message only where the decline names other work than
-// the decline on record (store's recordDecline). A read that failed tells nobody, since there is
-// nothing the role can push on its word; it is a log line and a hold record, and the decline lets
-// the pass ask again after an hour (pods.DeclineUnreadRetry).
-func (r *outbox) roleDecline(issue string, role claim.Role, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
-	pod := ""
-	if podRuntime, ok := r.supervisor.deps.Runtime.(issuePods); ok {
-		if uid, read := podRuntime.IssuePod(issue); read {
-			pod = uid
-		}
-	}
-	decline := declineOf(role, pod, readAt, work, failed)
-	hold, why := declineHold(false, work, failed)
-	if failed != nil {
+// roleDecline is the decline of read, a check's read through a live role's shim. Its pod is the one
+// the runtime holds for the issue now (checkRead), so a later pass can tell a decline taken in a pod
+// a relaunch since replaced (pods.IdleDecline.Stands). The role is told that the release waits for
+// its push (declineMessage), and the store queues that message only where the decline names other
+// work than the decline on record (store's recordDecline). A read that failed tells nobody, since
+// there is nothing the role can push on its word; it is a log line and a hold record, and the
+// decline lets the pass ask again after an hour (pods.DeclineUnreadRetry).
+func (r *outbox) roleDecline(issue string, role claim.Role, read workspaceRead) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
+	decline := declineOf(role, read.pod, read.at, read.work, read.err)
+	hold, why := declineHold(false, read.work, read.err)
+	if read.err != nil {
 		return decline, hold, why, nil
 	}
 	token, err := claim.NewToken(r.project, issue, role)
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", fmt.Errorf("name the role told of %s's declined release: %w", issue, err)
 	}
-	message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(token), Body: declineMessage(issue, work)}, readAt)
+	message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(token), Body: declineMessage(issue, read.work)}, read.at)
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", fmt.Errorf("encode the message of %s's declined release: %w", issue, err)
 	}
@@ -409,11 +451,12 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 	return decline, nil
 }
 
-// declineRelease ends a release whose workspace check found work that no branch or tag on origin
-// holds on a working copy or a local bookmark (failed nil), or could not read the workspace
-// (failed, the read's error). A decline at the check's first attempt cancels the release before any
-// role stopped, so the pod stays exactly as it was; where that attempt failed and the same pass's
-// role stop has run, a later attempt's decline queues each stopped role's resume, as a cancel does.
+// declineRelease ends a release whose workspace check's read (checkRead) found work that no branch
+// or tag on origin holds, or could not read the workspace (read.err). liveRoles is whether live
+// roles run in the pod, as in an idle release's (declineFor). A decline at the check's first
+// attempt cancels the release before any role stopped, so the pod stays exactly as it was; where
+// that attempt failed and the same pass's role stop has run, a later attempt's decline queues each
+// stopped role's resume, as a cancel does.
 // In the cancel's own transaction the store records the decline
 // (store.DeclineIssueRelease, declineFor), which the idle rule reads to keep the pod under that
 // reason with no new mark and no new read while it stands (pods.IdleDecline.Stands). So a pod that
@@ -422,9 +465,10 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 // release had stopped a role, records each such role as stopped by the pause rather than resuming
 // it, holds the pod and arms the open phase's worker's backstop as a cancel does, by the same rule
 // (pausedCancel, outbox.getsBackstop). Its hold carries the read's sentence as its detail, where a
-// cancel's carries none, and is otherwise recorded as a cancel's is (cancelRelease), as is its line.
-func (r *outbox) declineRelease(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) error {
-	decline, hold, why, err := r.declineFor(ctx, issue, payload, readAt, work, failed)
+// cancel's carries none, and is otherwise recorded as a cancel's is (cancelRelease), as is its line,
+// which names the read: its scope, the pod it was made in and what it found (workspaceRead.attrs).
+func (r *outbox) declineRelease(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, liveRoles bool, read workspaceRead) error {
+	decline, hold, why, err := r.declineFor(ctx, issue, payload, liveRoles, read)
 	if err != nil {
 		return err
 	}
@@ -437,7 +481,7 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 		if !declined.Declined {
 			store.OnCommit(ctx, func() {
 				r.log.Info("outbox release workspace check finished without acting: the pod's release was over when it declined",
-					"issue", issue, "hold", hold.String(), "reason", why)
+					append([]any{"issue", issue, "hold", hold.String(), "reason", why}, read.attrs()...)...)
 			})
 			return nil
 		}
@@ -446,11 +490,13 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 			return err
 		}
 		store.OnCommit(ctx, func() {
-			// A launcher's decline (payload.Launcher) is of the release of a pod no claim owns,
-			// told to the issue's architect once for the pod; a role's tells that role, and no
-			// release is asked again until a role of the issue starts a turn.
+			// A launcher's ordinary decline (payload.Launcher) is of the release of a pod no claim
+			// owns, told to the issue's architect once for the pod; a decline of a read of every
+			// head (payload.AllHeads) tells nobody; a role's tells that role, and no release is
+			// asked again until a role of the issue starts a turn.
 			r.log.Info("outbox: the release of an issue's pod is declined, and the pod stays with its workspace",
-				"issue", issue, "hold", hold.String(), "reason", why, "role", payload.Role, "launcher", payload.Launcher, "told", declined.Told)
+				append([]any{"issue", issue, "hold", hold.String(), "reason", why, "role", payload.Role, "launcher", payload.Launcher,
+					"told", declined.Told}, read.attrs()...)...)
 		})
 		return nil
 	})

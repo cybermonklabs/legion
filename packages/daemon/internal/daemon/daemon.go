@@ -822,11 +822,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	// The Sandbox runtime's launches read the update round over a pod they would keep, record what
-	// a launch's own replacement of an issue pod is about to take, and tell what it took, through
-	// the supervision, which exists only now; the runtime was built inside openSupervision before
-	// it (launchRounds). No machine exists yet, so no launch has asked.
+	// a launch's own replacement of an issue pod is about to take, tell what it took, and read
+	// whether a stop of a project's pause covers a pod they would end for a reason of their own,
+	// through the supervision, which exists only now; the runtime was built inside openSupervision
+	// before it (launchRounds). No machine exists yet, so no launch has asked.
 	if plan.launchRounds != nil {
-		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook)
+		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook, s.pauseStopCoversAtLaunch)
 	}
 	if plan.probe != nil {
 		report, err := plan.probe(ctx, s.runtime)
@@ -1535,7 +1536,8 @@ type plan struct {
 	// one holder. Nil under tmux, and for a replaced runtime, where no launcher reports.
 	volumeReports *volumeTrimReports
 	// launchRounds is how the Kubernetes runtime's launches read the update round over a pod
-	// they would keep (launchRounds, prepareSandbox, sandbox.Options.RoundPodEnds): a pointer, so
+	// they would keep, and whether a stop of a project's pause covers a pod they would end
+	// (launchRounds, prepareSandbox, sandbox.Options.RoundPodEnds, PauseStopCovers): a pointer, so
 	// the runtime built inside openSupervision and the boot that fills it once the supervision is
 	// open hold the one holder. Nil under tmux, whose panes run in no pod, and for a replaced
 	// runtime, which is handed no such reading.
@@ -2350,6 +2352,16 @@ type supervision struct {
 	// runs on a launching machine's goroutine beside the sweep.
 	podUpdateLaunchMu       sync.Mutex
 	podUpdateLaunchReplaced map[string]*launchRound
+	// owedStopsLoggedMu guards owedStopsLogged: by claim, the project pauses whose stop of that
+	// claim the claim's machine owes the store (supervise.Machine.OwedPauseStops) and which a read of
+	// the pause's holds has counted as a hold of the issue's pod and logged why its round waits
+	// (owedStopHolds), so each such stop is logged once, at the first read that counts it. A pause
+	// goes from it at the first read of the claim's machine that finds the stop no longer owed, and
+	// a claim with none goes. Nothing of it is in the store: a restart forgets it with the machines'
+	// owed writes. A mutex of its own, because the reads come from the sweep, the controller's
+	// request and the launches' hook, each on a goroutine of its own.
+	owedStopsLoggedMu sync.Mutex
+	owedStopsLogged   map[claim.Token][]int64
 	// reportStore persists each report as it arrives (store.Store), so a restart renders the
 	// sessions it re-adopts without waiting for them to report again.
 	reportStore capabilityReportStore

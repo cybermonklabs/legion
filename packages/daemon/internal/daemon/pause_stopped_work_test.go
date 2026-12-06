@@ -1,0 +1,715 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// R7 of dispatch://INFRA-6576 for the update round (check c-stopped-work, cases (a) to (g), (i) and
+// (j)): after a pause, a round removes a pod in which a project's pause stopped a role only over
+// the launcher's read of every head of its disk that finds nothing origin lacks, whatever drift
+// opened the round, a drift that breaks the pod included (roundClock.needsAllHeads, roundKeeps), and
+// each replacement checks that again under the pod's launch turn (allHeadsRefusal). Each act's line
+// names the pod's uid, the read's scope and what it found (workspaceRead.attrs), a finish after a
+// daemon restart too (heldRead.AllHeads).
+//
+// Unless a case says otherwise, an ended pause of LEGION stopped the implementer in the round's pod
+// P (podUpdatePod), as the stop transaction records it, naming P (stoppedInPod); the tester is
+// ready in P; and the round over P is over a contract below the floor, a drift that breaks the pod
+// (floorDrift). Each case counts the reads of the pod's workspace by scope (readScopes) and the
+// deletions of the pod (podDeletions).
+
+// stoppedPodCommit is a commit on a pod's disk that no working copy and no bookmark reaches, as a
+// role a pause stopped can leave one: only the launcher's read of every head counts it (podDisk).
+const stoppedPodCommit = "6d1e4b2a9c8f7e0d5a3b1c9e8f7d6a5b4c3e2f10"
+
+// launchReplacedLine is the line of a launch's replacement of the round's pod as the round's own
+// (roundPodEndsAtLaunch), which names the read before it.
+const launchReplacedLine = "supervise: no role process runs in the pod of this update round, and nothing holds the pod; the launch replaces the pod and starts its role in a new pod"
+
+// errNotAffirmed is what the Sandbox runtime answers for a read of every head whose launcher's reply
+// does not affirm that scope, as a launcher older than that read answers (sandbox's
+// launcherWorkspaceWork): a read that could not be made.
+var errNotAffirmed = errors.New("read " + podUpdateIssue + "'s workspace through launcher legion-legion-484-launcher: the launcher did not make the all-head read a disk a pause holds needs: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)")
+
+// podDisk is what the disks of the issue's pods hold that the fake runtime's scripted read does not
+// answer (podFacts.disk): by pod, the commits no working copy and no bookmark reaches, which only the
+// launcher's read of every head counts, and when the API server made each pod. No rule of the daemon
+// reads a pod's creation time: a stop covers the pod its uid names, whatever the order of the
+// daemon's clock and the API server's.
+type podDisk struct {
+	mu           sync.Mutex
+	unbookmarked map[string][]string
+	created      map[string]time.Time
+}
+
+func newPodDisk() *podDisk {
+	return &podDisk{unbookmarked: map[string][]string{}, created: map[string]time.Time{}}
+}
+
+// holdUnbookmarked puts commit on pod's disk where no working copy and no bookmark reaches it.
+func (d *podDisk) holdUnbookmarked(pod, commit string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.unbookmarked[pod] = append(d.unbookmarked[pod], commit)
+}
+
+// push takes every unbookmarked commit off pod's disk: its work is on origin now.
+func (d *podDisk) push(pod string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.unbookmarked, pod)
+}
+
+// madeAt records at as the moment the API server made pod.
+func (d *podDisk) madeAt(pod string, at time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.created[pod] = at
+}
+
+// PodWorkspaceWork is the fake runtime's read through the issue pod's launcher, with every commit
+// podDisk holds unbookmarked on the pod the read names counted where the read is of every head.
+func (r podRolesRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (runtime.WorkspaceWork, error) {
+	work, err := r.Runtime.PodWorkspaceWork(ctx, issue, allHeads)
+	if err != nil || !allHeads || r.disk == nil {
+		return work, err
+	}
+	r.disk.mu.Lock()
+	defer r.disk.mu.Unlock()
+	commits := r.disk.unbookmarked[work.PodUID]
+	work.Commits = append(work.Commits, commits...)
+	work.Count += len(commits)
+	return work, nil
+}
+
+// PodCreatedAt is when the API server made pod, as podDisk records it.
+func (r podRolesRuntime) PodCreatedAt(pod string) (time.Time, bool) {
+	if r.disk == nil {
+		return time.Time{}, false
+	}
+	r.disk.mu.Lock()
+	defer r.disk.mu.Unlock()
+	at, made := r.disk.created[pod]
+	return at, made
+}
+
+// floorDrift is a contract below the floor this release ships, as the Sandbox runtime reads it of a
+// pod an older daemon made (sandbox.Contracts.Below): a drift that breaks the pod.
+func floorDrift(t *testing.T) runtime.DriftReason {
+	t.Helper()
+	floor, below := sandboxContracts().Below(beforeReviewerClone(t))
+	if !below || !runtime.DriftReasons([]runtime.DriftReason{floor}).Breaks() {
+		t.Fatalf("the floor's drift %+v is not a drift below the floor that breaks the pod, so these cases hold nothing", floor)
+	}
+	return floor
+}
+
+// overFloor is member with its seeded round recorded over floor, as the sweep records a round it
+// opened over that drift: a round that breaks the pod.
+func overFloor(member podUpdateRole, floor runtime.DriftReason) podUpdateRole {
+	member.reasons = runtime.DriftReasons([]runtime.DriftReason{floor}).String()
+	return member
+}
+
+// newStoppedPodRig is a pod update rig over roles whose runtime holds the issue's pod as P, with
+// P's disk read through a podDisk it answers, and every claim's process drifted below the contract
+// floor.
+func newStoppedPodRig(t *testing.T, opts podUpdateRigOptions, floor runtime.DriftReason, roles ...podUpdateRole) (*podUpdateRig, *podDisk) {
+	t.Helper()
+	disk := newPodDisk()
+	opts.pod.disk = disk
+	rig := newPodUpdateRigWith(t, opts, roles...)
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.driftsBy(floor)
+	return rig, disk
+}
+
+// stoppedInPod records a project pause of LEGION, ended a minute before podUpdateStart, that
+// stopped role in pod twenty minutes before podUpdateStart: the stop's row as the stop transaction
+// writes it (store.RecordPauseStoppedTx), ended `stopped` and naming pod, or naming no pod for pod
+// "", as a row written before the store kept a stop's pod names none. It answers the stop's moment.
+func (r *podUpdateRig) stoppedInPod(role claim.Role, pod string) time.Time {
+	r.t.Helper()
+	stoppedAt := podUpdateStart.Add(-20 * time.Minute)
+	pause := openLegionPause(r.t, r.pool, stoppedAt.Add(-time.Minute))
+	if _, err := r.pool.Exec(r.ctx, `insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as, pod_uid)
+		values ($1, 'LEGION', $2, $3, $4, $5, $5, $6, nullif($7::text, ''))`, pause, string(r.tokens[role]), podUpdateIssue, string(role),
+		stoppedAt, string(store.PauseStopStopped), pod); err != nil {
+		r.t.Fatalf("record the pause's stop of the %s: %v", role, err)
+	}
+	endLegionPause(r.t, r.pool, pause, podUpdateStart.Add(-time.Minute))
+	return stoppedAt
+}
+
+// stopRowPods is the pod each stop row of the issue names, oldest first, NULL for a row that names
+// none.
+func (r *podUpdateRig) stopRowPods() []string {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, `select coalesce(pod_uid, 'NULL') from project_pause_stops where issue = $1 order by id`, podUpdateIssue)
+	if err != nil {
+		r.t.Fatalf("read the issue's stop rows: %v", err)
+	}
+	pods, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("read the issue's stop rows: %v", err)
+	}
+	return pods
+}
+
+// turnOf is a turn of role's own in its pod a minute after the rig's clock stood, an Envoy notice's
+// or a person's: the turn starts and ends, and role is idle again. It ends a decline whose last
+// read came before it (pods.IdleDecline.Stands).
+func (r *podUpdateRig) turnOf(role claim.Role) {
+	r.t.Helper()
+	r.clock.advance(time.Minute)
+	r.envoyTurn(role)
+	r.handle(role, supervise.StreamTurnEnd{Claim: r.tokens[role]})
+	if c := r.claimOf(role); c.State != supervise.StateIdle {
+		r.t.Fatalf("the %s after its turn ended is %s, want it %s", role, c.State, supervise.StateIdle)
+	}
+}
+
+// answeredRoundEnds has the sweep open the round over round's pod, asked's ask reach it and asked
+// answer, and sweeps until the round has ended, by a keep or by a replacement.
+func (r *podUpdateRig) answeredRoundEnds(asked claim.Role, round string) {
+	r.t.Helper()
+	r.tick()
+	r.awaitAsked(asked, round)
+	r.signal(asked, "a1b2c3d")
+	r.awaitSwept(asked, "the update round "+round+" to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+}
+
+// wantRead holds line, a logged line of an act on a pod, to naming the read before it: of pod, of
+// scope ("allHeads" or "ordinary"), and what it found (workspaceRead.attrs).
+func wantRead(t *testing.T, what string, line map[string]any, pod, scope, found string) {
+	t.Helper()
+	if line["workspaceReadPod"] != pod || line["workspaceReadScope"] != scope || line["workspaceRead"] != found {
+		t.Errorf("%s names the read %+v, want of pod %s, of scope %s, and that it %s", what, line, pod, scope, found)
+	}
+}
+
+// wantStoppedPodKept holds the rig to its round's keep of P for the work a read of every head of
+// its disk found, or for a read that could not be made (found, as workspaceRead.attrs words it): no
+// deletion of the pod, the reads of its workspace in reads, one line of the keep, which names P,
+// the read of every head and what it found, with a cause of its own, and no notice and no role
+// message that would wake a role for it (R3 of dispatch://INFRA-6576).
+func (r *podUpdateRig) wantStoppedPodKept(found string, reads ...string) map[string]any {
+	r.t.Helper()
+	if made := r.podDeletions(); len(made) != 0 {
+		r.t.Fatalf("the runtime deleted the pod by %q, want P kept: a project's pause stopped a role in it", made)
+	}
+	if got := r.readScopes(); !slices.Equal(got, reads) {
+		r.t.Errorf("the pod's workspace was read %q, want %q", got, reads)
+	}
+	kept := loggedMessages(r.t, r.logs.String(), stoppedPodKeptLine)
+	if len(kept) != 1 {
+		r.t.Fatalf("the keep of a pod a pause stopped a role in was logged %d times, want once: %+v", len(kept), kept)
+	}
+	if kept[0]["pod"] != podUpdatePod || kept[0]["cause"] != "pause_stopped_round_keep" {
+		r.t.Errorf("the keep's line is %+v, want pod %s and the cause pause_stopped_round_keep", kept[0], podUpdatePod)
+	}
+	wantRead(r.t, "the keep's line", kept[0], podUpdatePod, "allHeads", found)
+	if notices, messages := r.rows(record.OutboxKindNotice), r.rows(record.OutboxKindRoleMessage); len(notices) != 0 || len(messages) != 0 {
+		r.t.Errorf("the keep queued %d notices and %d role messages, want none: the keep wakes no role", len(notices), len(messages))
+	}
+	return kept[0]
+}
+
+// stoppedPodRoute is one of the three replacements a round makes of its pod (R6 of
+// dispatch://INFRA-6576), as a case over a pod a pause stopped the implementer in drives it: the
+// round's members, the drive from the rig's start to the act that keeps or replaces P, the
+// runtime's method that deletes P, and the line of that deletion.
+type stoppedPodRoute struct {
+	name     string
+	members  func(floor runtime.DriftReason) []podUpdateRole
+	drive    func(r *podUpdateRig)
+	deletion string
+	line     string
+}
+
+// stoppedPodRoutes are the replacement through a process, the default case (the tester's process
+// in P, ready since the stop); the replacement by issue (the tester answered and the daemon then
+// suspended it, so no process runs in P); and the replacement a launch makes (the tester's launch
+// into P under the round, with no process in P).
+var stoppedPodRoutes = []stoppedPodRoute{
+	{
+		name: "through a process",
+		members: func(runtime.DriftReason) []podUpdateRole {
+			return []podUpdateRole{suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(claim.RoleTester)}
+		},
+		drive:    func(r *podUpdateRig) { r.answeredRoundEnds(claim.RoleTester, podUpdateRound) },
+		deletion: "ReplacePod",
+		line:     podUpdateReplacedLine,
+	},
+	{
+		name: "by issue",
+		members: func(floor runtime.DriftReason) []podUpdateRole {
+			return []podUpdateRole{overFloor(releasedUnasked(claim.RoleImplementer), floor), overFloor(answeredThenSuspended(claim.RoleTester), floor)}
+		},
+		drive: func(r *podUpdateRig) {
+			r.awaitSwept(claim.RoleTester, "the update round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+		},
+		deletion: "ReplaceIssuePod",
+		line:     podUpdateReplacedLine,
+	},
+	{
+		name: "at a launch",
+		members: func(floor runtime.DriftReason) []podUpdateRole {
+			return []podUpdateRole{overFloor(releasedUnasked(claim.RoleImplementer), floor), overFloor(answeredThenSuspended(claim.RoleTester), floor)}
+		},
+		drive: func(r *podUpdateRig) {
+			r.intoRoundPod(claim.RoleTester)
+			r.handle(claim.RoleTester, supervise.RequestResume{Claim: r.tokens[claim.RoleTester], By: supervise.SuspendedByOperator})
+			testwait.Eventually(r.t, "the launch of the tester to answer the round over the pod", func() bool {
+				return len(r.launchKeptBecause(claim.RoleTester)) > 0 || len(r.rt.CallsOf("ReplaceRoundPodAtLaunch")) > 0
+			})
+		},
+		deletion: "ReplaceRoundPodAtLaunch",
+		line:     launchReplacedLine,
+	},
+}
+
+// (a), (c) and (g): over a drift that breaks the pod, each of the round's three replacements of P
+// has the launcher read every head of P's disk, whatever process the round would read through. A
+// commit origin lacks that no bookmark names keeps P, and the round ends with no replacement and
+// says why: the keep's line names P, the read of every head and the work it found. A read of every
+// head that finds nothing lets the replacement go on, and its line names P's uid, the scope allHeads
+// and the clean result.
+//
+// Where the read is the ordinary one, the commit no bookmark names is not counted and the round
+// removes P; where the keep weighs no stop, the drift that breaks P replaces it over the work.
+func TestARoundReplacesAPodAPauseStoppedARoleInOnlyOverACleanReadOfEveryHead(t *testing.T) {
+	t.Parallel()
+	for _, route := range stoppedPodRoutes {
+		for _, dirty := range []bool{true, false} {
+			name := route.name + ", the read of every head is clean"
+			if dirty {
+				name = route.name + ", a commit no bookmark names"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				floor := floorDrift(t)
+				rig, disk := newStoppedPodRig(t, podUpdateRigOptions{}, floor, route.members(floor)...)
+				rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
+				if dirty {
+					disk.holdUnbookmarked(podUpdatePod, stoppedPodCommit)
+				}
+				route.drive(rig)
+				if dirty {
+					kept := rig.wantStoppedPodKept("found work", "launcher, every head")
+					if commits := fmt.Sprint(kept["workspaceCommits"]); !strings.Contains(commits, stoppedPodCommit) {
+						t.Errorf("the keep's line names the commits %s, want the commit no bookmark names, %s", commits, stoppedPodCommit)
+					}
+					return
+				}
+				if made := rig.podDeletions(); !slices.Equal(made, []string{route.deletion}) {
+					t.Fatalf("the runtime deleted the pod by %q, want one %s over the clean read of every head", made, route.deletion)
+				}
+				if got := rig.readScopes(); !slices.Equal(got, []string{"launcher, every head"}) {
+					t.Errorf("the pod's workspace was read %q, want the launcher's read of every head", got)
+				}
+				replaced := loggedMessages(t, rig.logs.String(), route.line)
+				if len(replaced) != 1 {
+					t.Fatalf("the replacement's line was logged %d times, want once: %+v", len(replaced), replaced)
+				}
+				wantRead(t, "the replacement's line", replaced[0], podUpdatePod, "allHeads", "found no work")
+			})
+		}
+	}
+}
+
+// (b): the launcher's reply does not affirm the read of every head, as an older launcher's does
+// not, so the read could not be made: the round keeps P over the drift that breaks it, and the
+// keep's line says the read failed and why.
+//
+// Where the keep weighs no stop, the drift that breaks P replaces it over the read that failed.
+func TestARoundKeepsAPodAPauseStoppedARoleInWhereItsLauncherCannotReadEveryHead(t *testing.T) {
+	t.Parallel()
+	floor := floorDrift(t)
+	rig, _ := newStoppedPodRig(t, podUpdateRigOptions{}, floor,
+		suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(claim.RoleTester))
+	rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
+	rig.rt.FailWorkspaceWork(podUpdateIssue, errNotAffirmed)
+	rig.answeredRoundEnds(claim.RoleTester, podUpdateRound)
+	kept := rig.wantStoppedPodKept("failed", "launcher, every head")
+	if failed := fmt.Sprint(kept["workspaceReadError"]); !strings.Contains(failed, "did not affirm") {
+		t.Errorf("the keep's line names the read's error %q, want the launcher's reply that did not affirm the read of every head", failed)
+	}
+}
+
+// (d): the pause stopped the tester alone, and the tester has been ready in P since: every role the
+// pause stopped has run again. The read of every head still finds a commit no bookmark names, and
+// the round keeps P: a role that ran need not have pushed (D5 of dispatch://INFRA-6576).
+//
+// Where the protection ends once each stopped role has been ready, the round reads only through the
+// tester and replaces P over the drift that breaks it.
+func TestARoundKeepsAPodAPauseStoppedARoleInAfterEveryStoppedRoleRanAgain(t *testing.T) {
+	t.Parallel()
+	floor := floorDrift(t)
+	rig, disk := newStoppedPodRig(t, podUpdateRigOptions{}, floor, readyWorker(claim.RoleTester))
+	rig.stoppedInPod(claim.RoleTester, podUpdatePod)
+	if c := rig.claimOf(claim.RoleTester); c.State != supervise.StateReady || podOf(c.Locator) != podUpdatePod {
+		t.Fatalf("the tester is %s at %+v, want it ready in P since the pause stopped it", c.State, c.Locator)
+	}
+	disk.holdUnbookmarked(podUpdatePod, stoppedPodCommit)
+	rig.answeredRoundEnds(claim.RoleTester, podUpdateRound)
+	rig.wantStoppedPodKept("found work", "launcher, every head")
+}
+
+// After (a)'s keep of P under a drift that breaks it, the issue's decline of P stands, so the
+// sweeps open no round over P and ask no role again, and each says why: the round would only read
+// the same work again (stoppedPodKeptBy). Once a live claim of the issue starts a turn, which can
+// push the work, the decline no longer stands: the next sweep opens the round again, asks the
+// tester, and the round's read of every head keeps P again over the same commit.
+//
+// Where the walk opens a round over a covered pod whatever the decline says, the first sweep after
+// the keep opens the round again and the second asks the tester again.
+func TestARoundOverAPodAPauseStoppedARoleInOpensAgainOnlyOnceItsKeepNoLongerStands(t *testing.T) {
+	t.Parallel()
+	const tester = claim.RoleTester
+	floor := floorDrift(t)
+	rig, disk := newStoppedPodRig(t, podUpdateRigOptions{}, floor,
+		suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(tester))
+	rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
+	disk.holdUnbookmarked(podUpdatePod, stoppedPodCommit)
+	rig.answeredRoundEnds(tester, podUpdateRound)
+	rig.wantStoppedPodKept("found work", "launcher, every head")
+	asked := len(rig.asks())
+
+	for range 2 {
+		rig.settleAll()
+		rig.tick()
+	}
+	rig.settleAll()
+	if c := rig.claimOf(tester); c.UpdateRound != "" {
+		t.Fatalf("the tester records the round %q after two sweeps, want none: the keep's decline of P stands", c.UpdateRound)
+	}
+	if got := len(rig.asks()); got != asked {
+		t.Fatalf("the sweeps after the keep asked %d more times, want none: the keep's decline of P stands", got-asked)
+	}
+	waits := loggedMessages(t, rig.logs.String(), stoppedPodKeptOpensNoRoundLine)
+	if len(waits) != 2 {
+		t.Fatalf("the sweeps said %d times that the decline holds the round back, want once each: %+v", len(waits), waits)
+	}
+	if waits[0]["issue"] != podUpdateIssue || waits[0]["pod"] != podUpdatePod || waits[0]["decline"] != pods.DeclineUnpushedWork ||
+		waits[0]["lastRead"] == nil {
+		t.Errorf("the line of the held-back round is %+v, want the issue, P, the decline's reason %s and the moment of its last read",
+			waits[0], pods.DeclineUnpushedWork)
+	}
+
+	rig.turnOf(tester)
+	rig.answeredRoundEnds(tester, podUpdateRound)
+	if got := len(rig.asks()); got != asked+1 {
+		t.Errorf("the round after the tester's turn asked %d times, want once", got-asked)
+	}
+	if made := rig.podDeletions(); len(made) != 0 {
+		t.Fatalf("the runtime deleted the pod by %q, want P kept again: the commit is still there", made)
+	}
+	if got := rig.readScopes(); !slices.Equal(got, []string{"launcher, every head", "launcher, every head"}) {
+		t.Errorf("the pod's workspace was read %q, want the launcher's read of every head once for each round", got)
+	}
+	if kept := loggedMessages(t, rig.logs.String(), stoppedPodKeptLine); len(kept) != 2 {
+		t.Errorf("the keep of P was logged %d times, want once for each round", len(kept))
+	}
+}
+
+// (e): the stop names P, and the API server's clock runs two minutes ahead of the daemon's, so P's
+// creation time is later than the stop's moment. P is covered all the same, and the round keeps it
+// over the commit no bookmark names. Once a turn of the tester pushes that commit, the next round
+// replaces P over a clean read of every head, and the tester comes back in the pod Q that replaced
+// it. The stop does
+// not cover Q, before a daemon restart and after it: the round over Q reads through the tester, the
+// ordinary read, and replaces Q over the work that read finds, as a round over a drift that breaks
+// the pod does.
+//
+// Where a stop covers a pod made before the stop's moment in place of the pod its uid names, the
+// round replaces P over the ordinary read; where a stop covers every pod of its issue, the round
+// keeps Q.
+func TestAPauseStopCoversThePodItNamesWhateverThePodsCreationTime(t *testing.T) {
+	t.Parallel()
+	const tester, replacement = claim.RoleTester, podUpdateReplacementPod
+	floor := floorDrift(t)
+	rig, disk := newStoppedPodRig(t, podUpdateRigOptions{}, floor,
+		suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(tester))
+	stoppedAt := rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
+	disk.madeAt(podUpdatePod, stoppedAt.Add(2*time.Minute))
+	if made, ok := rig.s.runtime.(podRolesRuntime).PodCreatedAt(podUpdatePod); !ok || !made.After(stoppedAt) {
+		t.Fatalf("the API server made P at %v (%t), want after the stop's moment %v: this case holds nothing", made, ok, stoppedAt)
+	}
+	disk.holdUnbookmarked(podUpdatePod, stoppedPodCommit)
+	rig.answeredRoundEnds(tester, podUpdateRound)
+	rig.wantStoppedPodKept("found work", "launcher, every head")
+
+	// A turn of the tester pushes the commit, which ends the keep's decline, so the next sweep
+	// opens the round over P again (stoppedPodKeptBy).
+	rig.turnOf(tester)
+	disk.push(podUpdatePod)
+	rig.answeredRoundEnds(tester, podUpdateRound)
+	if made := rig.podDeletions(); !slices.Equal(made, []string{"ReplacePod"}) {
+		t.Fatalf("the runtime deleted P by %q, want one replacement over the clean read of every head", made)
+	}
+	if got := rig.readScopes(); !slices.Equal(got, []string{"launcher, every head", "launcher, every head"}) {
+		t.Fatalf("the pod's workspace was read %q, want the launcher's read of every head before each act on P", got)
+	}
+
+	rig.displacedInto(tester, replacement)
+	rig.rt.ScriptIssuePod(podUpdateIssue, replacement)
+	disk.madeAt(replacement, rig.clock.Now())
+	claims, err := rig.sup.Claims(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pause, err := rig.s.podPauseHolds(rig.ctx, claims, rig.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stops := pause[podUpdateIssue].stops; stops.Covers(replacement) || !stops.Covers(podUpdatePod) {
+		t.Fatalf("the stops say %+v of the issue's pods, want P covered and Q not", stops)
+	}
+
+	next := rig.restart()
+	next.s.log = rig.log
+	next.rt.ScriptIssuePod(podUpdateIssue, replacement)
+	next.rt.ScriptPodRepository(next.tokens[tester], podUpdateRepo)
+	next.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
+	next.driftsBy(floor)
+	logged := len(rig.logs.String())
+	next.answeredRoundEnds(tester, supervise.PodRound(replacement))
+	if got := next.readScopes(); !slices.Equal(got, []string{"through the " + string(tester)}) {
+		t.Errorf("Q's workspace was read %q after the restart, want the ordinary read through the tester", got)
+	}
+	if made := next.podDeletions(); !slices.Equal(made, []string{"ReplacePod"}) {
+		t.Fatalf("the runtime deleted Q by %q after the restart, want one replacement over the ordinary read: no stop covers Q", made)
+	}
+	replaced := loggedMessages(t, rig.logs.String()[logged:], podUpdateReplacedLine)
+	if len(replaced) != 1 {
+		t.Fatalf("Q's replacement was logged %d times, want once: %+v", len(replaced), replaced)
+	}
+	wantRead(t, "Q's replacement's line", replaced[0], replacement, "ordinary", "found work")
+}
+
+// (f): the pause's stop of the implementer, a role of P beside the live tester, stays owed through
+// the resume: its transaction fails as a broken connection fails it (owedPauseStop), and the
+// claim's machine's repair after the resume fails again. The store holds no row of the stop, and
+// the round over P counts the owed stop, reads every head of P's disk, and keeps P over the commit
+// no bookmark names. Then the same with the stop's record landing between the ordinary read of a
+// replacement that found no stop and its last word under the pod's launch turn: the pause stops the
+// implementer there, its stop is owed, the pause ends, and the repair lands the stop's row, naming
+// P. The last word reads the stops again and refuses the replacement, and says why.
+//
+// Where the owed stops are left out, the round replaces P over the ordinary read; where the keep and
+// the last word weigh no stop, it replaces P in both.
+func TestAPauseStopOwedAfterTheResumeCoversThePodItStoppedARoleIn(t *testing.T) {
+	t.Parallel()
+	const stopped, live = claim.RoleImplementer, claim.RoleTester
+	t.Run("the stop is owed at the round's read", func(t *testing.T) {
+		t.Parallel()
+		floor := floorDrift(t)
+		disk := newPodDisk()
+		rig, flag, _ := newOwedStopRig(t, podUpdateRigOptions{pod: podFacts{disk: disk}}, readyWorker(stopped), readyWorker(live))
+		disk.holdUnbookmarked(podUpdatePod, stoppedPodCommit)
+		pause := rig.mustPause(flag)
+		rig.stopOwed(stopped, pause)
+		rig.resumeLegion(flag, pause)
+		rig.repairOwed(stopped)
+		rig.wantStopOwed(stopped, pause)
+		if pods := rig.stopRowPods(); len(pods) != 0 {
+			t.Fatalf("the store holds stop rows naming %q, want none: the stop is owed", pods)
+		}
+		rig.driftsBy(floor)
+		rig.answeredRoundEnds(live, podUpdateRound)
+		rig.wantStopOwed(stopped, pause)
+		rig.wantStoppedPodKept("found work", "launcher, every head")
+	})
+
+	t.Run("the stop's record lands under the launch turn", func(t *testing.T) {
+		t.Parallel()
+		floor := floorDrift(t)
+		rig, flag, stop := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped), readyWorker(live))
+		rig.driftsBy(floor)
+		rig.tick()
+		rig.awaitAsked(stopped, podUpdateRound)
+		rig.awaitAsked(live, podUpdateRound)
+		rig.signal(stopped, "a1b2c3d")
+		rig.signal(live, "a1b2c3d")
+		rig.settleAll()
+
+		rig.underLaunchTurn(rig.rt.HoldReplacePod, "a replacement to find the implementer's stop landed under the pod's launch turn", func() {
+			pause := rig.mustPause(flag)
+			rig.stopOwed(stopped, pause)
+			rig.resumeLegion(flag, pause)
+			stop.armed.Store(false)
+			rig.repairOwed(stopped)
+			if owed := rig.machineOf(stopped).OwedPauseStops(); len(owed) != 0 {
+				t.Fatalf("the %s's machine owes %+v after its repair landed, want nothing", stopped, owed)
+			}
+			if pods := rig.stopRowPods(); !slices.Equal(pods, []string{podUpdatePod}) {
+				t.Fatalf("the store holds stop rows naming %q, want the landed stop's naming P", pods)
+			}
+			if held, err := rig.standingHolds(); err != nil || held != 0 {
+				t.Fatalf("the store holds %d holds of the pod that stand (%v), want none: the stop landed after the resume", held, err)
+			}
+		})
+
+		if made := rig.podDeletions(); len(made) != 0 {
+			t.Fatalf("the runtime deleted the pod by %q, want the last word under the launch turn to refuse it: the stop's record landed after the ordinary read", made)
+		}
+		rig.wantRefusedUnderTurn(backgroundNotDueLine, "a project's pause stopped a role in pod "+podUpdatePod)
+		if got := rig.readScopes(); len(got) != 1 || !strings.HasPrefix(got[0], "through the ") {
+			t.Errorf("the pod's workspace was read %q, want the one ordinary read through a process before the stop", got)
+		}
+	})
+}
+
+// (i): the stop's row names no pod, as a row written before the store kept a stop's pod names none.
+// The first read of the pause's holds binds it to the pod the issue runs, P, and says so; from then
+// on the row names P. It covers P, so the round keeps P over the commit no bookmark names, and once
+// a turn of the tester pushes the commit the next round replaces P over a clean read of every
+// head. The issue's next pod, Q, is not covered: the round over Q reads through the tester and
+// replaces Q over the work that read finds, over the drift that breaks it.
+//
+// Where a stop covers every pod of its issue, the round keeps Q.
+func TestAPauseStopThatNamesNoPodCoversThePodTheIssueRunsWhenTheDaemonReadsIt(t *testing.T) {
+	t.Parallel()
+	const tester, replacement = claim.RoleTester, podUpdateReplacementPod
+	floor := floorDrift(t)
+	rig, disk := newStoppedPodRig(t, podUpdateRigOptions{}, floor,
+		suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(tester))
+	rig.stoppedInPod(claim.RoleImplementer, "")
+	if pods := rig.stopRowPods(); !slices.Equal(pods, []string{"NULL"}) {
+		t.Fatalf("the stop rows name %q, want one row that names no pod", pods)
+	}
+	disk.holdUnbookmarked(podUpdatePod, stoppedPodCommit)
+	rig.answeredRoundEnds(tester, podUpdateRound)
+	if pods := rig.stopRowPods(); !slices.Equal(pods, []string{podUpdatePod}) {
+		t.Fatalf("the stop rows name %q after the round's reads, want the row bound to P, the pod the issue ran", pods)
+	}
+	if bound := loggedMessages(t, rig.logs.String(), pauseStopsBoundLine); len(bound) != 1 || bound[0]["pod"] != podUpdatePod {
+		t.Errorf("the bind of the stop rows was logged %+v, want once, naming P", bound)
+	}
+	rig.wantStoppedPodKept("found work", "launcher, every head")
+
+	rig.turnOf(tester)
+	disk.push(podUpdatePod)
+	rig.answeredRoundEnds(tester, podUpdateRound)
+	if made := rig.podDeletions(); !slices.Equal(made, []string{"ReplacePod"}) {
+		t.Fatalf("the runtime deleted P by %q, want one replacement over the clean read of every head", made)
+	}
+
+	rig.displacedInto(tester, replacement)
+	rig.rt.ScriptIssuePod(podUpdateIssue, replacement)
+	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
+	rig.driftsBy(floor)
+	rig.answeredRoundEnds(tester, supervise.PodRound(replacement))
+	if made := rig.podDeletions(); !slices.Equal(made, []string{"ReplacePod", "ReplacePod"}) {
+		t.Fatalf("the runtime deleted the issue's pods by %q, want P's replacement and then Q's: the stop does not cover Q", made)
+	}
+	if got := rig.readScopes(); len(got) != 3 || got[2] != "through the "+string(tester) {
+		t.Errorf("the pods' workspaces were read %q, want Q's read the ordinary read through the tester", got)
+	}
+	if pods := rig.stopRowPods(); !slices.Equal(pods, []string{podUpdatePod}) {
+		t.Errorf("the stop rows name %q, want the row still bound to P", pods)
+	}
+}
+
+// recordedScope is the read's scope each record of a replacement the store holds carries, oldest
+// first: "allHeads", or "" for a record that carries none (heldRead.AllHeads).
+func (r *podUpdateRig) recordedScope() []string {
+	r.t.Helper()
+	standing, err := r.st.PodReplacements(r.ctx, podUpdateProject)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	scopes := make([]string, 0, len(standing))
+	for _, recorded := range standing {
+		var fields map[string]any
+		if err := json.Unmarshal(recorded.Record, &fields); err != nil {
+			r.t.Fatal(err)
+		}
+		scope := ""
+		if fields["allHeads"] == true {
+			scope = "allHeads"
+		}
+		scopes = append(scopes, scope)
+	}
+	return scopes
+}
+
+// finishedAfterARestart restarts the daemon over the standing record of the round's replacement
+// of P, whose suspension landed, and answers the line of the round's end the restarted daemon
+// writes as that replacement (finishReplacements, roundReplaced).
+func (r *podUpdateRig) finishedAfterARestart(member claim.Role) map[string]any {
+	r.t.Helper()
+	next := r.restart()
+	next.s.log = r.log
+	next.rt.ScriptSuspendedOver(podUpdatePod)
+	next.rt.ScriptIssuePod(podUpdateIssue, "")
+	logged := len(r.logs.String())
+	next.awaitSwept(member, "its round to end as the recorded replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	finished := loggedMessages(r.t, r.logs.String()[logged:], podUpdateReplacedLine)
+	if len(finished) != 1 {
+		r.t.Fatalf("the finish after the restart was logged %d times, want once: %+v", len(finished), finished)
+	}
+	return finished[0]
+}
+
+// (j): a replacement by issue of P recorded after the launcher's read of every head, clean, whose
+// call then failed after its suspension landed, as a call that ran out of time does: the record
+// stands with the read's scope, and the daemon that finishes the replacement after a restart logs
+// the read of every head. A record that carries no scope, as records written before the daemon kept
+// it carry none, logs the ordinary read.
+//
+// Where the record drops the scope when it is written or read, the finish logs the ordinary read.
+func TestTheFinishOfAReplacementAfterARestartLogsTheScopeOfItsRead(t *testing.T) {
+	t.Parallel()
+	t.Run("a read of every head", func(t *testing.T) {
+		t.Parallel()
+		floor := floorDrift(t)
+		rig, _ := newStoppedPodRig(t, podUpdateRigOptions{}, floor,
+			overFloor(releasedUnasked(claim.RoleImplementer), floor), overFloor(answeredThenSuspended(claim.RoleTester), floor))
+		rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
+		rig.rt.FailReplaceIssuePod(context.DeadlineExceeded)
+		rig.tick()
+		if asked := rig.byIssueAsks(); len(asked) != 1 || asked[0].Method != "ReplaceIssuePod" {
+			t.Fatalf("the replacement by issue was asked %+v, want once, let through by its last word", asked)
+		}
+		if got := rig.readScopes(); !slices.Equal(got, []string{"launcher, every head"}) {
+			t.Fatalf("the pod's workspace was read %q, want the launcher's read of every head", got)
+		}
+		if scopes := rig.recordedScope(); !slices.Equal(scopes, []string{"allHeads"}) {
+			t.Errorf("the store holds records of the scopes %q, want the round's one, of the read of every head", scopes)
+		}
+		wantRead(t, "the finish after the restart", rig.finishedAfterARestart(claim.RoleTester), podUpdatePod, "allHeads", "found no work")
+	})
+
+	t.Run("a record with no scope", func(t *testing.T) {
+		t.Parallel()
+		rig := podlessBreakingRound(t)
+		read := workspaceRead{round: podUpdateRound, by: viaIssue, at: rig.clock.Now(), work: roundClean}
+		if _, ok := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read); !ok {
+			t.Fatal("record the round's replacement by issue")
+		}
+		if scopes := rig.recordedScope(); !slices.Equal(scopes, []string{""}) {
+			t.Fatalf("the store holds records of the scopes %q, want one record that carries none", scopes)
+		}
+		wantRead(t, "the finish after the restart", rig.finishedAfterARestart(claim.RoleImplementer), podUpdatePod, "ordinary", "found no work")
+	})
+}

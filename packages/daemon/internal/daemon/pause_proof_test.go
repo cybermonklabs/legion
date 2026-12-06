@@ -29,10 +29,10 @@ func TestBothReplacementLastWordsRequireTheCurrentPauseDiskProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	holds, err := rig.s.podPauseHolds(rig.ctx, claims, rig.clock.Now())
-	if err != nil || len(holds[podUpdateIssue]) != 1 {
+	if err != nil || len(holds[podUpdateIssue].holds) != 1 {
 		t.Fatalf("round's pause holds = %+v, %v", holds, err)
 	}
-	if h := holds[podUpdateIssue][0]; h.End != "" || !h.EndedAt.IsZero() || h.UnusedSince.IsZero() {
+	if h := holds[podUpdateIssue].holds[0]; h.End != "" || !h.EndedAt.IsZero() || h.UnusedSince.IsZero() {
 		t.Fatalf("unused round hold = %+v, want its durable end unchanged", h)
 	}
 	for _, tc := range []struct {
@@ -72,7 +72,8 @@ func TestAPostPauseDeclineNamesThePodActuallyReadWithoutWakingIt(t *testing.T) {
 	for _, pod := range []string{"", "read-pod"} {
 		payload := record.IssueWorkspaceCheck{Launcher: true, AllHeads: true, PodUID: "queued-pod"}
 		work := runtime.WorkspaceWork{PodUID: pod, Count: 1}
-		decline, _, _, err := (&outbox{}).declineFor(context.Background(), "LEGION-208", payload, time.Now(), work, nil)
+		o := &outbox{}
+		decline, _, _, err := o.declineFor(context.Background(), "LEGION-208", payload, false, o.checkRead("LEGION-208", payload, time.Now(), work, nil))
 		want := pod
 		if want == "" {
 			want = "queued-pod"

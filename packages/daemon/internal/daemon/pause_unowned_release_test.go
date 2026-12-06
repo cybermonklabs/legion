@@ -284,10 +284,10 @@ func TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles(t *testing.
 		s := &supervision{cfg: config.Config{Project: "LEGION"}, supervisor: rig.sup}
 
 		holds, err := s.podPauseHolds(ctx, nil, time.Now().UTC())
-		if err != nil || len(holds[rig.issue.Key]) != 1 {
+		if err != nil || len(holds[rig.issue.Key].holds) != 1 {
 			t.Fatalf("podPauseHolds = %+v, %v; want the one standing hold", holds[rig.issue.Key], err)
 		}
-		if of := holds[rig.issue.Key]; of.held() || !of.unused() || !of[0].UnusedSince.Equal(ended) {
+		if of := holds[rig.issue.Key].holds; of.held() || !of.unused() || !of[0].UnusedSince.Equal(ended) {
 			t.Errorf("podPauseHolds for lacked role alone = %+v (held=%t, unused=%t), want unused since %s",
 				of, of.held(), of.unused(), ended)
 		}
@@ -302,10 +302,10 @@ func TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles(t *testing.
 			t.Fatalf("owe implementer a launch: %v", err)
 		}
 		holds, err = s.podPauseHolds(ctx, nil, time.Now().UTC())
-		if err != nil || len(holds[rig.issue.Key]) != 1 {
+		if err != nil || len(holds[rig.issue.Key].holds) != 1 {
 			t.Fatalf("podPauseHolds with implementer owed = %+v, %v", holds[rig.issue.Key], err)
 		}
-		if of := holds[rig.issue.Key]; !of.held() || of.unused() {
+		if of := holds[rig.issue.Key].holds; !of.held() || of.unused() {
 			t.Errorf("podPauseHolds with implementer owed = %+v (held=%t, unused=%t), want held and not unused",
 				of, of.held(), of.unused())
 		}

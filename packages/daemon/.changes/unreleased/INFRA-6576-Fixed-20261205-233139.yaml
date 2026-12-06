@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+    A pod in which a project's pause stopped a role is no longer replaced or released over work
+    that origin lacks. Each pause stop now records the pod it stopped its role in, and covers that
+    pod until the pod goes, however many of its roles have run since. The daemon removes such a pod
+    on its own account only after the launcher's read of every head of its disk finds nothing that
+    origin lacks: an update round's replacement, whatever drift opened the round, a drift that
+    breaks the pod included; a launch's own replacement of the live pod, and its suspension of the
+    Sandbox to relabel it for a new tree; the idle release; and the release of a pod no claim owns.
+    A stop made after a release's workspace check, which did not read every head, cancels the
+    release's teardown with the hold `pause_stopped_after_check`, so the next pass reads every head.
+    A read that finds work or cannot be made, as on an older worker image, keeps the pod on its old
+    image and tells no role, and a launch that would have replaced the pod waits for its update
+    round. A close, a park, a linger, the end of a production check's look and a tree's teardown
+    still take the pod. While a project is paused, a pause stop whose record the store did not
+    take, which the claim's machine still owes it, now holds the pod as the pause's hold does, so
+    no update round reads or replaces the pod; the daemon logs each such stop once. The lines of
+    these acts name the pod's UID, the read's scope (`allHeads` or `ordinary`) and what it found.
+    Store migration `20261205195710_pause_stop_pod` adds `project_pause_stops.pod_uid` and the
+    index `project_pause_stops_stopped_pods`; a stop row written before it names no pod, and the
+    daemon binds it to the issue's live pod at its first read of the row. Its way back, in
+    `docs/rollbacks/20261205195710_pause_stop_pod.md`, also takes the outbox key `readScope` off
+    each queued `issue_release` row, which the release before refuses.
+time: 2026-12-05T23:31:39Z
+custom:
+    Issue: INFRA-6576

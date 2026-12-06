@@ -60,8 +60,10 @@ type replacementRecord struct {
 
 // heldRead is the stored form of the read of the issue's workspace a record holds: the fields its
 // JSON carries, what the read found, or Failed, the error it failed with as the store keeps a far
-// side's error (storetext.FarSideErrorEnds). work decodes it, for a pod, into the work and the
-// error it holds.
+// side's error (storetext.FarSideErrorEnds), and AllHeads, whether the read was the launcher's read
+// of every head of the disk, so a finish after a daemon restart names the read's scope (R7 of
+// dispatch://INFRA-6576). A record written before the daemon kept the scope carries none and reads
+// as the ordinary read. work decodes it, for a pod, into the work and the error it holds.
 type heldRead struct {
 	Repository string   `json:"repository,omitempty"`
 	Head       string   `json:"head,omitempty"`
@@ -69,11 +71,13 @@ type heldRead struct {
 	Commits    []string `json:"commits,omitempty"`
 	Count      int      `json:"count,omitempty"`
 	Failed     string   `json:"failed,omitempty"`
+	AllHeads   bool     `json:"allHeads,omitempty"`
 }
 
-// heldReadOf keeps the work, the error and the repository the read concerns together.
-func heldReadOf(work runtime.WorkspaceWork, err error, repo string) heldRead {
-	return heldRead{Head: work.Head, Changed: work.Changed, Commits: work.Commits, Count: work.Count, Failed: failedText(err), Repository: repo}
+// heldReadOf keeps the work, the error, the repository the read concerns and its scope together.
+func heldReadOf(work runtime.WorkspaceWork, err error, repo string, allHeads bool) heldRead {
+	return heldRead{Head: work.Head, Changed: work.Changed, Commits: work.Commits, Count: work.Count, Failed: failedText(err), Repository: repo,
+		AllHeads: allHeads}
 }
 
 // failedText is the error of a read as the record keeps it, "" for a read that was made.
@@ -91,7 +95,7 @@ func failedText(err error) string {
 // and the pod's uid is its target (GPT-6.1 Sol's point 4).
 func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store.PodReplacement, error) {
 	encoded, err := json.Marshal(replacementRecord{Round: read.round, Reasons: reasons, By: read.by.String(),
-		Role: read.role, At: read.at.UTC(), heldRead: heldReadOf(read.work, read.err, read.origin.StringOrEmpty())})
+		Role: read.role, At: read.at.UTC(), heldRead: heldReadOf(read.work, read.err, read.origin.StringOrEmpty(), read.allHeads)})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -101,8 +105,9 @@ func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store
 // launchRecordOf is the record of a launch's own replacement, as the runtime hands it, under the
 // operation identity the runtime gave it, with what the act takes, its target, and whether it takes
 // the live pod of its Sandbox with the volume (store.PodReplacement.WithPod, which the row holds).
+// A launch's read through a launcher of the pod is the ordinary read (runtime.TakenPod).
 func launchRecordOf(taken runtime.TakenPod) (store.PodReplacement, error) {
-	encoded, err := json.Marshal(replacementRecord{Claim: taken.Claim, Why: taken.Why, heldRead: heldReadOf(taken.Work, taken.Err, taken.Repository)})
+	encoded, err := json.Marshal(replacementRecord{Claim: taken.Claim, Why: taken.Why, heldRead: heldReadOf(taken.Work, taken.Err, taken.Repository, false)})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -120,7 +125,8 @@ func (r heldRead) work(pod string) (runtime.WorkspaceWork, error) {
 }
 
 // read is a round's record as the read it holds (workspaceRead), of pod, with the repository the
-// round's pod was built from as its origin. A repository that does not parse is none, as a pod
+// round's pod was built from as its origin and the read's scope as the record holds it, the
+// ordinary read for a record that holds none. A repository that does not parse is none, as a pod
 // that names none (repositoryDrift): this daemon writes only names that parse.
 func (r replacementRecord) read(pod string) workspaceRead {
 	by := viaProcess
@@ -130,7 +136,7 @@ func (r replacementRecord) read(pod string) workspaceRead {
 	case viaLaunch.String():
 		by = viaLaunch
 	}
-	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At}
+	read := workspaceRead{round: r.Round, by: by, role: r.Role, pod: pod, at: r.At, allHeads: r.AllHeads}
 	if r.Repository != "" {
 		read.origin, _ = ghrepo.Parse("the repository the record's round's pod was built from", r.Repository)
 	}
