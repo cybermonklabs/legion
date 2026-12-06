@@ -472,6 +472,54 @@ server for every row of its stack, so the project sets `default: false`, `worker
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
 `bun run e2e:install` installs all three browsers.
 
+## The Issues list's speed check
+
+`e2e/issues-list-speed.e2e.ts` is check c-fast of the Issues list at `/issues`
+(dispatch://INFRA-8202): the page reads at depth, the loads and presses, and the tab's work at
+today's size and at ten times, each under INFRA-7106's R2 machine and network (Chromium slowed 2
+times at 1440x900 and 4 times at 390x844, 150 ms of latency and 9,216 kbit/s each way).
+Every row skips unless `DISPATCH_E2E_SPEED_SHAPE` names the shape a run seeded, so the browser
+lane lists them and runs none. Its readings need ten times today's issues, which no issue pod
+can hold, so they run in a Job of the deployment's build cluster on the image of CI's browser
+`alone` job; the Job's manifest is kept outside this repository. Run in that Job, from
+`packages/dispatch`:
+
+1. dispatch-seed fills an empty, migrated database, and nothing writes into it by SQL:
+   `go run ./cmd/dispatch-seed --database-url <url> --scale 1 --projects 24 --issues 221230`
+   from `packages/envoy`, and `--issues 22123` into a second database for today's size;
+2. `e2e/harness-up.ts` starts one stack on that database, read through a fifo as
+   `e2e/visual-run.sh` reads it, with `DATABASE_URL` naming the seeded database: no row of the
+   spec empties it, since the spec's `freshDatabase` keeps the seed;
+3. each mode is one Playwright run of one worker, its describe chosen by `--grep`:
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_SPEED_SHAPE=seed-24x221230 \
+  DISPATCH_E2E_SPEED_COUNTS=projects=24,issues=221230,asks=80000,sessions=2000 \
+  DISPATCH_E2E_SPEED_OUT=<a directory the Job keeps> \
+  bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
+  e2e/issues-list-speed.e2e.ts --grep 'pages at depth'
+```
+
+`pages at depth` needs no page of the list, so it runs before the list's paging is built; the
+other describes are `loads and presses` and `work at today's size and at ten times`, the last of
+which compares itself with today's size where `DISPATCH_E2E_SPEED_WORK_BASE` names the directory
+a run on the second database wrote. Each control of the check is a run of its own, named by
+`DISPATCH_E2E_SPEED_CONTROL`: `a-whole-list`, `b-server` (against a server built from a scratch
+copy of the head whose list handler waits 400 ms before a page past the first),
+`b-browser` (with `DISPATCH_E2E_SPEED_BASELINE`, the directory of the head's page summaries),
+`c-validator`, `d-no-element-timing`, `e-head`, `e-late-view`, and the diagnostic
+`index-removed`, which alone takes `DISPATCH_E2E_SPEED_SORTS`.
+Controls (a), (d) and the late-view control (e) use rebuilt scratch source copies of the
+dashboard, selected through the harness's `DISPATCH_E2E_SERVER_WEB_DIST` input; the server
+fault uses a scratch server build.
+The runner names each source fault in `DISPATCH_E2E_SPEED_SCRATCH`, matching its control.
+The browser probes plant no source fault.
+A control passes only where it observes its intended failure and all reading-validity checks
+hold; positive bound failures still exit nonzero after their results are written.
+`e2e/issues-list-speed.ts` names every input, and every reading is a JSON line appended to the
+row's output, to `DISPATCH_E2E_SPEED_OUT` and to stdout as it is taken.
+
 ## The Playwright configuration
 
 Each paragraph below holds the record of one setting of `e2e/playwright.config.ts`, named by the setting.
