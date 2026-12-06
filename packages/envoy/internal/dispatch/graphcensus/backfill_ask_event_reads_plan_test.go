@@ -54,9 +54,7 @@ var askPlanStatistics = []string{`
 // locks (askRowsRead) to reading the events of each ask of the batch by one probe of
 // events_ask_payload_id, keyed by the ask, whatever the size of the event log before them, and to
 // answering for each ask the ask.opened that recorded it and the newest event that wrote its
-// answer state. An order by id with a limit lets the planner walk events_pkey to each ask's first
-// match. This test requires bounded event probes directly, without needing that slow plan to be
-// chosen again.
+// answer state.
 //
 // The seed is one batch of asks naming no node (backfillBatch), after askPlanFiller filler events:
 // one with no event, one answered with no ask.opened, and the others opened, some then answered,
