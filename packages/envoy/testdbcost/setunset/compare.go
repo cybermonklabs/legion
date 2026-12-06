@@ -29,9 +29,6 @@ var timestamp = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\
 // digit adjoins.
 var hexRun = regexp.MustCompile(`[0-9a-f]{8,}`)
 
-// quoted is a single-quoted SQL string literal, in which normalize replaces a copy's pid.
-var quoted = regexp.MustCompile(`'(?:[^']|'')*'`)
-
 // uuidV4 is a version-4 (random) UUID as PostgreSQL and Go write one: 8-4-4-4-12 lower-case hex
 // digits whose 13th digit is 4 and whose 17th is 8, 9, a or b. sequences numbers one that no letter
 // or digit adjoins; a UUID of another version, such as a name-based version 3 or 5 one, it leaves.
@@ -44,8 +41,9 @@ var uuidV4 = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9
 const uuidMark = "\x00uuid\x00"
 
 // Normalize replaces generated identifier suffixes and quoted hex tokens of at least eight digits
-// with <hex>, dates and times with <time>, and the current process's pid inside a quoted literal
-// with <pid>. Unquoted numbers, including migration versions and statement limits, stay unchanged.
+// with <hex>, dates and times with <time>, and the current process's pid inside a single-quoted SQL
+// literal with <pid>. SQL comments keep their pid-shaped numbers. Unquoted numbers, including
+// migration versions and statement limits, stay unchanged.
 // A scenario calls Normalize explicitly for returned values that contain generated names.
 func Normalize(text string) string { return normalize(text, os.Getpid()) }
 
@@ -54,8 +52,7 @@ func normalize(text string, pid int) string {
 	text = timestamp.ReplaceAllString(text, "<time>")
 	text = replaceHexRuns(text)
 	if pid > 0 {
-		number := strconv.Itoa(pid)
-		text = quoted.ReplaceAllStringFunc(text, func(literal string) string { return replaceNumber(literal, number, "<pid>") })
+		text = replaceQuotedNumber(text, strconv.Itoa(pid), "<pid>")
 	}
 	return text
 }
@@ -79,23 +76,76 @@ func replaceHexRuns(text string) string {
 	return b.String()
 }
 
-// replaceNumber replaces each whole occurrence of number in text, one no digit adjoins, by with.
-func replaceNumber(text, number, with string) string {
+// replaceQuotedNumber replaces each whole occurrence of number inside a single-quoted SQL literal
+// by with. Line comments and nested block comments keep every byte. Double-quoted identifiers and
+// the proxy's Go-quoted values open no comment or SQL literal.
+func replaceQuotedNumber(text, number, with string) string {
 	var b strings.Builder
 	last := 0
-	for from := 0; ; {
-		i := strings.Index(text[from:], number)
-		if i < 0 {
-			break
+	for i := 0; i < len(text); {
+		switch {
+		case strings.HasPrefix(text[i:], "--"):
+			i += 2
+			for i < len(text) && text[i] != '\n' && text[i] != '\r' {
+				i++
+			}
+		case strings.HasPrefix(text[i:], "/*"):
+			i += 2
+			for depth := 1; depth > 0 && i < len(text); {
+				switch {
+				case strings.HasPrefix(text[i:], "/*"):
+					depth++
+					i += 2
+				case strings.HasPrefix(text[i:], "*/"):
+					depth--
+					i += 2
+				default:
+					i++
+				}
+			}
+		case text[i] == '\'' || text[i] == '"':
+			quote := text[i]
+			escaped := quote == '"' || i > 0 && (text[i-1] == 'e' || text[i-1] == 'E')
+			from := i + 1
+			i++
+			for i < len(text) {
+				if escaped && text[i] == '\\' {
+					i = min(i+2, len(text))
+					continue
+				}
+				if text[i] == quote {
+					if i+1 >= len(text) || text[i+1] != quote {
+						break
+					}
+					i++
+				}
+				i++
+			}
+			if i == len(text) {
+				continue
+			}
+			end := i
+			i++
+			if quote != '\'' {
+				continue
+			}
+			for from < end {
+				at := strings.Index(text[from:end], number)
+				if at < 0 {
+					break
+				}
+				start, to := from+at, from+at+len(number)
+				from = to
+				if digit(text[start-1]) || to < end && digit(text[to]) {
+					continue
+				}
+				b.WriteString(text[last:start])
+				b.WriteString(with)
+				last = to
+			}
+		default:
+			i++
 		}
-		start, end := from+i, from+i+len(number)
-		from = end
-		if start > 0 && digit(text[start-1]) || end < len(text) && digit(text[end]) {
-			continue
-		}
-		b.WriteString(text[last:start])
-		b.WriteString(with)
-		last = end
 	}
 	if last == 0 {
 		return text

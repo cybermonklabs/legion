@@ -419,6 +419,38 @@ func TestTheComparisonFailsOnAValueOrAStatementThatDiffers(t *testing.T) {
 	}
 }
 
+// Identical records keep their fixed comments when the child pids differ. A changed comment still
+// differs, even when each run's comment holds that child's pid.
+func TestTheComparisonPreservesFixedSQLComments(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, record string
+	}{
+		{"line", "query: -- A writer's fixed reference 4242.\n-- Another's '4242'.\nselect 1"},
+		{"block", "parse: /* A writer's fixed reference 4242 and '4242'. */ select 1"},
+		{"nested block", `execute ($1 = "-- value"): /* A writer's /* 4242 */ fixed '4242'. */ select $1`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			set := run{mode: modeSet, pid: 4242, connections: [][]string{{row.record}}}
+			unset := run{mode: modeUnset, pid: 977, connections: [][]string{{row.record}}}
+			if err := compare(set, unset); err != nil {
+				t.Fatalf("identical records with different child pids compare as different: %v", err)
+			}
+			changed := strings.Replace(row.record, "4242", "977", 1)
+			unset.connections[0][0] = changed
+			err := compare(set, unset)
+			if err == nil {
+				t.Fatal("the comparison found no difference in a fixed comment")
+			}
+			for _, want := range []string{strconv.Quote(row.record), strconv.Quote(changed)} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the comparison's failure does not name %s:\n%v", want, err)
+				}
+			}
+		})
+	}
+}
+
 // The comparison numbers each version-4 UUID of a connection by where that UUID first appears in
 // the connection. Two runs that bind other random ids in the same places compare as the same work:
 // one id bound twice, a second inside a JSON text and a third in a quoted SQL literal beside the
@@ -613,6 +645,40 @@ func TestNormalizeReplacesOnlyWhatDiffersFromRunToRun(t *testing.T) {
 	} {
 		if got := Normalize(text); got != want {
 			t.Errorf("Normalize(%q) = %q, want %q", text, got, want)
+		}
+	}
+
+	for _, row := range []struct {
+		pid        int
+		text, want string
+	}{
+		{4242, "-- A writer's fixed reference 4242.\n-- Another's '4242'.\nselect 'admin 4242'",
+			"-- A writer's fixed reference 4242.\n-- Another's '4242'.\nselect 'admin <pid>'"},
+		{977, "-- A writer's fixed reference 4242.\n-- Another's '4242'.\nselect 'admin 977'",
+			"-- A writer's fixed reference 4242.\n-- Another's '4242'.\nselect 'admin <pid>'"},
+		{4242, "select '4242' -- one's '4242'\r\nselect '4242' -- another's 4242\rselect '4242'",
+			"select '<pid>' -- one's '4242'\r\nselect '<pid>' -- another's 4242\rselect '<pid>'"},
+		{4242, "/* one's '4242' /* nested 4242 */ still '4242' */ select '4242'",
+			"/* one's '4242' /* nested 4242 */ still '4242' */ select '<pid>'"},
+		{4242, "select '-- 4242', '/* 4242 */', 'it''s -- 4242', '4242' -- one's '4242'",
+			"select '-- <pid>', '/* <pid> */', 'it''s -- <pid>', '<pid>' -- one's '4242'"},
+		{4242, `select E'it\'s -- 4242', '4242' /* one's '4242' */`,
+			`select E'it\'s -- <pid>', '<pid>' /* one's '4242' */`},
+		{4242, `select 'path\', '4242' /* one's '4242' */`,
+			`select 'path\', '<pid>' /* one's '4242' */`},
+		{4242, `select "one's -- /* 4242 */ ""name""", '4242'`,
+			`select "one's -- /* 4242 */ ""name""", '<pid>'`},
+		{4242, `execute ($1 = "-- /* \"quoted\" \x27 4242"): select '4242'`,
+			`execute ($1 = "-- /* \"quoted\" \x27 4242"): select '<pid>'`},
+		{4242, "query: do $$ begin -- one's '4242'\nperform '4242'; /* one's '4242' */ end $$;",
+			"query: do $$ begin -- one's '4242'\nperform '<pid>'; /* one's '4242' */ end $$;"},
+		{4242, "select '4242 14242 42421 x4242 4242x x4242x -4242 4242.0 4242_ 4242:4242', 4242",
+			"select '<pid> 14242 42421 x<pid> <pid>x x<pid>x -<pid> <pid>.0 <pid>_ <pid>:<pid>', 4242"},
+		{4242, "select '4242", "select '4242"},
+		{0, "select '4242' -- one's '4242'", "select '4242' -- one's '4242'"},
+	} {
+		if got := normalize(row.text, row.pid); got != row.want {
+			t.Errorf("normalize(%q, %d) = %q, want %q", row.text, row.pid, got, row.want)
 		}
 	}
 }
