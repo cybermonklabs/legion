@@ -54,6 +54,22 @@ const keptTables: readonly { table: string; why: string }[] = [
     table: "search_coverage_filled",
     why: "The one row the fill of the search coverage counts inserts when it ends (migration 20261124011834 inserts none). The counts loop runs that fill only at a process's start, where the table holds no row (embedqueue/counts.go, fillUnlessFilled), and GET /api/v1/search/coverage answers 503 SEARCH_COVERAGE_NOT_FILLED while it holds none, so a reset that emptied it would leave that route refusing until each process started again. The counts the row marks filled are emptied beside it, with every item they count, so an empty count is the count of what the database then holds.",
   },
+  {
+    table: "question_document_revisions",
+    why: "A document's revision, which a question-map poll (GET /api/v1/references/questions) answers 304 from. Its revision is the sum of the weights of its rows and 0 where it has none, and it only rises, including when a key is reused, so a live process's parsed-blocks cache and a reader's validator cannot mistake a new row for the old row under that key. Emptied, every key would read 0 again (migration 20261203165018).",
+  },
+  {
+    table: "question_owner_revisions",
+    why: "The revision of the owner of a source, an issue or a document no issue owns, which a question-map poll answers 304 from. Its revision is the sum of the weights of its rows and 0 where it has none, and it only rises, including when a key is reused, so a live process's parsed-blocks cache and a reader's validator cannot mistake a new row for the old row under that key. Emptied, every key would read 0 again (migration 20261203165018).",
+  },
+  {
+    table: "question_project_revisions",
+    why: "The revision of a project's access rule, which a question-map poll answers 304 from. Its revision is the sum of the weights of its rows and 0 where it has none, and it only rises, including when a key is reused, so a live process's parsed-blocks cache and a reader's validator cannot mistake a new row for the old row under that key. Emptied, every key would read 0 again (migration 20261203165018).",
+  },
+  {
+    table: "question_version_revisions",
+    why: "The stamp of one stored version of a document, which the question map's parsed-blocks cache reads. Its stamp is the sum of the weights of its rows and 0 where it has none, and it only rises, including when a key is reused, so a live process's parsed-blocks cache and a reader's validator cannot mistake a new row for the old row under that key. Emptied, every key would read 0 again (migration 20261203165018).",
+  },
   // The eight rows below are each a migration's own: the migration inserts it once, when it runs,
   // nothing inserts it again, and each is read as exactly one row. The suite measured what
   // emptying them costs: with document_search_backfill emptied, the next server to boot logged
@@ -604,10 +620,12 @@ async function resetDatabaseOnce(): Promise<void> {
         -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
         -- delivery tables log their own deletions into delivery_changes, a delete of a text's
         -- references or blocks owes refs_forms_owed its source, a delete of an issue, a text or a
-        -- document queues search_items_queue and search_term_queue, and the search coverage
-        -- counts' triggers (migration 20261124011834) write delta rows when a delete takes an item
-        -- away. So a pass that emptied a table whose deletion fires one (pg_trigger's tgtype bit 8)
-        -- probes again; none of those tables has such a trigger, so the second pass ends them.
+        -- document queues search_items_queue and search_term_queue, and the search coverage counts'
+        -- triggers (migration 20261124011834) write delta rows when a delete takes an item away. So
+        -- a pass that emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes
+        -- again. refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
+        -- 20261126040100): its relay writes refs_decisions_forms_owed only for a source that still
+        -- exists, so once the sources are gone a later pass empties what it wrote.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;
