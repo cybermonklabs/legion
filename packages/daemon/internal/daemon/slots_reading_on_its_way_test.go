@@ -65,10 +65,16 @@ func (r *onItsWayRig) before(d time.Duration) time.Time {
 	return r.now.Add(-d)
 }
 
-// claim records the holder's claim of role in state, shaped by shape where it is not nil, stopped
-// (or written) at stoppedAt where that is not zero (seeding.claimAt). A claim whose process the
-// runtime has started runs in the holder's pod.
+// claim records the holder's claim of role in state, shaped by shape where it is not nil
+// (shapedClaim), stopped (or written) at stoppedAt where that is not zero (seeding.claimAt).
 func (r *onItsWayRig) claim(role claim.Role, state supervise.ClaimState, stoppedAt time.Time, shape func(*supervise.Claim)) supervise.Claim {
+	r.t.Helper()
+	return r.claimAt(stoppedAt, r.shapedClaim(role, state, shape))
+}
+
+// shapedClaim is the holder's claim of role in state, shaped by shape where it is not nil, as no
+// store has written it yet. A claim whose process the runtime has started runs in the holder's pod.
+func (r *onItsWayRig) shapedClaim(role claim.Role, state supervise.ClaimState, shape func(*supervise.Claim)) supervise.Claim {
 	r.t.Helper()
 	token := r.token("LEGION", onItsWayHolder, role)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: onItsWayHolder, Issue: onItsWayHolder,
@@ -79,7 +85,7 @@ func (r *onItsWayRig) claim(role claim.Role, state supervise.ClaimState, stopped
 	if shape != nil {
 		shape(&c)
 	}
-	return r.claimAt(stoppedAt, c)
+	return c
 }
 
 // turnEndedAt shapes a claim whose last turn ended at end.
@@ -97,16 +103,16 @@ func taskQueuedAt(queued time.Time) func(*supervise.Claim) {
 	}
 }
 
-// moved records the holder's claim of role in from, shaped by shapeFrom where it is not nil, then
-// writes it in to, shaped by shapeTo where it is not nil, as a decision of its machine moves it,
-// each through the rig's claim with no date of its own, and answers the moment the store recorded
-// that move (claims.updated_at, which the claim store's write stamps with Postgres's now():
-// store's upsertClaim).
+// moved records the holder's claim of role in from, shaped by shapeFrom where it is not nil,
+// through the rig's claim with no date of its own, then writes it in to, shaped by shapeTo where it
+// is not nil, over the claim the store holds (seeding.claimMovedTo), as a decision of its machine
+// moves it, and answers the moment the store recorded that move (claims.updated_at, which the
+// claim store's write stamps with Postgres's now(): store's upsertClaim).
 func (r *onItsWayRig) moved(role claim.Role, from supervise.ClaimState, shapeFrom func(*supervise.Claim),
 	to supervise.ClaimState, shapeTo func(*supervise.Claim)) time.Time {
 	r.t.Helper()
 	r.claim(role, from, time.Time{}, shapeFrom)
-	c := r.claim(role, to, time.Time{}, shapeTo)
+	c := r.claimMovedTo(r.shapedClaim(role, to, shapeTo))
 	var at time.Time
 	if err := r.st.Pool().QueryRow(r.ctx, `select updated_at from claims where token = $1`, string(c.Token)).Scan(&at); err != nil {
 		r.t.Fatalf("read when the claim %s moved from %s to %s: %v", c.Token, from, to, err)
@@ -372,6 +378,7 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := newOnItsWayRig(t)
 			want, since := row.seed(r)
 			slot, reading := r.slot()

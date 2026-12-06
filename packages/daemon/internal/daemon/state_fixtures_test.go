@@ -489,22 +489,39 @@ func (s *seeding) openTrees(project string, trees ...string) {
 // claimAs admits c's claim to its tree's open lifecycle (store.Store.AdmitClaim, the one way a
 // claim enters the store) and then writes it as its machine last persisted it (store.Store.PutClaim,
 // or PutClaimAndDelivery where it holds a pending task), with the step the stream last reported
-// (store.Store.PutClaimStep). A claim the store holds no row of is admitted queued; one it holds is
-// admitted as it stands, as the daemon's revive admits it (supervise's revive), so the write that
-// follows moves it from the state it stood in, as a decision of its machine does, and the claim
-// store dates that move (store's upsertClaim).
+// (store.Store.PutClaimStep).
 func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
-	admit := supervise.Claim{Token: c.Token, Project: c.Project, Tree: c.Tree, Issue: c.Issue,
-		Role: c.Role, Generation: c.Generation, State: supervise.StateQueued}
-	stored, held, err := s.st.ReadClaim(s.ctx, c.Token)
-	s.must("the read of claim "+string(c.Token), err)
-	if held {
-		admit = stored
-	}
-	admitted, err := s.st.AdmitClaim(s.ctx, admit)
+	admitted, err := s.st.AdmitClaim(s.ctx, supervise.Claim{Token: c.Token, Project: c.Project, Tree: c.Tree, Issue: c.Issue,
+		Role: c.Role, Generation: c.Generation, State: supervise.StateQueued})
 	s.must("the admission of claim "+string(c.Token), err)
 	c.TreeEpoch = admitted.TreeEpoch
+	return s.writeAdmitted(c)
+}
+
+// claimMovedTo writes c over the claim the store holds of its token (store.Store.ReadClaim), and
+// fails the test where the store holds none. It admits that stored claim as it stands, as the
+// daemon's revive admits it (supervise's revive), and then writes c as claimAs does, so the write
+// moves the claim from the state it stood in, as a decision of its machine does, and the claim
+// store dates that move (store's upsertClaim).
+func (s *seeding) claimMovedTo(c supervise.Claim) supervise.Claim {
+	s.t.Helper()
+	stored, held, err := s.st.ReadClaim(s.ctx, c.Token)
+	s.must("the read of claim "+string(c.Token), err)
+	if !held {
+		s.t.Fatalf("seed the move of claim %s: the store holds no such claim", c.Token)
+	}
+	admitted, err := s.st.AdmitClaim(s.ctx, stored)
+	s.must("the admission of claim "+string(c.Token), err)
+	c.TreeEpoch = admitted.TreeEpoch
+	return s.writeAdmitted(c)
+}
+
+// writeAdmitted writes c, a claim the store has admitted, as its machine last persisted it
+// (store.Store.PutClaim, or PutClaimAndDelivery where it holds a pending task), with the step the
+// stream last reported (store.Store.PutClaimStep), and answers c.
+func (s *seeding) writeAdmitted(c supervise.Claim) supervise.Claim {
+	s.t.Helper()
 	if pending := c.Pending; pending != nil {
 		c.Pending = nil
 		s.must("the claim "+string(c.Token)+" and its task", s.st.PutClaimAndDelivery(s.ctx, c, *pending))

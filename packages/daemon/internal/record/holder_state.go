@@ -1,7 +1,6 @@
 package record
 
 import (
-	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -52,21 +51,19 @@ type HolderFacts struct {
 	// AdmittedAt is when the holder took its slot (Slot.AdmittedAt).
 	AdmittedAt time.Time
 	// InTurn is the start of the open turn of each claim of the holder in a turn: a claim stored
-	// working whose times show its last turn open (supervise.Claim.OpenTurn). A claim stored
+	// working whose times show its last turn open (supervise.OpenTurnOf). A claim stored
 	// working with no open turn, as a compaction leaves it, is in none.
 	InTurn []time.Time
-	// Starting is when each start of a role of the holder that is on its way began or was queued:
-	// the oldest start row the outbox holds of each of its roles (HolderClaim.StartQueuedAt), the
-	// wake of a released pod coming back for one of them (HolderClaim.WakeAt), each but a role's
-	// whose claim nothing will wake, and, for each claim of it whose start has not reached its
+	// OnItsWay is when each piece of the holder's work that is on its way began or was queued:
+	// the oldest start row the outbox holds of each of its roles (HolderClaim.StartQueuedAt) and
+	// the wake of a released pod coming back for one of them (HolderClaim.WakeAt), each but a
+	// role's whose claim nothing will wake; for each claim of it whose start has not reached its
 	// agent's ready (supervise.StartingStates), the moment that start began
 	// (HolderClaim.StartingSince) and when the task it holds was queued, where it holds one
-	// (HolderClaim.QueuedAt).
-	Starting []time.Time
-	// PendingTasks is the queued time of each task no turn has taken yet that a claim of the
-	// holder holds while its agent is up and in no turn: a ready or an idle claim, or one stored
-	// working with no open turn.
-	PendingTasks []time.Time
+	// (HolderClaim.QueuedAt); and the queued time of each task no turn has taken yet that a claim
+	// of the holder holds while its agent is up and in no turn (supervise.SaidReady): a ready or an
+	// idle claim, or one stored working with no open turn.
+	OnItsWay []time.Time
 	// HeldSince is when the holder's hold began, for a holder in phase held; nil where the record
 	// holds no such time.
 	HeldSince *time.Time
@@ -91,11 +88,11 @@ type HolderFacts struct {
 
 // HolderStateOf is the state of the holder f describes, the first of HolderStates that holds for
 // it, and the time it entered that state: for working, the oldest start of an open turn of its
-// claims (InTurn), or else, where no claim is in a turn, the oldest of every start on its way and
-// every task pending together (Starting and PendingTasks); for stopped, when its hold began or its
-// claim stopped; for person, where the wait began; for issue, when the wait began; for idle, its
-// newest lastTurnEnd, or its slot's admittedAt where no turn has ended. The time is nil where the
-// record holds none for the state, which a state begun before the record kept its time is.
+// claims (InTurn), or else, where no claim is in a turn, the oldest time of its work on its way
+// (OnItsWay); for stopped, when its hold began or its claim stopped; for person, where the wait
+// began; for issue, when the wait began; for idle, its newest lastTurnEnd, or its slot's
+// admittedAt where no turn has ended. The time is nil where the record holds none for the state,
+// which a state begun before the record kept its time is.
 //
 // Idle is timed from the later of the newest lastTurnEnd and the slot's admittedAt: a turn that
 // ended before the holder took the slot it holds now, one of a run the holder had before a
@@ -104,8 +101,8 @@ func HolderStateOf(f HolderFacts) (HolderState, *time.Time) {
 	switch {
 	case len(f.InTurn) > 0:
 		return HolderWorking, oldestTime(f.InTurn)
-	case len(f.Starting) > 0 || len(f.PendingTasks) > 0:
-		return HolderWorking, oldestTime(f.Starting, f.PendingTasks)
+	case len(f.OnItsWay) > 0:
+		return HolderWorking, oldestTime(f.OnItsWay)
 	case f.Issue.Phase == phase.Held:
 		return HolderStopped, f.HeldSince
 	case f.Stranded:
@@ -122,18 +119,16 @@ func HolderStateOf(f HolderFacts) (HolderState, *time.Time) {
 	return HolderIdle, since
 }
 
-// oldestTime is the oldest time of all of lists, nil where none of them is known (the zero time
-// is a time the record does not hold).
-func oldestTime(lists ...[]time.Time) *time.Time {
+// oldestTime is the oldest of times, nil where none of them is known (the zero time is a time
+// the record does not hold).
+func oldestTime(times []time.Time) *time.Time {
 	var oldest *time.Time
-	for _, times := range lists {
-		for _, at := range times {
-			if at.IsZero() {
-				continue
-			}
-			if oldest == nil || at.Before(*oldest) {
-				oldest = KnownTime(at)
-			}
+	for _, at := range times {
+		if at.IsZero() {
+			continue
+		}
+		if oldest == nil || at.Before(*oldest) {
+			oldest = KnownTime(at)
 		}
 	}
 	return oldest
@@ -233,25 +228,22 @@ func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 	return read
 }
 
-// readyStates are the states of a claim whose agent is up, where a task it holds while it is in no
-// turn is one no turn has taken yet (HolderFacts.PendingTasks): ready, idle, and working, which
-// reaches that reading only with no open turn, as a compaction leaves it (supervise's
-// compactStart). A suspended, failed or retired claim holding a task is no work under way: what
-// stops it is its own stop.
-var readyStates = []supervise.ClaimState{supervise.StateReady, supervise.StateIdle, supervise.StateWorking}
-
 // HolderClaimFacts sets on facts what the claims of its holder say: the claims in a turn, the
-// starts under way or on their way, the tasks no turn has taken, the newest turn's end, and, where
-// stranded names a claim of the holder, that it is stranded and the oldest time one of those
-// claims stopped. claims are claims the caller read, of any issue (the slots reading hands in the
-// holder's own alone); the holder's own are those on its issue.
+// starts under way or on their way and the tasks no turn has taken (OnItsWay), the newest turn's
+// end, and, where stranded names a claim of the holder, that it is stranded and the oldest time
+// one of those claims stopped. claims are claims the caller read, of any issue (the slots reading
+// hands in the holder's own alone); the holder's own are those on its issue.
 //
 // A claim is in a turn where it is stored working and its times show an open turn
-// (supervise.Claim.OpenTurn). One stored working with no open turn, as a compaction leaves it, is
-// read by its other facts, as a ready or an idle claim is: the task it holds that no turn took
-// (QueuedAt), and the starts of its role on their way. A claim whose start has not reached its
-// agent's ready (supervise.IsStarting) adds the moment that start began (StartingSince), and the
-// task it holds where it holds one (QueuedAt); nothing else of it dates a start.
+// (supervise.OpenTurnOf). One stored working with no open turn, as a compaction leaves it
+// (supervise's compactStart), is read by its other facts, as a ready or an idle claim is: the task
+// it holds that no turn took (QueuedAt), and the starts of its role on their way. Ready, idle and
+// working are the states of a claim whose agent is up (supervise.SaidReady), where a task it holds
+// while it is in no turn is one no turn has taken yet. The task a suspended, failed or retired
+// claim holds is no work under way: what stops that claim is its own stop. A claim whose start has
+// not reached its agent's ready (supervise.IsStarting) adds the moment that start began
+// (StartingSince), and the task it holds where it holds one (QueuedAt); nothing else of it dates a
+// start.
 //
 // A start of a role on its way is each start row the outbox holds of it (StartQueuedAt), and the
 // wake of a released pod coming back for it (WakeAt) while its claim is released, or is live and
@@ -266,17 +258,17 @@ func HolderClaimFacts(facts *HolderFacts, claims []HolderClaim, stranded map[cla
 		if c.Issue != facts.Issue.Key {
 			continue
 		}
-		turnStart, open := supervise.Claim{LastTurnStart: c.LastTurnStart, LastTurnEnd: c.LastTurnEnd}.OpenTurn()
+		turnStart, open := supervise.OpenTurnOf(c.LastTurnStart, c.LastTurnEnd)
 		switch {
 		case c.State == supervise.StateWorking && open:
 			facts.InTurn = append(facts.InTurn, turnStart)
 		case supervise.IsStarting(c.State):
-			facts.Starting = append(facts.Starting, c.StartingSince)
+			facts.OnItsWay = append(facts.OnItsWay, c.StartingSince)
 			if c.Pending {
-				facts.Starting = append(facts.Starting, c.QueuedAt)
+				facts.OnItsWay = append(facts.OnItsWay, c.QueuedAt)
 			}
-		case c.Pending && slices.Contains(readyStates, c.State):
-			facts.PendingTasks = append(facts.PendingTasks, c.QueuedAt)
+		case c.Pending && supervise.SaidReady(c.State):
+			facts.OnItsWay = append(facts.OnItsWay, c.QueuedAt)
 		}
 		if !c.LastTurnEnd.IsZero() && (facts.LastTurnEnd == nil || c.LastTurnEnd.After(*facts.LastTurnEnd)) {
 			facts.LastTurnEnd = KnownTime(c.LastTurnEnd)
@@ -287,11 +279,11 @@ func HolderClaimFacts(facts *HolderFacts, claims []HolderClaim, stranded map[cla
 			continue
 		}
 		if !c.StartQueuedAt.IsZero() {
-			facts.Starting = append(facts.Starting, c.StartQueuedAt)
+			facts.OnItsWay = append(facts.OnItsWay, c.StartQueuedAt)
 		}
 		released := c.State == supervise.StateSuspended && c.SuspendedBy == supervise.SuspendedByReleased
 		if !c.WakeAt.IsZero() && (released || !supervise.IsGone(c.State)) {
-			facts.Starting = append(facts.Starting, c.WakeAt)
+			facts.OnItsWay = append(facts.OnItsWay, c.WakeAt)
 		}
 	}
 	if facts.Stranded {
