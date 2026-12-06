@@ -128,12 +128,12 @@ type leftServer struct {
 // removal registered before docker runs, and a unix socket alone, in a directory of the test's own
 // (testtmp.Dir) that docker mounts, with no network at all. Each docker run returns as its
 // container starts, so the two servers' initdb and start run side by side while the test waits for
-// one and then the other. It makes the logins and each slot's databases on each, and the pool of
-// four's database on pooled (prepareLeftServer), while PgBouncer 1.25.2 (PoolImage) starts in
-// front of pooled through the same socket: pool_mode = transaction, max_prepared_statements =
-// 1000, server_round_robin = 0, each slot's two entries and the pool of four's (poolSet4), and
-// postgres both its one login, which it trusts (its socket's directory is the test's alone too),
-// and its admin, so that the test reads SHOW VERSION and sends RECONNECT on its admin console. It
+// one and then the other. It prepares the two servers side by side, making the logins and each
+// slot's databases, and the pool of four's database on pooled (prepareLeftServer), while PgBouncer
+// 1.25.2 (PoolImage) starts in front of pooled through the same socket: pool_mode = transaction,
+// max_prepared_statements = 1000, server_round_robin = 0, each slot's two entries and the pool of
+// four's (poolSet4), and postgres both its one login, trusted because its socket's directory is the
+// test's alone, and its admin, so the test reads SHOW VERSION and sends RECONNECT there. It
 // answers how each of leftSlots slots reaches direct, the direct run's server, and pooled, the
 // pooled run's: no case of one run reaches the other's server, so neither run's backends and log
 // lines are the other's.
@@ -187,8 +187,24 @@ func startLeftServers(t *testing.T, docker string) (direct, pooled []leftServer)
 		host: pooledDir, port: leftServerPort, auth: "trust", users: [][2]string{{"postgres", ""}}, admins: "postgres", lifo: true,
 		ready: pooled[0].names.database, entries: entries,
 	}, pool{mode: "transaction", lifetime: 3600, size: 1})
-	prepareLeftServer(t, direct)
-	prepareLeftServer(t, pooled)
+	ctx, noRights := testwait.Context(t), noRightsRole(t)
+	var directErr, pooledErr error
+	var preparing sync.WaitGroup
+	preparing.Go(func() {
+		if err := prepareLeftServer(ctx, direct, noRights); err != nil {
+			directErr = fmt.Errorf("prepare the direct server: %w", err)
+		}
+	})
+	preparing.Go(func() {
+		if err := prepareLeftServer(ctx, pooled, noRights); err != nil {
+			pooledErr = fmt.Errorf("prepare the pooled server: %w", err)
+		}
+	})
+	// Join both attempts before failing: cleanup must not remove either server while it is used.
+	preparing.Wait()
+	if err := errors.Join(directErr, pooledErr); err != nil {
+		t.Fatal(err)
+	}
 	poolDir := starting.ready(t)
 	through := func(entry string) string {
 		address, err := poolURL("postgres", "", entry, poolDir)
@@ -240,42 +256,55 @@ var readOnlyAt = time.Date(2026, 11, 27, 11, 0, 0, 0, time.UTC).UnixMilli()
 // default_transaction_read_only = on, so that no session starts on it before the default does: a
 // database default reaches only the sessions that start after it, and on names.database it would
 // make every later case read-only.
-func prepareLeftServer(t *testing.T, slots []leftServer) {
-	t.Helper()
-	ctx := context.Background()
-	n, noRights := slots[0].names, noRightsRole(t)
+func prepareLeftServer(ctx context.Context, slots []leftServer, noRights string) error {
+	n := slots[0].names
 	login := func(role string) string { return "CREATE ROLE " + role + " LOGIN" }
-	run := func(address string, statements ...string) {
-		t.Helper()
+	run := func(address string, statements ...string) error {
 		conn, err := pgx.Connect(ctx, address)
 		if err != nil {
-			t.Fatalf("connect to prepare the server: %v", err)
+			return fmt.Errorf("connect to prepare the server: %w", err)
 		}
 		defer func() { _ = conn.Close(ctx) }()
 		for _, statement := range statements {
 			if _, err := conn.Exec(ctx, statement); err != nil {
-				t.Fatalf("prepare the server: %s: %v", statement, err)
+				return fmt.Errorf("prepare the server: %s: %w", statement, err)
 			}
 		}
+		return nil
 	}
-	run(slots[0].maintenance, login(n.client), "CREATE ROLE "+noRights, "GRANT "+noRights+" TO "+n.client, login(n.lockedOut))
+	if err := run(slots[0].maintenance, login(n.client), "CREATE ROLE "+noRights, "GRANT "+noRights+" TO "+n.client, login(n.lockedOut)); err != nil {
+		return err
+	}
 	schema := []string{"REVOKE ALL ON SCHEMA public FROM PUBLIC", "GRANT USAGE, CREATE ON SCHEMA public TO " + n.client}
 	if slots[0].admin4 != "" {
-		run(slots[0].maintenance, "create database "+poolSet4+" strategy file_copy", testdb.WithoutJIT(poolSet4))
-		run(slots[0].admin4, schema...)
+		if err := run(slots[0].maintenance, "create database "+poolSet4+" strategy file_copy", testdb.WithoutJIT(poolSet4)); err != nil {
+			return err
+		}
+		if err := run(slots[0].admin4, schema...); err != nil {
+			return err
+		}
 	}
 	for _, s := range slots {
 		names := s.names
-		run(s.maintenance, "create database "+names.database+" strategy file_copy", testdb.WithoutJIT(names.database),
-			"create database "+names.readOnly+" strategy file_copy", testdb.WithoutJIT(names.readOnly))
-		run(s.admin, schema...)
-		run(s.adminRO, slices.Concat(schema, createTables, []string{
+		if err := run(s.maintenance, "create database "+names.database+" strategy file_copy", testdb.WithoutJIT(names.database),
+			"create database "+names.readOnly+" strategy file_copy", testdb.WithoutJIT(names.readOnly)); err != nil {
+			return err
+		}
+		if err := run(s.admin, schema...); err != nil {
+			return err
+		}
+		if err := run(s.adminRO, slices.Concat(schema, createTables, []string{
 			"GRANT SELECT, INSERT, UPDATE, DELETE ON public.omp_session_files, public.omp_session_files_parts TO " + names.client,
 			fmt.Sprintf("INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ('%s', '%s', %d, %d)",
 				readOnlySession, readOnlyContent, readOnlyAt, len(readOnlyContent)),
-		})...)
-		run(s.maintenance, "ALTER DATABASE "+names.readOnly+" SET default_transaction_read_only = on")
+		})...); err != nil {
+			return err
+		}
+		if err := run(s.maintenance, "ALTER DATABASE "+names.readOnly+" SET default_transaction_read_only = on"); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // leftFolder is the session folder of every session the test writes.

@@ -3,10 +3,12 @@ package testbuild
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +20,10 @@ import (
 // that Main ignores a real plan rather than merely finding none for internal/testbuild.
 const childPlanEnv = "LEGION_TEST_BUILD_CHILD_PLAN"
 
+// listPlanEnv gives a fresh listing process the same plan, and has TestMain check the startup
+// state before Main can cancel or remove any work it started.
+const listPlanEnv = "LEGION_TEST_BUILD_LIST_PLAN"
+
 // blockedServerEnv gives a child started as a top-level run (no parentProcessEnv) a plan that
 // prepares the Dispatch template and builds nothing, for
 // TestTheDispatchTemplatesPreparationHoldsNoTestBackForAServerThatNeverAnswers.
@@ -25,14 +31,27 @@ const blockedServerEnv = "LEGION_TEST_BUILD_BLOCKED_SERVER"
 
 func TestMain(m *testing.M) {
 	switch {
-	case os.Getenv(childPlanEnv) != "":
+	case os.Getenv(childPlanEnv) != "" || os.Getenv(listPlanEnv) != "":
 		startPlans[testBinary()] = startPlan{
 			commands: []string{"./cmd/dispatch", "./cmd/listener"}, dispatchTemplate: true,
 		}
 	case os.Getenv(blockedServerEnv) != "":
 		startPlans[testBinary()] = startPlan{dispatchTemplate: true}
 	}
-	os.Exit(Main(m.Run))
+	os.Exit(Main(func() int {
+		code := m.Run()
+		if os.Getenv(listPlanEnv) != "" {
+			shared.mu.Lock()
+			dir, prebuilds, builds := shared.dir, shared.prebuilds, len(shared.builds)
+			shared.mu.Unlock()
+			if dir != "" || prebuilds != nil || builds != 0 || dispatchPrepared != nil {
+				fmt.Fprintf(os.Stderr, "a listing process started background work: build directory %q, %d builds, prebuild context %t, template warm-up %t\n",
+					dir, builds, prebuilds != nil, dispatchPrepared != nil)
+				return 1
+			}
+		}
+		return code
+	}))
 }
 
 // A re-executed child inherits Main's process marker. Even when its package has a start plan,
@@ -68,6 +87,44 @@ func TestMainStartsNothingInAReexecutedChild(t *testing.T) {
 	}
 	if len(files) != 0 {
 		t.Fatalf("the re-executed child left %d file(s) in its private temporary directory: %v", len(files), files)
+	}
+}
+
+// Listing goes through a fresh TestMain with a real plan, but must schedule none of it. TestMain
+// reads the scheduling state before cleanup, so even work cancelled before its goroutine runs is
+// detected. The checkout RootEnv names holds a valid packages/envoy/go.mod and no command package,
+// so a regression reaches prebuild's synchronous scheduling of both builds, but neither build can
+// compile; the DSN cannot parse, so the template's preparation is scheduled but reaches no server.
+func TestMainStartsNothingWhenListingTests(t *testing.T) {
+	t.Parallel()
+	if os.Getenv(listPlanEnv) != "" {
+		t.Fatal("the listing process ran a test instead of listing it")
+	}
+	const name = "TestMainStartsNothingWhenListingTests"
+	dir := t.TempDir()
+	checkout := filepath.Join(dir, "checkout")
+	module := filepath.Join(checkout, "packages", "envoy")
+	if err := os.MkdirAll(module, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module legion.invalid/envoy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(testwait.Context(t), self, "-test.list=", "-test.list", "^"+name+"$",
+		"-test.run=^"+name+"$", "-test.count=1")
+	// The last parsed list value wins, and this process is top-level, with no inherited marker.
+	child.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, parentProcessEnv+"=") }),
+		listPlanEnv+"=1", RootEnv+"="+checkout, "LEGION_TEST_PG_DSN=invalid", "TMPDIR="+dir, "GOTMPDIR="+dir)
+	output, err := child.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the listing process failed: %v\n%s", err, output)
+	}
+	if strings.TrimSpace(string(output)) != name {
+		t.Fatalf("the listing process did not list exactly %s:\n%s", name, output)
 	}
 }
 

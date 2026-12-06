@@ -20,6 +20,7 @@ package testbuild
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -238,16 +239,19 @@ const parentProcessEnv = "LEGION_TEST_BUILD_PARENT"
 // It encloses the run in the Dispatch template's Main (DispatchDatabase), which does nothing where
 // no test takes a Dispatch database, and otherwise waits for every clone's drop and then drops the
 // template, a failed drop failing a passing run as well. Before run it starts what the test
-// binary's startPlans entry names. A build it started that is still running when run returns is
-// interrupted, as a terminal's interrupt stops go build (it ends the step it is in and removes its
-// work directory), and waited for before the directory is removed: a run whose tests needed none
-// of its commands does not wait out their builds.
+// binary's startPlans entry names, except when listing tests. A build it started that is still
+// running when run returns is interrupted, as a terminal's interrupt stops go build (it ends the
+// step it is in and removes its work directory), and waited for before the directory is removed:
+// a run whose tests needed none of its commands does not wait out their builds.
 //
 // It takes run rather than *testing.M so a package that has a TestMain of its own composes the
 // two:
 //
 //	func TestMain(m *testing.M) { os.Exit(testbuild.Main(func() int { return testnats.Main(m) })) }
 func Main(run func() int) int {
+	if !flag.Parsed() {
+		flag.Parse()
+	}
 	shared.main = true
 	var plan startPlan
 	if os.Getenv(parentProcessEnv) == "" {
@@ -255,7 +259,9 @@ func Main(run func() int) int {
 			fmt.Fprintf(os.Stderr, "testbuild: mark the top-level test process: %v\n", err)
 			return 1
 		}
-		plan = startPlans[testBinary()]
+		if flag.Lookup("test.list").Value.String() == "" {
+			plan = startPlans[testBinary()]
+		}
 	}
 	code := dispatchTemplate.Main("dispatch_scratch", migrateDispatchTemplate, func() int {
 		defer startPlanned(plan)()
