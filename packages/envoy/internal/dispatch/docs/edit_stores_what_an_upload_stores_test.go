@@ -34,25 +34,38 @@ var editShapesMainStores = []struct{ name, markdown string }{
 // applies it and stores the text an upload stores; and that an insert or a replacement of
 // `*<http://example.com>*_%c@d.co_`, or a replacement with shape 1794, was applied but stored the
 // autolink written bare, so `<http://example.com>` and the email link after it read back as one
-// link to `http://example.com%c@d.co` (INFRA-4224 tester round 12).
+// link to `http://example.com%c@d.co` (INFRA-4224 tester round 12). An insert whose into names a
+// decision (main's #4173) writes the shape inside the decision, after its paragraph, and stores
+// what an upload of the decision holding it stores too; a shape that holds a typed block or a
+// footnote is left out of that row, since neither stands inside a decision as a paragraph does.
 func TestAnEditOfATextMainStoresStoresWhatAnUploadOfItStores(t *testing.T) {
 	t.Parallel()
 	writer := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	type edit struct {
-		name   string
+		name string
+		// seed is the edit the document takes after its first settlement and before this one,
+		// none where it is nil.
+		seed   *model.EditOp
 		op     func(markdown string) model.EditOp
 		result func(markdown string) string
 	}
-	insert := edit{"an insert", func(markdown string) model.EditOp {
+	insert := edit{"an insert", nil, func(markdown string) model.EditOp {
 		return model.EditOp{Op: "insert", After: "end", Markdown: markdown}
 	}, func(markdown string) string { return "Start.\n\n" + markdown }}
-	replace := edit{"a replacement", func(markdown string) model.EditOp {
+	replace := edit{"a replacement", nil, func(markdown string) model.EditOp {
 		return model.EditOp{Op: "replace", Find: "Start.", With: strings.TrimSuffix(markdown, "\n")}
 	}, func(markdown string) string { return markdown }}
+	into := edit{"an insert into a decision", &model.EditOp{Op: "insert", After: "end", Markdown: ":::decision{#d1}\nWe ship.\n:::\n"},
+		func(markdown string) model.EditOp {
+			return model.EditOp{Op: "insert", Into: "block:d1", Markdown: markdown}
+		}, func(markdown string) string { return "Start.\n\n:::decision{#d1}\nWe ship.\n\n" + markdown + ":::\n" }}
 	for _, shape := range editShapesMainStores {
 		edits := []edit{insert}
 		if shape.name == "generated shape 1794" || shape.name == "an autolink beside an email address" {
 			edits = append(edits, replace)
+		}
+		if !strings.HasPrefix(shape.markdown, ":::") && !strings.Contains(shape.markdown, "[^1]") {
+			edits = append(edits, into)
 		}
 		for _, row := range edits {
 			t.Run(row.name+" of "+shape.name, func(t *testing.T) {
@@ -64,6 +77,11 @@ func TestAnEditOfATextMainStoresStoresWhatAnUploadOfItStores(t *testing.T) {
 				service.settle = time.Hour // the test runs each settlement itself
 				seedServiceText(t, service, artifactID, "Start.\n")
 				settleCurrentGeneration(t, service, artifactID)
+				if row.seed != nil {
+					if _, err := joinedApplyOps(service, artifactID, []model.EditOp{*row.seed}, writer, nil); err != nil {
+						t.Fatalf("the edit before the one under test was refused: %v", err)
+					}
+				}
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{row.op(shape.markdown)}, writer, nil); err != nil {
 					t.Fatalf("the edit was refused: %v", err)
 				}
