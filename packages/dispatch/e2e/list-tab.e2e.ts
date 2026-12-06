@@ -1,4 +1,5 @@
-/** Dispatch stores the document blocks seeded from Markdown, saves and reloads priority and
+/** @stack real
+ * Dispatch stores the document blocks seeded from Markdown, saves and reloads priority and
  * issue-page edits, and serves the stored reference inserted by the document picker. */
 import { setLiveSessions } from "./agents";
 import {
