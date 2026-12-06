@@ -132,6 +132,14 @@ Each item below names a variable, then its purpose.
   `DISPATCH_SIGNING_KEY` stays refused beside it.
   Unset, each dev-sign-in process generates a key of its own.
 
+- `DISPATCH_TEST_RUM_INTAKE_ORIGIN`
+
+  A loopback HTTP origin for a test receiver, with no credentials, query, fragment or path other than `/`.
+  Only a loopback listener with trusted-header identity or dev sign-in that passes the fences above may use it.
+  Ordinary cookie mode, including OIDC, refuses it at boot.
+  With all four browser RUM settings present and the site supported, Dispatch sends batches to this origin instead of Datadog.
+  The browser still posts to Dispatch's `/api/v2/rum/forward` route and never receives the receiver's origin.
+
 - `DISPATCH_FILE_STORE_BUCKET`
 
   Files are stored under `files/sha256/<hash>`, one object however often a file is uploaded; a document's markdown never leaves Postgres.
@@ -852,10 +860,15 @@ Three prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_
 
 Six tables hold the facts, beside `pull_request_heads`, which stays the record of a pull request's current head and branches.
 `pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID, and whether a writers-only read of GitHub returned it (`write_access`).
-`pull_request_window_facts` holds draft, fork, stack, queue and closed-head observations.
+`pull_request_window_facts` holds draft, fork, stack, queue, closed-head and conflicting-head observations.
 `pull_request_window_checks` holds checks by pull request and head, including a settlement received before its push.
 `merge_window_repositories` holds the default branch, its head, its required check names, and the time of the last complete read.
 `merge_window_merge_groups` holds each merge group until it is destroyed and the webhook replay period has passed.
+A queue read marks a group destroyed if no entry heads it and its record is more than an hour old.
+This has the same effect as GitHub's destroyed event.
+A headless entry prevents this prune unless it is `QUEUED` or `UNMERGEABLE` with a read pull request.
+Other headless states, including unknown states, and headless incomplete entries still keep groups open.
+A present head is always recorded and protected.
 `merge_window_queues` holds each repository's merge queue as the last read of it found it, front first: each entry's pull request and head, its place and its state as GitHub numbers and names them, its head commit where GitHub builds it a merge group, and whether a client put it in against a held verdict, the check the window posted at that head a failure when a read first found the entry there.
 Statements that change rows of the first five notify the evaluator on `dispatch_merge_window`; `merge_window_queues`, which each queue read writes whole, notifies nobody.
 A queue read that changes which pull requests are queued notifies through the rows it writes in the others, but a write of the queue record alone, as a refresh's queue read makes, wakes no evaluator: its effect waits for the next timed pass, at most `PassInterval` later, while a complete read wakes the evaluator through its write of `merge_window_repositories`.
@@ -923,6 +936,12 @@ If the head write commits first, the pass sees the open or merged head and does 
 A refresh whose attribution a later link change overtook before its write leaves the head row unread again and owes the window one more read (`leaveUnreadIfOvertaken`).
 GraphQL's `stack` field supplies stack membership.
 A refused stack field marks the stack unread.
+GraphQL's `mergeable` field supplies GitHub's conflict answer in the same read, under the same write fence.
+`CONFLICTING` records the answered head and base branch.
+`MERGEABLE` clears that pair.
+An `UNKNOWN`, null or absent answer retains the last pair while GitHub computes the next answer.
+Only a pair matching the head row's current head and base applies.
+A push or retarget therefore does not reuse a conflict from a different pair.
 A reconcile write does not replace head or review facts an event wrote after the read began.
 The listener's CI record supplies the failed checks of approved heads without a GitHub check rollup.
 An absent, expired or failed CI read does not establish readiness.
@@ -967,6 +986,9 @@ While replicas of two releases share the lease, a pass of one release after a pa
 A conflict answer of another method than this build's (`conflicts.MethodVersion`) is no answer, and before a repository's first complete read, which gives the base, the worker is asked nothing.
 
 A pull request waits while its merge would add a conflict to a ready pull request of higher delivery rank: its issue's resolved priority, then its board rank within one project; two issues of one priority in two projects rank equal, and a pull request with no issue ranks lowest.
+Outside the merge queue, a pull request with `CONFLICTING` at its current head and base is not ready.
+Its approvals do not make it a holder.
+A pull request whose read queue place matches its head stays ready and retains its hold.
 A pull request that is not in the merge queue also waits while its merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until that entry leaves the queue, and the check names that entry as the holder: the queue lands the entry first, so the pull request could not merge before it, and GitHub would only take it out of the queue later for the conflict.
 The window asks the worker that question, at any rank, of each queue entry and of each pull request whose queue place it has not read, where that pull request may land on the default branch: its trunk is the default branch or was not read.
 The queue read records the head it found each entry at, and where that head differs from the pull request's head and is not the head of the asking pull request or of the layer asked about, the window asks about both heads.
@@ -1021,11 +1043,17 @@ Every verdict is `completed`:
 
 A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), a merge queue not read (`the merge queue of <repo>`), or GitHub itself, and none of them justifies a new success.
 A stale stack says `the stack of #<n>, not up to date`.
-The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>` or `queued`), and a held line names each holder, its rank, its readiness and the files git names; it holds 60,000 bytes at most.
+The summary has one line for each pull request at the head, with its rank and readiness.
+Ready forms are `approved at <sha7>` or `queued`.
+Unread readiness says `<fact> not read`.
+Otherwise it says `not ready`, with the refusal reason when one exists.
+For example: `not ready: GitHub answers that #<n> at <sha7> conflicts with <base>`.
+A held line lists every holder, its rank, readiness and files named by git.
 A line of a pull request that waits for the queue cap names the queue's length, the cap and how many pull requests, ready or not, wait above it.
 That count holds each pull request that waits for the cap before it, and each layer that waits for layers below it that each wait for the cap or are so counted, since that layer takes a place right after them.
 A layer that waits for a layer below it that cannot be freed in the pass, one with no approval for instance, or that is Not judged, takes no next place and is left out of the count.
 A line of a pull request that waits for a layer below it names that layer and that the pull request cannot enter the queue before it, and no number that moves as the queue does, so the queue's moves patch nothing of it.
+The summary holds at most 60,000 bytes.
 
 A head whose conclusion or title changes gets a new run, and one whose summary alone changes has its run patched, so the CI settlement that wakes a Legion merger comes only when the verdict does.
 The title of a wait for the queue cap names no number that moves as the queue does, so a new queue length or count above is a patch of the summary.
@@ -1538,13 +1566,15 @@ It calls the server's own indexers over what it writes
 — `refs.PlanBlocks` for each document's latest version, `refs.IndexItem` for each comment's and message's blocks, `refs.PlanAskParts` for each ask's parts (its question, its options and the answer it holds), the two plans run by the seed's own transaction as a batch of their own (`store.RunWrite`), since it joins no write phase of the server's
 — and then settles the state those writes leave owed, so a Dispatch server started on the seeded database rewrites none of it:
 the block index, the item blocks, the task counts, the reference excerpts, the event publication, the `document_search` fill's record (`store.Store.FillDocumentSearch`, the server's own pass) and the search table are all already done (the seed drains `search_items_queue` with the worker's own batch, `store.Store.DrainSearchItemsQueue`, where the schema holds that queue), and the per-owner `last_seq` counters match the seeded events, so the first comment, ask, message, upload or title edit written to a seeded issue does not fail the unique `(issue_key, seq)`.
-The release step still runs the passes the seed does not settle, including the `session_titles` fill and the decisions step's first phase.
+The release step still runs the passes the seed does not settle, including the `session_titles` fill.
 On a fresh seed, `issue_sessions_fill` is already empty: migration `20261204124952` ran before any events existed, and the event triggers populate `issue_sessions` as the seed writes them, so that release fill has no work.
-The serving process runs the embeddings `project_key` fill, keyword fill, text tree fill, refs forms index and coverage counts fill.
+The serving process runs the embeddings `project_key` fill, text tree fill, refs forms index and coverage counts fill.
 None of these passes writes a `document_search` or search table row on that seed.
 Every ask is written with its `ask.opened` event, in the ask's own transaction as the create route writes it, because every read of an ask resolves that event (`events.OpenedEventIDs`) and fails the whole request when the ask has none, which would answer 500 on the ask lists, the ask read, the Inbox and an issue's `open_asks`.
 Some of the `issue.updated` events of each issue record its status moves, each with the payload that the status write of Dispatch gives that event: the issue with its new `status`, and a `changed` list that names `status`.
 The newest move of an issue is into the status that the issue is in now, so the second fault of `GET /api/v1/priorities` and the listing with `?moved=true` read real moves, and the report counts the moves and the moves into `backlog` or `icebox`, which are the rows of `events_backlog_moves`.
+An issue in `backlog` or `icebox` is still re-ranked after its newest move: its later updates are `issue.updated` events whose `changed` names `rank` alone, each with the payload that a rank write gives that event, and the newest leaves the issue at the rank its row holds.
+So `events_issue_state` holds entries above the move that `events_backlog_moves` does not, and the backlog move's measurement in `TestStatementTimings` reads what that index saves; the report counts the re-ranks.
 The other filler events take types the keyword fill passes over (`child.added`, `child.status`, `comment.resolved`, `message.accepted` and `artifact.version.created`), and the seed person's filler messages on a document or a project carry an id of their own, so the keyword fill (`textversions.Run`) reads a seeded log to its newest event rather than stopping at the first payload it cannot read.
 It ends with one full `search_term_stats` build for every project, so no measured related-terms pass is a first-use full build, and with `vacuum (analyze)`, not `analyze`:
 a freshly loaded table has no all-visible pages, so the planner avoids an index-only scan on it however good the statistics are.
@@ -4396,6 +4426,17 @@ Older builds ignore the column.
 A newer build waits for an open read or a newer open event to clear an observation that an older build leaves in place.
 Its census answers `0`.
 
+Migration `20261206113015_pull_request_window_facts_conflicting_head` adds the nullable `conflicting_head` and `conflicting_base_ref` columns.
+The window records the answered head and base branch under the same event fence as its other facts.
+A `MERGEABLE` answer clears both columns.
+An `UNKNOWN`, null or absent answer leaves them unchanged.
+The recorded conflict applies only while both match the head row's current head and base.
+The migration adds no default or check and rewrites no rows.
+The runner bounds acquisition of the table lock.
+The migration holds it through commit.
+Older builds ignore the columns, and the window reads what they leave only at the head and base it was answered at.
+Its census answers `0`.
+
 Migration `20261129203708_pull_request_heads_open_unread` sets `checked_at` to null on every open row of `pull_request_heads`, once.
 From this release the reconcile's head pass reads an open row only while no read has decided it (`delivery.ListStalePullRequestHeads`), where it read every open row again once its read was 4.5 minutes old.
 That re-read was the one repair of an open row stored wrong and stamped: a closed pull request an earlier release stored as open from an event's action, and a row an older attribution rule judged.
@@ -4425,6 +4466,26 @@ With `DISPATCH_LEGION_STATUS_SCOPE` on, R26 lets the write of a Legion issue's s
 The constant default rewrites no row, so the ALTER holds `issue_role_holders` `ACCESS EXCLUSIVE` for the catalog write alone.
 The previous release neither reads nor writes the column: a pair that its publication inserts takes the default, unmarked.
 The migration's census answers `0`.
+
+Migration `20261203183106_issue_role_holders_by_session` is the expanding half of an expand-then-contract change, so it drops, renames and narrows nothing.
+`issue_role_holders` keeps its primary key on `(issue_key, role)`, its unique index on `(issue_key, session)` and its columns, as the previous release has them, and that release reads and writes it unchanged.
+A new table `issue_role_session_holders`, keyed by `(issue_key, session)`, holds each session with the role it holds, the claim it holds the role by, whether that claim works the role's step and when the pair was recorded;
+the migration fills it from `issue_role_holders`, one row per stored pair, with no claim, `works_step` false and the stored `recorded_at`.
+A server of this release writes both tables:
+it replaces the issue's rows in `issue_role_session_holders` and writes `issue_role_holders` one row per role, the holder whose claim works the role's step, else the newest (`recorded_at`, then `session`).
+It serves the by-session set, with each holder's claim and `works_step`, at `PUT` and `GET /api/v2/issues/{key}/role-holder-session-set`, a new route the previous release does not serve;
+`/api/v1/issues/{key}/role-holders` and `/api/v2/issues/{key}/role-holder-set`, which the previous release serves too, keep their one-session-per-role shape and answer the fold (Routes below).
+A server of the previous release writes `issue_role_holders` alone, with its `PUT`'s `on conflict (issue_key, role)` insert, which the kept primary key still takes, so the two builds that serve while this release rolls out both answer `200`;
+its write reaches `issue_role_session_holders` through the `role_holders_mirror` trigger (`AFTER INSERT OR UPDATE OR DELETE`), which this release's own write of `issue_role_holders` does not fire, because it sets `legion.role_holders_by_session` for its transaction and the trigger reads and skips it.
+A new table and a trigger: nothing existing is refused or rewritten, and its census answers `0`.
+The `role_holders_mirror` trigger mirrors only rows of `issue_role_holders`, so during a roll that mixes this release's by-session publications with the previous release's writes, a session that exists only in `issue_role_session_holders` survives a previous-release whole-set replace, and the new table can hold a session the old table does not.
+There is no deploy order: a publication of a role two sessions hold to `/api/v2/issues/{key}/role-holder-session-set` that a server of the previous release does not serve is answered with its router's `404 NO_ROUTE`, which a publisher must read as a wait, so Dispatch and its callers deploy in either order.
+The `role-holder-set` and `/api/v1` routes, which the previous release serves with its own handler, keep their one-session-per-role shape; a claim member sent to them is dropped in silence (the decode ignores a field the shape does not declare), and two sessions of one role are refused a coded `400`.
+The contracting half is a later migration:
+once every running Dispatch server and every daemon that publishes role holders runs this release or a later one, it ends the dual write, drops the `role_holders_mirror` trigger and its function, drops `issue_role_holders`' own primary key, and serves the `/api/v1` routes from `issue_role_session_holders`.
+It ships no earlier than then.
+`20261203183106_issue_role_holders_by_session.up.sql`'s header holds the by-hand way back, with this release's servers stopped:
+it drops the trigger, its function and `issue_role_session_holders`, leaves `issue_role_holders` untouched, and deletes the version row so the roll forward runs the file again.
 
 Migration `20261120131444_parent_status_fix` creates `parent_status_fix`, the record that the one-time parent status fix ran on this database (Running more than one process, above).
 It holds one row at most: `id` is always true, which its primary key and its check hold it to.
@@ -5516,6 +5577,13 @@ Because every tick reads its events, which build's ticks come first in each peri
 The cursor is one row per build commit of `block_index_event_cursors`, a table migration `20261118115645` creates and the previous release never reads, and its `event_id` is the highest event id the build's ticks have read or passed; its `marking_rule` (migration `20261120122600`) is the marking rule of that build.
 A build that holds a row starts at its own row, however old, and reads every event since, one page a tick.
 A build with no row of its own inserts one at its first tick that reads a proven safe horizon: at the highest `event_id` a row of a build of its own marking rule holds; where no such row exists, at the horizon the newest backfill of its own rule recorded when it began; and where neither exists, at that tick's horizon, so the cursor never starts at the beginning of the log (`TestAVersionThePreviousReleaseWritesBeforeTheNextBuildStartsReachesTheStore`, `TestADocumentThePreviousReleaseCreatesBeforeThisBuildsFirstTickReachesTheStore`, `TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft`).
+Reset handling is defined by `startAgainIfTheEventLogWasReset` in `internal/dispatch/docs/block_index_roll.go`, including a new process of the same build and a process whose peer already recovered the row.
+Both the pool check and the transaction's recheck use `checkTheEventLogUnderTheCursor`.
+`startAgainFromTheFirstEvent` conditionally recovers the cursor, resets the horizon and logs outside the transaction.
+The tick observes its horizon before `Begin`, then validates the cursor and proven pairs under the transaction's event-log lock.
+On a stale proof, it rolls back and returns so the next tick observes again.
+The cursor pairs `event_id` with the event's `created_at` in `event_at` (migration `20261206092814`); each tick writes them atomically and keeps a newer stored pair intact.
+An older row with null `event_at` checks only for a lower log top until a tick bootstraps its timestamp; null alone does not prove a reset.
 A build reads no cursor and no horizon of another rule, since that build or that backfill marked what its own rule owes (`TestABuildOfANewerMarkingRuleReadsFromTheBackfillHorizon`, `TestAHigherRuleStartsAtItsOwnHorizonAboveALowerRulesBackfill`, `TestABuildWithOnlyALowerRulesHorizonStartsAtItsSafeHorizon`).
 The backfill's horizons are the rows of `graph_backfill_horizon`, which the same migration creates and migration `20261120122600` keys by `marking_rule`: one row for each rule.
 Before it reads any row, `backfill-graph-store` takes a mark of the event log, waits until no transaction that can still write an event took its transaction id before the mark (`events.Horizon.WriterFloor`), and records the newest event id the mark saw, at or below which every event was final by then, so every event the run cannot have seen is above it; it prints it as `backfill-graph-store: horizon=<id>`, and each run replaces the row of its own marking rule and leaves every other rule's (`TestABackfillOfALowerMarkingRuleLeavesAHigherRulesHorizon`).
@@ -5953,6 +6021,10 @@ The forms are read in Go rather than by a pattern inside the statement, because 
 A number alone is the one form that costs a read of its own (`searchOwnIssueKeys`), since only `issues` knows which projects hold that number.
 Each leg keeps its best `contracts.SearchKindDepth` (100) hits:
 the answer's `total` counts every match of every kind, and `reachable` the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
+Meaning search can walk a vector index for each kind.
+For issues, asks and messages, a walk that stops before its candidate limit is replaced by an exact sort of the same qualifying rows.
+The candidate limit is 100 issues or 1,000 ask or message windows, before each window arm keeps an item's nearest window.
+A short walk does not reduce those arms' candidate count below the exact sort's count.
 `?kind=`, repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`), ranks, counts and pages those kinds alone, so `results`, `total`, `reachable`, `limit` and `offset` are the named kinds' rows, in the keyword path and in the meaning one alike;
 a request naming no kind searches every kind, as the route always has.
 The filter runs in the one CTE both statements open with, before anything is ranked, counted or paged, so a kind left out takes no place in a page and is in no count.
@@ -7337,8 +7409,11 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/projects` (GET; cookie, trusted header, or bearer)
 
-  List projects (`key`, `name`, `open_asks`, `gated_steps`, `proven_sessions`, `created_at`, and `default_repo` for a project with a default repository), ordered by key.
+  List projects (`key`, `name`, `open_asks`, `gated_steps`, `proven_sessions`, `rank_order`, `created_at`, and `default_repo` for a project with a default repository), ordered by key.
   `proven_sessions` is `true` while the project's proven-sessions setting is on (`/api/v1/projects/{key}/proven-sessions`, below).
+  `rank_order` is `priority_first` (resolved priority, then board rank) or `board_rank_alone` (board rank only).
+  A project with no stored value reports `priority_first`, and no route writes this setting in this release.
+  Treat an older response with no `rank_order` as `priority_first`.
   A project's default assignee is not listed: `GET /api/v1/settings/project-default-assignees`, which needs the `person` scope, is the one read of it.
 
 - `/api/v1/projects` (POST; cookie, trusted header, or bearer)
@@ -7389,6 +7464,19 @@ Each item below names a path with its method and identity, then its purpose.
   A body without `repo`, or a `repo` that is not a repository GitHub could hold, is `400 INVALID_PROJECT` naming `repo`, and an unknown project is `404 PROJECT_NOT_FOUND`.
   The default belongs to the deployment, so a project-scoped credential is refused it with `403 PROJECT_SCOPE_DEPLOYMENT`, the project this path names included.
   It needs no `person` scope: the credential the deployment configured writes it, and so does a person.
+
+- `/api/v2/projects/{key}/delivery-rank` and `/api/v1/projects/{key}/delivery-rank` (POST; cookie, trusted header, or bearer)
+
+  Read the delivery rank for the exact `returned` and `starting` issue keys, and the `holding` keys of the issues that hold the project's slots, from one snapshot.
+  `returned` and `starting` are required, and a key can appear only once across them; `holding` defaults to an empty array, and a holding key can also stand in the line, once.
+  `waiting` defaults to an empty array and names the keys of `returned` and `starting` that wait for a slot, each once; a key outside the line is refused.
+  More than 2,000 keys across `returned`, `starting` and `holding` answers `400 CAP_EXCEEDED`; `waiting` is not counted, because it names only keys of the line.
+  The answer gives the setting, ordered bands, `first`, the visible issues and project sequences read, `hidden_inputs`, and `read_at`.
+  Returned issues keep the caller's order and precede starting issues in their band.
+  `first` is the first `waiting` key in the decision's line, or `null` when `waiting` is empty, and `holders` gives each holding key with `below_first`, whether `first` ranks above it.
+  An incomplete read answers `200` with `unread` (`RANK_BOUND` or `RANK_INPUT_MISSING`) instead of a partial decision.
+  A project-scoped credential that requests another project gets `403 PROJECT_SCOPE`.
+  The route does not store a decision, append an event, or use `Idempotency-Key`.
 
 - `/api/v1/projects/{key}/results` (GET, POST; cookie, trusted header, or bearer)
 
@@ -7463,6 +7551,13 @@ Each item below names a path with its method and identity, then its purpose.
   The cursor age is of the deployment's one consumer and not of the project, so it says how fresh the facts are and is null on a deployment whose consumer has never run.
   While the consumer holds an observation stamped after its pass's moment, which a daemon whose clock leads Dispatch's writes, `facts_cursor_age_seconds` is the time since its last pass that held none, so it grows with the hold until a pass reads that observation.
   `404 LEGION_NOT_CONFIGURED` when the project names no daemon, `400 INVALID_PROJECT` for a key that is not a project key, `404 PROJECT_NOT_FOUND` for a project that does not exist.
+
+- `/api/v2/legion/admission-blocks` (GET; cookie, trusted header, or bearer)
+
+  List the projects that name a Legion daemon, by project key, as `{projects: [{project, admission, observed_at}]}`.
+  Each entry holds the newest admission block Dispatch stored and its observation time, or `null` for both where it has no block.
+  If the daemon supplied a `rank`, the block includes it.
+  A project-scoped credential gets `403 PROJECT_SCOPE`.
 
 - `/api/v1/issues/{key}/legion` (GET; cookie, trusted header, or bearer)
 
@@ -7889,7 +7984,7 @@ Each item below names a path with its method and identity, then its purpose.
   - A priority of `0` needs the `p0` scope or the project's registered controller on its own broker credential.
     A new issue with no priority of its own takes the priority its parent reads (`resolved_priority`).
     Under a P0 parent, the same requirement applies unless the writer is the parent's architect (`refuseNewChildP0WithoutScope` in `internal/dispatch/api/p0_scope.go`).
-    That session is the one that the parent's own `architect` row of `issue_role_holders` names (`PUT /api/v1/issues/{key}/role-holders`, below), in whatever project the parent is.
+    That architect is a session that one of the parent's own `architect` rows of `issue_role_session_holders` names (`PUT /api/v2/issues/{key}/role-holder-session-set`, below), in whatever project the parent is.
     While the parent's project's proven-sessions setting is on, that session counts only on a credential that proves it (`model.Actor.Proven`).
     The architect of an issue further above, a session that holds another role of the parent, and the holder of the parent's claim do not count.
     If no exception applies and the credential lacks `p0`, Dispatch returns `403 OAUTH_SCOPE_REQUIRED` naming `p0` before the duplicate check and writes nothing.
@@ -8591,7 +8686,7 @@ Each item below names a path with its method and identity, then its purpose.
   - `verdict` is `pass` or `fail`, `commit` is 40 lowercase hex, absent counts are 0, and a `role` the request names is at most 32 characters of `[a-z-]`;
     a `pass` counting any failed, skipped or excluded case is `400 RESULT_CONTRADICTS`, and any other malformed field `400 RESULT_INPUT`.
 
-  - The stored `role` is the role that the recording session holds on `{key}`, as the Legion daemon last published it (`issue_role_holders`, `PUT /api/v1/issues/{key}/role-holders` below), read in the transaction that writes the result; it is `""` for a session that holds no role of `{key}` and for a person, whose actor names no session (dispatch://INFRA-3994).
+  - The stored `role` is the role that the recording session holds on `{key}`, as the Legion daemon last published it (`issue_role_session_holders`, `PUT /api/v2/issues/{key}/role-holder-session-set` below), read in the transaction that writes the result; it is `""` for a session that holds no role of `{key}` and for a person, whose actor names no session (dispatch://INFRA-3994).
     While the project of `{key}` records proven sessions (`PUT /api/v1/projects/<project>/proven-sessions`), a session's role is taken only from a credential that proves that session (`model.Actor.Proven`), as the spec-writer check and the P0 check of a new child take an architect's: a credential that proves no session, such as the shared token, records with no role whatever session it names.
     It is the recording issue's role, not the check's issue's: a child's session that records its parent's check records it on the child, under its role there.
     A `role` the request names is never stored and refuses nothing: the answer says what Dispatch recorded instead (`role_notice` below), and each such write is counted in `envoy_dispatch_result_roles_named_total`, labelled `held="yes"` where the named role is the role Dispatch stored and `held="no"` where it is not (the session holds another role or none, or its credential does not prove it on a project that records proven sessions), and logged as `dispatch: a result write named its role` with the issue, the session and `held`.
@@ -8730,11 +8825,11 @@ Each item below names a path with its method and identity, then its purpose.
   The answer is `200 {issue, holders}`, the set that this write stored, each holder `{role, session, recorded_at}`, Legion's six in the order of the default steps, then every role the deployment defines by name.
 
   - **The change event.**
-    A write that changes the set appends one issue event, `issue.role_holders_changed`, in the transaction that stores it.
-    Its payload is `{key, holders, previous_holders}`: the set the write stored and the set it replaced, each in the order the answer names them (Legion's six in workflow order, then each role the deployment defines by name) and each pair `{role, session, recorded_at}`.
+    A write that changes the fold appends one issue event, `issue.role_holders_changed`, in the transaction that stores it.
+    Its payload is `{key, holders, previous_holders}`: the fold the write stored and the fold it replaced, each in the order the answer names them (Legion's six in workflow order, then each role the deployment defines by name) and each pair `{role, session, recorded_at}`.
     The event's actor and `created_at` are the write's actor, the daemon's session, and the time of the write.
     `GET /api/v1/issues/{key}/events` serves it, so the issue's log says which session held each role at a past time; the log holds no change made before the release that writes the event.
-    A write that stores the set already stored, as the daemon's publication at each boot does, appends nothing.
+    A write that leaves the fold as it stands, as the daemon's publication at each boot does, appends nothing.
     The event is quiet (`events.Quiet`): it wakes nobody, and the daemon's intake reads no fact from it.
 
   - **Two writes of one issue.**
@@ -8761,8 +8856,16 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/role-holders` (GET; cookie, trusted header, or bearer)
 
-  The set that the daemon last published: `{issue, holders}`, Legion's six in the order of the default steps, then every role the deployment defines by name, and `[]` when no session holds a role.
+  The fold of the set the daemon last published: `{issue, holders}`, one session per role, Legion's six in the order of the default steps, then every role the deployment defines by name, and `[]` when no session holds a role.
   A closed issue reads too, and an issue that Dispatch does not know is `404 ISSUE_NOT_FOUND`.
+
+- `/api/v2/issues/{key}/role-holder-session-set` (PUT, GET; cookie, trusted header, or bearer; the PUT as `PUT /api/v1/issues/{key}/role-holders` above)
+
+  The whole set of an issue's role holders by session: `{holders: [{role, session, claim?, works_step?}], actor}` on the `PUT`, and `{issue, holders}` on the `GET`, each holder `{role, session, claim, works_step, recorded_at}`, ordered by role then session, and `[]` when no session holds a role.
+  A role may name two sessions, the agent that works a role's step beside that role's own claim among them, so the set holds both; `claim` is the Legion claim token the session holds its role by, and `works_step` whether that claim works the role's step.
+  The previous release does not serve the route, so a publication there that reaches it is answered `404 NO_ROUTE`, which a publisher must read as a wait.
+  The `PUT` writes as `PUT /api/v1/issues/{key}/role-holders` does, both role-holder tables and the project's mark, and folds to the one-session-per-role set the `/api/v1` and `role-holder-set` routes answer; its no-op rule compares the body with the whole stored set by session, `claim` and `works_step` among its members, and the stored fold with the fold of that set.
+  A body without `holders`, a session or a `claim` named twice, a `claim` that is no claim token of the issue, an empty session, `works_step` with no claim, and a session that is no session id or is over 256 bytes, are each `400 INVALID_ROLE_HOLDER`, as are the `role-holders` refusals this route shares — a role that is no role of an issue; a role named by two sessions is taken here, not refused.
 
 - `/api/v1/handoffs/{id}` (GET; cookie, trusted header, or bearer)
 

@@ -209,16 +209,19 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT":  {"5678ms", nil},
 	"DISPATCH_TEST_RATE_READING_BEFORE_RESET":    {"61s", nil},
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY":         {"2s", nil},
+	"DISPATCH_TEST_RUM_INTAKE_ORIGIN":            {"http://invalid-secret.example", nil},
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
 }
 
 // These rows do not refuse a value in their boot reader. Some are flags whose
-// reader only tests equality; others are paths the caller reads at use time.
+// reader only tests equality; others are paths the caller reads at use time. The
+// browser RUM rows turn RUM off with a warning when their set is incomplete.
 var configCheckFreeText = strings.Fields(`
 ENVOY_ALLOW_REMOTE_NATS
 DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_SESSION
 DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME
 DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
+DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
 `)
 
 func TestEverySettingRowHasAConfigCheckCase(t *testing.T) {

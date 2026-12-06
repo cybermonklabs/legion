@@ -209,7 +209,14 @@
     "packages/envoy/internal/dispatch/pmdoc/gen": {
       "entry": [
         // differential.sh runs differential.ts.
-        "differential.ts"
+        "differential.ts",
+        // Run these by hand to write input corpora for differential.ts.
+        "delimiter-corpus.ts",
+        "exhaustive-corpus.ts",
+        "indented-code-corpus.ts",
+        "leaf-marks-corpus.ts",
+        "reference-corpus.ts",
+        "url-corpus.ts"
       ]
     }
   }

@@ -160,7 +160,7 @@ The relation inventory test (`api/as_of_relations_test.go`) admits the tables of
 Some reads at a cut also read other tables as they are now, outside these lists.
 The shadows read `schema_migrations`, and some statements name `public.events`, `public.asks`, `public.comments` or `public.messages` to read their present rows (`asof.AsksWordingUnknownStatement`, `store.TextVersions`).
 `asof.AbsentFields` holds, by route, the members that an answer at a cut can leave out, each with its reason.
-Ten indexes on `events` serve the shadows' reads.
+Twelve indexes on `events` serve the reads at a cut.
 A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, the `-- pgmigrate:non-transactional` marker and a `select 0` census.
 `events_repo_project` (`20261120140005`) serves no read in this release.
 The index stays with the table `repo_projects`, which this release still holds: the release that drops the table can drop the index too.
@@ -169,3 +169,5 @@ The index stays with the table `repo_projects`, which this release still holds: 
 Migration `20261130120828_issues_due_date` adds nullable `issues.due_date date` with no default and no check (catalog-only `ALTER TABLE`, `select 0` census), leaving earlier builds able to read and write the schema unchanged.
 `issuesShadow` (`asof/shadows_issues.go`) answers `(s.payload->>'due_date')::date as due_date` in the table's column order, with no `asof.AbsentFields` entry.
 Payloads written before the field existed, and payloads the previous release writes while it serves the migrated database (during the roll or after a rollback, `TestThePreviousBuildKeepsADueDateItDoesNotKnow`), carry no `due_date`, so a read at a cut after such an event answers null even where the issue's row holds a day, as it does for `repo`.
+
+Migration `20261201141645_project_rank_order` adds the nullable `projects.rank_order` (`priority_first` or `board_rank_alone`, null read as `priority_first`) with a `select 0` census; the `projects` shadow answers it from the newest `project.created` or `project.updated` at the cut that carries it, else the present value while no such event is later than the cut.

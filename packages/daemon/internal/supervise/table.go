@@ -568,6 +568,11 @@ type RequestSpawn struct {
 	// the machine's lock before it launches (StartWork); the zero value is judged by nothing. An
 	// Unfinished spawn carries none.
 	Start StartWork
+	// Readmission is the person's re-admission whose start spawns the claim
+	// (record.SuperviseRequest.Readmission), the zero value for every other spawn: the claim takes
+	// it once it is admitted (takeReadmission), so a later attempt of the same start, which retries
+	// the claim it failed, starts nothing over.
+	Readmission Readmission
 	// Unfinished is the boot's relaunch of a launch the previous daemon left unfinished
 	// (internal/daemon's launchUnfinished), which is of the claim's own start (Claim.Start). That
 	// daemon judged it where it brought the claim back, so the restart is a wait of the launch,
@@ -698,6 +703,13 @@ type RequestRuleResume struct {
 	// it names a step's agent whose session the claim does not hold, the resume starts that agent
 	// in a new session (revive).
 	Start StartWork
+	// Readmission is the person's re-admission whose start resumes the claim
+	// (record.SuperviseRequest.Readmission): the claim takes it once it is admitted, which starts
+	// the hour of its failed launches over where it has not taken that re-admission
+	// (takeReadmission), so the resume launches the claim without waiting
+	// out that hour. Every other resume by rule, and a resume of a re-admission the claim took,
+	// leaves the hour.
+	Readmission Readmission
 }
 
 // MessageMarked is the daemon's word that a wake for a waiting Envoy message reached this claim:
@@ -766,6 +778,17 @@ type RequestOperatorClose struct{ Claim claim.Token }
 // session the retry starts. A retry that asks for none resumes the recorded session, whatever the
 // claim's run of refused turns.
 //
+// Readmission is the person's re-admission whose start retries the claim: the outbox sets it from
+// the start row's own mark (record.SuperviseRequest.Readmission), which the promotion's start of
+// the root's architect, every start of its return of the tree's members, the starts of the
+// re-admitted issue's first phase and the starts a person's todo on a held root writes, the held
+// phase's retry among them, carry. The claim takes it once it is admitted, which starts the
+// hour of the claim's failed launches over where the claim has not taken that re-admission
+// (takeReadmission), and it reaches a claim already held for its failed
+// launches too (retryHeldLaunch). The outbox's next attempt of the same row carries it again and
+// resets nothing, and every other retry of the workflow's, and the controller keeper's, leaves the
+// hour.
+//
 // OneAttemptLeft is a production check look's retry of its checking role: the half-open trial of a
 // role that keeps failing, which gets one attempt of each budget its failure spent rather than a
 // fresh budget (Budgets.OneAttemptLeft), so a role that cannot start is launched once a look and
@@ -773,6 +796,7 @@ type RequestOperatorClose struct{ Claim claim.Token }
 type RequestRetry struct {
 	Claim          claim.Token
 	FreshSession   bool
+	Readmission    Readmission
 	OneAttemptLeft bool
 	// Start is the work a workflow start retries the claim for, judged as RequestSpawn's is.
 	Start StartWork
@@ -1601,7 +1625,7 @@ func fillTable(t *builder) {
 		StateRegistered, StateReady, StateIdle)
 	t.row(onSuspend, "a suspension of a claim in a turn is held for that turn's end, since stopping the agent now would cut its turn off, unless no process stands behind the claim: that one is suspended here",
 		holdSuspension, []ClaimState{StateSuspended}, StateWorking)
-	t.row(onSuspend, "a suspension of a launch stops the start, and is otherwise held until the agent is ready, unless its paced wake waits over no process: that one is suspended here", holdSuspendUntilReady,
+	t.row(onSuspend, "a suspension of a launch stops the start, and is otherwise held until the agent is ready, unless its paced wake, or its wait out of the hour of its failed launches, waits over no process: that one is suspended here", holdSuspendUntilReady,
 		[]ClaimState{StateSuspended}, StateLaunching, StateShimConnected)
 	t.row(onSuspend, "already suspended: an operator's suspend takes the suspension over", suspendedAgain, nil, StateSuspended)
 	t.ignore(onSuspend, notRegistered,
@@ -3272,7 +3296,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	return m.revive(ctx, "spawn", exemptWake(ev), spawn.Place, start, "", nil)
+	return m.revive(ctx, "spawn", exemptWake(ev), spawn.Place, start, "", m.takingReadmission(spawn.Readmission))
 }
 
 // register records the session the agent became, once every name of it is held to this claim
@@ -3374,8 +3398,10 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	// episode they measure ended when this agent came up (Claim.PendingCause,
 	// Claim.LastStartFailure). A start failure kept past it would read, on a claim launching
 	// again later, as the reason it is not running now (dispatch://INFRA-5463).
-	// The start failure's time goes with it (Claim.LastStartFailureAt).
+	// The start failure's time goes with it (Claim.LastStartFailureAt), and so does the hour of
+	// failed launches the count stands beside (Claim.LaunchFailureTimes).
 	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
+	m.clearLaunchFailures()
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
 	m.disarm(TimerRegistration)
 	if m.held != nil {
@@ -3495,7 +3521,10 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	m.log.Info("supervise: resuming by rule", "rule", rule, "suspendedBy", m.claim.SuspendedBy)
-	return m.revive(ctx, "resume by rule", exemptWake(ev), nil, resume.Start, "", nil)
+	// A re-admission's start starts the hour of the claim's failed launches over once the claim is
+	// admitted, before its launch reads that hour, where the claim has not taken that re-admission
+	// (RequestRuleResume.Readmission, takeReadmission).
+	return m.revive(ctx, "resume by rule", exemptWake(ev), nil, resume.Start, "", m.takingReadmission(resume.Readmission))
 }
 
 // retry is a failed or retired claim given another run: its budgets start over, and its session,
@@ -3585,6 +3614,18 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		m.claim.Budgets, m.claim.PendingCause = budgets, ""
 		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
 		m.claim.LeakCheckCause = ""
+		// A retry a person or the controller asks starts the hour of the claim's failed launches
+		// over as well, and so does the first start of a person's re-admission that reaches the
+		// claim (RequestRetry.Readmission, takeReadmission); the workflow's own, which a start row
+		// makes of every failed claim it meets however often that claim fails, leaves it, and so
+		// does a start of a re-admission the claim took already, so the claim waits out that hour
+		// all the same (Claim.LaunchFailureTimes, launchFailuresFull).
+		switch ev := ev.(type) {
+		case RequestAskedRetry:
+			m.clearLaunchFailures()
+		case RequestRetry:
+			m.takeReadmission(ev.Readmission)
+		}
 	})
 }
 
@@ -3595,9 +3636,13 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 // bring back (workflow's StartFirstPhase and reviveArchitect, for example) — and for a phase worker
 // whose issue works no phase of its role, which the route has already established before it reaches
 // the machine (api's retryStart starts the phase itself for every other one).
-// The daemon's controller has a retry of its own, its keeper, so it alone is refused. A claim's
-// role never changes, so the refusal cannot race the decision it guards. The retry names who asks
-// (RequestAskedRetry.By, askedBy), which is what the wake pacing reads (exemptWake).
+// The daemon's controller has a retry of its own, its keeper, so it alone is refused, unless its
+// launches failed launch_failure_limit times within the hour (launchFailuresFull): the keeper's
+// retry leaves that hour, so the operator's retry is the one that starts it over and launches the
+// controller before it ends. A claim's role never changes, and whether
+// its launches are held is the machine's own state, read inside this decision, so the refusal
+// cannot race the decision it guards. The retry names who asks (RequestAskedRetry.By, askedBy),
+// which is what the wake pacing reads (exemptWake).
 //
 // It relaunches the session the claim records, unless the retry asks for a new one
 // (RequestAskedRetry.FreshSession): retry then forgets the session, so the launch spawns a fresh
@@ -3607,7 +3652,7 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 	if err := askedBy(m, "retry", ev.(RequestAskedRetry).By); err != nil {
 		return err
 	}
-	if m.claim.Role == claim.RoleController {
+	if _, held := m.launchFailuresFull(); m.claim.Role == claim.RoleController && !held {
 		return &RefusedError{State: m.claim.State, Request: "retry",
 			Err: fmt.Errorf("%w; the daemon's controller keeper retries the controller", ErrRetryNotTheController)}
 	}
