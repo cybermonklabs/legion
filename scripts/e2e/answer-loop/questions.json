@@ -298,8 +298,8 @@
         "text": "- Never give a test, a migration or anything that creates or drops a database the URL in `OMP_SESSION_SQL_DSN_FILE`: it is the live sessions database every pod shares."
       },
       {
-        "file": "docs/testing.md",
-        "text": "Never give `Drop` `context.Background()`. A correct backend can take longer than an arbitrary"
+        "file": "docs/testing/a-test-databases-teardown-waits-for-its-binary.md",
+        "text": "Never give `Drop` `context.Background()`."
       },
       {
         "file": "./packages/pi-envoy/AGENTS.md",
