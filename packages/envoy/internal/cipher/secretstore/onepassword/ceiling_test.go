@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 )
 
-func TestTheFinalValueReadRequestIsSharedAcrossReplicas(t *testing.T) {
+func TestOneDayStaysInTheBudgetAtTheCeilingAcrossReplicas(t *testing.T) {
 	r := newBudgetRig(t, 300)
 	ctx := context.Background()
 	replicas := [2]*onepassword.Store{r.replica(), r.replica()}
@@ -70,7 +70,7 @@ func TestTheFinalValueReadRequestIsSharedAcrossReplicas(t *testing.T) {
 	}
 }
 
-func TestAChangedItemsGetCannotPassTheCeiling(t *testing.T) {
+func TestOneDayStaysInTheBudgetWhenAChangedItemsGetMeetsTheCeiling(t *testing.T) {
 	r := newBudgetRig(t, 300)
 	ctx := context.Background()
 	s := r.replica()
