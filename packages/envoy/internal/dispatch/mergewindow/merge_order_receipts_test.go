@@ -18,8 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The receipts and notices of the evaluator's posts (dispatch://INFRA-7889/artifact/plan-md,
-// "Receipts and notices (from #6373)"), on the harness over a database.
+// The receipts and notices of the evaluator's posts, on the harness over a database.
 
 // receiptHarness is the harness with the merge order's receipts recorded as cmd/dispatch records
 // them (Evaluator.Receipts calling delivery.RecordMergeOrderPost), each issue.merge_wait_changed
@@ -156,10 +155,10 @@ func (h *receiptHarness) restart(t *testing.T) {
 }
 
 // TestEvaluatorRecordsMergeOrderReceipts: each post of the evaluator records, in the transaction
-// that records the posted verdict, what that verdict says of the merge order, in #6373's receipt
-// (delivery.ReadIssueMergeWaits reads it current at the head, in its wait shape and reasons), and
-// reserves the notices the window finds in #6373's outbox, one row for each key across a second
-// pass of the same input and a restart that posts each head again.
+// that records the posted verdict, what that verdict says of the merge order, in the issue's
+// receipt (delivery.ReadIssueMergeWaits reads it current at the head, in its wait shape and
+// reasons), and reserves the notices the window finds in merge_order_attention, one row for each
+// key across a second pass of the same input and a restart that posts each head again.
 //   - held: ACME-3 (P0) merges after ACME-2 (P1), which merges after ACME-1 (P3), each ready at a
 //     head of its own under enforced coverage. ACME-2's receipt waits on ACME-1, order_pending, and
 //     carries the rank it inherits from ACME-3, which ACME-1's carries too, with no wait, and an

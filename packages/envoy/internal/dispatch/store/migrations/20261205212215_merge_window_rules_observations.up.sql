@@ -1,7 +1,7 @@
 -- 20261205212215_merge_window_rules_observations.up.sql
 --
 -- The merge window's rules observation of each repository DISPATCH_MERGE_WINDOW_REPOS names
--- (mergewindow.RulesObservation, dispatch://INFRA-7889): whether GitHub requires the merge-window
+-- (mergewindow.RulesObservation): whether GitHub requires the merge-window
 -- check on the window's trunk, bound to the App the window's evaluator posts it as. A merge_after
 -- write and each order judgment of the window are enforced only while it is (mergewindow.CoverageOf).
 -- The reconcile writes the rules half at each rules read of a repository (delivery.WindowReconcile):

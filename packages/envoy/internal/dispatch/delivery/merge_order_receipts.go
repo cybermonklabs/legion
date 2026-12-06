@@ -239,7 +239,7 @@ func attentionDetail(why string, checkRunID int64, repo, head string) string {
 }
 
 // reserveAttention reserves, in tx and in one statement, the one due merge_order_attention row of
-// each of notices, under #6373's key: the dependent, the predecessor, the generation of the
+// each of notices, under the table's key: the dependent, the predecessor, the generation of the
 // dependent's merge_after link to it (issue_links.created_at) and the reason, with the notice's
 // detail beside it. `on conflict do nothing` keeps a row already reserved, with its message id, and
 // a notice whose dependent holds no merge_after link to its predecessor reserves nothing. It reads

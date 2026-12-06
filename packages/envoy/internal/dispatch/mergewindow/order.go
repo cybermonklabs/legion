@@ -360,8 +360,8 @@ func (w *window) link(x string, dependents []string, hi bool) (bool, string) {
 	return hi, w.mergeFact(x, dependents)
 }
 
-// receive is recv of each issue, the least fixpoint of "Effective rank along the order"
-// (dispatch://INFRA-7889/artifact/plan-md): each waiting unit lends the effective ranks of its
+// receive is recv of each issue, the least fixpoint of the effective rank along the order: each
+// waiting unit lends the effective ranks of its
 // members that lend (readyIn) to each predecessor of its orders that is not complete, and each
 // issue passes what it receives to each such predecessor among its own links and among the orders
 // of the unit of each head its own open pull requests are at, never of a longer run above them. hi

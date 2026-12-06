@@ -1,6 +1,6 @@
 package delivery_test
 
-// The writer half of the rules observation (dispatch://INFRA-7889, R5): each pass of the window's
+// The writer half of the rules observation: each pass of the window's
 // evaluator records the App it posts the merge-window check as and its build, which the rules
 // source answers beside the reconcile's rules half. It runs on mergewindowtest's harness, whose
 // fake GitHub answers the App's identity (GET /app) as App 1, so it is a test of this package

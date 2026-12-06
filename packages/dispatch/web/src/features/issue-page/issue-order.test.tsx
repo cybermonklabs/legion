@@ -43,8 +43,8 @@ import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
  * An issue's merge order on its page: the issues whose merge must
  * complete before its merge enters the merge queue (`merge_after`), which hold no start, apart
  * from the issues it waits on to start (`blocked_by`). Details draws and edits the order in a row
- * of its own on every issue, as it does Blocked by, and Add offers it where the issue holds none
- * (dispatch://INFRA-7889). Where the issue's repository runs no merge window that enforces merge
+ * of its own on every issue, as it does Blocked by, and Add offers it where the issue holds none.
+ * Where the issue's repository runs no merge window that enforces merge
  * order, Dispatch refuses the order (409 MERGE_ORDER_UNAVAILABLE), and the editor says so in
  * place. A child's row of the outline names the order beside what the child waits on, and the
  * issue it names lists the issues that merge after it, in Details and in Referenced by.

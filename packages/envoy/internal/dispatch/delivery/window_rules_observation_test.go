@@ -1,12 +1,12 @@
 package delivery
 
-// The rules observation's producer (dispatch://INFRA-7889, R5): at each rules read of a
-// repository named to the window, the reconcile records in merge_window_rules_observations
-// whether a rule requires the merge-window check on the window's trunk and the App it binds it to,
-// with the read's time; a failed read records the repository unread. The answers the fake GitHub
-// gives are GitHub's own, captured read-only (testdata/window_rules_*.json, F1 to F6 of the plan),
-// or made from one of them where no captured answer holds what a row needs. The tests need
-// DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
+// The rules observation's producer: at each rules read of a repository named to the window, the
+// reconcile records in merge_window_rules_observations whether a rule requires the merge-window
+// check on the window's trunk and the App it binds it to, with the read's time; a failed read
+// records the repository unread. The answers the fake GitHub gives are GitHub's own, captured
+// read-only (testdata/window_rules_*.json, F1 to F6), or made from one of them where no captured
+// answer holds what a row needs. The tests need DISPATCH_TEST_DATABASE_URL, as every test of this
+// package that opens a store.
 
 import (
 	"context"

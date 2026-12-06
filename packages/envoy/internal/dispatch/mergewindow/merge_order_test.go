@@ -16,11 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// The rows of the merge order in Evaluate (dispatch://INFRA-7889/artifact/plan-md, "The design on
-// main's evaluator"). Each is one snapshot and its answers. Ranks are priorities of the project
-// ACME unless a row says otherwise, and each issue's board rank is its key, so at one priority
-// ACME-1 is above ACME-2. Each row names its negative control: the line of the window to break,
-// with what the row then sees.
+// The rows of the merge order in Evaluate. Each is one snapshot and its answers. Ranks are
+// priorities of the project ACME unless a row says otherwise, and each issue's board rank is its
+// key, so at one priority ACME-1 is above ACME-2. Each row names its negative control: the line of
+// the window to break, with what the row then sees.
 
 // orderRank is the known rank of issue key, of the project its key names, at priority p, its
 // board rank the key itself.
@@ -922,10 +921,11 @@ func reasonPost(kind, reason string) mergewindow.OrderPost {
 // Every hold reason (model.go's Hold* constants), the Unenforced list of PullRequestVerdict, and
 // every reason a predecessor has not completed its merge (model.go's Completion* constants) maps,
 // through the receipts of a post (delivery.MergeOrderReceipts, which the evaluator's post records
-// through Evaluator.Receipts), to one of #6373's five merge wait reasons for that predecessor, or
-// to a notice of #6373's outbox on it (closed_unmerged or parked; coverage_lost is the coverage
-// gate's own, whatever the reason). Each reason found in model.go is driven through the mapping
-// itself, so a reason added there that the mapping does not know fails here by name.
+// through Evaluator.Receipts), to one of the receipts' five merge wait reasons for that
+// predecessor, or to a notice of merge_order_attention on it (closed_unmerged or parked;
+// coverage_lost is the coverage gate's own, whatever the reason). Each reason found in model.go is
+// driven through the mapping itself, so a reason added there that the mapping does not know fails
+// here by name.
 // Negative control: delete the separate_entry entry of delivery's mergeOrderHoldWaits, and this
 // test names separate_entry.
 func TestMergeOrderReasonsMapToReceipts(t *testing.T) {
@@ -992,20 +992,20 @@ func TestMergeOrderInReadGap(t *testing.T) {
 	})
 }
 
-// rootRequirements is every requirement id of dispatch://INFRA-6534/spec@v32.
+// rootRequirements is every requirement id of the merge window's specification.
 var rootRequirements = []string{
 	"r-rank", "r-ready", "r-window", "r-entry", "r-explicit-order", "r-rank-inheritance", "r-order-grouping", "r-fresh", "r-names",
 	"r-stacks", "r-unknown", "r-no-signal", "r-repos", "r-forks", "r-merger-waits", "r-stays", "r-no-holds", "r-board", "r-one-rank",
 	"r-merge-order", "r-model", "r-after-review", "r-rate-first", "r-replay", "r-queue-ahead",
 }
 
-// compositionRow is one snapshot where an order and another rule of the root both apply.
+// compositionRow is one snapshot where an order and another rule of the window both apply.
 type compositionRow struct {
 	name string
 	run  func(t *testing.T)
 }
 
-// composition is, for each requirement of the root, its rows with an order present, or the
+// composition is, for each requirement of rootRequirements, its rows with an order present, or the
 // reason the order does not reach it ("" where it has rows).
 var composition = map[string]struct {
 	rows   []compositionRow
@@ -1072,9 +1072,9 @@ var composition = map[string]struct {
 	"r-queue-ahead":  {rows: []compositionRow{{"held behind a queue entry and its predecessor", TestMergeOrderWithQueueAhead}}},
 }
 
-// Every requirement of root v32 composes with the order: each has a row where both apply, or the
-// reason the order does not reach it, and the give-way of root v35's R8 has its row. (#7274's
-// queue cap, R26, is not in this base, so it has no row.)
+// Every requirement of rootRequirements composes with the order: each has a row where both apply,
+// or the reason the order does not reach it, and the give-way in a read gap has its row. (A merge
+// queue cap is not in this code, so it has no row.)
 // Negative control: delete the r-forks entry of composition, and this test names it.
 func TestMergeOrderComposesWithEveryRule(t *testing.T) {
 	t.Parallel()

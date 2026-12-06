@@ -153,13 +153,12 @@ type failedRow struct{}
 
 func (failedRow) Scan(...any) error { return errReadRefused }
 
-// TestLoadMergeOrderInputs reads the merge order and the completion of each predecessor
-// ("A predecessor's merge completion" of dispatch://INFRA-7889/artifact/plan-md): a predecessor
-// is complete when Dispatch's attribution holds a merged pull request of it, in its own repository
-// or, through a deliberate link, in another one, and its merge work is over: its newest phase
-// observation is verifying or done, or, where Dispatch reads no phase of it, its status is done.
-// Every other predecessor is pending with its reason, and a read that fails answers an error and
-// no partial result.
+// TestLoadMergeOrderInputs reads the merge order and the completion of each predecessor: a
+// predecessor is complete when Dispatch's attribution holds a merged pull request of it, in its own
+// repository or, through a deliberate link, in another one, and its merge work is over: its newest
+// phase observation is verifying or done, or, where Dispatch reads no phase of it, its status is
+// done. Every other predecessor is pending with its reason, and a read that fails answers an error
+// and no partial result.
 func TestLoadMergeOrderInputs(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

@@ -132,7 +132,7 @@ var readRowDrives = map[string]rowDrive{
 	// A project's merge waits, the merge window's receipts of its issues.
 	"GET /api/v1/projects/{key}/merge-window/issue-waits": {target: "/api/v1/projects/$project/merge-window/issue-waits",
 		statement: statementOf(`\bexists\s+\(select\s+1\s+from\s+merge_window_issue_receipts\s+r\b`)},
-	// The merge window's rules observation of each repository it names (dispatch://INFRA-7889).
+	// The merge window's rules observation of each repository it names.
 	"GET /api/v1/merge-window/rules": {target: "/api/v1/merge-window/rules",
 		statement: statementOf(`\bfrom\s+merge_window_rules_observations\s+where\s+repo\b`)},
 	"GET /api/v1/settings/project-default-assignees": {target: "/api/v1/settings/project-default-assignees",

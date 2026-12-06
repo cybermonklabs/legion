@@ -1,11 +1,10 @@
 package delivery
 
 // merge_order_post.go maps what a posted merge window verdict says of the merge order
-// (mergewindow.OrderPost) to #6373's receipts and notices (merge_order_receipts.go), and records
-// them in the transaction that records the post (dispatch://INFRA-7889/artifact/plan-md, "Receipts
-// and notices (from #6373)"). The window's evaluator calls RecordMergeOrderPost through its
-// Receipts callback, which cmd/dispatch sets: mergewindow cannot import this package, which
-// imports it.
+// (mergewindow.OrderPost) to the merge order's receipts and notices (merge_order_receipts.go), and
+// records them in the transaction that records the post. The window's evaluator calls
+// RecordMergeOrderPost through its Receipts callback, which cmd/dispatch sets: mergewindow cannot
+// import this package, which imports it.
 
 import (
 	"cmp"
@@ -53,7 +52,7 @@ type MergeOrderNotice struct {
 	Dependent, Predecessor, Reason, Detail string
 }
 
-// MergeOrderReceipts is what post says of the merge order, as #6373's receipts and outbox take it.
+// MergeOrderReceipts is what post says of the merge order, as its receipts and notices take it.
 // Each issue of a pull request at the head gets one receipt where it holds a merge order, waits on
 // a predecessor, or inherits a rank along the order, its RelationDigest left to the caller
 // (RecordMergeOrderPost); one with none of these gets none, so the project's merge waits list it
@@ -243,17 +242,16 @@ func digestPredecessors(digest string) []string {
 }
 
 // ReserveMergeOrderAttention reserves, in tx and in one statement, the one due notice of each of
-// notices on its dependent's merge order after its predecessor, in merge_order_attention under
-// #6373's key (reserveAttention): the dependent, the predecessor, the generation of the
-// dependent's merge_after link to it (issue_links.created_at) and the reason, with the notice's
-// Detail, the window's own words, beside it. The window's posting transaction calls it
-// (RecordMergeOrderPost) for closed_unmerged, parked and coverage_lost, the reasons no wait of a
-// receipt reserves (reservedNotices); a notice of any other reason is refused, and then none is
-// reserved. `on conflict do nothing` makes a repeated post, a second pass or a restart reserve
-// nothing more and keep the row's message id, and a link removed and added again is a new
-// generation with a notice of its own. A dependent that holds no merge_after link to the
-// predecessor reserves nothing. #6373's sweep (api.Background.RunMergeOrderAttention) sends each
-// row.
+// notices on its dependent's merge order after its predecessor, in merge_order_attention under its
+// key (reserveAttention): the dependent, the predecessor, the generation of the dependent's
+// merge_after link to it (issue_links.created_at) and the reason, with the notice's Detail, the
+// window's own words, beside it. The window's posting transaction calls it (RecordMergeOrderPost)
+// for closed_unmerged, parked and coverage_lost, the reasons no wait of a receipt reserves
+// (reservedNotices); a notice of any other reason is refused, and then none is reserved. `on
+// conflict do nothing` makes a repeated post, a second pass or a restart reserve nothing more and
+// keep the row's message id, and a link removed and added again is a new generation with a notice
+// of its own. A dependent that holds no merge_after link to the predecessor reserves nothing. The
+// notice sweep (api.Background.RunMergeOrderAttention) sends each row.
 func ReserveMergeOrderAttention(ctx context.Context, tx pgx.Tx, notices []MergeOrderNotice) error {
 	for _, notice := range notices {
 		if !slices.Contains(reservedNotices, notice.Reason) {

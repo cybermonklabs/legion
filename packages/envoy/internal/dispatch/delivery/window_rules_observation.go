@@ -1,7 +1,7 @@
 package delivery
 
-// The merge window's rules observation (merge_window_rules_observations, mergewindow's rules.go;
-// dispatch://INFRA-7889): one row per repository named to the window. The reconcile writes the
+// The merge window's rules observation (merge_window_rules_observations, mergewindow's rules.go):
+// one row per repository named to the window. The reconcile writes the
 // rules half at each rules read of a repository (recordRules); the evaluator writes the writer half
 // at each pass (mergewindow.Evaluator); WindowRulesSource answers the row to the API's check of a
 // merge_after write and to the evaluator's Load, and GET /api/v1/merge-window/rules reads the rows
