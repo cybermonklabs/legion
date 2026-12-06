@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -103,6 +104,8 @@ var inboxListedAsks = askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)
 		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
 
+// listInbox is GET /api/v1/inbox: the caller's Inbox (readInbox), every row whole, with no access
+// clause and the display trees the request asked for.
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -114,6 +117,49 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	listing, err := s.readInbox(r.Context(), caller, inboxRead{
+		project: project, assigneeMode: assigneeMode, assigneeLogin: assigneeLogin, trees: wantsDisplayTrees(r),
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, listing.asks)
+}
+
+// inboxRead is what one read of the Inbox reads (readInbox): the route's filters - project, the
+// asks of one project, empty for every project's, and assigneeMode and assigneeLogin, as
+// inboxAssigneeFilter answers ?assignee= - whether the rows carry their display trees, and, for
+// an inbox view (live_list_inbox.go), its bound and its viewer.
+type inboxRead struct {
+	project, assigneeMode, assigneeLogin string
+	trees                                bool
+	// bound, above 0, is how many rows the read answers whole: each row past it brings its id,
+	// issue, document and project alone (inboxListing.listed). 0, the route's read, answers every
+	// row whole.
+	bound int64
+	// viewer, when set, holds the rows to what it may see: access.ItemOwnerClause over each ask's
+	// issue and document. Nil, the route's read, binds no clause.
+	viewer *model.Viewer
+}
+
+// inboxListing is what readInbox answers: asks, the rows it answered whole, in the Inbox's order,
+// and, for a bounded read, listed: the id, issue, document and project of every row it listed,
+// within the bound and past it, in the same order. The route's read leaves listed nil.
+type inboxListing struct {
+	asks   []inboxAsk
+	listed []inboxListedAsk
+}
+
+// inboxListedAsk is one row a bounded read listed, as an inbox view's marks test it: its ask's
+// id, its issue's key, its own document's id and its project, each empty where it names none.
+type inboxListedAsk struct {
+	id, issue, document, project string
+}
+
+// readInbox reads caller's Inbox as read asks: the route's answer when read names no bound and no
+// viewer, and an inbox view's rows when it names both.
+func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRead) (inboxListing, error) {
 	// waiting_on is askReadColumns' alias for the turn rule, 'human' or 'agent' on an open ask, so
 	// sorting it descending puts the human's turn first. ORDER BY can name an output column only
 	// bare, never inside an expression such as `waiting_on = 'agent'`, so the rule runs once a row.
@@ -148,53 +194,77 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	//
 	// The caller's login is bound only where the snooze join that reads it is added, and the join
 	// names it by the place it is appended at, so no other argument moves it.
-	_, atCut := asof.CutFrom(r.Context())
-	args := []any{project, assigneeMode, assigneeLogin}
+	_, atCut := asof.CutFrom(ctx)
+	args := []any{read.project, read.assigneeMode, read.assigneeLogin}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
 		args = append(args, model.CanonicalLogin(caller.ID))
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	statement := `
 		with recursive subjects as (
 			select distinct i.key
 			from asks a
 			join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where `+inboxListedAsks+`
-		), `+refs.IssuePriorityTerms+`
-		select `+askReadColumns+`,
-		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
-		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
-		`+askReadFrom+`
-		`+refs.IssuePriorityJoin+snoozeJoin+`
-		where `+inboxListedAsks+`
+			where ` + inboxListedAsks + `
+		), ` + refs.IssuePriorityTerms + `
+		select ` + askReadColumns + `,
+		       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
+		       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `
+		` + askReadFrom + `
+		` + refs.IssuePriorityJoin + snoozeJoin + `
+		where ` + inboxListedAsks + `
 		  and ($2 = ''
-		       or ($2 = 'unassigned' and `+askedOfPersonExpression+` is null)
-		       or ($2 = 'login' and `+askedOfPersonExpression+` = $3))
-		order by `+refs.IssuePriorityResolved+` asc nulls last, waiting_on desc,
+		       or ($2 = 'unassigned' and ` + askedOfPersonExpression + ` is null)
+		       or ($2 = 'login' and ` + askedOfPersonExpression + ` = $3))
+		order by ` + refs.IssuePriorityResolved + ` asc nulls last, waiting_on desc,
 		         coalesce(lr.created_at, a.created_at) desc, a.id desc
-	`, args...)
+	`
+	if read.bound > 0 {
+		statement = inboxBoundedStatement(&args, read, snoozeColumn, snoozeJoin)
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return inboxListing{}, err
 	}
 	defer rows.Close()
-	asks := []inboxAsk{}
-	for rows.Next() {
+	listing := inboxListing{asks: []inboxAsk{}}
+	for place := int64(0); rows.Next(); place++ {
+		// A bounded read's rows end in their key columns, which every row of it scans.
+		var listed inboxListedAsk
+		var keys []any
+		if read.bound > 0 {
+			keys = []any{&listed.id, &listed.issue, &listed.document, &listed.project}
+		}
+		if read.bound > 0 && place >= read.bound {
+			// A row past the bound reads its key columns alone: every column before them is null
+			// (inboxBoundedStatement).
+			past := make([]any, len(rows.FieldDescriptions())-len(keys))
+			for index := range past {
+				past[index] = new(any)
+			}
+			if err := rows.Scan(append(past, keys...)...); err != nil {
+				return inboxListing{}, err
+			}
+			listing.listed = append(listing.listed, listed)
+			continue
+		}
 		var ask inboxAsk
 		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
 		var snoozedUntil *time.Time
-		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil)
+		scanned, reply, err := scanAskRead(rows, append([]any{&issueKey, &issueTitle, &issueAssignee, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil}, keys...)...)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return inboxListing{}, err
 		}
-		if atCut && assigneeMode != "" && row.WaitingOnPerson == "" {
+		if read.bound > 0 {
+			listing.listed = append(listing.listed, listed)
+		}
+		if atCut && read.assigneeMode != "" && scanned.WaitingOnPerson == "" {
 			continue
 		}
-		ask.Ask = row
+		ask.Ask = scanned
 		ask.LastReply = reply
 		if snoozedUntil != nil {
 			stamp := timestampValue(*snoozedUntil)
@@ -206,30 +276,27 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		if documentProject != nil {
 			ask.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
 		}
-		asks = append(asks, ask)
+		listing.asks = append(listing.asks, ask)
 	}
 	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return inboxListing{}, err
 	}
+	asks := listing.asks
 	askPointers := make([]*model.Ask, len(asks))
 	askIDs := make([]string, len(asks))
 	for index := range asks {
 		askPointers[index] = &asks[index].Ask
 		askIDs[index] = asks[index].ID
 	}
-	if err := loadAskDetails(r.Context(), s.deps.Store.Pool, caller, askPointers); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if err := loadAskDetails(ctx, s.deps.Store.Pool, caller, askPointers); err != nil {
+		return inboxListing{}, err
 	}
 	// The Inbox's asks and the threads under them are one read of the stored trees: each row
 	// registers its texts with this reader, and one query answers the page.
-	trees := wantsDisplayTrees(r)
-	reader := s.readDisplayTrees(r.Context(), trees)
-	threads, err := s.loadAskThreads(r.Context(), caller, askIDs, reader)
+	reader := s.readDisplayTrees(ctx, read.trees)
+	threads, err := s.loadAskThreads(ctx, caller, askIDs, reader)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return inboxListing{}, err
 	}
 	for index := range asks {
 		asks[index].Thread = threads[asks[index].ID]
@@ -239,9 +306,57 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		asks[index].shape(reader)
 	}
 	reader.resolve()
-	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if err := s.inboxAtTheCut(ctx, asks, read.trees); err != nil {
+		return inboxListing{}, err
 	}
-	WriteJSON(w, http.StatusOK, asks)
+	return listing, nil
+}
+
+// inboxBoundedStatement is readInbox's one statement for a bounded read, binding what it adds to
+// args: `listed` numbers every row the route's statement lists, in its order, with its id, issue,
+// document and project, held to read's viewer (access.ItemOwnerClause over the ask's issue and its
+// own document) where read names one; each row within read's bound then reads every column the
+// route's statement reads, through a lateral join of the same reads, and each row past it reads
+// them all null, followed by its key columns alone. The order is the route's: `listed` cannot
+// order by the waiting_on output column, so it orders by the expression that column names.
+func inboxBoundedStatement(args *[]any, read inboxRead, snoozeColumn, snoozeJoin string) string {
+	clause := `true`
+	if read.viewer != nil {
+		*args = append(*args, access.VisibilityArgument(*read.viewer))
+		clause = access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$"+strconv.Itoa(len(*args)))
+	}
+	*args = append(*args, read.bound)
+	bound := "$" + strconv.Itoa(len(*args))
+	return `
+		with recursive subjects as (
+			select distinct i.key
+			from asks a
+			join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			where ` + inboxListedAsks + `
+		), ` + refs.IssuePriorityTerms + `, listed as (
+			select a.id, coalesce(i.key, '') as issue_key, coalesce(a.artifact_id::text, '') as document_id,
+			       coalesce(i.project_key, ar.project_key, '') as project_key,
+			       row_number() over (order by ` + refs.IssuePriorityResolved + ` asc nulls last, (` + waitingOnExpression + `) desc,
+			                          coalesce(lr.created_at, a.created_at) desc, a.id desc) as place
+			` + askReadFrom + `
+			` + refs.IssuePriorityJoin + `
+			where ` + inboxListedAsks + `
+			  and ($2 = ''
+			       or ($2 = 'unassigned' and ` + askedOfPersonExpression + ` is null)
+			       or ($2 = 'login' and ` + askedOfPersonExpression + ` = $3))
+			  and ` + clause + `
+		)
+		select whole.*, listed.id::text, listed.issue_key, listed.document_id, listed.project_key
+		from listed
+		left join lateral (
+			select ` + askReadColumns + `,
+			       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
+			       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `
+			` + askReadFrom + `
+			` + refs.IssuePriorityJoin + snoozeJoin + `
+			where a.id = listed.id and listed.place <= ` + bound + `
+		) whole on true
+		order by listed.place
+	`
 }

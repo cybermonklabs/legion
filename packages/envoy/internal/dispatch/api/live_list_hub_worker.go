@@ -111,11 +111,12 @@ func (h *listHub) startReadLocked(view *listView, now time.Time) {
 	go h.read(view)
 }
 
-// read reads view's body with its kind's read, encodes it once with the kind's classes, and
-// answers each subscription by its own held revisions (answerLocked). A read that failed marks
-// the view again, to read once listViewRetry has passed. The answer of a view whose last
-// subscription ended while it read goes nowhere. The read is counted before any frame it answers
-// goes out, so a page that has its frame finds the read counted.
+// read reads view's body with its kind's read, encodes it once with the kind's classes, keeps what
+// the kind kept of the read (listView.state), and answers each subscription by its own held
+// revisions (answerLocked). A read that failed marks the view again, to read once listViewRetry
+// has passed. The answer of a view whose last subscription ended while it read goes nowhere. The
+// read is counted before any frame it answers goes out, so a page that has its frame finds the
+// read counted.
 func (h *listHub) read(view *listView) {
 	defer h.running.Done()
 	defer signal(h.wake)
@@ -142,7 +143,7 @@ func (h *listHub) read(view *listView) {
 		view.markLocked(now)
 		view.notBefore = now.Add(listViewRetry)
 	default:
-		view.body = &encoded
+		view.body, view.state = &encoded, answer.state
 		for sub := range view.subs {
 			h.answerLocked(sub)
 		}

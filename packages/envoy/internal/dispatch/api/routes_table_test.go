@@ -201,6 +201,7 @@ var testHookNames = []string{
 	"GET /api/v1/live/_test/event-holds/{name}",
 	"DELETE /api/v1/live/_test/event-holds/{name}",
 	"DELETE /api/v1/live/_test/event-holds",
+	"POST /api/v1/live/_test/access",
 	"POST /api/v1/artifacts/_test/quiesce",
 	"POST /api/v1/artifacts/{id}/_test/outside-schema",
 	"POST /api/v1/artifacts/{id}/_test/newer-content",

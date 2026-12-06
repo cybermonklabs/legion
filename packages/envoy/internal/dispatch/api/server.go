@@ -798,6 +798,10 @@ type server struct {
 	// register mounts has them, and a server a test builds directly has none, which tells no
 	// decision to any reader (credentialBrokerReaders.decided).
 	brokerReaders *credentialBrokerReaders
+	// rosterRefresher reads the stored listener answer while a view whose rows it moves stands, and
+	// marks the inbox views whose routes it moved (live_list_roster.go); every server register
+	// mounts has one, and a server a test builds directly has none.
+	rosterRefresher *rosterRefresher
 	// listSettings is this process's list view settings, which the list settings test hook sets
 	// and resets (PUT and DELETE /api/v1/live/_test/list-settings); its zero is each default.
 	listSettings listSettings
@@ -1067,10 +1071,10 @@ type Background struct {
 // waitBackground waits for every keyed handler and every delivery a request left running past
 // its client, then for every live socket and the subscriptions it ran, serving none that opens from
 // then on (liveSocketSet.wait), then for the delivery hub's goroutines, the list hub's worker,
-// reads and mark intake, the relay's and the test hooks'
-// listener. The detached work comes first because it is the only work lifetime does not stop: a
-// keyed handler is bounded by keyedHandlerLimit, and each delivery's listener calls have a
-// receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
+// reads and mark intake, the broker readers, the roster refresher, the relay's and the test
+// hooks' listener. The detached work comes first because it is the only work lifetime does not
+// stop: a keyed handler is bounded by keyedHandlerLimit, and each delivery's listener calls have
+// a receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
 // deadline changes the database work this wait holds the pool open for.
 func (s *server) waitBackground() {
 	s.detached.wait()
@@ -1081,6 +1085,7 @@ func (s *server) waitBackground() {
 	s.deliveryHub.wait()
 	s.listHub.wait()
 	s.brokerReaders.wait()
+	s.rosterRefresher.wait()
 	s.eventRelay.wait()
 	s.mentions.wait()
 	if s.testHooks != nil {
@@ -1279,10 +1284,13 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	// The list views a live socket serves beside the delivery views, by kind (live_list_hub.go),
-	// and the broker readers the credential_requests kind reads its rows from.
+	// the broker readers the credential_requests kind reads its rows from, and the roster
+	// refresher that marks the inbox views whose routes the listener's answer moved.
 	s.brokerReaders = newCredentialBrokerReaders(s)
+	s.rosterRefresher = newRosterRefresher(s)
 	s.listHub = newListHub(s, lifetime, hubClockOf{s.clock()}, map[string]listKind{
 		credentialRequestsLiveView: s.credentialRequestsKind(),
+		inboxLiveView:              s.inboxKind(),
 	})
 	s.listMarks = registerListMarkCounters(deps.Metrics)
 	if deps.TestHooksEnabled && deps.Store != nil {

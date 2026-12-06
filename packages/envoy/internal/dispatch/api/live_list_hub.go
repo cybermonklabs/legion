@@ -99,17 +99,25 @@ type listKind struct {
 	// marks, when set, makes the kind's views take the relay's event marks (live_list_hub_marks.go):
 	// the hub calls it, under its lock, for each view of the kind and each mark, and marks the
 	// view where it answers true, which it does for an event that can move a row of that view for
-	// its reader. It reads the view's own fields, or what the kind keeps of it, and calls nothing
-	// of the hub. Nil is a kind no event moves.
+	// its reader. It reads the view's own fields, or what the kind keeps of it (listView.state), and
+	// calls nothing of the hub. Nil is a kind no event moves.
 	marks func(view *listView, mark listMark) bool
+	// reresolve, when set, answers true for a mark that can move what a reader may see (an access
+	// change): the hub then resolves again what the caller of each subscription of the kind's
+	// views may see, and moves each subscription whose viewer's fingerprint moved to the view of
+	// its new key, which reads at once where it is new (moveViewers). Nil is a kind whose views
+	// keep the viewer they were made with.
+	reresolve func(mark listMark) bool
 }
 
-// listViewAnswer is one read of a list view: body, the view's body, and source, what the read read
-// (listSourceListener, listSourceBroker or listSourceDatabase), which the hub counts; empty for a
-// read that took its rows from a source that counts its own reads (listHub.countRead).
+// listViewAnswer is one read of a list view: body, the view's body; source, what the read read
+// (listSourceListener, listSourceBroker or listSourceDatabase), which the hub counts, empty for a
+// read that took its rows from a source that counts its own reads (listHub.countRead); and state,
+// what the kind keeps of the read for its marks (listView.state), nil for a kind that keeps none.
 type listViewAnswer struct {
 	body   any
 	source string
+	state  any
 }
 
 // listViewKey is what one list view is held under: its kind, its scope as the kind reads it from
@@ -144,8 +152,10 @@ type listView struct {
 	// yet; dropped is set once the view's last subscription has ended.
 	stop    func()
 	dropped bool
-	// body is the last read's answer, nil until the first.
-	body *deliveryLiveEncoded
+	// body is the last read's answer, nil until the first, and state what the kind kept of that
+	// read (listViewAnswer.state), which its marks read under the hub's lock.
+	body  *deliveryLiveEncoded
+	state any
 	// marked is set when something can have moved the view's rows since its last read began, at
 	// firstMark, and lastMark is the latest of those marks; immediate is set for the view's first
 	// read, which no quiet delays. reading is set while a read of it runs, which began at
@@ -157,14 +167,16 @@ type listView struct {
 	notBefore           time.Time
 }
 
-// listSub is one page's subscription to a list view. seq counts the frames it was sent: 1 at its
-// snapshot, a resume's seq plus 1 at the delta that answers the resume, and 1 more at each later
-// frame. revs is what the page holds; answered is set once it has had its first answer, which is
-// a snapshot unless it resumed, and the delta against the revisions it resumed with if it did,
-// sent even when nothing differs.
+// listSub is one page's subscription to a list view. actor is the caller its socket's upgrade
+// resolved, whose viewer the hub resolves again on an access change (moveViewers). seq counts the
+// frames it was sent: 1 at its snapshot, a resume's seq plus 1 at the delta that answers the
+// resume, and 1 more at each later frame. revs is what the page holds; answered is set once it
+// has had its first answer, which is a snapshot unless it resumed, and the delta against the
+// revisions it resumed with if it did, sent even when nothing differs.
 type listSub struct {
 	id       string
 	conn     deliveryLiveConn
+	actor    model.Actor
 	view     *listView
 	revs     DeliveryLiveRevs
 	seq      int64
@@ -174,11 +186,15 @@ type listSub struct {
 
 // listHubNote is one thing the hub did, for a test's observe.
 type listHubNote struct {
-	what string // "read begin", "read end", "pool full", "wait", "marks taken", "marks closed"
+	what string // "read begin", "read end", "pool full", "wait", "marks taken", "marks closed", "mark"
 	view listViewKey
 	// at is the moment a "wait" note's worker armed its timer for, zero when it armed none
 	// because no view is due.
 	at time.Time
+	// event is the event a "mark" note's mark carried, once every view it marked is marked
+	// (marked) and every subscription it moved to a view of its new viewer is moved (moved).
+	event         int64
+	marked, moved int
 }
 
 // listHub keeps every open list view current: the views of a process's sockets, and the
@@ -212,6 +228,10 @@ type listHub struct {
 	// mark intake runs (intakeMarks), and stopMarks ends it.
 	marking   int
 	stopMarks context.CancelFunc
+	// resolved counts the marks for which the hub resolved its views' viewers again
+	// (moveViewers): a Subscribe whose own resolution a pass began after does not see its view
+	// moved, so it resolves again.
+	resolved int
 }
 
 // newListHub is the list hub of s's sockets, on clock, serving kinds. Nothing runs until the first
@@ -243,7 +263,8 @@ func (h *listHub) serves(kind string) bool {
 // a resume it cannot read is answered a snapshot with seq 1, so the page reads that view again
 // and every other view of its socket goes on. A view with an answer and nothing marked answers at
 // once; any other answers with its next read, at once for a view just made. ctx is the socket's,
-// which the read of what actor may see runs on (listViewer).
+// which the read of what actor may see runs on (listViewer). A resolution that an access change's
+// pass of the views (moveViewers) began after, which that pass could not move, is made again.
 func (h *listHub) Subscribe(ctx context.Context, conn deliveryLiveConn, actor model.Actor, frame LiveSubscribe) bool {
 	kind := h.kinds[frame.View.Kind]
 	if unread := unreadListMembers(frame.View, kind.members); len(unread) > 0 {
@@ -261,18 +282,28 @@ func (h *listHub) Subscribe(ctx context.Context, conn deliveryLiveConn, actor mo
 		}
 	}
 	resume := readListResume(frame.Resume)
-	viewer, err := h.server.listViewer(ctx, actor)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("dispatch: list view could not resolve what its reader may see", "kind", frame.View.Kind, "error", err)
-		}
-		conn.Send(liveRefusal(frame.Sub, apicode.InternalError.V1Name(), "the subscription could not start: what its reader may see could not be read"))
-		return false
-	}
-	key := listViewKey{kind: frame.View.Kind, scope: scope, reader: listReader(actor), viewer: listViewerFingerprint(viewer)}
-
-	now := h.clock.Now()
 	h.mu.Lock()
+	resolved := h.resolved
+	h.mu.Unlock()
+	var viewer model.Viewer
+	for {
+		var err error
+		if viewer, err = h.server.listViewer(ctx, actor); err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("dispatch: list view could not resolve what its reader may see", "kind", frame.View.Kind, "error", err)
+			}
+			conn.Send(liveRefusal(frame.Sub, apicode.InternalError.V1Name(), "the subscription could not start: what its reader may see could not be read"))
+			return false
+		}
+		h.mu.Lock()
+		if h.resolved == resolved {
+			break
+		}
+		resolved = h.resolved
+		h.mu.Unlock()
+	}
+	// The hub's lock is held from here.
+	key := listViewKey{kind: frame.View.Kind, scope: scope, reader: listReader(actor), viewer: listViewerFingerprint(viewer)}
 	if h.closed || h.lifetime.Err() != nil {
 		h.mu.Unlock()
 		return false
@@ -296,18 +327,9 @@ func (h *listHub) Subscribe(ctx context.Context, conn deliveryLiveConn, actor mo
 	view := h.views[key]
 	made := view == nil
 	if made {
-		viewCtx, cancel := context.WithCancel(h.lifetime)
-		view = &listView{
-			key: key, kind: key.kind, scope: scope, reader: key.reader, actor: actor, viewer: viewer, view: frame.View,
-			ctx: viewCtx, cancel: cancel, subs: map[*listSub]struct{}{},
-			marked: true, immediate: true, firstMark: now, lastMark: now,
-		}
-		h.views[key] = view
-		if kind.marks != nil {
-			h.takeMarksLocked()
-		}
+		view = h.makeViewLocked(key, scope, actor, viewer, frame.View, h.clock.Now())
 	}
-	sub := &listSub{id: frame.Sub, conn: conn, view: view}
+	sub := &listSub{id: frame.Sub, conn: conn, actor: actor, view: view}
 	if resume != nil {
 		sub.seq, sub.revs, sub.resumed = resume.seq, resume.revs, true
 	}
@@ -325,6 +347,24 @@ func (h *listHub) Subscribe(ctx context.Context, conn deliveryLiveConn, actor mo
 		h.startSource(kind, view)
 	}
 	return true
+}
+
+// makeViewLocked makes the view of key, with the hub's lock held, for actor, whose viewer is
+// viewer, as liveView names it, and holds it under key: marked at now for its first read, which
+// no quiet delays. Its caller signals the worker and starts the kind's source (startSource) once
+// it has let go of the lock.
+func (h *listHub) makeViewLocked(key listViewKey, scope string, actor model.Actor, viewer model.Viewer, liveView LiveView, now time.Time) *listView {
+	viewCtx, cancel := context.WithCancel(h.lifetime)
+	view := &listView{
+		key: key, kind: key.kind, scope: scope, reader: key.reader, actor: actor, viewer: viewer, view: liveView,
+		ctx: viewCtx, cancel: cancel, subs: map[*listSub]struct{}{},
+		marked: true, immediate: true, firstMark: now, lastMark: now,
+	}
+	h.views[key] = view
+	if h.kinds[key.kind].marks != nil {
+		h.takeMarksLocked()
+	}
+	return view
 }
 
 // startSource starts kind's source for view, which the hub has just made, outside the hub's lock,
@@ -372,9 +412,7 @@ func (h *listHub) Close(conn deliveryLiveConn) {
 }
 
 // dropLocked drops conn's sub id, conn once it holds none, and the view the sub leaves without a
-// subscription: its context ends, which ends a read of it under way, whose answer is then sent
-// nowhere, and what stops its source is appended to stops, for the caller to call once it has let
-// go of the lock.
+// subscription (releaseViewLocked), whose stop is appended to stops.
 func (h *listHub) dropLocked(conn deliveryLiveConn, id string, stops []func()) []func() {
 	subs := h.conns[conn]
 	sub := subs[id]
@@ -385,8 +423,14 @@ func (h *listHub) dropLocked(conn deliveryLiveConn, id string, stops []func()) [
 	if len(subs) == 0 {
 		delete(h.conns, conn)
 	}
-	view := sub.view
-	delete(view.subs, sub)
+	delete(sub.view.subs, sub)
+	return h.releaseViewLocked(sub.view, stops)
+}
+
+// releaseViewLocked drops view once it holds no subscription: its context ends, which ends a read
+// of it under way, whose answer is then sent nowhere, and what stops its source is appended to
+// stops, for the caller to call once it has let go of the lock.
+func (h *listHub) releaseViewLocked(view *listView, stops []func()) []func() {
 	if len(view.subs) > 0 {
 		return stops
 	}

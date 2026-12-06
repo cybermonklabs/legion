@@ -164,10 +164,10 @@ type relayedEvent struct {
 // Project are empty where the event names none; Project is the project the event belongs to, as
 // the event log reads it (eventSelect: the event's own, else its issue's, else its document's).
 // Ask is the ask the event names: an ask event's own id (payload `id`), else the payload's
-// `ask_id`. Changed is the payload's `changed` as JSON, nil where it has none; Login and
-// PayloadProject are the payload's `login` and `project` as text. Each payload field reads as
-// Postgres' ->> reads it, so a mark the read ahead read and one the ordered feed built from the
-// event are the same mark.
+// `ask_id`, which a follower's ask event, whose payload holds no `id`, names it by too. Changed is
+// the payload's `changed` as JSON, nil where it has none; Login and PayloadProject are the
+// payload's `login` and `project` as text. Each payload field reads as Postgres' ->> reads it, so
+// a mark the read ahead read and one the ordered feed built from the event are the same mark.
 type listMark struct {
 	ID                 int64
 	Type               string
@@ -824,7 +824,7 @@ func (s *server) readMarksAhead(ctx context.Context, mark int64, gaps []int64, c
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select e.id, e.type, coalesce(e.actor->>'kind', ''), coalesce(e.actor->>'id', ''), e.seq,
 			coalesce(e.issue_key, ''), coalesce(e.artifact_id::text, ''), coalesce(e.project_key, i.project_key, ar.project_key, ''),
-			coalesce(case when e.type like 'ask.%' then e.payload->>'id' else e.payload->>'ask_id' end, ''),
+			coalesce(case when e.type like 'ask.%' then nullif(e.payload->>'id', '') end, e.payload->>'ask_id', ''),
 			e.payload->'changed', coalesce(e.payload->>'login', ''), coalesce(e.payload->>'project', '')
 		from (
 			(select id from events where id > $1 order by id limit $2)
@@ -886,7 +886,8 @@ func markOf(event model.Event) listMark {
 	}
 	if strings.HasPrefix(event.Type, "ask.") {
 		mark.Ask = jsonText(payload.ID)
-	} else {
+	}
+	if mark.Ask == "" {
 		mark.Ask = jsonText(payload.AskID)
 	}
 	mark.Changed = payload.Changed

@@ -9359,6 +9359,57 @@
         "x-auth": "any"
       }
     },
+    "/api/v1/live/_test/access": {
+      "post": {
+        "description": "Test hook: run one write of who may see what on this process, as the caller, in one transaction with its event: {op, project, visibility, kind, principal, session, group, members}, op one of visibility, add, remove, session_project, session_projects_filled, group_put and group_delete; it writes only where the store differs from what the op asks, answering written false and appending nothing where it does not; not fanned out.",
+        "operationId": "postApiV1LiveTestAccess",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccessHookInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessHookAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v1/live/_test/disconnect": {
       "post": {
         "description": "Test hook: close every open live socket on every process with 1012, as a restart does.",
@@ -15777,6 +15828,52 @@
           "accepted_at",
           "accepted_as",
           "body"
+        ],
+        "type": "object"
+      },
+      "AccessHookAnswer": {
+        "properties": {
+          "written": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "written"
+        ],
+        "type": "object"
+      },
+      "AccessHookInput": {
+        "properties": {
+          "group": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "op": {
+            "type": "string"
+          },
+          "principal": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "visibility": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "op"
         ],
         "type": "object"
       },

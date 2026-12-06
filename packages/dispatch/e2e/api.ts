@@ -1460,6 +1460,23 @@ export function releaseEventWrites(options: ApiOptions = {}) {
 }
 
 /**
+ * `POST /api/v1/live/_test/access`: runs one write of who may see what, as the calling person, on
+ * the process that serves the call: `op` is `visibility` (a project's `visibility`), `add` and
+ * `remove` (a `kind` `person` or `group` `principal` on a project's access list),
+ * `session_project` (places `session` in `project`), `session_projects_filled`, `group_put` (a
+ * `group` with its `members`) or `group_delete`. It writes only where the store differs from what
+ * the op asks and answers `{written}`, so the proxy's copy of the call to the second process
+ * appends no second event. Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see
+ * run-server.sh), called as a person: its body takes no `actor`.
+ */
+export function accessHook(
+  change: Body<"/api/v1/live/_test/access", "post">,
+  options: ApiOptions = {}
+) {
+  return post("/api/v1/live/_test/access", { body: change }, options);
+}
+
+/**
  * Closes every live document on the server and waits for the settlements in flight, leaving it
  * able to load documents again. Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see
  * run-server.sh) that resetDatabase uses so its TRUNCATE cannot cross lock order with a
