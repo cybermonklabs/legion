@@ -19,5 +19,9 @@ go_test(
         "printed_test.go",
     ],
     embed = [":googleidentity"],
-    deps = ["//packages/envoy/internal/testport"],
+    deps = [
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+    ],
 )

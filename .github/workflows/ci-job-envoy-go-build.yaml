@@ -88,10 +88,18 @@ jobs:
         //.github/ci/jobs:envoy-go-build_steps
       BAZEL_UNIT_2: envoy-go-build/vet-darwin
       BAZEL_TARGETS_2: //packages/envoy:go_vet_darwin
+      # The build step's unit: the services, and the four envoy packages whose listener calls
+      # listenerwire's clients test type-checks with go list -deps -export. Bazel writes its own
+      # outputs, not the host Go build cache that go list reads, so this build checks that they
+      # compile, and the test compiles the export data that cache lacks itself.
       BAZEL_UNIT_3: envoy-go-build/services
       BAZEL_TARGETS_3: >-
         //packages/envoy/cmd/dispatch:dispatch
         //packages/envoy/cmd/listener:listener
+        //packages/envoy/internal/cipher/wake:wake
+        //packages/envoy/internal/dispatch/envoy:envoy
+        //packages/envoy/internal/testnats/cmd/refillrig:refillrig
+        //packages/envoy/loadtest/listenerclient:listenerclient
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

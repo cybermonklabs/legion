@@ -7,8 +7,8 @@ Every open pull request then crosses the move with one local command, `legion-ca
 The carry applies every map the target added since the branch's merge base B to B and to the branch head H, and merges the target U with T(H) over T(B) in one `git merge-tree`.
 The branch's own edits, new files under a moved directory and new callers of a moved package included, end up at the new paths, and nothing the move did conflicts.
 
-This build handles `file_rename` and `file_split`.
-`go_decl_extract` is refused as an `unsupported-kind` until its transform lands.
+This build handles `file_rename`, `file_split` and `go_decl_extract`.
+A build older than a kind's transform refuses that kind's maps as an `unsupported-kind` ("Build `legion-carry`", below).
 
 ## Build `legion-carry`
 
@@ -32,6 +32,7 @@ Call the built binary by its path, `"$bin"`.
 Remove the temporary directory when the merge attempt finishes or you stop.
 
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
+A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data to resolve a possible `unresolved-member` refusal.
 It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
 In a Git checkout, the carry writes and commits with your Git configuration, including signing, hooks and filters.
 In a jj workspace, it uses the name and email from jj for the merge commit. It does not run Git commit hooks or use jj's signing configuration.
@@ -139,6 +140,40 @@ If a later map changes the entry at that path, the earlier split's rules no long
 A comment line is a line whose first byte is `#`.
 Declare no rule for entries whose `#` lines are not comments, such as Markdown headings.
 The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it settles, and leaves every other conflict for you.
+
+### A `go_decl_extract` map
+
+```json
+{
+  "id": "20261201153000-dispatch-anchors",
+  "kind": "go_decl_extract",
+  "sources": ["packages/envoy/internal/dispatch/model", "packages/envoy/internal/dispatch/model/anchor_test.go"],
+  "destinations": ["packages/envoy/dispatch/wire/anchors/anchor.go", "packages/envoy/dispatch/wire/anchors/anchor_test.go"],
+  "source_package": "github.com/sjawhar/envoy/internal/dispatch/model",
+  "dest_package": "github.com/sjawhar/envoy/dispatch/wire/anchors",
+  "types": ["Anchor", "AnchorInput"],
+  "funcs": ["DecodeAnchor"],
+  "aliases": true,
+  "reads": ["packages/envoy/internal/dispatch/model"],
+  "writes": ["packages/envoy/internal/dispatch/model", "packages/envoy/dispatch/wire/anchors"]
+}
+```
+
+- The first source is the source package's directory.
+  The first destination is the Go file that receives the moved declarations; its directory is the destination package, which the move makes where it does not exist yet.
+
+- Each further source is a `_test.go` file of the source directory that moves whole, to the destination at the same index, with its package clause renamed.
+
+- `source_package` and `dest_package` are the two import paths, and must be the ones the tree's `go.mod` gives the two directories.
+
+- `types`, `funcs` and `consts` name the top-level declarations that move.
+  The destination includes their doc comments and uses the standard Go formatter.
+  A method a production file declares on a moved type moves with it, a branch's new one included; a `var` never moves, since an alias cannot keep its identity.
+
+- With `aliases: true` the source package keeps a `//go:fix inline` alias, constant or forwarding function for each exported name that moved, so its callers build unchanged.
+  With `aliases: false` every reference to a moved name, in the source package and in every Go file importing it, is rewritten to the destination package.
+
+- A tree whose source package holds none of the names, or only the forwarders a move left, is returned as it is: the move is made, or the tree predates the names.
 
 ## Make a move
 
@@ -270,7 +305,30 @@ Each refusal prints `legion-carry: REFUSED [<kind>]: <subject>: <reason>`, then 
 A `--base` run also prints the base's commits the target does not hold, which it treats as already in the target.
 Checkout discovery and Git-store command errors quote paths, arguments and command output with ASCII escapes, for example `caf\u00e9`.
 The commands in `Next:` keep the original path characters so that you can paste them into your shell.
+A refusal while transforming B says it is about the merge base and gives `legion-carry -C <root> [--base <B>] <P> && legion-carry -C <root> [<target>]` with the run's own checkout, `--base` and target, where P is the parent of the commit that added the map; carrying to P first moves the merge base past it.
+When P itself cannot take the map, no tree the map applies to exists, and the refusal says to merge the target by hand.
+A refusal of the map itself (`unsupported-kind`, a `go_decl_extract`'s `invalid-map`, a file split's `bad-move-map`) is printed as it is, since no tree takes that map.
 A file split adds `splitter-failed`, `malformed-split`, `split-outside-writes` and `bad-move-map` ("A file split", above).
+A `go_decl_extract` parses the tree, discovers moved declarations, analyzes the move, then generates edits.
+Each stage lists every offending line it finds before the next stage; the carry transforms B before it transforms H.
+It refuses the breakages it models; a rarer one, such as an anonymous struct type with unexported fields inside a moved declaration, shows as a `go build` or `go vet` error in the carried tree, so build and vet after carrying across a Go move.
+Common refusals include:
+
+- A moved declaration uses one the map leaves (`unmoved-dependency`).
+
+- The old package uses a private member of a moved type (`private-method`).
+  An unresolved selector whose name matches such a member also stops the carry (`unresolved-member`).
+
+- The old package constructs a moved struct with positional values (`unkeyed-literal`).
+
+- A test adds a method to a moved type but remains in the old package (`test-method`).
+  A test calls a test-only declaration that ends up in a different package (`moved-test-dependency`).
+
+- A declaration shares a `type` or `const` block with a name the map leaves (`grouped-declaration`).
+
+- A moved declaration is in a file with a build constraint (`build-constrained`) or uses cgo (`cgo`).
+
+- The destination already holds other content or a moved name (`occupied-destination`).
 
 Under jj the carry makes its commits with `git commit-tree` and shows them to jj through refs under `refs/heads/legion-carry/`, which it removes again (as jj bookmarks, then `jj git export`) on every way out.
 It never deletes such a ref with git and then imports: jj would abandon every commit only that ref reached.

@@ -1662,6 +1662,89 @@ job's record, and says so in their rows. The repository variable `QUALITY_REPORT
 Secrets and variables, Actions, Variables) turns the build and the report off at once, without a
 commit; deleting the variable turns them on again.
 
+## Dispatch reaches Envoy through public packages
+
+The lint job's step "Dispatch reaches Envoy through public packages" runs golangci-lint from
+packages/envoy over `./internal/dispatch/...` and `./cmd/dispatch/...`, Dispatch's server (the
+second pattern does not reach cmd/dispatch-seed), with the configuration
+`packages/envoy/.golangci-boundaries.yml`. Its depguard rule refuses an import of a package under
+packages/envoy/internal that is neither Dispatch's own nor on the file's allow list, and its
+forbidigo rule a use of the bus client's raw NATS handles: the methods `JS` and `Connection` and
+the field `Conn` of bus.Client, which return the connection or the JetStream context, and its
+methods `AddReconnectHook` and `ConfirmMarkedBy`, which hand the connection to the callback they
+take. Neither reads a test file. The step has no `continue-on-error`, so a new such import or use
+fails the lint job, and with it ci-ok, on the pull request and in the merge group: Dispatch
+reaches Envoy only through its public packages. A file that has such an import or handle is
+excluded there by its path and by a `text:` that names only the packages it imports or the
+handles it uses, one rule per linter, with a comment naming the issue that removes them: a new
+denied import or a new raw handle in that file still fails the step. The pull request that
+removes one of them takes it out of that text, and deletes the exclusion with the last one. The
+root .golangci.yml stays the quality report's, which blocks nothing
+(.github/ci-notes/ci.md#the-quality-report-in-the-lint-job), so the boundary changes none of the
+report's counts.
+
+Each rule names its own files in the configuration, not through the step's package patterns
+alone: a later change can widen those patterns to more of Dispatch's packages and add rules of
+its own, and a rule must keep to its files whatever the step loads. depguard's rule has a
+`files` list: the files under internal/dispatch and cmd/dispatch, less `$test`. forbidigo has no
+list of files, so two exclusion rules, each matching that rule's own message, set its files: one
+drops its findings outside internal/dispatch/ and cmd/dispatch/ (`path-except`), the other those
+in a `_test.go` file (`path`). Another forbidigo rule, with a message of its own, keeps its own
+files. The configuration sets `run.tests` to false, which keeps the step from loading and
+type-checking the test files while no rule reads them; a rule set that reads test files turns it
+on, and these two rules leave the test files out by their own file lists either way. While the
+step reads only Dispatch's server, the `path-except` rule matches no finding, and while
+`run.tests` is false neither does the `path` rule, so golangci-lint warns that each is unused;
+those warnings name no stale exclusion.
+
+It is a step of the lint job, not a job of its own. A lint check runs on every pull request and in
+every merge group whatever its job's time
+(.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and the lint
+job already runs on both with Go set up, so the step adds no job, no runner allocation and no queue
+wait, and repeats no checkout or setup.
+
+It runs under the notices step's condition: when the changes job's `go_notices` output is true,
+which the first job answers from the targets of lint's go-notices unit (below), or when `changes`
+did not succeed. A change with no Go file cannot add an import. It runs after the go-notices
+restore, since its go commands write the module cache that restore names
+(.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names),
+and so reads the modules that entry holds, those the release builds of this same module use among
+them, rather than downloading them. The entry holds no golangci-lint: ci-caches.yaml's notices job,
+which fills it, neither installs nor runs golangci-lint, so each run builds it.
+
+The step reads golangci-lint's version from `tools/quality/internal/tools/golangci.go#GolangciVersion`,
+the pin the quality report installs, so the repository keeps one pin, and fails with an `::error`
+on that file when it finds no such line. `go install` of a package at a version builds it with the
+Go setup-go installed, in module mode outside the workspace, so it reads no file of this
+repository. It installs into `$RUNNER_TEMP/quality-cache/golangci-lint-<version>`, the directory
+the quality report later in the same job runs that version from, under its cache
+(`tools/quality/internal/run/env.go#DefaultCache`), and the report installs it only where no
+binary is there (`tools/quality/internal/tools/golangci.go#golangciInstall`), so a pull-request
+run builds golangci-lint once.
+
+Its reads are a target of their own, `//.github/ci/jobs:lint_boundary_steps`, one of the three
+targets of lint's go-notices unit (`.github/workflows/ci-job-lint.yaml#BAZEL_TARGETS`), so the
+first job answers `go_notices` true when Bazel reaches it. It holds two aggregates of each of
+packages/envoy/internal/dispatch and packages/envoy/cmd/dispatch, which `bazel/tree-aggregates.sh`
+writes and holds to the packages under each directory, so a package added there fails the
+tree-aggregates-complete case of `.github/scripts/ci-bazel-jobs.test.sh` until the script writes
+it in. The `tree` aggregates (`//packages/envoy/internal/dispatch:tree`,
+`//packages/envoy/cmd/dispatch:tree`) hold every file under the two directories, the files where a
+denied import or a raw NATS handle would be written, tests and test data among them. The `go_tree`
+aggregates (`//packages/envoy/internal/dispatch:go_tree`, `//packages/envoy/cmd/dispatch:go_tree`)
+are go_srcs over every Go package under them, so they hold the sources of every package of this
+repository those packages import, which golangci-lint loads to type-check them. The target also
+holds the workspace and module files the host go reads (`//:go_work`), the configuration and the
+pin file. A change to any of those selects the step, a change to a test file under the two
+directories too, though `run.tests` false keeps the step from reading tests. The cost of the
+shared output: such a change also runs the notices step and the release-path check, as a change to
+their targets runs the boundary step. The step-transitive-reads case of
+`.github/scripts/ci-bazel-jobs.test.sh` holds every file git tracks under the two directories, a
+source of a package the server imports and no release command of the notices step does
+(internal/pgmigrate), one of a package that among the step's packages only the test helpers under
+internal/dispatch import (internal/testpg/testdb), the configuration, the pin file and go.work to
+the target.
+
 ## Why every Biome step prints every warning and error
 
 Every step that runs Biome over a tree links here, and each but lint's whole-tree check carries
@@ -2196,7 +2279,7 @@ the merge queue's full lane holds these rows already, and a pull request that se
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane), whose `chromium` project
 holds every one of them.
 
-Budget. The shard job's 40 minutes hold both lanes: the full lane's browser step carries 18, and
+Budget. The shard job's 56 minutes hold both lanes: the full lane's browser step carries 34, and
 the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
 over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
 (.github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step has the sum).
@@ -2225,6 +2308,14 @@ Postgres service: nothing here opens a database. It restores go-envoy rather tha
 go-envoy-test, the family of the slow half (the test binary of every package of the envoy
 module) and of dispatch-browser.yaml's Go-building jobs. It also runs the guard that no CI file
 of this repository compares the spec files with the approved spec.
+
+The build step, "Build envoy services" (unit `envoy-go-build/services`), builds the services,
+cmd/dispatch and cmd/listener, and the four envoy packages whose listener calls listenerwire's
+clients test type-checks: internal/cipher/wake, internal/dispatch/envoy, loadtest/listenerclient
+and internal/testnats/cmd/refillrig.
+The test reads their export data with the host `go list -deps -export`, and Bazel's build writes
+none into the host Go build cache, so the test compiles what the restored go-envoy cache lacks
+itself.
 
 Two of the job's Bazel targets hold pmdoc's generator:
 `//packages/envoy/internal/dispatch/pmdoc/gen:check` runs gen.ts --check over the fixtures it
@@ -2306,8 +2397,9 @@ each unit's reached targets across its legs:
   `packages/envoy/scripts/database-skips.sh --report` over the combined test2json events;
 - `envoy-go`'s other runner shapes beside the legs: `envoy-go-alone`, the rows that a load on the
   runner can fail; `envoy-go-race-impossible`, the plain runs the race build cannot make (the bus's
-  allocation count, the API's two counts of the work of the walks of the list of terms and its
-  1 MB bound on the read route's judgment, and the documents package's memory bounds, render
+  allocation count, the API's two counts of the work of the walks of the list of terms, its
+  1 MB bound on the read route's judgment and its three tests of the fill of priority_members'
+  fields, and the documents package's memory bounds, render
   storms, upload past the decode cap and settlement past ygo's default queue, and the four
   `pg_stat_statements` priorities tests over its corpus of production's counts on a second
   Postgres started on port 5433);
@@ -2469,7 +2561,12 @@ tests of their code stay in the race build. Those are out of the race build alto
 list of terms read raceEnabled too: the race build walks each of their sizes and holds what each
 walk found, and the API's target in the step (`api_norace_test`) counts each walk's statements in a
 build of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the
-service's Postgres, and runs the 1 MB bound. The API's second target in the step
+service's Postgres, and runs the 1 MB bound. On the same Postgres it runs the API's three tests
+of the fill of the fields priority_members stores (`//go:build !race`): the priorities read keeps
+its answer while the fill runs, and answers as the walk over a row of an issue gone before it, on
+the corpus of production's counts its binary builds (priority_read_fields_fill_test.go), and the
+cost of an append beside the fill, which skips unless DISPATCH_APPEND_COST is 1
+(priority_members_append_cost_test.go). The API's second target in the step
 (`api_pg_stat_test`) runs the four on the Postgres the job's step "Start a Postgres that preloads
 pg_stat_statements" starts (DISPATCH_PG_STAT_DATABASE_URL, which the target's env names as its
 server's variable, storetest's DatabaseURLFromEnv): the bound's test reads each statement's

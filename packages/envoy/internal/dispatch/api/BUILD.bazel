@@ -162,6 +162,7 @@ go_library(
         "project_scope.go",
         "projects.go",
         "put_unchanged_v2.go",
+        "question_map_etag.go",
         "read_classes.go",
         "reference_targets.go",
         "references.go",
@@ -726,7 +727,6 @@ go_library(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/routing",
-        "//packages/envoy/listenerwire",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -780,6 +780,7 @@ go_test(
         "agent_tokens_p0_test.go",
         "agent_tokens_test.go",
         "agents_known_test.go",
+        "agents_list_golden_test.go",
         "agents_test.go",
         "anchor_blocks_test.go",
         "anchor_mark_flush_test.go",
@@ -845,6 +846,7 @@ go_test(
         "ask_blocks_test.go",
         "ask_decline_test.go",
         "ask_edit_test.go",
+        "ask_event_scope_test.go",
         "ask_events_test.go",
         "ask_followers_test.go",
         "ask_node_reads_test.go",
@@ -901,6 +903,8 @@ go_test(
         "closed_settlement_reopen_approval_test.go",
         "closed_settlement_reopen_left_block_test.go",
         "closed_settlement_test.go",
+        "collaborators_parity_cases_test.go",
+        "collaborators_parity_test.go",
         "comment_address_bound_test.go",
         "comment_answers_test.go",
         "comment_body_mentions_test.go",
@@ -1214,17 +1218,20 @@ go_test(
         "priority_history_test.go",
         "priority_id_fixture_test.go",
         "priority_id_length_test.go",
+        "priority_in_flight_index_test.go",
         "priority_list_bound_test.go",
         "priority_list_corpus_test.go",
         "priority_list_equality_test.go",
         "priority_list_harness_test.go",
         "priority_list_plan_stable_test.go",
+        "priority_members_append_cost_test.go",
         "priority_members_fill_test.go",
         "priority_newest_event_test.go",
         "priority_node_test.go",
         "priority_plans_test.go",
         "priority_read_bound_test.go",
         "priority_read_corpus_test.go",
+        "priority_read_fields_fill_test.go",
         "priority_read_harness_test.go",
         "priority_read_merge_base_test.go",
         "priority_read_plan_stable_test.go",
@@ -1249,6 +1256,7 @@ go_test(
         "query_plan_test.go",
         "question_map_bench_test.go",
         "question_map_cache_test.go",
+        "question_map_conditional_test.go",
         "question_map_cost_test.go",
         "question_reference_create_test.go",
         "queued_delivery_store_test.go",
@@ -1485,6 +1493,7 @@ go_test(
         "upload_refusal_order_test.go",
         "upload_version_bench_test.go",
         "user_agent_pin_test.go",
+        "v1_ask_bytes_test.go",
         "v1_if_none_match_test.go",
         "v1_successor_test.go",
         "v2_acceptance_test.go",
@@ -1571,6 +1580,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/routes:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/envoy/internal/dispatch/textversions:rules.go",  # keep
     ],
     embed = [":api"],
     embedsrcs = [
@@ -1797,11 +1807,15 @@ go_test_part(
     services = [],
 )
 
-# The two tests of the work of the walks of the list of terms, which read raceEnabled: the plain
-# build counts each walk's statements in a counted test binary it builds with the host go in the
-# checkout (spec_form_terms_counted_test.go); and the read route's 1 MB bound, a ratio of the
-# judging thread's CPU time and of the process's heap allocation (spec_form_bound_plain_test.go,
-# //go:build !race): at full size, for envoy-go's race-impossible unit.
+# The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
+# service's Postgres. Only two of them read raceEnabled, the two tests of the work of the walks of
+# the list of terms: the plain build counts each walk's statements in a counted test binary it
+# builds with the host go in the checkout (spec_form_terms_counted_test.go). The other four are in
+# //go:build !race files: the read route's 1 MB bound, a ratio of the judging thread's CPU time and
+# of the process's heap allocation (spec_form_bound_plain_test.go); the two tests of the priorities
+# read across the fill of the fields priority_members stores (priority_read_fields_fill_test.go);
+# and the test of what that fill costs an append (priority_members_append_cost_test.go, which skips
+# unless DISPATCH_APPEND_COST is 1).
 # keep
 go_test_part(
     name = "api_norace_test",
@@ -1809,7 +1823,10 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
+            "TestAnAppendWaitsAtMostOneFillBatchWithThePairStored",
             "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
+            "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
+            "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
             "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
         ]),

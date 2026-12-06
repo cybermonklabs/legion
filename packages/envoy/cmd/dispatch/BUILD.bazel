@@ -422,3 +422,28 @@ go_srcs(
         "//packages/envoy/cmd/dev-oidc-issuer",
     ],
 )
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The sources of every Go package under this directory and of every package of this repository
+# they import, for the steps that type-check the directory's packages: bazel/tree-aggregates.sh
+# writes the list, and the tree-aggregates-complete case of .github/scripts/ci-bazel-jobs.test.sh
+# holds it to the go_library targets under this directory.
+# keep
+go_srcs(
+    name = "go_tree",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":dispatch",
+    ],
+)

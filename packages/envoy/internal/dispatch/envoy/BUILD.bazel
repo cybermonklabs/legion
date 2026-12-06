@@ -27,6 +27,7 @@ go_test(
         "call_deadline_test.go",
         "client_role_not_kept_test.go",
         "client_test.go",
+        "client_transport_test.go",
         "google_identity_test.go",
     ],
     embed = [":envoy"],

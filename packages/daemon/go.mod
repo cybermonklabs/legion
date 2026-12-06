@@ -27,6 +27,7 @@ require (
 	golang.org/x/term v0.47.0
 	golang.org/x/tools v0.52.1-0.20261106145633-d407941a339a
 	google.golang.org/api v0.312.0
+	gopkg.in/evanphx/json-patch.v4 v4.13.0
 	gopkg.in/yaml.v3 v3.0.1
 	k8s.io/api v0.37.0
 	k8s.io/apimachinery v0.37.0
@@ -237,7 +238,6 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c // indirect
 	google.golang.org/grpc v1.85.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
-	gopkg.in/evanphx/json-patch.v4 v4.13.0 // indirect
 	gopkg.in/inf.v0 v0.9.1 // indirect
 	gopkg.in/ini.v1 v1.67.0 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
@@ -251,8 +251,10 @@ require (
 
 replace github.com/sjawhar/envoy => ../envoy
 
-// github.com/reearth/ygo at packages/envoy/go.mod's fork, for a build of this module with no workspace.
-// The fork's version moves with packages/envoy/go.mod's line, whose comment says why.
+// A replace acts only in a main module: the root go.work applies packages/envoy/go.mod's to the
+// daemon, but a build of the daemon module on its own (GOWORK=off) reads only this one. Keep it
+// equal to envoy's: the root go.work refuses conflicting replacements of ygo, and overriding in
+// go.work would leave this line stale under GOWORK=off.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.7
 
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for a build

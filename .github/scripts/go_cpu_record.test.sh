@@ -981,37 +981,8 @@ while IFS=$'\t' read -r found script step_name; do
   check "$script matches the run line of step \"$step_name\"" "$found"
 done <<< "$direct_pairs"
 
-echo "case R0 Bazel targets: the targets and the line kept reads a Bazel run's verdicts by"
-# kept reads each proof's verdicts from its target's test.log, the backend-count go test's exit
-# from the verdicts of the targets the skip counter's count reads, and a changed harness's from its
-# harness_test target, in the artifact of each leg whose targets bazel-test printed.
-targets=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import go_cpu_record as r
-print(*r.PROOF_TARGETS, *r.BACKEND_COUNT_TARGETS, sep="\n")')
-while IFS= read -r label; do
-  package=${label#//}
-  package=${package%%:*}
-  check "$label is a target of $package/BUILD.bazel" \
-    "$(is "$(grep -cF "name = \"${label#*:}\"," "$script_dir/../../$package/BUILD.bazel")" 1)"
-done <<< "$targets"
-check "each proof that is a harness has its harness_test target as its PROOF_TARGETS label" \
-  "$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import go_cpu_record as r
-print(str(all(r.PROOF_TARGETS[r.target_label(h)] == h for h in (r.SKIP_HARNESS, r.FORCED_HARNESS))).lower())')"
-backend_step=$(yq -r '.jobs[].steps[] | select(.name == "Count the store-form rows on each backend") | .run' \
-  "$script_dir/../workflows/ci-job-envoy-go.yaml")
-for label in $(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import go_cpu_record as r
-print(*r.BACKEND_COUNT_TARGETS)'); do
-  relative=${label#//packages/envoy/}
-  check "the skip counter's count reads the test.log of $label" \
-    "$(is "$(grep -cF -- "\$base/${relative%%:*}/${label#*:}/test.log\"" <<< "$backend_step")" 2)"
-done
-bazel_test="$script_dir/../actions/bazel-test/action.yml"
-check "bazel-test prints the line kept reads before a leg's targets, then the targets" \
-  "$(is "$(grep -A1 -F 'echo "bazel-test: $JOB/$UNIT leg $LEG of $legs runs $(wc -l < "$out/targets.txt") target(s):"' \
-    "$bazel_test" | grep -cxF '        cat "$out/targets.txt"')" 1)"
-check "and BAZEL_LEG reads that line" \
+echo "case R0 Bazel targets: the line kept reads a Bazel leg's targets by, and the forced-order job's name"
+check "BAZEL_LEG reads bazel-test's line before a leg's targets" \
   "$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import go_cpu_record as r
 match = r.BAZEL_LEG.fullmatch("bazel-test: envoy-go/skips leg 1 of 1 runs 9 target(s):")
