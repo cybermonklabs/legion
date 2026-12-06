@@ -891,8 +891,8 @@ func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, e
 
 // Approval reads GET /api/v1/artifacts/{id} and returns the document's derived approval state,
 // with Dispatch's hash-gate verdict on its latest version where it sends one, the issue carrying
-// it, and what the document is on that issue: its primary flag, its role and its slug, which is
-// how a design-gate step finds the document it binds to. The latest review's `kind` and
+// it, and what the document is on that issue: its primary flag and its role, which is how a
+// design-gate step finds the document it binds to, and its slug. The latest review's `kind` and
 // `carries_version` are read as Dispatch's record holds them (DecodeReviewKind,
 // DecodeCarriesVersion), and a `carries_version` that is no version fails the read, naming the
 // document.

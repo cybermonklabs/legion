@@ -123,7 +123,7 @@ func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *te
 	// Dispatch's carry of the person's approval of version 1 onto version 2, told by its
 	// carries_version; its reason holds the words Dispatch writes on a carry.
 	carried := approvalOf(askPerson, parkedRootView("backlog"))
-	carried.Reason = "Carried forward from the approval of version 1: the answer to the decision block was the whole change"
+	carried.Reason = "Carried forward from the approval of version 1: this version's text is that version's, unchanged."
 	carried.ReviewKind, carried.CarriesVersion, carried.CarryKnown = new("person"), new(1), true
 	planReview := approvalOf(askPerson, parkedRootView("backlog"))
 	planReview.ReviewKind, planReview.CarryKnown = new("plan_review"), true
