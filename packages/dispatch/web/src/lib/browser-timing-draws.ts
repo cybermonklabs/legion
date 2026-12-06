@@ -86,6 +86,12 @@ function twoFrameBound(since: number) {
   };
 }
 
+/** The time left, on the performance clock, until a step that started at `started` reaches
+ *  `PRESS_LIMIT_MS`: none once it has. */
+export function untilBound(started: number): number {
+  return Math.max(0, started + PRESS_LIMIT_MS - performance.now());
+}
+
 export class BrowserDraws {
   #observer: PerformanceObserver | undefined;
   readonly #drawings = new Set<(entry: ElementPaint) => void>();
@@ -163,6 +169,8 @@ export class BrowserDraws {
     };
   }
 
+  /** The watch ends when the step that waits for the draw reaches `PRESS_LIMIT_MS` from its start,
+   *  `started` (`since` unless given). */
   waitForDraw(
     isCurrent: () => boolean,
     since: number,
@@ -170,10 +178,10 @@ export class BrowserDraws {
     selector: string,
     done: (draw: Draw) => void,
     {
+      started = since,
       stopped,
-      timeoutMs = PRESS_LIMIT_MS,
       watchScroll = false,
-    }: { stopped: () => void; timeoutMs?: number; watchScroll?: boolean }
+    }: { started?: number; stopped: () => void; watchScroll?: boolean }
   ): () => void {
     const finish = (): boolean => {
       if (!watch.stop()) return false;
@@ -209,7 +217,7 @@ export class BrowserDraws {
       if (draw !== undefined) output(draw);
     };
     const watch = this.watchFrames(root, drawn, sample, watchScroll);
-    const timeout = setTimeout(finish, timeoutMs);
+    const timeout = setTimeout(finish, untilBound(started));
     return finish;
   }
 
@@ -218,14 +226,21 @@ export class BrowserDraws {
    *  again before Chromium reports it: a mark of the redraw would overstate the first screen
    *  (dispatch://LINUX-2409/comment/68ca89ba-9cf1-4999-8439-5d4a7cef22df).
    *  `allowPendingMarkdown` counts a Markdown body's raw text, shown while its formatting is owed,
-   *  as drawn. */
+   *  as drawn.
+   *  The watch ends `PRESS_LIMIT_MS` after `since`. If no draw was sent by then and the visit is
+   *  still current and shown, it gives `overBound`. A frame bound saved before then still waits
+   *  for its element paint and is sent as the measured draw. */
   waitForFirstScreen(
     isCurrent: (visibility?: DrawVisibility) => boolean,
     since: number,
     root: ParentNode & Node,
     selector: string,
     done: (draw: Draw) => void,
-    { allowPendingMarkdown, stopped }: { allowPendingMarkdown: boolean; stopped: () => void }
+    {
+      allowPendingMarkdown,
+      overBound,
+      stopped,
+    }: { allowPendingMarkdown: boolean; overBound: () => void; stopped: () => void }
   ): () => void {
     let first: { element: Element; identifier: string; eligibleAt: number } | undefined;
     let detachedBy: number | undefined;
@@ -243,6 +258,10 @@ export class BrowserDraws {
     const reportFrameBound = () => {
       if (frameBound !== undefined && isCurrent("allow-hidden")) output(frameBound);
       else finish();
+    };
+    const reachBound = () => {
+      const shown = isCurrent();
+      if (finish() && shown) overBound();
     };
     const onVisibilityChange = () => {
       if (document.hidden) reportFrameBound();
@@ -300,7 +319,7 @@ export class BrowserDraws {
       rememberFirst(firstVisibleTarget(root, selector, allowPendingMarkdown), at);
     };
     const watch = this.watchFrames(root, drawn, sample, false, FIRST_SCREEN_ATTRIBUTES, onMutation);
-    let timeout = setTimeout(finish, PRESS_LIMIT_MS);
+    let timeout = setTimeout(reachBound, untilBound(since));
     document.addEventListener("visibilitychange", onVisibilityChange);
     return finish;
   }

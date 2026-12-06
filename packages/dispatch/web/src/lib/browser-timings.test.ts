@@ -1,4 +1,4 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { RumEvent } from "@datadog/browser-rum-slim";
 import type { AgentStreamFrame } from "@legion/contracts";
 import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
@@ -6,10 +6,14 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 
 import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing";
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
+import { useInboxOpenTiming } from "../features/inbox/inbox-open-timing";
 import { buildIssuePath } from "../features/refs/page-routes";
 import type * as BrowserTimings from "./browser-timings";
 import {
@@ -18,6 +22,7 @@ import {
   recordSendPress,
   registerNamedWrite,
   startBrowserVisit,
+  timeInboxRead,
   timeNamedWrite,
   trackLiveDisplay,
 } from "./browser-timings";
@@ -860,6 +865,308 @@ test.each([
   }
 });
 
+/** Moves the harness's held clock (`now`, its `performance.now()`), which starts at 0:
+ *  `performance.now()` reads `at`, and every timer due by `at` runs. */
+function heldClock(now: Mock<() => number>): (at: number) => void {
+  let clock = 0;
+  return (at) => {
+    now.mockReturnValue(at);
+    jest.advanceTimersByTime(at - clock);
+    clock = at;
+  };
+}
+
+test.each([
+  ["answered", "shown"],
+  ["still out", "shown"],
+  ["not yet sent", "shown"],
+  ["failed", "shown"],
+  ["answered", "left"],
+  ["answered", "hidden at 10 s, shown at 12 s"],
+] as const)(
+  "a comment whose result has not drawn at its bound sends one over-bound mark only while its view stayed shown (request %s, view %s)",
+  async (request, view) => {
+    // Each case needs its own page-lifetime state.
+    const timings: typeof BrowserTimings = await import(
+      `./browser-timings.ts?write-bound-${request}-${view}`
+    );
+    const main = document.createElement("main");
+    main.id = "main-content";
+    const screen = mockFirstScreen(main);
+    const { mark, now } = screen;
+    const to = heldClock(now);
+    const issueKey = "EXAMPLE-1";
+    const path = `/issues/${issueKey}`;
+    const route = "/api/v1/issues/{key}/comments";
+    const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+    const answer = (timing: BrowserTimings.BrowserRequestTiming) => {
+      const response = new Response(null, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId } });
+      timing.received(response);
+      timing.answered(response, { id: "00000000-0000-4000-8000-000000000021" });
+    };
+    try {
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+      history.replaceState(null, "", path);
+      timings.startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
+      to(100);
+      timings.registerNamedWrite(
+        "comment",
+        timings.beginNamedPress(
+          "dispatch.issue.comment",
+          { isTrusted: true, target: main, timeStamp: 100, type: "click" },
+          issueKey
+        )
+      );
+      const timing =
+        request === "not yet sent" ? undefined : timings.timeNamedWrite("comment", route);
+      if (timing !== undefined) {
+        expect(timing.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
+        to(600);
+        if (request === "answered") answer(timing);
+        if (request === "failed") timing.failed();
+      }
+      if (view === "left") {
+        history.replaceState(null, "", "/");
+        timings.startBrowserVisit("/", "/", undefined, undefined);
+      }
+      if (view === "hidden at 10 s, shown at 12 s") {
+        to(10_000);
+        Object.defineProperty(document, "hidden", { configurable: true, value: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        to(12_000);
+        Object.defineProperty(document, "hidden", { configurable: true, value: false });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+      to(15_099);
+      expect(mark).not.toHaveBeenCalled();
+      to(15_100);
+      const press = {
+        issue_key: issueKey,
+        over_bound_ms: 15_000,
+        press_to_mark_ms: 15_000,
+      } as const;
+      if (view !== "shown" || request === "failed") {
+        expect(mark).not.toHaveBeenCalled();
+      } else if (request === "answered") {
+        expect(mark.mock.calls).toEqual([
+          [
+            "dispatch.issue.comment",
+            { ...press, request_id: timingId, request_ms: 500, request_route: route },
+          ],
+        ]);
+      } else {
+        expect(mark.mock.calls).toEqual([
+          ["dispatch.issue.comment", { ...press, request_pending: true, request_route: route }],
+        ]);
+      }
+
+      // An answer after the bound gives the run no second mark.
+      if (request === "still out" && timing !== undefined) answer(timing);
+      to(20_000);
+      expect(mark).toHaveBeenCalledTimes(view === "shown" && request !== "failed" ? 1 : 0);
+    } finally {
+      timings.identifyBrowserUser(undefined);
+      screen.restore();
+    }
+  }
+);
+
+test.each([
+  "read answered",
+  "read still out",
+  "read failed",
+  "no read",
+  "selection moved on",
+] as const)(
+  "an Inbox open whose result has not drawn at its bound sends one over-bound mark unless its read failed or the selection moved on (%s)",
+  async (outcome) => {
+    const main = document.createElement("main");
+    main.id = "main-content";
+    const screen = mockFirstScreen(main);
+    const { mark, now } = screen;
+    const to = heldClock(now);
+    const route = "/api/v1/asks/{id}";
+    const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+    const pane = document.createElement("section");
+    const client = new QueryClient();
+    try {
+      // This visit starts no first-screen watcher: no load or press opened it.
+      identifyBrowserUser(undefined);
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+      history.replaceState(null, "", "/");
+      startBrowserVisit("/", "/", "inbox", undefined);
+      const hook = renderHook(
+        ({ selected }: { selected?: string }) => useInboxOpenTiming(selected, { current: pane }),
+        {
+          initialProps: {},
+          wrapper: ({ children }: { children: ReactNode }) =>
+            createElement(QueryClientProvider, { client }, children),
+        }
+      );
+      try {
+        to(100);
+        const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
+        Object.defineProperty(click, "isTrusted", { value: true });
+        Object.defineProperty(click, "timeStamp", { value: 100 });
+        hook.result.current.start("row-1", click);
+        hook.rerender({ selected: "row-1" });
+        const open = hook.result.current.slot.current?.timing;
+        if (open === undefined) throw new Error("The open was not timed");
+        if (outcome !== "no read" && outcome !== "selection moved on") {
+          const timing = timeInboxRead(route, open.press);
+          if (timing === undefined) throw new Error("The open's read was not timed");
+          expect(timing.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
+          to(600);
+          if (outcome === "read answered") {
+            const response = new Response(null, {
+              headers: { [DISPATCH_TIMING_ID_HEADER]: timingId },
+            });
+            timing.received(response);
+            timing.answered(response, { ask: { id: "row-1" } });
+          }
+          if (outcome === "read failed") timing.failed();
+        }
+        if (outcome === "selection moved on") hook.rerender({ selected: "row-2" });
+        to(15_099);
+        expect(mark).not.toHaveBeenCalled();
+        to(15_100);
+        const press = { over_bound_ms: 15_000, press_to_mark_ms: 15_000 } as const;
+        if (outcome === "read answered") {
+          expect(mark.mock.calls).toEqual([
+            [
+              "dispatch.inbox.open",
+              { ...press, request_id: timingId, request_ms: 500, request_route: route },
+            ],
+          ]);
+        } else if (outcome === "read still out") {
+          expect(mark.mock.calls).toEqual([
+            ["dispatch.inbox.open", { ...press, request_pending: true, request_route: route }],
+          ]);
+        } else if (outcome === "no read") {
+          expect(mark.mock.calls).toEqual([["dispatch.inbox.open", press]]);
+        } else {
+          expect(mark).not.toHaveBeenCalled();
+        }
+        to(20_000);
+        expect(mark).toHaveBeenCalledTimes(
+          outcome === "selection moved on" || outcome === "read failed" ? 0 : 1
+        );
+      } finally {
+        hook.unmount();
+      }
+    } finally {
+      identifyBrowserUser(undefined);
+      screen.restore();
+    }
+  }
+);
+
+// The result watch keeps at most 32 candidate rows: past them it cannot tell which is the
+// comment's, so the comment may have drawn in time.
+test("a comment whose result cannot be told apart among more than 32 new rows sends no mark at its bound", async () => {
+  // A static import would share the page-lifetime state across rows.
+  const tag = "write-bound-overflow";
+  const timings: typeof BrowserTimings = await import(`./browser-timings.ts?${tag}`);
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const screen = mockFirstScreen(main);
+  const { mark, now } = screen;
+  const to = heldClock(now);
+  const issueKey = "EXAMPLE-1";
+  const path = `/issues/${issueKey}`;
+  try {
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    history.replaceState(null, "", path);
+    timings.startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
+    to(100);
+    timings.registerNamedWrite(
+      "comment",
+      timings.beginNamedPress(
+        "dispatch.issue.comment",
+        { isTrusted: true, target: main, timeStamp: 100, type: "click" },
+        issueKey
+      )
+    );
+    const timing = timings.timeNamedWrite("comment", "/api/v1/issues/{key}/comments");
+    if (timing === undefined) throw new Error("The comment's request was not timed");
+    expect(timing.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
+    for (let row = 1; row <= 33; row++) {
+      const result = document.createElement("div");
+      result.dataset.issueCommentResult = `00000000-0000-4000-8000-${String(row).padStart(12, "0")}`;
+      result.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+      main.append(result);
+    }
+    screen.runFrame(600);
+    to(15_100);
+    expect(mark).not.toHaveBeenCalled();
+  } finally {
+    timings.identifyBrowserUser(undefined);
+    screen.restore();
+  }
+});
+
+// A held Send the person stops or discards before its first attempt never goes out
+// (`HeldSends.stop`, `HeldSends.discard`). One whose attempt is out has taken its press, and that
+// attempt is still timed.
+test.each(["before its attempt", "with its attempt out"] as const)(
+  "dropping a live Send's held write %s ends its run only if no attempt took its press",
+  async (when) => {
+    // Each case needs its own page-lifetime state.
+    const timings: typeof BrowserTimings = await import(`./browser-timings.ts?dropped-${when}`);
+    const main = document.createElement("main");
+    main.id = "main-content";
+    const front = document.createElement("section");
+    front.dataset.front = "true";
+    front.dataset.sessionId = "planner-session";
+    main.append(front);
+    const screen = mockFirstScreen(main);
+    const { mark, now } = screen;
+    const to = heldClock(now);
+    const path = "/agents/planner-session/live";
+    const route = "/api/v1/agents/{session_id}/messages";
+    try {
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+      history.replaceState(null, "", path);
+      timings.startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined);
+      to(100);
+      timings.registerNamedWrite(
+        "send",
+        timings.beginNamedPress("dispatch.agent-live.send", {
+          isTrusted: true,
+          target: front,
+          timeStamp: 100,
+          type: "click",
+        })
+      );
+      if (when === "with its attempt out") {
+        const timing = timings.timeNamedWrite("send", route);
+        if (timing === undefined) throw new Error("The Send's request was not timed");
+        expect(timing.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
+      }
+      timings.dropNamedWriteKey("send");
+      to(15_100);
+      if (when === "before its attempt") {
+        expect(mark).not.toHaveBeenCalled();
+      } else {
+        expect(mark.mock.calls).toEqual([
+          [
+            "dispatch.agent-live.send",
+            {
+              over_bound_ms: 15_000,
+              press_to_mark_ms: 15_000,
+              request_pending: true,
+              request_route: route,
+            },
+          ],
+        ]);
+      }
+    } finally {
+      timings.identifyBrowserUser(undefined);
+      screen.restore();
+    }
+  }
+);
+
 test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-out"] as const)(
   "first-screen mark on %s uses only an observed paint or a saved frame bound",
   async (outcome) => {
@@ -925,6 +1232,129 @@ test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-o
     }
   }
 );
+
+test.each(["shown", "hidden", "left"] as const)(
+  "a first screen with no draw at its bound sends one over-bound mark there only on a page still shown (%s)",
+  async (page) => {
+    // A static import would share the page-lifetime observer across cases.
+    const timings: typeof BrowserTimings = await import(`./browser-timings.ts?bound-${page}`);
+    const main = document.createElement("main");
+    main.id = "main-content";
+    const screen = mockFirstScreen(main);
+    const { mark, now } = screen;
+    const path = "/issues/EXAMPLE-1";
+    try {
+      screen.observe(path, timings.observeBrowserTimings);
+      timings.startBrowserVisit(path, "/issues/:key/*", "issue", "EXAMPLE-1");
+      screen.runFrame(16);
+      jest.advanceTimersByTime(10_000);
+      if (page === "hidden") {
+        Object.defineProperty(document, "hidden", { configurable: true, value: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      } else if (page === "left") {
+        history.replaceState(null, "", "/settings");
+        timings.startBrowserVisit("/settings", "/settings", undefined, undefined);
+      }
+      jest.advanceTimersByTime(4_999);
+      expect(mark).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(mark.mock.calls).toEqual(
+        page === "shown"
+          ? [["dispatch.first-screen", { issue_key: "EXAMPLE-1", over_bound_ms: 15_000 }]]
+          : []
+      );
+
+      // The page draws after the bound: the run has sent its one mark, or none.
+      const content = document.createElement("h1");
+      content.setAttribute("elementtiming", "issue-page-content");
+      content.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+      main.append(content);
+      await Promise.resolve();
+      screen.runFrame(16_000);
+      screen.runFrame(16_016);
+      now.mockReturnValue(16_100);
+      screen.emit([elementPaint(content, 16_000)]);
+      jest.advanceTimersByTime(5_000);
+      expect(mark).toHaveBeenCalledTimes(page === "shown" ? 1 : 0);
+    } finally {
+      timings.identifyBrowserUser(undefined);
+      screen.restore();
+    }
+  }
+);
+
+// A direct load is timed from 0, though the app's script may start the watcher seconds later. A
+// route that replaces its own address hands its start to the page it lands on, and with it what
+// is left of that start's bound.
+test.each(["a load whose watcher starts at 4 s", "a replace 3 s into the load"] as const)(
+  "a first screen's bound counts from its start, not from its watcher (%s)",
+  async (start) => {
+    // A static import would share the page-lifetime observer across cases.
+    const timings: typeof BrowserTimings = await import(`./browser-timings.ts?bound-${start}`);
+    const main = document.createElement("main");
+    main.id = "main-content";
+    const screen = mockFirstScreen(main);
+    const { mark, now } = screen;
+    try {
+      if (start === "a load whose watcher starts at 4 s") {
+        now.mockReturnValue(4_000);
+        screen.observe("/", timings.observeBrowserTimings);
+        timings.startBrowserVisit("/", "/", "inbox", undefined);
+        jest.advanceTimersByTime(10_999);
+      } else {
+        screen.observe("/replies", timings.observeBrowserTimings);
+        timings.startBrowserVisit("/replies", "/replies", "inbox", undefined);
+        now.mockReturnValue(3_000);
+        jest.advanceTimersByTime(3_000);
+        history.replaceState(null, "", "/");
+        timings.startBrowserVisit("/", "/", "inbox", undefined, true);
+        jest.advanceTimersByTime(11_999);
+      }
+      expect(mark).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(mark.mock.calls).toEqual([["dispatch.first-screen", { over_bound_ms: 15_000 }]]);
+      jest.advanceTimersByTime(5_000);
+      expect(mark).toHaveBeenCalledTimes(1);
+    } finally {
+      timings.identifyBrowserUser(undefined);
+      screen.restore();
+    }
+  }
+);
+
+test("a frame bound saved before the bound and still waiting for its paint there is sent as the measured draw", async () => {
+  // A static import would share the page-lifetime observer across cases.
+  const tag = "frame-bound-at-bound";
+  const timings: typeof BrowserTimings = await import(`./browser-timings.ts?${tag}`);
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const content = document.createElement("p");
+  content.setAttribute("elementtiming", "inbox-content");
+  content.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+  const screen = mockFirstScreen(main);
+  const { mark } = screen;
+  try {
+    screen.observe("/", timings.observeBrowserTimings);
+    timings.startBrowserVisit("/", "/", "inbox", undefined);
+    jest.advanceTimersByTime(14_600);
+    main.append(content);
+    await Promise.resolve();
+    screen.runFrame(14_600);
+    screen.runFrame(14_616);
+    jest.advanceTimersByTime(400);
+    expect(mark).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(600);
+    expect(mark.mock.calls).toEqual([
+      [
+        "dispatch.first-screen",
+        { duration_ms: 14_616, render_bound_ms: 16, render_source: "frame_bound" },
+      ],
+    ]);
+  } finally {
+    timings.identifyBrowserUser(undefined);
+    screen.restore();
+  }
+});
 
 // The Inbox's Reply rows (`/?type=reply`, also reached from `/replies`) draw their first row twice
 // on about one load in four, and Chromium delivers the first paint's Element Timing entry after

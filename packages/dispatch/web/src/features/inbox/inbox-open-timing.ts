@@ -4,6 +4,7 @@ import { createContext, type RefObject, use, useLayoutEffect, useRef } from "rea
 import { api } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
 import {
+  armInboxOpenBound,
   beginNamedPress,
   drawInboxOpenResult,
   type NamedInboxPress,
@@ -21,6 +22,17 @@ interface InboxOpenSelection {
   readonly id: string;
   readonly priorReads: ReadonlySet<string>;
   readonly timing: InboxOpenTiming;
+  readonly endBound: () => void;
+}
+
+/** Puts `next` in `slot`. The open it replaces is no longer the selection, so its bound ends. */
+function select(
+  slot: RefObject<InboxOpenSelection | undefined>,
+  next: InboxOpenSelection | undefined
+): void {
+  const previous = slot.current;
+  slot.current = next;
+  if (previous !== next) previous?.endBound();
 }
 
 export function useInboxOpenTiming(
@@ -31,28 +43,28 @@ export function useInboxOpenTiming(
   const slot = useRef<InboxOpenSelection | undefined>(undefined);
   useLayoutEffect(() => {
     // A filter can remove the pane while the selection still holds the row's ID.
-    if (slot.current?.id !== selectedId || paneRef.current === null) slot.current = undefined;
+    if (slot.current?.id !== selectedId || paneRef.current === null) select(slot, undefined);
   });
   useLayoutEffect(() => {
     const onVisibilityChange = () => {
-      if (document.hidden) slot.current = undefined;
+      if (document.hidden) select(slot, undefined);
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      slot.current = undefined;
+      select(slot, undefined);
     };
   }, []);
 
   const start = (id: string, event: Event | undefined) => {
     // A second press on this row does not replace its open.
     if (id === selectedId) {
-      if (slot.current?.id !== id) slot.current = undefined;
+      if (slot.current?.id !== id) select(slot, undefined);
       return;
     }
     const press = beginNamedPress(TIMING_MARK.inboxOpen, event);
     if (press?.name !== TIMING_MARK.inboxOpen) {
-      slot.current = undefined;
+      select(slot, undefined);
       return;
     }
     // The thread can mount later, after a read that was in flight here has already settled.
@@ -67,7 +79,8 @@ export function useInboxOpenTiming(
       isCurrent: () => slot.current?.timing === timing,
       press,
     };
-    slot.current = { id, priorReads, timing };
+    // The open's bound starts with its press.
+    select(slot, { endBound: armInboxOpenBound(press, timing.isCurrent), id, priorReads, timing });
   };
   return { slot, start };
 }
@@ -87,7 +100,7 @@ export function useInboxOpenRead(queryKey: QueryKey) {
         open === undefined ||
         !open.isCurrent() ||
         open.press.attempted ||
-        open.press.drawn
+        open.press.marked
       ) {
         return request();
       }

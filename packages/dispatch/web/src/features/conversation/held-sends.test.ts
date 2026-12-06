@@ -10,12 +10,14 @@ import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import { mockFirstScreen } from "../../__tests__/first-screen-timing";
 import { type KeptTab, keptTab, keyMinted, UnloadTarget } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import type { Comment, Message } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
+import { identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   FIRST_BACKOFF_MS,
@@ -941,6 +943,60 @@ test("a session's sends are one line, shown and acted on from every surface of i
       createAgentMessage.mockRestore();
     }
   });
+});
+
+// A message the person discards while it waits behind an earlier one never goes out, so its Send
+// press is no run that waited: it gives no over-bound mark at its bound.
+test("a live Send discarded while it waits its turn gives no timing mark at its bound", async () => {
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const front = document.createElement("section");
+  front.dataset.front = "true";
+  front.dataset.sessionId = "planner-session";
+  main.append(front);
+  const screen = mockFirstScreen(main);
+  const { mark, now } = screen;
+  const client = signedIn();
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    () => Promise.withResolvers<Message>().promise
+  );
+  const path = "/agents/planner-session/live";
+  try {
+    // This visit starts no first-screen watcher: no load or press opened it.
+    identifyBrowserUser(undefined);
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    history.replaceState(null, "", path);
+    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined);
+    const live = renderHook(() => useSessionSends("planner-session"), {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    });
+    try {
+      now.mockReturnValue(100);
+      const press = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
+      Object.defineProperty(press, "isTrusted", { value: true });
+      Object.defineProperty(press, "timeStamp", { value: 100 });
+      act(() => {
+        live.result.current.send(["agent-live", "planner-session"], "one", "steer");
+        live.result.current.send(["agent-live", "planner-session"], "two", "steer", press);
+      });
+      await act(settle);
+      const waiting = live.result.current.pending.find((send) => send.draft.draft.body === "two");
+      if (waiting === undefined) throw new Error("The second Send is not held");
+      expect(waiting.status).toBe("waiting");
+      act(() => live.result.current.discard(waiting));
+      now.mockReturnValue(15_100);
+      act(() => jest.advanceTimersByTime(15_000));
+      expect(createAgentMessage).toHaveBeenCalledTimes(1);
+      expect(mark).not.toHaveBeenCalled();
+    } finally {
+      live.unmount();
+    }
+  } finally {
+    createAgentMessage.mockRestore();
+    identifyBrowserUser(undefined);
+    screen.restore();
+  }
 });
 
 // Stop trying on a late send lets the attempt in flight answer and makes none after it; the send

@@ -15,6 +15,7 @@ import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
 import { pastDeadlineKey } from "../../hooks/useSending";
+import { dropNamedWriteKey } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
 import { partyMention } from "../refs/party-mention";
 import {
@@ -846,17 +847,24 @@ export class HeldSends {
     return true;
   }
 
-  /** Stops trying the late send under `mutationKey` (Stop trying). Says whether it stopped one. */
+  /** Stops trying the late send under `mutationKey` (Stop trying). Says whether it stopped one. A
+   *  send stopped before its first attempt never goes out, so its press gives no mark
+   *  (`dropNamedWriteKey`); an attempt already out still answers and is timed. */
   stop(mutationKey: MutationKey): boolean {
     const held = this.get(mutationKey);
-    return held !== undefined && this.#writes.stop(held.id);
+    if (held === undefined || !this.#writes.stop(held.id)) return false;
+    dropNamedWriteKey(held.request.sendKey);
+    return true;
   }
 
-  /** Drops the refused send under `mutationKey`, its draft and refusal with it, and says whether
-   *  there was one. */
+  /** Drops the refused or still waiting send under `mutationKey`, its draft and refusal with it,
+   *  and says whether there was one. A send discarded before its first attempt never goes out, so
+   *  its press gives no mark (`dropNamedWriteKey`). */
   discard(mutationKey: MutationKey): boolean {
     const held = this.get(mutationKey);
-    return held !== undefined && this.#writes.discard(held.id);
+    if (held === undefined || !this.#writes.discard(held.id)) return false;
+    dropNamedWriteKey(held.request.sendKey);
+    return true;
   }
 
   /** Keeps what the reader wrote over a refusal. Its composer keeps its draft as it unmounts, as

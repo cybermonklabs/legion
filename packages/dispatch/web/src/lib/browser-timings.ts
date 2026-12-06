@@ -13,6 +13,7 @@ import {
   type DrawVisibility,
   type ElementPaint,
   elementDraw,
+  untilBound,
   visible,
 } from "./browser-timing-draws";
 import {
@@ -149,12 +150,16 @@ interface NamedDraw {
   readonly leaveView: () => void;
 }
 const namedDraws = new Set<NamedDraw>();
+/** The cancels of the named presses' armed bounds (`armBound`). */
+const pressBounds = new Set<() => void>();
 
 function clearNamedPresses(reason: "identity" | "view"): void {
   for (const draw of namedDraws) {
     if (reason === "identity") draw.cancel();
     else draw.leaveView();
   }
+  // An over-bound mark needs its press's own visit shown at the bound.
+  for (const cancel of pressBounds) cancel();
   namedWrites.clear();
   recentPresses.length = 0;
 }
@@ -187,11 +192,12 @@ function visitStart(
     return navigationPress.at;
   }
   // A route that replaces its own address is the same navigation for the person, so the page it
-  // replaces it with takes the start the replaced visit still waits from. A new press wins over
-  // that start (above). Back, Forward and a push with no press hand nothing on: the mark would
-  // count the time the person spent on the page they left. A visit with no screen keeps no start
-  // (`startBrowserVisit`), so a replace from it hands nothing on: a route that replaces its own
-  // address names the screen of the page it lands on, as `/replies` does.
+  // replaces it with takes the start the replaced visit still waits from, and with it what is left
+  // of that start's bound. A new press wins over that start (above). Back, Forward and a push with
+  // no press hand nothing on: the mark would count the time the person spent on the page they
+  // left. A visit with no screen keeps no start (`startBrowserVisit`), so a replace from it hands
+  // nothing on: a route that replaces its own address names the screen of the page it lands on, as
+  // `/replies` does.
   return replaced ? previous?.firstScreenStart : undefined;
 }
 
@@ -231,6 +237,11 @@ export function startBrowserVisit(
     {
       // Only the live view counts a turn's raw text as drawn while its Markdown is formatted.
       allowPendingMarkdown: screen === "live",
+      overBound: () =>
+        rumMark(TIMING_MARK.firstScreen, {
+          over_bound_ms: PRESS_LIMIT_MS,
+          ...(issueKey === undefined ? {} : { issue_key: issueKey }),
+        }),
       stopped: () => {
         cancelFirstScreen = undefined;
         // A page that replaces its address from an effect is drawn by React in a later task, and a
@@ -250,12 +261,17 @@ interface PressState {
   attempted: boolean;
   result?: NamedWriteResult;
   requestStartedAt?: number;
+  /** The route of the press's timed request while that request is out. */
+  requestOut?: PressRoute;
   request?: { id: string; route: PressRoute; at: number; ms: number };
+  /** Cancels the press's bound (`armBound`). */
+  cancelBound?: () => void;
 }
 
 export type NamedInboxPress = PressState & {
   readonly name: typeof TIMING_MARK.inboxOpen;
-  drawn?: true;
+  /** The open sent its mark: its measured one or its over-bound one. */
+  marked?: true;
 };
 
 type NamedWritePress = PressState &
@@ -316,7 +332,87 @@ function recent(press: NamedPress): boolean {
   return pressInTime(press) && stillHere(press.visit);
 }
 
+/** Arms `press`'s bound, at its start plus `PRESS_LIMIT_MS`, once: `reached` runs there unless the
+ *  bound ends first. A page hidden at any moment from the arming to the bound ends it, since the
+ *  person was not shown the whole wait. A new visit and an identity change end every bound
+ *  (`clearNamedPresses`). */
+function armBound(press: NamedPress, reached: () => void): () => void {
+  if (press.cancelBound !== undefined) return press.cancelBound;
+  if (pressBounds.size === PRESS_LIMIT) pressBounds.values().next().value?.();
+  const end = (): boolean => {
+    if (!pressBounds.delete(end)) return false;
+    clearTimeout(timeout);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    return true;
+  };
+  const onVisibilityChange = () => {
+    if (document.hidden) end();
+  };
+  const timeout = setTimeout(() => {
+    if (end()) reached();
+  }, untilBound(press.started));
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  pressBounds.add(end);
+  press.cancelBound = end;
+  return end;
+}
+
+/** Arms an Inbox open's bound where the open begins. At the bound, an open that sent no mark, is
+ *  still the current selection (`isCurrent`) and whose visit is shown sends its over-bound mark,
+ *  with its answered read, or the route of its read still out, or no request field when it made
+ *  no read. The cancel it returns ends the bound once the open is no longer the selection. */
+export function armInboxOpenBound(press: NamedInboxPress, isCurrent: () => boolean): () => void {
+  return armBound(press, () => {
+    if (press.marked || !isCurrent() || !stillHere(press.visit)) return;
+    press.marked = true;
+    const { request, requestOut } = press;
+    rumMark(press.name, {
+      over_bound_ms: PRESS_LIMIT_MS,
+      ...namedPressContext(press),
+      ...(request !== undefined
+        ? requestFields(request)
+        : requestOut === undefined
+          ? {}
+          : { request_pending: true as const, request_route: requestOut }),
+    });
+  });
+}
+
+/** At a write press's bound, which ends its result watch, a press that sent no mark and whose visit
+ *  is shown sends its over-bound mark, with its answered request, or its route when that request
+ *  is still out or not yet sent. */
+function markWriteOverBound(press: NamedWritePress): void {
+  const request = press.request;
+  delete press.request;
+  press.result?.cancel();
+  if (!stillHere(press.visit)) return;
+  rumMark(press.name, {
+    over_bound_ms: PRESS_LIMIT_MS,
+    ...namedPressContext(press),
+    ...(request === undefined
+      ? { request_pending: true as const, request_route: TIMED_WRITE_ROUTES[press.name] }
+      : requestFields(request)),
+  });
+}
+
+/** A press whose request failed, or a write whose answer cannot be timed or whose result cannot be
+ *  told apart, gives no mark: no measured one and no over-bound one. */
+function dropNamedPress(press: NamedPress): void {
+  press.result?.cancel();
+  press.cancelBound?.();
+}
+
 const namedWrites = new Map<string, NamedWritePress>();
+
+/** A held write the person stops or discards before its first attempt never goes out, so its
+ *  press gives no mark: it leaves `namedWrites` and its bound ends. A write whose attempt is out
+ *  has taken its press already (`takeNamedWrite`), and that attempt is still timed. */
+export function dropNamedWriteKey(key: string): void {
+  const press = namedWrites.get(key);
+  if (press === undefined) return;
+  namedWrites.delete(key);
+  press.cancelBound?.();
+}
 
 /** Only the write the UI started with this key can consume the press. Retries never rearm it. */
 export function registerNamedWrite(key: string, press: NamedPress | undefined): void {
@@ -329,17 +425,25 @@ export function registerNamedWrite(key: string, press: NamedPress | undefined): 
     return;
   }
   if (namedWrites.size === PRESS_LIMIT) {
-    const oldest = namedWrites.keys().next().value;
-    if (oldest !== undefined) namedWrites.delete(oldest);
+    const oldest = namedWrites.entries().next().value;
+    if (oldest !== undefined) {
+      namedWrites.delete(oldest[0]);
+      // No write can take that press any more, so it has nothing to report at its bound.
+      oldest[1].cancelBound?.();
+    }
   }
   namedWrites.set(key, press);
+  armBound(press, () => markWriteOverBound(press));
 }
 
 function takeNamedWrite(key: string, route: WritePressRoute): NamedWritePress | undefined {
   const press = namedWrites.get(key);
   if (press === undefined || TIMED_WRITE_ROUTES[press.name] !== route) return;
   namedWrites.delete(key);
-  if (!press.attempted && recent(press)) return press;
+  if (press.attempted) return;
+  if (recent(press)) return press;
+  // Its write goes out untimed, so the press has no request to report at its bound.
+  press.cancelBound?.();
 }
 
 function finishNamedRequest(press: NamedPress, route: PressRoute, id: string | null): void {
@@ -354,8 +458,8 @@ function finishNamedRequest(press: NamedPress, route: PressRoute, id: string | n
     at > startedAt
   ) {
     press.request = { at, id, ms: at - startedAt, route };
-  } else {
-    press.result?.cancel();
+  } else if (press.name !== TIMING_MARK.inboxOpen) {
+    dropNamedPress(press);
   }
 }
 
@@ -367,18 +471,19 @@ export function drawInboxOpenResult(
   matchesResponse: boolean
 ): (() => void) | undefined {
   const root = document.getElementById("main-content");
-  if (root === null || press.drawn || !recent(press) || !isCurrent()) return;
+  if (root === null || press.marked || !recent(press) || !isCurrent()) return;
   const request = matchesResponse ? press.request : undefined;
   const committedAt = performance.now();
   if (namedDraws.size === PRESS_LIMIT) namedDraws.values().next().value?.cancel();
   const cancel = draws.waitForDraw(
-    () => !press.drawn && recent(press) && isCurrent(),
+    () => !press.marked && recent(press) && isCurrent(),
     committedAt,
     root,
     selector,
     (draw) => {
-      if (!press.drawn && recent(press) && isCurrent()) {
-        press.drawn = true;
+      if (!press.marked && recent(press) && isCurrent()) {
+        press.marked = true;
+        press.cancelBound?.();
         delete press.request;
         const context = namedResultContext(press, draw);
         rumMark(
@@ -388,8 +493,9 @@ export function drawInboxOpenResult(
       }
     },
     {
+      // The open's bound counts from its press, not from the commit.
+      started: press.started,
       stopped: () => namedDraws.delete(watcher),
-      timeoutMs: PRESS_LIMIT_MS - (committedAt - press.started),
       watchScroll: true,
     }
   );
@@ -406,6 +512,7 @@ function emitNamedResult(press: NamedWritePress, draw: Draw, viewTiming?: PressE
   const request = press.request;
   if (request === undefined) return;
   delete press.request;
+  press.cancelBound?.();
   rumMark(press.name, {
     ...namedResultContext(press, draw, viewTiming),
     ...requestFields(request),
@@ -413,12 +520,19 @@ function emitNamedResult(press: NamedWritePress, draw: Draw, viewTiming?: PressE
 }
 
 function namedResultContext(press: NamedPress, draw: Draw, viewTiming?: PressEventTiming) {
+  return {
+    ...draw.context,
+    duration_ms: draw.at - press.started,
+    ...namedPressContext(press, viewTiming),
+  };
+}
+
+/** What a named press's mark, measured or over its bound, says of the press itself. */
+function namedPressContext(press: NamedPress, viewTiming?: PressEventTiming) {
   const onPressView = stillHere(press.visit, "allow-hidden");
   const timing = visit === press.visit ? namedPressEventTiming(press) : viewTiming;
   const { issueKey, pattern } = press.visit;
   return {
-    ...draw.context,
-    duration_ms: draw.at - press.started,
     ...timing,
     ...(issueKey === undefined ? {} : { issue_key: issueKey }),
     press_to_mark_ms: performance.now() - press.started,
@@ -636,8 +750,9 @@ function startWatchingNamedWrite(press: NamedWritePress): void {
   };
   const keep = (key: string, candidate: CandidateDraw) => {
     if (!candidates.has(key) && candidates.size === PRESS_LIMIT) {
-      // A later measurement could not prove it was the first for an omitted candidate.
-      cancel();
+      // A later measurement could not prove it was the first for an omitted candidate, and a
+      // result that cannot be told apart is no sign of a slow one.
+      dropNamedPress(press);
       return;
     }
     candidates.set(key, candidate);
@@ -702,7 +817,7 @@ function startWatchingNamedWrite(press: NamedWritePress): void {
     emit();
   };
   const watch = draws.watchFrames(root, drawn, sample, true, NAMED_DRAW_ATTRIBUTES);
-  const timeout = setTimeout(cancel, PRESS_LIMIT_MS - (performance.now() - press.started));
+  const timeout = setTimeout(cancel, untilBound(press.started));
   document.addEventListener("visibilitychange", onVisibilityChange);
   const watcher = {
     cancel,
@@ -715,7 +830,7 @@ function startWatchingNamedWrite(press: NamedWritePress): void {
   press.result = {
     cancel,
     confirm: (key) => {
-      if (targets.excluded.has(key)) return cancel();
+      if (targets.excluded.has(key)) return dropNamedPress(press);
       if (!stillHere(press.visit) || !surfaceIsCurrent()) leaveView();
       confirmed = key;
       targets.narrow(key);
@@ -731,7 +846,7 @@ function startWatchingNamedWrite(press: NamedWritePress): void {
 
 function recordNamedWriteAnswer(press: NamedWritePress, answer: unknown): void {
   if (press.request === undefined || typeof answer !== "object" || answer === null) {
-    press.result?.cancel();
+    dropNamedPress(press);
     return;
   }
   if (press.name === TIMING_MARK.askAnswer) {
@@ -754,7 +869,7 @@ function recordNamedWriteAnswer(press: NamedWritePress, answer: unknown): void {
     press.result?.confirm(answer.id);
     return;
   }
-  press.result?.cancel();
+  dropNamedPress(press);
 }
 
 /** The transport reports each HTTP attempt and its outcome without knowing what it times. */
@@ -782,6 +897,7 @@ function timeRequest(
         if (recent(press)) {
           if (press.name !== TIMING_MARK.inboxOpen) startWatchingNamedWrite(press);
           press.requestStartedAt = performance.now();
+          press.requestOut = route;
           named = true;
         }
       }
@@ -795,15 +911,19 @@ function timeRequest(
       const replayed = response.headers.has(IDEMPOTENCY_REPLAYED_HEADER);
       if (send !== undefined) liveTimings.recordSendAnswer(send, value, replayed);
       if (press === undefined) return;
+      delete press.requestOut;
       if (named && !replayed) {
         finishNamedRequest(press, route, response.headers.get(DISPATCH_TIMING_ID_HEADER));
         if (press.name !== TIMING_MARK.inboxOpen) recordNamedWriteAnswer(press, value);
-      } else {
-        press.result?.cancel();
+      } else if (press.name !== TIMING_MARK.inboxOpen) {
+        dropNamedPress(press);
       }
     },
     failed() {
-      press?.result?.cancel();
+      if (press === undefined) return;
+      delete press.requestOut;
+      // A failed read ends an Inbox open's run as a failed request ends a write's.
+      dropNamedPress(press);
     },
   };
 }

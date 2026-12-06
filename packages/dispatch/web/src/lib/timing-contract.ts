@@ -54,15 +54,41 @@ export type PressEventTiming = {
   readonly processing_ms: number;
 };
 
-type FirstScreenTiming = RenderTiming & { duration_ms: number; issue_key?: string };
-type NamedPressTiming = FirstScreenTiming &
-  Partial<PressEventTiming> & { press_to_mark_ms: number; press_view?: string };
+/** A step's draw, measured before the step reached `PRESS_LIMIT_MS`. */
+type MeasuredTiming = RenderTiming & { duration_ms: number; over_bound_ms?: never };
+/** A step that reached `PRESS_LIMIT_MS` from its start with no draw measured: the mark carries the
+ *  bound and no duration. */
+type OverBoundTiming = {
+  over_bound_ms: typeof PRESS_LIMIT_MS;
+  duration_ms?: never;
+  render_bound_ms?: never;
+  render_source?: never;
+};
+type FirstScreenTiming = (MeasuredTiming | OverBoundTiming) & { issue_key?: string };
+type PressTiming = Partial<PressEventTiming> & {
+  issue_key?: string;
+  press_to_mark_ms: number;
+  press_view?: string;
+};
+/** The press's request, answered with its timing ID. */
 type PressRequest = {
   request_id: string;
   request_ms: number;
   request_route: string;
+  request_pending?: never;
+};
+/** The press's request had not answered at the bound: it was still out, or not yet sent. */
+type PendingRequest = {
+  request_pending: true;
+  request_route: string;
+  request_id?: never;
+  request_ms?: never;
 };
 type NoPressRequest = { [Field in keyof PressRequest]?: never };
+/** `Measured` names the request fields a measured press mark may carry, `OverBound` those an
+ *  over-bound one may carry. */
+type NamedPressTiming<Measured, OverBound> = PressTiming &
+  ((MeasuredTiming & Measured) | (OverBoundTiming & OverBound));
 type SendTiming = {
   message_id: string;
   request_attempts: number;
@@ -92,8 +118,15 @@ type DisplaySample = {
   round_trip_ms: number;
 };
 
-export type TimingMarkContexts = Record<WritePressName, NamedPressTiming & PressRequest> & {
-  [TIMING_MARK.inboxOpen]: NamedPressTiming & (PressRequest | NoPressRequest);
+export type TimingMarkContexts = Record<
+  WritePressName,
+  NamedPressTiming<PressRequest, PressRequest | PendingRequest>
+> & {
+  // An open with no timed read of its own carries no request field.
+  [TIMING_MARK.inboxOpen]: NamedPressTiming<
+    PressRequest | NoPressRequest,
+    PressRequest | PendingRequest | NoPressRequest
+  >;
   [TIMING_MARK.firstScreen]: FirstScreenTiming;
   [TIMING_MARK.send]: SendTiming;
   [TIMING_MARK.display]: DisplaySample & RenderTiming;
