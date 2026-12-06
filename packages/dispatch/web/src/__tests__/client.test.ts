@@ -1299,8 +1299,6 @@ test("API client reaches every remaining documented endpoint", async () => {
   ]);
 });
 
-// The states read names each session in an `id` of its own and each role in a `role` of its own,
-// and answers the rows of its one page; a page that lists none answers no rows.
 test("listAgentStates names each session and role in a parameter of its own and answers the page's rows", async () => {
   const row = {
     capabilities: ["steer"],

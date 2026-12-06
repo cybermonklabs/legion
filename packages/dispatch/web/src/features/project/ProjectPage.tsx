@@ -75,8 +75,6 @@ export function ProjectPage(): ReactNode {
   );
   const route = parseProjectPath(address.pathname, address.search);
   const projectKey = route?.project;
-  // The count of the project's questions waiting on the reader, which the pill draws: a count
-  // read of its own, asked only for a person, whose sign-in holds the scope it needs.
   const human = useIsHuman();
   const blockedOnYou = useQuery({
     ...projectAsksWaitingCountQuery(projectKey ?? ""),

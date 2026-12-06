@@ -91,8 +91,6 @@ test("a claimed issue names its holder and releases the claim from the header", 
     expect(await screen.findByTitle(/Claimed by Implementer/)).toBeDefined();
     // The chip is the only place a reader is told what a claim is.
     expect(await screen.findByTitle(/two agents never take the same work/)).toBeDefined();
-    // The holder is drawn by `AgentName`: its name links to its live conversation, and the
-    // states read of it lists it live, so it reads as running and the chip adds nothing.
     const chip = screen.getByTestId("issue-claim");
     expect(within(chip).getByRole("link", { name: "Implementer" })).toHaveAttribute(
       "href",
@@ -217,11 +215,7 @@ test("an unclaimed issue shows no holder and nothing to release", async () => {
   }
 });
 
-// A holder that has missed its heartbeats has not ended: it is still working the issue, and the
-// chip that called it "not running" sent the next agent to take work that was being done
-// (dispatch://INFRA-392). The chip has to tell the two apart, say since when it has been quiet
-// (R5), and say how long the wait is: from the holder's state row, which keeps an unresponsive
-// session's `last_seen` (R6).
+// Missed heartbeats do not end a session; calling its claim lapsed could assign the same work twice.
 test("a holder that missed its heartbeats reads as unresponsive since its last heartbeat, not gone, and names when the claim comes free", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   // Six minutes of silence: inside the claim's grace, so the server would still refuse a take.

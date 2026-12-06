@@ -35,17 +35,6 @@ import {
   someAnswers,
 } from "./wire-reads";
 
-// c-roster-states (dispatch://INFRA-8052, the Verification document): a page reads only the agent
-// facts it shows, for the sessions it draws. The issue's Conversation draws two sessions - the
-// claim's holder and the writer of a message beside it - and reads their states
-// (`GET /api/v1/agents/states?id=…`), whose live rows carry no `last_seen`: a heartbeat of a
-// drawn session, and a join or a leave of a session the page does not draw, change no answer, so
-// the next read is a 304 of a few hundred bytes. A drawn session gone unresponsive changes the
-// answer, and the page then draws it unresponsive with when it was last seen. The full list
-// (`GET /api/v1/agents`) answers every field of every session, newest heartbeat first, for the
-// clients already deployed and for the readers of every session, such as New thread's mention
-// options.
-
 /** The fields of each row of `GET /api/v1/agents` (`Agent` in
  *  `packages/contracts/schemas/dispatch-openapi.json`): its eleven required fields, and
  *  `tmux_place` only for a session in a pane, which this row seeds none of. */
@@ -63,7 +52,6 @@ const AGENT_LIST_FIELDS = [
   "title",
 ];
 
-/** A heartbeat that keeps a session inside the listener's live window. */
 const HEARTBEAT_MS = 90_000;
 
 /** What a session's state mark says in full: its title on the old issue page, where tooltips
@@ -83,13 +71,9 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
   // Each session's heartbeat is fixed at its `last_seen`, so the fake listener answers the same
   // one on every read until a step moves it (`asSeen` stamps a read's own time only on a seed that
   // sets none).
-  /** Drawn: the claim's holder and a message's writer. */
   const builder = boxSession("roster-builder", "Builder", { last_seen: seeded - 150_000 });
-  /** Drawn: a message's writer. */
   const reviewer = boxSession("roster-reviewer", "Reviewer", { last_seen: seeded - 120_000 });
-  /** Not drawn: listed when the page loads, gone in step 2. */
   const leaving = boxSession("roster-leaving", "Leaves unseen", { last_seen: seeded - 30_000 });
-  /** Not drawn: listed from step 2. */
   const joining = boxSession("roster-joining", "Joins unseen", { last_seen: seeded - 10_000 });
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Roster states" });
@@ -119,8 +103,6 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
     const builderTurn = agentIn(messageTurn(page, built.id), builder.session_id);
     const reviewerTurn = agentIn(messageTurn(page, reviewed.id), reviewer.session_id);
 
-    // (1) The page draws both sessions running, from states reads that name them and no other
-    // session, and reads no full list.
     for (const agent of [claimHolder, builderTurn, reviewerTurn]) {
       await expect(agent).toHaveAttribute("data-agent-state", "running");
     }
@@ -145,16 +127,13 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
     }
     expect(reads.sent(AGENTS), `step 1: ${describeReads(reads.sent(AGENTS))}`).toEqual([]);
 
-    // (2) Both drawn sessions heartbeat 90 s on, still live; a session the page does not draw
-    // leaves and another joins. The mark follows the last write and the end of every states read
-    // sent before it, so no read it counts saw the writes half made.
+    // Mark after every earlier states read ends, so no counted read saw only part of the writes.
     await setLiveSessions([builder, reviewer, joining]);
     await setSessionLastSeen(builder.session_id, (builder.last_seen ?? seeded) + HEARTBEAT_MS);
     await setSessionLastSeen(reviewer.session_id, (reviewer.last_seen ?? seeded) + HEARTBEAT_MS);
     await reads.settle([STATES]);
     const changed = reads.mark();
 
-    // (3) The next read of either is a 304 of under 1 KB.
     const [next] = await moveClockUntilAnswers(page, reads, {
       after: changed,
       count: 1,
@@ -169,15 +148,10 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
     expect(next?.bytes, `step 3: ${describeReads(next === undefined ? [] : [next])}`).toBeLessThan(
       1024
     );
-    // The running sessions are drawn with no seen time, since a live row of the states read carries
-    // none (R6's one change of display).
     for (const agent of [claimHolder, reviewerTurn]) {
       await expect.poll(() => markReading(agent)).toBe("Running");
     }
 
-    // (4) The builder goes past the live window: the listener says it is unresponsive, with its
-    // last heartbeat six minutes back. The next read is a 200 that carries that heartbeat, and the
-    // builder is drawn unresponsive with when it was seen, in its turn and in the claim.
     const lastSeen = Math.floor((Date.now() - 6 * 60_000) / 10) * 10;
     await setSessionLastSeen(builder.session_id, lastSeen);
     await setSessionState(builder.session_id, "unresponsive");
@@ -206,9 +180,6 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
       await expect.poll(() => markReading(agent)).toMatch(/^Unresponsive · seen \d+ minutes ago/);
     }
 
-    // (5) `GET /api/v1/agents` asked as a deployed web app asks it (`answered` in `api/client.ts`:
-    // the page's credentials, `Dispatch-Trees: 1` and the page's build) answers every session with
-    // every field of `Agent`, each with its heartbeat, newest heartbeat first and then by id.
     const listed = await page.evaluate(
       async ({ buildHeader, entryChunk }) => {
         const entry = new RegExp(entryChunk);
@@ -246,8 +217,6 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
       "step 5: newest heartbeat first, then by id"
     ).toEqual(ordered.map((row) => row.session_id));
 
-    // (6) New thread's mention options, a reader of every session, list the three sessions from
-    // that list, newest heartbeat first, each with when it was seen.
     await withIssuePage(alice, "alice");
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(threadsPath(issue.key));

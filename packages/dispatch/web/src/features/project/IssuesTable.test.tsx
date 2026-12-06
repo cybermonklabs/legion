@@ -173,8 +173,6 @@ function table(
     );
   });
   const state = spyOn(api, "getMyState").mockResolvedValue({});
-  // The registry's states read of the claim holders the List names, over the sessions `agents`
-  // lists once it answers.
   const registry = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) =>
     statesOf(await (agents ?? []))(sessions, roles)
   );
@@ -2703,12 +2701,8 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   expect(within(listBar()).getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
 });
 
-// Which claims have lapsed is the agent registry's answer. Until the states read of the claim
-// holders answers, no session's claim reads lapsed, so a count of Nobody or lapsed would leave out
-// the issue whose session has gone. The Claimed by filter offers the values the registry decides
-// with no count beside them until then, and counts them once the registry answers. Nobody counts
-// the issues no one claims, which the registry never decides, so it draws its count from the
-// first.
+// Unknown claimants still count as held, so a premature Nobody-or-lapsed count would omit ended
+// claimants. Nobody needs no registry answer because it counts only issues without a claim.
 test("Claimed by draws no count beside the values the agent registry decides until it answers, and Nobody's from the first", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();

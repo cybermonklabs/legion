@@ -952,9 +952,7 @@ test("artifactAtAddress finds an artifact by slug first, then a document by its 
   expect(artifactAtAddress(null, "notes-md")).toBeUndefined();
 });
 
-// The registry is the shell's poller's to refresh: a session reference reads the answer the page
-// holds for the page's states read that names it, older than the read's `staleTime` here, and
-// asks for it on no mount of its own.
+// Seed data older than staleTime so a refetch on an individual reference's mount cannot hide.
 test("a session the registry lists reads as its title trimmed, one it lists untitled links in its words, and neither reads the registry", () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
   restore = () => listAgentStates.mockRestore();
@@ -974,8 +972,6 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
   const planner = listed("11111111-1111-4111-8111-111111111111", "  Planner  ");
   const untitled = listed("22222222-2222-4222-8222-222222222222", "   ");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The page's states read as it stands after each reference names its session: the first, then
-  // both, the first chunk growing by the second's name.
   const updatedAt = Date.now() - 60_000;
   const first = planner.session_id;
   const second = untitled.session_id;

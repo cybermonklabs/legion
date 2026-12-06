@@ -1153,7 +1153,6 @@ test("an approval of two documents answers the ask at the revision shown", async
     // The refresh's reads land before the stubs go, so none reaches the network.
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
-    // The reader's ask counts too: a settled answer reads them again.
     const expected = [
       myAsksKey,
       ["inbox"],
@@ -3431,7 +3430,6 @@ function plannerExchange(id: string, reply: string): MessageRead {
 // shows none of it - no draft, no refusal, no pending turn, no Retry that would send it as a reply
 // there - and what that box sends is its own reply, under its own thread's newest message.
 test("the next Agent thread of a session shows nothing of a reply refused in the thread before it", async () => {
-  // Each Agent thread reads its session's state row, which lists the planner.
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([planner]));
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     plannerExchange("message-1", "reply-1"),

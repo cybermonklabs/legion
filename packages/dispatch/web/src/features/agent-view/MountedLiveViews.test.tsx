@@ -427,7 +427,6 @@ test("a lingering view leaves the tab's name to the view in front", async () => 
   registry = registry.map((agent) =>
     agent.session_id === PLANNER ? { ...agent, title: "Planner on INFRA-9" } : agent
   );
-  // The page's next states read gives the new title.
   await act(async () => {
     await queryClient.invalidateQueries({ queryKey: ["agent-states"] });
   });

@@ -66,7 +66,6 @@ function renderTab(
   { inMain = false }: { inMain?: boolean } = {}
 ) {
   const read = spyOn(api, "getIssueCollaborators").mockResolvedValue(collaborators);
-  // Each row names its session through `AgentName`, which reads its state row.
   const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([...agents]));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tab = <CollaboratorsTab issueKey="CORE-1" />;

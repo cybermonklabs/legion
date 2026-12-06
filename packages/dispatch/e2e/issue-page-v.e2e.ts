@@ -790,14 +790,6 @@ test("the Verification view draws a check's links, its agent's role and a child'
   });
 });
 
-// Row 4. From the issue's own address `t k` turns the view on with the focus on the issue's row
-// and the view's top on screen, reuses the first load's reads, and may make one batched states
-// read for the planner and result recorder newly drawn together; Tab alone then reaches the
-// chips, a check's words, the copy control its facts draw and its line of earlier results, in
-// reading order, and Enter works each one; the tree answers the outline's keys, and a press on
-// a result's cell or on a statement's words opens a check's facts; axe finds no break of the
-// tree's structure; `t k` from a row turns the view off; and the view's own address leaves the
-// focus on the issue's row.
 // SLOW(>=2s): a whole seeded issue loaded and waited out to a quiet window twice, a walk of up to
 // 40 Tabs and some twenty keys and presses each waited on, an axe pass, and a third load.
 test("the Verification view is worked by the keyboard alone", async ({ browser }) => {
@@ -819,9 +811,6 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       (results.checks ?? []).find((one) => one.block_id === seeded.checks.passed)?.run ?? "";
     expect(command, "check 1 holds no command").not.toBe("");
 
-    // From the issue's own address, with the focus on the page, `t k` turns the view on, leaves
-    // the focus on the issue's row inside it with the view's top on screen under the header's
-    // band, reusing the first load's reads except for one batched states read of its drawn agents.
     const traffic = watchApiRequests(page);
     await gotoIssue(page, presetPath(seeded.key, "conversation"));
     await expectLoadSettled(traffic);
@@ -857,8 +846,8 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       page.viewportSize()?.height ?? 0
     );
     await expectLoadSettled(traffic);
-    // A states read the first load sent, sent again by the registry's 15 s poll, is a read reused;
-    // only a states read the first load did not send is the switch's own, and is judged below.
+    // An existing states request may recur on the poller's cadence; only new requests belong
+    // to the view switch.
     const statesReads = traffic.requests.filter(
       (request) =>
         new URL(request.path, page.url()).pathname === "/api/v1/agents/states" &&

@@ -476,11 +476,8 @@ export function useMarginItems(
       ];
     });
   }, [answeredAsks.all, comments.data, pinnedMarkers, pinnedMessages.data]);
-  // The open asks, from the owner's own list (`useAnsweredAsks`), which the margin reads already:
-  // every open ask of a document, and of an open issue, in the Inbox's order (`inInboxOrder`); and
-  // of a closed issue, of which the Inbox lists none, only the open asks anchored to the visible
-  // document, in the list's own order. The "Needs you" cards are drawn in this order
-  // (`CommentsTab.tsx`), not by where their anchors stand.
+  // Needs-you cards use Inbox order, not anchor order. Closed issues have no Inbox entries,
+  // so their margin retains the visible document's order instead.
   const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
   const needsYou = useMemo<Ask[]>(() => {
     const shown = (ask: Ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId);

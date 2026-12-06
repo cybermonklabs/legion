@@ -35,15 +35,6 @@ import {
   type WireRead,
 } from "./wire-reads";
 
-// c-read-switch (dispatch://INFRA-8052, the Verification document): a page reads the full agents
-// list (`GET /api/v1/agents`) only while a reader of every session is open - here New thread's
-// mention options, on the Threads view of the issue page - and never beside the states read
-// (`GET /api/v1/agents/states`), which it reads for the sessions it draws the rest of the time; and
-// a route change starts the page's set of ids again, so the next issue's reads name its own
-// sessions and none of the last one's. The polls run on the page's clock (`moveClockUntil`), and
-// each step names the requests it saw; a step that sees none fails with UNKNOWN.
-
-/** The shell's poll, which each step moves the page's clock by. */
 const POLL_MS = 15_000;
 
 const pHolder = boxSession("switch-p-holder", "P holder");
@@ -56,7 +47,6 @@ const undrawn = Array.from({ length: 250 }, (_, index) =>
   boxSession(`candidate-${index}`, `Undrawn candidate ${index}`)
 );
 
-/** Each read's `id` values, one line per read, for a step's message. */
 function idsOf(reads: readonly WireRead[]): string[][] {
   return reads.map((read) => read.url.searchParams.getAll("id"));
 }
@@ -109,7 +99,6 @@ test("a page reads the full agents list only while New thread's mention options 
         (left, right) => left.seq - right.seq
       );
 
-    // (1) Issue page P, which draws its sessions' names: two states reads, and no full list.
     await page.goto(threadsPath(p.key));
     await expect(threadRow(page, pMessage.id)).toBeVisible();
     await moveClockUntilAnswers(page, reads, {
@@ -123,8 +112,6 @@ test("a page reads the full agents list only while New thread's mention options 
     console.log(`c-read-switch step 1:\n${describeReads(family(0))}`);
     expect(reads.sent(AGENTS), `step 1: ${describeReads(family(0))}`).toEqual([]);
 
-    // (2) New thread's mention options open: the full list is read, and every request of the
-    // agents family sent after the first full-list read is the full list again - no states read.
     const opened = reads.mark();
     await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
     await expect(
@@ -162,8 +149,7 @@ test("a page reads the full agents list only while New thread's mention options 
       `step 2: a states read while the full list is read:\n${describeReads(family(opened))}`
     ).toEqual([]);
 
-    // (3) Close the options without navigating, so a route restart cannot conceal candidate
-    // names kept by the picker. Two states reads must arrive within 40 s, with no full list.
+    // Do not navigate: a route restart would conceal candidate names kept by the picker.
     const closed = reads.mark();
     await page.setViewportSize({ height: 900, width: 900 });
     await backToList(page).click();
@@ -213,8 +199,6 @@ test("a page reads the full agents list only while New thread's mention options 
     await threadRow(page, pMessage.id).getByRole("link").click();
     await expect(newThreadPanel(page)).toHaveCount(0);
 
-    // (4) Issue page Q, reached inside the app, draws its own sessions: two states reads, whose
-    // ids name Q's sessions and none of P's, and no full list.
     const moved = reads.mark();
     await navigateInApp(page, threadsPath(q.key));
     await expect(page).toHaveURL(new RegExp(`${threadsPath(q.key)}$`));

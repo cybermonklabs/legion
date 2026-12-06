@@ -25,7 +25,6 @@ const usage =
   "usage: DISPATCH_URL=<server> DISPATCH_TOKEN=<agent bearer> DATABASE_URL=<the database it serves> " +
   "DEV_SIGNIN_P=<login> DEV_SIGNIN_Q=<login> bun packages/envoy/scripts/count-filters/count-filters.ts";
 
-/** Refuses the run before it writes anything, with exit 2. */
 function refuse(why: string): never {
   console.error(why);
   console.error(usage);
@@ -61,12 +60,9 @@ const token = readBearer();
 const databaseUrl = required("DATABASE_URL");
 const signIns = { P: required("DEV_SIGNIN_P"), Q: required("DEV_SIGNIN_Q") };
 
-/** One of the two people, and the login each answers to. */
 interface Person {
   readonly letter: "P" | "Q";
-  /** The session cookie the server's dev sign-in minted for this person. */
   readonly cookie: string;
-  /** The canonical login `/auth/whoami` answers: the person an ask waits on. */
   readonly login: string;
 }
 
@@ -112,10 +108,8 @@ async function exchange<T>(
   return (response.status === 204 ? undefined : JSON.parse(text)) as T;
 }
 
-/** Each person's login, as the pattern `byLetter` replaces with their letter. */
 const letters: [RegExp, string][] = [];
 
-/** `text` with each person's login replaced by their letter. */
 function byLetter(text: string): string {
   return letters.reduce((out, [login, letter]) => out.replace(login, letter), text);
 }
@@ -124,21 +118,17 @@ function pass(step: string, what: string): void {
   console.log(byLetter(`PASS: ${step} ${what}`));
 }
 
-/** Prints the first failure, on one line whatever the answer it quotes holds, and exits 1. */
 function fail(step: string, what: string, observed: string): never {
   console.error(byLetter(`FAIL: ${step} ${what}: ${observed.trim().replace(/\s*\n\s*/g, " ")}`));
   process.exit(1);
 }
 
-/** The string `value` holds under `name`, where it is an object that holds one: a field of a JSON
- *  answer this driver reads without a document type for it. */
 function stringField(value: unknown, name: string): string | undefined {
   if (typeof value !== "object" || value === null || !(name in value)) return undefined;
   const field: unknown = Reflect.get(value, name);
   return typeof field === "string" ? field : undefined;
 }
 
-/** One write or read of the seed, which fails the run at `FAIL: seed <what>` when it throws. */
 async function seed<T>(what: string, step: () => Promise<T>): Promise<T> {
   try {
     return await step();
@@ -181,12 +171,10 @@ if (P.login === Q.login) fail("seed", "P and Q", `both sign in as ${P.login}`);
 pass("seed", "P and Q signed in through the dev sign-in, each with a login of their own");
 const people = [P, Q] as const;
 
-// (a) Every write of the seed, while X is still public: the bearer acts for no person, so it sees
-// only the public projects and the private ones that list it.
+// Seed while X is public: the bearer sees no private project unless its access list names it.
 const run = Date.now().toString(36).toUpperCase().slice(-6);
 const projects = { X: `CFX${run}`, Y: `CFY${run}` } as const;
 type ProjectLetter = keyof typeof projects;
-/** The two projects, in the order the seed creates them. */
 const projectLetters: readonly ProjectLetter[] = ["Y", "X"];
 const sessionOf = (role: string) => `count-filters-${run.toLowerCase()}-${role}`;
 const sessions = {
@@ -261,7 +249,6 @@ const asks = {
   answered: await openAsk(issues.publicOfP, sessions.answered, "Ship it?"),
   closed: await openAsk(issues.closed, sessions.closed, "Is it out?"),
   privateOfP: await openAsk(issues.privateOfP, sessions.private, "Which key goes first?"),
-  // Q's ask of X waits on Q through its issue's assignee, never through the project's default.
   privateOfQ: await openAsk(issues.privateOfQ, sessions.private, "Which vault goes first?"),
   publicOfP: await openAsk(issues.publicOfP, sessions.forP, "Which way first?"),
   publicOfQ: await openAsk(issues.publicOfQ, sessions.forQ, "Who signs it off?"),
@@ -285,9 +272,7 @@ await seed("a session hands an ask's turn to itself", () =>
     asSession(sessions.agentTurn)
   )
 );
-// The close withdraws every ask its issue still holds open, as `PATCH /api/v1/issues/{key}` does
-// on this server (api.RepairIssueAsks withdraws any a close by an older release left open), so
-// the ask that was open when its issue closed is the closed issue's ask the check leaves out.
+// Closing withdraws open asks, so the closed-issue case must begin with an open ask.
 await seed(`close ${issues.closed}`, () =>
   call(
     "patch",
@@ -297,7 +282,6 @@ await seed(`close ${issues.closed}`, () =>
   )
 );
 
-/** What each seeded ask must read as for the check to prove anything with it. */
 const wanted: readonly {
   id: string;
   what: string;
@@ -353,8 +337,6 @@ pass(
     `ask waiting on P and one waiting on Q through its issue's assignee, each by a session`
 );
 
-/** A thread `person` writes on `issue` that a session has replied in since: one unread thread of
- *  theirs. */
 async function unreadThread(person: Person, issue: string, body: string): Promise<string> {
   const root = await seed(`${person.letter} writes on ${issue}`, () =>
     call(
@@ -377,8 +359,6 @@ async function unreadThread(person: Person, issue: string, body: string): Promis
 
 const threadKinds = INBOX_THREAD_KINDS.join(",");
 
-/** `person`'s two threads, each written by them and since replied to by a session: one left
- *  unread, and one they dismiss. */
 async function seedThreads(person: Person): Promise<{ dismissed: string; unread: string }> {
   const unread = await unreadThread(person, issues.unreadThreads, "Are the notes current?");
   const dismissed = await unreadThread(person, issues.dismissedThreads, "Are these still needed?");
@@ -418,10 +398,8 @@ pass(
     `${issues.dismissedThreads}`
 );
 
-// (b) No route writes a project's visibility or its access list, so X turns private and lists P in
-// one transaction on the server's database: the statement access.SetVisibility makes, and the row
-// access.AddPrincipal writes, which it would refuse for a login with no `@`. The column checks only
-// that the principal is lowercase, and the read rule compares it with the viewer's login.
+// No HTTP route writes visibility or access lists. Match the server's database writes here;
+// AddPrincipal refuses logins without `@`, but reads compare principals with the viewer's login.
 const {
   owner,
   visibility,
@@ -491,8 +469,6 @@ if (
 }
 pass("seed", `X is private, P owns it and is listed, and Q is neither: ${observedAccess}`);
 
-// (c) Every read of the check, as each person, and Q's read of X's issues, which step 3 compares
-// Q's read of X's count with.
 interface Read {
   readonly request: string;
   readonly status: number;
@@ -501,8 +477,6 @@ interface Read {
   readonly text: string;
 }
 
-/** `path` read as `person`. A read that gets no answer at all fails the run at
- *  `FAIL: read <request>`. */
 async function read(person: Person, path: string): Promise<Read> {
   const request = `GET ${path} as ${person.letter}`;
   try {
@@ -539,7 +513,7 @@ async function readsOf(person: Person) {
 const reads = { P: await readsOf(P), Q: await readsOf(Q) };
 const qIssuesOfX = await read(Q, routeUrl("/api/v2/projects/{key}/issues", { key: projects.X }));
 
-// (d) Whether Q's Inbox lists an ask of X, which Q may not see, printed before any assertion.
+// Print private-project exposure before assertions, so a parity failure cannot hide it.
 {
   const inbox = reads.Q.inbox;
   const request = `GET ${server}/api/v1/inbox, signed in as Q through the dev sign-in`;
@@ -563,9 +537,6 @@ const qIssuesOfX = await read(Q, routeUrl("/api/v2/projects/{key}/issues", { key
   );
 }
 
-// (e) The check's three steps, by the rules of `web/src` over each caller's Inbox rows.
-
-/** `answer`'s body, which fails `step` unless the read answered 200 with JSON. */
 function bodyOf<T>(answer: Read, step: string, what: string): T {
   if (answer.status !== 200)
     fail(step, what, `${answer.request} answered ${answer.status} ${answer.text}`);
@@ -581,7 +552,6 @@ type CountAnswer = Result<"/api/v1/me/asks/waiting-count", "get">;
 type SessionsAnswer = Result<"/api/v1/me/asks/by-session", "get">;
 type RepliesAnswer = Result<"/api/v1/me/replies", "get">;
 
-/** One session's entry of the per-session read, its issue keys sorted, as the server sorts them. */
 interface SessionEntry {
   readonly issue_keys: readonly string[];
   readonly session_id: string;
@@ -589,9 +559,6 @@ interface SessionEntry {
   readonly waiting_on_you: number;
 }
 
-/** The per-session read's three tallies for each session that wrote an ask the Inbox lists, by
- *  the browser-side statement of the rule that read is held to (`tallyBySession` and
- *  `sessionIssueKeys`), ordered by session id, as the server orders them. */
 function rulesBySession(rows: readonly InboxRow[], viewer: string): SessionEntry[] {
   const yours = tallyBySession(waitingOnYou(rows, viewer));
   const agents = tallyBySession(rows, (ask) => ask.waiting_on === "agent");
@@ -604,7 +571,6 @@ function rulesBySession(rows: readonly InboxRow[], viewer: string): SessionEntry
   }));
 }
 
-/** The per-session read's answer in the form `rulesBySession` gives, so the two compare as JSON. */
 function answeredBySession(answer: SessionsAnswer): SessionEntry[] {
   return [...(answer.sessions ?? [])]
     .sort((left, right) => (left.session_id < right.session_id ? -1 : 1))
@@ -616,7 +582,6 @@ function answeredBySession(answer: SessionsAnswer): SessionEntry[] {
     }));
 }
 
-// Step 1: each count that answers equals the rules over that caller's Inbox rows.
 for (const person of people) {
   const mine = reads[person.letter];
   const rows = bodyOf<InboxAnswer>(mine.inbox, "1", `${person.letter}'s Inbox`);
@@ -693,7 +658,6 @@ for (const person of people) {
   );
 }
 
-// Step 2: the answered ask, the closed issue's ask and the dismissed threads count nowhere.
 const leftOut = new Map([
   [asks.answered, "the answered ask"],
   [asks.closed, "the closed issue's ask"],
@@ -702,8 +666,6 @@ const dismissedThreads = new Map([
   [threads.P.dismissed, "P's dismissed thread"],
   [threads.Q.dismissed, "Q's dismissed thread"],
 ]);
-/** What waitingOnYou counts over each person's Inbox rows of each project the seed wrote: the one
- *  ask that waits on them there, where they see it. */
 const seeded: Record<Person["letter"], Partial<Record<ProjectLetter, number>>> = {
   P: { X: 1, Y: 1 },
   Q: { Y: 1 },
@@ -798,10 +760,8 @@ for (const person of people) {
   );
 }
 
-// Step 3: Q's read of X's count answers as Dispatch answers Q's read of X's issues.
 {
   const count = reads.Q.projectCount.X;
-  /** The refusal's code, `{code, error}` at both versions (writeVersionedError). */
   const codeOf = (answer: Read) => {
     try {
       return stringField(JSON.parse(answer.text), "code");

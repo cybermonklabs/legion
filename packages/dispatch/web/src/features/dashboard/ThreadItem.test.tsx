@@ -88,11 +88,6 @@ function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow
  *  sent, which the box kept under the thread's send key. */
 function draw(thread: MyReplyRow, kept?: SentDraft) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The shell's poller (`app.tsx`), which reads the states of the names the page draws as soon as
-  // a reader of them is mounted, and the full list only while a reader of every session is open:
-  // the names a thread draws through `useAgentText` read what the client holds, and nothing on
-  // the item reads either agents read until its reply's draft names a party or its picker opens
-  // (R8).
   if (kept !== undefined) {
     unsentDraftsOf(client).write(composerNameOf(replySendKey(thread.thread_id)), kept);
   }
@@ -207,9 +202,6 @@ test("a thread whose root its author deleted draws no reply box, only a kept dra
   }
 });
 
-// A reply the reader kept for a deleted root stands in the box's place, naming the root's author
-// from what the client holds (`agentNames="cache"`): drawing it sends no agents read (R8), where
-// `AgentName`'s live form would read the author's state.
 test("a reply kept for a deleted root names its author from the cache and reads no agents", async () => {
   const author = {
     id: "dashboard-planner-titled",
@@ -239,10 +231,6 @@ test("a reply kept for a deleted root names its author from the cache and reads 
   }
 });
 
-// The reply control reads the states of the parties its draft names, and the full list only while
-// its picker is open: drawn, and reached by focus, with a draft that names nobody, it sends no
-// agents read (R8); once its draft names a party, it reads that party's state, and still no full
-// list.
 test("the reply control sends no agents read while its draft names nobody, and reads the state of a party it names", async () => {
   const user = userEvent.setup();
   const read: CommentRead = {

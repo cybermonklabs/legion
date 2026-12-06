@@ -52,7 +52,6 @@ export async function renderRecipients({
   /** An Error rejects the subscribers fetch, as an unreachable Envoy listener does. */
   subscribers?: Subscriber[] | Error;
 } = {}) {
-  // Each recipient's name reads its state: the listener lists `agents`, or the read fails.
   const listAgentStates = spyOn(api, "listAgentStates");
   if (agents instanceof Error) {
     listAgentStates.mockRejectedValue(agents);

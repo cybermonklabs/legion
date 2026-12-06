@@ -11,32 +11,11 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 import { describeReads, INBOX, recordWireReads, WAITING_COUNT } from "./wire-reads";
 
-// c-count (dispatch://INFRA-8052, the Verification document), steps 2 to 4: the sidebar draws its
-// one number from the count read (`GET /api/v1/me/asks/waiting-count`, whose body is the number
-// alone) plus the credential requests that wait on the reader and the unread threads; the margin
-// draws its owner's open asks from the issue's own ask list; and the project page's Blocked on you
-// pill reads the project's count read. No page of the three reads `GET /api/v1/inbox`.
-//
-// The seed and what each surface shows for it:
-// - CORE, alice's project, holds the issue the row opens. On it a session asked an unanchored
-//   question, which waits on alice, and a question anchored to the issue's other document,
-//   `notes.md`, which alice answered in its thread, so it waits on the session. The margin lists
-//   both, the one whose turn is alice's first (the Inbox's order). An issue of bob's holds a
-//   question that waits on bob: no count of alice's holds it.
-// - SIDE, alice's project, holds a question that waits on alice, and a comment thread alice
-//   started that a session answered, unread.
-// - The fake broker holds a credential request that waits on alice.
-// So two questions wait on alice, and the sidebar draws 2 + 1 + 1 = 4. A new question on the
-// opened issue raises it to 5 on its event, and CORE's pill counts that one and the unanchored
-// one: 2.
-//
 // The findings on the Inbox read and on the count read's answer are soft, so a failing run still
 // reads every number this row states.
 
-/** The session every question of the seed is written by. */
 const asker = writer("poll-cut-count-asker", "Asker");
 
-/** The seed above; answers the keys and ids the steps read. */
 async function seedCounts() {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "SIDE", name: "Side" });
@@ -94,8 +73,6 @@ test("the sidebar's number, the margin's open asks and the project's pill read n
     const reads = await recordWireReads(page);
     await page.goto(`/issues/${seed.issue}/spec`);
 
-    // (2) The sidebar's number, the margin's open asks in order, no Inbox read, and the count read
-    // answering the number alone.
     await expect(sidebarInbox(page), "step 2: the sidebar's number").toHaveText(/^Inbox\s*4$/);
     await expect
       .poll(
@@ -123,8 +100,7 @@ test("the sidebar's number, the margin's open asks and the project's pill read n
       expect.soft(counted.bytes, "step 2: the count read's wire bytes").toBeLessThan(1024);
     }
 
-    // (3) A new question for alice raises the number on its event, with no reload. The count reads
-    // poll nothing, so only the event can move it.
+    // Count reads do not poll, so only the event can move the number.
     await page.evaluate(() => Reflect.set(window, "__pollCutCountLoad", true));
     const ask = await createAsk(seed.issue, { question: "Who takes the follow-up?" }, asker);
     await expect
@@ -141,8 +117,6 @@ test("the sidebar's number, the margin's open asks and the project's pill read n
       "step 3: the page was loaded again"
     ).toBe(true);
 
-    // (4) The project page: no Inbox read, and its pill counts CORE's two questions waiting on
-    // alice.
     const opened = reads.mark();
     await page.goto("/projects/CORE");
     await expect(

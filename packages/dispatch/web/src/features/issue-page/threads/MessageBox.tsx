@@ -50,10 +50,6 @@ function messageInput(body: string, address: MessageAddress): CreateMessageInput
   return { body: plan.body, delivery: plan.delivery, target: thread.target, ...reply };
 }
 
-/** The session the registry rows `agents` list for the delivery address `target`: the session a
- *  `session:` address names, or the holder of the role a `role:` address names, which is the
- *  session Dispatch delivers to (`role-holders.ts`). Undefined for a session they do not list, a
- *  role no session they list holds, and an address of no party (`partyOfAddress`). */
 function listedRecipient(agents: readonly AgentRow[], target: string): AgentRow | undefined {
   const party = partyOfAddress(target);
   if (party?.kind === "agent-session") return registeredAgent(agents, party.session);
@@ -79,14 +75,9 @@ function listedRecipient(agents: readonly AgentRow[], target: string): AgentRow 
  * thread's, writes a new thread: its write is named New thread and its refusal says the message
  * was not sent, where a reply's says the reply was not.
  *
- * Where the session the registry lists for the thread's target advertises no delivery mode
- * (`deliveryModesOf`), the box says before the send that a send to it records a failed attempt,
- * as `plainDelivery`'s contract and a message box on `main` (`MentionComposer`) say (R10), and
- * the send goes as it would without the warning. The box names its target in the page's registry
- * read and sends no read of its own (R15): the shell's poller reads it with the page's other
- * names, and New thread's chooser reads the full list while it is open. Only a current read says
- * a party takes no message: a registry not read, a failed read and a role no listed session holds
- * say nothing of the modes a party takes.
+ * A failed or unread registry cannot prove a party takes no message. Only warn from a current
+ * row; the warning must not block sending. The box uses the page's source rather than starting
+ * another read beside it.
  */
 export function MessageBox({
   address,
@@ -116,8 +107,6 @@ export function MessageBox({
   const body = unsent.useUnsent(name)?.body ?? "";
   const field = useRef<HTMLTextAreaElement>(null);
   const { sending } = useSending(sendKey);
-  // R10 and R15: the target's row as the page's registry read gives it, never read here, and
-  // only a current one.
   const target = address?.thread?.target;
   const { agents, current } = useAgentStates(addressNames([target]), false);
   const recipient = current && target !== undefined ? listedRecipient(agents, target) : undefined;

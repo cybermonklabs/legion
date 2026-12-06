@@ -365,8 +365,6 @@ test("budget: a document in another project citing 25 documents reads no issue d
         { intervals: [50, 50, 100, 200, 500] }
       )
       .toBe(0);
-    // The page reads the count of the asks waiting on alice at its load, so that path, counted
-    // below, is one the page sends.
     expect(gets, "the page's opening reads").toContain("/api/v1/me/asks/waiting-count");
     gets.length = 0;
 
@@ -381,8 +379,6 @@ test("budget: a document in another project citing 25 documents reads no issue d
     // own clock cannot do. A read that is never made marks nothing else to wait on.
     await sleep(200);
     console.log(`REFETCH-INDEX [${testInfo.project.name}] GETs: ${gets.join(", ")}`);
-    // The issue page reads the asks waiting on alice for its Inbox number
-    // (`GET /api/v1/me/asks/waiting-count`), and no page but the Inbox reads the Inbox's own list.
     const unrelated = gets.filter(
       (path) =>
         path === `/api/v1/issues/${issue.key}` ||

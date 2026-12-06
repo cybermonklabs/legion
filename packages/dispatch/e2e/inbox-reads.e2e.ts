@@ -9,17 +9,8 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 import { describeReads, INBOX, recordWireReads } from "./wire-reads";
 
-// The inventory of R2's first clause (dispatch://INFRA-8052, the spec): only the Inbox page and the
-// Inbox drawer read `GET /api/v1/inbox`. The rows by route group open every reviewed route of
-// `e2e/review-routes.ts` against the review corpus (`e2e/review-seed.ts`), as `foot-sweep.e2e.ts`
-// walks them, the project page's two tabs among them, each in a load of its own read until it has
-// settled (`waitForRouteSettled`), and record each request to that pathname: none on any route but
-// the Inbox page, and at least one there, which shows the recording hears the read. Every page the
-// router adds is a route of that list, reviewed or excluded with a reason
-// (`e2e/__tests__/review-routes.test.ts`): a reviewed one joins this inventory without an edit
-// here, and an excluded one is not opened. One more row opens the Inbox drawer over an issue page
-// and requires the read there. Each route's finding is soft, so a run names every route that reads
-// it.
+// Use the reviewed-route inventory so new routes join this check without a second list.
+// Keep findings soft so a run reports every route that reads the Inbox.
 
 /** The router path of the one page that lists the Inbox (`<InboxPage />` at `/`, `app.tsx`). The
  *  router's `/credentials/*` draws it too, which `reviewRoutes` excludes for that reason. */
@@ -33,7 +24,6 @@ for (const routes of routeRows(ROUTES_PER_ROW)) {
   const names = routes.map((route) => route.name).join(", ");
   // SLOW(>=2s): the review corpus, then a load of each route read until its page has settled.
   test(`only the Inbox page reads the Inbox: ${names}`, async ({ browser }) => {
-    // The seed's waits give up at the bound this row's own assertions use, inside the row's clock.
     const seed = await seedReviewRoutes({ boundMs: expectTimeout });
     const alice = await asUser(browser, "alice");
     try {

@@ -135,9 +135,6 @@ interface Parties {
   readonly session?: Agent;
 }
 
-/** Answers the registry's and the people's reads with `parties`, as the shell has read them: the
- *  states read of the session and the role, answered before the row mounts, and every states read
- *  the row sends as it mounts, answered over the same listener. */
 function knowParties(queryClient: QueryClient, { login, role, session }: Parties): void {
   const agents = [
     ...(session === undefined ? [] : [session]),
@@ -404,8 +401,6 @@ test("an agent's decision draws the session its entry names as its decider, by t
     title,
   };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The page's sessions read is the states read of the sessions it names (INFRA-8052): the
-  // decider's session is listed in the chunk that names it.
   seedChunk(queryClient, namesValues({ sessions: [AGENT.id] }), [registered]);
   const drawn = (made: Decision) => {
     const id = blockNodeId(SPEC_SLUG, made.block_id);

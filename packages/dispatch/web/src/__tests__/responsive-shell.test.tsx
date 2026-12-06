@@ -251,8 +251,6 @@ test("desktop exposes the persistent sidebar navigation and review margin", asyn
   expect(screen.queryByRole("button", { name: /Open review panel/ })).not.toBeInTheDocument();
 });
 
-// The count read answers the asks waiting on the reader - here one - and the compact header draws
-// that number with the threads she has not read (none here) as its one number.
 test("compact top bar draws the count read's number", async () => {
   renderShellAt(800, 1);
 

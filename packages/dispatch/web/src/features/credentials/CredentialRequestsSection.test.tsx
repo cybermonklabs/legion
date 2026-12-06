@@ -569,12 +569,8 @@ test("a row's request-only session id is shown with no preamble", async () => {
   }
 });
 
-// The whole pending-requests list reads the states of its sessions
-// once, never once per row. Each row mounts more than the query's 10s `staleTime` after the last,
-// so a per-row reader that refetched on mount (with already-stale cached data) would fire its own
-// request - three rows would then cost three fetches instead of the one the initial mount already
-// made. Refreshing it is the shell's one poller's job (`AgentRegistryPoller`). A row naming a
-// session the list did not name yet adds that session to the one read, which is read once more.
+// Mount rows beyond the query's 10 s staleTime to expose per-row refetches that deduplication
+// would hide if all rows mounted together.
 test("reads the states of its sessions once for the whole list, not once per pending row", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent()])
@@ -594,7 +590,6 @@ test("reads the states of its sessions once for the whole list, not once per pen
     await act(async () => {});
     expect(listAgentStates).toHaveBeenCalledTimes(1);
 
-    // A second row of the same session mounts 11s later - past the 10s staleTime.
     await act(async () => {
       jest.advanceTimersByTime(11_000);
     });
@@ -605,7 +600,6 @@ test("reads the states of its sessions once for the whole list, not once per pen
     rerender(tree([row1, row2]));
     await act(async () => {});
 
-    // A third row of it mounts another 11s later.
     await act(async () => {
       jest.advanceTimersByTime(11_000);
     });
@@ -616,11 +610,8 @@ test("reads the states of its sessions once for the whole list, not once per pen
     rerender(tree([row1, row2, row3]));
     await act(async () => {});
 
-    // Still the one fetch from the first mount: adding rows past the staleTime window never
-    // starts a second read of the list's sessions.
     expect(listAgentStates).toHaveBeenCalledTimes(1);
 
-    // A row naming another session: one more read, naming both, for the whole list.
     const row4 = pendingSecretRow({
       record_id: "req-4",
       session: { enrollment: "sess-4", request: null },

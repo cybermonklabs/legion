@@ -250,7 +250,6 @@ function stubIssuePage(
   api.listIssueMessages = async () => [];
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;
-  // The names the page draws read their state rows from the same listener.
   api.listAgentStates = statesOf(agents);
   api.getIssueSubscribers = async () => subscribers;
   // The header reads the shared project list to learn which design-gate steps the project

@@ -34,19 +34,8 @@ import { asUser } from "./users";
 // alice's browser is real.
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
 
-/** The page's two polls: the Inbox's credential list (`credentialPendingQuery`,
- *  `web/src/features/credentials/pending.ts`) and the agent registry's states read of the sessions
- *  and roles the page draws (`AgentRegistryPoller`, `web/src/features/refs/agent-registry.ts`, one
- *  query per chunk of them; the full list, `GET /api/v1/agents`, is polled only while a reader of
- *  every session is open, and no page here opens one). Each is a TanStack query whose
- *  `refetchInterval` is a `setInterval` of 15 s (`QueryObserver`'s `#updateRefetchInterval`),
- *  which TanStack starts again only when that query's own observer subscribes, changes its
- *  options or sees its own query update. An issue's status write refreshes neither query -
- *  `eventRefreshTargets` names no credential key and no `agent-states` key, and the one `agents`
- *  key it names is `["agents", "issue-picker"]`, exactly - so it neither starts nor resets either
- *  timer. A window that spans a tick holds that tick's read, which no write sent: two runs of the
- *  status writes row counted one against the move to done, the credential list once and the
- *  registry once. */
+// TanStack intervals can fire during a write's observation window without that write refreshing
+// anything. Identify the credential and states polls separately so they are not charged to writes.
 const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v1/agents/states"];
 
 /** The intervals of `TIMED_POLLS`, which two constants hold apart (`pending.ts` says why). */
@@ -652,8 +641,6 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
-    // The sidebar's three reads: the count of the asks waiting on alice, which its Inbox number
-    // adds up (`useInboxCount`), and its two lists. No page but the Inbox reads the Inbox's own.
     const reads = {
       pinned: (url: URL) =>
         url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true",
@@ -852,8 +839,6 @@ test("assignee write: an assignee moved between two other people sends no read f
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
-    // Every read of the count of the asks waiting on her, the only read of asks her Inbox
-    // number makes.
     let countReads = 0;
     page.on("request", (request) => {
       if (
@@ -936,7 +921,6 @@ test("project default: a project's default moved to this reader reads her Inbox 
     });
     await page.clock.install();
     await page.goto(`/issues/${open.key}`);
-    // One question waits on her: CORE's question nobody holds waits on bob, OPS's on carol.
     await expect(inboxCountBadge(page)).toHaveText(inboxCountText(1));
     expect(countReads, "count reads at the page's load").toBeGreaterThan(0);
     let title = await eventBarrier(page, traffic, open.key, open.title);
@@ -963,8 +947,6 @@ test("project default: a project's default moved to this reader reads her Inbox 
       return { countReads, window };
     };
 
-    // 1. CORE's default moves from bob to her, and the write names her: one read of her count,
-    // which now holds CORE's question nobody holds too.
     const core = await counted(
       () => putProjectDefaultAssignee("CORE", { assignee: "alice" }, { as: "user", login: "bob" }),
       "CORE"
@@ -976,8 +958,6 @@ test("project default: a project's default moved to this reader reads her Inbox 
       `GETs in the window, by path:\n${byPath(core.window)}`
     ).toBeLessThanOrEqual(5);
 
-    // 2. OPS's default moves from carol to bob, carrying OPS's question nobody holds between
-    // their counts: the write does not name her, her count does not move, and she reads nothing.
     const ops = await counted(
       () => putProjectDefaultAssignee("OPS", { assignee: "bob" }, { as: "user", login: "carol" }),
       "OPS"

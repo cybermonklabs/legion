@@ -16,19 +16,7 @@ import {
   type WireRead,
 } from "./wire-reads";
 
-// c-role-states (dispatch://INFRA-8052, the Verification document): a page that draws a
-// `dispatch://role/T` reference reads that role's holder through the states read, by `role=T`
-// alone, and follows each change of holder - none, A, then B in A's place, then none again -
-// within 25 s of the change, on the page's own clock (`moveClockUntil`).
-//
-// What each drawing is follows `reference-target.ts`'s rule: a role a listed session holds reads
-// as its token, linked to `/agents?role=T`; a role no listed session holds, which no collaborator
-// of the issue records either, reads as the words its writer wrote, marked missing
-// (`data-dispatch-missing`) and linked nowhere.
-
-/** T: a role token no session holds when the row starts. */
 const ROLE = "e2e-on-call-reviewer";
-/** Each drawing's deadline from its change, the check's 25 s, on the page's clock. */
 const DEADLINE_MS = 25_000;
 /** How far the row moves the page's clock between two looks: a third of the shell's 15 s poll,
  *  so a drawing is read at most this late, and a poll's change lands well inside the deadline. */
@@ -63,7 +51,6 @@ test("a role reference reads its holder by role through the states read, and fol
         ["held", held],
         ["no holder", unheld],
       ]);
-    /** The sessions an answer lists as holding `ROLE`, from the body the page was handed. */
     const holdersIn = async (read: WireRead): Promise<string[]> => {
       const answer = (await reads.body(read)) as {
         items: { roles: string[] | null; session_id: string }[];
@@ -73,8 +60,6 @@ test("a role reference reads its holder by role through the states read, and fol
         .map((row) => row.session_id);
     };
 
-    // (1) No session holds T: the reference reads as written, and every states read names the
-    // role alone - no id stands for it.
     await reads.waitForAnswers(STATES, 1, 0, "step 1: the page's states reads");
     await reads.settle([STATES]);
     expect(await drawing(), "step 1: the reference with no holder").toBe("no holder");
@@ -88,7 +73,6 @@ test("a role reference reads its holder by role through the states read, and fol
       expect(read.url.searchParams.getAll("id"), `step 1: ${describeReads([read])}`).toEqual([]);
     }
 
-    // (2) A takes T up: the reference reads as a held role.
     const takenUp = reads.mark();
     await setLiveSessions([holderA]);
     await moveClockUntil(
@@ -111,7 +95,6 @@ test("a role reference reads its holder by role through the states read, and fol
     const afterA = someAnswers(reads.answers(STATES, takenUp), "step 2: the states reads");
     console.log(`c-role-states step 2:\n${describeReads(afterA)}`);
 
-    // (3) A leaves and B holds T: still held, and the answer the page drew it from names B.
     const replaced = reads.mark();
     await setLiveSessions([holderB]);
     await moveClockUntil(
@@ -143,7 +126,6 @@ test("a role reference reads its holder by role through the states read, and fol
     ]);
     expect(await drawing(), "step 3: the reference while B holds the role").toBe("held");
 
-    // (4) B leaves: the reference reads as written again.
     const left = reads.mark();
     await setLiveSessions([]);
     await moveClockUntil(

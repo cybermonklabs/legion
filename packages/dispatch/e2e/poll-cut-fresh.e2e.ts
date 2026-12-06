@@ -32,17 +32,8 @@ import {
   type WireReads,
 } from "./wire-reads";
 
-// c-fresh (dispatch://INFRA-8052, the Verification document): nothing an open issue page shows goes
-// stale. Each change is made right after the page records an answer of the read that would show
-// it, which is the worst case for a poll, and each step's deadline runs from its change on the
-// page's own clock (`moveClockUntil`): a new agent's name and a drawn agent gone unresponsive
-// within 25 s through the states read's poll, a credential request in the open Inbox drawer within
-// 25 s through the credential list's poll, and the sidebar's number on the ask's own event, from a
-// number the count read has already answered.
-//
-// The negative control sets the agents poll to an hour through the suite's knob
-// (`pollAgentListEvery(alice, 3_600_000)` beside the sign-in in `openIssuePage`), and the first
-// two rows then fail.
+// Change each source just after its read answers to measure the worst case for a poll.
+// Deadlines use the page's clock, so moving that clock does not shorten the measured wait.
 
 /** Each change's deadline, the check's 25 s, on the page's clock. */
 const DEADLINE_MS = 25_000;
@@ -50,8 +41,6 @@ const DEADLINE_MS = 25_000;
  *  a drawing is read at most this late. */
 const STEP_MS = 5_000;
 
-/** The issue page `path`, opened for alice on the page's own clock with its reads recorded from
- *  the first. */
 async function openIssuePage(
   browser: Browser,
   path: string
@@ -64,8 +53,6 @@ async function openIssuePage(
   return { alice, page, reads };
 }
 
-/** A project, an issue, and a session's claim of it and a message on it, written while the session
- *  is listed under `title`. */
 async function seedClaimed(sessionId: string, title: string) {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Fresh states" });
@@ -194,7 +181,6 @@ test("a credential request opened while the Inbox drawer is open shows in it wit
     const request = box.getByRole("region", { name: "Credential requests" }).getByRole("link");
     const empty = box.getByText("Nothing needs you");
     await expect(empty).toBeVisible();
-    // Right after an answer of the credential list, which polls every 15 s.
     await moveClockUntilAnswers(page, reads, {
       after: opened,
       count: 1,
@@ -260,7 +246,6 @@ test("an ask for the reader raises the sidebar's number on the ask's event", asy
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    // Every frame the page's sockets bring, as text, so the row reads the ask's own event arrive.
     const frames = watchFrameTexts(page);
     await page.goto(`/issues/${issue.key}/conversation`);
     const inbox = sidebarInbox(page);

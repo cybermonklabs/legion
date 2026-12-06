@@ -14,20 +14,10 @@ import {
 import { refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
-// When the reader's ask counts are read again (decision 6 of dispatch://INFRA-8052's plan, one row
-// here for each row of its table). The counts hold no row, so no rule that tests the Inbox's
-// cached rows can decide them: an event that can move one of them refreshes the prefix all three
-// sit under, and an event that cannot moves none, since every count read the shell makes on every
-// page is a request. The table's row for a write of this tab is held where each write is
-// (`useAskSnooze.test.tsx`, `useAskHandOn.test.tsx`, and the answer rows of `Inbox.test.tsx`).
-//
-// The table's row for an issue event of an unknown type has no row here. `ownerTargets` refreshes
-// the counts in its last branch, beside the Inbox, for an issue event no branch above routes, but
-// every type this build knows is routed by one, and `eventRefreshTargets` cannot be given a type it
-// does not know (`questionMapTargets` has no rule for it); an event of a type the build cannot read
-// takes `unknownEventTargets` instead, which refreshes no Inbox read and no count read.
+// Counts hold no rows, so cached-Inbox predicates cannot decide whether they need refreshing.
+// Unknown event types cannot be constructed through this build's typed refresh entry point;
+// unreadable events use unknownEventTargets, which refreshes neither Inbox nor count reads.
 
-/** The three count reads: the shell's waiting count, the project page's, and the sessions'. */
 const COUNT_KEYS = [
   asksWaitingCountQuery().queryKey,
   projectAsksWaitingCountQuery("CORE").queryKey,
@@ -36,7 +26,6 @@ const COUNT_KEYS = [
 
 const DOCUMENT = "11111111-2222-4333-8444-555555555555";
 
-/** An event of `type` on CORE-1, with `payload`, by bob unless `actor` says otherwise. */
 function issueEvent(
   type: DispatchEvent["type"],
   payload: Record<string, unknown> = {},
@@ -57,7 +46,6 @@ function issueEvent(
   return event as DispatchEvent;
 }
 
-/** An event of `type` on a project document of CORE, which belongs to no issue. */
 function documentEvent(
   type: DispatchEvent["type"],
   payload: Record<string, unknown> = {}
@@ -65,7 +53,6 @@ function documentEvent(
   return { ...issueEvent(type, payload), artifact_id: DOCUMENT, issue_key: null } as DispatchEvent;
 }
 
-/** An event of `type` that belongs to no issue and no document: a person's or a project's. */
 function ownerlessEvent(
   type: DispatchEvent["type"],
   payload: Record<string, unknown>
@@ -73,7 +60,6 @@ function ownerlessEvent(
   return { ...issueEvent(type, payload), issue_key: null } as DispatchEvent;
 }
 
-/** An issue write of CORE-1 that says it moved `changed`. */
 function issueWrite(
   type: "issue.closed" | "issue.created" | "issue.updated",
   changed: readonly string[],
@@ -83,8 +69,6 @@ function issueWrite(
   return issueEvent(type, { ancestors: [], changed, key: "CORE-1", ...fields }, actor);
 }
 
-/** Which of the count reads alice's refresh for `event` marks to be read again, through the
- *  refresh the event feed runs (`refreshQueries`), which tests each target as it does a page's. */
 function countsRefreshed(event: DispatchEvent): readonly (readonly unknown[])[] {
   const client = new QueryClient();
   for (const key of COUNT_KEYS) {
@@ -264,7 +248,6 @@ test("a focus after 30 s and the feed's start after a gap read the count reads a
     await settle();
     expect(reads()).toEqual([1, 1, 1]);
 
-    // A focus inside the page's 30 s of freshness reads nothing; one after it reads each again.
     focusManager.setFocused(false);
     focusManager.setFocused(true);
     await settle();
@@ -275,8 +258,6 @@ test("a focus after 30 s and the feed's start after a gap read the count reads a
     await settle();
     expect(reads()).toEqual([2, 2, 2]);
 
-    // The feed's start after a gap Dispatch does not replay in full refreshes the whole cache
-    // (`refreshEverything`, `api/event-feed.ts`), the count reads among it.
     now.mockReturnValue(Date.parse("2026-12-06T12:00:40Z"));
     refreshQueries(client);
     await settle();

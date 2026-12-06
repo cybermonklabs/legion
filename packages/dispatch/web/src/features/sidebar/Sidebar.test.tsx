@@ -100,7 +100,6 @@ function renderRail({
     }),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
-    // The rail names each pinned agent through `AgentName`, which reads its state row.
     spyOn(api, "listAgentStates").mockImplementation(statesOf(listed)),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState)
   );

@@ -170,8 +170,6 @@ function currentList(listed: readonly Agent[]): BroadcastRoster {
   return { agents: listed, current: true, refilling: false };
 }
 
-// The signed-in reader is `alice`, and a card's first number is their own work: the by-session
-// count read answers that both of the Planner's open asks, on CORE-1, wait on her.
 const PLANNER_COUNTS: SessionAskCount = {
   issue_keys: ["CORE-1"],
   session_id: "planner-session",
@@ -179,7 +177,6 @@ const PLANNER_COUNTS: SessionAskCount = {
   waiting_on_you: 2,
 };
 
-/** A session's counts with one open ask waiting on the reader, on CORE-1. */
 function oneAskFor(sessionId: string): SessionAskCount {
   return { issue_keys: ["CORE-1"], session_id: sessionId, waiting_on_agent: 0, waiting_on_you: 1 };
 }
@@ -245,10 +242,7 @@ function renderAgents({
   const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockReturnValue(
     Array.isArray(sessions) ? Promise.resolve({ sessions }) : sessions
   );
-  // The registry's two reads, as one listener answers them (`answerRegistry`): a case that changes
-  // or fails what it lists answers both anew (`listen`). The Agents page reads the full list
-  // alone; a live view, which reads its session's state, is what asks for the states. The states
-  // read reads the listener itself, so each call `listAgents` records is a read of the full list.
+  // Answer states independently so calls to listAgents count only actual full-list reads.
   const registry = answerRegistry(listedAgents);
   const { listAgentStates, listAgents } = registry;
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(messages);
@@ -411,9 +405,6 @@ function renderAgents({
   };
 }
 
-/** Reads the registry again, as the poller's next tick would, inside `act`: the full list while
- *  the Agents page is open, else the states of the names the page draws. The read's answer
- *  re-renders the page, and the update lands where the test can see it. */
 async function refetchAgents(queryClient: QueryClient): Promise<void> {
   await act(async () => {
     await queryClient.refetchQueries({ queryKey: ["agents"] });
@@ -663,11 +654,6 @@ test("Agents collapses every card by default and expands each one independently"
 });
 
 test("Agents counts a card's two numbers in their own right: the reader's own, and the session's", async () => {
-  // The by-session count read answers each session's two numbers, by the rules the shared table
-  // holds the server to (`api/testdata/inbox-counts.json`). Planner: both of its open asks wait
-  // on the reader. Builder: six open asks - two waiting on the reader, and two whose next move is
-  // Builder's, one of them one the reader snoozed (a question on Bob's issue and one the reader
-  // snoozed are in neither of its numbers). Reviewer: in no entry, since it wrote no open ask.
   const builder: Agent = {
     ...agents[0],
     open_asks: 6,
@@ -696,10 +682,8 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     expect(within(planner).queryByText(/^Waiting on agent/)).not.toBeInTheDocument();
     expect(within(planner).queryByText(/^Open asks/)).not.toBeInTheDocument();
 
-    // Builder's two numbers are the read's two fields, each counted in its own right rather than
-    // as what is left of `open_asks`, which would charge the reader's questions to the agent. The
-    // second number links to the list with the filter cleared, which holds every question it
-    // counted, the snoozed one under `Later`.
+    // Subtracting from open_asks would charge the reader's questions to the agent.
+    // Snoozed agent-turn asks still belong in the second number and under Later in its list.
     const builderCard = card(region, "Builder");
     expect(await within(builderCard).findByRole("link", { name: "Needs you 2" })).toHaveAttribute(
       "href",
@@ -718,7 +702,6 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     expect(
       within(reviewer).queryByText(/^(Needs you|Waiting on agent|Open asks)/)
     ).not.toBeInTheDocument();
-    // The page asked the one read for these, and no Inbox.
     expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1);
   } finally {
     page.view.unmount();
@@ -6299,16 +6282,12 @@ test("j focuses the row it steps to when a focus inside that row named it last",
   }
 });
 
-// The grouping, the group headings' counts and the row pills read the session counts and the agent
-// state: a heading says how many rows it holds only once the reads that place a row in its group
-// have answered, rather than counting every session as needing nothing.
 test("a group heading draws no count until the reads that place a row in its group answer", async () => {
   const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
   const page = renderAgents({ sessions: held.promise });
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
-    // The rows are listed: the agents read answered, and it is the session counts that are out.
     await within(region).findByRole("heading", { level: 2, name: "Planner" });
     for (const group of ["needs-you", "active", "idle", "quiet"]) {
       expect(screen.getByTestId(`agents-group-name-${group}`)).toBeDefined();

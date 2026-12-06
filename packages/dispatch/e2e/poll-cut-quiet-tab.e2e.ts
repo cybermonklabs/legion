@@ -32,29 +32,13 @@ import {
   type WireReads,
 } from "./wire-reads";
 
-// c-quiet-tab (dispatch://INFRA-8052, the Verification document): a quiet tab costs almost no
-// bytes. An issue page draws two sessions, which the fake listener stamps with a new heartbeat on
-// every read, beside a registry as large as production's that the page draws none of. After the
-// first load, while one session the page does not draw joins and another leaves before each poll,
-// the row waits for three answers of the agents reads and three of the credential list on the
-// page's clock, then hides the tab past TanStack's 30 s `staleTime` and shows it again, which
-// refetches every stale read. It prints one JSON line of the answers and wire bytes of each read
-// it records - the agents reads, the Inbox, the credential list and the count read - before it
-// judges them: at least two answers each on the agents reads and the credential list, at least
-// one each on the agents reads and the count read once the tab is shown, and every answer a 304
-// of under 1 KB.
-
-/** Every read the check records after the first load. */
 const RECORDED = [AGENTS, STATES, INBOX, CREDENTIALS, WAITING_COUNT];
-/** The shell's poll of the agents reads and the credential list. */
 const POLL_MS = 15_000;
-/** How far the page's clock may move while the row waits for its answers: the check's 60 s. */
 const WAIT_MS = 60_000;
 /** How long the tab stays hidden on the page's clock: past the default `staleTime` of 30 s
  *  (`api/query-client.ts`), since TanStack refetches only a stale read on focus. */
 const HIDDEN_MS = 31_000;
-/** The undrawn sessions: as many as production's registry listed (1,565 and 1,568 sessions in two
- *  reads of 2026-12-05, the spec's Problem). */
+// Keep a production-sized undrawn roster so an accidental whole-list read exceeds the wire budget.
 const ROSTER_SIZE = 1_565;
 
 /** A session with no `last_seen`, so the fake listener stamps each read's own time on it
@@ -66,13 +50,9 @@ const session = (number: number, title: string): FakeSession =>
   boxSession(`00000000-0000-4000-8000-00000000000${number}`, title, {
     dir: `/srv/quiet-${number}`,
   });
-/** Drawn: the claim's holder and a message's writer. */
 const builder = session(1, "Builder");
-/** Drawn: a message's writer. */
 const reviewer = session(2, "Reviewer");
-/** Not drawn: listed when the page loads, and gone and back on alternate polls. */
 const leaving = session(3, "Leaves unseen");
-/** Not drawn: joins and leaves on alternate polls. */
 const joining = session(4, "Joins unseen");
 
 /** `ROSTER_SIZE` sessions the page does not draw, each with the fields a production row carries -
@@ -100,7 +80,6 @@ function undrawnRoster(): FakeSession[] {
   });
 }
 
-/** The answers of the agents reads after `after`: the states read's, or the whole list's. */
 function agentsAnswers(reads: WireReads, after: number) {
   return [...reads.answers(STATES, after), ...reads.answers(AGENTS, after)];
 }
@@ -149,8 +128,6 @@ test("a quiet issue page receives no body: every agents, credential and count re
     const reads = await recordWireReads(page);
     await page.goto(`/issues/${issue.key}/conversation`);
 
-    // The first load: both sessions drawn running, the newest states read naming both of them,
-    // and the sidebar's number, which waits on the credential list and the count read, drawn.
     for (const agent of [
       agentIn(page.getByTestId("issue-claim"), builder.session_id),
       agentIn(messageTurn(page, reviewed.id), reviewer.session_id),
@@ -168,9 +145,6 @@ test("a quiet issue page receives no body: every agents, credential and count re
     await reads.settle(RECORDED);
     const loaded = reads.mark();
 
-    // Polls on the page's clock until three answers of each are in, or 60 s. Before each, one
-    // session the page does not draw joins and another leaves, and the drawn ones' heartbeats move
-    // on every read of the listener.
     const from = await pageNow(page);
     for (
       let round = 1;
@@ -186,8 +160,6 @@ test("a quiet issue page receives no body: every agents, credential and count re
       await reads.settle(RECORDED);
     }
 
-    // Hidden past the stale time, then shown, which refetches each stale read: the agents reads
-    // and the count read among them.
     await setHidden(page, true);
     await page.clock.fastForward(HIDDEN_MS);
     await page.clock.runFor(1);

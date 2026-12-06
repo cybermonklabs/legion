@@ -226,8 +226,6 @@ export interface Lists {
  *  a test that changes it changes what the next refetch answers. */
 export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => void } {
   const lists: Lists = { ...initial };
-  // The listener the fixture lists, as both registry reads answer it: the full list a picker
-  // reads while open, and the states of the sessions and roles a page draws.
   const registry = answerRegistry(() => lists.agents ?? []);
   const spies = [
     spyOn(api, "listIssueAskThreads").mockImplementation(async () => lists.asks ?? []),

@@ -261,8 +261,6 @@ export function AgentConversationPage({
    *  the address that opened it. */
   sessionId: string;
 }): ReactNode {
-  // The session's own state row: its state, its capabilities, its host and directory, and, for an
-  // unresponsive session alone, when it was last seen, which the unresponsive note draws.
   const { agents, current, isPending, refilling } = useAgentStates({ sessions: [sessionId] });
   const agent = agents.find((candidate) => candidate.session_id === sessionId);
   // The session a list has held, while this view shows it: only a session the view has seen

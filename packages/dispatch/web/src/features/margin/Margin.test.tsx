@@ -402,8 +402,6 @@ test("Margin keeps an open comment composer when its issue closes, and it sends"
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
-  // The send refetches the issue and its comments; each answers the seeded set, and
-  // the refetch comes after the close, so the issue it answers is the closed one.
   const getIssue = spyOn(api, "getIssue").mockResolvedValue({
     ...issue,
     closed_at: "2026-09-09T01:00:00Z",
@@ -550,9 +548,6 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  // The margin's open asks are its issue's own (`["asks", key]`), every open one of an open issue,
-  // anchored or not. The answer refetches the issue and its asks; the issue's list answers the ask
-  // as answered by then, so it is no longer open there.
   queryClient.setQueryData(["asks", issue.key], [askRow(unanchoredAsk)]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
@@ -630,7 +625,6 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
   queryClient.setQueryData(["comments", issue.key], []);
   const getAsk = answerAskThreads(approval);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  // The refusal reads the issue's asks again, and the request is still open in them.
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([askRow(approval)]);
   const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(specFormRefusal());
   const view = render(
@@ -1036,7 +1030,6 @@ test("composeForMark opens the composer with the mark anchor and resolves when i
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
-  // The send refetches the issue and its comments; each answers the seeded set.
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
   const view = render(
@@ -1194,8 +1187,6 @@ function renderMarginWithBridge(
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  // A send from this margin refetches the issue and its comments; each answers the
-  // seeded set, so the margin stays as the test set it up.
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "listComments").mockResolvedValue([]),
@@ -2473,8 +2464,6 @@ function renderDocumentMargin(comments: Comment[]) {
     indexed: false,
     item: graphNode({ id, kind: "comment" }),
   }));
-  // A save refetches the margin's own read of the document's asks, empty here as the cache was
-  // seeded.
   const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue([]);
   const view = render(
     <MemoryRouter

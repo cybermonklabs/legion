@@ -1308,11 +1308,7 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
   }
 });
 
-/** The shell's reads and the issue, Inbox, Conversation, answer and document reads its surfaces
- *  already use, and the one read R21 adds. The shell polls the states of the sessions a surface
- *  draws and the Inbox's waiting count (INFRA-8052). In particular a document read here must be
- *  for the document actually drawn, never another document on a surface that shows only a
- *  decision card. */
+// A document read must belong to the drawn document, not a hidden document behind a decision card.
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;

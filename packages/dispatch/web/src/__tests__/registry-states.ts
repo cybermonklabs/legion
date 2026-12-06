@@ -25,8 +25,6 @@ export function stateRow(agent: Agent): AgentStateRow {
   };
 }
 
-/** What Dispatch answers a states read naming `sessions` and `roles` over a listener that lists
- *  `listed`: each session named by id and each holder of a named role, once, ordered by id. */
 function statesAnswer(
   listed: readonly Agent[],
   sessions: readonly string[],

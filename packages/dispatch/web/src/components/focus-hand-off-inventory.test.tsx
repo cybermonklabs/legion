@@ -550,9 +550,6 @@ const AGENTS = [
   },
 ] satisfies Agent[];
 
-/** The Agents page with its reads answered - the full list of `AGENTS`, which the page reads
- *  alone, and the per-session counts the shell's network answers with none - and its list's
- *  region once the agents are listed. */
 async function drawAgents(): Promise<HTMLElement> {
   answering(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),

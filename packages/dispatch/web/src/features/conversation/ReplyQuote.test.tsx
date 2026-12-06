@@ -114,9 +114,6 @@ test("a quote of an edited parent says so after its author, and a parent nobody 
   );
 });
 
-// dispatch://INFRA-5702/spec#b-r-reads: a quote of a session's post draws `AgentName`, whose session
-// form reads the session's state, unless the caller asks for the author to be named from what the
-// client already holds (`agentNames="cache"`), which sends no agents read.
 test("a quote of a session's post names its author from the cache and reads no registry, where the caller asks", async () => {
   const session = { id: "planner-session", kind: "session" } as const;
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);

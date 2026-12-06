@@ -992,8 +992,6 @@ describe("Stop", () => {
   });
 });
 
-/** The agent registry's next read, as the shell's poller makes it every 15 s: the states of the
- *  sessions the page draws, of the live sessions `agents` lists, or the Error it fails with. */
 async function nextRegistryRead(queryClient: QueryClient, agents: Agent[] | Error): Promise<void> {
   answerRegistry(agents, {
     listAgentStates: api.listAgentStates as Mock<typeof api.listAgentStates>,

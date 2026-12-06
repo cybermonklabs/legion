@@ -165,8 +165,6 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
-  // The asks part of the shell's Inbox number (`GET /api/v1/me/asks/waiting-count`): the issue
-  // page reads no Inbox list of its own, only the Inbox page and its drawer do.
   let countReads = 0;
   let pinnedReads = 0;
   let viewedReads = 0;
@@ -196,7 +194,6 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
     // and this window in Node is for it to reach Playwright's counter before the counters are
     // cleared, since the page's own clock cannot carry a request across the wire.
     await sleep(100);
-    // The page reads the count at its load, so the path counted below is one the page sends.
     expect(countReads, "waiting-count reads at the page's load").toBeGreaterThan(0);
     countReads = 0;
     pinnedReads = 0;
@@ -621,18 +618,8 @@ test("live: a fresh page load opens the socket at the current head and stays wit
   // The socket is outside the HTTP request budget, and the sign-in check carries its event head.
   expect(apiRequestPaths.filter((path) => path.split("?")[0] === "/api/v1/events")).toEqual([]);
 
-  // Exactly these on a fresh load, and nothing else. A set rather than a count, and waited for
-  // rather than read at an instant: the page issues the last requests of its first load within
-  // a few milliseconds of painting the message this row waits for, so a count taken the moment
-  // that message appears can be one request short, which is how this row failed in CI - 20
-  // against 21. The wait ends on the set itself, so a panel that starts eagerly fetching
-  // before its tab is ever opened still trips this immediately instead of only breaking some
-  // looser upper bound, and a failure names the request that is missing or extra instead of
-  // leaving a reader to work out which of 21 a count of 20 dropped. The Conversation pages no
-  // event log at all now that the history is the Activity tab's, and the Activity panel is
-  // unmounted until its tab is opened. Nor does the page read the Inbox, `/api/v1/inbox`, which
-  // only the Inbox page and its drawer read: the margin's open asks come from the issue's own list
-  // of its asks, below.
+  // Painting the message can precede the last opening request. Wait for the exact set rather
+  // than reading a count at that instant, so both missing and eager hidden-panel reads fail.
   const firstLoad = [
     "/auth/whoami",
     // The project sidebar's Pinned and Projects queries. This row runs on chromium alone, so
@@ -643,8 +630,6 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     "/api/v1/me/state",
     // The issue's detail.
     `/api/v1/issues/${issue.key}`,
-    // The states of the sessions the page draws: bob, who wrote the messages. No page but a
-    // reader of every session reads the full list, `/api/v1/agents`.
     `/api/v1/agents/states?id=${bob.actor.id}`,
     // The primary artifact's comments, which the Conversation's own list shares rather than
     // fetching again.
@@ -670,10 +655,6 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     // me/agents/state, whose unread replies the Agents badge counts on every page (the
     // sidebar's on desktop, the compact header's on phone).
     "/api/v1/me/agents/state",
-    // The three parts of the one Inbox number (the sidebar's on desktop, the compact header's on
-    // phone): the count of the asks waiting on the viewer, the credential requests waiting on
-    // them, and `me/replies?kind=reply,agent&limit=1`, whose total is the threads they have not
-    // read.
     "/api/v1/me/asks/waiting-count",
     "/api/v1/credential-requests?approver=me",
     "/api/v1/me/replies?kind=reply%2Cagent&limit=1",

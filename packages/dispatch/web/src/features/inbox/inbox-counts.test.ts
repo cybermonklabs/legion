@@ -64,18 +64,13 @@ for (const row of INBOX_COUNT_CASES) {
           ? row.asks
           : row.asks.filter((ask) => askProject(ask) === row.project);
 
-      // The asks waiting on the reader: the waiting count's rule.
       expect(waitingOnYou(asks, row.viewer).length).toBe(row.waiting_count);
-      // The Inbox page's own number over the Inbox's rows (`needsYou`), and the shell's from the
-      // count read (`inboxNumber`).
       expect(needsYou(asks, row.credential_requests, row.viewer).count + row.unread).toBe(
         row.sidebar
       );
       expect(inboxNumber(row.waiting_count, row.credential_requests, row.unread)).toBe(row.sidebar);
 
-      // Each session's entry - the two card numbers and the issue keys - by the browser-side
-      // statement of the by-session rule, over every session either side names, so a session one
-      // side lists and the other does not fails.
+      // Include sessions named by either side so an omitted session cannot pass unnoticed.
       const waitingOnYouBySession = tallyBySession(waitingOnYou(asks, row.viewer));
       const waitingOnAgentBySession = tallyBySession(asks, (ask) => ask.waiting_on === "agent");
       const issueKeysBySession = sessionIssueKeys(asks);

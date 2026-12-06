@@ -307,7 +307,6 @@ export function useAgentText(...sources: readonly [unknown, ...unknown[]]): Agen
     [page, registry]
   );
   return useMemo(() => {
-    // Every session a name resolves goes into the page's set (`useAgentTitles`).
     const nameRef = (ref: AgentRef) => {
       if (!("actor" in ref)) name(ref.sessionId);
       else if (isSessionActor(ref.actor)) name(ref.actor.id);

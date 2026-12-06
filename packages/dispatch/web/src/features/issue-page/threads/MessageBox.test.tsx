@@ -70,8 +70,6 @@ async function openBoxes(user: UserEvent): Promise<void> {
   await waitFor(() => expect(box(ROOT.id)).toBeDefined());
 }
 
-/** The registry's states read, answered by a listener that lists nobody unless a case seeds it;
- *  a message box sends none of its own. */
 let states: Mock<typeof api.listAgentStates>;
 beforeEach(() => {
   states = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
@@ -80,8 +78,6 @@ afterEach(() => {
   states.mockRestore();
 });
 
-/** What the page's states read last answered for the thread's target (`ROOT.target`), the one
- *  name a message box names, over a listener that lists `agents`. */
 function seedTarget(client: QueryClient, agents: Agent[]): void {
   seedChunk(client, [ROOT.target ?? ""], agents);
 }
@@ -144,8 +140,6 @@ describe("the message boxes of an opened record (R10, R15)", () => {
     }
   });
 
-  /** What the client holds of the registry as the record opens, in each case where it says
-   *  nothing of a live party that takes no message. */
   const SILENT: readonly (readonly [string, (client: QueryClient) => Promise<void> | void])[] = [
     [
       "the session that holds the thread's role advertises Send",

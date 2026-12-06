@@ -142,8 +142,6 @@ test("the page reads its agents' states together, asks nothing per agent, and sh
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    // The page reads the states of the sessions it draws (`GET /api/v1/agents/states`), one read
-    // naming all of them once it has drawn them, and neither the full list nor anything per agent.
     const statesReads: URL[] = [];
     const listReads: string[] = [];
     const perAgentReads: string[] = [];
@@ -165,7 +163,6 @@ test("the page reads its agents' states together, asks nothing per agent, and sh
       "not-running"
     );
     await expect(agentIn(messageTurn(page, seeded.untitledMessage), untitledId)).toBeVisible();
-    // One read names every agent the page draws, as the page names them in one set.
     await expect
       .poll(() => statesReads.at(-1)?.searchParams.getAll("id").sort())
       .toEqual([runId, stopId, untitledId].sort());

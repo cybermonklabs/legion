@@ -1699,11 +1699,6 @@ test("at a desktop width, another comment's Reply redirects onto the one whose r
   }
 });
 
-// A comment's Reply prefills its mention as the mention picker names the session
-// (`useAgentText().sessionText`): the link's words are its registry title, else the shortened
-// `session:<id>` the picker shows, and its address names the session whole whatever the words
-// read. The registry title is the one the page's states read gives for a session the page draws:
-// comment B's author, drawn once its thread is open.
 test("a comment's Reply names its session author's mention as the picker does", async () => {
   const user = userEvent.setup();
   const untitled = "01234567-89ab-7def-8000-000000000001";

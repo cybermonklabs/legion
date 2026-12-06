@@ -61,8 +61,6 @@ function renderEditor(
   } = {}
 ): DrawnEditor {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The agent registry, as the shell's poller last read it, and as each states read the editor
-  // sends answers: none listed unless a test says so.
   const listed = values.agents ?? [];
   seedChunk(
     queryClient,

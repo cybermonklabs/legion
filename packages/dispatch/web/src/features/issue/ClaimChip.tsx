@@ -162,7 +162,6 @@ export function ClaimChip({
   liveness?: ClaimHolderLiveness;
   wraps?: boolean;
 }): ReactNode {
-  // The holder's own state, from the read the page's states come from.
   const registry = useAgentRegistry({
     sessions: claim?.actor.kind === "session" ? [claim.actor.id] : [],
   });

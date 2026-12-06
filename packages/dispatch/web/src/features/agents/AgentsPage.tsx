@@ -1313,8 +1313,6 @@ export function AgentsPage(): ReactNode {
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
-  // Each session's counts of the asks it wrote that the Inbox lists, and their issue keys: a
-  // count read of their own, with no ask row (`useSessionAskCounts`).
   const sessionCounts = useSessionAskCounts();
   // The pins are the person's, not this browser's (INFRA-812): the Agents page reads them from
   // the viewer's agent state and writes them to Dispatch, so a pin made here is in the rail and
@@ -1326,20 +1324,10 @@ export function AgentsPage(): ReactNode {
   // Needs you beside the asks that wait on them.
   const agentStateRead = useQuery(userAgentStateQuery());
   const agentStates = agentStateRead.data ?? {};
-  // Whether the grouping is the answered one. Until the session counts and the agent state have
-  // each answered, no session can be put in Needs you, so each group heading is drawn without its
-  // count rather than with one taken from a read that has not come in (or whose first read
-  // failed). Every row pill is absent at zero, so none of them draws a number from such a read
-  // either.
+  // Unanswered counts cannot place sessions in Needs you, so do not present group sizes yet.
   const groupingAnswered = sessionCounts !== undefined && agentStateRead.data !== undefined;
-  // The two card numbers and the search box's "issue key" field, from the one read: the first,
-  // the reader's own work with this session - a question whose next move is a person's and which
-  // waits on them, one meaning for every count of what waits on the reader, wherever it is shown.
-  // The second, counted in its own right rather than as what is left of `open_asks`: questions
-  // whose next move is the session's, on anybody's issue, snoozes ignored. A snooze is the reader
-  // deferring a question, not a change of whose move it is, so a snoozed agent-turn question is
-  // counted there and the list its pill opens holds it folded under `Later`. Then every issue key
-  // an open ask by each session names.
+  // Count agent-turn asks independently: subtracting from open_asks would charge the reader's
+  // questions to the agent. Snoozing defers the reader's work, not whose turn it is.
   const tallies = useMemo(() => sessionTallies(sessionCounts ?? []), [sessionCounts]);
   const needsYouBySession = tallies.waitingOnYou;
   const waitingOnAgentBySession = tallies.waitingOnAgent;
@@ -1601,8 +1589,6 @@ export function AgentsPage(): ReactNode {
       agentRow(item.agent, item.group, false)
     );
 
-  // The skeleton holds only until a first read of the list settles (`useAgentRows`): a poll that is
-  // out keeps the page the last read settled, its header, its rows and its note of a failure.
   if (isPending) return <LoadingSkeleton label="Loading agents" />;
   // A refresh that fails keeps the list it has: unmounting every row would throw away what each
   // holds - a draft, a send's refusal, an upload. With no rows there is nothing to keep. A list

@@ -621,7 +621,6 @@ function AgentThreadBody({
 }): ReactNode {
   const sessionId = thread.session.id;
   const messages = useQuery(agentMessagesQuery(sessionId));
-  // Its own session's state row: whether it is still listed, and the modes it takes.
   const live = useAgentStates({ sessions: [sessionId] });
   const agent = registeredAgent(live.agents, sessionId);
   const sendKey = threadSendKey(thread.thread_id);

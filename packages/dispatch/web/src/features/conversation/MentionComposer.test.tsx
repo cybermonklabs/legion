@@ -678,7 +678,6 @@ test("a key that is the words of a reference's link gets no pill of its own", as
 // R4: a seeded mention's pill reads as `@` and the party's current name, as the stored record
 // will, though the draft wrote the name the session had when the channel seeded it.
 test("a mention's pill reads as @ and the party's current name", async () => {
-  // The registry's states read the pill reads names the session as it is called now.
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([{ ...planner, title: "Planner renamed" }])
   );
@@ -1634,11 +1633,7 @@ test("every mention in the draft survives the edits around it", async () => {
   }
 });
 
-// With no picker open the composer reads only the state rows of the parties its draft names: a
-// session by its id and a role by its token, whose holder's row the states read lists. Neither
-// row advertises Send and both advertise Aside, so a plain message goes as an Aside, the mode
-// those rows advertise (a composer that read no row would send it in Send), and no full list is
-// read.
+// Advertise Aside but not Send, so a composer that skips capability reads chooses the wrong mode.
 test("a draft naming a session and a role while no picker is open sends in the mode their state rows advertise, and reads no full list", async () => {
   const user = userEvent.setup();
   const session: Agent = { ...planner, capabilities: ["aside", "btw"] };
@@ -1792,11 +1787,7 @@ test.each([0, 200])(
   }
 );
 
-// An address typed by hand is a draft's name: the registry reads it once the typing rests on it
-// (`useSettled`, as the pills read the draft), not once for each prefix the address passes
-// through, and the draft holds it only while it names it (`keep: false`). Once the draft lets
-// it go, nothing of it stays in the page's set: the next chunk the page reads names only what the
-// page itself draws. The clock is the test's, so no keystroke can fall behind the rest by chance.
+// Hold the clock so keystrokes cannot accidentally outlast the debounce under load.
 test("a role typed a letter at a time is read once, as the typing left it, and nothing of it stays in the page's set once the draft lets it go", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1824,7 +1815,6 @@ test("a role typed a letter at a time is read once, as the typing left it, and n
     ]);
     await user.clear(field);
     await tick(20);
-    // The page names one more session: its chunk's read names the set as it stands now.
     rerender({
       beside: (
         <>

@@ -49,15 +49,11 @@ export interface MentionOption {
   readonly title: string;
 }
 
-/** A row of either registry read, by the fields an option reads: the full list's rows each have a
- *  `last_seen`, the states read's live rows none. */
 type OptionRow = Pick<
   AgentRow,
   "capabilities" | "dir" | "last_seen" | "roles" | "session_id" | "title"
 >;
 
-/** The option of `agent`'s session, addressed `target` and named `title`: its seen time none
- *  for a row the read gave none. */
 function optionOf(
   agent: OptionRow,
   text: Pick<AgentText["cached"], "sessionText">,
@@ -76,7 +72,6 @@ function optionOf(
   };
 }
 
-/** The newest seen first, then by title; a row seen at no time after every row seen at one. */
 function bySeen(left: OptionRow, right: OptionRow): number {
   if (left.last_seen !== right.last_seen) {
     if (left.last_seen === null) return 1;

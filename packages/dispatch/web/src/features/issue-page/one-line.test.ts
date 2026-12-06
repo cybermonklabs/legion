@@ -385,7 +385,6 @@ test("a plain line's names are kept while a registry poll names the deleted post
   const cited = new Map([[comment, { author: { id: helper, kind: "session" } }]]);
   const published = publishedNames(new Map([[comment, ""]]), { cited, deleted });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // Each answer is the page's states read of both sessions, as a registry poll lands it.
   const poll = (agents: readonly Agent[]) =>
     seedChunk(client, namesValues({ sessions: [writer, helper] }), agents);
   poll([listed(writer, "Planner", 1), listed(helper, "Helper", 1)]);

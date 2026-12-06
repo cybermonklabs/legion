@@ -1340,9 +1340,6 @@ export function ConversationTab({
     onFirstPlacement,
     ownSendCount,
   });
-  // The sessions and roles the tab's sends went to - each message thread's target and each
-  // comment's delivery target - whose capabilities decide what a retry offers: their state rows,
-  // as the page's registry read gives them.
   const deliveryTargets = useMemo(
     () =>
       addressNames([

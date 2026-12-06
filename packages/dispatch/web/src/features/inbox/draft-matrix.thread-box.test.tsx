@@ -278,7 +278,6 @@ async function openColumn(
       rootComment(issueKey === "CORE-1" ? "comment-1" : "comment-9", issueKey),
     ]),
     spyOn(api, "listAgents").mockResolvedValue([planner]),
-    // The box reads the state row of the party it delivers to.
     spyOn(api, "listAgentStates").mockImplementation(statesOf([planner])),
   ];
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(

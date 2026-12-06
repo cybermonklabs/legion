@@ -83,7 +83,6 @@ function renderCollaborators(
 ) {
   const read = spyOn(api, "getIssueCollaborators").mockResolvedValue(collaborators);
   if (firstFailure !== undefined) read.mockRejectedValueOnce(firstFailure);
-  // Each row names its session through `AgentName`, which reads its state row.
   const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([...agents]));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const owner = createRef<HTMLButtonElement>();

@@ -1469,11 +1469,7 @@ function titlesOf(elements: readonly Element[]): string[] {
   });
 }
 
-/** What `main`'s `title`s say again and again: a running session's state mark, an unresponsive
- *  one's three minutes after its heartbeat (`listed`), what a claim is, and why a route's vacancy
- *  may pass. The running mark is the one intended difference from `main`: the states read's row
- *  carries no seen time for a live session, so it reads `Running` alone (R6), where `main` added
- *  when it was seen. */
+// Live state rows carry no seen time; unresponsive rows retain their heartbeat.
 const RUNNING_READING = "Running";
 const UNRESPONSIVE_READING =
   "Unresponsive · seen 3 minutes ago · it has missed its heartbeats without ending: it keeps its roles and claims, and messages are stored for it";
@@ -1482,13 +1478,7 @@ const CLAIM_EXPLAINS =
 const VACANCY =
   ", so this issue's messages reach nobody at the moment. A session that is restarting or moving between boxes drops out of the listener for minutes and comes back under the same id, so this is a vacancy only when it is still true on a read ten minutes later; then staff the role, re-route it to a live holder, or clear the route and assign it.";
 
-/**
- * Every `title` each mount carries on `main`, in document order, as `main`'s files write them
- * (read at the merge-base), and none for a mount whose files set none, but for the running mark
- * (`RUNNING_READING`), which draws no seen time from the states read. The three mounts of
- * `MOUNTS` whose instants move with the clock are read here through their twins at fixed
- * instants.
- */
+// Fix clock-dependent mounts at known instants so tooltip comparisons do not depend on wall time.
 const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [
     mountNamed("CopyButton, copied and refused"),
@@ -2733,8 +2723,6 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
     ]);
   });
 
-  // `AgentName`'s state mark is named by its whole reading, not by its state alone: the
-  // unresponsive mark says when the session was last seen, which only its title said on `main`.
   await readDrawn(agentsAtHeartbeat, "inside", (view) => {
     const scope = within(view.container);
     expect(scope.getAllByRole("img").map((mark) => mark.getAttribute("aria-label"))).toEqual([

@@ -274,7 +274,6 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
       currentSubscribers = [];
     }
   );
-  // The subscriber's running state is the agent registry's, whose states read lists it.
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([
       {

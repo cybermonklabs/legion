@@ -275,9 +275,6 @@ const stalled: Agent = {
   title: "Watcher",
 };
 
-/** A query client over a listener that lists the renamed session, the session that holds the
- *  reviewer role and the unresponsive one that holds the watcher role, holding the people
- *  Dispatch knows, of whom dana is one and nobody is not. */
 function clientWithParties(): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   listening([renamed, reviewing, stalled]);
@@ -616,12 +613,9 @@ afterEach(() => {
   listener = undefined;
 });
 
-/** Whom the listener lists in a row that `listening` set it for. */
 const listed: Agent[] = [];
 let listener: { mockRestore(): void } | undefined;
 
-/** The listener lists `agents` for the rest of the row: the states read a reference makes answers
- *  the rows of the sessions and the roles its query names, as the server does. */
 function listening(agents: readonly Agent[]): void {
   listed.splice(0, listed.length, ...agents);
   listener ??= spyOn(api, "listAgentStates").mockImplementation((sessions, roles) =>

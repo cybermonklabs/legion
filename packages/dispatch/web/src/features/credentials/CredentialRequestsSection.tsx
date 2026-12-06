@@ -214,12 +214,9 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
  *  every pending row before the expired ones. A Dispatch with no secrets broker lists none, so the
  *  whole section hides silently - the one deliberate quiet path; a failure is surfaced only when no
  *  list has ever loaded (a later poll failing keeps showing the last list it held,
- *  `useCredentialRequests`'s `status` stays `listed`). Reads the states of every session the
- *  list's rows name once (before either early return, so the hook always runs), rather than once
- *  per `CredentialSessionLines` instance, for every row's directory and machine; the shell's one
- *  poller (`AgentRegistryPoller`) refreshes that read, so N listed rows never phase N polls of
- *  their own (LEGION-587's review, round 3). A Dispatch sign-in names no session, so its row shows
- *  its reason where another shows its session (`SignInReasonLine`). */
+ *  `useCredentialRequests`'s `status` stays `listed`). Share the session-state read across rows:
+ *  per-row intervals would multiply polls as rows mount. A Dispatch sign-in names no session,
+ *  so its row shows its reason instead (`SignInReasonLine`). */
 export function CredentialRequestsSection({
   credentials: { requests, status },
 }: {

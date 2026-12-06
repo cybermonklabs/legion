@@ -223,9 +223,6 @@ function ReplyThread({
           parentKind={parentKind}
         />
       ) : (
-        // The composer reads the registry rows of the parties its draft names or its thread
-        // delivers to, and the full list only while its picker is open: drawing it sends no
-        // full list read (R8).
         <MentionComposer
           agentNames="cache"
           box="inbox-thread-reply"

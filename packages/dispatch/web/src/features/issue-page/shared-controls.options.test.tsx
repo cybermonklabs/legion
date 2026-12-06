@@ -278,7 +278,6 @@ beforeEach(() => {
       throw new Error(`no GitHub answer for ${path}`);
     }),
     listAgents: spyOn(api, "listAgents").mockResolvedValue(registry),
-    // The claim chip and `AgentName` read the state rows of the sessions they draw.
     listAgentStates: spyOn(api, "listAgentStates").mockImplementation(statesOf(registry)),
     listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
     listPriorities: spyOn(api, "listPriorities").mockResolvedValue(priorities),

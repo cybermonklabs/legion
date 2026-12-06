@@ -841,9 +841,6 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
     "Dashboard read more than five threads"
   ).toBeLessThanOrEqual(5);
 
-  // Reaching the reply control sends no read beyond the shell's and those R8 names but a states
-  // read, whichever sessions it names: no full agents list, which only a reader of every session,
-  // such as the reply's picker while it is open, reads.
   reads.reset();
   await itemOf(waiting, { id: seed.threads.comment, kind: "thread" })
     .getByRole("textbox", { name: "Reply" })

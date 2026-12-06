@@ -474,7 +474,6 @@ test("a document owner loads asks and comments from the artifact routes, hides p
   }
 });
 
-/** An open ask of a project document, as its own list answers it: no newest reply rides it. */
 function documentAsk(id: string, fields: Partial<AskWithTrees> = {}): AskWithTrees {
   return {
     anchor: null,
@@ -501,7 +500,6 @@ function documentAsk(id: string, fields: Partial<AskWithTrees> = {}): AskWithTre
   };
 }
 
-/** An open ask of CORE-1, as the issue's own list answers it, with its thread's newest reply. */
 function issueAskRow(id: string, fields: Partial<IssueAskRow> = {}): IssueAskRow {
   return {
     ...documentAsk(id),
@@ -584,8 +582,6 @@ async function openAsksOf(
   }
 }
 
-// The margin shows its owner's open asks from the owner's own list, which it reads already, and
-// reads no Inbox: every open ask of an open issue, wherever it is anchored.
 test("an open issue's margin lists its unanchored open ask and one anchored to another document, from its own list", async () => {
   const asks = [
     issueAskRow("ask-unanchored", { created_at: "2026-09-09T09:00:00Z" }),
@@ -600,8 +596,6 @@ test("an open issue's margin lists its unanchored open ask and one anchored to a
   );
 });
 
-// The Inbox lists no ask of a closed issue, so a closed issue's margin showed only the open asks
-// anchored to the document it shows, which is what it still shows.
 test("a closed issue's margin lists only the open ask anchored to the visible document", async () => {
   const asks = [
     issueAskRow("ask-unanchored"),

@@ -65,8 +65,6 @@ function spy<K extends keyof typeof api>(name: K, value: unknown): void {
   restores.push(spyOn(api, name).mockResolvedValue(value as never));
 }
 
-/** The listener lists `agents`, as both registry reads answer it: the states of the sessions a
- *  card names, and the full list. */
 function listed(agents: Agent[]): void {
   restores.push(
     spyOn(api, "listAgents").mockResolvedValue(agents),

@@ -157,10 +157,6 @@ function renderPage(
   return { client, ...drawBoxPage(client, reads, place, root) };
 }
 
-/** The listener lists `agents` from now on, as both registry reads answer (`answerBoxReads`):
- *  the cached full list is set to it, and each chunk of the page's states the client holds takes
- *  the listener's answer for its sessions and roles, as the shell poller's next poll of the page's
- *  set would give it. */
 async function listen(client: QueryClient, agents: readonly Agent[]): Promise<void> {
   answerRegistry([...agents], {
     listAgentStates: api.listAgentStates as unknown as Mock<typeof api.listAgentStates>,
@@ -2182,8 +2178,6 @@ test("the target line names an agent's state mark in the page's words, in each s
   const { agent_running, agent_seen, agent_unresponsive_note } = CONTROL_LABELS;
   expect(named).toEqual({
     "not-running": CONTROL_LABELS.not_running,
-    // The target line draws its agent from the page's states read, which gives a live session
-    // no seen time (R6); an unresponsive one keeps its own.
     running: agent_running,
     unknown: CONTROL_LABELS.unchecked,
     unresponsive: `${CONTROL_LABELS.unresponsive}${agent_seen}${JUST_NOW}${agent_unresponsive_note}`,

@@ -504,8 +504,6 @@ test("a space keeps @ open while the agent list is out, lists the role once it a
   test.setTimeout(120_000);
   const world = await seedReferenceWorld();
   const alice = await asUser(browser, "alice");
-  // The full list (`GET /api/v1/agents`): the page itself reads only the states of the agents it
-  // draws, and the picker reads every session while it is open.
   const isAgentList = (url: URL) => url.pathname === "/api/v1/agents";
   const listed = Promise.withResolvers<void>();
   // The role's token, its hyphen typed as a space.

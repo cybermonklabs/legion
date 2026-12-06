@@ -1028,7 +1028,6 @@ test("Inbox filtered to an agent with no open asks says so and still offers to c
   }
 });
 
-/** The agent `?agent=session-1` names, as the registry's states read lists it, by `title`. */
 function plannerAgents(title = "Planner") {
   return spyOn(api, "listAgentStates").mockImplementation(
     statesOf([
@@ -6827,7 +6826,6 @@ test("the reader's own answer takes its row off the list and selects the next on
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
-  // The reader's ask counts, which the Inbox number reads (`useInboxCount`).
   const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
     served = [second];
@@ -6852,8 +6850,7 @@ test("the reader's own answer takes its row off the list and selects the next on
     expect(address()).toBe("/?item=ask-b");
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(1);
-    // The answer, once it settles, reads the counts again: they hold no row it could take out,
-    // so the Inbox number moves on its answer as well as on its event.
+    // Counts hold no row to remove optimistically; the answer must refresh them too.
     await waitFor(() => expect(getAsksWaitingCount.mock.calls.length).toBeGreaterThan(countReads));
   } finally {
     unmount();
@@ -6922,7 +6919,6 @@ test("an answer the server refuses keeps its question in the column, and a retry
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
-    // A refused answer has settled too, and reads the reader's ask counts again.
     await waitFor(() => expect(getAsksWaitingCount.mock.calls.length).toBeGreaterThan(countReads));
 
     // The server records the same answer on the card's own Retry: that is when the row leaves
