@@ -12,11 +12,12 @@
  * Envoy card among them, and is read back as the host's own `customMessageEntryMessage` rebuilds
  * it (`packages/tui/src/chat/transcript-entry.ts` at the pinned tag): `role: "custom"`, its type,
  * content, display, details and tag, stamped with the entry's time, which the host writes from the
- * message's own (`appendCustomMessageEntry`). Its content and details are read from the entry when
- * the stream asks for them, and only then: a card's details for its slot, its content for the
- * slot of a card that names no id, and both when `restore` copies a card it keeps. Any other entry
- * (a compaction, a branch summary, a model change, an extension's record) holds no message
- * `message_end` is handed, and is passed over.
+ * message's own (`appendCustomMessageEntry`). The host also restores the entry's `startedTurn`
+ * mark, which nothing here reads, so this rebuild leaves it out. Its content and details are read
+ * from the entry when the stream asks for them, and only then: a card's details for its slot, its
+ * content for the slot of a card that names no id, and both when `restore` copies a card it keeps.
+ * Any other entry (a compaction, a branch summary, a model change, an extension's record) holds no
+ * message `message_end` is handed, and is passed over.
  */
 export function transcriptMessages(live: readonly unknown[]): unknown[] {
   const messages: unknown[] = [];

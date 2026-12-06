@@ -50,7 +50,8 @@ import {
 // recovery of an empty `length` stop took its saved copy off the branch, across the session's
 // next relaunch. O7a–O7c are Anthropic `tool_choice` handling: a forced choice that falls back to
 // `auto` on a model that takes no forced choices (`claude-opus-5-5`), a no-tools turn with no
-// provider-run tool attached, and a caller's forced choice on a model that takes forced choices
+// provider-run tool attached, which runs no tool call its reply makes and continues once with
+// `tool_choice: none`, and a caller's forced choice on a model that takes forced choices
 // (`claude-opus-5`). O13a is a handoff right after a run with no provider-run tool attached: the
 // first handoff request keeps the run's system prompt and thinking settings and sends no
 // `tool_choice`.
@@ -267,7 +268,7 @@ const REFUSED = "Refused prompt";
 
 /** The stand-in's refusal: HTTP 429 with an empty body, which the provider does not send again
  *  (`x-should-retry: false`), so its turn ends with no output, an empty error turn
- *  (`isEmptyErrorTurn`, packages/coding-agent/src/session/messages.ts). */
+ *  (`isEmptyErrorTurn`, packages/ai/src/providers/transform-messages.ts). */
 function emptyRateLimit(): Response {
   return new Response(null, { status: 429, headers: { "x-should-retry": "false" } });
 }
@@ -943,12 +944,15 @@ test.skipIf(skip)(
 );
 
 // Proves that a warm turn taking no tool call (the second turn of `/force:read`, whose queued
-// directive is `"none"`), with no provider-run tool attached, omits `tool_choice`, asks for no
-// tool call in its messages, does not run a tool call its reply streams anyway, and the next
-// request keeps the prefix and cache settings. Fails at the release base because the no-tools
-// turn sends `tool_choice: {type: "none"}` (and runs the streamed tool call).
+// directive is `"none"`), with no provider-run tool attached, omits `tool_choice` and asks for no
+// tool call in its messages. Its reply calls `read` anyway: that call does not run (the host pairs
+// it with a skipped result), and the turn makes its one continuation, which sends
+// `tool_choice: {type: "none"}` with the first request's tools and system bytes. The next
+// prompt's request keeps the prefix and cache settings of the turn that took no tool call. Fails
+// at the release base because the no-tools turn sends `tool_choice: {type: "none"}` (and runs the
+// streamed tool call).
 test.skipIf(skip)(
-  "K1 O7b: a turn that takes no tool call, with no provider-run tool attached, sends no tool_choice, and the next request keeps the prefix",
+  "K1 O7b: a turn that takes no tool call, with no provider-run tool attached, sends no tool_choice, runs no tool call its reply makes and continues once with tool_choice none, and the next request keeps the prefix",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const frames: object[] = [];
@@ -969,13 +973,20 @@ test.skipIf(skip)(
           : streamed([{ type: "text", text: `Noted ${nth}.` }], `msg_${nth}`),
     });
 
+    // The run's five main requests: the warm prompt, the forced one, the turn that takes no tool
+    // call, that turn's continuation, and the next prompt.
     const main = pane.main();
-    const warm = main[0];
-    const before = main[1];
-    const noTools = main[2];
-    const next = main.find((request) => newestMessage(request.body).includes(O7_NEXT_PROMPT));
-    if (warm === undefined || before === undefined || noTools === undefined || next === undefined) {
-      throw new Error(`expected warm, before, no-tools and next requests; got ${main.length}`);
+    const [warm, before, noTools, continuation, next] = main;
+    if (
+      warm === undefined ||
+      before === undefined ||
+      noTools === undefined ||
+      continuation === undefined ||
+      next === undefined
+    ) {
+      throw new Error(
+        `expected warm, forced, no-tools, continuation and next requests; got ${main.length}`
+      );
     }
     expect(warm.body.tool_choice).toBeUndefined();
     expect({
@@ -985,18 +996,46 @@ test.skipIf(skip)(
         firstDifference: describeDifference(firstRequestDifference(before.body, noTools.body)),
         settings: messagesCacheSettings(noTools),
       },
+      // The continuation sends a hard `none` with the first request's tools and system blocks byte
+      // for byte: the first difference names the byte where they part, leaving out `cache_control`,
+      // and the comparison of the two whole serializations covers those keys and any added block.
+      continuation: {
+        toolChoice: continuation.body.tool_choice,
+        toolsAndSystemDifference: describeDifference(
+          firstRequestDifference(toolsAndSystem(warm), toolsAndSystem(continuation))
+        ),
+        sameToolsAndSystemBytes:
+          JSON.stringify(toolsAndSystem(continuation)) === JSON.stringify(toolsAndSystem(warm)),
+        // The forced turn's `read` ran and its result carries the file's line; the `read` the
+        // turn that takes no tool call streamed did not run, and its result is the host's error.
+        toolResults: toolResultsIn(continuation).map((result) => ({
+          isError: result.is_error,
+          readTheFile: result.text.includes(O7_LINE),
+        })),
+      },
       next: {
+        isNextPrompt: newestMessage(next.body).includes(O7_NEXT_PROMPT),
         firstDifference: describeDifference(firstRequestDifference(noTools.body, next.body)),
         settings: messagesCacheSettings(next),
       },
     }).toEqual({
-      requestCount: 4,
+      requestCount: 5,
       noTools: {
         hasReminder: true,
         firstDifference: undefined,
         settings: messagesCacheSettings(warm),
       },
+      continuation: {
+        toolChoice: { type: "none" },
+        toolsAndSystemDifference: undefined,
+        sameToolsAndSystemBytes: true,
+        toolResults: [
+          { isError: false, readTheFile: true },
+          { isError: true, readTheFile: false },
+        ],
+      },
       next: {
+        isNextPrompt: true,
         firstDifference: undefined,
         settings: messagesCacheSettings(warm),
       },
