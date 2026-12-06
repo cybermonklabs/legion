@@ -356,8 +356,10 @@ test("with no agent in the registry the issue still offers its own agents, not r
 test("the list says no agent is connected only where the issue offers none of its own either", async () => {
   const drawn = drawUnlisted([]);
   try {
-    // The claim's holder is named by its claim alone, so it is the one row left.
+    // The claim's holder is named by its claim alone, so it is the one row left, and the list
+    // does not say that no agent is connected.
     await waitFor(() => expect(targets()).toEqual(["session:claim"]));
+    expect(screen.queryByText(WORDS.none)).toBeNull();
   } finally {
     drawn.done();
   }

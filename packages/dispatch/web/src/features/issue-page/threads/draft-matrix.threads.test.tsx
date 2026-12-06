@@ -10,7 +10,7 @@
  * | The reader leaves a reply box, then opens it again        | typed     | -        | -     |
  * | The box at the foot and a reply box keep their own drafts | typed     | typed    | -     |
  * | Another record opens, then the record again               | typed     | typed    | typed |
- * | The window narrows below 1024 px, then widens             | -         | typed    | -     |
+ * | The column narrows below 1,304 px, then widens            | -         | typed    | -     |
  * | New thread opens, then the record again                   | -         | typed    | -     |
  * | The thread New thread sent, then a page holds it          | -         | typed    | -     |
  * | An edit goes for a reply box, then opens again            | -         | -        | typed |
@@ -30,7 +30,10 @@
  * | The reader discards the post, then New thread again       | typed    |
  * | The page reloaded, then back                              | typed    |
  *
- * `draft-matrix.threads.coverage.ts` ties the census to these cells and its numbered reasons.
+ * `draft-matrix.threads.coverage.ts` ties each census item of these boxes to the cell that
+ * matches it, or to one of its numbered reasons. Two rows match no census item: the column that
+ * narrows below 1,304 px, and the thread New thread sent. They are view regressions the matrix
+ * holds beyond the census.
  */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
@@ -205,7 +208,7 @@ for (const box of ["foot", "reply", "edit"] as const) {
 
 // Content LS-4 and section 14: Threads shows one column under a 1,304 px column, the 358 px a
 // 390 px window leaves it, and the record beside the list from it, the 2,088 px of a 2560 px window.
-test(`${HOST} · the window narrows below 1024 px, then widens · typed`, async () => {
+test(`${HOST} · the column narrows below 1,304 px, then widens · typed`, async () => {
   const window = stubWindow(1440);
   const column = stubColumn(2088);
   answerThreads();

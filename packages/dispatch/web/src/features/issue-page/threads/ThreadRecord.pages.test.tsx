@@ -63,7 +63,7 @@ function idOf(n: number): string {
   return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 }
 
-/** The thread's 857 replies, oldest first, each made from `template` by `reply`. */
+/** The thread's 857 replies, oldest first: `reply(n)` makes the `n`th. */
 function thread<Reply>(reply: (n: number) => Reply): readonly Reply[] {
   return Array.from({ length: REPLIES }, (_, index) => reply(index + 1));
 }

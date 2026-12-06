@@ -190,12 +190,7 @@
 
 import { randomUUID } from "node:crypto";
 import { deflateSync } from "node:zlib";
-import {
-  type AskThreadPage,
-  type CommentThreadPage,
-  type MessageThreadPage,
-  roleToken,
-} from "@legion/contracts";
+import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import {
   type Browser,
   type BrowserContext,
@@ -211,7 +206,7 @@ import { type Result, routeUrl } from "../web/src/api/paths";
 import type { Actor, Agent } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import { compareTimestamps } from "../web/src/lib/timestamps";
-import { type FakeSession, legionAgentEntry, setLegionAgents, setLiveSessions } from "./agents";
+import { asLegionSession, type FakeSession, issueRoleToken, setLiveSessions } from "./agents";
 import {
   answerAsk,
   createAsk,
@@ -226,6 +221,7 @@ import {
   handAskOn,
   listMyReplies,
   patchIssue,
+  putIssueRoleHolders,
   replyToCommentBlock,
   requestApproval,
   resolveAsk,
@@ -2427,14 +2423,12 @@ export async function listedSessions(): Promise<string[]> {
   return (await readAs<Agent[]>("/api/v1/agents")).map((listed) => listed.session_id);
 }
 
-/** The Legion project token c-picker's role tokens are written under (`roleToken`). */
-const PICKER_LEGION = "pickerlegion";
-
 /** How many live agents of another project c-picker's seed lists (Verification v12, c-picker). */
 export const PICKER_OTHERS = 120;
 
-/** The issue's two sessions in c-picker's seed: its live session, and the session that last held
- *  its vacant role. The other project's agents take ids of their own (`seedPickerAgents`). */
+/** The issue's two sessions in c-picker's seed: its live session, and the stopped session the
+ *  issue's role holders name for its reviewer. The other project's agents take ids of their own
+ *  (`seedPickerAgents`). */
 const PICKER_SESSIONS = {
   live: "019b2c02-0000-7000-8000-000000000001",
   vacant: "019b2c02-0000-7000-8000-000000000002",
@@ -2454,8 +2448,8 @@ export interface PickerAgents {
   readonly key: string;
   /** The live session that took part in the issue (it wrote a note on it), holding no role. */
   readonly live: PickerAgent;
-  /** The issue's Legion role, its reviewer, that no live session holds, drawn by the session
-   *  that held it last; the box names it by its role token, `token`. */
+  /** The issue's Legion role, its reviewer, that no live session holds, drawn by the stopped
+   *  session its role holders name for it; the box names it by its role token, `token`. */
   readonly vacant: PickerAgent & { readonly token: string };
   /** The 120 live agents of another project, each holding the role of an issue of that project,
    *  whose names sort before the issue's agents', in the order of their names. */
@@ -2505,12 +2499,16 @@ async function untilListed(agents: readonly PickerAgent[], what: string): Promis
 
 /**
  * The seed of c-picker's rows (plan v26, "The rows of c-picker"; Verification v12, c-picker),
- * written through the harness's routes and its fake registry: an issue of a project of its own; a
- * live agent session that took part in the issue, which wrote a note on it; a Legion role of the
- * issue that no live session holds, its reviewer, whose last holder has ended; and 120 live agents
- * of another project, each holding the role of an issue of that project, whose names ("Legion
- * implementer · …") sort before the issue's ("Legion reviewer · …", "Writer of the issue …").
- * Answers their ids, names and addresses once Dispatch lists the live sessions.
+ * written through the harness's routes. It writes an issue of a project of its own, and a live
+ * agent session that took part in the issue: it wrote a note on it. It gives the issue a Legion
+ * role that no live session holds, its reviewer: the issue's role holders name a stopped session
+ * for it, as the Legion daemon publishes them (`putIssueRoleHolders`). That session wrote a
+ * comment while it held the role, so Dispatch names it by the title that write stamped
+ * (`asLegionSession`). It lists 120 live agents of another project in the harness's fake
+ * registry, each holding the role of an issue of that project, whose names ("Legion implementer ·
+ * …") sort before the issue's ("Legion reviewer · …", "Writer of the issue …"). Each role token
+ * is the one Dispatch derives from its issue's key (`issueRoleToken`). Answers their ids, names
+ * and addresses once Dispatch lists the live sessions.
  */
 export async function seedPickerAgents(): Promise<PickerAgents> {
   const requests = new Requests();
@@ -2519,13 +2517,14 @@ export async function seedPickerAgents(): Promise<PickerAgents> {
   const issue = await requests.send(() =>
     createIssue({ force: true, project, title: "New thread chooses among the issue's agents" })
   );
-  const token = roleToken(PICKER_LEGION, issue.key, "reviewer");
+  const token = issueRoleToken(issue.key, "reviewer");
+  const reviewer = asLegionSession(PICKER_SESSIONS.vacant, "reviewer", issue.key);
   const ofOther = (ordinal: number, role: "architect" | "implementer"): PickerAgent => {
     const otherIssue = `${other}-${String(ordinal).padStart(3, "0")}`;
     return {
       id: `019b2c03-0000-7000-8000-${ordinal.toString(16).padStart(12, "0")}`,
       name: `Legion ${role} · ${otherIssue}`,
-      target: `role:${roleToken(PICKER_LEGION, otherIssue, role)}`,
+      target: `role:${issueRoleToken(otherIssue, role)}`,
     };
   };
   const seed = {
@@ -2540,23 +2539,18 @@ export async function seedPickerAgents(): Promise<PickerAgents> {
       ofOther(index + 1, "implementer")
     ).sort((one, two) => one.name.localeCompare(two.name)),
     vacant: {
-      id: PICKER_SESSIONS.vacant,
-      name: `Legion reviewer · ${issue.key}`,
+      id: reviewer.actor.id,
+      name: reviewer.actor.origin.session_title,
       target: `role:${token}`,
       token,
     },
   };
   await requests.send(() => listPickerAgents(seed, false));
   await requests.send(() =>
-    setLegionAgents([
-      legionAgentEntry({
-        issue: issue.key,
-        legionProject: PICKER_LEGION,
-        role: "reviewer",
-        sessionId: PICKER_SESSIONS.vacant,
-        startedAt: new Date(Date.now() - 3_600_000).toISOString(),
-      }),
-    ])
+    putIssueRoleHolders(issue.key, [{ role: "reviewer", session: reviewer.actor.id }])
+  );
+  await requests.send(() =>
+    createComment(issue.key, { body: "The review of the build is done." }, reviewer)
   );
   await requests.send(() =>
     createMessage(

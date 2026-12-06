@@ -33,13 +33,14 @@ type Options = Partial<Omit<ComponentProps<typeof ThreadRow>, "record" | "text">
   readonly width?: number;
 };
 
-/** The row's real providers and captured registry; only the font's measured width is supplied. */
-function drawRow(shown: ThreadRecord, { published, width = 904, ...props }: Options = {}) {
+/** The row's real providers and captured registry; only the font's measured width is supplied.
+ *  `redraw` draws the same row again inside the same mounted providers, with other options. */
+function drawRow(shown: ThreadRecord, options: Options = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["agents"], agentsBody);
-  const view = render(
+  const tree = ({ published, width = 904, ...props }: Options) => (
     <MemoryRouter>
       <AppProviders client={client}>
         {published === undefined ? null : <Publisher published={published} />}
@@ -59,7 +60,8 @@ function drawRow(shown: ThreadRecord, { published, width = 904, ...props }: Opti
       </AppProviders>
     </MemoryRouter>
   );
-  return { ...view, client };
+  const view = render(tree(options));
+  return { ...view, client, redraw: (next: Options) => view.rerender(tree(next)) };
 }
 
 /** Alter text, not an API shape: the record still comes from the captured comment page. */
@@ -69,13 +71,15 @@ function commentWith(body: string): ThreadRecord {
   return { ...base, root: { ...base.root, body, body_tree: undefined } };
 }
 
-async function readLine(view: { container: HTMLElement }): Promise<HTMLElement> {
-  await waitFor(() =>
-    expect(view.container.querySelector("[data-thread-first-line]")?.textContent).not.toBe("")
-  );
-  const line = view.container.querySelector<HTMLElement>("[data-thread-first-line]");
-  if (line === null) throw new Error("The row draws no first line.");
-  return line;
+/** The row's first line once it is drawn with text. A row that draws no first line yet, or an
+ *  empty one, keeps the wait going. */
+function readLine(view: { container: HTMLElement }): Promise<HTMLElement> {
+  return waitFor(() => {
+    const line = view.container.querySelector<HTMLElement>("[data-thread-first-line]");
+    if (line === null) throw new Error("The row draws no first line.");
+    expect(line.textContent ?? "").not.toBe("");
+    return line;
+  });
 }
 
 beforeAll(async () => {
@@ -126,12 +130,18 @@ test("U5: a 16+ character unbroken word can end inside, with the whole word in t
 test("ROW-6: resizing the list recomputes the two-line cut, and an uncut line has no added ellipsis", async () => {
   const whole =
     "The row has more than one hundred characters, but a wide list must keep the whole first line without a fixed character cap.";
-  const shown = commentWith(whole);
-  const narrow = drawRow(shown, { width: 358 });
-  expect((await readLine(narrow)).textContent?.endsWith("…")).toBe(true);
-  narrow.unmount();
-  const wide = drawRow(shown, { width: 1800 });
-  expect((await readLine(wide)).textContent).toBe(whole);
+  const view = drawRow(commentWith(whole), { width: 358 });
+  const line = await readLine(view);
+  const row = view.container.querySelector("[data-thread-row]");
+  expect(row).not.toBeNull();
+  const cut = line.textContent ?? "";
+  expect(cut.endsWith("…")).toBe(true);
+  expect(whole.startsWith(cut.slice(0, -1))).toBe(true);
+  view.redraw({ width: 1800 });
+  await waitFor(() => expect(line.textContent).toBe(whole));
+  expect(view.container.querySelector("[data-thread-row]")).toBe(row);
+  expect(await readLine(view)).toBe(line);
+  expect(line.title).toBe(whole);
 });
 
 test("U9: issue keys and addresses keep the status and possessive, not the issue title; spec and ask keep their names", async () => {

@@ -24,7 +24,7 @@ const names = {
   project: "PDFD720CB",
 };
 
-/** The new production shapes are captured, neutral fixtures, not handwritten API answers. */
+/** The first record `threadRecords` reads from a captured fixture's `source`. */
 function first(source: ThreadSource): ThreadRecord {
   const found = threadRecords(source)[0];
   if (found === undefined) throw new Error("The fixture holds no record.");
