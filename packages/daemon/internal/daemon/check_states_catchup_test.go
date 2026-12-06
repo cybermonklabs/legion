@@ -314,30 +314,18 @@ func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testin
 	}
 }
 
-// pagedLog is ACME-1's log of five state events at statesHeadOne, at 10 to 14, one for each of
-// k1 to k5, each naming the five as the head's set; the tests below serve it two events a page.
-func pagedLog(t *testing.T) map[string][]json.RawMessage {
+// stalledPagesRig is the catch-up of check states over ACME-1, in testing, whose log holds five
+// state events at statesHeadOne, at 10 to 14, one for each of k1 to k5, each naming the five as the
+// head's set, which the stand-in serves two events a page, its read after 11 waiting once until the
+// attempt's deadline passes.
+func stalledPagesRig(t *testing.T) (*stateLogs, *store.Pool, *workflowRuntime) {
 	t.Helper()
 	checks := []string{"k1", "k2", "k3", "k4", "k5"}
 	log := make([]json.RawMessage, 0, len(checks))
 	for i, check := range checks {
 		log = append(log, passedAt(t, "ACME-1", int64(10+i), statesHeadOne, check, checks...))
 	}
-	return map[string][]json.RawMessage{"ACME-1": log}
-}
-
-// A page that does not answer within its deadline fails the boot's attempt, but keeps what the
-// pages before it applied. ACME-1's log is served two events a page, and the read of its second
-// page, after 11, waits once until its deadline passes (catchUpRootTimeout, the bound of each
-// attempt): the attempt fails as one the boot's readiness retry runs again, with the first page's
-// states held and the cursor at 11, that page's last sequence. The retry, the same boot's
-// catch-up run again, reads on after 11, not from the start, and applies every later event.
-// Control: with the cursor raised only after the whole log is read, the failed attempt leaves it
-// at 0.
-func TestTheCheckStatesCatchUpKeepsEachPageItAppliedWhenALaterPageMissesItsDeadline(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	client := &stateLogs{logs: pagedLog(t), page: 2, stalled: map[string]int64{"ACME-1": 11}}
+	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": log}, page: 2, stalled: map[string]int64{"ACME-1": 11}}
 	pool, w := checkStatesRig(t, client)
 	// The bound is the stalled page's only wait; each other page applies its two facts well inside
 	// it, also under a loaded suite.
@@ -345,6 +333,21 @@ func TestTheCheckStatesCatchUpKeepsEachPageItAppliedWhenALaterPageMissesItsDeadl
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		return records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Testing, "in_progress"))
 	})
+	return client, pool, w
+}
+
+// A page that does not answer within its deadline fails the boot's attempt, but keeps what the
+// pages before it applied. ACME-1's log is served two events a page (stalledPagesRig), and the
+// read of its second page, after 11, waits once until its deadline passes (catchUpRootTimeout, the
+// bound of each attempt): the attempt fails as one the boot's readiness retry runs again, with the
+// first page's states held and the cursor at 11, that page's last sequence. The retry, the same
+// boot's catch-up run again, reads on after 11, not from the start, and applies every later event.
+// Control: with the cursor raised only after the whole log is read, the failed attempt leaves it
+// at 0.
+func TestTheCheckStatesCatchUpKeepsEachPageItAppliedWhenALaterPageMissesItsDeadline(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	client, pool, w := stalledPagesRig(t)
 
 	if err := w.catchUpCheckStates(ctx); !dispatch.Unreachable(err) {
 		t.Fatalf("the catch-up with a page past its deadline = %v, want a transient error the boot's readiness retry runs again", err)
@@ -373,13 +376,7 @@ func TestTheCheckStatesCatchUpKeepsEachPageItAppliedWhenALaterPageMissesItsDeadl
 func TestTheCheckStatesCatchUpReadsOnPastAFailedEventWhenALaterPageMissesItsDeadline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	client := &stateLogs{logs: pagedLog(t), page: 2, stalled: map[string]int64{"ACME-1": 11}}
-	pool, w := checkStatesRig(t, client)
-	// The bound is the stalled page's only wait, as above.
-	w.catchUpRootTimeout = 3 * time.Second
-	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		return records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Testing, "in_progress"))
-	})
+	client, pool, w := stalledPagesRig(t)
 	healthy := w.handlers
 	w.handlers = append([]intake.Handler{failingState{check: "k1"}}, healthy...)
 

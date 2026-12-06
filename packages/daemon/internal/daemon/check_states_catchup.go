@@ -35,14 +35,22 @@ type checkStatesIssue struct {
 
 // checkStatesProgress is how far one boot's catch-up of check states read one issue's log: after,
 // the last sequence of the last page it read and applied, which the next page is read after;
-// floor, the lowest sequence of a state event whose fact failed to apply, 0 for none, which the
-// cursor stays below; cursor, the issue's cursor as this boot last read or raised it; and done,
+// failed, the lowest sequence of a state event whose fact failed to apply, 0 for none; and done,
 // whether it finished the issue, caught up or passed over. The boot keeps it across the retries of
 // its attempt (workflowRuntime.checkStatesRead), so a retry reads on after the pages already
-// applied, even where a floor holds the cursor below them.
+// applied, even where a failed event holds the cursor below them.
 type checkStatesProgress struct {
-	after, floor, cursor int64
-	done                 bool
+	after, failed int64
+	done          bool
+}
+
+// cursor is the issue's cursor that p leaves: just below failed, so the next boot reads the failed
+// event again, or after where no event failed.
+func (p checkStatesProgress) cursor() int64 {
+	if p.failed > 0 {
+		return p.failed - 1
+	}
+	return p.after
 }
 
 // catchUpCheckStates catches up the check states of every issue of the project that the workflow
@@ -99,7 +107,7 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 	for _, issue := range issues {
 		progress, ok := w.checkStatesRead[issue.key]
 		if !ok {
-			progress = &checkStatesProgress{after: issue.cursor, cursor: issue.cursor}
+			progress = &checkStatesProgress{after: issue.cursor}
 			w.checkStatesRead[issue.key] = progress
 		}
 		if progress.done {
@@ -152,7 +160,7 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 	if err != nil {
 		return false, fmt.Errorf("read the events of %s after %d: %w", key, progress.after, err)
 	}
-	floor := progress.floor
+	failed := progress.failed
 	for _, event := range page.Events {
 		var header struct {
 			Seq  int64  `json:"seq"`
@@ -177,24 +185,20 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 				return false, err
 			}
 			w.log.Error("boot catch-up failed to apply a state event, and reads it again at the next boot", "issue", key, "seq", header.Seq, "error", err)
-			if floor == 0 || header.Seq < floor {
-				floor = header.Seq
+			if failed == 0 || header.Seq < failed {
+				failed = header.Seq
 			}
 		}
 	}
-	through := page.Last
-	if floor > 0 {
-		through = floor - 1
-	}
-	if through > progress.cursor {
+	read := checkStatesProgress{after: page.Last, failed: failed}
+	if cursor := read.cursor(); cursor > progress.cursor() {
 		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-			return w.records.SetCheckStatesSeq(ctx, tx, key, through)
+			return w.records.SetCheckStatesSeq(ctx, tx, key, cursor)
 		}); err != nil {
 			return false, err
 		}
-		progress.cursor = through
 	}
-	progress.after, progress.floor = page.Last, floor
+	progress.after, progress.failed = read.after, read.failed
 	return page.More, nil
 }
 

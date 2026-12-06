@@ -2516,7 +2516,7 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // read of a gate's own document, which the boot's catch-up makes for every root it reads
 // (bindGateRequest through dispatch.Client.Approval); and the read of an issue's event log after
 // its cursor, which the boot's catch-up of check states makes for every issue the record holds
-// that is not done and does not linger (catchUpCheckStates through dispatch.Client.EventsAfter),
+// that is not done and does not linger (catchUpCheckStates through dispatch.Client.EventsPage),
 // answered as a log holding nothing past any cursor; the board that keeps an issue's event log
 // (liveDispatch's logEvents) answers that read itself before it asks this helper. It reports
 // whether it answered r. A board that leaves one of these to its own default arm fails the test
