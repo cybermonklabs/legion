@@ -1,5 +1,10 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -10,8 +15,9 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { primarySpec } from "../../api/issue-cache";
+import { type IssuePageCountForm, primarySpec } from "../../api/issue-cache";
 import { liveSocketFor } from "../../api/live-socket";
+import { issuePageQuery } from "../../api/queries";
 import {
   MIN_REFETCH_INTERVAL_MS,
   refreshQueries,
@@ -1017,4 +1023,236 @@ describe("ReferencedByCountControlStates", () => {
       getIssue.mockRestore();
     }
   });
+
+  // A frame that waits for a read in flight answers on the shown page only: the read settling while
+  // the page is hidden starts no other read there, and the page shown again catches up.
+  for (const frame of [undefined, 7] as const) {
+    const waitingFrame = frame === undefined ? "a notice" : `count ${frame}`;
+    test.each(SURFACES)(
+      `ReadSettledWhileHidden, waiting frame ${waitingFrame} (%s)`,
+      async (surface) => {
+        const initial = Promise.withResolvers<IssueDetails>();
+        let call = 0;
+        const getIssue = spyOn(api, "getIssue").mockImplementation(() => {
+          call += 1;
+          return call === 1 ? initial.promise : Promise.resolve(issueWithCount(7));
+        });
+        const mounted = mountSurface(surface);
+        try {
+          await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(1));
+          // The frame arrives on the shown page while the initial read is in flight, and waits.
+          mounted.deliverNotice(frame);
+          await act(settle);
+          expect(getIssue).toHaveBeenCalledTimes(1);
+
+          act(() => {
+            hideTab();
+            focusManager.setFocused(false);
+          });
+          // The read settles on the hidden page: its answer is drawn, and no read follows it.
+          await act(async () => {
+            initial.resolve(issueWithCount(2));
+          });
+          await act(settle);
+          expect(getIssue).toHaveBeenCalledTimes(1);
+          await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (2)"));
+          expectControlState(surface, mounted, 2);
+
+          // Shown again, the page reads once for the frame that waited.
+          act(() => {
+            showTab();
+            focusManager.setFocused(true);
+          });
+          await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (7)"));
+          await act(settle);
+          expect(getIssue).toHaveBeenCalledTimes(2);
+          expectControlState(surface, mounted, 7);
+        } finally {
+          mounted.unmount();
+          mounted.restore();
+          getIssue.mockRestore();
+        }
+      }
+    );
+  }
+
+  // A frame received while the page is hidden supersedes a shown page's frame that waits for a
+  // read in flight: that read settling answers nothing, and the page shown again acts on the
+  // latest frame alone, which reads nothing where it names the count shown and once otherwise.
+  for (const held of [2, null, undefined] as const) {
+    const heldFrame = held === undefined ? "a notice" : `count ${held}`;
+    test.each(SURFACES)(
+      `HiddenFrameSupersedesWaitingFrame, held frame ${heldFrame} (%s)`,
+      async (surface) => {
+        const initial = Promise.withResolvers<IssueDetails>();
+        let call = 0;
+        const getIssue = spyOn(api, "getIssue").mockImplementation(() => {
+          call += 1;
+          return call === 1 ? initial.promise : Promise.resolve(issueWithCount(5));
+        });
+        const mounted = mountSurface(surface);
+        try {
+          await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(1));
+          // A notice arrives on the shown page while the initial read is in flight, and waits.
+          mounted.deliverNotice();
+          await act(settle);
+          expect(getIssue).toHaveBeenCalledTimes(1);
+
+          act(() => {
+            hideTab();
+            focusManager.setFocused(false);
+          });
+          // A later frame arrives while the page is hidden, then the read the first frame waits
+          // for settles: no read follows it.
+          mounted.deliverNotice(held);
+          await act(settle);
+          expect(getIssue).toHaveBeenCalledTimes(1);
+          await act(async () => {
+            initial.resolve(issueWithCount(2));
+          });
+          await act(settle);
+          expect(getIssue).toHaveBeenCalledTimes(1);
+          await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (2)"));
+
+          // Shown again, the page acts on the held frame alone: the count it shows reads nothing,
+          // and none, or a notice, reads once.
+          act(() => {
+            showTab();
+            focusManager.setFocused(true);
+          });
+          const shown = held === 2 ? 2 : 5;
+          await waitFor(() =>
+            expect(mounted.control()).toHaveAccessibleName(`Referenced by (${shown})`)
+          );
+          await act(settle);
+          expect(getIssue).toHaveBeenCalledTimes(held === 2 ? 1 : 2);
+          expectControlState(surface, mounted, shown);
+        } finally {
+          mounted.unmount();
+          mounted.restore();
+          getIssue.mockRestore();
+        }
+      }
+    );
+  }
+
+  test.each(SURFACES)("NavigateAwayWhileHiddenAnswerWaits (%s)", async (surface) => {
+    const initial = Promise.withResolvers<IssueDetails>();
+    let call = 0;
+    const getIssue = spyOn(api, "getIssue").mockImplementation(() => {
+      call += 1;
+      return call === 1 ? initial.promise : Promise.resolve(issueWithCount(7));
+    });
+    const mounted = mountSurface(surface);
+    try {
+      await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(1));
+      mounted.deliverNotice();
+      act(() => {
+        hideTab();
+        focusManager.setFocused(false);
+      });
+      await act(async () => {
+        initial.resolve(issueWithCount(2));
+      });
+      await act(settle);
+      expect(getIssue).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (2)"));
+
+      // Leaving the page while the frame's answer waits for it to be shown again reads nothing
+      // when the page would have come back.
+      mounted.unmount();
+      act(() => {
+        showTab();
+        focusManager.setFocused(true);
+      });
+      await act(settle);
+      expect(getIssue).toHaveBeenCalledTimes(1);
+    } finally {
+      mounted.restore();
+      getIssue.mockRestore();
+    }
+  });
+
+  // An entry of the issue that loses its last observer while a frame waits on its read is no
+  // longer one of the page's, and gets no read after it, while the page's own entry still answers
+  // the frame. The other form's observer leaves on the shown page while its read is in flight, or
+  // on the hidden page once its read has settled and before the page is shown again.
+  for (const leaves of ["shown", "hidden"] as const) {
+    test.each(SURFACES)(
+      `InactiveFormGetsNoFollowUp, its observer leaving on the ${leaves} page (%s)`,
+      async (surface) => {
+        const pageForm: IssuePageCountForm = surface === "today" ? "stored_or_live" : "stored";
+        const otherForm: IssuePageCountForm = surface === "today" ? "stored" : "stored_or_live";
+        const pageRead = Promise.withResolvers<IssueDetails>();
+        const otherRead = Promise.withResolvers<IssueDetails>();
+        const asked = new Set<string | undefined>();
+        const getIssue = spyOn(api, "getIssue").mockImplementation((_key, options) => {
+          const form = options?.referencedByCount;
+          if (asked.has(form)) return Promise.resolve(issueWithCount(5));
+          asked.add(form);
+          return form === pageForm ? pageRead.promise : otherRead.promise;
+        });
+        // The reads of the page's form and of the other form, in that order.
+        const reads = () => {
+          const forms = getIssue.mock.calls.map(([, options]) => options?.referencedByCount);
+          return [pageForm, otherForm].map((form) => forms.filter((f) => f === form).length);
+        };
+        const mounted = mountSurface(surface);
+        const other = new QueryObserver(mounted.client, issuePageQuery(ISSUE_KEY, otherForm));
+        try {
+          await waitFor(() => expect(reads()).toEqual([1, 0]));
+          act(() => {
+            other.subscribe(() => undefined);
+          });
+          expect(reads()).toEqual([1, 1]);
+
+          // A notice arrives while both entries' reads are in flight, and waits on each.
+          mounted.deliverNotice();
+          await act(settle);
+          expect(reads()).toEqual([1, 1]);
+
+          if (leaves === "shown") {
+            act(() => {
+              other.destroy();
+            });
+            await act(settle);
+            expect(reads()).toEqual([1, 1]);
+          } else {
+            act(() => {
+              hideTab();
+              focusManager.setFocused(false);
+            });
+          }
+          await act(async () => {
+            pageRead.resolve(issueWithCount(2));
+            otherRead.resolve(issueWithCount(2));
+          });
+          await act(settle);
+          if (leaves === "hidden") {
+            // Both answers wait for the page to be shown again, and the other form's observer
+            // leaves before it is.
+            expect(reads()).toEqual([1, 1]);
+            act(() => {
+              other.destroy();
+            });
+            act(() => {
+              showTab();
+              focusManager.setFocused(true);
+            });
+          }
+
+          // The page's own entry reads once after its read; the other form's is read no more.
+          await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (5)"));
+          await act(settle);
+          expect(reads()).toEqual([2, 1]);
+          expectControlState(surface, mounted, 5);
+        } finally {
+          other.destroy();
+          mounted.unmount();
+          mounted.restore();
+          getIssue.mockRestore();
+        }
+      }
+    );
+  }
 });

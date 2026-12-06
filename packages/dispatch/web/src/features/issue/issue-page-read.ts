@@ -59,10 +59,13 @@ export function useIssueRead(key: string | undefined, options?: IssueReadOptions
  * another is. A frame whose count is `null` (none stored) or absent (a notice, or a first frame
  * from a build that sends no count) reads every active entry again. A frame never cancels a read
  * in flight: an entry whose read is in flight is compared or read again once that read settles,
- * and only the latest of the frames that arrived meanwhile acts then, so they give that entry one
- * read after it. While the page is hidden (`!focusManager.isFocused()`), the latest frame received
- * is held and applied when the page resumes. A refused view (denied/unknown issue, or an older
- * build during a roll) leaves the page on the event feed's refreshes.
+ * if it is still active then, and only the latest of the frames that arrived meanwhile acts then,
+ * so they give that entry one read after it. While the page is hidden
+ * (`!focusManager.isFocused()`), nothing is read: the latest frame received is held and applied
+ * when the page resumes, and an entry whose read settles meanwhile is compared or read again then,
+ * if it is still active, unless a later frame has arrived, which then acts for every active entry.
+ * A refused view (denied/unknown issue, or an older build during a roll) leaves the page on the
+ * event feed's refreshes.
  */
 function useBacklinkCountNotice(issueKey: string | undefined): void {
   const queryClient = useQueryClient();
@@ -70,12 +73,16 @@ function useBacklinkCountNotice(issueKey: string | undefined): void {
   useEffect(() => {
     if (issueKey === undefined) return;
     let active = true;
-    // Counts the frames applied, so a frame waiting for a read in flight is dropped once a later
-    // frame has been applied after it.
+    // Counts the frames received, so an answer still owed to one is dropped once a later one has
+    // arrived, beside the latest frame's count.
+    let received = 0;
+    let latest: number | null | undefined;
+    // The frame last applied, behind `received` while the hidden page holds a later one, and the
+    // entries whose answer to it came due while the page was hidden.
     let applied = 0;
-    // Set while a frame waits for the hidden page to come back, beside the latest frame's count.
+    const waiting = new Set<Query>();
+    // Set while a frame or an answer waits for the hidden page to come back.
     let unfocus: (() => void) | undefined;
-    let heldCount: number | null | undefined;
 
     const pageQueries = () =>
       queryClient.getQueryCache().findAll({
@@ -92,13 +99,14 @@ function useBacklinkCountNotice(issueKey: string | undefined): void {
       if (shown?.referenced_by_count !== count) readAgain(query);
     };
 
-    const apply = (count: number | null | undefined) => {
+    const apply = (queries: readonly Query[]) => {
       if (!active) return;
-      applied += 1;
-      const frame = applied;
+      applied = received;
+      const frame = received;
+      const count = latest;
       const answer =
         typeof count === "number" ? (query: Query) => readUnlessShown(query, count) : readAgain;
-      for (const query of pageQueries()) {
+      for (const query of queries) {
         const inFlight = query.state.fetchStatus === "idle" ? undefined : query.promise;
         if (inFlight === undefined) {
           answer(query);
@@ -106,30 +114,47 @@ function useBacklinkCountNotice(issueKey: string | undefined): void {
         }
         // The read in flight writes its answer and leaves the entry idle before this runs
         // (TanStack Query's own handler of the promise was added first), unless a newer read
-        // replaced it, which `readAgain` then joins. Of the frames applied meanwhile only the
-        // latest answers, for them all.
+        // replaced it, which `readAgain` then joins. Of the frames received meanwhile only the
+        // latest answers, for them all, and an answer due while the page is hidden waits for it.
+        // An entry that lost its last observer meanwhile is no longer one of the page's, and gets
+        // no answer.
         const settled = () => {
-          if (active && applied === frame) answer(query);
+          if (!active || received !== frame || !query.isActive()) return;
+          if (focusManager.isFocused()) {
+            answer(query);
+            return;
+          }
+          waiting.add(query);
+          unfocus ??= focusManager.subscribe(resume);
         };
         void inFlight.then(settled, settled);
       }
     };
 
+    // The page is back: a frame received while it was hidden acts for every active entry, and
+    // otherwise each entry whose answer came due meanwhile takes it now, if it is still active.
+    const resume = (focused: boolean) => {
+      if (!focused) return;
+      unfocus?.();
+      unfocus = undefined;
+      const queries = pageQueries();
+      const due = applied === received ? queries.filter((query) => waiting.has(query)) : queries;
+      waiting.clear();
+      apply(due);
+    };
+
     const onFrame = (count: number | null | undefined) => {
       if (!active) return;
+      received += 1;
+      latest = count;
+      waiting.clear();
       if (!focusManager.isFocused()) {
-        heldCount = count;
-        unfocus ??= focusManager.subscribe((focused) => {
-          if (!focused) return;
-          unfocus?.();
-          unfocus = undefined;
-          apply(heldCount);
-        });
+        unfocus ??= focusManager.subscribe(resume);
         return;
       }
       unfocus?.();
       unfocus = undefined;
-      apply(count);
+      apply(pageQueries());
     };
 
     const unsubscribe = liveSocketFor(queryClient).subscribeBacklinkCount(issueKey, {
