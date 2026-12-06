@@ -147,6 +147,10 @@ Moved to [`docs/testing/a-fake-http-server-whose-client-gives-up-on-requests.md`
 
 Moved to [`docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md`](testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md#a-request-on-httpdefaulttransport-beside-other-tests-servers).
 
+## The sandbox rig's fake refuses a failed patch test as the API server does
+
+Moved to [`docs/testing/the-sandbox-rigs-fake-refuses-a-failed-patch-test-as-the-api-server-does.md`](testing/the-sandbox-rigs-fake-refuses-a-failed-patch-test-as-the-api-server-does.md#the-sandbox-rigs-fake-refuses-a-failed-patch-test-as-the-api-server-does).
+
 ## A test that starts jj or git names a working directory
 
 Moved to [`docs/testing/a-test-that-starts-jj-or-git-names-a-working-directory.md`](testing/a-test-that-starts-jj-or-git-names-a-working-directory.md#a-test-that-starts-jj-or-git-names-a-working-directory).

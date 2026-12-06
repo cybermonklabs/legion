@@ -45,7 +45,7 @@ const TEST_DIRECTORIES = [
 const TEST_FILE = /\.test\.tsx?$/;
 /** A guide's path below its package. */
 const GUIDE = /(^|\/)(README|AGENTS)\.md$|(^|\/)docs\/[^/]+\.md$/;
-/** The rules of the testing guide, which both packages follow: each docs/testing/*.md file. */
+/** The rules of the testing guide, which both packages follow. */
 const SHARED_GUIDE_RULES = /^docs\/testing\/[^/]+\.md$/;
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 const CI_SCRIPTS = ".github/scripts/";
