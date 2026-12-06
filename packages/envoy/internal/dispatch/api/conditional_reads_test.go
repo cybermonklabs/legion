@@ -41,6 +41,9 @@ import (
 var routeCacheControls = map[string]string{
 	// getProjectController: a project's controller binding, which no cache may keep.
 	"GET /api/v2/projects/{key}/controller": "private, no-store",
+	// getOpenAPIV2: the build's own document, the same bytes for every caller, which a cache keeps
+	// for five minutes (R1 of INFRA-7639).
+	"GET /api/v2/openapi": "max-age=300",
 }
 
 // routesWithTheirOwnValidator are the five /api/v2 reads that make their own validator: each
