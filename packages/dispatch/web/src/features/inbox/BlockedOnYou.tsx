@@ -3,9 +3,9 @@ import { useQuery } from "@tanstack/react-query";
 
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { CredentialPendingRow, InboxRow } from "../../api/types";
+import { compactAgeWords } from "../../components/list/relative-time";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { useCredentialRequests } from "../credentials/pending";
-import { formatAskAge } from "./ask-age";
 import { isMine } from "./sections";
 import { isSnoozed } from "./snooze";
 
@@ -55,7 +55,7 @@ export function blockedOnYouText(needs: NeedsYou | undefined): string {
   if (needs === undefined) return "Blocked on you";
   const { count, oldest } = needs;
   const items = `${count} ${count === 1 ? "item" : "items"}`;
-  return `Blocked on you: ${items}${oldest === undefined ? "" : `, oldest ${formatAskAge(oldest)}`}`;
+  return `Blocked on you: ${items}${oldest === undefined ? "" : `, oldest ${compactAgeWords(oldest)}`}`;
 }
 
 /** Everything that waits for the viewer themselves - every ask `waitingOnYou` keeps, and every

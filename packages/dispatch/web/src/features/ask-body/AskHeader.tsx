@@ -1,6 +1,7 @@
 import { type ReactNode, useContext, useState } from "react";
 
 import type { Ask, AskResolution, AskUrgency } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { hasUrgencyNotch, UrgencyBlockPill, UrgencyNotch } from "../../components/list/urgency";
 import { Dot } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -18,7 +19,6 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskAgent } from "./ask-agent";
 import { ASK_LINE_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";

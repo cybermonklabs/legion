@@ -3,6 +3,9 @@ import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import type { UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
+import { Timestamp } from "../../components/list/age";
+import { ClaimChip } from "../../components/list/holder";
+import { LabelsGroup } from "../../components/list/labels";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -16,7 +19,6 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
 import { ProgressChips } from "../issue/ProgressChips";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
@@ -24,7 +26,6 @@ import { PriorityChip } from "../priorities/PriorityChip";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
-import { Timestamp } from "../refs/Timestamp";
 import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
 import type { IssueListing } from "./issues-table-data";
 import {
@@ -38,7 +39,6 @@ import {
   type Item,
   matchesFilters,
 } from "./issues-table-model";
-import { LabelsGroup } from "./LabelsGroup";
 import { issueIsUnread, UnreadDot } from "./UnreadDot";
 
 declare module "@tanstack/react-table" {

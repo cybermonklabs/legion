@@ -11,13 +11,7 @@ import {
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails, StatusGlyph } from "../../components/list/status";
-import {
-  pageAvatar,
-  pageFailedText,
-  pageHeaderControl,
-  pageLabelChip,
-  pageRowHoverBg,
-} from "../../theme/classes";
+import { pageAvatar, pageFailedText, pageHeaderControl, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
@@ -571,7 +565,7 @@ export function IssueMarginPanel({
         <Row glyph="#" label={PROPERTY_LABELS.labels} row="labels">
           {labels.length === 0 ? none : null}
           <IssueLabels
-            chipClassName={`rounded-md border px-[7px] text-xs leading-[18px] font-medium ${pageLabelChip}`}
+            chip="details"
             disabled={isClosed}
             externalLinks={issue.external_links ?? []}
             issueKey={issue.key}

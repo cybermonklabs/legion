@@ -2,7 +2,7 @@
  * The relative form of a time, "4 minutes ago" or "just now", as text.
  *
  * WHY A MODULE OF ITS OWN. The state mark of a session says when the session was last seen, as
- * text (`SessionName.tsx`). `<Timestamp>` (`Timestamp.tsx`) draws the same form with its shared
+ * text (`SessionName.tsx`). `<Timestamp>` (`age.tsx`) draws the same form with its shared
  * tick. This module is apart from that component, so that a reader that needs only the text
  * imports this and not that module. The age rule itself is `@legion/contracts/elapsed-text`'s:
  * `<Timestamp>`'s long form is its `long` style and its short form its `narrow` style.
@@ -26,4 +26,15 @@ export function relativeTimeLabel(
   const atMs = at.getTime();
   if (Number.isNaN(atMs)) return undefined;
   return ageText(now - atMs, form === "short" ? "narrow" : "long");
+}
+
+/** The shared elapsed-age words, including the delivery page's seconds style. */
+export const ageWords = ageText;
+
+/** Formats an ask's elapsed open time for compact human-blocker surfaces. */
+export function compactAgeWords(createdAt: string, now = Date.now()): string {
+  const openedAt = Date.parse(createdAt);
+  if (Number.isNaN(openedAt)) return createdAt;
+
+  return ageText(now - openedAt, "short");
 }

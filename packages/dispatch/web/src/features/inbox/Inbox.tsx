@@ -31,6 +31,7 @@ import type { FilterChip } from "../../components/filter-chips";
 import { firstFocusableIn, focusLost } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { CompactAge, Timestamp } from "../../components/list/age";
 import { PriorityControl, PriorityTag } from "../../components/list/priority";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
@@ -89,7 +90,6 @@ import {
   type InboxSort,
   NO_FILTER_VALUE,
 } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import {
   type KeyBinding,
@@ -112,7 +112,6 @@ import {
   AssignToMe,
   useAskAssign,
 } from "./AssignToMe";
-import { formatAskAge } from "./ask-age";
 import { outsideAskCard } from "./ask-card";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { useInboxWrites } from "./ask-writes";
@@ -480,8 +479,8 @@ function ShortRowFrame({
 }: Omit<ShortRowProps, "phone"> & {
   /** The row's own controls, drawn at the right of line two; undefined for a row with none. */
   actions?: ReactNode;
-  /** When the row was last written in, as its own kind reads a time. */
-  age: ReactNode;
+  /** Which age form reads the row's last-activity instant. */
+  age: "compact" | "relative";
   /** The mark checkbox, or the space a row that takes no mark leaves where it would be. */
   check: ReactNode;
   children?: ReactNode;
@@ -510,12 +509,17 @@ function ShortRowFrame({
           {check}
           <RowKindIcon type={rowType(row)} />
           {title}
-          <time
-            className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
-            dateTime={rowLastActivityAt(row)}
-          >
-            {age}
-          </time>
+          {age === "compact" ? (
+            <CompactAge
+              at={rowLastActivityAt(row)}
+              className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
+            />
+          ) : (
+            <Timestamp
+              at={rowLastActivityAt(row)}
+              className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
+            />
+          )}
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 pl-6">
           <div
@@ -610,7 +614,7 @@ function AskShortRow({
   );
   return (
     <ShortRowFrame
-      age={formatAskAge(rowLastActivityAt(row))}
+      age="compact"
       check={
         <>
           {reads}
@@ -732,7 +736,7 @@ function ThreadShortRow({
           <DismissControl shown={selected} thread={thread} />
         </>
       }
-      age={<Timestamp at={rowLastActivityAt(row)} />}
+      age="relative"
       check={
         <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
       }

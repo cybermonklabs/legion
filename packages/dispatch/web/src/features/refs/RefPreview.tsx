@@ -7,9 +7,9 @@ import { primarySpec } from "../../api/issue-cache";
 import { issueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
+import { LabelsInline } from "../../components/list/labels";
 import { PriorityBadge } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
-import { LabelPill } from "../../components/Pill";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -438,9 +438,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       <span className="mt-2 flex flex-wrap items-center gap-2">
         <StatusPill>{statusText(issue.status)}</StatusPill>
         <PriorityBadge priority={priority} />
-        {(issue.labels ?? []).map((label) => (
-          <LabelPill key={label}>{label}</LabelPill>
-        ))}
+        <LabelsInline labels={issue.labels ?? []} />
         {(issue.open_asks ?? []).length === 0 ? null : (
           <span className={`inline-flex items-center gap-1 text-xs ${textMutedOnSurface}`}>
             <AttentionBadge count={(issue.open_asks ?? []).length} />

@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode, Ref } from "react";
 
 import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
+import { Timestamp } from "../../../components/list/age";
 import {
   focusVisibleRing,
   pageInkText,
@@ -8,7 +9,6 @@ import {
   pageQuietText,
 } from "../../../theme/shell-classes";
 import { postDeletion } from "../../refs/post-marks";
-import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
 import type { DwellRef } from "../../shell/useDwell";
 import { DeletedLine } from "../node-line";

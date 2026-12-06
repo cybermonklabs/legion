@@ -9,6 +9,7 @@ import type { BarActionProps, BarActionRefusal } from "../../components/BarActio
 import { textGlyph } from "../../components/bar-look";
 import { ControlRow } from "../../components/ControlRow";
 import { barActionOrMoreIn } from "../../components/control-names";
+import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
@@ -41,7 +42,6 @@ import {
   parseNodeReference,
   referenceHref,
 } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { artifactVersionUrl, formatArtifactBytes, versionsNewestFirst } from "./ArtifactHeader";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";

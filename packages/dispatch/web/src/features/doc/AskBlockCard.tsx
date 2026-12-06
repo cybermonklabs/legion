@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import type { Ask } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
@@ -11,7 +12,6 @@ import { AskOptionList } from "../ask-body/AskOptionList";
 import { AskCard } from "../inbox/AskCard";
 import { blockFragment } from "../refs/block-reference";
 import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import {
   type AskBlockFacts,

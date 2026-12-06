@@ -13,6 +13,7 @@ import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
+import { resetTimestampTick } from "../components/list/age";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
@@ -20,7 +21,6 @@ import { resetDraftStorage } from "../features/inbox/draft-store";
 import { resetReplyDrafts } from "../features/inbox/reply-drafts";
 import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
-import { resetTimestampTick } from "../features/refs/Timestamp";
 import { resetOpenedHits } from "../features/search/opened-hits";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
@@ -281,7 +281,7 @@ afterEach(resetOpenedHits);
 // whose fake whoami named a second origin would otherwise have the next test read its links
 // against it.
 afterEach(() => setDispatchOrigins([]));
-// Every `<Timestamp>` shares one tick (`Timestamp.tsx`) that outlives the row that armed it, and a
+// Every `<Timestamp>` shares one tick (`components/list/age.tsx`) that outlives the row that armed it, and a
 // tick a row did not start must not land in another row as an update outside act. One armed on a
 // fake clock the row put back never fires and would leave the tick marked as armed, so no later
 // `<Timestamp>` would tick. `clearTimeout` clears a timer of either clock (measured on Bun 1.4.4),

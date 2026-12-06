@@ -61,7 +61,7 @@ const ASK_BLOCK_LINE = containerWidth("ask-block-line");
  *  its end stands alone at the row's right, at most three quarters of it; below it the time says
  *  its short form ("59m ago") and that end takes the row's width from its left. The body is the
  *  container (`@container/ask-body` on `web/src/features/ask-body/AskBody.tsx`'s root), and both
- *  switch at `@max-[32rem]/ask-body`: the time in `web/src/features/refs/Timestamp.tsx`'s
+ *  switch at `@max-[32rem]/ask-body`: the time in `web/src/components/list/age.tsx`'s
  *  `SHORT_FORM_UNDER`, the end in `AskHeader.tsx`'s `UNLED`. Where something leads (the kind),
  *  the line keeps one layout on both sides of it, above the question's words. */
 export const ASK_BODY_WIDE = 32 * DEFAULT_FONT;

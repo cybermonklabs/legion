@@ -4,6 +4,7 @@ import { type ReactNode, useContext, useState } from "react";
 import { usersQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { useHeldThroughAnswer } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
@@ -20,7 +21,6 @@ import {
   badgeSelectTrigger,
   badgeSelectWrapper,
 } from "../issue/badge-select";
-import { Timestamp } from "../refs/Timestamp";
 import { ASK_HAND_ON_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 

@@ -1,11 +1,11 @@
 import { createContext, type ReactNode, useContext, useState } from "react";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
-import { Timestamp } from "../refs/Timestamp";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
 import { useAskSnooze } from "./useAskSnooze";
 

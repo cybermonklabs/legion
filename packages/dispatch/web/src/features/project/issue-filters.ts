@@ -2,13 +2,13 @@ import { useCallback } from "react";
 
 import type { IssueSummary } from "../../api/types";
 import type { FilterChip } from "../../components/filter-chips";
+import { claimIsTakeable } from "../../components/list/holder";
 import {
   cappedTextParam,
   flagParam,
   repeatedParam,
   useAddressFields,
 } from "../../lib/page-address";
-import { claimIsTakeable } from "../issue/ClaimChip";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { issueIsUnread } from "./UnreadDot";
 

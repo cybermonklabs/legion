@@ -4,13 +4,14 @@ import type { ReactNode } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { IssueClaim } from "../../api/types";
-import { pillClassName, usePillWrapped } from "../../components/Pill";
-import { TruncatedText } from "../../components/TruncatedText";
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { authorText, PROPERTY_LABELS, pageChrome } from "../../features/issue-page/page-structure";
+import { AgentName, useAgentText } from "../../features/refs/AgentName";
+import { type AgentRegistry, useAgentRegistry } from "../../features/refs/agent-registry";
 import { pageInkText } from "../../theme/shell-classes";
-import { AgentName, useAgentText } from "../refs/AgentName";
-import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
-import { exactTimeLabel, Timestamp } from "../refs/Timestamp";
+import { pillClassName, usePillWrapped } from "../Pill";
+import { TruncatedText } from "../TruncatedText";
+import { usePageWords, useTooltips } from "../tooltips";
+import { exactTimeLabel, Timestamp } from "./age";
 
 /**
  * What the registry says about a claim's holder, as `claimHolds` judges it. The registry lists
@@ -249,6 +250,8 @@ export function ClaimChip({
             // under Holder; inside `NoTooltips` its tone is the new issue page's (`onPage`).
             `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
       }
+      data-list-part="holder"
+      data-list-form="chip"
       data-testid="issue-claim"
       ref={pill.ref}
       title={tooltips ? claimTitle() : undefined}
@@ -350,4 +353,17 @@ export function ClaimChip({
  *  its parts alone. */
 function ChipGroup({ box, children }: { box: string | undefined; children: ReactNode }): ReactNode {
   return box === undefined ? children : <span className={box}>{children}</span>;
+}
+
+/** The child's holder line, after its status and blockers, with the page's author marks. */
+export function HolderLine({ claim }: { claim: IssueClaim }): ReactNode {
+  return (
+    <span data-list-part="holder" data-list-form="line">
+      <span {...pageChrome}> · </span>
+      <span {...pageChrome}>{PROPERTY_LABELS.claim}</span>{" "}
+      <span data-child-holder="" {...authorText}>
+        <AgentName actor={claim.actor} author kind="static" />
+      </span>
+    </span>
+  );
 }

@@ -19,6 +19,7 @@ import type {
   MessageWithTrees,
   MyReplyRow,
 } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { newestAttempt } from "../agents/exchange-delivery";
 import type { AskPalette } from "../ask-body/ask-text";
@@ -36,7 +37,6 @@ import { agentsQuery, EMPTY_AGENTS } from "../refs/agent-registry";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
-import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { unreadWrites } from "../threads/thread-layout";
 import { DashboardAskBody } from "./DashboardAskBody";

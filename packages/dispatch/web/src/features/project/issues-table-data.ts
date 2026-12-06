@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { advancesIssuesQuery, issueQuery, projectIssuesQuery } from "../../api/queries";
-import { claimIsTakeable } from "../issue/ClaimChip";
+import { claimIsTakeable } from "../../components/list/holder";
 import { useAgentText } from "../refs/AgentName";
 import type { AgentRegistry } from "../refs/agent-registry";
 import { openIssueStatuses } from "./board-model";

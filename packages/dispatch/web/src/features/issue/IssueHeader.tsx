@@ -24,6 +24,7 @@ import type {
 import { CappedGroup } from "../../components/CappedGroup";
 import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
 import { StatusSelectPill } from "../../components/list/status";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
@@ -67,7 +68,6 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
-import { ClaimChip } from "./ClaimChip";
 import { DueDateControl } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 import { gatedStepEntries, isProjectRoot } from "./gated-steps";

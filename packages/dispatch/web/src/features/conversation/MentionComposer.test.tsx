@@ -40,6 +40,7 @@ import type {
   ItemBlocks,
   Message,
 } from "../../api/types";
+import { relativeTimeLabel } from "../../components/list/relative-time";
 import { useSending } from "../../hooks/useSending";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
@@ -47,7 +48,6 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
-import { relativeTimeLabel } from "../refs/relative-time";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
 import {
   KEYED_SEND_ATTEMPT_MS,

@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 
-import { usePageWords, useTooltips } from "../../components/tooltips";
-import { relativeTimeLabel } from "./relative-time";
+import { usePageWords, useTooltips } from "../tooltips";
+import { compactAgeWords, relativeTimeLabel } from "./relative-time";
 
 export const TICK_INTERVAL_MS = 30_000;
 
@@ -125,7 +125,12 @@ export function Timestamp({
   const date = new Date(at);
   if (Number.isNaN(date.getTime())) {
     return (
-      <time className={shownClassName} {...page?.authorText}>
+      <time
+        className={shownClassName}
+        data-list-part="age"
+        data-list-form="relative"
+        {...page?.authorText}
+      >
         {at}
       </time>
     );
@@ -136,6 +141,8 @@ export function Timestamp({
   return (
     <time
       className={shownClassName}
+      data-list-part="age"
+      data-list-form="relative"
       dateTime={at}
       title={tooltips ? date.toLocaleString() : undefined}
       {...page?.authorText}
@@ -153,6 +160,15 @@ export function Timestamp({
         </>
       )}
       {exact && !tooltips ? ` (${exactTimeLabel(date)})` : null}
+    </time>
+  );
+}
+
+/** The ask row's compact age: one native time, with the host's classes and no tick or title. */
+export function CompactAge({ at, className }: { at: string; className?: string }): ReactNode {
+  return (
+    <time className={className} data-list-part="age" data-list-form="compact" dateTime={at}>
+      {compactAgeWords(at)}
     </time>
   );
 }

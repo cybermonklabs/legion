@@ -16,7 +16,8 @@
  *  outside their owner; spreading an object built by a canonical part is allowed.
  *
  *  A view reaches a part only through its own files, components/** and other views' files.
- *  Each printed chain witnesses that reach. Members use the same traversal from their file.
+ *  A member also reaches a part through inventory members held to that same part, never through
+ *  an arbitrary feature helper or a member held only to other parts. Each chain witnesses that reach.
  *  A copy under a new name, outside every view, with none of a part's private signals (for
  *  example a hand-written <span>P1</span>) is invisible to this census. The inventory names
  *  today's such drawings; the clone gate refuses a copy of 50 tokens and 5 lines. */
@@ -858,8 +859,9 @@ const group: CensusGroup = {
           });
       }
     }
+    const memberParts = new Map(table.inventory.map((member) => [member.file, member.parts]));
     /** Breadth-first chains do not walk through arbitrary feature helpers. */
-    const takes = (starts: string[]): Map<string, string[]> => {
+    const takes = (starts: string[], delegatedPart?: string): Map<string, string[]> => {
       const found = new Map<string, string[]>();
       const seen = new Set(starts);
       const queue = starts.map((file) => [file]);
@@ -869,7 +871,12 @@ const group: CensusGroup = {
         const part = owner.get(moduleKey(last));
         if (part && !found.has(part)) found.set(part, chain);
         for (const next of edges.get(last) ?? [])
-          if (!seen.has(next) && (next.startsWith("components/") || allViewFiles.has(next))) {
+          if (
+            !seen.has(next) &&
+            (next.startsWith("components/") ||
+              allViewFiles.has(next) ||
+              (delegatedPart !== undefined && memberParts.get(next)?.includes(delegatedPart)))
+          ) {
             seen.add(next);
             queue.push([...chain, next]);
           }
@@ -899,7 +906,15 @@ const group: CensusGroup = {
     }
     for (const member of table.inventory) {
       const found = takes([member.file]);
-      console.log(`member ${member.file} takes ${[...found.keys()].join(", ") || "none"}`);
+      for (const part of member.parts) {
+        if (found.has(part)) continue;
+        const chain = takes([member.file], part).get(part);
+        if (chain) found.set(part, chain);
+      }
+      const chains = [...found.values()].map((chain) => chain.join(" -> ")).join("; ");
+      console.log(
+        `member ${member.file} takes ${[...found.keys()].join(", ") || "none"}${chains ? `: ${chains}` : ""}`
+      );
       if (!sources.has(member.file))
         hits.push({
           path: member.file,

@@ -194,6 +194,45 @@ test(
   rowLimit("short")
 );
 
+for (const [name, delegated] of [
+  ["a member that draws a part through another member of that part takes it", true],
+  [
+    "a member that reaches a part only through a feature file that is no member of that part fails",
+    false,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const margin = "features/issue-page/IssueMargin.tsx";
+      const editor = "features/issue/IssueLabels.tsx";
+      built.table.inventory = [
+        { file: margin, parts: ["labels"] },
+        { file: editor, parts: delegated ? ["labels"] : ["status"] },
+      ];
+      built.files[margin] =
+        'import { IssueLabels } from "../issue/IssueLabels"; export const Details = () => <IssueLabels chip="details"/>;';
+      built.files[editor] =
+        `${imports(built.table, editor, ["status"])}\n` +
+        'import { EditorLabels } from "../../components/list/labels"; export const IssueLabels = () => <EditorLabels chip="details"/>;';
+      const result = await census(treeOf(built));
+      if (delegated) {
+        expect(result.hits).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+        expect(result.output).toContain(
+          `member ${margin} takes labels: ${margin} -> ${editor} -> components/list/labels.tsx`
+        );
+      } else {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits).toEqual([
+          `hit ${margin}: member-misses-part labels: inventory requires labels`,
+        ]);
+      }
+    },
+    rowLimit("short")
+  );
+
 const cases: { name: string; file?: string; source: string; hits?: string[] }[] = [
   {
     name: "canonical helpers are allowed and their consumers are listed",

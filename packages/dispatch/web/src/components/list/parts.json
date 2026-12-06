@@ -312,7 +312,6 @@
     { "file": "features/issue-page/history-entries.tsx", "parts": ["age"] },
     { "file": "features/issue-page/threads/RecordEntry.tsx", "parts": ["age"] },
     { "file": "features/issue-page/threads/ThreadRow.tsx", "parts": ["age"] },
-    { "file": "features/issue/ClaimChip.tsx", "parts": ["age"] },
     { "file": "features/issue/CollaboratorsTab.tsx", "parts": ["age"] },
     { "file": "features/issue/SubscribedAgents.tsx", "parts": ["age"] },
     { "file": "features/margin/PinnedTab.tsx", "parts": ["age"] },
@@ -453,7 +452,7 @@
       "elements": [
         {
           "kind": "JsxOpeningElement",
-          "text": "<time dateTime={approved.at} title={tooltips ? approved.at : undefined} {...marks?.authorText}>"
+          "text": "<time dateTime={approved.at} title={tooltips ? approved.at : undefined} {...marks?.authorText} >"
         }
       ]
     },

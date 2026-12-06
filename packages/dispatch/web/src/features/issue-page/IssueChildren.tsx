@@ -2,10 +2,10 @@ import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueChild } from "../../api/types";
+import { HolderLine } from "../../components/list/holder";
 import { StatusWord } from "../../components/list/status";
 import { pageKindTag } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
-import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 
@@ -96,15 +96,7 @@ export function ChildIssueFacts({
       {/* `== null`: a Dispatch older than this contract answers a child nobody holds with
           `claim: null`, and during a rollout two builds answer one load balancer
           (`e2e/two-builds.multiprocess.e2e.ts`). */}
-      {child.claim == null ? null : (
-        <span>
-          <span {...pageChrome}> · </span>
-          <span {...pageChrome}>{PROPERTY_LABELS.claim}</span>{" "}
-          <span data-child-holder="" {...authorText}>
-            <AgentName actor={child.claim.actor} author kind="static" />
-          </span>
-        </span>
-      )}
+      {child.claim == null ? null : <HolderLine claim={child.claim} />}
     </span>
   );
 }

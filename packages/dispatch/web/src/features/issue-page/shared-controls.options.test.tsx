@@ -40,6 +40,8 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
+import { Timestamp } from "../../components/list/age";
+import { ClaimChip } from "../../components/list/holder";
 import { PriorityControl, PriorityEditor } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -72,7 +74,6 @@ import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { badgeSelectWrapper } from "../issue/badge-select";
-import { ClaimChip } from "../issue/ClaimChip";
 import { GitHubLink } from "../issue/GitHubLink";
 import type { StepEntry } from "../issue/gated-steps";
 import { IssueComponentsLine } from "../issue/IssueComponentsLine";
@@ -90,7 +91,6 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
-import { Timestamp } from "../refs/Timestamp";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
@@ -1482,20 +1482,20 @@ test("the priorities' trigger has the height of its siblings in Details", async 
   }
 });
 
-// `chipClassName` is the chip's whole shape - only what holds a chip on its line is kept - and the
-// labels wrap. It acts on every surface; without it the labels keep `main`'s strings. Inside
-// `NoTooltips` what holds the chip on its line also breaks a long label rather than keeping it
-// whole.
-test("chipClassName replaces the chip's class and lets labels wrap", async () => {
-  const given = "rounded-[5px] border px-1.5 leading-5";
+// The Details chip shape keeps only the prefix that holds a chip on its line. It acts on every
+// surface; without it the labels keep `main`'s strings. Inside `NoTooltips` the prefix also
+// breaks a long label rather than keeping it whole.
+test("the Details chip shape replaces the chip's class and lets labels wrap", async () => {
+  const given =
+    "rounded-md border px-[7px] text-xs leading-[18px] font-medium border-page-hair bg-page-pane text-page-muted";
   // Today's chip wraps a long label inside its box (INFRA-5200), as the new page's does.
   const mainChip =
     "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary";
   // The rail's line wraps on both pages (INFRA-5200): the new page draws it in its Details.
   const mainRail = "relative flex min-w-0 flex-wrap items-center gap-1";
-  const labels = (chipClassName: string | undefined) => (
+  const labels = (chip: "details" | undefined) => (
     <IssueLabels
-      chipClassName={chipClassName}
+      chip={chip}
       disabled={false}
       externalLinks={[]}
       labels={["api", "frontend"]}
@@ -1507,7 +1507,7 @@ test("chipClassName replaces the chip's class and lets labels wrap", async () =>
   );
 
   for (const surface of ["outside", "inside"] as const) {
-    const view = draw(labels(given), surface);
+    const view = draw(labels("details"), surface);
     try {
       const rail = within(view.container).getByTestId("issue-labels");
       expect(classOf(rail)).toContain("flex-wrap");
@@ -1538,12 +1538,13 @@ test("chipClassName replaces the chip's class and lets labels wrap", async () =>
 });
 
 // A label chip stays within its line and breaks a long label anywhere, inside `NoTooltips` with
-// `chipClassName` and without it, and outside without it (today's header, INFRA-5200), because a
-// chip that kept a 40-character label with no space whole (the longest label `IssueLabels`
-// takes) ran past Details and widened the page at 360 px. Outside, a given `chipClassName` keeps
-// the prefix it had.
+// the Details shape and without it, and outside without it (today's header, INFRA-5200), because
+// a chip that kept a 40-character label with no space whole (the longest label `IssueLabels`
+// takes) ran past Details and widened the page at 360 px. Outside, the Details shape keeps the
+// prefix it had.
 test("inside NoTooltips a label chip wraps a long label and is never cut", () => {
-  const given = "rounded-[5px] border px-1.5 leading-5";
+  const given =
+    "rounded-md border px-[7px] text-xs leading-[18px] font-medium border-page-hair bg-page-pane text-page-muted";
   const long = "dispatchissuepagedetailslabelwithnospace";
   expect(long).toHaveLength(40);
   expect(long).not.toMatch(/\s/u);
@@ -1551,12 +1552,12 @@ test("inside NoTooltips a label chip wraps a long label and is never cut", () =>
     "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary";
   const wraps = ["[overflow-wrap:anywhere]", "max-w-full"];
 
-  for (const chipClassName of [undefined, given]) {
+  for (const chip of [undefined, "details"] as const) {
     for (const variant of ["default", "rail"] as const) {
       for (const surface of ["inside", "outside"] as const) {
         const view = draw(
           <IssueLabels
-            chipClassName={chipClassName}
+            chip={chip}
             disabled={false}
             externalLinks={[]}
             labels={[long]}
@@ -1568,21 +1569,21 @@ test("inside NoTooltips a label chip wraps a long label and is never cut", () =>
           surface
         );
         try {
-          const chip = within(view.container).getByText(long);
-          const drawn = classOf(chip);
+          const element = within(view.container).getByText(long);
+          const drawn = classOf(element);
           // Each read names its case, so a failure says which chip was cut.
-          const which = { chipClassName, surface, variant };
+          const which = { chip, surface, variant };
           if (surface === "inside") {
             expect({
               ...which,
-              cuts: holdsItsLine(chip),
+              cuts: holdsItsLine(element),
               wraps: drawn.filter((token) => wraps.includes(token)).sort(),
             }).toEqual({ ...which, cuts: [], wraps });
           } else {
-            expect({ ...which, class: chip.getAttribute("class") }).toEqual({
+            expect({ ...which, class: element.getAttribute("class") }).toEqual({
               ...which,
               class:
-                chipClassName === undefined
+                chip === undefined
                   ? mainChip
                   : `inline-flex shrink-0 items-center whitespace-nowrap ${given}`,
             });
@@ -2060,7 +2061,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "PriorityControl badge, none":
       "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-surface-muted text-ink-secondary",
 
-    // features/issue/ClaimChip.tsx outside `NoTooltips` as INFRA-5200 draws it: the pill in the
+    // components/list/holder.tsx outside `NoTooltips` as INFRA-5200 draws it: the pill in the
     // shape that wraps, its Holder group holding its line, where the name ellipsizes, and its
     // Since group, whose parts - the dots, the age, "not running", an unresponsive holder's
     // words - move to the next line whole, so a board card or a table's cell cuts none of them.

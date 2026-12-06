@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import type { Artifact, Version } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useAddressNavigate } from "../../lib/page-address";
 import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
@@ -27,7 +28,6 @@ import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import {
   CLOSED_ISSUE_REMOVE_REFUSAL,
   CLOSED_ISSUE_RENAME_REFUSAL,

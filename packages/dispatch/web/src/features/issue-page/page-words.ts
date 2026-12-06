@@ -1174,7 +1174,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** What the claim says of the moment another agent may take an unresponsive holder's issue,
    *  which is its last heartbeat plus the grace the server refuses a take until (R11, row
    *  four). The moment itself follows this word, drawn as a date and a time and never as an
-   *  age, so the chip reads "free for another agent from 11/11/26, 12:05" (`ClaimChip.tsx`). */
+   *  age, so the chip reads "free for another agent from 11/11/26, 12:05" (`components/list/holder.tsx`). */
   takeable: "free for another agent from",
   /** The same once that moment has passed and the server would grant the take now. */
   takeable_now: "free for another agent to take now",

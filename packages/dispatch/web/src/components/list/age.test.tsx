@@ -1,8 +1,9 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { render } from "@testing-library/react";
 
+import { jump, onFakeClock } from "../../__tests__/fake-clock";
+import { CompactAge, TICK_INTERVAL_MS, Timestamp } from "./age";
 import { relativeTimeLabel } from "./relative-time";
-import { Timestamp } from "./Timestamp";
 
 test("Timestamp renders the current relative label for a frozen clock", () => {
   const now = Date.parse("2026-09-10T12:00:00.000Z");
@@ -144,4 +145,91 @@ test("Timestamp with shortUnder draws 'just now' once, since both forms say it",
     view.unmount();
     nowSpy.mockRestore();
   }
+});
+
+test("one shared tick advances every mounted relative form and stops after the last unmount", async () => {
+  await onFakeClock(async () => {
+    jest.setSystemTime(NOW);
+    const at = new Date(NOW - 45 * MINUTE).toISOString();
+    const timeout = spyOn(globalThis, "setTimeout");
+    const scheduledTicks = () =>
+      timeout.mock.calls.filter(([, delay]) => delay === TICK_INTERVAL_MS).length;
+    const first = render(<Timestamp at={at} />);
+    const second = render(<Timestamp at={at} shortUnder="ask-body" />);
+    try {
+      expect(scheduledTicks()).toBe(1);
+      expect(first.container.querySelector("time")?.textContent).toBe("45 minutes ago");
+      expect(second.container.querySelector('[data-time-form="long"]')?.textContent).toBe(
+        "45 minutes ago"
+      );
+      expect(second.container.querySelector('[data-time-form="short"]')?.textContent).toBe(
+        "45m ago"
+      );
+      await jump(2 * TICK_INTERVAL_MS);
+      expect(scheduledTicks()).toBeGreaterThan(1);
+      expect(first.container.querySelector("time")?.textContent).toBe("46 minutes ago");
+      expect(second.container.querySelector('[data-time-form="long"]')?.textContent).toBe(
+        "46 minutes ago"
+      );
+      expect(second.container.querySelector('[data-time-form="short"]')?.textContent).toBe(
+        "46m ago"
+      );
+      expect(first.container.querySelector("time")).toHaveAttribute("datetime", at);
+      expect(second.container.querySelector("time")).toHaveAttribute("datetime", at);
+      first.unmount();
+      await jump(2 * TICK_INTERVAL_MS);
+      expect(scheduledTicks()).toBeGreaterThan(2);
+      expect(second.container.querySelector('[data-time-form="long"]')?.textContent).toBe(
+        "47 minutes ago"
+      );
+      expect(second.container.querySelector('[data-time-form="short"]')?.textContent).toBe(
+        "47m ago"
+      );
+      expect(second.container.querySelector("time")).toHaveAttribute("datetime", at);
+      second.unmount();
+      const afterUnmount = scheduledTicks();
+      await jump(2 * TICK_INTERVAL_MS);
+      expect(scheduledTicks()).toBe(afterUnmount);
+    } finally {
+      first.unmount();
+      second.unmount();
+      timeout.mockRestore();
+    }
+  });
+});
+
+test("an unreadable timestamp keeps its text without an invalid datetime", () => {
+  const view = render(<Timestamp at="not a date" />);
+  try {
+    const time = view.getByText("not a date");
+    expect(time.tagName).toBe("TIME");
+    expect(time).not.toHaveAttribute("datetime");
+    expect(time).not.toHaveAttribute("title");
+    expect(time).toHaveAttribute("data-list-part", "age");
+    expect(time).toHaveAttribute("data-list-form", "relative");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("CompactAge keeps its compact words and host classes without a title or tick", async () => {
+  await onFakeClock(async () => {
+    jest.setSystemTime(NOW);
+    const at = new Date(NOW - 45 * MINUTE).toISOString();
+    const view = render(<CompactAge at={at} className="shrink-0 text-xs" />);
+    try {
+      const time = view.getByText("45m");
+      expect(view.container.querySelectorAll("time")).toHaveLength(1);
+      expect(time).toHaveAttribute("datetime", at);
+      expect(time).toHaveAttribute("class", "shrink-0 text-xs");
+      expect(time).toHaveAttribute("data-list-part", "age");
+      expect(time).toHaveAttribute("data-list-form", "compact");
+      expect(time).not.toHaveAttribute("title");
+      expect(jest.getTimerCount()).toBe(0);
+      await jump(2 * TICK_INTERVAL_MS);
+      expect(time.textContent).toBe("45m");
+    } finally {
+      view.unmount();
+    }
+  });
 });

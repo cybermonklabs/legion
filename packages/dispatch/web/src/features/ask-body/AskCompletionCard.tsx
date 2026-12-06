@@ -9,6 +9,7 @@ import type {
   AskResolution,
   AskWithTrees,
 } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import {
   badgeLow,
   calloutSuccessBg,
@@ -35,7 +36,6 @@ import {
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askResolutionReason } from "../refs/actor";
 import { type DocumentOwner, issueArtifactItemPath } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { AskApprovalLink } from "./AskApprovalLink";

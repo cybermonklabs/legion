@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -27,7 +28,6 @@ import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./refer
 import { referenceTriggerProps } from "./reference-trigger";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
-import { Timestamp } from "./Timestamp";
 import { type TextSource, textSourceKind, textSourceOf } from "./text-references";
 
 const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {

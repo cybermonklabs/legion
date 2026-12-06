@@ -27,6 +27,7 @@ import type {
   MessageRead,
   SearchResult,
 } from "../../api/types";
+import { relativeTimeLabel } from "../../components/list/relative-time";
 import {
   pageFailedText,
   pagePathRing,
@@ -40,7 +41,6 @@ import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
-import { relativeTimeLabel } from "../refs/relative-time";
 import { nodeRouteFromHref, shortForm } from "../refs/routes";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";

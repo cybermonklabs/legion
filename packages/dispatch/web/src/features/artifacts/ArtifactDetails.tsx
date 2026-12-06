@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react";
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
 import {
   borderDefault,
@@ -18,7 +19,6 @@ import {
 import { ChangeView } from "../doc/ChangeView";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import {
   artifactVersionUrl,
   formatArtifactBytes,

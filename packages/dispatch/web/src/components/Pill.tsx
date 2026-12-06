@@ -146,11 +146,16 @@ export function Pill({
 export function LabelPill({
   children,
   selected = false,
-}: {
+  ...attributes
+}: HTMLAttributes<HTMLSpanElement> & {
   children: ReactNode;
   selected?: boolean;
 }): ReactNode {
-  return <Pill tone={selected ? "selected-label" : "label"}>{children}</Pill>;
+  return (
+    <Pill {...attributes} tone={selected ? "selected-label" : "label"}>
+      {children}
+    </Pill>
+  );
 }
 
 /** Whether `state` is one of `approvalPill`'s own keys, which are every approval state this

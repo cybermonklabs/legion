@@ -11,14 +11,13 @@ import {
   type Page,
   test,
 } from "@playwright/test";
-
+import { relativeTimeLabel } from "../web/src/components/list/relative-time";
 import { ASK_LINE_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import {
   DEFAULT_MARGIN_WIDTH,
   MARGIN_WIDTH_STEP,
   MIN_MARGIN_WIDTH,
 } from "../web/src/features/margin/margin-width";
-import { relativeTimeLabel } from "../web/src/features/refs/relative-time";
 import {
   answerAsk,
   createAsk,

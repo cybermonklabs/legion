@@ -4,12 +4,12 @@ import { flushSync } from "react-dom";
 
 import { projectsQuery } from "../../api/queries";
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
+import { HeaderLabelChip } from "../../components/list/labels";
 import { PriorityEditor } from "../../components/list/priority";
 import { StatusOutline } from "../../components/list/status";
 import { approvalPillClassName } from "../../components/Pill";
 import {
   bgTransparent,
-  pageLabelChip,
   pageSegmentBg,
   pageSegmentProgressBg,
   pageWaitingBg,
@@ -522,14 +522,7 @@ function HeaderLabels({
       >
         <span aria-hidden="true" className="-mr-1.5 h-[20px] w-0 shrink-0" />
         {labels.slice(0, drawn?.shown ?? labels.length).map((label) => (
-          <span
-            className={`inline-flex shrink-0 items-center rounded-md border px-[7px] text-xs leading-[18px] font-medium whitespace-nowrap ${pageLabelChip}`}
-            data-header-label=""
-            key={label}
-            {...authorText}
-          >
-            {label}
-          </span>
+          <HeaderLabelChip key={label} label={label} />
         ))}
       </div>
       {left === 0 ? null : (
