@@ -50,18 +50,21 @@ type chainWiring struct {
 
 func newChainWiring(t *testing.T) *chainWiring {
 	t.Helper()
-	omp := testbin.OMP(t)
+	omp, err := filepath.EvalSymlinks(testbin.OMP(t))
+	if err != nil {
+		t.Fatal(err)
+	}
 	st, s, m := answerMachine(t, fake.NewRuntime(), supervise.StateSuspended, supervise.SuspendedByOperator)
 	r := &chainWiring{st: st, s: s, c: m.View(), omp: omp, dir: t.TempDir()}
 	r.file = writeChainWiringFile(t, r.dir, "2026-12-06T00-00-00.000Z_"+r.c.Session+".jsonl", "")
 	r.cfg = config.Config{
-		Project: strings.ToUpper(r.c.Project), StateDir: t.TempDir(), OmpInvocation: shellprefix.Literal(omp),
+		Project: strings.ToUpper(r.c.Project), StateDir: t.TempDir(), OmpInvocation: shellprefix.Word(omp),
 		Answers: &config.Answers{}, RoleConfigFiles: map[claim.Role][]string{},
 		Runtime: config.Runtime{Tmux: &config.Tmux{}},
 	}
-	r.environ = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=" + t.TempDir(), "LANG=C.UTF-8"}
+	r.environ = []string{"LEGION_OMP_PATH=" + omp, "PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=" + t.TempDir(), "LANG=C.UTF-8"}
 	r.w = &workflowRuntime{
-		pool: st.Pool(), records: projectRecords{project: r.c.Project, Store: record.NewStore()},
+		pool: st.Pool(), records: projectRecords{project: r.cfg.Project, Store: record.NewStore()},
 		answers: &answering{start: procgroup.NoReaper}, log: slog.New(slog.NewJSONHandler(&r.log, nil)),
 	}
 	testbin.OMPHome(t, omp, answerChainsHome(r.dir))
