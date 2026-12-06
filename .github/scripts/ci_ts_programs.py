@@ -106,6 +106,10 @@ BUNDLES = [
     ("envoy_go_checks", "packages/envoy/scripts/approve/scan.ts",
      at("envoy-go-checks", "Scan tests of approve-check's session (bun test scripts/approve/, whose tests spawn "
                            "`bun scripts/approve/scan.ts`)")),
+    ("envoy_go_checks", "packages/dispatch/e2e/acceptance/threads-look.test.ts",
+     at("envoy-go-checks", "Test the Threads preview judge against stand-ins (no browser) (bun test --randomize "
+                           "--timeout 60000 packages/dispatch/e2e/acceptance/threads-look.test.ts, from the "
+                           "repository root)")),
 ]
 
 # The trees a filter names file by file rather than whole: the changes job's generation writes

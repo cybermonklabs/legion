@@ -1,9 +1,14 @@
 # envoy's script tests, the merge-queue half of the old envoy-go-checks job
 # (.github/ci-notes/ci.md#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only): each
-# step runs a bash harness of packages/envoy over fakes, and none starts a go command.
+# step runs a harness of packages/envoy over fakes, or the Threads preview judge's test over
+# stand-ins, and none starts a go command.
+# The step that runs that test from the repository root, which no other gate cites.
+THREADS_LOOK_STEP = "Test the Threads preview judge against stand-ins (no browser)"
+
 GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
-    (f"{ENVOY}/**", "every step runs a harness under packages/envoy (scripts/, loadtest/ and deploy/scripts/), "
-                    "which runs, sources and reads the scripts, fixtures and compose files beside it"),
+    (f"{ENVOY}/**", "every step but the Threads preview judge's runs a harness under packages/envoy (scripts/, "
+                    "loadtest/ and deploy/scripts/), which runs, sources and reads the scripts, fixtures and "
+                    "compose files beside it"),
     (f"{ENVOY}/loadtest/run-step.test.sh", at("envoy-go-checks", LOADTEST_RUN_STEP)),
     (f"{ENVOY}/loadtest/run-step.sh", "packages/envoy/loadtest/run-step.test.sh runs it"),
     (f"{ENVOY}/loadtest/run-series.sh", "packages/envoy/loadtest/run-step.test.sh runs it"),
@@ -28,6 +33,13 @@ GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     ("packages/cipher-client/src/dpop.ts",
      f"{at('envoy-go-checks', SCAN_TESTS_STEP)}: packages/envoy/scripts/approve/scan.ts imports "
      "../../../cipher-client/src/dpop.ts (newDpopKey), which imports node:crypto and jose's JWK type alone"),
+    # The Threads preview judge's test loads the judge beside it and nothing else of the
+    # repository: the judge imports @legion/contracts' types alone, which bun erases. The
+    # test's bundle in ci_ts_programs.py's BUNDLES holds this filter to every module it loads.
+    ("packages/dispatch/e2e/acceptance/threads-look.test.ts", at("envoy-go-checks", THREADS_LOOK_STEP)),
+    ("packages/dispatch/e2e/acceptance/threads-look-judge.ts",
+     f"{at('envoy-go-checks', THREADS_LOOK_STEP)}: the test imports "
+     "`packages/dispatch/e2e/acceptance/threads-look.test.ts#judge` and the types of what it judges from it"),
     # Every script harness step queues its harness through the pool, and the wait step is the
     # verdict on them, so a change to the pool must start this job.
     (".github/scripts/harness-pool.sh",
