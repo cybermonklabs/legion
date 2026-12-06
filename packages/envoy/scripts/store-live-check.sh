@@ -16,16 +16,22 @@
 #
 # Each store's tests and the variables they need:
 #
-#   gcp  -tags gcplive ./internal/cipher/secretstore/gcp/
-#        BROKER_GCP_LIVE_PROJECT, BROKER_GCP_LIVE_KMS_KEY
+#   gcp          -tags gcplive ./internal/cipher/secretstore/gcp/
+#                BROKER_GCP_LIVE_PROJECT, BROKER_GCP_LIVE_KMS_KEY
+#   onepassword  -tags onepasswordlive ./internal/cipher/secretstore/onepassword/
+#                BROKER_ONEPASSWORD_LIVE_VAULT (a test vault's id; the tests refuse the vault named
+#                Agent), OP_SERVICE_ACCOUNT_TOKEN (a token that may write that vault),
+#                OP_SERVICE_ACCOUNT_TOKEN_READONLY (one that may only read it), and op on PATH
 #
 # Run it from packages/envoy, with the store's variables in the environment:
 #
 #   BROKER_GCP_LIVE_PROJECT=… BROKER_GCP_LIVE_KMS_KEY=… scripts/store-live-check.sh gcp
+#   BROKER_ONEPASSWORD_LIVE_VAULT=… OP_SERVICE_ACCOUNT_TOKEN=… OP_SERVICE_ACCOUNT_TOKEN_READONLY=… \
+#     scripts/store-live-check.sh onepassword
 set -euo pipefail
 
 usage() {
-  echo "usage: store-live-check.sh <store>; stores: gcp" >&2
+  echo "usage: store-live-check.sh <store>; stores: gcp, onepassword" >&2
   exit 2
 }
 
@@ -38,6 +44,12 @@ case "$store" in
     packages=(./internal/cipher/secretstore/gcp/)
     variables=(BROKER_GCP_LIVE_PROJECT BROKER_GCP_LIVE_KMS_KEY)
     contracts=(TestGCPLiveRunsTheStoreContract TestGCPLiveRunsTheWriterContract)
+    ;;
+  onepassword)
+    tag=onepasswordlive
+    packages=(./internal/cipher/secretstore/onepassword/)
+    variables=(BROKER_ONEPASSWORD_LIVE_VAULT OP_SERVICE_ACCOUNT_TOKEN OP_SERVICE_ACCOUNT_TOKEN_READONLY)
+    contracts=(TestOnePasswordLiveRunsTheStoreContract TestOnePasswordLiveRunsTheWriterContract)
     ;;
   *)
     echo "store-live-check: no live tests for the store $store" >&2

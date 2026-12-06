@@ -859,20 +859,28 @@ what they did, so a live run that ran nothing cannot read as a pass. Run it from
 ```bash
 BROKER_GCP_LIVE_PROJECT=<project number> BROKER_GCP_LIVE_KMS_KEY=<key name> \
   scripts/store-live-check.sh gcp
+BROKER_ONEPASSWORD_LIVE_VAULT=<test vault id> OP_SERVICE_ACCOUNT_TOKEN=<read-write token> \
+  OP_SERVICE_ACCOUNT_TOKEN_READONLY=<read-only token> scripts/store-live-check.sh onepassword
 ```
 
-The store is named by its registry id. Today the one store with live tests is `gcp`
-(`go test -tags gcplive -run Live ./internal/cipher/secretstore/gcp/`), whose
-`TestGCPLiveRunsTheStoreContract` and `TestGCPLiveRunsTheWriterContract` make each contract
+The store is named by its registry id. Two stores have live tests. `gcp`
+(`go test -tags gcplive -run Live ./internal/cipher/secretstore/gcp/`) runs
+`TestGCPLiveRunsTheStoreContract` and `TestGCPLiveRunsTheWriterContract`, which make each contract
 case's secrets under a random `broker-live-<hex>-` prefix of that project and delete them when
 the case ends. The writer contract signs in from the environment, as `agent-secrets` does, and
-arms its lost answers and refusals between the writer and the wire.
+arms its lost answers and refusals between the writer and the wire. `onepassword`
+(`go test -tags onepasswordlive -run Live ./internal/cipher/secretstore/onepassword/`) runs
+`TestOnePasswordLiveRunsTheStoreContract` and `TestOnePasswordLiveRunsTheWriterContract` against
+the vault `BROKER_ONEPASSWORD_LIVE_VAULT` names, under a random `cipher-live-<hex>-` title prefix,
+beside its read-only token's denial and its two concurrent-write cases. The tests refuse the
+vault named `Agent`, by name or by id, and the `op` case needs `op` on `PATH`.
 
 It prints `passed=N skipped=M failed=K`, each skipped or failed test's name, how many cases
 of each of the store's two live contracts passed, and where the event stream is kept
 (`STORE_LIVE_CHECK_EVENTS`, else a file of its own). It exits 0 only when N is above zero, M
 and K are both zero, and each live contract (`TestGCPLiveRunsTheStoreContract` and
-`TestGCPLiveRunsTheWriterContract` for `gcp`) passed with its store's level and at least one
+`TestGCPLiveRunsTheWriterContract` for `gcp`, `TestOnePasswordLiveRunsTheStoreContract` and
+`TestOnePasswordLiveRunsTheWriterContract` for `onepassword`) passed with its store's level and at least one
 case, so a run of some other live test alone, or of one contract alone, a contract renamed or
 deleted, is no pass. A skip counts as a failure because a
 live test skips when its variables are unset, which is the shape a live run fails in: the
@@ -884,7 +892,9 @@ a run whose store variables are unset is refused by name before go test runs.
 passed, with each contract's cases counted and its events kept, also with no events path set;
 one of another live test alone; one of the read contract alone; one of the contract with no
 case; one with a skip; one with a failed case; one that wrote no event; one with the store's
-variables unset; one naming no store; and one naming a store with no live tests.
+variables unset; one naming no store; one naming a store with no live tests; and the
+`onepassword` row's own: a run of both its contracts, one of its read contract alone, one whose
+live tests skipped, and one with its three variables unset.
 
 ## store-forms-check.sh
 

@@ -6,7 +6,8 @@
 # contracts and their cases among them, is a pass, and keeps its events; one with a skip or a
 # failure is not, nor one whose passing tests hold no live contract, only one of the two, or no case
 # of one, and a run that wrote no event says UNKNOWN. Also checks that it refuses a run whose store
-# variables are unset before it runs anything.
+# variables are unset before it runs anything, and that the 1Password row holds its own two live
+# contracts and the variables its live tests read.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -165,6 +166,50 @@ out="$(PATH="$WORK/bin:$PATH" "$CHECK" vault 2>&1)"
 code=$?
 set -e
 check_row "a run naming a store with no live tests" 2 "no live tests for the store vault"
+
+# The 1Password row: its two live contracts by their own names, under the store level onepassword,
+# and the three variables live_test.go reads.
+run_onepassword_check() {
+  set +e
+  out="$(PATH="$WORK/bin:$PATH" STORE_LIVE_CHECK_EVENTS="$WORK/events.json" BROKER_ONEPASSWORD_LIVE_VAULT=vault OP_SERVICE_ACCOUNT_TOKEN=token OP_SERVICE_ACCOUNT_TOKEN_READONLY=read-token "$CHECK" onepassword 2>&1)"
+  code=$?
+  set -e
+}
+
+op_store_events='{"Action":"run","Package":"p","Test":"TestOnePasswordLiveRunsTheStoreContract"}
+{"Action":"pass","Package":"p","Test":"TestOnePasswordLiveRunsTheStoreContract/onepassword/Describe_answers_what_List_answers_for_one_name"}
+{"Action":"pass","Package":"p","Test":"TestOnePasswordLiveRunsTheStoreContract/onepassword/a_new_value_moves_Version"}
+{"Action":"pass","Package":"p","Test":"TestOnePasswordLiveRunsTheStoreContract/onepassword"}
+{"Action":"pass","Package":"p","Test":"TestOnePasswordLiveRunsTheStoreContract"}'
+op_passed_events="$op_store_events"'
+{"Action":"run","Package":"p","Test":"TestOnePasswordLiveRunsTheWriterContract"}
+{"Action":"pass","Package":"p","Test":"TestOnePasswordLiveRunsTheWriterContract/onepassword/a_create_stores_its_first_value_with_its_tags"}
+{"Action":"pass","Package":"p","Test":"TestOnePasswordLiveRunsTheWriterContract/onepassword"}
+{"Action":"pass","Package":"p","Test":"TestOnePasswordLiveRunsTheWriterContract"}
+{"Action":"pass","Package":"p","Elapsed":4.2}'
+
+stub_go "$op_passed_events" 0
+run_onepassword_check
+check_row "a 1Password run whose live tests all passed" 0 "passed=7 skipped=0 failed=0"
+check_row "a 1Password run names its read contract's cases" 0 "live contract TestOnePasswordLiveRunsTheStoreContract: 2 cases passed"
+check_row "a 1Password run names its writer contract's cases" 0 "live contract TestOnePasswordLiveRunsTheWriterContract: 1 cases passed"
+
+stub_go "$op_store_events"'
+{"Action":"pass","Package":"p","Elapsed":3.0}' 0
+run_onepassword_check
+check_row "a 1Password run of the read contract alone" 1 "holds no passing TestOnePasswordLiveRunsTheWriterContract with its cases"
+
+stub_go '{"Action":"skip","Package":"p","Test":"TestOnePasswordLiveRunsTheStoreContract"}
+{"Action":"skip","Package":"p","Test":"TestOnePasswordLiveRunsTheWriterContract"}
+{"Action":"pass","Package":"p","Elapsed":0.1}' 0
+run_onepassword_check
+check_row "a 1Password run whose live tests skipped" 1 "skipped: TestOnePasswordLiveRunsTheWriterContract"
+
+set +e
+out="$(PATH="$WORK/bin:$PATH" env -u BROKER_ONEPASSWORD_LIVE_VAULT -u OP_SERVICE_ACCOUNT_TOKEN -u OP_SERVICE_ACCOUNT_TOKEN_READONLY "$CHECK" onepassword 2>&1)"
+code=$?
+set -e
+check_row "a 1Password run with its variables unset" 1 "BROKER_ONEPASSWORD_LIVE_VAULT OP_SERVICE_ACCOUNT_TOKEN OP_SERVICE_ACCOUNT_TOKEN_READONLY"
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures row(s) failed" >&2
