@@ -535,8 +535,10 @@ else
   }
   # Each git read of the remote goes through gh-read.sh's gh_read, which reads it again after a
   # fault of the network and stops at once on a permanent answer; the clone empties its target
-  # first, so an attempt a timeout cut leaves nothing for the next.
-  if ! gh_read bash -c 'rm -rf -- "$1" && git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$2" "$3" "$1"' \
+  # first, so an attempt a timeout cut leaves nothing for the next. The clone's attempts are
+  # bounded at 50 s and the commit fetches' at 65 s, the bounds of the same kinds of fetch that
+  # were measured (.github/ci-notes/step-limits.md#the-attempt-bound-of-each-read).
+  if ! gh_read --bound 50 bash -c 'rm -rf -- "$1" && git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$2" "$3" "$1"' \
     _ "$history" "$base_ref" "$remote" 2> "$work/git-error"; then
     unknown "git could not read $base_ref's history ($(head -n 1 "$work/git-error"))"
   elif ! git -C "$history" cat-file -e "$skill_commit^{commit}" 2> /dev/null; then
@@ -742,11 +744,11 @@ AWK
   pr_commit() {
     if [ -z "$pr_fetched" ]; then
       pr_fetched=yes
-      gh_read git -C "$history" fetch -q --filter=blob:none --no-tags origin \
+      gh_read --bound 65 git -C "$history" fetch -q --filter=blob:none --no-tags origin \
         "+refs/pull/$number/head:refs/pull/$number/head" 2> "$work/git-error" || true
     fi
     git -C "$history" cat-file -e "$1^{commit}" 2> /dev/null ||
-      gh_read git -C "$history" fetch -q --filter=blob:none --no-tags origin "$1" 2> "$work/git-error"
+      gh_read --bound 65 git -C "$history" fetch -q --filter=blob:none --no-tags origin "$1" 2> "$work/git-error"
   }
   # stage_git <from> <to> <stage>: stages the diff between two commits as git reads it, renames
   # found as GitHub finds them (-M): one whole diff, which fetches every blob at once, split at its

@@ -381,3 +381,27 @@ The reading's longest run and each line's arithmetic remain in the TSV and on th
 | `release.yaml` | pi_legion_build, 3, changie | 7 → 9 | 380 → 532 |
 | `release.yaml` | claude_envoy_build, 3, changie | 7 → 13 | 380 → 760 |
 
+## The attempt bound of each read
+
+`gh_read` runs each attempt of a read under a bound: the caller's `--bound`, else `GH_READ_BOUND`, 35 s (`.github/scripts/gh-read.sh#GH_READ_BOUND`), and never past the seconds the step's deadline leaves.
+A first attempt that stalls then ends at its bound, and the window's next attempt runs while the deadline leaves time.
+Each bound is 1.5 times the longest attempt of that read in the logs of the slowest successful runs of the 7 days before T0, rounded up to 5 s, and at least `GH_READ_BOUND`.
+`durations.md` on the linked issue holds each measurement, taken from the job log's line times.
+Those runs ran before the git reads went through `gh_read`, so each fetch measured is one plain attempt, and none printed an error.
+
+| Read | Longest attempt | Bound |
+| --- | --- | --- |
+| The fetch of `.github/scripts/fetch-depth-if-shallow.sh`: the deepening fetches of `.github/scripts/edited-migrations-base.sh`, and the fetches of `.github/scripts/postgres-service-settings.sh` and `.github/scripts/ci-filters-generate.sh` | 41.79 s, a depth-256 fetch (job 141643135620) | 65 s |
+| The fetch of main's history without blobs in `.github/workflows/worker-image.yaml#build` and `.github/workflows/ci-job-daemon-go.yaml#daemon-go-legs` | 31.73 s (job 143741178267) and 25.55 s (job 142895776419) | 50 s |
+| The registry reads of `.github/scripts/mirror-ci-images.sh` | 33.17 s (job 143658872892, a run whose 24 reads took 3 to 33 s; two other runs took 0.4 to 1.4 s a read) | 50 s |
+| The clone of the base branch and the commit fetches of `.github/scripts/check-pr-text.sh` | none: the issue-key rule that makes them is inactive, so no run made them | 50 s and 65 s, the bounds of the same kinds of fetch above |
+| Every other read: the API reads, the ref reads, the fetch of `.github/scripts/fetch-main-history.sh` (19.13 s, job 143659548531), the fetches of `.github/scripts/release-push.sh` (0.47 s) and its registry reads (21.81 s at the most, for two to eleven reads together, job 143639451000), the fetch of `.github/scripts/priority-conflicts.sh` (1 s) | 21.81 s at the most | 35 s |
+
+A write has no such bound, only the deadline: a write that a timeout cut may have landed, and the ladder's next attempt would make it twice.
+
+The room each step's limit leaves for a second attempt, with the deadline its limit less `GH_WAIT_MARGIN`'s 30 s:
+
+- The two steps that fetch main's history without blobs, 2 minutes each: a stalled attempt ends at 50 s, and the second starts at 55 s with 35 s left, more than the longest fetch's 31.73 s.
+- The copy step of `.github/workflows/ci-job-ci-images.yaml`, 9 minutes for its reads: each read keeps its second attempt.
+- The steps that read the Postgres service's settings back, 2 minutes each, whose whole run takes 6 s at the most: a stalled fetch ends at 65 s, and the second starts at 70 s with 20 s left.
+- The steps of `.github/scripts/edited-migrations-base.sh`, 2 minutes each, whose three fetches took 75.8 s together at the longest: a fetch that stalls ends at 65 s, and its second attempt runs only while the deadline leaves time, cut at the deadline.

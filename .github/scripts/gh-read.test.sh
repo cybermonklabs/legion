@@ -1145,6 +1145,35 @@ check "fails after one request" "$(is "$status|$(calls /repos/o/r/pulls/1)" '1|1
 check "cut at the seconds left, not held to the stand-in's 300 ($took s)" \
   "$([ "$took" -ge 3 ] && [ "$took" -lt 20 ] && echo true || echo false)"
 
+echo "case: a read that names no --bound and stalls once is cut at its default bound and tried again"
+# The job's limit leaves minutes, so the bound that cuts the request the stand-in holds is the
+# read's own, GH_READ_BOUND, set to 3 s after sourcing to keep the case short; the second request
+# is answered.
+github never
+plan /repos/o/r/pulls/1 stall 200
+began=$(date +%s)
+drive JOB_TIMEOUT_MINUTES=5 -- 'GH_READ_BOUND=3; gh_read gh api repos/o/r/pulls/1'
+took=$(($(date +%s) - began))
+check "prints the answer of the second request" \
+  "$(is "$status|$out|$(calls /repos/o/r/pulls/1)" '0|{"title":"t"}|2')"
+check "the first cut at the 3-s bound, not held to the stand-in's 300 s or the job's limit ($took s)" \
+  "$([ "$took" -ge 3 ] && [ "$took" -lt 30 ] && echo true || echo false)"
+
+echo "case: a write that stalls is not cut at a read's default bound"
+# JOB_TIMEOUT_MINUTES=1, with the stand-in clock 15 s ahead of the job's start: of the job's 60 s,
+# less the 30 s margin, about 15 are left, so the POST's attempt runs to them, past the 3-s bound a
+# read takes here, and no wait fits after it.
+github never
+plan /repos/o/r/check-runs stall 200
+echo 15 > "$work/state/clock-offset"
+began=$(date +%s)
+drive_on_clock JOB_TIMEOUT_MINUTES=1 -- \
+  'GH_READ_BOUND=3; gh_read gh api --method POST repos/o/r/check-runs -f name=ci-ok'
+took=$(($(date +%s) - began))
+check "fails after one request" "$(is "$status|$(calls /repos/o/r/check-runs)" '1|1')"
+check "cut at the seconds left, not at the read's bound ($took s)" \
+  "$([ "$took" -ge 10 ] && [ "$took" -lt 30 ] && echo true || echo false)"
+
 echo "case: a read whose deadline margin is spent makes one bounded attempt and no retry"
 # A step can start past its limit's margin: a job's `if: always()` report step runs after its
 # job's timeout-minutes has cut the job, and ci-ok-report.sh must still post there. So the read is

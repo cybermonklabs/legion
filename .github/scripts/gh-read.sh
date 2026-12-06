@@ -141,18 +141,26 @@
 #     harness puts in its place, and an outage of 60 s is outlasted by the fifth, at 75 s.
 # GH_RETRY_SECONDS scales the waits the ladder sleeps and never their count: each is slept as its
 # seconds × GH_RETRY_SECONDS / 10, so the default 10 sleeps them whole, 1 a tenth of each and 0
-# none; the tests set 0 or 1. Under a known deadline (_gh_read_deadline's, less GH_WAIT_MARGIN)
-# the ladder starts no wait that would end past it and no attempt after it, and runs each attempt
-# under `timeout` to the seconds left, so a stalled connection is cut and the step fails by the
+# none; the tests set 0 or 1.
+# A read's attempt runs under `timeout` to GH_READ_BOUND seconds, so a connection that stalls once
+# is cut while the window still has room for the next attempt. A write's attempt has no such
+# bound: a write a timeout cuts may have landed all the same, and the ladder makes it again. The
+# class the bound follows is the one the ladder decided on the last attempt's answer, and before
+# the first attempt the one the command's words give (gh_read_class), so a gh write that runs only
+# inside a wrapper (bash -c) takes a read's bound on its first attempt.
+# Under a known deadline (_gh_read_deadline's, less GH_WAIT_MARGIN) the ladder starts no wait that
+# would end past it and no attempt after it, and no attempt, a write's included, runs past the
+# seconds left: `timeout` cuts it there, so a stalled connection is cut and the step fails by the
 # helper's own return within its limit, not at it. A call whose deadline has passed before its
 # first attempt is still made, once: an `if: always()` step runs after its job's limit has cut the
 # job, and ci-ok-report.sh's must post there all the same. gh_read names the limit and makes that
-# one attempt under `timeout` to GH_WAIT_MARGIN seconds (to --bound's, where fewer), and none after
+# one attempt under `timeout` to GH_WAIT_MARGIN seconds (to its bound, where fewer), and none after
 # it, for a read or a write, whatever it was answered.
-# Two options, before the command, size one call's ladder for a step whose limit leaves no room
-# for the whole window: `gh_read --window <seconds>` starts no new attempt past that many seconds
+# Two options, before the command, size one call's ladder: `gh_read --window <seconds>` starts no
+# new attempt past that many seconds, for a step whose limit leaves no room for the whole window
 # (a whole number from 30 to GH_READ_WINDOW, in place of GH_READ_WINDOW), and `gh_read --bound
-# <seconds>` runs each attempt under `timeout` to that many seconds, or to the seconds the deadline
+# <seconds>` runs each attempt, a write's too, under `timeout` to that many seconds in place of
+# GH_READ_BOUND, for a call whose attempt needs more time or less, or to the seconds the deadline
 # leaves where they are fewer. registry_read passes both on. A value of either that is no whole
 # number in its range makes no request: gh_read names it and returns 1.
 # `.github/scripts/step-limits.py#registry_reads` sizes a step from the windows its reads name.
@@ -183,7 +191,7 @@
 #     label post and delete of large-pr-lanes.sh.
 #
 # registry_read [--after-write] <command>...: gh_read for a container-registry read (crane, docker
-# buildx imagetools inspect): the same read ladder and deadline, with gh_read_registry_answer
+# buildx imagetools inspect): the same read ladder, bound and deadline, with gh_read_registry_answer
 # reading the failed command's stderr. A registry can answer `manifest unknown` or `not found`
 # for a manifest its own write acknowledged a moment before (skopeo does, as
 # .github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
@@ -208,6 +216,11 @@ GH_WAIT_MARGIN=30
 # read's first attempt.
 GH_READ_WAITS=(5 10 20 40)
 GH_READ_WINDOW=120
+# The seconds `timeout` gives each attempt of a read that names no --bound: 1.5 times the longest
+# attempt measured of such a read, 21.81 s at the most, rounded up to 5 s; a caller whose read takes
+# longer names its own (.github/ci-notes/step-limits.md#the-attempt-bound-of-each-read). A stall
+# cut at this bound leaves GH_READ_WINDOW room for the attempts after it.
+GH_READ_BOUND=35
 # This file's absolute path, for the gh the helper puts first on PATH, which sources it: a caller
 # may change directory after sourcing it by a relative path.
 _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -349,22 +362,27 @@ gh_read() {
   if limit=$(_gh_read_deadline); then
     deadline=$((${limit%% *} - GH_WAIT_MARGIN))
   fi
+  class=$(gh_read_class "$@")
   started=$(_gh_read_micros)
   while :; do
     attempt=$((attempt + 1))
     bound=()
-    [ -z "$own_bound" ] || bound=(--bound "$own_bound")
+    if [ -n "$own_bound" ]; then
+      bound=(--bound "$own_bound")
+    elif [ "$class" = read ]; then
+      bound=(--bound "$GH_READ_BOUND")
+    fi
     if [ -n "$deadline" ]; then
       left=$((deadline - $(date +%s)))
       if [ "$left" -gt 0 ]; then
-        [ -n "$own_bound" ] && [ "$own_bound" -lt "$left" ] || bound=(--bound "$left")
+        [ "${#bound[@]}" -gt 0 ] && [ "${bound[1]}" -lt "$left" ] || bound=(--bound "$left")
       elif [ "$attempt" -gt 1 ]; then
         break
       else
         # The margin is spent before the first attempt, as in an `if: always()` step after its
         # job's limit: the call is made once all the same, under the margin's seconds at most.
         late=1
-        [ -n "$own_bound" ] && [ "$own_bound" -lt "$GH_WAIT_MARGIN" ] || bound=(--bound "$GH_WAIT_MARGIN")
+        [ "${#bound[@]}" -gt 0 ] && [ "${bound[1]}" -lt "$GH_WAIT_MARGIN" ] || bound=(--bound "$GH_WAIT_MARGIN")
         echo "::warning::gh-read.sh: this ${limit#* }'s limit, at $(_gh_read_utc "${limit%% *}"), leaves less than the $GH_WAIT_MARGIN s a read keeps before it, so the call is made once, under a bound of ${bound[1]} s, and not again" >&2
       fi
     fi
@@ -382,7 +400,7 @@ gh_read() {
     # ladder's later attempts are the only retry there is, and one may land after a short reset.
     if [ "$status" -eq 75 ]; then
       [ -z "$deadline" ] || break
-      class='read' kind='rate'
+      kind='rate'
     elif ! read -r class kind < "$verdict"; then
       class='read' kind='network'
     fi
