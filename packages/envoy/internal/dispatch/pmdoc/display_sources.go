@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
@@ -45,6 +46,8 @@ func ReadForDisplayWithSources(markdown string, mode DisplayMode) (*Node, Displa
 
 // displaySourceReader records the offsets of one conversion. base is the
 // position of the slice being converted within the normalized document.
+// Every method the conversion calls is a no-op on a nil reader, which is
+// how a read that wants no sources converts.
 type displaySourceReader struct {
 	base       int
 	changes    []displayOffsetChange
@@ -66,6 +69,9 @@ type recordedDisplayTextblock struct {
 // normalize records only the edits that move a byte boundary. The reader
 // still uses LineFeeds and nulAsReplacement to make the bytes it parses.
 func (r *displaySourceReader) normalize(markdown string) {
+	if r == nil {
+		return
+	}
 	delta := 0
 	for i := 0; i < len(markdown); i++ {
 		switch markdown[i] {
@@ -98,6 +104,9 @@ func (r *displaySourceReader) original(at int) int {
 }
 
 func (r *displaySourceReader) keepBlock(from, to int) {
+	if r == nil {
+		return
+	}
 	var span DisplaySourceRange
 	if from >= 0 && to > from {
 		span = DisplaySourceRange{r.original(from), r.original(to)}
@@ -109,6 +118,9 @@ func (r *displaySourceReader) keepBlock(from, to int) {
 // also stops at the original block boundaries: DisplayBody may drop a block
 // and drawing a refused directive may replace one block with several.
 func (r *displaySourceReader) keepBlocks(body []byte, root ast.Node, spans []displaySpan) {
+	if r == nil {
+		return
+	}
 	at := 0
 	for block := root.FirstChild(); block != nil; block = block.NextSibling() {
 		start := sourceStart(block)
@@ -134,10 +146,52 @@ func (r *displaySourceReader) keepBlocks(body []byte, root ast.Node, spans []dis
 	}
 }
 
-func (r *displaySourceReader) keepTextblock(node *Node, runs []DisplaySourceRun) {
-	if r != nil && len(runs) != 0 {
-		r.textblocks = append(r.textblocks, recordedDisplayTextblock{node, runs})
+// keepLiteral records that the read fell back to the document's literal
+// text, which has no sources.
+func (r *displaySourceReader) keepLiteral() {
+	if r != nil {
+		r.literal = true
 	}
+}
+
+// moveBase moves the start of the slice being converted by delta bytes.
+func (r *displaySourceReader) moveBase(delta int) {
+	if r != nil {
+		r.base += delta
+	}
+}
+
+// spansFor is spans, or where root's blocks stand in body when the caller
+// read none: keepBlocks needs them, read before the drawing replaces nodes.
+func (r *displaySourceReader) spansFor(body []byte, root ast.Node, spans []displaySpan) []displaySpan {
+	if r == nil || spans != nil {
+		return spans
+	}
+	return displaySpans(body, root)
+}
+
+// keptTextblocks is how many textblocks r holds, for dropTextblocks to go
+// back to when the conversion that follows fails.
+func (r *displaySourceReader) keptTextblocks() int {
+	if r == nil {
+		return 0
+	}
+	return len(r.textblocks)
+}
+
+func (r *displaySourceReader) dropTextblocks(kept int) {
+	if r != nil {
+		clear(r.textblocks[kept:])
+		r.textblocks = r.textblocks[:kept]
+	}
+}
+
+// textRecorder is a recorder of one textblock's pieces, or nil when r is.
+func (r *displaySourceReader) textRecorder() *displayTextRecorder {
+	if r == nil {
+		return nil
+	}
+	return &displayTextRecorder{source: r}
 }
 
 func (r *displaySourceReader) finish(doc *Node) DisplaySources {
@@ -181,6 +235,7 @@ func (r *displaySourceReader) finish(doc *Node) DisplaySources {
 
 // displayTextRecorder sees one textblock's pieces in the order conversion
 // writes them. It keeps UTF-16 offsets across inline marks and joined text.
+// Each of its methods is a no-op on a nil recorder.
 type displayTextRecorder struct {
 	source *displaySourceReader
 	offset int
@@ -188,7 +243,10 @@ type displayTextRecorder struct {
 }
 
 func (r *displayTextRecorder) character(char rune, from, to int) {
-	units := runeUnits(char)
+	if r == nil {
+		return
+	}
+	units := utf16.RuneLen(char)
 	offset := r.offset
 	r.offset += units
 	if from >= to {
@@ -209,8 +267,30 @@ func (r *displayTextRecorder) character(char rune, from, to int) {
 	r.runs = append(r.runs, DisplaySourceRun{offset, from, to - from, single})
 }
 
+// advance moves past value, text the conversion writes with no bytes of its own.
+func (r *displayTextRecorder) advance(value string) {
+	if r != nil {
+		r.offset += len16(value)
+	}
+}
+
+// keep keeps the runs recorded as node's, the textblock they were recorded for.
+func (r *displayTextRecorder) keep(node *Node) {
+	if r != nil && len(r.runs) != 0 {
+		r.source.textblocks = append(r.source.textblocks, recordedDisplayTextblock{node, r.runs})
+	}
+}
+
+// appendLine appends line to lines, for segments to read once the text the lines
+// make is known.
+func (r *displayTextRecorder) appendLine(lines *gmtext.Segments, line gmtext.Segment) {
+	if r != nil {
+		lines.Append(line)
+	}
+}
+
 func (r *displayTextRecorder) literal(value string, from int) {
-	if r.source == nil {
+	if r == nil {
 		return
 	}
 	for at := 0; at < len(value); {
@@ -223,7 +303,7 @@ func (r *displayTextRecorder) literal(value string, from int) {
 // segment maps decoded bytes to the text's segment. All characters in the
 // expansion of one reference share its entire source range.
 func (r *displayTextRecorder) segment(value string, seg gmtext.Segment, offsets []int32, source []byte, codePipe bool) {
-	if r.source == nil {
+	if r == nil {
 		return
 	}
 	rawFrom, rawTo := 0, 0
@@ -266,7 +346,7 @@ func (r *displayTextRecorder) segment(value string, seg gmtext.Segment, offsets 
 }
 
 func (r *displayTextRecorder) segments(lines *gmtext.Segments, source []byte, value string, skip int, codePipes bool) {
-	if r.source == nil || len(value) == 0 {
+	if r == nil || len(value) == 0 {
 		return
 	}
 	for i := range lines.Len() {
@@ -295,6 +375,9 @@ func (r *displayTextRecorder) segments(lines *gmtext.Segments, source []byte, va
 }
 
 func (r *displayTextRecorder) autolink(link *ast.AutoLink, label string, source []byte) {
+	if r == nil {
+		return
+	}
 	start := link.Pos()
 	raw := link.Label(source)
 	if !literalAutolink(link, source) {

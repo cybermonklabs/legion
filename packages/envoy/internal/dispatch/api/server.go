@@ -908,7 +908,12 @@ type server struct {
 	// priorityMembers is what this process has read of the fill of priority_members, which the
 	// priorities read reads its member issues from once the fill is done (priorityMembersFilled):
 	// a done read is kept for the process's life, a not-done one for a second.
-	priorityMembers priorityMembersRead
+	priorityMembers fillRecordRead
+	// issueResolved is what this process has read of the fill of issue_resolved, which a listing
+	// that names an `advances` key reads each row's repository, priority and component owner from
+	// once the fill is done (issueResolvedFilled): a done read is kept for the process's life, a
+	// not-done one for a second.
+	issueResolved fillRecordRead
 	// branches is what the results reads last learned about each repository's default branch
 	// (delivery.Branches), held across requests so the Verification tab's refetch on every
 	// result.recorded does not spend one GET /repos/{owner}/{repo} apiece. It answers about
@@ -1322,23 +1327,24 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	for _, route := range routes {
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
+	// The document service admits a socket by its sign-in cookie alone, so its heartbeat re-checks
+	// that cookie and nothing the request carries beside it (signInStillResolves). Both of its
+	// socket routes are mounted here, behind the same layers.
+	mountDocumentSocket := func(pattern string, serve http.HandlerFunc) {
+		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
+			trackTransactions(s.refuseUnstorableParameters(pattern, serve))), s.clock()))
+	}
 	if websocket, ok := deps.Docs.(interface {
 		ServeHTTP(http.ResponseWriter, *http.Request)
 	}); ok {
-		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
-		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
-		const pattern = "/ws/doc/{room}"
-		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
+		mountDocumentSocket("/ws/doc/{room}", websocket.ServeHTTP)
 	}
 	if follow, ok := deps.Docs.(interface {
 		ServeFollowHTTP(http.ResponseWriter, *http.Request)
 	}); ok {
 		// A follower's socket: the document socket's route with contracts.DocumentFollowSocketSuffix,
-		// behind the same layers, under an access-log route of its own.
-		const pattern = "/ws/doc/{room}" + contracts.DocumentFollowSocketSuffix
-		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, follow.ServeFollowHTTP))), s.clock()))
+		// under an access-log route of its own.
+		mountDocumentSocket("/ws/doc/{room}"+contracts.DocumentFollowSocketSuffix, follow.ServeFollowHTTP)
 	}
 	mux.Handle("GET "+liveSocketPattern, s.liveSocketHandler(s.serveLiveSocket))
 	return s

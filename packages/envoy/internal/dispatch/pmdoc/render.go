@@ -178,13 +178,9 @@ func renderDocumentWithSources(doc *Node, spanCells int, validate, recordLayout 
 	// runs, and an escape is decided within one run: rendering the document without them merges
 	// the runs, so a mark never changes the markdown (`snake_case`, never `snake\_case`). The line
 	// breaks the browser editor holds that markdown has no form for are written as it draws them.
-	if sources != nil {
-		sources.liveTop = doc.Children
-	}
+	live := doc.Children
 	doc = asWritten(doc)
-	if sources != nil {
-		sources.bindOrigins(doc)
-	}
+	sources.bindOrigins(live, doc)
 	if holdsOnlyAnEmptyParagraph(doc) {
 		r = &renderer{spanBudget: spanCells}
 		if recordLayout {
@@ -192,9 +188,7 @@ func renderDocumentWithSources(doc *Node, spanCells int, validate, recordLayout 
 		}
 		return r, nil
 	}
-	if sources != nil {
-		sources.topLevel = make([]BlockOffset, 0, len(sources.liveTop))
-	}
+	sources.startTopLevel()
 	labels := definedFootnoteLabels(doc)
 	r = renderBlocks(doc, labels, false, spanCells, recordLayout, sources)
 	blankEmptyCode := r.wroteBlankEmptyCode
@@ -203,9 +197,7 @@ func renderDocumentWithSources(doc *Node, spanCells int, validate, recordLayout 
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		if sources != nil {
-			sources.restartDocument()
-		}
+		sources.restartDocument()
 		r = renderBlocks(doc, labels, true, spanCells, recordLayout, sources)
 	}
 	if r.err != nil {
@@ -314,11 +306,7 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		spans := r.spanBudget
 		start := r.b.Len()
 		r.block(n, prefix)
-		if s := r.sources; s != nil {
-			live := s.liveTop[i]
-			id, _ := live.Attrs[BlockIDAttr].(string)
-			s.topLevel = append(s.topLevel, BlockOffset{ID: id, Type: live.Type, From: start, To: r.b.Len()})
-		}
+		r.sources.keepTopLevel(i, start, r.b.Len())
 		if r.layout != nil {
 			r.layout.record(r, n, otherMarkers[i], spans)
 		}
@@ -393,9 +381,9 @@ func (r *renderer) block(n *Node, prefix string) {
 	if r.err != nil {
 		return
 	}
-	if s := r.sources; s != nil && IsTextblock(n.Type) {
-		s.begin(n)
-		defer s.finish()
+	if IsTextblock(n.Type) {
+		r.sources.begin(n)
+		defer r.sources.finish()
 	}
 	switch n.Type {
 	case "paragraph":

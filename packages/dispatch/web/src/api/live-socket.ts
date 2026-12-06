@@ -342,7 +342,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
 
   /** The subscription `id` names when it is one of `kind`. A frame for one the page already
    *  dropped was in flight when it did. */
-  const held = <K extends Subscription["kind"] | "document">(
+  const held = <K extends Subscription["kind"]>(
     id: string,
     kind: K
   ): Extract<Subscription, { kind: K }> | undefined => {
@@ -541,7 +541,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       case "document_start":
       case "document":
         // The page does not hold document subscriptions.
-        return held(frame.sub, "document");
+        return;
       case "ended":
         return onEnded(frame);
       case "error":

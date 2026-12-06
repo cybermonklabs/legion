@@ -985,22 +985,22 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		if language != "" {
 			value = language
 		}
-		text := displayTextRecorder{source: sources}
+		text := sources.textRecorder()
 		block := &Node{
 			Type:     blockType(current),
 			Attrs:    Attrs{"language": value},
-			Children: fencedCodeText(current, source, &text),
+			Children: fencedCodeText(current, source, text),
 		}
-		sources.keepTextblock(block, text.runs)
+		text.keep(block)
 		return block, nil
 	case *ast.CodeBlock:
-		text := displayTextRecorder{source: sources}
+		text := sources.textRecorder()
 		block := &Node{
 			Type:     blockType(current),
 			Attrs:    Attrs{"language": nil},
-			Children: codeBlockText(current.Lines(), source, &text),
+			Children: codeBlockText(current.Lines(), source, text),
 		}
-		sources.keepTextblock(block, text.runs)
+		text.keep(block)
 		return block, nil
 	case *ast.ThematicBreak:
 		return &Node{Type: blockType(current)}, nil
@@ -1016,10 +1016,10 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		return parseTable(current, source, footnotes, sources)
 	case *displayText:
 		block := &Node{Type: "paragraph", Children: displayLiteral(current.text)}
-		if sources != nil && current.lines != nil {
-			text := displayTextRecorder{source: sources}
+		if current.lines != nil {
+			text := sources.textRecorder()
 			text.segments(current.lines, source, current.text, 0, false)
-			sources.keepTextblock(block, text.runs)
+			text.keep(block)
 		}
 		return block, nil
 	case *displayHTML:
@@ -1275,18 +1275,13 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 }
 
 func parseTextblock(parent ast.Node, source []byte, footnotes map[int]string, kind string, attrs Attrs, sources *displaySourceReader) (*Node, error) {
-	var text *displayTextRecorder
-	if sources != nil {
-		text = &displayTextRecorder{source: sources}
-	}
+	text := sources.textRecorder()
 	children, _, err := parseInlineMarks(parent, source, nil, footnotes, text)
 	if err != nil {
 		return nil, err
 	}
 	node := &Node{Type: kind, Attrs: attrs, Children: children}
-	if text != nil {
-		sources.keepTextblock(node, text.runs)
-	}
+	text.keep(node)
 	return node, nil
 }
 
@@ -1352,14 +1347,12 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 				}
 			}
 			value, offsets := parseTextValue(current, raw, active, text != nil)
-			if text != nil {
-				text.segment(value, current.Segment, offsets, source, current.IsRaw() && parent.Kind() == ast.KindCodeSpan)
-				if hard || soft {
-					if breakTo > len(source) {
-						breakTo = breakFrom
-					}
-					text.character('\n', breakFrom, breakTo)
+			text.segment(value, current.Segment, offsets, source, current.IsRaw() && parent.Kind() == ast.KindCodeSpan)
+			if hard || soft {
+				if breakTo > len(source) {
+					breakTo = breakFrom
 				}
+				text.character('\n', breakFrom, breakTo)
 			}
 			children = appendTextPiece(children, value, active)
 			if hard {
@@ -1377,9 +1370,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			}
 		case *ast.String:
 			value, _ := parseTextValue(current, current.Value, active, false)
-			if text != nil {
-				text.offset += len16(value)
-			}
+			text.advance(value)
 			children = appendTextPiece(children, value, active)
 		case *ast.Emphasis:
 			var marks []Mark
@@ -1424,9 +1415,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			// comment. withoutMark filters in place, so it is given a copy and active is left as it
 			// is.
 			label, href := autolinkText(current, source)
-			if text != nil {
-				text.autolink(current, label, source)
-			}
+			text.autolink(current, label, source)
 			link := Mark{Type: "link", Attrs: Attrs{"href": href, "title": nil}}
 			children = appendTextPiece(children, label, append(withoutMark(slices.Clone(active), "link"), link))
 		case *extensionast.Strikethrough:

@@ -66,6 +66,10 @@ type sourceRun struct {
 	lastUnit, lastByte int
 }
 
+// renderSources records the byte ranges of one render. Every method the
+// renderer calls is a no-op on a nil s, which is how a render that wants no
+// sources runs, and the ones that record a textblock's text are no-ops too
+// while no requested textblock is active.
 type renderSources struct {
 	wants         []RenderSourceSegment
 	results       []RenderSourceRange
@@ -109,13 +113,18 @@ func newRenderSources(wants []RenderSourceSegment) *renderSources {
 	return s
 }
 
-// bindOrigins pairs requested live textblocks with asWritten's textblocks.
-// asWritten preserves their document order and the UTF-16 position of each
+// bindOrigins keeps live, the document's top-level blocks before asWritten, and
+// pairs requested live textblocks with written's textblocks. asWritten
+// preserves their document order and the UTF-16 position of each
 // character: merged runs still have the same text, and a hard break, LF or
 // replacement for NUL occupies one unit before and after rewriting. Empty
 // textblocks have no sources; they may be elided or added as table padding,
 // so only nonempty textblocks participate in the renderer's ordinal.
-func (s *renderSources) bindOrigins(written *Node) {
+func (s *renderSources) bindOrigins(live []*Node, written *Node) {
+	if s == nil {
+		return
+	}
+	s.liveTop = live
 	ordinal, drawn, next := 0, 0, 0
 	bound := s.blocks[:0]
 	Walk(written, func(n *Node) bool {
@@ -142,7 +151,28 @@ func (s *renderSources) bindOrigins(written *Node) {
 	s.blocks = bound
 }
 
+// startTopLevel makes room for the offsets of the live top-level blocks.
+func (s *renderSources) startTopLevel() {
+	if s != nil {
+		s.topLevel = make([]BlockOffset, 0, len(s.liveTop))
+	}
+}
+
+// keepTopLevel keeps the offsets of the i'th live top-level block, written
+// from from to to.
+func (s *renderSources) keepTopLevel(i, from, to int) {
+	if s == nil {
+		return
+	}
+	live := s.liveTop[i]
+	id, _ := live.Attrs[BlockIDAttr].(string)
+	s.topLevel = append(s.topLevel, BlockOffset{ID: id, Type: live.Type, From: from, To: to})
+}
+
 func (s *renderSources) restartDocument() {
+	if s == nil {
+		return
+	}
 	clear(s.results)
 	s.written, s.next, s.active = 0, 0, nil
 	s.topLevel = s.topLevel[:0]
@@ -150,7 +180,7 @@ func (s *renderSources) restartDocument() {
 }
 
 func (s *renderSources) begin(n *Node) {
-	if len(n.Children) == 0 {
+	if s == nil || len(n.Children) == 0 {
 		return
 	}
 	if s.next < len(s.blocks) && s.blocks[s.next].ordinal == s.written {
@@ -164,7 +194,7 @@ func (s *renderSources) begin(n *Node) {
 }
 
 func (s *renderSources) finish() {
-	if s.active == nil {
+	if s == nil || s.active == nil {
 		return
 	}
 	s.closeThrough(math.MaxInt)
@@ -180,19 +210,36 @@ func (s *renderSources) finish() {
 	s.restartRun()
 }
 
+// restartRun starts the run again. With no active textblock the run is
+// already a restarted one.
 func (s *renderSources) restartRun() {
-	s.run = sourceRun{edges: s.run.edges[:0]}
+	if s != nil {
+		s.run = sourceRun{edges: s.run.edges[:0]}
+	}
 }
 
+// saveRun is a copy of the run, for restoreRun to put back.
 func (s *renderSources) saveRun() sourceRun {
+	if s == nil || s.active == nil {
+		return sourceRun{}
+	}
 	run := s.run
 	run.edges = slices.Clone(run.edges)
 	return run
 }
 
+func (s *renderSources) restoreRun(run sourceRun) {
+	if s != nil && s.active != nil {
+		s.run = run
+	}
+}
+
 // replace shifts past a byte range replaced by a new spelling of the same
 // character. Its first byte stays put; its end and subsequent edges move.
 func (s *renderSources) replace(oldEnd, delta int) {
+	if s == nil || s.active == nil {
+		return
+	}
 	edges := s.run.edges
 	for i := len(edges) - 1; i >= 0 && edges[i].byteAt >= oldEnd; i-- {
 		edges[i].byteAt += delta
@@ -203,6 +250,9 @@ func (s *renderSources) replace(oldEnd, delta int) {
 }
 
 func (s *renderSources) character(units, from, to int) {
+	if s == nil || s.active == nil {
+		return
+	}
 	run := &s.run
 	next := run.unit + units
 	if from < to {
@@ -238,10 +288,6 @@ func (s *renderSources) closeThrough(unit int) {
 	}
 }
 
-func runeUnits(char rune) int {
-	return utf16.RuneLen(char)
-}
-
 type sourceTextKind uint8
 
 const (
@@ -254,6 +300,9 @@ const (
 // are trailing line endings, not drawn characters. Code LFs are part of its
 // text, and an inline code pipe in a table includes its added backslash.
 func (s *renderSources) literal(value string, from int, kind sourceTextKind) {
+	if s == nil || s.active == nil {
+		return
+	}
 	for at := 0; at < len(value) && s.run.end < len(s.active.ends); {
 		char, width := utf8.DecodeRuneInString(value[at:])
 		if kind == sourceTableCode && char == '\\' && at+1 < len(value) && value[at+1] == '|' {
@@ -263,37 +312,24 @@ func (s *renderSources) literal(value string, from int, kind sourceTextKind) {
 		if kind == sourceInline && char == '\n' {
 			s.character(1, to, to)
 		} else {
-			s.character(runeUnits(char), from+at, to)
+			s.character(utf16.RuneLen(char), from+at, to)
 		}
 		at += width
 	}
 }
 
-func (r *renderer) activeSources() *renderSources {
-	if r.sources != nil && r.sources.active != nil {
-		return r.sources
-	}
-	return nil
-}
-
 func (r *renderer) writeSourceText(value string, kind sourceTextKind) {
-	if s := r.activeSources(); s != nil {
-		s.literal(value, r.b.Len(), kind)
-	}
+	r.sources.literal(value, r.b.Len(), kind)
 	r.writeText(value)
 }
 
 func (r *renderer) writeSourceSpelling(value string, char rune) {
-	if s := r.activeSources(); s != nil {
-		from := r.b.Len()
-		s.character(runeUnits(char), from, from+len(value))
-	}
+	from := r.b.Len()
+	r.sources.character(utf16.RuneLen(char), from, from+len(value))
 	r.writeSyntax(value)
 }
 
 func (r *renderer) truncateInline(from int) {
 	r.b.Truncate(from)
-	if s := r.activeSources(); s != nil {
-		s.restartRun()
-	}
+	r.sources.restartRun()
 }

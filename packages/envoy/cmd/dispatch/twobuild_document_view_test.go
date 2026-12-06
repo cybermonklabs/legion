@@ -3,7 +3,7 @@
 package main
 
 // The quoted comment, the follower socket, the document view and its editor count beside the
-// previous build (dispatch://INFRA-7714/spec). Each row
+// previous build. Each row
 // starts the previous build's process first and reads which kind of build it is from the
 // room_editors value it registers in server_processes while its row is the registry's only one
 // (besidePairingOf), as twobuild_owner_lock_test.go reads owner_lock_protocol (ownerLockPairingOf),

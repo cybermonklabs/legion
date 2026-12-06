@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 type corpusSourceCharacter struct {
@@ -74,7 +75,7 @@ func TestEveryLiveCharacterReachesTheServedCharacterItDraws(t *testing.T) {
 			var wants []RenderSourceSegment
 			var liveChars []corpusSourceCharacter
 			walkCorpusCharacters(live, func(top, ordinal, unit int, char rune) {
-				wants = append(wants, RenderSourceSegment{Textblock: ordinal, From: unit, To: unit + runeUnits(char)})
+				wants = append(wants, RenderSourceSegment{Textblock: ordinal, From: unit, To: unit + utf16.RuneLen(char)})
 				liveChars = append(liveChars, corpusSourceCharacter{top: top, offset: unit, char: char})
 			})
 			markdown, _, offsets, ranges, err := RenderWithSources(live, wants)
@@ -185,7 +186,7 @@ func walkCorpusCharacters(doc *Node, visit func(top, ordinal, unit int, char run
 			unit := 0
 			for _, char := range TextContent(n) {
 				visit(top, ordinal, unit, char)
-				unit += runeUnits(char)
+				unit += utf16.RuneLen(char)
 			}
 			ordinal++
 			return true

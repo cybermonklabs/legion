@@ -630,8 +630,7 @@ var (
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
 	// QuotePlaceNotFound is a quoted comment's anchor (POST /api/v2/issues/{key}/quoted-comments,
 	// /api/v2/artifacts/{id}/quoted-comments) whose quote stands at no place of the current text
-	// that it names: the text the reader quoted no longer stands there (dispatch://INFRA-7714/spec
-	// R2).
+	// that it names: the text the reader quoted no longer stands there.
 	QuotePlaceNotFound = v2Only("QUOTE_PLACE_NOT_FOUND", http.StatusConflict)
 	// QuotePlaceAmbiguous is a quoted comment's anchor whose quote stands at more than one place
 	// it names, in the current text or in the version it was read from, or a block of that version

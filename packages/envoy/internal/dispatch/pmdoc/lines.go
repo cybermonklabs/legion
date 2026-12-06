@@ -759,9 +759,7 @@ func multilineCodeSpanText(span *ast.CodeSpan, source []byte, record *displayTex
 	indent := func(start int) {
 		columns, whitespace := untrimmedIndent(span, start, source)
 		content.WriteString(strings.Repeat(" ", columns) + whitespace)
-		if record != nil {
-			segments.Append(gmtext.NewSegmentPadding(start-len(whitespace), start, columns))
-		}
+		record.appendLine(&segments, gmtext.NewSegmentPadding(start-len(whitespace), start, columns))
 		split = split || columns > 0
 		endsSplit = columns > 0 && whitespace == ""
 	}
@@ -777,9 +775,7 @@ func multilineCodeSpanText(span *ast.CodeSpan, source []byte, record *displayTex
 			to++
 		}
 		content.Write(source[from:to])
-		if record != nil {
-			segments.Append(gmtext.NewSegment(from, to))
-		}
+		record.appendLine(&segments, gmtext.NewSegment(from, to))
 		endsSplit = endsSplit && from == to
 	}
 	if closerAlone {
@@ -794,9 +790,7 @@ func multilineCodeSpanText(span *ast.CodeSpan, source []byte, record *displayTex
 		text = text[1 : len(text)-1]
 		skip = 1
 	}
-	if record != nil {
-		record.segments(&segments, source, text, skip, true)
-	}
+	record.segments(&segments, source, text, skip, true)
 	return text, true
 }
 

@@ -132,7 +132,7 @@ func ReadForDisplay(markdown string, mode DisplayMode) *Node {
 
 func readForDisplay(markdown string, mode DisplayMode, sources *displaySourceReader) *Node {
 	normalized := nulAsReplacement(LineFeeds(markdown))
-	if sources != nil && normalized != markdown {
+	if normalized != markdown {
 		sources.normalize(markdown)
 	}
 	doc := displayDocument(normalized, mode, sources)
@@ -175,9 +175,7 @@ func displayDocument(markdown string, mode DisplayMode, sources *displaySourceRe
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Error("pmdoc: the display read panicked", "panic", recovered, "stack", string(debug.Stack()))
-			if sources != nil {
-				sources.literal = true
-			}
+			sources.keepLiteral()
 			doc = literalDocument(markdown)
 		}
 	}()
@@ -186,18 +184,14 @@ func displayDocument(markdown string, mode DisplayMode, sources *displaySourceRe
 	body := source[rest:]
 	root, context, err := displayRoot(body, unclosedFrontmatter, NewWriteBudget())
 	if err != nil {
-		if sources != nil {
-			sources.literal = true
-		}
+		sources.keepLiteral()
 		return literalDocument(markdown)
 	}
 	spans := displaySpans(body, root)
-	if sources != nil {
-		if front != nil {
-			sources.keepBlock(0, len(bytes.TrimRight(source[:rest], " \t\n")))
-		}
-		sources.base = rest
+	if front != nil {
+		sources.keepBlock(0, len(bytes.TrimRight(source[:rest], " \t\n")))
 	}
+	sources.moveBase(rest)
 	children, err := displayChildren(body, root, context, mode, spans, sources)
 	if err != nil {
 		children = displayBlockByBlock(body, spans, mode, sources)
@@ -235,22 +229,17 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 	if err := browserListSpacing(root, body); err != nil {
 		return nil, err
 	}
-	if sources != nil && spans == nil {
-		spans = displaySpans(body, root)
-	}
+	spans = sources.spansFor(body, root, spans)
 	drawDisplayBlocks(root, body, mode)
 	if err := displayRefusals(root, body); err != nil {
 		return nil, err
 	}
-	if sources != nil {
-		kept := len(sources.textblocks)
-		defer func() {
-			if err != nil {
-				clear(sources.textblocks[kept:])
-				sources.textblocks = sources.textblocks[:kept]
-			}
-		}()
-	}
+	kept := sources.keptTextblocks()
+	defer func() {
+		if err != nil {
+			sources.dropTextblocks(kept)
+		}
+	}()
 	doc, err := parseBlock(root, body, footnoteLabels(root), 0, sources)
 	if err != nil {
 		return nil, err
@@ -264,9 +253,7 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 			return nil, err
 		}
 	}
-	if sources != nil {
-		sources.keepBlocks(body, root, spans)
-	}
+	sources.keepBlocks(body, root, spans)
 	return doc.Children, nil
 }
 
@@ -309,15 +296,10 @@ func displaySpans(body []byte, root ast.Node) []displaySpan {
 func displayBlockByBlock(body []byte, spans []displaySpan, mode DisplayMode, sources *displaySourceReader) []*Node {
 	budget := NewWriteBudget()
 	children := make([]*Node, 0, len(spans))
-	base := 0
-	if sources != nil {
-		base = sources.base
-	}
 	for _, span := range spans {
-		if sources != nil {
-			sources.base = base + span.start
-		}
+		sources.moveBase(span.start)
 		children = append(children, displaySpanNodes(body[span.start:span.stop], budget, mode, sources)...)
+		sources.moveBase(-span.start)
 	}
 	return children
 }
@@ -338,12 +320,10 @@ func displaySpanNodes(part []byte, budget *WriteBudget, mode DisplayMode, source
 		return nil
 	}
 	node := &Node{Type: "paragraph", Children: displayLiteral(text)}
-	if sources != nil {
-		sources.keepBlock(from, from+len(text))
-		textSources := displayTextRecorder{source: sources}
-		textSources.literal(text, from)
-		sources.keepTextblock(node, textSources.runs)
-	}
+	sources.keepBlock(from, from+len(text))
+	textSources := sources.textRecorder()
+	textSources.literal(text, from)
+	textSources.keep(node)
 	return []*Node{node}
 }
 
