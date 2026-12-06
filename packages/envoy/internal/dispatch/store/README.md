@@ -18,10 +18,15 @@ Where a pair exists, it seeds every table of a database migrated through the mig
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
 `schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied.
 A difference fails the test and names the pair and its two files, with the schemas' diff or the first table and row that differ; where no pair alone differs, it names every pair, with the difference of the whole orders.
-The seed writes foreign-key parents before their children.
-Among ready tables, it first writes tables with a non-internal INSERT trigger, then their transitive parents, then the rest.
-Each group is ordered by name.
-Thus a source can fill a table before the seed reaches it, where the foreign keys allow.
+The seed writes each table after every table its foreign keys take a parent row from, but a key whose columns the table's entry gives in every row orders nothing (`seedWritesKey`).
+Among the tables whose parents are written, it takes first tier 0, a table with a non-internal INSERT trigger, then tier 1, a table that a tier-0 table needs through those keys at any depth, then tier 2, the rest, and within a tier the first by name (`seedOrder`).
+Every table that a table of tier 0 or 1 needs is in tier 0 or 1 too, so every table of those tiers comes before every table of tier 2.
+The order reads the catalog alone and does not know which table a trigger fills.
+A table with no INSERT trigger that an INSERT trigger fills, and that no tier-0 table needs, is in tier 2, so it holds the trigger's rows when the seed reaches it.
+A table that an INSERT trigger fills but that has an INSERT trigger of its own, or that a tier-0 table needs, can be reached before the trigger's table.
+An entry whose literal reads another table through a subquery, as `(select id from artifacts order by id limit 1)` does, reads that table as the seed has left it.
+That table is written first where it, and each table it needs through those keys at any depth, is either a table the entry's table needs or in a lower tier than the entry's table, or in its tier and before it by name; elsewhere the entry can read it empty.
+`artifacts`, which has an INSERT trigger, is written before both tables whose entries read it so: `comments` needs it through `asks`, and `question_owner_revisions`, with no foreign key and no trigger, is in tier 2.
 The seed skips tables that already hold rows and logs their row counts.
 Such tables need no seed entry.
 It writes each remaining table in one transaction, with a savepoint for each row.

@@ -785,8 +785,9 @@ var seedEpoch = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 // seedEveryTable is a seed that writes rows into every table of the database conn is connected to
 // but schema_migrations, so a migration of a reordered pair reads and rewrites rows as it does on
 // a deployed database rather than an empty table, and logs through logf, each line starting
-// "seed: ". Parents come before their children, in the topological order of the foreign keys
-// (pg_constraint contype f). A table that already holds rows when the seed reaches it, rows its
+// "seed: ". It writes the tables in seedOrder's order: each after the tables its foreign keys
+// (pg_constraint contype f) take a parent row from, but for a key whose columns its entry gives in
+// every row (seedWritesKey). A table that already holds rows when the seed reaches it, rows its
 // migration or a trigger wrote, gets none; every other table gets two rows, or the rows its entry
 // of applyOrderSeedValues gives, less a later row that the table's own unique or check constraint
 // refuses once an earlier row of the table has landed (seedRows). Each value of a row comes, in
@@ -804,16 +805,13 @@ var seedEpoch = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 //  5. the column's type and the row's ordinal (seedTypeValue).
 //
 // A table on a cycle of foreign keys needs a table entry whose rows set the key that closes it. A
-// row fires the table's triggers, as production's writes do, and among the tables whose parents
-// are written, the order takes first a table that has an insert trigger of its own, then a table
-// that such a table needs, then the rest (seedOrder), so that where the foreign keys allow, a
-// table with no insert trigger of its own that a trigger fills holds the trigger's rows when the
-// seed reaches it. Each table is written in a transaction of its own; a refusal that the seed
-// does not drop rolls the table back and is logged, and the seed goes on with the next table,
-// whose trigger may still fill it. Once every table is written, the seed answers an error that
-// names each table holding no row, each with its refusal where it had one: the table, the
-// constraint or trigger Postgres names and the error. So one run names every table it cannot
-// fill. No constraint's text is read: the fix of such a refusal is an entry.
+// row fires the table's triggers, as production's writes do, and seedOrder says which tables its
+// order lets a trigger fill before the seed reaches them. Each table is written in a transaction
+// of its own; a refusal that the seed does not drop rolls the table back and is logged, and the
+// seed goes on with the next table, whose trigger may still fill it. Once every table is written,
+// the seed answers an error that names each table holding no row, each with its refusal where it
+// had one: the table, the constraint or trigger Postgres names and the error. So one run names
+// every table it cannot fill. No constraint's text is read: the fix of such a refusal is an entry.
 func seedEveryTable(logf func(format string, args ...any)) func(context.Context, *pgx.Conn) error {
 	return func(ctx context.Context, conn *pgx.Conn) error {
 		tables, err := seedTables(ctx, conn)
@@ -957,13 +955,28 @@ func seedWritesKey(table *seedTable, key seedForeignKey) bool {
 	return false
 }
 
-// seedOrder is the tables in the order the seed writes them: each after every table its foreign
-// keys take a parent row from (seedWritesKey). Among the tables whose parents are placed, it takes
-// first a table that has an insert trigger of its own, then a table that such a table needs
-// through those keys, at any depth, then any other, each tier by name, so that where the foreign
-// keys allow, a trigger's table is written before a table with no insert trigger of its own that
-// the trigger fills, which then already holds rows when the seed reaches it. A key to the table
-// itself orders nothing. Tables on a cycle of such keys are an error that names them.
+// seedOrder is the tables in the order the seed writes them. A table comes after every table its
+// foreign keys take a parent row from (seedWritesKey), and a key to the table itself orders
+// nothing. Among the tables whose parents are placed, it takes first a table of tier 0, one with
+// an insert trigger of its own (triggered); then one of tier 1, a table that a tier-0 table needs
+// through those keys, at any depth (needed); then one of tier 2, any other; within a tier, the
+// first by name. Every table that a table of tier 0 or 1 needs is itself in tier 0 or 1, so every
+// table of those tiers comes before every table of tier 2.
+//
+// The order reads the catalog alone, so it does not know which table a trigger fills. A table
+// with no insert trigger of its own that an insert trigger fills, and that no tier-0 table needs,
+// is in tier 2: it comes after the trigger's table, so it already holds the rows the trigger
+// wrote when the seed reaches it. A table that an insert trigger fills but that has an insert
+// trigger of its own, or that a tier-0 table needs, is in tier 0 or 1, and the seed can reach it
+// before the trigger's table.
+//
+// An entry's literal that reads another table through a subquery, as
+// `(select id from artifacts order by id limit 1)` does, reads that table as the seed has left
+// it. The table is written first where it, and each table it needs through those keys at any
+// depth, is either a table the entry's table needs or in a lower tier than the entry's table, or
+// in its tier and before it by name; elsewhere the entry can read it empty.
+//
+// Tables on a cycle of such keys are an error that names them.
 func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 	parents := map[string][]string{}
 	for name, table := range tables {
