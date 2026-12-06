@@ -23,6 +23,9 @@ var _ = declareRoute(routeDecl{
 		"An accepted publication marks the project in project_role_holder_marks in the same transaction as "+
 		"the set, even for an empty set. A refusal does not mark the project.\n\n"+
 		"The role-holder change event and the replacement set commit in the same transaction.\n\n"+
+		"A new pair's recorded_at is the clock the write reads once it holds the issue's lock, not its "+
+		"transaction's start, so two writes of one issue record their pairs in the order they stored "+
+		"their sets.\n\n"+
 		"The event's actor is the writing daemon session. Its created_at is the time of the write.\n\n"+
 		"issue.role_holders_changed is a quiet event. It wakes no one and the daemon's intake takes no action "+
 		"on it.\n\n"+
