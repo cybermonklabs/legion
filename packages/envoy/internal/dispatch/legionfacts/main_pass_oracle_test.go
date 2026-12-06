@@ -8,37 +8,32 @@ package legionfacts
 // legiontest.WriteOneTreeCases' cases: every issue_facts and issue_filings row after its whole read
 // and after its narrow pass (TestAPassWritesMainsFactsAndFilings), and the statements of its narrow
 // pass but its four reads that this change rewrites (TestAPassKeepsMainsOtherStatements). It was
-// recorded in a copy of that commit, not in a workspace, into which only this file,
-// legion/legiontest/legiontest.go and the four statements of
+// recorded in a copy of that commit, not in a workspace, into which only this file and
+// legion/legiontest/legiontest.go as fa1a79176 holds them, and the four statements of
 // ../legion/metrics/testdata/main-6fe28d84/ (main's own text) were copied, so no production file of
 // 6fe28d84 changed:
 //
 //	d=$(mktemp -d "$TMPDIR/main-6fe28d84.XXXXXX") && git archive 6fe28d84 | tar -x -C "$d"
-//	cp packages/envoy/internal/dispatch/legion/legiontest/legiontest.go "$d/packages/envoy/internal/dispatch/legion/legiontest/"
-//	cp packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go "$d/packages/envoy/internal/dispatch/legionfacts/"
+//	git show fa1a79176:packages/envoy/internal/dispatch/legion/legiontest/legiontest.go > "$d/packages/envoy/internal/dispatch/legion/legiontest/legiontest.go"
+//	git show fa1a79176:packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go > "$d/packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go"
 //	mkdir -p "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84"
 //	cp packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/*.sql "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/"
 //	cd "$d/packages/envoy" && LEGIONFACTS_RECORD_MAIN_PASS=1 go test -count=1 \
 //		-run '^(TestAPassWritesMainsFactsAndFilings|TestAPassKeepsMainsOtherStatements)$' ./internal/dispatch/legionfacts/
 //
-// run from the root of a workspace of this change, and the file that wrote under
-// "$d/packages/envoy/internal/dispatch/legionfacts/testdata/" copied here. Two recordings wrote the
-// same bytes.
+// run from the root of a checkout with main's history. The two Go files are pinned together:
+// 6fe28d84 lacks the later phase names and timeout helpers their current versions use. Copy the
+// file written under "$d/packages/envoy/internal/dispatch/legionfacts/testdata/" here, keeping the
+// two later statement replacements below. Two recordings wrote the same bytes.
 //
 // Two statements of the file are not 6fe28d84's, each put in the place of 6fe28d84's text when the
 // change that rewrote it met this file: legionProjects' read (scope.go's legionProjectsQuery), which
 // main rewrote after 6fe28d84 in #7062 (dispatch://INFRA-7788), and the server registry's read
 // (processes.Live), to which dispatch://INFRA-7808 adds the column excerpts_owed_by_document.
-//
-// One statement main's pass sent on its own is now sent in a batch: the cursors' lock
-// (lockCursors), which store.ExecLockWait sends between the statements that lift the session's
-// default statement_timeout for it and give its transaction the bound in force before. The
-// comparison takes each run of the statements lockCursors sends as the one lock main sent
-// (foldedCursorsLocks). A recording in a copy of 6fe28d84 records lockCursors' one statement, so
-// there the fold changes nothing.
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,6 +50,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -352,23 +348,36 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 	}
 }
 
+// passStatementRecorder records individual queries and every statement returned by a batch.
+// ExecLockWait sends the cursor lock and its setting statements in one batch.
+type passStatementRecorder struct {
+	storetest.StatementRecorder
+}
+
+func (r *passStatementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (r *passStatementRecorder) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	r.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL})
+}
+
+func (r *passStatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 // TestAPassKeepsMainsOtherStatements (R1, the other reads of a pass keep main's statements): the
 // narrow pass on SeedOneTree's history with WriteOneTreeCases' cases, on a traced pool
 // (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84 but the four this
-// change rewrites, and no other. Each statement is normalized (normalizedSQL), this head's four
-// (headStatements) are taken out of what the pass sent, and the sorted rest must equal the
-// statements of mainPassFile as a multiset. It fails where one of this head's four is not sent, or
-// where one of main's four (mainStatementsDir) still is. A recording takes main's four out instead,
-// and fails unless main's pass sent each exactly as its file holds it.
+// change rewrites, plus SaveStatementTimeout, LiftDefaultStatementTimeout and
+// RestoreStatementTimeout. ExecLockWait sends these around the cursor lock in one batch.
+// Each statement is normalized (normalizedSQL), this head's four (headStatements) are taken out
+// of what the pass sent, and the sorted rest must equal the statements of mainPassFile as a
+// multiset, with those three settings added. The cursor lock must still occur once.
+// It fails where one of this head's four is not sent, or where one of main's four
+// (mainStatementsDir) still is. A recording takes main's four out instead, and fails unless
+// main's pass sent each exactly as its file holds it.
 //
-// The traced pool records every statement the pass sends, each statement of a batch included
-// (storetest.StatementRecorder). Each run of the statements lockCursors sends, read from
-// lockCursors itself (cursorsLockSent), counts as the cursors' lock alone (foldedCursorsLocks),
-// and each of those statements that stands in no such run counts as itself.
-//
-// Its controls: the recorded statements with one token of one of them changed, and the pass's
-// statements without its cursors' lock, with that lock twice, or with the statements around the
-// lock and not the lock, must each make the comparison fail.
+// Its control: the recorded statements with one token of one of them changed must make the
+// comparison fail.
 func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	mains := map[string]string{}
 	for _, name := range mainStatementFiles {
@@ -380,12 +389,14 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	}
 	run, cases := newOneTree(t)
 	run.pass(t)
-	recorder := &storetest.StatementRecorder{}
+	recorder := &passStatementRecorder{}
 	run.deps.Pool = storetest.Traced(t, run.database.Pool, recorder, nil)
 	narrowPass(t, run, cases)
 	sent := recorder.Statements()
-	lock := cursorsLockSent(t, run, recorder)
-	normalized := normalizedPass(sent, lock)
+	normalized := make([]string, len(sent))
+	for index, statement := range sent {
+		normalized[index] = normalizedSQL(statement)
+	}
 
 	if os.Getenv(recordMainPass) == "1" {
 		taken := []string{}
@@ -412,14 +423,19 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	}
 	rest := statementsWithout(normalized, headStatements)
 	want := readMainPass(t).Statements
+	if len(want) == 0 {
+		t.Fatalf("%s holds no statement, so the control has none to change", mainPassFile)
+	}
+	want = append(want,
+		normalizedSQL(store.SaveStatementTimeout),
+		normalizedSQL(store.LiftDefaultStatementTimeout),
+		normalizedSQL(store.RestoreStatementTimeout),
+	)
 	if difference := statementsDifference(rest, want); difference != "" {
 		t.Errorf("besides this change's four, the narrow pass sends statements main's narrow pass did not, or not as often (%s):\n%s",
 			mainPassFile, difference)
 	}
 
-	if len(want) == 0 {
-		t.Fatalf("%s holds no statement, so the control has none to change", mainPassFile)
-	}
 	perturbed := slices.Clone(want)
 	tokens := strings.Fields(perturbed[0])
 	tokens[len(tokens)-1] += "_perturbed"
@@ -427,96 +443,6 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	if statementsDifference(rest, perturbed) == "" {
 		t.Errorf("the comparison finds the pass's statements equal to the recorded ones with a token of %q changed, so it compares nothing", want[0])
 	}
-	at := -1
-	for index := range sent {
-		if runAt(sent, lock, index) {
-			at = index
-			break
-		}
-	}
-	if at < 0 {
-		t.Fatalf("the narrow pass sent the cursors' lock as lockCursors sends it (%q) nowhere, so the fold's controls have none to change", lock)
-	}
-	after := at + len(lock)
-	lockAt := at + slices.Index(lock, cursorsLock)
-	for _, control := range []struct {
-		name       string
-		statements []string
-	}{
-		{"without its cursors' lock", slices.Concat(sent[:at], sent[after:])},
-		{"with its cursors' lock twice", slices.Concat(sent[:after], lock, sent[after:])},
-		{"with the statements around its cursors' lock, not the lock", slices.Concat(sent[:lockAt], sent[lockAt+1:])},
-	} {
-		if statementsDifference(statementsWithout(normalizedPass(control.statements, lock), headStatements), want) == "" {
-			t.Errorf("the comparison finds the pass's statements %s equal to the recorded ones, so the fold of the lock's statements hides it", control.name)
-		}
-	}
-}
-
-// cursorsLock is the cursors' lock (lockCursors) as main sent it at 6fe28d84, on its own, and as
-// mainPassFile holds it.
-const cursorsLock = `lock table issue_facts_cursor in share row exclusive mode`
-
-// cursorsLockSent is every statement lockCursors sends, in order, as recorder records them on the
-// pass's traced pool, in a transaction the test rolls back: the lock between the statements
-// store.ExecLockWait sends around it in one batch, or the lock alone at 6fe28d84. It fails the
-// test unless they hold the cursors' lock once.
-func cursorsLockSent(t *testing.T, run *consumer, recorder *storetest.StatementRecorder) []string {
-	t.Helper()
-	tx, err := run.deps.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin the transaction that takes the cursors' lock: %v", err)
-	}
-	defer func() { _ = tx.Rollback(t.Context()) }()
-	before := len(recorder.Statements())
-	if err := lockCursors(t.Context(), tx); err != nil {
-		t.Fatalf("take the cursors' lock: %v", err)
-	}
-	lock := recorder.Statements()[before:]
-	locks := 0
-	for _, statement := range lock {
-		if statement == cursorsLock {
-			locks++
-		}
-	}
-	if locks != 1 {
-		t.Fatalf("lockCursors sent %q, which holds the cursors' lock %d times, want once", lock, locks)
-	}
-	return lock
-}
-
-// normalizedPass is sent with each run of lock, the statements lockCursors sends
-// (cursorsLockSent), taken as the cursors' lock alone (foldedCursorsLocks), and each statement
-// normalized (normalizedSQL).
-func normalizedPass(sent, lock []string) []string {
-	folded := foldedCursorsLocks(sent, lock)
-	normalized := make([]string, len(folded))
-	for index, statement := range folded {
-		normalized[index] = normalizedSQL(statement)
-	}
-	return normalized
-}
-
-// foldedCursorsLocks is sent with each run of lock in it replaced by the cursors' lock alone, the
-// one statement main sent in its place. A statement of lock that stands anywhere but in such a run
-// is kept.
-func foldedCursorsLocks(sent, lock []string) []string {
-	folded := make([]string, 0, len(sent))
-	for index := 0; index < len(sent); {
-		if runAt(sent, lock, index) {
-			folded = append(folded, cursorsLock)
-			index += len(lock)
-			continue
-		}
-		folded = append(folded, sent[index])
-		index++
-	}
-	return folded
-}
-
-// runAt is whether statements holds run, statement for statement, from index on.
-func runAt(statements, run []string, index int) bool {
-	return len(run) > 0 && index+len(run) <= len(statements) && slices.Equal(statements[index:index+len(run)], run)
 }
 
 // normalizedSQL is a statement with each run of whitespace one space and none at either end.
