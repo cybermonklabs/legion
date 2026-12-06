@@ -64,7 +64,7 @@ test("every branch is drawn unfolded at every depth, whatever it holds", () => {
   const rows = treeRows(
     node("CORE-1", "issue", [
       issueWithQuestionAt(6).children[0] ?? node("none", "document"),
-      node("decisions-md#b-d1", "decision", [node("asked", "ask")], { replaced: true }),
+      node("spec#b-d1", "decision", [node("asked", "ask")], { replaced: true }),
       node("spec#b-r1", "requirement", [node("v#b-c1", "check", [], { state: "passed" })]),
     ])
   );
@@ -76,13 +76,13 @@ test("every branch is drawn unfolded at every depth, whatever it holds", () => {
     "doc-4",
     "doc-5",
     "question",
-    "decisions-md#b-d1",
+    "spec#b-d1",
     "asked",
     "spec#b-r1",
     "v#b-c1",
   ]);
   expect(rowOf(rows, "question")?.level).toBe(7);
-  for (const id of ["doc-1", "doc-5", "decisions-md#b-d1", "spec#b-r1"]) {
+  for (const id of ["doc-1", "doc-5", "spec#b-d1", "spec#b-r1"]) {
     expect(rowOf(rows, id), `${id} is not drawn open`).toMatchObject({ expanded: true });
     expect(rowOf(rows, id)?.folded, `${id} says it holds rows nobody sees`).toBeUndefined();
   }

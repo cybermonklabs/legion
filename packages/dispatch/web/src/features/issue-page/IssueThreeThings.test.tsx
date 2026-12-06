@@ -16,13 +16,14 @@ import type {
   ReferenceTarget,
 } from "../../api/types";
 import { pageStateText } from "../../theme/classes";
-import { blockWords } from "../decision-card/adapters";
+import { blockWords } from "../decision-card/block-words";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
+import { decisionsRead } from "./decisions-filter/decisions-fixtures";
 import { briefCounts, IssueThreeThings } from "./IssueThreeThings";
 import { IssueTree } from "./IssueTree";
 import { presetPath } from "./issue-address";
@@ -786,7 +787,7 @@ test("a summary sentence that cites a block draws the block's name, not its addr
     children: [
       summary,
       treeNode(blockNodeId("spec", "r1"), "requirement"),
-      treeNode(blockNodeId("decisions", "d1"), "decision", {
+      treeNode(blockNodeId("spec", "d1"), "decision", {
         chips: [
           {
             answered: true,
@@ -825,7 +826,7 @@ test("a summary sentence that cites a labelled statement stays one sentence unde
     children: [
       summary,
       treeNode(blockNodeId("spec", "r1"), "requirement"),
-      treeNode(blockNodeId("decisions", "d1"), "decision", {
+      treeNode(blockNodeId("spec", "d1"), "decision", {
         chips: [
           {
             answered: true,
@@ -860,7 +861,7 @@ test("a summary with no sentence end that cites a labelled statement draws it as
     children: [
       summary,
       treeNode(blockNodeId("spec", "r1"), "requirement"),
-      treeNode(blockNodeId("decisions", "d1"), "decision", {
+      treeNode(blockNodeId("spec", "d1"), "decision", {
         chips: [
           {
             answered: true,
@@ -881,37 +882,29 @@ test("a summary with no sentence end that cites a labelled statement draws it as
   }
 });
 
-const decisionsDocument: Artifact = {
+/** The issue's spec, as the issue read lists it. */
+const specDocument: Artifact = {
   created_at: "2026-11-05T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
-  id: "artifact-decisions",
+  id: "artifact-spec",
   issue_key: KEY,
   kind: "doc",
-  name: "Decisions",
-  primary: false,
+  name: "spec.md",
+  primary: true,
   project: "CORE",
-  ref_key: "artifact:artifact-decisions",
+  ref_key: "artifact:artifact-spec",
   session_id: null,
-  slug: "decisions",
+  slug: "spec",
   versions: [],
 };
 
-/** The issue's spec, as the issue read lists it. */
-const specDocument: Artifact = {
-  ...decisionsDocument,
-  id: "artifact-spec",
-  name: "spec.md",
-  primary: true,
-  slug: "spec",
-};
-
-/** The issue as the issue read answers it, with a spec and a decisions document: what tells
- *  the page how this issue addresses a node (`treeContext`). */
+/** The issue as the issue read answers it, with its spec: what tells the page how this issue
+ *  addresses a node (`treeContext`). */
 function issueDetails(): IssueDetails {
   return {
     advances: [],
     advances_revision: 0,
-    artifacts: [specDocument, decisionsDocument],
+    artifacts: [specDocument],
     assignee: null,
     blocked_by: [],
     children: [],
@@ -920,7 +913,7 @@ function issueDetails(): IssueDetails {
     components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
     created_at: "2026-11-05T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
-    decisions_artifact_id: decisionsDocument.id,
+    decisions_artifact_id: "",
     design_gates: [],
     due_date: null,
     external_links: [],
@@ -964,9 +957,9 @@ const decision: Decision = {
   kept: null,
   kind: "agent",
   links: [],
-  ref: `dispatch://${KEY}/artifact/decisions#b-d1`,
+  ref: `dispatch://${KEY}/spec#b-d1`,
   replaced: false,
-  text: "## Ship behind a flag\n\nWe ship it behind a flag.",
+  text: ":::decision{#d1}\n## Ship behind a flag\n\nWe ship it behind a flag.\n:::\n",
   text_sha256: "sha256:one",
   unsure: false,
   waiting_review: false,
@@ -1022,11 +1015,7 @@ function fullyReadIssue(): TreeNode {
       ],
       spec_artifact_id: specDocument.id,
     },
-    decisions: {
-      decisions: [decision],
-      document: decisionsDocument.id,
-      open_questions: [],
-    },
+    decisions: decisionsRead([decision], specDocument),
     documents: [
       {
         artifactId: specDocument.id,
@@ -1047,12 +1036,11 @@ function seededClient(): QueryClient {
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   client.setQueryData(issueCoverageQuery(KEY).queryKey, { requirements: [] } as never);
   client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
-  client.setQueryData(["decisions", KEY], { decisions: [], document: null, open_questions: [] });
+  client.setQueryData(["decisions", KEY], decisionsRead([]));
   client.setQueryData(["asks", KEY], []);
   client.setQueryData(["comments", KEY], []);
   client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(artifactBlocksQuery(specDocument.id).queryKey, [block("summary", "callout")]);
-  client.setQueryData(artifactBlocksQuery(decisionsDocument.id).queryKey, []);
   return client;
 }
 
@@ -1085,14 +1073,15 @@ function rowTexts(view: RenderResult): (string | null)[] {
 // under them count nothing: no 0 and no line for an empty plan stands for what was not read.
 test("the Contents pane draws the three sentences though the plan's blocks could not be read", async () => {
   const plan: Artifact = {
-    ...decisionsDocument,
+    ...specDocument,
     id: "artifact-plan",
     name: "plan.md",
+    primary: false,
     slug: "plan",
   };
   const issue: IssueDetails = {
     ...issueDetails(),
-    artifacts: [specDocument, decisionsDocument, plan],
+    artifacts: [specDocument, plan],
     plan_artifact_id: plan.id,
   };
   const client = seededClient();
@@ -1131,11 +1120,11 @@ test("the Contents pane draws the three sentences though the plan's blocks could
 // has not read, and once it answers they draw what the tree holds.
 test("the Contents pane's rows draw their labels alone while a read of the tree is out, and count once it answers", async () => {
   const client = seededClient();
-  // The decisions document's blocks are the one read still out.
-  const outKey = artifactBlocksQuery(decisionsDocument.id).queryKey;
+  // The spec's blocks are the one read still out.
+  const outKey = artifactBlocksQuery(specDocument.id).queryKey;
   client.removeQueries({ queryKey: outKey });
-  const decisionsBlocks = Promise.withResolvers<never[]>();
-  const blocks = spyOn(api, "getArtifactBlocks").mockReturnValue(decisionsBlocks.promise as never);
+  const specBlocks = Promise.withResolvers<ArtifactBlock[]>();
+  const blocks = spyOn(api, "getArtifactBlocks").mockReturnValue(specBlocks.promise as never);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({
     targets: [summaryTarget()],
   } as never);
@@ -1144,7 +1133,7 @@ test("the Contents pane's rows draw their labels alone while a read of the tree 
     try {
       await waitFor(() => expect(client.isFetching({ queryKey: outKey })).toBe(1));
       expect(rowTexts(view)).toEqual([CONTROL_LABELS.in_short_how, CONTROL_LABELS.in_short_shown]);
-      await act(async () => decisionsBlocks.resolve([]));
+      await act(async () => specBlocks.resolve([block("summary", "callout")]));
       await waitFor(() =>
         expect(rowTexts(view)).toEqual([
           `${CONTROL_LABELS.in_short_how}${EMPTY_STATE_LINES.plan}`,
@@ -1326,7 +1315,7 @@ test("a requirement, a decision and the head of a fully read issue draw no gap t
           <MarginProvider>
             <IssueScope />
             <IssueTree
-              artifacts={new Map([[decisionsDocument.slug, decisionsDocument]])}
+              artifacts={new Map([[specDocument.slug, specDocument]])}
               context={new Set()}
               emptyLine="Nothing here."
               focusReveal={false}
@@ -1350,7 +1339,7 @@ test("a requirement, a decision and the head of a fully read issue draw no gap t
   );
   try {
     const requirement = blockNodeId("spec", "r1");
-    const settled = blockNodeId("decisions", "d1");
+    const settled = blockNodeId("spec", "d1");
     await waitFor(() => expect(rowsFor(view.container, requirement).length).toBe(1));
     expect(rowsFor(view.container, settled).length).toBe(1);
     const kinds = (element: Element | undefined) =>

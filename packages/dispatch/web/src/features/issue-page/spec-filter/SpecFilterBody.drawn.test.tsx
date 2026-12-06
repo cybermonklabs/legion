@@ -212,12 +212,11 @@ beforeAll(async () => {
  *  `asks`, `decisions`, `results`, `coverage` and `blocks` (every document's blocks but those a
  *  case names below) each say how that read stands - answered, failed, or still out - and each
  *  is answered unless a case says so; `verification` and `plan`, where a case names them, give
- *  the issue that document, whose blocks read stands so, and `decisionBlocks` says how the
- *  decisions document's blocks read stands; `names` is what the page's batched reference read
- *  named; `query` is the reader's filter by words, which leaves the view as the slot's does
- *  (`presetView`); `address` is where the page's router stands, whose `?state=` is the mark the
- *  view row's Filter menu has on; `staleTime` is how long an answer stays fresh, which the shell
- *  sets to 30 s; `stage` draws the body inside the stage the page draws every view in
+ *  the issue that document, whose blocks read stands so; `names` is what the page's batched
+ *  reference read named; `query` is the reader's filter by words, which leaves the view as the
+ *  slot's does (`presetView`); `address` is where the page's router stands, whose `?state=` is the
+ *  mark the view row's Filter menu has on; `staleTime` is how long an answer stays fresh, which
+ *  the shell sets to 30 s; `stage` draws the body inside the stage the page draws every view in
  *  (`ViewStage`), which
  *  places the focus on a view's load and moves it on as a failed read's line that held it leaves.
  *  The page's provider of the Contents list's requests stands above the body, so `request` is
@@ -237,7 +236,6 @@ function drawBody(
     context = new Set<string>(),
     counts,
     coverage = "answered",
-    decisionBlocks,
     decisions = "answered",
     editor,
     named = [],
@@ -260,7 +258,6 @@ function drawBody(
     context?: Set<string>;
     counts?: BriefCounts;
     coverage?: ReadState;
-    decisionBlocks?: ReadState;
     decisions?: ReadState;
     editor?: ReactNode;
     named?: readonly string[];
@@ -335,16 +332,9 @@ function drawBody(
     spies.asks.mockResolvedValue([]);
   });
   // Each document's blocks read stands as the case says: the Verification document's as
-  // `verification`, the plan's as `plan`, the decisions document's as `decisionBlocks`, and
-  // every other document's - the spec's - as `blocks`.
+  // `verification`, the plan's as `plan`, and every other document's - the spec's - as `blocks`.
   const blocksOf = (id: string): ReadState =>
-    (id === "artifact-ver"
-      ? verification
-      : id === "artifact-plan"
-        ? plan
-        : id === issue.decisions_artifact_id
-          ? decisionBlocks
-          : undefined) ?? blocks;
+    (id === "artifact-ver" ? verification : id === "artifact-plan" ? plan : undefined) ?? blocks;
   for (const id of treeDocumentIds(issue)) {
     if (blocksOf(id) === "answered") client.setQueryData(artifactBlocksQuery(id).queryKey, []);
   }
@@ -617,10 +607,10 @@ test("a person's decision draws one line under each statement it shaped, in thei
     const said = `${SPEC_WORDS.said_you} · Does the built page work for you? · “The node types are all, like, completely so you have to click.” · ${SPEC_WORDS.chose} Changes needed · ${READER} · 14 Nov · ${SPEC_WORDS.whole_answer} ›`;
     expect(linesOf(view, "r1")).toEqual([said]);
     expect(linesOf(view, "r2")).toEqual([said]);
-    expect(lineOf(view, "r1", "decisions-md#b-d1").getAttribute("data-said")).toBe("you");
+    expect(lineOf(view, "r1", "ask-1").getAttribute("data-said")).toBe("you");
     // The link opens Decisions at the decision's entry, by the form the page reads for an ask
     // beside a view (the architect's ruling 5).
-    const whole = lineOf(view, "r1", "decisions-md#b-d1").querySelector("[data-spec-whole]");
+    const whole = lineOf(view, "r1", "ask-1").querySelector("[data-spec-whole]");
     expect(whole?.getAttribute("href")).toBe(`${presetPath(KEY, "decisions")}?ask=ask-1`);
     // Out of the tab order, as every control inside a row is (R9).
     expect(whole?.getAttribute("tabindex")).toBe("-1");
@@ -765,7 +755,7 @@ test("an agent's decision's line quotes its first line, how sure it was and how 
     }),
   ]);
   try {
-    const line = lineOf(view, "r1", "decisions-md#b-d1");
+    const line = lineOf(view, "r1", "spec#b-d1");
     expect(line.getAttribute("data-said")).toBe("agent");
     expect(linesOf(view, "r1")).toEqual([
       `${SPEC_WORDS.said_agent} · “One batched read names every address.” · ${CONTROL_LABELS.unsure} · ${NODE_STATE_WORDS.decision.waiting_review} · session-planner · 13 Nov · ${SPEC_WORDS.whole_decision} ›`,
@@ -781,13 +771,13 @@ test("an agent's decision's line quotes its first line, how sure it was and how 
   }
 });
 
-// Design part 5.2, row A21: a decision of `decisions.md` opens with its own heading, which names
-// it, and its words stand under it; the line quotes it by its heading, then says its text's first
-// sentence, the first sentence of the words under the heading. Its link opens Decisions at its
-// entry, by its block's fragment (the architect's ruling 5).
+// Design part 5.2, row A21: a decision is a `decision` block whose own content opens with its
+// heading, which names it, and its words stand under it; the line quotes it by its heading, then
+// says its text's first sentence, the first sentence of the words under the heading. Its link
+// opens Decisions at its entry, by its block's fragment (the architect's ruling 5).
 test("an agent's decision under a heading is quoted by its heading and says its text's first sentence", () => {
   const text =
-    "## Draw the tree from one read\n\nChosen so the page makes no request for each node. It reads the tree once.";
+    ":::decision{#d1}\n### Draw the tree from one read\n\nChosen so the page makes no request for each node. It reads the tree once.\n:::\n";
   const made = decisionNode("d1", { text: "Draw the tree from one read" });
   const { read, view } = drawBody(issueTree([statement("r1"), made]), [
     decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))], text }),
@@ -797,7 +787,7 @@ test("an agent's decision under a heading is quoted by its heading and says its 
       `${SPEC_WORDS.said_agent} · “Draw the tree from one read” · Chosen so the page makes no request for each node. · session-planner · 13 Nov · ${SPEC_WORDS.whole_decision} ›`,
     ]);
     expect(view.container.textContent).not.toContain("It reads the tree once.");
-    const whole = lineOf(view, "r1", "decisions-md#b-d1").querySelector("[data-spec-whole]");
+    const whole = lineOf(view, "r1", "spec#b-d1").querySelector("[data-spec-whole]");
     expect(whole?.getAttribute("href")).toBe(`${presetPath(KEY, "decisions")}#b-d1`);
   } finally {
     view.unmount();
@@ -823,9 +813,9 @@ test("a kept decision's line says who kept it, and a changed one says a change w
     ]
   );
   try {
-    expect(
-      lineOf(view, "r1", "decisions-md#b-d1").querySelector("[data-node-state]")?.textContent
-    ).toBe(`${NODE_STATE_WORDS.decision.kept} bob`);
+    expect(lineOf(view, "r1", "spec#b-d1").querySelector("[data-node-state]")?.textContent).toBe(
+      `${NODE_STATE_WORDS.decision.kept} bob`
+    );
     expect(linesOf(view, "r2")).toEqual([
       `${SPEC_WORDS.said_agent} · “The decision d2.” · ${NODE_STATE_WORDS.decision.change_requested} · session-planner · 13 Nov · ${SPEC_WORDS.whole_decision} ›`,
     ]);
@@ -861,14 +851,14 @@ test("a decision with no author says Author unknown on its line, and a group's h
       // (`tree-drafts.ts`): the first with the time of its last change, the second with none.
       node({
         at: "2026-11-13T07:00:00Z",
-        id: "decisions-md#b-d1",
-        reference: `dispatch://${KEY}/artifact/decisions-md#b-d1`,
+        id: "spec#b-d1",
+        reference: `dispatch://${KEY}/spec#b-d1`,
         text: "The decision d1.",
         type: "decision",
       }),
       node({
-        id: "decisions-md#b-d2",
-        reference: `dispatch://${KEY}/artifact/decisions-md#b-d2`,
+        id: "spec#b-d2",
+        reference: `dispatch://${KEY}/spec#b-d2`,
         text: "The decision d2.",
         type: "decision",
       }),
@@ -899,14 +889,14 @@ test("a decision with no author says Author unknown on its line, and a group's h
     for (const block of ["d1", "d2"]) {
       expect(
         view.container.querySelector(
-          `[data-decision-line="decisions-md#b-${block}"] svg[data-glyph="author-unknown"]`
+          `[data-decision-line="spec#b-${block}"] svg[data-glyph="author-unknown"]`
         ),
         `the line of ${block} draws no shape of an unknown author`
       ).not.toBeNull();
     }
-    expect(
-      lineOf(view, "r3", "decisions-md#b-d3").querySelector("[data-spec-author]")?.textContent
-    ).toBe("planner");
+    expect(lineOf(view, "r3", "spec#b-d3").querySelector("[data-spec-author]")?.textContent).toBe(
+      "planner"
+    );
   } finally {
     view.unmount();
     read.mockRestore();
@@ -953,7 +943,7 @@ test("an agent's decision draws its words with each reference named, on its line
     { names: new Map([[cited, name]]) }
   );
   try {
-    const line = lineOf(view, "r4", "decisions-md#b-d1");
+    const line = lineOf(view, "r4", "spec#b-d1");
     expect(line.querySelector("[data-spec-quote]")?.textContent).toBe(
       `“Keep ${name} as its author wrote it.”`
     );
@@ -1016,19 +1006,15 @@ test("a decision's line under its question's heading draws the question's first 
   }
 });
 
-/** `ref`'s tie as `shaped` makes it, made at `created`, whose far end - the statement - last
- *  changed at `changed`. */
-function tieChangedAt(ref: string, created: string, changed: string | null): DecisionLink {
-  const tie = shaped(ref);
-  return { ...tie, created_at: created, to: { ...tie.to, changed_at: changed } };
+/** `ref`'s tie as `shaped` makes it, with the decisions read's word for whether the statement's
+ *  text changed since the tie (`changed_since_tie`). */
+function tieChanged(ref: string, changed: boolean): DecisionLink {
+  return { ...shaped(ref), changed_since_tie: changed };
 }
 
 // R5: where a statement's words changed after the tie that names its decision, the decision's
-// line says "Changed since": the tie's far end's `changed_at` is later than the tie's
-// `created_at`, both of today's decisions read, read as the times they name. A statement the
-// decision named after its last change says nothing of it, and so does r3, whose two times would
-// order the other way read as text: its far end changed 0.12 s past the second, before the tie
-// made 0.123456 s past it, though "…00.12Z" sorts after "…00.123456Z".
+// line says "Changed since": the tie's own word for it in the decisions read
+// (`changed_since_tie`). A statement whose tie says no change says nothing of it.
 test("a statement changed after its tie says Changed since on its decision's line", () => {
   const { read, view } = drawBody(
     issueTree([statement("r1"), statement("r2"), statement("r3"), decisionNode("d1")]),
@@ -1037,13 +1023,9 @@ test("a statement changed after its tie says Changed since on its decision's lin
         block_id: "d1",
         kind: "agent",
         links: [
-          tieChangedAt(statementRef("r1"), "2026-11-14T10:00:00Z", "2026-11-15T08:00:00Z"),
-          tieChangedAt(statementRef("r2"), "2026-11-14T10:00:00Z", "2026-11-14T09:00:00Z"),
-          tieChangedAt(
-            statementRef("r3"),
-            "2026-11-14T10:00:00.123456Z",
-            "2026-11-14T10:00:00.12Z"
-          ),
+          tieChanged(statementRef("r1"), true),
+          tieChanged(statementRef("r2"), false),
+          tieChanged(statementRef("r3"), false),
         ],
       }),
     ]
@@ -1074,7 +1056,7 @@ test("an agent's decision's whole words are drawn under its focused line at any 
     issueTree([statement("r1"), statement("r2"), decisionNode("d1", { text })]),
     [decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))], text })]
   );
-  const line = lineOf(view, "r1", "decisions-md#b-d1");
+  const line = lineOf(view, "r1", "spec#b-d1");
   const whole = () => line.querySelector<HTMLElement>("[data-spec-whole-words]");
   try {
     expect(whole(), "the agent's whole words are drawn with no focus").toBeNull();
@@ -1119,7 +1101,7 @@ test("the focus on a decision's line draws the person's whole answer, character 
     expect(view.container.querySelector("[data-spec-whole-answer]")).toBeNull();
     act(() => rowOf(view, "spec#b-r1").focus());
     await user.keyboard("w");
-    const line = lineOf(view, "r1", "decisions-md#b-d1");
+    const line = lineOf(view, "r1", "ask-1");
     expect(document.activeElement).toBe(line);
     expect(line.querySelector("[data-spec-whole-answer]")?.textContent).toBe(stored);
     act(() => rowOf(view, "spec#b-r1").focus());
@@ -1924,12 +1906,10 @@ test("the body draws one tree, named as the outline is, of the statements and th
       ])
     ).toEqual([
       ["spec#b-r1", "1"],
-      ["decisions-md#b-d1", "2"],
+      ["spec#b-d1", "2"],
     ]);
     expect(
-      lineOf(view, "r1", "decisions-md#b-d1")
-        .closest('[role="group"]')
-        ?.closest('[role="treeitem"]')
+      lineOf(view, "r1", "spec#b-d1").closest('[role="group"]')?.closest('[role="treeitem"]')
     ).toBe(rowOf(view, "spec#b-r1"));
   } finally {
     view.unmount();
@@ -1991,7 +1971,7 @@ test("w on a statement goes to its first decision's line, whichever decision the
     decisions: decisionsRead(made),
     issue: issueDetails(),
   });
-  expect(decisionBehind(tree, "spec#b-r4")?.id).toBe("decisions-md#b-d5");
+  expect(decisionBehind(tree, "spec#b-r4")?.id).toBe("spec#b-d5");
   const user = userEvent.setup();
   const { read, view } = drawBody(tree, made);
   try {
@@ -1999,11 +1979,11 @@ test("w on a statement goes to its first decision's line, whichever decision the
       [...rowOf(view, "spec#b-r4").querySelectorAll("[data-decision-line]")].map((line) =>
         line.getAttribute("data-decision-line")
       )
-    ).toEqual(["decisions-md#b-d2", "decisions-md#b-d5"]);
+    ).toEqual(["ask-1", "spec#b-d5"]);
     for (const block of ["r3", "r4"]) {
       act(() => rowOf(view, `spec#b-${block}`).focus());
       await user.keyboard("w");
-      expect(document.activeElement).toBe(lineOf(view, block, "decisions-md#b-d2"));
+      expect(document.activeElement).toBe(lineOf(view, block, "ask-1"));
       expect(view.container.querySelector("[data-row-report]")).toBeNull();
     }
   } finally {
@@ -2081,11 +2061,11 @@ test("a decision's line or a link inside a statement takes the focus, its look a
     expect(looksFocused("spec#b-r1")).toBe(true);
     expect(focusedNodeIn(view)).toEqual({ id: "spec#b-r1", type: "requirement" });
     await user.keyboard("w");
-    const line = lineOf(view, "r1", "decisions-md#b-d1");
+    const line = lineOf(view, "r1", "spec#b-d1");
     expect(document.activeElement).toBe(line);
     expect(looksFocused("spec#b-r1")).toBe(false);
     expect(line.className).toContain(pageFocusedRow);
-    expect(focusedNodeIn(view)).toEqual({ id: "decisions-md#b-d1", type: "decision" });
+    expect(focusedNodeIn(view)).toEqual({ id: "spec#b-d1", type: "decision" });
     act(() => rowOf(view, "spec#b-r1").focus());
     const link = await waitFor(() => {
       const found = rowOf(view, "spec#b-r2").querySelector<HTMLElement>("[data-node-words] a");
@@ -2713,7 +2693,7 @@ test("a press on a decision's line or away from it changes what the body draws o
   const looksFocused = () => rowOf(view, "spec#b-r1").className.includes(pageFocusedRow);
   try {
     act(() => rowOf(view, "spec#b-r1").focus());
-    const line = lineOf(view, "r1", "decisions-md#b-d1");
+    const line = lineOf(view, "r1", "ask-1");
 
     await user.pointer({ keys: "[MouseLeft>]", target: line });
     expect(document.activeElement, "the press did not focus the line it went down on").toBe(line);
@@ -2765,7 +2745,7 @@ test("a statement or a decision's line a key moves the focus to is brought on sc
     expect(scrolledBy(), "the statement above the window stays there").toContainEqual(-40 - 8);
     scrolls.mockClear();
     await user.keyboard("w");
-    expect(document.activeElement).toBe(lineOf(view, "r2", "decisions-md#b-d1"));
+    expect(document.activeElement).toBe(lineOf(view, "r2", "spec#b-d1"));
     expect(scrolledBy(), "the line above the window stays there").toContainEqual(-10 - 8);
   } finally {
     view.unmount();
@@ -2884,7 +2864,7 @@ test("a press on a decision's line under a statement taller than the screen move
   try {
     act(() => rowOf(view, "spec#b-r2").focus());
     readOn = true;
-    const line = lineOf(view, "r2", "decisions-md#b-d1");
+    const line = lineOf(view, "r2", "spec#b-d1");
     const words = line.querySelector<HTMLElement>("[data-spec-quote]");
     if (words === null) throw new Error("the line draws no decision's words");
     await user.click(words);
@@ -3074,17 +3054,14 @@ function askedOf(read: Reads): Record<string, number> {
 }
 
 // R5, R17 and R35: the view waits on the reads of what it draws and on no other. A refused read
-// of a document it draws nothing from - the plan, the decisions document's blocks - changes
-// nothing in it: every statement is drawn and marked, and no line says a read failed. Waiting on
-// every document's blocks, the view left every statement unmarked, with no empty line, no
-// sentences and nothing saying why, as two review findings and the tester saw.
+// of a document it draws nothing from - the plan - changes nothing in it: every statement is drawn
+// and marked, and no line says a read failed. Waiting on every document's blocks, the view left
+// every statement unmarked, with no empty line, no sentences and nothing saying why, as two review
+// findings and the tester saw.
 test("a refused read of a document the view draws nothing from leaves every statement drawn and marked", async () => {
   const passed = check({ block_id: "c1", results: [result({ id: "p1" })] });
   const tree = issueTree([statement("r1", { children: [checkNode(passed)] })]);
-  for (const [refused, document] of [
-    [{ plan: "failed" }, "artifact-plan"],
-    [{ decisionBlocks: "failed" }, issueDetails().decisions_artifact_id],
-  ] as const) {
+  for (const [refused, document] of [[{ plan: "failed" }, "artifact-plan"]] as const) {
     const { client, read, view } = drawBody(tree, [], { checks: [passed], ...refused });
     try {
       await waitFor(() =>
@@ -3117,7 +3094,7 @@ test("a refused decisions read says so in its own line, and its Retry asks that 
     await waitFor(() =>
       expect(
         view.container.querySelector("[data-decision-line]")?.getAttribute("data-decision-line")
-      ).toBe("decisions-md#b-d1")
+      ).toBe("spec#b-d1")
     );
     expect(askedOf(read)).toEqual({ ...before, decisions: before.decisions + 1 });
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
@@ -3149,7 +3126,7 @@ test("a refused read's line stays, its Retry busy, while the read runs again, an
     await waitFor(() =>
       expect(
         view.container.querySelector("[data-decision-line]")?.getAttribute("data-decision-line")
-      ).toBe("decisions-md#b-d1")
+      ).toBe("spec#b-d1")
     );
   } finally {
     view.unmount();
@@ -3927,8 +3904,8 @@ test("a statement two decisions shaped draws a line for each, in the model's ord
         line.querySelector("[data-spec-quote]")?.textContent,
       ])
     ).toEqual([
-      ["decisions-md#b-d1", "“The decision d1.”"],
-      ["decisions-md#b-d2", `“${long}”`],
+      ["spec#b-d1", "“The decision d1.”"],
+      ["spec#b-d2", `“${long}”`],
     ]);
   } finally {
     view.unmount();

@@ -285,18 +285,17 @@ interface SpecBodyProps extends Omit<SpecFilterBodyProps, "reader"> {
 
 /**
  * The reads the Spec body draws from, and whether each holds an answer. The body waits on the
- * reads of what it draws, and on no other, so a document it draws nothing from - the plan, the
- * decisions document's blocks - changes nothing here, whether its read is out or was refused.
- * Each read is watched under the key the page's tree fills (`useIssueTree.ts`) by an observer
- * that sends no request of its own (`treeRead`). A read is held where it holds an answer, never
- * by its status: a read the page asks again - on every event that names its key
- * (`event-refresh.ts`) - keeps its answer while it is out and when it fails, and what the body
- * drew from that answer stands. A read that stands failed - no answer held, and a fetch of it
- * failed (`standsFailed`) - says so over the tree, with a Retry that asks that read again, and
- * its line stays, its Retry busy, while the read runs again, until it answers. Each read's
- * options are held, so its line can tell its key (`useLineRefusals`): the spec's and the
- * Verification document's blocks are read under a key of another document's id once the issue
- * names another.
+ * reads of what it draws, and on no other, so a document it draws nothing from - the plan -
+ * changes nothing here, whether its read is out or was refused. Each read is watched under the
+ * key the page's tree fills (`useIssueTree.ts`) by an observer that sends no request of its own
+ * (`treeRead`). A read is held where it holds an answer, never by its status: a read the page
+ * asks again - on every event that names its key (`event-refresh.ts`) - keeps its answer while
+ * it is out and when it fails, and what the body drew from that answer stands. A read that
+ * stands failed - no answer held, and a fetch of it failed (`standsFailed`) - says so over the
+ * tree, with a Retry that asks that read again, and its line stays, its Retry busy, while the
+ * read runs again, until it answers. Each read's options are held, so its line can tell its key
+ * (`useLineRefusals`): the spec's and the Verification document's blocks are read under a key of
+ * another document's id once the issue names another.
  */
 function useSpecReads(issue: IssueDetails): SpecReads {
   const spec = primarySpec(issue);
@@ -519,7 +518,7 @@ function SpecBody({
       reads: [lineRead(results.options, results.read), lineRead(checks.options, checks.read)],
     },
     {
-      line: "decisions",
+      line: "issue-decisions",
       message: STATE_LINES.issue_decisions_unreadable,
       reads: [lineRead(decisions.options, decisions.read)],
     },

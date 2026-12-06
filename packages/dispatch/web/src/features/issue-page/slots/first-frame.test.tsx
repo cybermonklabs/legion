@@ -16,7 +16,7 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { parseIssuePath } from "../../refs/page-routes";
 import { buildDispatchReference } from "../../refs/routes";
 import { IssueContentsPane, paneFit } from "../contents-frame";
-import { decisionsRead, issueDetails } from "../decisions-filter/decisions-fixtures";
+import { decisionsRead, issueDetails, READER } from "../decisions-filter/decisions-fixtures";
 import { PLACE_LINE } from "../IssueContents";
 import * as issueTree from "../issue-tree";
 import { readComment, TWO_THREADS } from "../outline-fixtures";
@@ -119,9 +119,12 @@ test.each(["conversation", "spec", "verification", "plan", "decisions"] as const
           ) as never
       ),
       spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never),
-      // A person's decision that restates no answer, which Decisions draws in a part of its own.
+      // A decision a person made - a `decision` block whose `decided_by` names them, which waits
+      // for no review - which Decisions draws in a part of its own.
       spyOn(api, "getIssueDecisions").mockResolvedValue(
-        decisionsRead([decision("d1", { kind: "person", waiting_review: false })])
+        decisionsRead([
+          decision("d1", { decided_by: { id: READER, kind: "person" }, waiting_review: false }),
+        ])
       )
     );
     restore = () => {

@@ -1047,14 +1047,14 @@ export const pageBuildingBox = "contain-layout contain-paint";
  * kind's colour, filled while pressed (`.ck`), and on a phone they are drawn only while the
  * caret is in the box. Every word in it says what it is, so the colours repeat what is written
  * (R6). A phone here is a window 760 px wide or narrower, the prototype's breakpoint; Tailwind
- * builds `max-[761px]:` as a width under 761 px, so it holds 760 px (decision 72 of
- * dispatch://INFRA-1196/artifact/part-decisions-md). By touch a kind's chip and Send are the
- * page's 36 px controls with their 44 px hit areas, 8 px apart (dispatch://INFRA-6968's design
- * part 4), and the foot's 8 px under the box keeps Send's hit area on the screen. Each gives back
- * above and below what it is taller than the line's 24 px (`-my-1.5`), as a row's fold control
- * does, so the empty box at rest stays one line, 38 px, its controls filling it inside the
- * hairline; on a phone, once the box holds the caret and they stand on a line of their own under
- * the field, they take their whole height there, clear of it.
+ * builds `max-[761px]:` as a width under 761 px, so it holds 760 px, as the issue page's design
+ * decided. By touch a kind's chip and Send are the page's 36 px controls with their 44 px hit
+ * areas, 8 px apart (dispatch://INFRA-6968's design part 4), and the foot's 8 px under the box
+ * keeps Send's hit area on the screen. Each gives back above and below what it is taller than the
+ * line's 24 px (`-my-1.5`), as a row's fold control does, so the empty box at rest stays one
+ * line, 38 px, its controls filling it inside the hairline; on a phone, once the box holds the
+ * caret and they stand on a line of their own under the field, they take their whole height
+ * there, clear of it.
  */
 export const pageComposer = {
   answering:
