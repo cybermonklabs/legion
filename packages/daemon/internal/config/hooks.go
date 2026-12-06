@@ -215,17 +215,15 @@ func (r *hookRoleRefusal) Error() string {
 	return fmt.Sprintf("%s names the %s, which no hook writes to: the daemon's own wake to an architect is a notice", r.field, r.role)
 }
 
-// readHookMoves is a hook's `moves`: the moves back it selects, each written "<from>-<to>" as the
-// daemon counts them: a move back some task's line makes (plan.CanMoveBack). A task moves back
-// by its own order, which need not be today's, so the move back of one task (testing-reviewing,
-// where its review comes before its test) is a forward move of another. A pair of two different
-// workflow phases that no line makes as a move back is refused, since the hook would never fire,
-// naming why as plan gives it (plan.MoveBackRefusal). So is a phase paired with itself or a word
-// that is no pair, that one by its place in the list alone, never as written: only a word of the
-// closed set of pairs passes phase.ParsePair, and any other, a token pasted there among them, is
-// no word a refusal may print. The key left out, and the word `any`, each select every move back,
-// which is the empty list this answers. The empty list in the file is refused instead: it selects
-// nothing, so the hook could never fire, and the operator meant `any` or meant to name a move.
+// readHookMoves is a hook's `moves`: the moves back it selects, each a pair some task's line makes
+// as a move back (plan.CanMoveBack), written "<from>-<to>" as the daemon counts it (phase.Pair). A
+// word that is no pair of phase.MovePairs is refused by its place in the list, never as written:
+// only a word of that closed set passes phase.ParsePair, and any other, a token pasted there among
+// them, is no word a refusal may print. A pair the set holds that no line makes as a move back is
+// refused too, naming why (plan.MoveBackRefusal). The key left out, and the word `any`, each
+// select every move back, which is the empty list this answers. The empty list in the file is
+// refused instead: it selects nothing, so the hook could never fire, and the operator meant `any`
+// or meant to name a move.
 func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 	key := field + ".moves"
 	if value == nil {
@@ -247,7 +245,7 @@ func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 	for index, move := range moves {
 		from, to, ok := phase.ParsePair(move)
 		if !ok {
-			return nil, fmt.Errorf("%s entry %d is no move the daemon counts: a move is written \"<from>-<to>\", two different workflow phases", key, index+1)
+			return nil, fmt.Errorf("%s entry %d is no move the daemon counts: a move is written \"<from>-<to>\" of two of the workflow's phases", key, index+1)
 		}
 		if why := plan.MoveBackRefusal(from, to); why != "" {
 			return nil, fmt.Errorf("%s names %q, which no task's line makes as a move back, so the hook would never fire: %s", key, move, why)

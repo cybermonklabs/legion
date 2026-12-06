@@ -325,8 +325,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// The entry fence holds the completion to the phase entry its claim serves (intake.EntryFence),
 	// on this route's read, before the fact's lock: the refusal here is the early one, and the
 	// workflow judges the same rule again on the row its own transaction reads.
-	completing := position.roleRow(role)
-	if refusal := intake.EntryFence(*issue, role, entry, completing.Entry, completing.EntryMovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
+	run, err := position.run(role, entry)
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
+		return
+	}
+	if refusal := intake.EntryFence(*issue, role, entry, run.row, run.otherStepsEntry, req.Commit, position.pullRequest, c.Pending); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -421,18 +425,22 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		counted = position.task + ":" + counted
 	}
 	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), issue.Phase, counted, reported, req.Verdict)
+	// A role at two steps keeps its two completions distinct within one pass.
+	if run.place > 0 {
+		eventID += fmt.Sprintf(":p%d", run.place)
+	}
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
 		eventID += fmt.Sprintf(":%d", returnTo)
 	}
 	// The phase's last handoff is stored text, so what this completion reports is compared as the
-	// store would keep it (storetext.Text). The implementer's row is completing, read above. A
+	// store would keep it (storetext.Text). The implementer's row is run.row, read above. A
 	// completion the route could not read GitHub for says so on its fact
 	// (intake.HandoffComplete.GitHubUnread), which the workflow holds to the record.
 	githubUnread := false
 	if role == claim.RoleImplementer && issue.Phase == phase.Implementing && !position.lingers &&
-		storetext.Text(reported) != completing.LastHandoff {
+		storetext.Text(reported) != run.row.LastHandoff {
 		var goesOn bool
 		if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
 			return

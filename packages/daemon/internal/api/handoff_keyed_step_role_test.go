@@ -129,7 +129,11 @@ func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
 		t.Errorf("the completion serves run %d entry %d, want run 1 entry 2", run, entry)
 	}
 	row := position.roleRow(role)
-	if refusal := intake.EntryFence(issue, role, entry, row.Entry, row.EntryMovedBack, "", nil, c.Pending); refusal != nil {
+	otherStepsEntry, err := record.OtherStepsEntry(position.rows, row, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refusal := intake.EntryFence(issue, role, entry, row, otherStepsEntry, "", nil, c.Pending); refusal != nil {
 		t.Errorf("completion refused %d %s: %s", refusal.Status, refusal.Code, refusal.Message)
 	}
 	if owed := owedBy(c, position, ""); !owed.Owes || owed.Work != "the reviewing phase of "+key {

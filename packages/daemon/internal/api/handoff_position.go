@@ -86,6 +86,29 @@ func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
 	return row
 }
 
+// completingRun is the row of the run a completion reports, the highest entry of its role's
+// other steps, and its place where the task names the role at two steps.
+type completingRun struct {
+	row             record.PhaseRow
+	otherStepsEntry int64
+	place           int
+}
+
+func (p completionPosition) run(role claim.Role, entry int64) (completingRun, error) {
+	row := record.CompletionRow(p.rows, *p.issue, role, entry, p.task, p.at, p.steps, p.merges)
+	run := completingRun{row: row}
+	if entry > 0 {
+		var err error
+		if run.otherStepsEntry, err = record.OtherStepsEntry(p.rows, row, *p.issue); err != nil {
+			return completingRun{}, err
+		}
+	}
+	if record.StandsTwice(role, p.steps) {
+		run.place = record.RunPlace(row, p.at, p.steps, p.merges)
+	}
+	return run, nil
+}
+
 // roleRowFound is role's row where the task stands, on the task's place, its steps and the phase
 // the issue stands in for that task, with its place in the task and how it was found
 // (record.RoleRowAt), by which stepClaim names the worker of the row's step (record.StepWorkerAt).

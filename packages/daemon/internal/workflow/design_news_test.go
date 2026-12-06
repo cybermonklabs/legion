@@ -416,7 +416,7 @@ func TestNewsOfAnItemWhoseReviewHistoryCouldNotBeReadSaysSoAndNotAFirstApproval(
 
 // The architect holding a child in accepting answers its news as its prompt says it answers
 // accepting: by its sign-off, or by a move back. The phases the move back names are
-// MoveBackTargets's (TestMoveBackTargetsAreThePhasesOfTheStepsBeforeTheAcceptance).
+// MoveBackTargetsOf's (TestMoveBackTargetsReachEachPhaseBeforeTheAcceptance).
 func TestNewsToTheArchitectHoldingAnAcceptingIssueEndsWithItsAnswer(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(acceptingHolderNews())

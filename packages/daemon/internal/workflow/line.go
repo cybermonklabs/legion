@@ -128,6 +128,45 @@ func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Iss
 	return s.walk.Line, err
 }
 
+// MoveBackTargetsOf reads the acceptance's task and names the phases its backward moves reach.
+// A task may accept before its first step of work and then has no backward target.
+func MoveBackTargetsOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) ([]phase.Phase, error) {
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	s, err := standingScopeOn(issue, stored)
+	if err != nil {
+		return nil, err
+	}
+	at, ok := s.walk.placeIn(phase.Accepting)
+	if !ok {
+		return nil, fmt.Errorf("the line %v of %s holds no accepting the task stands at", s.walk.Line, issue.Key)
+	}
+	back := s.walk.movesBackReach(at)
+	if at.Position > 1 && len(back) == 0 {
+		return nil, fmt.Errorf("the line %v of %s holds no phase before the acceptance at %d that a move back reaches", s.walk.Line, issue.Key, at.Position)
+	}
+	return back, nil
+}
+
+// movesBackReach lists each phase before this acceptance whose backward move has a target.
+func (w Walk) movesBackReach(at record.TaskPlace) []phase.Phase {
+	back := []phase.Phase{}
+	seen := make(map[phase.Phase]bool)
+	for i := 0; i+1 < at.Position; i++ {
+		p := w.Line[i]
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		if _, ok, _ := w.backwardPlace(phase.Accepting, p); ok {
+			back = append(back, p)
+		}
+	}
+	return back
+}
+
 // readWalks is the walk of each task of issue's run as store holds it in tx (walksOf, over
 // record.Store.Plan at the issue's generation), with the plan they were read from: nil, with
 // today's walk alone, for a run with no plan rows. WriteIssue reads it; a scope reads the walk of
@@ -693,28 +732,41 @@ func (w Walk) table() []Row {
 	return StoredTableOf(w.Line)
 }
 
-// placeOfRole is the place of the step of w's task whose role is role, ok false where none is: a
-// role runs at most one step of a task.
-func (w Walk) placeOfRole(role claim.Role) (record.TaskPlace, bool) {
-	for i, step := range w.Steps {
-		if claim.Role(step.Role) == role {
-			return record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}, true
-		}
+// runPlace is the place of the step of w's task whose run row holds (record.RunPlace), standing as
+// reported, and whether one does: a walk with no plan rows holds each phase once, so there it is
+// the place of reported (Walk.PlaceOf). ok is false where row is of another task, or where the
+// place record.RunPlace gives is no step of reported whose role is row's.
+func (w Walk) runPlace(row record.PhaseRow, reported phase.Phase) (record.TaskPlace, bool) {
+	if !w.Stored {
+		return w.PlaceOf(reported)
 	}
-	return record.TaskPlace{}, false
+	switch {
+	case row.StepTask != "" && row.StepTask != w.Task:
+		return record.TaskPlace{}, false
+	case reported == phase.Retro:
+		return record.TaskPlace{Kind: record.PlaceRetro}, true
+	case reported == phase.Merging:
+		return record.TaskPlace{Kind: record.PlaceMerge}, true
+	}
+	place := record.RunPlace(row, w.Place, w.Steps, w.Merges)
+	if place < 1 || place > len(w.Steps) || w.Line[place-1] != reported || claim.Role(w.Steps[place-1].Role) != row.Role {
+		return record.TaskPlace{}, false
+	}
+	return record.TaskPlace{Kind: record.PlaceStep, Position: place}, true
 }
 
 // backwardPlace is the place a move back of w's task, whose issue stands in from, to the phase to
-// reaches, ok false where none serves it: the one place of w's line that runs as to and ranks
-// below where the task stands in from (Walk.placeIn, record.TaskPlace.Rank). A walk with no plan
+// reaches, ok false where none serves it: the place of w's line nearest where the task stands in
+// from that runs as to and ranks below it (Walk.placeIn, record.TaskPlace.Rank). A walk with no plan
 // rows walks today's line, where each phase stands once, so that is the place of to where to
 // stands before from. A stored walk counts the places before the one its task stands at, or,
 // for a task at no act whose issue already stands in a step, before the first place of from.
 // Where the task stands at no place of from, as for an issue held or done, no place serves the
-// move, and none does where no earlier place runs as to, or more than one does (two steps that run
-// as step). Where to is step and more than one earlier place runs as step, its third answer is the
-// two of them nearest where the task stands, the lower first, which the move's refusal names; it
-// is nil in every other case.
+// move, and none does where no earlier place runs as to. Where more than one earlier place runs as
+// to, it is the nearest of them, the latest before where the task stands — unless to is step, where
+// two steps that run as step cannot be told apart: then no place serves the move, and its third
+// answer is the two of them nearest where the task stands, the lower first, which the move's
+// refusal names. It is nil in every other case.
 func (w Walk) backwardPlace(from, to phase.Phase) (record.TaskPlace, bool, []record.TaskPlace) {
 	at, standing := w.placeIn(from)
 	if !standing {
@@ -727,10 +779,10 @@ func (w Walk) backwardPlace(from, to phase.Phase) (record.TaskPlace, bool, []rec
 		}
 	}
 	switch {
-	case len(found) == 1:
-		return found[0], true, nil
 	case len(found) >= 2 && to == phase.Step:
 		return record.TaskPlace{}, false, found[len(found)-2:]
+	case len(found) >= 1:
+		return found[len(found)-1], true, nil
 	}
 	return record.TaskPlace{}, false, nil
 }

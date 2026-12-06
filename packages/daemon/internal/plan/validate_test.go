@@ -380,9 +380,42 @@ func TestValidateRefusesWhatAnElementCannotBe(t *testing.T) {
 	}
 }
 
+// A role can stand at two steps of a task when those steps name one key: the steps are one agent,
+// which takes the role of each step it does, so `implementer:a reviewer implementer:a` is taken.
+// Two steps of a role that name no one key are a second agent of the role, which this release does
+// not run, so it refuses the plan, naming the role and its first two steps. The owner's key is one
+// key, so `implementer acceptance:owner reviewer acceptance:owner` is taken.
+func TestARoleCanStandAtTwoSteps(t *testing.T) {
+	t.Parallel()
+	for _, steps := range []string{
+		"implementer:a reviewer implementer:a",
+		"implementer:a tester:b reviewer implementer:a tester:b",
+		"implementer acceptance:owner reviewer acceptance:owner",
+		"implementer:a implementer:a",
+	} {
+		p := oneTask("t", steps)
+		if r := append(Supported(p, builtin), Validate(p, builtin)...); len(r) != 0 {
+			t.Fatalf("%s refused: %+v", steps, r)
+		}
+	}
+	for _, tc := range []struct{ steps, reason string }{
+		{"implementer reviewer implementer", "task t names the role implementer at steps 1 and 3."},
+		{"implementer:a reviewer implementer:b", "task t names the role implementer at steps 1 and 3."},
+		{"implementer:a implementer:b", "task t names the role implementer at steps 1 and 2."},
+		{"implementer reviewer:a tester:b reviewer", "task t names the role reviewer at steps 2 and 4."},
+		{"implementer:a reviewer implementer:a tester implementer:b", "task t names the role implementer at steps 1 and 5."},
+	} {
+		p := oneTask("t", tc.steps)
+		want := []Refusal{{Task: "t", Reason: tc.reason + yet}}
+		if r := Supported(p, builtin); !reflect.DeepEqual(r, want) {
+			t.Fatalf("Supported(%s) =\n%+v\nwant\n%+v", tc.steps, r, want)
+		}
+	}
+}
+
 // A task names its steps in any order. The planner stands at any place, and the tester, the
 // reviewer and the owner's acceptance each come after the implementer, in any order among them. A
-// role named at two steps stays refused in this release. The twin: today's line, the steps an
+// role named at two steps of two agents stays refused in this release. The twin: today's line, the steps an
 // issue with no plan rows runs, is taken.
 func TestSupportedTakesStepsInAnyOrder(t *testing.T) {
 	for _, steps := range []string{"implementer reviewer tester", "implementer tester reviewer", "implementer acceptance:owner reviewer",

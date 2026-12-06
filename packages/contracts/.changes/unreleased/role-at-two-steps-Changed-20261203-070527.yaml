@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The daemon API schemas say what the daemon API entry 20261203065507 (`role-at-two-steps`)
+  changes: `POST /legion/v1/plans/register` now takes a task that names one role at two steps of
+  one key, as `implementer:a reviewer implementer:a`, which a release before refused, and still
+  refuses a task in which a role stands at two steps that name no one key, as `implementer reviewer
+  implementer`, with a reason that ends `This release of Legion does not carry it out yet.` No
+  field is added, removed or retyped.
+time: 2026-12-03T07:05:27Z
+custom:
+    Issue: INFRA-4377

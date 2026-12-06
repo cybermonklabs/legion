@@ -715,7 +715,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					left, err := h.r.engine.leftItsPhase(ctx, tx, issue, row, role, token)
+					left, err := h.r.engine.leftItsPhase(ctx, tx, issue, w, row, role, token, phase.Of(role, issue.Phase))
 					if err != nil {
 						return nil, err
 					}

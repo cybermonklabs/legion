@@ -1484,6 +1484,13 @@ func (i Issue) StepIsOf(role claim.Role) bool {
 	return i.Phase != phase.Step || i.RunsAt(phase.Step, role)
 }
 
+// Works says whether role works the phase the issue stands in: role's phase is the issue's
+// (phase.Of), and at step the running step there is role's (StepIsOf). It decides whether a
+// completion is current: of the run where the task stands, the one that moves the issue.
+func (i Issue) Works(role claim.Role) bool {
+	return phase.Of(role, i.Phase) == i.Phase && i.StepIsOf(role)
+}
+
 // TakesWork says whether step, a running step of the issue, takes work: no step does while the
 // issue is held, whose hold holds each step it runs, and of the others each one that is not held
 // by its own task (RunningStep.Held) and whose role is not the architect does, since the
