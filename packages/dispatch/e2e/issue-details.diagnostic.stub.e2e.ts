@@ -4,6 +4,7 @@
  *  opening, an unresponsive renderer, and delayed or completed clicks that leave Details shut. */
 import { errors, expect, type Page } from "@playwright/test";
 
+import { expectTimeout } from "./expect-timeout";
 import { openIssueDetails } from "./issue-details";
 import { clickExpandedControl, clickWithRendererDiagnosis } from "./settled";
 import { stubbed } from "./stub/stub-test";
@@ -226,8 +227,6 @@ test("the generic click helper reports a renderer that stops answering @pr", asy
   );
 });
 
-// A helper that names a state passes when the state arrives. The suite's wait for rendering
-// readiness is `expectTimeout` (15 s); a state that lands 3 s after its click has arrived.
 // SLOW(>=2s): The panel opens 3 s after a click that returned, while the renderer answers.
 test("Details opens when its state arrives seconds after a completed click @pr", async ({
   page,
@@ -236,7 +235,6 @@ test("Details opens when its state arrives seconds after a completed click @pr",
   const button = page.getByRole("button", { exact: true, name: "Details" });
   await button.evaluate((element) => {
     element.addEventListener("click", () => {
-      // The state arrives late, but it arrives: the renderer answers throughout.
       setTimeout(() => {
         element.setAttribute("aria-expanded", "true");
         const panel = document.querySelector<HTMLElement>('[data-testid="issue-details"]');
@@ -249,8 +247,6 @@ test("Details opens when its state arrives seconds after a completed click @pr",
   await expect(button).toHaveAttribute("data-clicks", "1");
 });
 
-// A click whose page stopped answering fails before the suite's 45-second action timeout, and its
-// error names the renderer, also when the page stopped before the click's actionability wait.
 // SLOW(>=2s): The renderer stops answering before the click and stays stopped.
 test("Details reports a renderer that stopped answering before its click, before the action timeout @pr", async ({
   page,
@@ -273,7 +269,6 @@ test("Details reports a renderer that stopped answering before its click, before
   expect(Date.now() - started).toBeLessThan(45_000);
 });
 
-// A pre-dispatch delay is retried once, in the helper that names no state as in the one that does.
 test("the generic click helper retries once when a pre-dispatch delay ends its click @pr", async ({
   page,
 }) => {
@@ -300,8 +295,7 @@ test("the generic click helper retries once when a pre-dispatch delay ends its c
   await expect(page.getByTestId("issue-details")).toBeVisible();
 });
 
-// A dispatched click is never retried, in the helper that names no state as in the one that does:
-// a second click could open what the first one's late input closes.
+// A second click could open what the first one's late input closes.
 test("the generic click helper never retries a dispatched click @pr", async ({ page }) => {
   await drawDetails(page);
   const button = page.getByRole("button", { exact: true, name: "Details" });
@@ -326,4 +320,25 @@ test("the generic click helper never retries a dispatched click @pr", async ({ p
   );
   expect(attempts).toBe(1);
   await expect(button).toHaveAttribute("data-clicks", "1");
+});
+
+// SLOW(>=2s): The renderer stops answering before the opener reads Details' state and stays stopped.
+test("Details reports a renderer that stopped answering before its state is read, before the expect timeout @pr", async ({
+  page,
+}) => {
+  await drawDetails(page);
+  await page.evaluate(() => {
+    setTimeout(() => {
+      const until = performance.now() + 50_000;
+      while (performance.now() < until) {
+        // Deliberately hold the renderer before the opener's first read of Details.
+      }
+    }, 0);
+  });
+
+  const started = Date.now();
+  await expect(openIssueDetails(page)).rejects.toThrow(
+    "the renderer stopped answering before its click"
+  );
+  expect(Date.now() - started).toBeLessThan(expectTimeout);
 });

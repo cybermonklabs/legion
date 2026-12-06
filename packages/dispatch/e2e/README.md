@@ -368,10 +368,11 @@ The probe gets 5 s because a page can still be running its own first render befo
 
 When the real click stalls, a probe bounded to 1 s distinguishes an unresponsive renderer from an unfinished click.
 `clickExpandedControl` judges a click that may have sent its input by its expected `aria-expanded` state.
-It reads that state for up to the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s), in windows of 1 s.
-After each window that misses the state, it probes the renderer again.
+It reads that state in windows of 1 s, and starts a new window while less than the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s) has passed since the click.
+After each window that misses the state, it probes the renderer again, so the last window and its probe can end after 15 s.
 
 `setExpanded` clicks only when the control does not already show the requested state.
+Its first read of that state waits in the same 1 s windows with the same 5 s renderer probe as the trial click, so a renderer that stopped before that read fails as a renderer that stopped answering.
 Both click helpers retry once, and only when Playwright's call log confirms that no input was dispatched.
 `clickWithRendererDiagnosis` checks click completion alone, so callers keep their own waits for results.
 
