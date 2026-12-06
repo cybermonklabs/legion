@@ -25,6 +25,15 @@ body: |-
   is required, 40 lowercase hex characters (`400 INVALID_QUERY`), and a missing project is
   `404 PROJECT_NOT_FOUND`. A read-only token reads it and a results token is refused it
   `403 RESULTS_ONLY_TOKEN`. `GET /api/v1/projects/{key}/results` answers as it did.
+
+  Each `/api/v2` read whose answer carries a message's delivery attempts answers `withdrawn_at` on
+  an attempt, as `/api/v1` does: the time a stop (`POST /api/v2/agents/{session_id}/interrupts`)
+  removed the message from that attempt's session queue. `GET /api/v2/messages/{id}`,
+  `GET /api/v2/issues/{key}/messages` and `GET /api/v2/issues/{key}/message-threads` answer it now,
+  as `GET /api/v2/agents/{session_id}/messages` did. An attempt that no stop withdrew answers no
+  `withdrawn_at`, so the document marks the member optional on `MessageDeliveryV2`. Both versions
+  read it from one column and answer the same value, and an answer at a cut answers it only from
+  the time of the withdrawal on, as `/api/v1` does.
 time: 2026-12-01T06:17:00Z
 custom:
     Issue: INFRA-4771
