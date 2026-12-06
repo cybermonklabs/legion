@@ -11,18 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func setPriorityMembersFillBatchSize(t *testing.T, size int) {
+// setCursorFillPace sets fill's batch size and progress period for the length of t, so a test
+// forces a multi-batch pass over a small fixture and sees its progress lines.
+func setCursorFillPace(t *testing.T, fill *cursorFill, size int, every time.Duration) {
 	t.Helper()
-	prev := priorityMembersBatchSize
-	t.Cleanup(func() { priorityMembersBatchSize = prev })
-	priorityMembersBatchSize = size
-}
-
-func setPriorityMembersFillProgressEvery(t *testing.T, every time.Duration) {
-	t.Helper()
-	prev := priorityMembersProgressEvery
-	t.Cleanup(func() { priorityMembersProgressEvery = prev })
-	priorityMembersProgressEvery = every
+	prevSize, prevEvery := *fill.batchSize, *fill.progressEvery
+	t.Cleanup(func() { *fill.batchSize, *fill.progressEvery = prevSize, prevEvery })
+	*fill.batchSize, *fill.progressEvery = size, every
 }
 
 // TestThePriorityMembersFillLogsItsStartItsProgressAndItsFinish verifies that FillPriorityMembers
@@ -53,8 +48,7 @@ func TestThePriorityMembersFillLogsItsStartItsProgressAndItsFinish(t *testing.T)
 		t.Fatalf("clear priority_members: %v", err)
 	}
 
-	setPriorityMembersFillBatchSize(t, 4)
-	setPriorityMembersFillProgressEvery(t, 0)
+	setCursorFillPace(t, &priorityMembersFill, 4, 0)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 
