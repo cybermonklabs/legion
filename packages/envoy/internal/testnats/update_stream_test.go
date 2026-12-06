@@ -132,8 +132,10 @@ func TestAnUpdateThatNeverLandsFailsAtTheTestsDeadlineNamingTheStreamAndTheSetti
 	config := info.Config
 	config.MaxAge = time.Hour
 	dropped := &droppedUpdates{JetStreamContext: js}
-	recorder := givingUpIn(t, waited)
+	// The clock starts before givingUpIn reads now for the give-up, so the update can only give up
+	// at waited or later on this clock.
 	began := time.Now()
+	recorder := givingUpIn(t, waited)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
