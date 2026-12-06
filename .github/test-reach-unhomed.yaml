@@ -454,3 +454,7 @@ unhomed:
     row: "test-value-md 9.53 legionbench r8.sh and TestFarmBoardFactsRead, R8's Job of INFRA-5577: tool; INFRA-5796"
   - finding: "script: packages/envoy/internal/dispatch/legion/legionbench/r8.sh: r8.sh"
     row: "test-value-md 9.53 legionbench r8.sh and TestFarmBoardFactsRead, R8's Job of INFRA-5577: tool; INFRA-5796"
+  - finding: "variable: packages/envoy/internal/dispatch/api/priority_members_append_cost_test.go: DISPATCH_APPEND_COST"
+    row: "test-value-md 9.64 TestAnAppendWaitsAtMostOneFillBatchWithThePairStored and DISPATCH_APPEND_COST: tool; INFRA-5796"
+  - finding: "script: packages/envoy/loadtest/polls-check.sh: polls-check.sh"
+    row: "test-value-md 9.65 loadtest/polls-check.sh: tool; INFRA-5796"
