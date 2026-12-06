@@ -1052,6 +1052,11 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
     await page.goto(`/issues/${closed.key}`);
     const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
     await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
+    // "Answered by" can come from the document's `/text` before the issue's asks load, and who
+    // asked, when and the copy control come with the ask: the sweep waits for the control.
+    await expect(
+      answeredBlock.locator("header[data-ask-header] [data-copy-ref] button")
+    ).toBeVisible();
     await holds(
       answeredBlock.locator("header[data-ask-header]"),
       ANSWERED_BLOCK,
@@ -1125,6 +1130,9 @@ const FAILED_COPY = '[data-copy-status="failed"]';
  *  stood before the press; and the reference in the words is the header's own, as text a reader
  *  selects. */
 async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Promise<void> {
+  // Who asked, when and the copy control come with the header's ask, which can load after the
+  // rest of the header: the first reading waits for the control.
+  await expect(header.locator("[data-copy-ref] button").first()).toBeVisible();
   const widths = [NARROWEST, WIDEST] as const;
   const before = await holdsAt(header, drawn, widths, `${what}, before its copy`);
   await header.locator("[data-copy-ref] button").first().click();
@@ -1239,6 +1247,9 @@ const PERSON_CARD: Drawn = {
  *  them; the confirmation is the check mark in the control's own box, and "Copied" its status.
  *  The readings are taken in the 1.5 s the status shows, and the row says so if it had gone. */
 async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise<void> {
+  // Who asked, when and the copy control come with the header's ask, which can load after the
+  // rest of the header: the first reading waits for the control.
+  await expect(header.locator("[data-copy-ref] button").first()).toBeVisible();
   const widths = [NARROWEST, WIDEST] as const;
   const read = async (when: string) => {
     const host = await readAtHostWidth(header, drawn);
