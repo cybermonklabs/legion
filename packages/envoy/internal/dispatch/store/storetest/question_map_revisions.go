@@ -26,9 +26,10 @@ const (
 var questionMapRevisionsFirstText []byte
 
 // OpenAtQuestionMapRevisionsPending returns a store carrying every embedded migration except
-// 20261203165018, which production has not run. Each call clones a template made once (OpenFrom),
-// with autovacuum off for embeddings as in Open (migrateWith). A later Migrate applies the pending
-// version as the next release's boot does. It skips t when DISPATCH_TEST_DATABASE_URL is unset.
+// 20261203165018, as a database where that version is pending holds them. Each call clones a
+// template made once (OpenFrom), with autovacuum off for embeddings as in Open (migrateWith). A
+// later Migrate applies the pending version as the next release's boot does. It skips t when
+// DISPATCH_TEST_DATABASE_URL is unset.
 func OpenAtQuestionMapRevisionsPending(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, questionMapRevisionsPendingKey, func(databaseURL string) error {
