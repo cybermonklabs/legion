@@ -41,7 +41,9 @@ type Options struct {
 	Conflicts *ConflictModel
 	// Loops is the conflict loops a decision that finds a conflict where the record held none
 	// draws the loop it adds from: the loops R5's forecast fits on the other windows. A run
-	// that is given none draws from the loops of its own window (WindowLoops).
+	// that is given none, nil, draws from the loops of its own window (WindowLoops); a run
+	// given an empty pool, the models of windows that hold no whole conflict loop, draws none
+	// of its window's and takes each loop's lengths from Lengths (run.drawLoop).
 	Loops []ConflictLoop
 	// Lengths is where the run takes each length and each outcome of the work from in place
 	// of the record: the models R5's forecast fits on the other windows. A run that is given
@@ -84,7 +86,7 @@ func fitWindow(w window.Window, opts Options) windowFit {
 	if opts.Conflicts == nil {
 		fitted.conflicts = FitConflicts(WindowStretches(w))
 	}
-	if len(opts.Loops) == 0 {
+	if opts.Loops == nil {
 		fitted.loops = WindowLoops(w)
 	}
 	end := w.End()
@@ -529,7 +531,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	r.conflicts = newConflicts(opts.Conflicts, fitted.conflicts, r.draws.of(DrawConflict))
 	r.rule, r.shaped = admission.(slotRule)
 	r.recorded = recordedRules(w, opts.registry())
-	r.loops, r.ownLoops = opts.Loops, len(opts.Loops) == 0
+	r.loops, r.ownLoops = opts.Loops, opts.Loops == nil
 	if r.ownLoops {
 		r.loops = fitted.loops
 	}

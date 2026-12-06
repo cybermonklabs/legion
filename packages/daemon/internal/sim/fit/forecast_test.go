@@ -158,6 +158,30 @@ func TestAForecastTakesOnlyArrivalsDependenciesAndOtherEntriesFromItsWindow(t *t
 	}
 }
 
+// A forecast whose models hold no conflict loop, fitted on windows that hold no whole one, still
+// adds the loop a conflict decision finds: its rework and its return are each a length of the
+// work segments the models hold, as every draw of a kind the models hold nothing of takes a
+// wider pool of the same models. The output names that source: the 26 work segments of the two
+// fitted windows, the thirteen of ACME-1, ACME-2 and ACME-3 in each window's span.
+func TestAForecastWithNoFittedLoopDrawsItsLoopsFromTheFittedSegments(t *testing.T) {
+	t.Parallel()
+	models := fitted(t)
+	models.Loops = nil
+	got := forecastOf(t, fixture(t, "three", "2001-03-07", 10), models, []uint64{1, 2, 3, 4, 5})
+	const want = "no conflict loop the models hold: each loop's rework and return are lengths of " +
+		"the 26 work segments of the windows the models were fitted on"
+	for _, drawn := range got.Distributions {
+		if drawn.Name != string(sim.DrawnConflictLoop) {
+			continue
+		}
+		if drawn.From != want || drawn.Draws == 0 {
+			t.Errorf("the forecast drew %d conflict loops from %q; want at least one from %q", drawn.Draws, drawn.From, want)
+		}
+		return
+	}
+	t.Errorf("the forecast added no conflict loop; its distributions are %+v", got.Distributions)
+}
+
 // replaceWork replaces every length, outcome and turn inside the window: each work segment
 // runs for a third of its recorded length and ends with another word, each send-back takes
 // another cause, each stay in a merge queue ends at another moment with another outcome, each

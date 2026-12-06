@@ -254,7 +254,7 @@ func (r *run) defersRound(in phase.Phase) bool {
 // phase and merges the base forward opens none, as the record of such a release holds none.
 func (r *run) placeConflictLoop(iss *issueRun, at time.Time) bool {
 	stage := iss.current()
-	if stage == nil || len(r.loops) == 0 {
+	if stage == nil || (len(r.loops) == 0 && (r.ownLoops || r.lengths == nil)) {
 		return false
 	}
 	// The read of a merge state the issue's work placed belongs to the piece under way, and
@@ -266,13 +266,13 @@ func (r *run) placeConflictLoop(iss *issueRun, at time.Time) bool {
 	if place < 0 || place >= len(stage.pieces) {
 		return false
 	}
-	loop := r.loops[r.draws.of(DrawLoop).IntN(len(r.loops))]
-	r.drew[DrawnConflictLoop]++
 	in := stage.pieces[place].phase
 	rework, cause := in, ""
 	if r.shaped {
 		rework, cause = r.conflictPath(in)
 	}
+	loop := r.drawLoop(rework, in)
+	r.drew[DrawnConflictLoop]++
 	due := at.Sub(iss.base)
 	added := make([]piece, 0, loop.Turns())
 	for _, length := range loop.Rework {
@@ -295,6 +295,24 @@ func (r *run) placeConflictLoop(iss *issueRun, at time.Time) bool {
 	}
 	r.nextPiece(iss)
 	return true
+}
+
+// drawLoop is the conflict loop a decision adds, of rework in the phase rework and a return in
+// the phase in: one of the loops the run draws from, or, where it was given an empty pool —
+// models fitted on windows that hold no whole conflict loop — a loop of one segment of rework
+// and one of return, each a length the models give a segment of its phase. That is what the
+// models answer wherever they hold nothing of a kind of their own: a draw from a wider pool of
+// the same models (Lengths.Segment of a phase they hold no segment of), never from the window
+// the run is of.
+func (r *run) drawLoop(rework, in phase.Phase) ConflictLoop {
+	draw := r.draws.of(DrawLoop)
+	if len(r.loops) > 0 {
+		return r.loops[draw.IntN(len(r.loops))]
+	}
+	return ConflictLoop{
+		Rework: []Duration{Duration(r.lengths.Segment(rework, draw))},
+		Return: Duration(r.lengths.Segment(in, draw)),
+	}
 }
 
 // loopPiece is one work segment of a conflict loop a decision added: it is of no recorded

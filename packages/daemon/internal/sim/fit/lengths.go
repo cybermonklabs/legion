@@ -3,7 +3,6 @@ package fit
 import (
 	"fmt"
 	"math/rand/v2"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -265,7 +264,9 @@ func drawOne(pool []time.Duration, draw *rand.Rand) time.Duration {
 // a conflict question git cannot answer by, the conflict loops a decision that finds a conflict
 // the record held none of draws from, and the pools it draws each length and each outcome of
 // the work from. A forecast's own run and `legion-sim run --models` each give them to
-// sim.Options.
+// sim.Options. The loops are never nil, even for models of windows that hold no whole conflict
+// loop, whose file holds none: a run reads nil loops as none given and draws its own window's
+// (sim.Options.Loops), which R5 forbids a forecast.
 func Drawn(m Models) (sim.ConflictModel, []sim.ConflictLoop, sim.Lengths) {
-	return m.Conflicts, slices.Clone(m.Loops), newLengths(m)
+	return m.Conflicts, append([]sim.ConflictLoop{}, m.Loops...), newLengths(m)
 }

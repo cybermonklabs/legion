@@ -156,13 +156,17 @@ var drawnKinds = []Drawn{
 }
 
 // drawnSource is where the lengths of one kind came from: the models' own answer, and, for the
-// conflict loops, which a run with no models draws from its own window, the window's loops.
+// conflict loops, which a run with no models draws from its own window, the window's loops, and
+// which a run given an empty pool takes from the models' work segments (run.drawLoop).
 func (r *run) drawnSource(kind Drawn) string {
 	if kind == DrawnConflictLoop && r.ownLoops {
 		return pluralLoops(len(r.loops)) + " of the window's own record"
 	}
 	if r.lengths == nil {
 		return pluralLoops(len(r.loops)) + " the models hold"
+	}
+	if kind == DrawnConflictLoop && len(r.loops) == 0 {
+		return "no conflict loop the models hold: each loop's rework and return are lengths of " + r.lengths.From(DrawnSegment)
 	}
 	return r.lengths.From(kind)
 }
