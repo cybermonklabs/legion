@@ -258,7 +258,8 @@ func unfinishedHeads(runs []mergegroupcancel.Run, branch string) []string {
 // which a repeated delivery opens again (RecordEvent). A POST the pass's lost claim or its
 // process's stop cut before GitHub answered is recorded unknown, and the pass ends there
 // (failed). An answer that cannot be recorded leaves the row attempting, and the pass leaves its
-// claim to lapse (lapse).
+// claim to lapse (lapse). It does the same, with no POST sent, where the record of an attempt
+// failed other than by ErrNotOwner: that record may have committed, leaving the row attempting.
 func (p *pass) act(ctx context.Context, decision mergegroupcancel.Decision, r result) result {
 	p.logDecision(decision)
 	if len(decision.Cancels) == 0 {
@@ -315,7 +316,13 @@ runs:
 				return r
 			}
 			if err != nil {
-				return p.storeFailed(err, r)
+				// The statement may have committed with only its answer lost. RecordAttempt refuses
+				// such a row to every pass, and MarkUnknown marks it only once another token holds
+				// the event, so the pass lapses even while its process stops: a release would let
+				// the next claim take the event with no takeover to mark the row.
+				p.log.Error("dispatch: merge group cancel: record the attempt of a force-cancel; its row may stand attempting until a pass taking the event over marks it unknown",
+					"run_id", id, "error", err)
+				return p.lapse(r, fmt.Sprintf("the record of the attempt to force-cancel run %d failed and may have committed", id))
 			}
 			if attempting {
 				break

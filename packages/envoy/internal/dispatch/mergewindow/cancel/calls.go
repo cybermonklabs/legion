@@ -36,11 +36,16 @@ func scanCall(row pgx.Row, prefix ...any) (Call, error) {
 // and answer time are $5-$10, and which is neither attempting nor a 202 or 409 GitHub answered. It
 // answers the event's repository (null where $2 does not hold it), whether it wrote, and the row
 // it wrote, or else the run's row as the statement found it (nulls where there was none): every
-// CTE but the writes reads the table as it stood before them.
+// CTE but the writes reads the table as it stood before them. held locks the event's row until the
+// statement ends (for update), waiting for a write in flight on it and reading it as that write
+// left it. Each write joins held, so that lock is taken before a write can wait on the run's row,
+// and a claim, which skips a locked row (claimEvent), cannot take the event over while this
+// statement may still commit.
 const recordAttempt = `
 	with held as (
 		select repo, source_guid from merge_group_cancel_events
 		where id = $1 and owner_token = $2 and claim_expires_at > $4 and request_deadline > $4
+		for update
 	), found as (
 		select c.repo, c.run_id, c.delivery_guid, c.state, c.attempt_owner, c.attempted_at, c.http_status, c.answered_at
 		from merge_group_cancel_calls c join held on c.repo = held.repo
@@ -87,6 +92,10 @@ const recordAttempt = `
 // before, and a record on that is refused in turn. A record answers the row it wrote. It answers
 // ErrNotOwner where token no longer holds the event, or where its claim or its request deadline
 // has passed by now.
+//
+// It holds the event's row locked until it ends, so no claim takes the event over while it runs.
+// Any attempt it records commits before takeover, so that takeover's MarkUnknown finds it.
+// A record using the previous owner's token after takeover answers ErrNotOwner.
 func RecordAttempt(ctx context.Context, db DB, id int64, token string, runID int64, observed Call, now time.Time) (call Call, recorded bool, err error) {
 	args := []any{id, token, runID, now, nil, nil, nil, nil, nil, nil}
 	if observed.State != "" {
