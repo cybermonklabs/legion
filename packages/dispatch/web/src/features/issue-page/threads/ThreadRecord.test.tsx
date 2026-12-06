@@ -6,11 +6,17 @@ import type {
   MessageRead,
   MessageThreadPage,
   MyRepliesResponse,
+  MyReplyRow,
 } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { BODY, newQueryClient, REFUSAL } from "../../../__tests__/draft-matrix-fixture";
+import {
+  BODY,
+  newQueryClient,
+  REFUSAL,
+  signedInAsReader,
+} from "../../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../../__tests__/fake-clock";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import {
@@ -21,6 +27,7 @@ import {
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerInboxDismisses, answerThreadReads } from "../../../__tests__/send-answers";
 import { ApiError, api } from "../../../api/client";
+import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { calloutSuccessBg, pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
@@ -31,6 +38,7 @@ import {
   pageMutedText,
 } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS, ASK_FORM_WORDS } from "../../ask-body/ask-body-words";
+import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import * as readersPlace from "../../doc/readers-place";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
@@ -1541,6 +1549,170 @@ describe("the approved record frame (REC, BOX, U2 to U5)", () => {
       view.unmount();
       reads.mockRestore();
     }
+  });
+
+  // dispatch://INFRA-6935/comment/86d41ab4-8e3e-4c89-87ac-ce6fa4e84170: the head takes the
+  // record's Inbox state from a read the page holds where one answers, and reads the issue's two
+  // Inbox-state lists only where none does.
+  describe("the Inbox state from a read the page holds (REC-2)", () => {
+    /** The captured unread set (`replies-limit-200.json`), holding `rows`. */
+    const unreadHolding = (rows: MyReplyRow[]): MyRepliesResponse => ({
+      ...(repliesBody as MyRepliesResponse),
+      rows,
+      total: rows.length,
+    });
+
+    /** The captured unread row of the reader's remark, which the remark's Dismiss names. */
+    function remarkRow(): MyReplyRow {
+      const row = (repliesBody as MyRepliesResponse).rows?.find(
+        (one) => one.thread_id === REMARK.comment.id
+      );
+      if (row === undefined) throw new Error("The captured unread set has no remark.");
+      return row;
+    }
+
+    /** A client signed in as the reader whose Waiting on me read (`dashboardRepliesQuery`, which
+     *  Threads sends on its cold load) holds `rows`. */
+    function holdingWaitingOnMe(rows: MyReplyRow[]) {
+      const client = signedInAsReader(newQueryClient());
+      client.setQueryData(dashboardRepliesQuery(ISSUE.key).queryKey, unreadHolding(rows));
+      return client;
+    }
+
+    /** The states of the issue's Inbox-state reads among a `listMyReplies` spy's calls. */
+    function inboxStateReads(calls: readonly (readonly [{ readonly state?: string }])[]): string[] {
+      return calls.flatMap(([params]) =>
+        params.state === "inbox" || params.state === "dismissed" ? [params.state] : []
+      );
+    }
+
+    test("a held unread row with no dismissal mark draws Dismiss and sends no Inbox-state read", async () => {
+      const row = remarkRow();
+      expect(row.dismissed_at, "the captured remark row carries a dismissal mark").toBeUndefined();
+      const reads = spyOn(api, "listMyReplies").mockResolvedValue(unreadHolding([]));
+      const view = drawOpenedRecord(capturedRecord(REMARK), {
+        client: holdingWaitingOnMe([row]),
+        seedInbox: false,
+      });
+      try {
+        await view.findByRole("button", { name: THREADS_WORDS.dismiss });
+        await waitFor(() => expect(view.client.isFetching()).toBe(0));
+        expect(view.queryByRole("button", { name: THREADS_WORDS.restore_inbox })).toBeNull();
+        expect(inboxStateReads(reads.mock.calls)).toEqual([]);
+      } finally {
+        view.unmount();
+        reads.mockRestore();
+      }
+    });
+
+    test("a held row with a dismissal mark draws Move to Inbox and sends no Inbox-state read", async () => {
+      const row = { ...remarkRow(), dismissed_at: "2026-11-26T12:00:00Z" };
+      const reads = spyOn(api, "listMyReplies").mockResolvedValue(unreadHolding([]));
+      const view = drawOpenedRecord(capturedRecord(REMARK), {
+        client: holdingWaitingOnMe([row]),
+        seedInbox: false,
+      });
+      try {
+        await view.findByRole("button", { name: THREADS_WORDS.restore_inbox });
+        await waitFor(() => expect(view.client.isFetching()).toBe(0));
+        expect(view.queryByRole("button", { name: THREADS_WORDS.dismiss })).toBeNull();
+        expect(inboxStateReads(reads.mock.calls)).toEqual([]);
+      } finally {
+        view.unmount();
+        reads.mockRestore();
+      }
+    });
+
+    test("with no held answer, each of the issue's two Inbox-state reads is sent once and the head draws from them", async () => {
+      const row = remarkRow();
+      // The remark is in no unread read the page holds, and the issue's dismissed list holds it.
+      const reads = spyOn(api, "listMyReplies").mockImplementation(async (params) =>
+        unreadHolding(params.state === "dismissed" ? [row] : [])
+      );
+      const view = drawOpenedRecord(capturedRecord(REMARK), { seedInbox: false });
+      try {
+        await view.findByRole("button", { name: THREADS_WORDS.restore_inbox });
+        await waitFor(() => expect(view.client.isFetching()).toBe(0));
+        expect(inboxStateReads(reads.mock.calls).sort()).toEqual(["dismissed", "inbox"]);
+        expect(reads.mock.calls.every(([params]) => params.issue === ISSUE.key)).toBe(true);
+      } finally {
+        view.unmount();
+        reads.mockRestore();
+      }
+    });
+
+    test("after the read mark's PUT empties the unread read, the head keeps its control and sends no Inbox-state read", async () => {
+      const row = remarkRow();
+      let marked = false;
+      // Every unread read holds the remark until its read mark lands, and none holds it after.
+      const reads = spyOn(api, "listMyReplies").mockImplementation(async () =>
+        unreadHolding(marked ? [] : [row])
+      );
+      const control = installIntersectionObserver();
+      const mark = answerThreadReads().mockImplementation(async () => {
+        marked = true;
+      });
+      const view = drawOpenedRecord(capturedRecord(REMARK), {
+        client: holdingWaitingOnMe([row]),
+        seedInbox: false,
+      });
+      const unreadKey = myRepliesOwnerQuery({ issue: ISSUE.key }).queryKey;
+      try {
+        await view.findByRole("button", { name: THREADS_WORDS.dismiss });
+        // The read mark's own read lists the remark, so the mark watches its newest entry.
+        act(() => {
+          view.client.setQueryData(unreadKey, unreadHolding([row]));
+        });
+        const foot = await watchedFoot(control);
+        jest.useFakeTimers();
+        await dwellOn(control, foot);
+        realClock();
+        await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
+        // The mark that landed reads the unread threads again, which no longer hold the remark.
+        await waitFor(() => expect(view.client.getQueryData(unreadKey)?.rows).toEqual([]));
+        await waitFor(() => expect(view.client.isFetching()).toBe(0));
+        expect(view.getByRole("button", { name: THREADS_WORDS.dismiss })).toBeTruthy();
+        expect(view.queryByText(THREADS_WORDS.inbox_loading)).toBeNull();
+        expect(inboxStateReads(reads.mock.calls)).toEqual([]);
+      } finally {
+        restoreClock();
+        view.unmount();
+        reads.mockRestore();
+        mark.mockRestore();
+        control.restore();
+      }
+    });
+
+    test("a Dismiss press over a held row changes the control to Move to Inbox", async () => {
+      const row = remarkRow();
+      // A dismissal marks the thread read, so no unread read holds it once the press lands.
+      const reads = spyOn(api, "listMyReplies").mockResolvedValue(unreadHolding([]));
+      const write = answerInboxDismisses().mockResolvedValue({ dismissed: 1 });
+      const record = capturedRecord(REMARK);
+      const view = drawOpenedRecord(record, {
+        client: holdingWaitingOnMe([row]),
+        seedInbox: false,
+      });
+      const user = userEvent.setup();
+      try {
+        await user.click(await view.findByRole("button", { name: THREADS_WORDS.dismiss }));
+        await view.findByRole("button", { name: THREADS_WORDS.restore_inbox });
+        expect(write.mock.calls.map(([body]) => body)).toEqual([
+          {
+            threads: [`reply:${record.thread}`],
+            seen_replies: { [`reply:${record.thread}`]: { version: row.version } },
+          },
+        ]);
+        await waitFor(() => expect(view.client.isFetching()).toBe(0));
+        expect(view.getByRole("button", { name: THREADS_WORDS.restore_inbox })).toBeTruthy();
+        expect(view.queryByRole("button", { name: THREADS_WORDS.dismiss })).toBeNull();
+        expect(inboxStateReads(reads.mock.calls)).toEqual([]);
+      } finally {
+        view.unmount();
+        reads.mockRestore();
+        write.mockRestore();
+      }
+    });
   });
 });
 

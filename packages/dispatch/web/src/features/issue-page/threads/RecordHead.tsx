@@ -1,15 +1,27 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useState } from "react";
+import {
+  type QueryClient,
+  type QueryKey,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../../api/client";
-import { inboxThreadsKey } from "../../../api/queries";
+import {
+  dismissedThreadsQuery,
+  inboxThreadsKey,
+  inboxThreadsQuery,
+  myRepliesOwnerQuery,
+} from "../../../api/queries";
 import type { MyReplyRow } from "../../../api/types";
 import { MoreIcon } from "../../../components/design-controls";
 import { PanelTrigger } from "../../../components/PanelTrigger";
 import { useCopyFeedback } from "../../../hooks/useCopyFeedback";
 import { dsCardHead, pageFailedText, pageMarkBg } from "../../../theme/classes";
 import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { dismissThreadRow, useInboxDismiss } from "../../inbox/useInboxDismiss";
 import { useCommentActionQueue } from "../../margin/useCommentActionQueue";
 import { isViewer } from "../../refs/actor";
@@ -24,9 +36,83 @@ import { THREADS_CONTROL } from "./thread-controls";
 import type { ThreadRecord } from "./thread-records";
 import type { RowText } from "./thread-row";
 
-/** Inbox state is read only for an opened record the reader wrote in. Dismissed pages are
- * cached by issue and advanced only until that record is found or the cursor chain ends.
- * The Inbox prefixes let its versioned write refresh these same reads. */
+/** The record's Inbox state as one read answers it: the thread's row, which Dismiss names, and
+ *  whether the thread is dismissed. */
+interface InboxAnswer {
+  readonly dismissed: boolean;
+  readonly row: MyReplyRow;
+}
+
+/** The rows of `GET /api/v1/me/replies` the page holds, each list under the state its read
+ *  names. */
+interface HeldRows {
+  readonly dismissed: readonly (readonly MyReplyRow[] | null | undefined)[];
+  readonly inbox: readonly (readonly MyReplyRow[] | null | undefined)[];
+  readonly unread: readonly (readonly MyReplyRow[] | null | undefined)[];
+}
+
+/** The Reply row of `thread` in `rows`. An Agent row is a session's conversation, never a record
+ *  of Threads. */
+function threadRowIn(
+  rows: readonly MyReplyRow[] | null | undefined,
+  thread: string
+): MyReplyRow | undefined {
+  return rows?.find((row) => row.kind !== "agent" && row.thread_id === thread);
+}
+
+/**
+ * The record's Inbox state as a read the page holds answers it, or undefined where none does.
+ * Each read answers by the server's own rule for the state it names
+ * (`packages/envoy/internal/dispatch/api/replies.go`). The three states share one filter
+ * (`myRepliesOwner`, :47-78), so a row that one of them lists is the caller's row in the others
+ * too. A `state=dismissed` row is dismissed (`myRepliesDismissed`, :93), and a `state=inbox` row
+ * is in the Inbox (`myRepliesInbox`, :92: `replied_at is not null and dismissed_at is null`).
+ * "Dismissed" is exactly `dismissed_at is not null` (:88-89), and the row of every state carries
+ * that mark (`p.dismissed_at`, :230). So an unread row (`myRepliesUnread`, :91) with the mark is
+ * dismissed, and one without it is in the Inbox: an unread row has a reply, because `unread` is
+ * `replied_at is not null and replied_at > read_through`
+ * (`store/migrations/0095_user_threads.up.sql:30`). A thread that a read does not list answers
+ * nothing: an unread read leaves out each thread the reader has read, and no state is inferred
+ * from which threads are Inbox threads
+ * (dispatch://INFRA-6935/comment/86d41ab4-8e3e-4c89-87ac-ce6fa4e84170).
+ */
+function heldAnswer(held: HeldRows, thread: string): InboxAnswer | undefined {
+  for (const rows of held.dismissed) {
+    const row = threadRowIn(rows, thread);
+    if (row !== undefined) return { dismissed: true, row };
+  }
+  for (const rows of held.inbox) {
+    const row = threadRowIn(rows, thread);
+    if (row !== undefined) return { dismissed: false, row };
+  }
+  for (const rows of held.unread) {
+    const row = threadRowIn(rows, thread);
+    if (row !== undefined) return { dismissed: row.dismissed_at != null, row };
+  }
+  return undefined;
+}
+
+/** `data` while its read stands. A read that an event or a write marked stale (`isInvalidated`)
+ *  answers nothing until its next answer lands, because that change can have moved the thread. */
+function standing<T>(client: QueryClient, queryKey: QueryKey, data: T | undefined): T | undefined {
+  return client.getQueryState(queryKey)?.isInvalidated === false ? data : undefined;
+}
+
+/** Dismiss, or "Move to Inbox" once dismissed (content REC-2), in the head of an opened record
+ * the reader wrote in. The head takes the record's Inbox state from a read that the page already
+ * holds where one answers it (`heldAnswer`), and then sends nothing: Waiting on me's unread read,
+ * the read mark's, the Inbox's own two reads where the reader has been there, and the issue's two
+ * below once they are read. Only where none answers does it read the issue's `state=inbox` and
+ * `state=dismissed` lists, whose keys are by issue, so at most once per issue
+ * (dispatch://INFRA-6935/comment/86d41ab4-8e3e-4c89-87ac-ce6fa4e84170). The head keeps the answer
+ * for as long as the record stays open: the read mark's PUT takes the thread out of the unread
+ * reads, but marking a thread read moves no Inbox state, so the head keeps what it read and does
+ * not read again. A read that lists the thread again replaces the answer, and so does the head's
+ * own press once Dispatch takes it. A dismissal made in another tab while the record stays open,
+ * of a thread already read, reaches a held read only where the Inbox's own reads are live, and
+ * otherwise the head draws it at the next open. Dismissed pages are advanced only until that
+ * record is found or the cursor chain ends. The Inbox prefixes let its versioned write refresh
+ * these same reads. */
 function RecordDismiss({
   issueKey,
   record,
@@ -36,19 +122,33 @@ function RecordDismiss({
   readonly record: ThreadRecord;
   readonly viewer: string | undefined;
 }): ReactNode {
-  const enabled =
+  const client = useQueryClient();
+  const writer =
     record.kind !== "ask" && record.threadWriters.some((actor) => isViewer(actor, viewer));
+  // The reads the page already holds, watched here and never sent from here (`enabled: false`).
+  const waitingRead = dashboardRepliesQuery(issueKey);
+  const unreadRead = myRepliesOwnerQuery({ issue: issueKey });
+  const inboxRead = inboxThreadsQuery();
+  const dismissedRead = dismissedThreadsQuery();
+  const waitingOnMe = useQuery({ ...waitingRead, enabled: false });
+  const unreadSet = useQuery({ ...unreadRead, enabled: false });
+  const inboxList = useQuery({ ...inboxRead, enabled: false });
+  const dismissedList = useInfiniteQuery({ ...dismissedRead, enabled: false });
   // The Inbox's own two keys, narrowed to this issue. No Inbox query is spread into these reads:
-  // its options would bring its own key's type, which this key is not.
+  // its options would bring its own key's type, which this key is not. They are sent only once
+  // nothing held answers (`reading`).
+  const [reading, setReading] = useState(false);
+  const issueInboxKey = [...inboxThreadsKey, "inbox", { issue: issueKey }] as const;
+  const issueDismissedKey = [...inboxThreadsKey, "dismissed", { issue: issueKey }] as const;
   const inbox = useQuery({
     ...EVENT_FRESH,
-    queryKey: [...inboxThreadsKey, "inbox", { issue: issueKey }],
+    queryKey: issueInboxKey,
     queryFn: () => api.listMyReplies({ issue: issueKey, state: "inbox" }),
-    enabled,
+    enabled: writer && reading,
   });
   const dismissed = useInfiniteQuery({
     ...EVENT_FRESH,
-    queryKey: [...inboxThreadsKey, "dismissed", { issue: issueKey }],
+    queryKey: issueDismissedKey,
     queryFn: ({ pageParam }) =>
       api.listMyReplies({
         issue: issueKey,
@@ -60,31 +160,86 @@ function RecordDismiss({
       const next = page.next_cursor;
       return next == null || cursors.includes(next) ? undefined : next;
     },
-    enabled,
+    enabled: writer && reading,
   });
-  const restored = dismissed.data?.pages.reduce<MyReplyRow | undefined>(
-    (found, page) => found ?? (page.rows ?? []).find((row) => row.thread_id === record.thread),
-    undefined
-  );
-  const row = restored ?? inbox.data?.rows?.find((one) => one.thread_id === record.thread);
+  const issueRow =
+    dismissed.data?.pages.reduce<MyReplyRow | undefined>(
+      (found, page) => found ?? threadRowIn(page.rows, record.thread),
+      undefined
+    ) ?? threadRowIn(inbox.data?.rows, record.thread);
   const cursor = dismissed.data?.pages.at(-1)?.next_cursor;
   // A repeated cursor is a failed read, not evidence that the target is absent.
   const repeatedCursor =
-    row === undefined && cursor != null && dismissed.data?.pageParams.includes(cursor) === true;
+    reading &&
+    issueRow === undefined &&
+    cursor != null &&
+    dismissed.data?.pageParams.includes(cursor) === true;
   const searching =
-    enabled &&
+    writer &&
+    reading &&
     inbox.isSuccess &&
     dismissed.isSuccess &&
-    row === undefined &&
+    issueRow === undefined &&
     dismissed.hasNextPage &&
     !repeatedCursor;
   const { fetchNextPage, isFetching } = dismissed;
   useEffect(() => {
     if (searching && !isFetching) void fetchNextPage({ cancelRefetch: false });
   }, [fetchNextPage, isFetching, searching]);
-  const write = useInboxDismiss();
-  if (!enabled) return null;
-  if (inbox.isError || dismissed.isError || repeatedCursor)
+  const heldIssueInbox = standing(client, issueInboxKey, inbox.data);
+  const heldIssueDismissed = standing(client, issueDismissedKey, dismissed.data);
+  const held = writer
+    ? heldAnswer(
+        {
+          dismissed: [
+            ...(heldIssueDismissed?.pages ?? []),
+            ...(standing(client, dismissedRead.queryKey, dismissedList.data)?.pages ?? []),
+          ].map((page) => page.rows),
+          inbox: [heldIssueInbox?.rows, standing(client, inboxRead.queryKey, inboxList.data)?.rows],
+          unread: [
+            standing(client, waitingRead.queryKey, waitingOnMe.data)?.rows,
+            standing(client, unreadRead.queryKey, unreadSet.data)?.rows,
+          ],
+        },
+        record.thread
+      )
+    : undefined;
+  const [kept, setKept] = useState<InboxAnswer>();
+  if (
+    held !== undefined &&
+    (kept === undefined || kept.row !== held.row || kept.dismissed !== held.dismissed)
+  ) {
+    setKept(held);
+  }
+  // The issue's two reads, read and standing, list the thread nowhere: what was kept is gone.
+  const listedNowhere =
+    reading &&
+    held === undefined &&
+    heldIssueInbox !== undefined &&
+    heldIssueDismissed !== undefined &&
+    !searching &&
+    !repeatedCursor;
+  const answer =
+    held ?? (listedNowhere || kept?.row.thread_id !== record.thread ? undefined : kept);
+  // Where nothing answers and no held read is out, read the issue's two lists. Each held read's
+  // `isFetching` is read on every render, so its start and its answer draw the head again.
+  const out = [
+    waitingOnMe.isFetching,
+    unreadSet.isFetching,
+    inboxList.isFetching,
+    dismissedList.isFetching,
+  ];
+  if (writer && !reading && answer === undefined && !out.includes(true)) setReading(true);
+  const pressed = useRef<InboxAnswer | undefined>(undefined);
+  const write = useInboxDismiss({
+    onSettled: (_ids, refused) => {
+      // Dispatch took the press: the head draws what it made until a read answers again.
+      if (!refused && pressed.current !== undefined) setKept(pressed.current);
+      pressed.current = undefined;
+    },
+  });
+  if (!writer) return null;
+  if (reading && (inbox.isError || dismissed.isError || repeatedCursor))
     return (
       <span className={`text-xs ${pageFailedText}`} role="alert">
         <span {...pageChrome}>{ANSWER_LINES.threads_inbox_unreadable}</span>{" "}
@@ -101,27 +256,27 @@ function RecordDismiss({
         </button>
       </span>
     );
-  if (inbox.isPending || dismissed.isPending || searching)
-    return (
+  if (answer === undefined)
+    return reading && !inbox.isPending && !dismissed.isPending && !searching ? null : (
       <span className={`text-xs ${pageMutedText}`} role="status" {...pageChrome}>
         {THREADS_WORDS.inbox_loading}
       </span>
     );
-  if (row === undefined) return null;
-  const named = dismissThreadRow(row);
+  const named = dismissThreadRow(answer.row);
   return (
     <>
       <button
         aria-disabled={write.pending.has(named.id) || undefined}
         className={THREADS_CONTROL}
         onClick={() => {
-          if (!write.pending.has(named.id))
-            write.submit({ restore: restored !== undefined, rows: [named] });
+          if (write.pending.has(named.id)) return;
+          pressed.current = { dismissed: !answer.dismissed, row: answer.row };
+          write.submit({ restore: answer.dismissed, rows: [named] });
         }}
         type="button"
         {...pageChrome}
       >
-        {restored === undefined ? THREADS_WORDS.dismiss : THREADS_WORDS.restore_inbox}
+        {answer.dismissed ? THREADS_WORDS.restore_inbox : THREADS_WORDS.dismiss}
       </button>
       {write.refusal === undefined ? null : (
         <span className={`text-xs ${pageFailedText}`} role="alert" {...authorText}>

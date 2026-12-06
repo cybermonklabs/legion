@@ -2531,7 +2531,15 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
 
     // The first row opened sends the read mark's read and its PUT, and the second its PUT alone.
     // Each window opens once the page has gone quiet, so the reads a mark that landed sets off -
-    // its own refresh of the unread threads and its event's - fall before the next press.
+    // its own refresh of the unread threads and its event's - fall before the next press. Both
+    // rows are threads the reader wrote in, whose head draws Dismiss or "Move to Inbox" (content
+    // REC-2): the first open may send the issue's two Inbox-state reads where no read the page
+    // holds answers, each at most once for the issue, and needs none where one does; no later
+    // open sends them (dispatch://INFRA-6935/comment/86d41ab4-8e3e-4c89-87ac-ce6fa4e84170).
+    const inboxState = [
+      `GET /api/v1/me/replies?issue=${key}&state=inbox`,
+      `GET /api/v1/me/replies?issue=${key}&state=dismissed`,
+    ];
     for (const [at, thread] of [seed.messages.first, seed.comments.remark].entries()) {
       await expectLoadSettled(reads);
       reads.reset();
@@ -2543,8 +2551,14 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
         window.filter((sent) => sent.method === "PUT").map((sent) => sent.path),
         `opening row ${at + 1} sends other than its one read mark`
       ).toEqual([`/api/v1/me/threads/${thread}/read`]);
+      const gets = window.filter((sent) => sent.method === "GET").map(readKey);
+      const states = gets.filter((read) => inboxState.includes(read));
       expect(
-        window.filter((sent) => sent.method === "GET").map(readKey),
+        states,
+        `opening row ${at + 1} sends the issue's Inbox-state reads other than at most once at the first open`
+      ).toEqual(at === 0 ? [...new Set(states)] : []);
+      expect(
+        gets.filter((read) => !inboxState.includes(read)),
         `opening row ${at + 1} sends other reads than the read mark's`
       ).toEqual(at === 0 ? [`GET /api/v1/me/replies?issue=${key}&limit=200`] : []);
       await cold.goBack();
