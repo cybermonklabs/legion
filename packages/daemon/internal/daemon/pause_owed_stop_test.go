@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -304,6 +306,85 @@ func TestAnOwedPauseStopHoldsAPodAnotherRoleStillRunsIn(t *testing.T) {
 	}
 }
 
+// Retirement does not settle a pause stop whose transaction still fails. The same stop holds
+// the pod during the pause and covers it after the resume, whether the remaining round member
+// runs in the pod or has already been suspended. A landed stop has the same protection through
+// the store; retiring without a pause stop leaves the ordinary replacement unchanged.
+func TestARetiredClaimsOwedPauseStopHoldsAndCoversTheRoundsPod(t *testing.T) {
+	t.Parallel()
+	const stopped, member = claim.RoleReviewer, claim.RoleTester
+	for _, byIssue := range []bool{true, false} {
+		route, deletion, ordinary := "through a process", "ReplacePod", "through the tester"
+		if byIssue {
+			route, deletion, ordinary = "by issue", "ReplaceIssuePod", "launcher, ordinary"
+		}
+		for _, outcome := range []string{"owed", "landed", "no stop"} {
+			t.Run(route+", "+outcome, func(t *testing.T) {
+				t.Parallel()
+				disk := newPodDisk()
+				rig, flag, stop := newOwedStopRig(t, podUpdateRigOptions{pod: podFacts{disk: disk}},
+					readyWorker(stopped), readyWorker(member))
+				disk.holdUnbookmarked(podUpdatePod, stoppedPodCommit)
+				rig.driftsBy(floorDrift(t))
+				rig.tick()
+				rig.awaitAsked(stopped, podUpdateRound)
+				rig.awaitAsked(member, podUpdateRound)
+				rig.signal(member, "a1b2c3d")
+				rig.settleAll()
+				if byIssue {
+					rig.handle(member, supervise.RequestSuspend{Claim: rig.tokens[member], By: supervise.SuspendedByDaemon})
+				}
+
+				pause := rig.mustPause(flag)
+				switch outcome {
+				case "owed":
+					rig.stopOwed(stopped, pause)
+				case "landed":
+					stop.armed.Store(false)
+					rig.handle(stopped, supervise.RequestSuspend{Claim: rig.tokens[stopped], By: supervise.SuspendedByReleased, Pause: pause})
+				}
+				// The retirement itself can owe its write too; the published state and owed stop,
+				// not whether that decision's write landed, are the facts this case exercises.
+				_ = rig.machineOf(stopped).Handle(rig.ctx, supervise.RequestStop{Claim: rig.tokens[stopped], By: supervise.SuspendedByOperator})
+				if c := rig.claimOf(stopped); c.State != supervise.StateRetired {
+					t.Fatalf("the stopped claim is %s, want retired", c.State)
+				}
+				if outcome == "owed" {
+					rig.wantStopOwed(stopped, pause)
+					if rows := rig.stopRowPods(); len(rows) != 0 {
+						t.Fatalf("the store holds stop rows %q, want none while the stop is owed", rows)
+					}
+				} else if owed := rig.machineOf(stopped).OwedPauseStops(); len(owed) != 0 {
+					t.Fatalf("the retired claim owes %+v, want no stop for %s", owed, outcome)
+				}
+				if outcome != "no stop" {
+					rig.wantHeld("the retired claim's pause stop still holds the pod while paused")
+					if outcome == "owed" {
+						rig.wantOwedStopLogged(stopped, pause)
+					}
+				}
+
+				rig.resumeLegion(flag, pause)
+				stop.pauses.endLiveHolds(rig.ctx, store.Pause{ID: pause, Project: "LEGION"})
+				rig.awaitSwept(member, "the round to end after the resume", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+				if outcome != "no stop" {
+					rig.wantStoppedPodKept("found work", "launcher, every head")
+					if outcome == "owed" {
+						rig.wantStopOwed(stopped, pause)
+					}
+				} else {
+					if reads := rig.readScopes(); !slices.Equal(reads, []string{ordinary}) {
+						t.Errorf("the pod's workspace was read %q, want the ordinary read %q without a pause stop", reads, ordinary)
+					}
+					if made := rig.podDeletions(); !slices.Equal(made, []string{deletion}) {
+						t.Errorf("the runtime deleted the pod by %q, want one %s without a pause stop", made, deletion)
+					}
+				}
+			})
+		}
+	}
+}
+
 // (c) The stop becomes owed after a replacement read the holds, the walk's and its own after its
 // read of the claims, and before its last word: while the runtime waits for the pod's launch turn,
 // a pause opens and stops a role, and its stop is owed. The last word reads the holds again under
@@ -575,4 +656,63 @@ func TestALoggedOwedStopRepairedAsItsClaimRetiresIsForgottenAtTheNextRead(t *tes
 	if logged := rig.loggedOwedStops(); logged != 0 {
 		t.Errorf("the daemon still remembers %d owed stops it logged after the next read, want none: the retired claim's stop landed", logged)
 	}
+}
+
+// A stop still in its transaction is neither owed nor recorded. The process replacement's last
+// word must keep the pod for that decision while paused, even after the ordinary round bound.
+func TestAProcessReplacementsLastWordKeepsThePodForAPauseStopStillInADecision(t *testing.T) {
+	t.Parallel()
+	const stopped, running = claim.RoleReviewer, claim.RoleTester
+	flag := &orderPause{}
+	stop, inside, gate := gatedBrokenStop()
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused, pauseStopped: stop},
+		readyWorker(stopped), readyWorker(running))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitAsked(stopped, podUpdateRound)
+	rig.awaitAsked(running, podUpdateRound)
+	rig.signal(stopped, "a1b2c3d")
+	rig.signal(running, "a1b2c3d")
+	rig.settleAll()
+	rig.clockAt(podUpdateBound)
+
+	m := rig.machineOf(stopped)
+	var decided chan error
+	release := sync.OnceFunc(func() {
+		close(gate)
+		if decided != nil {
+			if err := testwait.Receive(t, "the pause's held stop to fail its transaction", decided); err == nil {
+				t.Error("the pause's stop answered nil, want the broken connection that leaves it owed")
+			}
+		}
+	})
+	t.Cleanup(release)
+	ran := false
+	rig.rt.HoldReplacePod(func() {
+		rig.rt.HoldReplacePod(nil)
+		pause := rig.mustPause(flag)
+		decided = make(chan error, 1)
+		go func() { decided <- stopForPause(rig.worker(), m, rig.tokens[stopped], pause) }()
+		testwait.Receive(t, "the pause's stop to wait in its transaction under the launch turn", inside)
+		if owed := m.OwedPauseStops(); len(owed) != 0 {
+			t.Fatalf("the stop is already owed %+v, want it still in its decision", owed)
+		}
+		if held, err := rig.standingHolds(); err != nil || held != 0 {
+			t.Fatalf("the store holds %d standing pod holds (%v), want none before the stop's transaction answers", held, err)
+		}
+		ran = true
+	})
+	testwait.Eventually(t, "the process replacement's last word to read the pause stop in flight", func() bool {
+		rig.tick()
+		return ran
+	})
+	if reads := rig.readScopes(); len(reads) != 1 || !strings.HasPrefix(reads[0], "through the ") {
+		t.Errorf("the pod's workspace was read %q, want one ordinary read through a process before the pause began", reads)
+	}
+	if made := rig.podDeletions(); len(made) != 0 {
+		t.Fatalf("the runtime deleted the pod by %q, want none while the pause's stop is still in its decision", made)
+	}
+	rig.wantRefusedUnderTurn(backgroundNotDueLine, "the machine of the reviewer is in a decision")
+	release()
 }

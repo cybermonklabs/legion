@@ -517,6 +517,25 @@ type PauseStopPods struct {
 	Unbound bool
 }
 
+// With adds pod once in sorted order, or marks the stops Unbound when pod is unknown ("").
+func (p PauseStopPods) With(pod string) PauseStopPods {
+	if pod == "" {
+		p.Unbound = true
+	} else if at, found := slices.BinarySearch(p.Pods, pod); !found {
+		p.Pods = slices.Insert(p.Pods, at, pod)
+	}
+	return p
+}
+
+// Merge adds every pod covered by other and keeps Unbound from either set of stops.
+func (p PauseStopPods) Merge(other PauseStopPods) PauseStopPods {
+	for _, pod := range other.Pods {
+		p = p.With(pod)
+	}
+	p.Unbound = p.Unbound || other.Unbound
+	return p
+}
+
 // Covers is whether a stop covers pod: pod names a pod, and a stop names it, or a stop names none
 // yet (Unbound).
 func (p PauseStopPods) Covers(pod string) bool {

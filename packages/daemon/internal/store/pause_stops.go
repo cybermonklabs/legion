@@ -268,17 +268,14 @@ func collectPauseStopPods(rows pgx.Rows) (map[string]pods.PauseStopPods, error) 
 		stops := of[issue]
 		switch {
 		case pod == nil:
-			stops.Unbound = true
+			stops = stops.With("")
 		case *pod != "":
-			stops.Pods = append(stops.Pods, *pod)
+			stops = stops.With(*pod)
 		}
 		of[issue] = stops
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
-	}
-	for _, stops := range of {
-		slices.Sort(stops.Pods)
 	}
 	return of, nil
 }

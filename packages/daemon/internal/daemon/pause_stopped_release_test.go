@@ -324,7 +324,7 @@ func TestTheUnownedReleaseReadsEveryHeadOfAPodAPauseStoppedARoleInAfterItsHoldEn
 
 // A pause's stop that the claim's machine owes the store covers the pod it stopped its role in
 // from the moment the machine makes it (supervise.Machine.OwedPauseStops), so the release passes
-// add it to the stops the store's rows name (supervision.issueOwedStops, withOwedStops). The tester
+// add it to the stops the store's rows name (supervision.issueOwedStops, pods.PauseStopPods.Merge). The tester
 // ran in P beside the implementer; the pause's stop of the tester failed with a connection failure,
 // so the store holds neither its row nor P's hold, and the pause ended. The idle release then
 // reads P whole. The control is the same pass with no reading of the owed stops wired, which reads

@@ -2874,12 +2874,12 @@ func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
 // plan's own reader (plan.recordedRepository), set before supervision was built, so the hold is
 // never left reading an issue whose record nothing can answer for.
 //
-// The pause stops the claims' machines owe the store, which the release passes add to the stops
-// the store's rows name (pods.IdleView.PauseStops), are supervision's reading of those machines
-// (issueOwedStops), the reading the update round's own read of the stops makes (owedStopPods). A
-// release's teardown reads those machines again just before the transaction that commits the
-// release, for what they owe and for a decision in flight (issueStopViews), and that transaction
-// reads the store's stopped rows itself (outbox.releaseIssue, store.Store.CommitIssueRelease).
+// The release passes and the update round share one reader of every supervised machine,
+// including retired claims (claimStopViews, through issueOwedStops). They merge its owed pause
+// stops with the store's stopped rows (pods.IdleView.PauseStops). A release's teardown reads the
+// same machines again for owed stops and a decision in flight (issueStopViews), just before the
+// transaction that commits the release reads the store's stopped rows itself
+// (outbox.releaseIssue, store.Store.CommitIssueRelease).
 //
 // The idle view's record half — what the record holds of each claim's role, which the reminder
 // hold asks of a claim that works the open phase (record.PhaseOwed) — is the workflow's record

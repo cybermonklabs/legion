@@ -1,6 +1,9 @@
 package pods
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // A stop covers the pod it names, and a stop that names no pod yet (Unbound) covers whatever pod
 // the issue has. No pod named, the runtime's "" for an issue whose pod it cannot read, is covered
@@ -33,5 +36,31 @@ func TestAPauseStopCoversThePodItNamesOrAnyPodWhileItNamesNone(t *testing.T) {
 				t.Errorf("the idle view of pod %q with stops %+v: PauseStopCovers = %t, want %t", tc.pod, tc.stops, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPauseStopPodsAddsAndMergesEachPodOnceInOrderAndKeepsEitherUnbound(t *testing.T) {
+	t.Parallel()
+	stops := (PauseStopPods{}).With("pod-c").With("pod-a").With("pod-c").With("pod-b")
+	if want := []string{"pod-a", "pod-b", "pod-c"}; !slices.Equal(stops.Pods, want) || stops.Unbound {
+		t.Fatalf("adding pods = %+v, want %q, bound", stops, want)
+	}
+	for _, unboundLeft := range []bool{false, true} {
+		for _, unboundRight := range []bool{false, true} {
+			left := (PauseStopPods{}).With("pod-c").With("pod-a")
+			right := (PauseStopPods{}).With("pod-d").With("pod-c").With("pod-b")
+			if unboundLeft {
+				left = left.With("")
+			}
+			if unboundRight {
+				right = right.With("")
+			}
+			merged := left.Merge(right)
+			want := []string{"pod-a", "pod-b", "pod-c", "pod-d"}
+			if !slices.Equal(merged.Pods, want) || merged.Unbound != (unboundLeft || unboundRight) {
+				t.Errorf("merging with Unbound %t and %t = %+v, want %q and Unbound %t",
+					unboundLeft, unboundRight, merged, want, unboundLeft || unboundRight)
+			}
+		}
 	}
 }
