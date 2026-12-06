@@ -3066,7 +3066,15 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								}
 								live := statement.selectText(parameters.kinds.statements())
 								main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
-								want := readStatementAnswer(t, ctx, fixture.database, main, arguments, settings)
+								referenceSettings := settings
+								if statement.meaning {
+									// The reference must find the nearest candidates exactly, not
+									// preserve an approximate walk's missing rows.
+									referenceSettings = append(slices.Clone(settings),
+										"set local enable_indexscan = off",
+										"set local enable_bitmapscan = off")
+								}
+								want := readStatementAnswer(t, ctx, fixture.database, main, arguments, referenceSettings)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 								if !slices.Equal(got.rows, want.rows) {
 									t.Fatalf("this build's statement answered\n%s\nwant main's\n%s",
