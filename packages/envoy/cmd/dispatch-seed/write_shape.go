@@ -110,11 +110,14 @@ func refuseUnmigratedDatabase(ctx context.Context, database *store.Store, databa
 // The steps run in the order the rows need. The issues come before every row that names one, the
 // documents written as rows and the other issues' own events before the document service writes
 // anything, so its events take ids and seqs past theirs. The document service writes A's spec,
-// the INFRA-1196-shaped issue's role documents and every document of the copies, settles each and
-// drains the block index; the seed then answers the INFRA-1196-shaped spec's question-block asks
-// in the document service's ledger and settles and drains again, and only then shuts the service
-// down. The asks, comments, messages, files and priorities follow, then the day's events, which
-// take the newest ids, and last the event publication, the counters and the owed work.
+// the INFRA-1196-shaped issue's spec and role documents and every document of the copies, settles
+// each and drains the block index; each of the five specs is written in the transaction of its
+// issue's create, which appends the issue's issue.created, its first event, through the broker
+// the service appends through (createLiveDocument). The seed then answers the INFRA-1196-shaped
+// spec's question-block asks in the document service's ledger and settles and drains again, and
+// only then shuts the service down. The asks, comments, messages, files and priorities follow,
+// then the day's events, which take the newest ids, and last the event publication, the counters
+// and the owed work.
 func seedCounts(ctx context.Context, database *store.Store, shapeName string, counts ShapeCounts, subjectsPath string, out io.Writer) error {
 	if err := counts.validate(); err != nil {
 		return err
@@ -130,8 +133,10 @@ func seedCounts(ctx context.Context, database *store.Store, shapeName string, co
 
 	// The document service the subject issues' documents are written through: no server, as
 	// cmd/dispatch's document subcommands hold one (gatedDocumentService), over the seed's origins
-	// so the documents' links are read as the seed's text is.
-	documents := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: seedOrigins})
+	// so the documents' links are read as the seed's text is, and the broker it appends through,
+	// which the subject issues' creates append through too.
+	broker := events.NewBroker()
+	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: seedOrigins})
 	shutDown := false
 	defer func() {
 		if !shutDown {
@@ -157,6 +162,7 @@ func seedCounts(ctx context.Context, database *store.Store, shapeName string, co
 		bands:       map[string]int{},
 		random:      newRunRandom(),
 		documents:   documents,
+		broker:      broker,
 		editingRoom: docs.NewPgVersioned(database),
 		shape:       shapeName,
 		writers:     shapeBatchWriters,

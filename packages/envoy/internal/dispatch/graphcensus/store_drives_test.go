@@ -471,10 +471,10 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 }
 
 // seedShapeSites are the sites only a --counts shape of the seed runs: its subject issues'
-// documents through the document service (writeLiveSpec), its copies' files (writeShapeFiles) and
+// documents through the document service (createLiveDocument), its copies' files (writeShapeFiles) and
 // its answers to the question blocks of its INFRA-1196-shaped spec (answerQuestion).
 var seedShapeSites = []string{
-	"cmd/dispatch-seed/write_docs.go#writeLiveSpec",
+	"cmd/dispatch-seed/write_docs.go#createLiveDocument",
 	"cmd/dispatch-seed/write_shape_parts.go#writeShapeFiles",
 	"cmd/dispatch-seed/write_shape_parts.go#answerQuestion",
 }

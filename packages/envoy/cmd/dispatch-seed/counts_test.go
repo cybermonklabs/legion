@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
 var uuidV4Pattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -475,6 +477,70 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		want(t, fmt.Sprintf("other issues (of %d) whose primary document's version 1 and issue.created are not both dated at the issue's created_at", others), undated, 0)
 	})
 
+	t.Run("each live subject issue's spec is written in the transaction of its issue's create", func(t *testing.T) {
+		// An issue's create appends its issue.created in the transaction that writes version 1 of
+		// its spec (api's createIssueFrom), and the document service writes a live subject issue's
+		// spec, so that transaction appends the issue's one issue.created (createLiveDocument): the
+		// first event of the issue, its seq 1 and the lowest id of its events, as the issue's row
+		// holds it, its title and its author, naming that spec as its primary document and dated at
+		// the spec's version 1, the transaction's now(), which the keyword fill holds the two to
+		// (textversions' issue.created rule).
+		subjects := []string{subj.SubjectIssue, subj.LargestIssue, subj.Copies.MostComments, subj.Copies.MostParts, subj.Copies.P99Parts}
+		rows, err := first.Pool.Query(ctx, `
+			select s.key,
+			       (select count(*) from events e where e.issue_key = s.key and e.type = 'issue.created'),
+			       (select count(*) from events e
+			          join issues i on i.key = e.issue_key
+			          join artifacts a on a.issue_key = i.key and a.is_primary
+			          join artifact_versions v on v.artifact_id = a.id and v.number = 1
+			         where e.issue_key = s.key and e.type = 'issue.created'
+			           and e.seq = 1 and (e.payload->>'last_seq')::integer = 1
+			           and e.id = (select min(f.id) from events f where f.issue_key = s.key)
+			           and e.payload->>'primary_artifact_id' = a.id::text
+			           and e.payload->>'title' = i.title
+			           and e.actor->>'kind' = i.created_by->>'kind' and e.actor->>'id' = i.created_by->>'id'
+			           and e.created_at = v.created_at
+			           and exists (select 1 from doc_updates u where u.artifact_id = a.id))
+			from unnest($1::text[]) as s(key)
+			order by s.key
+		`, subjects)
+		if err != nil {
+			t.Fatalf("read the live subject issues' creates: %v", err)
+		}
+		var key string
+		var created, written int
+		read := 0
+		if _, err := pgx.ForEachRow(rows, []any{&key, &created, &written}, func() error {
+			read++
+			want(t, key+"'s issue.created events", created, 1)
+			want(t, key+"'s issue.created that is its first event, of seq 1, as its row holds it, naming its live spec and dated at that spec's version 1", written, 1)
+			return nil
+		}); err != nil {
+			t.Fatalf("read the live subject issues' creates: %v", err)
+		}
+		want(t, "live subject issues read", read, len(subjects))
+		if t.Failed() {
+			held, err := first.Pool.Query(ctx, `
+				select e.issue_key || ' event ' || e.id || ' seq ' || e.seq || ' ' || e.type || ' at ' || e.created_at
+				       || coalesce(' naming ' || (e.payload->>'primary_artifact_id'), '')
+				       || coalesce(', its spec''s version 1 at ' || (
+				            select v.created_at::text from artifacts a join artifact_versions v on v.artifact_id = a.id and v.number = 1
+				            where a.issue_key = e.issue_key and a.is_primary), '')
+				from events e
+				where e.issue_key = any($1) and e.seq <= 2
+				order by e.issue_key, e.seq
+			`, subjects)
+			if err != nil {
+				t.Fatalf("read the live subject issues' first events: %v", err)
+			}
+			firstEvents, err := pgx.CollectRows(held, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("read the live subject issues' first events: %v", err)
+			}
+			t.Logf("the live subject issues' first two events:\n%s", strings.Join(firstEvents, "\n"))
+		}
+	})
+
 	t.Run("writes the priorities", func(t *testing.T) {
 		want(t, "live priorities (priorities)", count(t, first, `
 			select count(*) from priority_nodes where kind = $1 and state = $2
@@ -735,6 +801,61 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		want(t, "asks of the spec", len(got.Asks), variant.SubjectIssue.BlockAsks)
 		want(t, "bytes of the spec's markdown", len(got.Markdown), variant.SubjectIssue.SpecBytes)
 	})
+
+	// Last, since the fill writes the keyword table, which no row above reads as the seed left it,
+	// and into first alone, which the two seeds' comparison above holds to second.
+	t.Run("the keyword fill starts every issue's first version at its issue.created", func(t *testing.T) {
+		// The fill reads the seeded log to its newest event, as a server started on the database
+		// runs it. An issue whose log holds its create starts its first version there, from the
+		// event (body_from 'event'), naming version 1 of its primary document; one whose first
+		// event is another reads the issue's rows instead (textversions' seedIssue), from its title
+		// where that event is an artifact.version (body_from 'row'), and warns that the log never
+		// created it.
+		if err := textversions.FillToHorizon(t.Context(), first, events.NewHorizon(first.Pool)); err != nil {
+			t.Fatalf("the keyword fill refused the seeded log: %v", err)
+		}
+		newest := count(t, first, `select coalesce(max(id), 0)::integer from events`)
+		if cursor := textversionstest.Cursor(t, first); newest == 0 || cursor != int64(newest) {
+			t.Fatalf("the keyword fill's cursor stands at event %d, want the newest event %d", cursor, newest)
+		}
+		issues := count(t, first, `select count(*) from issues`)
+		if issues == 0 {
+			t.Fatal("the shape holds no issue, so this row examined nothing")
+		}
+		rows, err := first.Pool.Query(ctx, `
+			with firsts as (
+				select distinct on (v.id) v.id, v.event_id, v.body_from, v.spec_artifact_id, v.spec_version
+				from search_text_versions v where v.kind = 'issue'
+				order by v.id, v.event_seq)
+			select i.key || ': ' || coalesce('first version from event ' || f.event_id || ' (' || e.type || ', body from ' || f.body_from
+			       || coalesce(', spec ' || f.spec_artifact_id || ' version ' || f.spec_version, '') || ')', 'no version')
+			from issues i
+			left join firsts f on f.id = i.key
+			left join events e on e.id = f.event_id
+			where not exists (
+				select 1 from artifacts a
+				where e.type = 'issue.created' and e.issue_key = i.key and f.body_from = 'event'
+				  and a.issue_key = i.key and a.is_primary and a.id = f.spec_artifact_id and f.spec_version = 1)
+			order by i.key
+		`)
+		if err != nil {
+			t.Fatalf("read each issue's first keyword version: %v", err)
+		}
+		strays, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read each issue's first keyword version: %v", err)
+		}
+		if len(strays) > 0 {
+			t.Errorf("of %d issues, %d have a first keyword version that is not their issue.created's, from the event and naming version 1 of their primary document:\n%s",
+				issues, len(strays), strings.Join(strays[:min(len(strays), 10)], "\n"))
+		}
+		want(t, "issue versions the fill read off the issue's rows (body_from 'row')", count(t, first, `
+			select count(*) from search_text_versions where kind = 'issue' and body_from = 'row'
+		`), 0)
+		if !t.Failed() {
+			t.Logf("the keyword fill read all %d events and started each of the %d issues' first versions at its issue.created", newest, issues)
+		}
+	})
 }
 
 // TestCountsCopyDocumentsKeepTheirTotalsAndTheirLargest holds each counts file's copies to their
@@ -832,10 +953,13 @@ type leftOutValue struct {
 // documents the document service wrote (those holding a doc_updates row) with their keys and the
 // people who wrote them, the block asks its settlement opened with the issues that hold them, and,
 // by column (updated_at, last_event_at), the issues whose column holds the time of an event the
-// service appended on them.
+// service appended on them; and the issues whose spec the service wrote in their create
+// (liveSpecIssues), with those whose updated_at holds the time of the issue.created that create
+// appended (createDated).
 type shapeReading struct {
 	live, liveRefKeys, liveAuthors, blockAsks, blockAskIssues map[string]bool
 	serviceDated                                              map[string]map[string]bool
+	liveSpecIssues, createDated                               map[string]bool
 }
 
 // leftOutMark stands in a kept value for the part of it a writer makes.
@@ -884,6 +1008,10 @@ var leftOut = []leftOutValue{
 	{table: "events", column: "payload", part: "the created_at of a block ask, and of the version an artifact.version records",
 		rows: holdingAServiceTime, keep: withoutServiceTimes,
 		writer: "the settlement that opens a block ask, and the document service's version write, at their transactions' now()"},
+	{table: "events", column: "created_at", rows: createdWithItsLiveSpec,
+		writer: "events.Broker's append of a live subject issue's issue.created in the transaction that writes the issue's spec through the document service, at that transaction's now(), the time the spec's version 1 holds (createLiveDocument, as api's createIssueFrom appends it)"},
+	{table: "events", column: "published_at", rows: createdWithItsLiveSpec,
+		writer: "publishShapeEvents, which copies the created_at of that append of a live subject issue's issue.created"},
 	{table: "graph_nodes", column: "made_at", rows: nodeOfTheDocumentService,
 		writer: "the document service's statements of a block of a document it writes, of a block ask and of the person who first writes through it, at their statements' now()"},
 	{table: "graph_tuples", column: "at", rows: tupleOfTheBlockIndex,
@@ -892,6 +1020,8 @@ var leftOut = []leftOutValue{
 		writer: "the bigserial's sequence at each append's insert, which numbers the tuples in the order the appends of the issue and document batches, committing on several connections at once, run (inPreparedBatches, shapeBatchWriters)"},
 	{table: "issues", column: "updated_at", rows: issueDatedByTheDocumentService("updated_at"),
 		writer: "the trigger that dates an issue's row at now() when the document service's append moves its last_seq: an issue holding a block ask, or one whose updated_at is the time of an event the document service appended on it"},
+	{table: "issues", column: "updated_at", rows: issueDatedByItsLiveCreate,
+		writer: "events.Broker's append of a live subject issue's issue.created, which moves the issue's updated_at to the event's time, its transaction's now() (createLiveDocument): an issue whose updated_at is that event's time, no later append having moved it"},
 	{table: "issues", column: "last_event_at", rows: issueDatedByTheDocumentService("last_event_at"),
 		writer: "the trigger that moves an issue's last_event_at to its newest event, where that event is one the document service appended (a version's artifact.version, a block ask's ask.opened) at its transaction's now(): the time of such an event, which a grow row's issue, holding no event of the seed's own, reads"},
 	{table: "message_blocks", column: "created_at", writer: "the column's default, now()"},
@@ -934,6 +1064,14 @@ func ofBlockAsk(column string) func(map[string]any, *shapeReading) bool {
 func appendedByTheDocumentService(row map[string]any, _ *shapeReading) bool {
 	payload, _ := row["payload"].(map[string]any)
 	return row["type"] == "artifact.version" || (row["type"] == "ask.opened" && payload["block_id"] != nil)
+}
+
+// createdWithItsLiveSpec picks the issue.created of an issue whose spec the document service wrote:
+// the event that spec's create appends through events.Broker, at its transaction's now()
+// (createLiveDocument). The seed writes every other issue.created of its own, dated at its issue
+// (writeShapeIssueEvents).
+func createdWithItsLiveSpec(row map[string]any, reading *shapeReading) bool {
+	return row["type"] == "issue.created" && reading.liveSpecIssues[fmt.Sprint(row["issue_key"])]
 }
 
 // holdingAServiceTime picks the events whose payload holds a time the document service chose: an
@@ -996,6 +1134,13 @@ func issueDatedByTheDocumentService(column string) func(map[string]any, *shapeRe
 	}
 }
 
+// issueDatedByItsLiveCreate picks the issues whose updated_at holds the time of the issue.created
+// that their spec's create appended (createdWithItsLiveSpec): the broker's append dates updated_at
+// at its event where that time is later, and no later append moved it on.
+func issueDatedByItsLiveCreate(row map[string]any, reading *shapeReading) bool {
+	return reading.createDated[fmt.Sprint(row["key"])]
+}
+
 // referenceOfALiveDocument picks the references a document the document service wrote holds.
 func referenceOfALiveDocument(row map[string]any, reading *shapeReading) bool {
 	return row["from_kind"] == "artifact" && reading.live[fmt.Sprint(row["from_id"])]
@@ -1024,7 +1169,8 @@ func readShape(t *testing.T, database *store.Store) *shapeReading {
 	t.Helper()
 	reading := &shapeReading{live: map[string]bool{}, liveRefKeys: map[string]bool{}, liveAuthors: map[string]bool{},
 		blockAsks: map[string]bool{}, blockAskIssues: map[string]bool{},
-		serviceDated: map[string]map[string]bool{"updated_at": {}, "last_event_at": {}}}
+		serviceDated:   map[string]map[string]bool{"updated_at": {}, "last_event_at": {}},
+		liveSpecIssues: map[string]bool{}, createDated: map[string]bool{}}
 	rows, err := database.Pool.Query(context.Background(), `
 		select 'live', a.id::text, a.ref_key, a.created_by->>'id' from artifacts a
 		where exists (select 1 from doc_updates u where u.artifact_id = a.id)
@@ -1062,6 +1208,26 @@ func readShape(t *testing.T, database *store.Store) *shapeReading {
 		return nil
 	}); err != nil {
 		t.Fatalf("read the issue times the document service's events dated: %v", err)
+	}
+	// The issues whose spec the document service wrote, whose create appended their issue.created
+	// in that spec's transaction (createdWithItsLiveSpec), and whether each one's updated_at is
+	// still that event's time.
+	created, err := database.Pool.Query(context.Background(), `
+		select i.key, bool_or(e.created_at = i.updated_at)
+		from issues i
+		join artifacts a on a.issue_key = i.key and a.is_primary
+		join events e on e.issue_key = i.key and e.type = 'issue.created'
+		where exists (select 1 from doc_updates u where u.artifact_id = a.id)
+		group by i.key
+	`)
+	if err != nil {
+		t.Fatalf("read the issues whose spec the document service wrote in their create: %v", err)
+	}
+	if _, err := pgx.ForEachRow(created, []any{&key, &updated}, func() error {
+		reading.liveSpecIssues[key], reading.createDated[key] = true, updated
+		return nil
+	}); err != nil {
+		t.Fatalf("read the issues whose spec the document service wrote in their create: %v", err)
 	}
 	return reading
 }

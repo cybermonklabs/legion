@@ -93,11 +93,14 @@ var storeWriteCallSites = map[string]string{
 	"cmd/dispatch-seed/write_items.go#writeMessages":      "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 	// A --counts shape's writers beside the default data set's: its subject issues' documents,
 	// written through the document service, the document's node and row before the ledger's version
-	// and block index, whose statements it appends under the sentinel (writeLiveSpec); its copies'
-	// files, whose nodes go before their rows (writeShapeFiles); and its answer to a question
-	// block's ask, under the issue's owner lock, the settle's node write before the asks row and
-	// the answer's tuples under its ask.answered event (answerQuestion).
-	"cmd/dispatch-seed/write_docs.go#writeLiveSpec":          "cmd/dispatch-seed#TestTheSeedsLiveDocumentWriteTakesTheStoreLockOrder",
+	// and block index (createLiveDocument), a primary spec in its issue's create, under the issue's
+	// owner lock taken before any write, the statements of its node write and index caused by the
+	// issue.created the create appends after them, and any other document with no owner lock or
+	// event, its statements under the sentinel; its copies' files, whose nodes go before their rows
+	// (writeShapeFiles); and its answer to a question block's ask, under the issue's owner lock, the
+	// settle's node write before the asks row and the answer's tuples under its ask.answered event
+	// (answerQuestion).
+	"cmd/dispatch-seed/write_docs.go#createLiveDocument":     "cmd/dispatch-seed#TestTheSeedsLiveDocumentWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_shape_parts.go#writeShapeFiles": "cmd/dispatch-seed#TestTheSeedsFileWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_shape_parts.go#answerQuestion":  "cmd/dispatch-seed#TestTheSeedsQuestionAnswerTakesTheStoreLockOrder",
 	// The backfill command's five batches: the blocks, the block references and the comments

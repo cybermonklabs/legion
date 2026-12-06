@@ -285,6 +285,22 @@ func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 // then the service's ledger joined to the transaction, which seeds the text, queues its first
 // version, records its task progress, indexes its references and commits the transaction once the
 // block index's queued writes land.
+//
+// A primary document of an issue is its spec, a live subject issue's, and its transaction is the
+// issue's create (api's createIssueFrom), of an issue whose row the seed has written already
+// (writeIssues). So it takes the issue's owner lock first, before it writes anything, as every
+// writer of an owner takes it (the store's lock order, on api/inbox_read.go's
+// markInboxReadThreads), and holds what the spec's node write states for the issue's event
+// (graphstore.PlanUncaused). Once the index is queued it queues, as the create queues them, the
+// issue's issue.created through the server's broker (events.Broker.QueueAppend), which takes the
+// issue's row and its first seq, 1, and is dated at the transaction's now(), the time the ledger
+// dates the spec's version 1 at (docs.Ledger.NextVersion); the stamp of the spec's new references
+// with that event (refs.QueueStamp); and what the node write and the block index stated, under it
+// (graphstore.QueueCaused). The event's payload is the issue as its create left it, which the
+// issue events step kept (liveCreated), naming the spec as the issue's primary document and the
+// references its index moved, and its actor is the issue's author, the row's created_by. Other
+// documents keep the seed's non-primary path: no owner lock or event, with their node and what
+// their index stated carrying the sentinel.
 func (r *seedRun) createLiveDocument(ctx context.Context, index int, markdown string) error {
 	document := r.plan.documents[index]
 	live := document.LiveSpec
@@ -293,6 +309,14 @@ func (r *seedRun) createLiveDocument(ctx context.Context, index int, markdown st
 	if document.Issue >= 0 {
 		issueKey = &r.plan.issues[document.Issue].Key
 		owner = *issueKey
+	}
+	creates := document.Primary && issueKey != nil
+	var create model.IssueEventPayload
+	if creates {
+		var kept bool
+		if create, kept = r.liveCreated[owner]; !kept || create.CreatedBy == nil {
+			return fmt.Errorf("issue %s holds no issue.created for the create of its spec %s: the issue events step keeps one, with its author, for each live subject issue (writeShapeIssueEvents)", owner, document.RefKey)
+		}
 	}
 	projectKey := r.plan.projects[document.Project].Key
 	created := r.plan.rowTime(index, len(r.plan.documents))
@@ -306,7 +330,19 @@ func (r *seedRun) createLiveDocument(ctx context.Context, index int, markdown st
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	node := graphstore.ArtifactNode(graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug), projectKey, "", live.Actor, created)
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
+	var nodeWrite graphstore.Uncaused
+	if creates {
+		if err := store.LockOwners(ctx, tx, store.IssueOwner(owner)); err != nil {
+			return fmt.Errorf("lock the issue: %w", err)
+		}
+		nodeWrite = graphstore.PlanUncaused([]graphstore.Node{node}, nil)
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			graphstore.QueueNodes(b, nodeWrite)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("artifact node: %w", err)
+		}
+	} else if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
 		return fmt.Errorf("artifact node: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
@@ -336,15 +372,39 @@ func (r *seedRun) createLiveDocument(ctx context.Context, index int, markdown st
 	if err := docs.RecordWrittenTaskProgress(documentCtx, tx, document.ID, documentReadBack, rendered); err != nil {
 		return fmt.Errorf("record spec task progress: %w", err)
 	}
-	_, specBlocks, err := r.documents.IndexDocumentReferences(documentCtx, document.ID, specVersion.Number, rendered)
+	specChanges, specBlocks, err := r.documents.IndexDocumentReferences(documentCtx, document.ID, specVersion.Number, rendered)
 	if err != nil {
 		return fmt.Errorf("index spec references: %w", err)
 	}
-	// CommitReading runs specBlocks's cause statement inside the ledger's transaction right
-	// after the block index's queued writes land, then commits tx.
-	return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return graphstore.Caused(ctx, tx, specBlocks, graphstore.NoEvent)
-	})
+	if !creates {
+		// CommitReading runs specBlocks's cause statement inside the ledger's transaction right
+		// after the block index's queued writes land, then commits tx.
+		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return graphstore.Caused(ctx, tx, specBlocks, graphstore.NoEvent)
+		})
+	}
+	create.PrimaryArtifactID = document.ID
+	create.ReferenceChangesPayload = model.NewReferenceChangesPayload(specChanges)
+	event := model.Event{IssueKey: issueKey, Type: "issue.created", Actor: *create.CreatedBy, Payload: create}
+	// The issue.created and its stamp of the spec's new edges follow the spec's queued writes, and
+	// what the node write and the block index stated follow the event right after, under it, as
+	// the create queues them (api's queueStampedEvent and its graphstore.QueueCaused).
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		if err := r.broker.QueueAppend(b, event, func(model.Event) {}); err != nil {
+			return err
+		}
+		refs.QueueStamp(b, "artifact", document.ID)
+		graphstore.QueueCaused(b, nodeWrite, graphstore.LatestEvent)
+		graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("queue the issue's issue.created: %w", err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		return err
+	}
+	delete(r.liveCreated, owner)
+	return nil
 }
 
 // recordExcerptsBeforeFreshness is the statement the release before 20261204150510 queued to record

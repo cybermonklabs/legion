@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,8 +33,8 @@ const onePixelPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN
 // starts the first [version], with version 1 of the primary document, which ... never gets an
 // event of its own", and "A primary document never gets artifact.created").
 //
-// Each payload is the issue as its create left it, built as the status moves' are
-// (statusMovePayloads, over model.NewIssueEventPayload): its row, in triage and open, as every
+// Each payload is the issue as its create left it (createdPayload), built as the status moves'
+// are (statusMovePayloads, over model.NewIssueEventPayload): its row, in triage and open, as every
 // issue is when it is created, last written at its creation, with its parent chain as ancestors,
 // no reference change, and `changed` naming each field it holds a value in, in the order api's
 // issueChangedFields names them. The events take the ids from 1, in the plan's order, each the
@@ -40,15 +42,23 @@ const onePixelPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN
 // the document service appends, so the events sequence is set past them before that service
 // writes. Each batch encodes its own events, so no more than one batch of them is held at once.
 //
+// A live subject issue's create writes its spec through the document service in one transaction
+// with its issue.created, as api's createIssueFrom writes a spec with the issue, so that event is
+// appended there, through the server's broker, at that transaction's now(), the time the spec's
+// version 1 holds, naming the spec as the issue's primary document (createLiveDocument). The step
+// builds its payload here beside every other issue's and keeps it for that create (liveCreated),
+// the five payloads alone, so the read of every issue's row is made once and not held past it.
+//
 // The issues' counters are left to the event counters step (settleShapeEventCounters), which
 // runs after every writer. No writer before it reads the counter of an issue holding one of these
-// events: the document service, whose appends read the owner's counter, appends only to the
-// subject issues, which hold none, and the question answers, the asks and the day's events number
-// their seqs from the events themselves (answerQuestion, issueSeqs). Bringing the counters here
-// wrote every issue row once more for nothing the rows keep, and each row's new version writes
-// every lexeme of its title and spec into issues_search again, a GIN index with no pending list,
-// whose cost per row grows with the index: at a fifth of production that update took 684 ms of
-// the step's 1,023 ms, against 57 ms for the read of the issues (statusMovePayloads), and the
+// events: the broker, whose appends read the owner's counter, appends only to the subject issues,
+// which hold none, a live subject issue's create first, so its issue.created takes seq 1 and the
+// document service's appends follow it, and the question answers, the asks and the day's events
+// number their seqs from the events themselves (answerQuestion, issueSeqs). Bringing the counters
+// here wrote every issue row once more for nothing the rows keep, and each row's new version
+// writes every lexeme of its title and spec into issues_search again, a GIN index with no pending
+// list, whose cost per row grows with the index: at a fifth of production that update took 684 ms
+// of the step's 1,023 ms, against 57 ms for the read of the issues (statusMovePayloads), and the
 // step's time grew faster than the issues did.
 func (r *seedRun) writeShapeIssueEvents(ctx context.Context) error {
 	payloads, err := r.statusMovePayloads(ctx)
@@ -56,12 +66,15 @@ func (r *seedRun) writeShapeIssueEvents(ctx context.Context) error {
 		return err
 	}
 	created := make([]int, 0, len(r.plan.issues))
+	r.liveCreated = map[string]model.IssueEventPayload{}
 	for index, issue := range r.plan.issues {
-		if isLiveSubjectIssue(index) {
-			continue
-		}
-		if _, ok := payloads[issue.Key]; !ok {
+		payload, ok := payloads[issue.Key]
+		if !ok {
 			return fmt.Errorf("issue %s has no row to build its issue.created from", issue.Key)
+		}
+		if isLiveSubjectIssue(index) {
+			r.liveCreated[issue.Key] = createdPayload(payload, issue.CreatedAt)
+			continue
 		}
 		created = append(created, index)
 	}
@@ -69,12 +82,7 @@ func (r *seedRun) writeShapeIssueEvents(ctx context.Context) error {
 		rows := make([][]any, 0, to-from)
 		for position := from; position < to; position++ {
 			issue := r.plan.issues[created[position]]
-			payload := payloads[issue.Key]
-			payload.Status = model.IssueStatusTriage
-			payload.ClosedAt = nil
-			payload.UpdatedAt = issue.CreatedAt
-			payload.Changed = createdFields(payload.Issue)
-			encoded, err := json.Marshal(payload.WithOwnerLastSeq(1))
+			encoded, err := json.Marshal(createdPayload(payloads[issue.Key], issue.CreatedAt).WithOwnerLastSeq(1))
 			if err != nil {
 				return fmt.Errorf("encode the issue.created of %s: %w", issue.Key, err)
 			}
@@ -89,6 +97,17 @@ func (r *seedRun) writeShapeIssueEvents(ctx context.Context) error {
 		return err
 	}
 	return r.setEventsSequencePastNewest(ctx)
+}
+
+// createdPayload is payload, an issue as its row holds it (statusMovePayloads), as the issue's
+// create left it: in triage and open, as every issue is when it is created, last written at at,
+// its creation, and with `changed` naming each field it holds a value in (createdFields).
+func createdPayload(payload model.IssueEventPayload, at time.Time) model.IssueEventPayload {
+	payload.Status = model.IssueStatusTriage
+	payload.ClosedAt = nil
+	payload.UpdatedAt = at
+	payload.Changed = createdFields(payload.Issue)
+	return payload
 }
 
 // createdFields is the `changed` list of a new issue's issue.created: each field issue holds a
@@ -120,7 +139,10 @@ func createdFields(issue model.Issue) []string {
 // The INFRA-1196-shaped spec goes first, on its own (writeLiveDocuments), since each check of its
 // Verification document points at requirements of it, and a pointer is refused at a block the
 // block index does not hold yet (docs' refuseBlockPointers, refs.BlockTargets); its question
-// blocks become its asks in that pass. The rest follow in a second pass.
+// blocks become its asks in that pass. The rest follow in a second pass. Each spec among them is
+// written in its issue's create, which appends the issue's issue.created (createLiveDocument), so
+// once both passes have run every live subject issue holds its own, and a payload still kept
+// (liveCreated) is an issue whose create no spec wrote, which is refused, naming the issue.
 func (r *seedRun) writeShapeDocuments(ctx context.Context, shape *shapePlan) error {
 	if err := r.writeLiveDocuments(ctx, shape.liveDocuments[:1]); err != nil {
 		return err
@@ -129,7 +151,13 @@ func (r *seedRun) writeShapeDocuments(ctx context.Context, shape *shapePlan) err
 	if err := r.checkBlockAsks(ctx, spec.ID, r.plan.issues[spec.Issue].Key, len(shape.questions)); err != nil {
 		return err
 	}
-	return r.writeLiveDocuments(ctx, shape.liveDocuments[1:])
+	if err := r.writeLiveDocuments(ctx, shape.liveDocuments[1:]); err != nil {
+		return err
+	}
+	if len(r.liveCreated) > 0 {
+		return fmt.Errorf("issues %v hold no spec the document service wrote, so no create appended their issue.created", slices.Sorted(maps.Keys(r.liveCreated)))
+	}
+	return nil
 }
 
 // writeLiveDocuments writes each of the documents indexes names through the document service

@@ -13,6 +13,8 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -63,6 +65,17 @@ type seedRun struct {
 	// (writeLiveSpec), settles it with and drains its block index with; nil for the default data
 	// set, whose documents go in as rows.
 	documents *docs.Service
+
+	// broker is the event broker the document service appends through (docs.Deps.Events), which a
+	// live subject issue's create appends its issue.created through too (createLiveDocument), as
+	// api's createIssueFrom appends through the server's; nil for the default data set.
+	broker *events.Broker
+
+	// liveCreated is the issue.created payload of each live subject issue, by its key, which the
+	// issue events step builds beside every other issue's (writeShapeIssueEvents) and keeps for the
+	// create of the issue's spec, which appends it and takes it out (createLiveDocument): the five
+	// payloads those creates need, not one of every issue.
+	liveCreated map[string]model.IssueEventPayload
 
 	// editingRoom is the store a --counts shape's document grows through past the new-document
 	// limit (growLiveDocument), as a browser's edits reach it from an editing room: a store of its

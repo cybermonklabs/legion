@@ -9,7 +9,11 @@ body: |-
   editing-room updates through `AppendUpdatesWithCredit` and settles them, then prints one
   `shape-seed-document {json}` line with its blocks, seconds, peak resident memory and struct count.
   Each ordinary issue's primary document starts at the same time as its `issue.created`
-  event, so its first text version agrees with its creation history.
+  event, so its first text version agrees with its creation history. Each subject issue whose
+  documents the document service writes gets its `issue.created` in the transaction that writes
+  its spec, as the issue's create does: under the issue's owner lock, through the server's event
+  broker, as the issue's first event, naming that spec and dated at its version 1, so the keyword
+  fill starts every issue's first version at its create rather than at the issue's rows.
   `--counts <file> --template-on <server url> --shape <name>` finds or makes the shape's template
   on that server, a seeded clone of the server's migrated template named from the counts, the
   build and the migrations, writes its name to `--template-out <file>`, and drops the shape's
