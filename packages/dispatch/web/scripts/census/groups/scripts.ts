@@ -714,11 +714,12 @@ const group: CensusGroup = {
     }
 
     // Kind 4: a guide of the item's package names its command.
+    const sharedGuides = [SHARED_GUIDE, ...tracked.filter((path) => SHARED_GUIDE_RULES.test(path))];
     for (const pkg of PACKAGES) {
       const guides = tracked.filter(
         (path) => path.startsWith(`${pkg}/`) && GUIDE.test(path.slice(pkg.length + 1))
       );
-      guides.push(SHARED_GUIDE, ...tracked.filter((path) => SHARED_GUIDE_RULES.test(path)));
+      guides.push(...sharedGuides);
       const ownScripts = [...scripts].filter(([, script]) => script.pkg === pkg);
       for (const guide of guides) {
         const text = read(guide);
