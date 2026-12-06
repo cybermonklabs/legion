@@ -135,7 +135,14 @@ describe("the live conversation", () => {
     const live = applyFrames(EMPTY_CONVERSATION, [draft, other, settled]);
     const replay = applyFrames(EMPTY_CONVERSATION, [other, settled]);
     expect(toThreadMessages(live).map((entry) => entry.id)).toEqual(["a50", "z50"]);
-    expect(toThreadMessages(replay)).toEqual(toThreadMessages(live));
+    // The first snapshot's sequence is per run by design (`firstSequence`); nothing drawn is.
+    const [liveRows, replayRows] = [live, replay].map((state) =>
+      toThreadMessages(state).map(({ stream: { sequence: _sequence, ...stream }, ...row }) => ({
+        ...row,
+        stream,
+      }))
+    );
+    expect(replayRows).toEqual(liveRows);
   });
 
   test("a late conversation clear removes abandoned frames without removing its replacement", () => {

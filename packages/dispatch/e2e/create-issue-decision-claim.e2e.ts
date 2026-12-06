@@ -1,3 +1,5 @@
+/** @stack real the server's search answers the typed title, and the answered ask it lists is its
+ *  ranking */
 import { answerAsk, createAsk, createIssue, createProject } from "./api";
 import { expect, test } from "./test";
 import { asUser } from "./users";

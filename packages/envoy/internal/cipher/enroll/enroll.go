@@ -1299,7 +1299,14 @@ func (s *Service) ownerKey(cred Credential, in Enrollment) *string {
 // caller's login. adopt adds the withheld names outside this text, because a withhold follows the
 // session too but is no part of what makes an end carry: it outlives an end of either kind
 // (adopt's second part).
-const holdsForItsSession = `exists (select 1 from grants g where g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > now()))
+//
+// The grant's expiry is written coalesce(g.expires_at, 'infinity'::timestamptz) > now(), the
+// expression grants_enrollment_live_expiry (store/migrations/0056_grants_live_expiry.up.sql) keys,
+// since the planner matches an expression index only to the same expression: the probe reads the
+// enrollment's unexpired grants as one range of that index and passes over none of the expired
+// grants the enrollment has piled up. It is requests.grantUnexpiredIndexed's text, written out
+// because enroll cannot import requests.
+const holdsForItsSession = `exists (select 1 from grants g where g.enrollment_id=e.id and g.revoked_at is null and coalesce(g.expires_at, 'infinity'::timestamptz) > now())
 				or exists (select 1 from requests r where r.enrollment_id=e.id and r.state='pending')`
 
 // carriesForItsSession is "the carry left something on enrollment e for its session": it still
