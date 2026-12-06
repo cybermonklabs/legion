@@ -912,14 +912,14 @@ func TestTheQueueReadPrunesGroupsPastQueuedEntries(t *testing.T) {
 			fake.queue = []any{entry(map[string]any{"oid": "group-7"}, 7, "head-7", "AWAITING_CHECKS", 1), row.second}
 			fake.mu.Unlock()
 			if err := r.Pass(t.Context()); err != nil {
-				t.Fatalf("%s: Pass: %v", row.name, err)
+				t.Fatalf("Pass: %v", err)
 			}
 			read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
 			if err != nil {
-				t.Fatalf("%s: ReadWindow: %v", row.name, err)
+				t.Fatalf("ReadWindow: %v", err)
 			}
 			if !slices.Equal(read.MergeGroups, row.want) {
-				t.Fatalf("%s: the open merge groups after the queue read = %v, want %v", row.name, read.MergeGroups, row.want)
+				t.Fatalf("the open merge groups after the queue read = %v, want %v", read.MergeGroups, row.want)
 			}
 		})
 	}
