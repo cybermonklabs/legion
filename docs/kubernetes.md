@@ -5118,10 +5118,17 @@ The patch that suspends the pod also names it on the Sandbox, as the `legion.dev
 one merge patch, so a suspension the API server refuses names nothing and every other annotation of the Sandbox stays.
 Once the named pod is being deleted or is gone, the runtime reports each role recorded in it as displaced.
 When its cached copy of the Sandbox does not name the pod yet, it reads the Sandbox from the API server before it reports the end, and reports it uncertain, to be read again, if that read fails.
-The supervisor then logs `supervise: the process ended with a pod
-the daemon replaced; relaunching it uncharged` and resumes the role's session in the new pod at once.
-It charges neither a launch failure nor a death.
-A turn the role was in is lost: its task goes back to waiting and is sent again once the session resumes, as a moved address's relaunch does.
+
+The supervisor records the end and takes back a cut-off turn's task before it decides what the claim needs (`Machine.displaced`).
+A held suspension keeps its own source.
+With idle release and fresh listener wake reports, a claim without a task, waiting message or held suspension waits released instead.
+It keeps its session and end record, but no locator.
+
+The controller's claim is always relaunched outside the pacing.
+Other claims with work, or without the release prerequisites, relaunch uncharged through the pacing.
+Neither recovery charges a launch failure or a death.
+The next process receives any task the end interrupted.
+
 The annotation lives on the Sandbox, so a daemon restarted mid-replacement reads it as well.
 
 A launch that replaces a pod of the Sandbox's own that has already ended suspends the Sandbox first where it is not suspended yet, and where the ended pod's status carries a reason of its own — `Evicted` above all — the same merge patch records that end on the Sandbox in two annotations: `legion.dev/ended-pod`, the ended pod's uid, and `legion.dev/ended-pod-end`, the pod's reason and the kubelet's message, cut at 400 characters as a claim's pod end is (`suspendRecordingEnd`, `internal/runtime/sandbox/relaunch.go`).
@@ -8888,8 +8895,17 @@ Every pod runs:
     — not indefinitely, and not from node pressure or an OOM, a higher-priority Pod, Compute Engine maintenance or node repair, or an operator-initiated drain.
     An issue pod given a lower `cpu_request` or `memory_request` is `Burstable` and carries the annotation not at all:
     it asks GKE Autopilot for no extended run time, so Autopilot gives it no node of its own, and the pod shares a node and bursts ([Issue sizing](#issue-sizing-one-reservation-per-pod), "Guaranteed or Burstable").
-    What such a pod gives up is the seven-day protection, since the cluster may end it to repack a node, and the work its roles did not push goes with that pod's disk unless the disk is a kept volume;
-    what it keeps is its roles, because the daemon continues every role of a pod the cluster ended in that role's own session, with no death charged and no launch failure, however often the cluster ends it, except for the pod's own ends, an `Evicted` end with no `DisruptionTarget` condition and a node-pressure eviction whose kubelet message names a container of the pod using more memory, or more ephemeral storage, than it requested, which are not read as ends from outside the pod and are counted as a stop of each role's process ([The disk dies with its pod](#the-disk-dies-with-its-pod), "What ended the pod", which also says what becomes of disk use in the pod's `emptyDir` volumes);
+    Such a pod loses the seven-day protection because the cluster can end it to repack a node.
+    Unpushed work goes with that pod's disk unless the volume is kept.
+    Any recorded role session remains.
+    The daemon charges no death or launch failure for an end from outside the pod, however often it comes.
+    A claim without work waits released when idle release and its listener checks permit it.
+    Claims that need a process are relaunched in their own sessions, unless a held suspension keeps them stopped.
+
+    An `Evicted` end without `DisruptionTarget` is a pod's own end.
+    A node-pressure eviction is also its own end when the kubelet identifies a container exceeding its memory or ephemeral-storage request.
+    These ends count as stops of each role's process, not as external ends.
+    [The disk dies with its pod](#the-disk-dies-with-its-pod), under "What ended the pod", also explains disk use in `emptyDir` volumes.
 
   - on GKE Autopilot this second annotation also adds a required node affinity (`cloud.google.com/extended-duration-pods`) and gives the pod a node of its own whenever possible, which usually costs each pod it creates (an issue's first launch, or a relaunch that replaces the pod) a fresh node and a cold image pull ([Image size and pull time](#image-size-and-pull-time));
 
@@ -10901,7 +10917,7 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
   the same name, a new uid, the new pod as its owner.
   Nothing waits for a detach, since the replacement mounts no volume the pod it replaces held, so the `FailedAttachVolume` and `Multi-Attach` events a reattached `ReadWriteOnce` volume used to produce do not arise for an issue's disk.
   Its role launchers' first hello binds the role Secrets to it, so the roles' next launches keep it rather than replace it again ([The daemon's Kubernetes request rate](#the-daemons-kubernetes-request-rate)).
-  The daemon reads what ended the pod and logs that reading, continues the roles of such a pod uncharged where it read the end as one from outside the pod, and counts the end as a stop of each role's process where it did not (below).
+  The daemon reads what ended the pod and logs that reading, recovers its claims uncharged for an external end, and otherwise counts process stops (below).
 
 **What ended the pod.**
 The daemon reads what ended each watched pod where its informer delivers the end, and writes one line for the reading that decides the end, the daemon's own end or one from outside the pod (below), whether the first event of the end made that reading or a later event read the end again (`captureEndReading`, `internal/runtime/sandbox/end_reading.go`):
@@ -10936,10 +10952,12 @@ The daemon keeps each reading for as long as the pod stays in its informer's sto
 That is for a node that fails: its pods stay in the store under their deletion timestamps through the taint manager's evictions and the node's grace, which can run well past ten minutes, and no role of such a pod is judged for its end until the pod has left the store or its Sandbox holds a new pod.
 A later event of the same pod, such as a second eviction, leaves an end read from outside the pod, or as the daemon's own, as it was read; it reads again only an end of neither reading, so that end is read as it would have been had all its facts come in one event.
 An end the informer never saw is read neither way: a pod deleted while the daemon was restarting, since the readings are held in memory alone, or a pod the informer saw only while it was `Running`, because its watch missed the deletion and the relist that followed found the pod gone or replaced.
-An end from outside the pod that the daemon read is continued uncharged however each later report of that role's process is read, because the daemon keeps a record of that end from its first reading.
+An external end that the daemon read stays uncharged however each later report reads the role's process, because the daemon records its first reading.
 A restarted daemon does the same where that record reached the daemon's store, whichever of the runtime's report of the ended pod and the boot's relaunch reaches each role first.
 The record goes into the store with any write of the role's claim.
-Where no write of the claim reached the store between the end and the restart, the new daemon continues the role uncharged only if it reads the end again as one from outside the pod, and otherwise counts the end as a stop of the role's process as an end of neither reading is (below): one death where the role held a task or a turn, and a task the role held is still sent to it again.
+Where no claim write reached the store before a restart, uncharged recovery requires the new daemon to read the end as external again.
+Otherwise, it counts a process stop as for an end of neither reading (below): one death where the role held a task or turn.
+Any task the role held is still sent again.
 The same holds with no restart where the store refused, by one of its rules, the write that took back the role's task after the end, and did not only fail it as on a lost connection: the daemon builds its memory of the claim again from the stored row, which holds no record of that end.
 An end the daemon first judged a death of the role's own process stays that death, whatever a later read of the pod says, and stays it after a restart, or after a write the store refused, where a write of the claim carried that judgement into the daemon's store.
 A read that finds the role's process running ends that judgement without telling the role it died.
@@ -10957,17 +10975,29 @@ Where that result was a clean one the daemon has not taken since it last started
 An earlier end that a prompt run to its result told is not told again where the daemon has taken that result since it last started, and the task sent again then says nothing of an interruption.
 The daemon judges a later end of that process afresh, and the role is told what the same end would tell with no false death before it, so an earlier untold end that the read put back is still told in its own words.
 An end that cut off the role's work tells its cause, and so does a death the daemon tells in plain words, for memory or for the pod's own disk, of a role that holds its task; any other end tells nothing of itself, so where no earlier end is still untold a role that holds a task is sent its task alone, and a role that holds none is not woken.
-An end the daemon first judged its own replacement of the pod stays that replacement: a later report of the pod read neither way, as after a restart that lost the daemon's record of its act, relaunches the role uncharged in its own session, telling it that its pod was replaced where the end cut off its work, on the daemon that judged it and after a restart where a write of the claim carried the record of the replacement into the daemon's store.
+An end first judged as the daemon's replacement stays that replacement, even when a later report reads it neither way.
+Recovery follows the same no-work release or uncharged relaunch rule below.
+Where the claim's record reached the store, a restart preserves that judgement.
+The next process is told that its pod was replaced when that end cut off its work.
 
 An end read `pod_end_not_ours`, by either of the two readings above, costs its roles nothing, however often it comes.
-The daemon continues each role of that pod in that role's own session, charges no death and no launch failure, and sends each role the task it owed again.
-The turn each role was in is lost with the pod, and the task goes back to waiting until that session resumes.
-The daemon keeps no count of these ends, so the tenth in a row costs a role what the first did, whether its agent was ready or still starting and whatever work it held.
-So a pod evicted because a neighbour's memory or disk use drove its node into pressure restarts free each time, since that eviction carries `DisruptionTarget` and its message names no container of the pod over its request.
-That is chosen: the role cannot fix a cause outside its pod, and charging such ends at a limit would only turn a loop of restarts into a claim that runs nothing.
-Such an end ends the turn it interrupted, as a charged death does, since the agent that turn belonged to is gone and never ends it, so a later death of the relaunched agent is not charged against that turn.
-Each claim writes its own line for what it got, at info:
-`supervise: the claim's pod ended from outside it; continued in its own session and charged nothing`, with `starting`, which says whether the claim's agent was still starting when its pod ended, and the `detail` of the reading.
+The supervisor preserves a held suspension's source.
+Otherwise, idle release and fresh listener wake reports permit a claim without a task or waiting message to wait released.
+The released claim keeps its session and end record, but no locator.
+Its open phase's backstop remains armed, and a later task, notice, message or phase start wakes it.
+
+The controller's claim is always relaunched outside the pacing.
+Other claims with work, or without the release prerequisites, relaunch uncharged through the pacing.
+The task of an interrupted turn goes back to waiting until its session resumes.
+The daemon keeps no count of these external ends.
+The tenth costs no more than the first, whether the agent was ready or still starting.
+
+A neighbouring container's memory or disk pressure can therefore cause repeated free restarts of claims that need a process.
+Charging those ends at a limit would stop roles that cannot fix the external cause.
+The end closes the interrupted turn, so a later death is not charged against that old turn.
+
+Each claim writes `supervise: decided recovery after an uncharged process end` at info level.
+That line gives the claim, issue, end, task and message marks, held suspension, controller status, recovery prerequisites, and decision.
 
 An end of neither reading is one of the pod's own, or one the daemon cannot place.
 An end of neither reading is counted as before this release, as a stop of each role's process the pod ran ([Liveness rules](#liveness-rules)):
@@ -12551,6 +12581,11 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   one that says hello and never registers is retired at hello plus the base deadline alone (6 min from the hello);
   and one whose agent registers and never says it is ready is retired at its registration plus the base deadline alone (6 min from the registration, again from a daemon restart that finds it registered), then resumed as the same session one generation later and counted as a launch failure.
   A tmux pane carries no bound to begin with, since it starts the agent at once with no init phase.
+  The state and issue record expose an armed timer as `registrationDeadline` on the claim view.
+  Beside it, `launchFailures` counts failed launches in the current episode, and `launchFailureLimit` gives the limit.
+  All three fields are absent when no registration timer is armed, including while a launch waits in the pacing or for its pod's start.
+  The deadline comes from the live machine only when its incarnation matches the stored claim.
+  Callers at an earlier daemon contract receive none of these fields.
   Nothing serializes the pods of one tree against each other:
   each issue pod is created as its launch comes, and only the relaunches, suspension, release and orphan deletion of one pod take turns, keyed by its Sandbox's name (`lockPod`);
 
