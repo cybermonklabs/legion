@@ -372,7 +372,8 @@ func sequenceVarsOf(t *testing.T, trace modelreplay.Trace) sequenceVars {
 
 // decodeSequenceState reads one state of a trace with modelDecoder: the step from its taken record,
 // or, in a trace of the model's own step (the saved race), from its action and picks; and its rank
-// control. A state with an explicit merge order fact is one the replay cannot drive (conflictOnly).
+// control. A state with an explicit merge order fact (conflictOnly), or with a queue cap, a read gap or a
+// repository never read (readAndUncapped), is one the replay cannot drive.
 func decodeSequenceState(s modelreplay.State, vars sequenceVars) (sequenceState, error) {
 	d := &modelDecoder{}
 	state, ok := s.Vars[vars.state].(modelreplay.Record)
@@ -400,9 +401,15 @@ func decodeSequenceState(s modelreplay.State, vars sequenceVars) (sequenceState,
 		if err := conflictOnly(f); err != nil {
 			return out, err
 		}
+		if err := readAndUncapped(f); err != nil {
+			return out, err
+		}
 	}
 	for _, p := range out.posts {
 		if err := conflictOnly(p.facts); err != nil {
+			return out, fmt.Errorf("head %d's post: %w", p.head, err)
+		}
+		if err := readAndUncapped(p.facts); err != nil {
 			return out, fmt.Errorf("head %d's post: %w", p.head, err)
 		}
 	}
@@ -417,6 +424,18 @@ func conflictOnly(f modelFacts) error {
 	if len(f.mergeAfter) > 0 || !f.ordersKnown || len(f.complete) > 0 || len(f.completionUnread) > 0 {
 		return fmt.Errorf("the facts hold an explicit merge order (merge after %v, read %t, complete %v, completion unread %v), which this replay drives no step of",
 			f.mergeAfter, f.ordersKnown, f.complete, f.completionUnread)
+	}
+	return nil
+}
+
+// readAndUncapped is an error where f holds a queue cap, a read age or a repository never read: the
+// sequence replay drives no configureCap or readGap step, and its harness reads GitHub before its first
+// step, so a state with one is no state it can drive. TestVerdictAgreesWithTheModel compares those states
+// with Evaluate (modelSnapshot).
+func readAndUncapped(f modelFacts) error {
+	if f.queueCap != 0 || f.readAge != 0 || !f.everRead {
+		return fmt.Errorf("the facts hold the queue cap %d, the read age %d and a repository read %t, which this replay drives no step of",
+			f.queueCap, f.readAge, f.everRead)
 	}
 	return nil
 }

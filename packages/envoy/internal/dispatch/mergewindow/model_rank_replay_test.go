@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math/big"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -136,7 +137,9 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 	})
 }
 
-// Strict record shapes and unsupported-producer refusals use actual model data, not a synthetic schema.
+// Strict record shapes and unsupported-producer refusals use actual model data, not a synthetic schema. The
+// queue cap's and the read gap's facts and verdicts decode, into the code's terms where the two name them
+// apart; a malformed one still fails.
 func TestModelDecoderBoundaries(t *testing.T) {
 	trace := rankGapTrace(t)
 	vars := modelVarsOf(t, trace)
@@ -155,7 +158,12 @@ func TestModelDecoderBoundaries(t *testing.T) {
 		"unknown-field":                         func(r modelreplay.Record) { r["newFact"] = true },
 		"missing-field":                         func(r modelreplay.Record) { delete(r, "ordersKnown") },
 		"malformed-order-pair":                  func(r modelreplay.Record) { r["mergeAfter"] = modelreplay.Set{modelreplay.Tuple{"ACME-1"}} },
-		"cap-producer-still-required":           func(r modelreplay.Record) { r["queueCap"] = big.NewInt(1) },
+		"malformed-queue-cap":                   func(r modelreplay.Record) { r["queueCap"] = "1" },
+		"missing-queue-cap":                     func(r modelreplay.Record) { delete(r, "queueCap") },
+		"malformed-read-age":                    func(r modelreplay.Record) { r["readAge"] = true },
+		"missing-read-age":                      func(r modelreplay.Record) { delete(r, "readAge") },
+		"malformed-ever-read":                   func(r modelreplay.Record) { r["everRead"] = big.NewInt(0) },
+		"missing-ever-read":                     func(r modelreplay.Record) { delete(r, "everRead") },
 		"missing-base-conflict":                 withPull(func(p modelreplay.Record) { delete(p, "baseConflict") }),
 		"malformed-base-conflict":               withPull(func(p modelreplay.Record) { p["baseConflict"] = "false" }),
 		"missing-resolution-history":            withPull(func(p modelreplay.Record) { delete(p, "resolvedFrom") }),
@@ -176,6 +184,118 @@ func TestModelDecoderBoundaries(t *testing.T) {
 				t.Fatal("malformed or unsupported model input was accepted")
 			}
 			t.Log(d.err)
+		})
+	}
+	for name, c := range map[string]struct {
+		change func(modelreplay.Record)
+		read   func(modelFacts) bool
+	}{
+		"queue-cap": {
+			func(r modelreplay.Record) { r["queueCap"] = big.NewInt(1) },
+			func(f modelFacts) bool { return f.queueCap == 1 },
+		},
+		"read-age-past-the-gap": {
+			func(r modelreplay.Record) { r["readAge"] = big.NewInt(modelReadGap + 1) },
+			func(f modelFacts) bool { return f.readAge == modelReadGap+1 },
+		},
+		"never-read": {
+			func(r modelreplay.Record) { r["everRead"] = false },
+			func(f modelFacts) bool { return !f.everRead },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := maps.Clone(facts)
+			c.change(r)
+			d := &modelDecoder{}
+			f := d.facts(r, "facts")
+			if d.err != nil || !c.read(f) {
+				t.Fatalf("the model's facts did not decode as the model wrote them: %v; read %+v", d.err, f)
+			}
+		})
+	}
+
+	var verdict modelreplay.Record
+	for _, e := range state["posted"].(modelreplay.Map) {
+		if posted := e.Value.(modelreplay.Record); posted["present"] == true {
+			verdict = posted["verdict"].(modelreplay.Record)
+			break
+		}
+	}
+	if verdict == nil {
+		t.Fatal("the rank-gap run's start posts no verdict")
+	}
+	first := verdict["members"].(modelreplay.Map)[0]
+	number := int(first.Key.(*big.Int).Int64())
+	withMember := func(change func(modelreplay.Record)) modelreplay.Record {
+		r := maps.Clone(verdict)
+		members := append(modelreplay.Map(nil), r["members"].(modelreplay.Map)...)
+		m := maps.Clone(members[0].Value.(modelreplay.Record))
+		change(m)
+		members[0].Value = m
+		r["members"] = members
+		return r
+	}
+	withWait := func(change func(modelreplay.Record)) func(modelreplay.Record) {
+		return func(m modelreplay.Record) {
+			w := maps.Clone(m["wait"].(modelreplay.Record))
+			change(w)
+			m["wait"] = w
+		}
+	}
+	for name, change := range map[string]func(modelreplay.Record){
+		"unknown-kind":          func(m modelreplay.Record) { m["kind"] = "waits-for-queue" },
+		"missing-wait":          func(m modelreplay.Record) { delete(m, "wait") },
+		"malformed-wait":        func(m modelreplay.Record) { m["wait"] = big.NewInt(1) },
+		"missing-wait-field":    withWait(func(w modelreplay.Record) { delete(w, "above") }),
+		"malformed-wait-field":  withWait(func(w modelreplay.Record) { w["cap"] = "1" }),
+		"missing-lower-layer":   func(m modelreplay.Record) { delete(m, "lowerLayer") },
+		"malformed-lower-layer": func(m modelreplay.Record) { m["lowerLayer"] = "2" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := &modelDecoder{}
+			d.verdict(withMember(change), "verdict")
+			if d.err == nil {
+				t.Fatal("a malformed model verdict was accepted")
+			}
+			t.Log(d.err)
+		})
+	}
+	for name, c := range map[string]struct {
+		change func(modelreplay.Record)
+		read   func(modelMember) bool
+	}{
+		"waits-for-cap": {
+			func(m modelreplay.Record) {
+				m["kind"] = "waits-for-cap"
+				m["wait"] = modelreplay.Record{"length": big.NewInt(1), "cap": big.NewInt(1), "above": big.NewInt(2)}
+			},
+			func(m modelMember) bool {
+				return m.kind == "waits-for-cap" && m.wait == mergewindow.CapWait{Length: 1, Cap: 1, Above: 2}
+			},
+		},
+		"waits-for-layer": {
+			func(m modelreplay.Record) {
+				m["kind"] = "waits-for-layer"
+				m["lowerLayer"] = big.NewInt(1)
+			},
+			func(m modelMember) bool { return m.kind == "waits-for-layer" && m.lowerLayer == 1 },
+		},
+		"gives-way": {
+			func(m modelreplay.Record) {
+				m["kind"] = "gives-way"
+				m["unread"] = modelreplay.Set{"repository"}
+			},
+			func(m modelMember) bool {
+				return m.kind == "gives-way" && slices.Equal(m.unread, []string{"repository"})
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := &modelDecoder{}
+			v := d.verdict(withMember(c.change), "verdict")
+			if d.err != nil || !c.read(v.members[number]) {
+				t.Fatalf("the model's verdict did not decode as the model wrote it: %v; read %+v", d.err, v.members[number])
+			}
 		})
 	}
 }
