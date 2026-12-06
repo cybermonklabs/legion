@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -208,6 +210,124 @@ func TestTwoPullRequestsOfOneIssueAreEachReadAnsweredAndReadAgainOnTheirOwn(t *t
 		}
 		if pr := taskPull(t, pool, "b"); pr.MergeState != record.MergeStateBehind || pr.Mergeability != record.MergeabilityMergeable {
 			t.Fatalf("b's #87 holds %s/%s, want its one read's MERGEABLE/behind", pr.Mergeability, pr.MergeState)
+		}
+	})
+}
+
+// Each read of an issue's records holds the pull request its caller asks for, on an issue of two
+// tasks beside a pull request of no task. CAPTURE-1's tasks a and b hold a's #86 and b's #87, and
+// b's step is the one the implementer's latest row runs (seedTwoTasksOnMain); #88 stands open on
+// legion/CAPTURE-1.spike, a branch no task of the plan holds, so it names no task.
+//
+//   - The per-issue read of task a holds a's #86 (issuePullRequest, issueRecord).
+//   - The per-issue read that names no task holds the implementer's b's #87
+//     (issuePullRequestSelectedTask, issueRecordSelectedTask).
+//   - A merge-state read holds its target's own pull request (targetRecord): a's #86 for task a,
+//     and #88 for the zero task (issueRecordNamingNoTask).
+//   - A failed start read of task a hands a's #86 to the reads of its base under a's own target,
+//     and nothing under b's (startReadFailed).
+//   - With a's #86 open on GitHub and none recorded, as a lost opened leaves it, the read of task a
+//     applies its opened and reads it back as a's (issuePullRequestFromRecord).
+//
+// The fault it catches is a read that holds the pull request of a task its caller did not ask for.
+// Its controls: issuePullRequest, the read back after the opened, or startReadFailed for a named
+// task reading issueRecordSelectedTask, under which the first holds b's #87, the second holds
+// nothing, since it reads back b's #87 and not the #86 the opened recorded, and the third hands b's
+// #87 under b's target; issuePullRequestSelectedTask reading issueRecordNamingNoTask, under which
+// it holds #88; issueRecordSelectedTask selecting by the reviewer's row, under which it holds
+// nothing; issueRecord judging the zero task in place of the named one, under which the reads of
+// task a hold nothing; and the read of the zero target, in targetRecord or in
+// issueRecordNamingNoTask, selecting the task the record selects, under which it holds b's #87.
+func TestEachReadOfAnIssuesRecordHoldsThePullRequestItIsAskedFor(t *testing.T) {
+	t.Parallel()
+	a, _ := record.TaskOf("a")
+	b, _ := record.TaskOf("b")
+	number := func(pr *record.PullRequest) int {
+		if pr == nil {
+			return 0
+		}
+		return pr.Number
+	}
+
+	t.Run("each read holds its own pull request among two tasks' and one of no task", func(t *testing.T) {
+		t.Parallel()
+		pool := isolatedOutboxPool(t)
+		seedTwoTasksOnMain(t, pool)
+		spike := openOn(88, "legion/CAPTURE-1.spike", "head-x")
+		spike.Base = "main"
+		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().PutPullRequest(ctx, tx, spike)
+		}); err != nil {
+			t.Fatalf("seed #88 on a branch no task holds: %v", err)
+		}
+		w := readRuntime(pool, "", quietLogger())
+		ctx := context.Background()
+
+		if pr, err := w.issuePullRequest(ctx, "CAPTURE-1", a); err != nil || number(pr) != 86 {
+			t.Fatalf("the per-issue read of task a holds #%d, %v; want a's #86", number(pr), err)
+		}
+		if pr, err := w.issuePullRequestSelectedTask(ctx, "CAPTURE-1"); err != nil || number(pr) != 87 {
+			t.Fatalf("the per-issue read that names no task holds #%d, %v; want b's #87, whose step the implementer's latest row runs", number(pr), err)
+		}
+		for _, want := range []struct {
+			name   string
+			target mergeTarget
+			number int
+		}{
+			{"task a", mergeTarget{issue: "CAPTURE-1", task: a}, 86},
+			{"the zero task", mergeTarget{issue: "CAPTURE-1"}, 88},
+		} {
+			recorded, err := w.targetRecord(ctx, want.target)
+			if got := number(recorded.pullRequest()); err != nil || got != want.number {
+				t.Fatalf("the merge-state read of %s holds #%d, %v; want #%d", want.name, got, err, want.number)
+			}
+		}
+
+		w.startReadFailed(ctx, taskRead{issue: "CAPTURE-1", task: a})
+		w.mergeStateMu.Lock()
+		_, handedA := w.baseReadOf[mergeTarget{issue: "CAPTURE-1", task: a}]
+		_, handedB := w.baseReadOf[mergeTarget{issue: "CAPTURE-1", task: b}]
+		w.mergeStateMu.Unlock()
+		if !handedA || handedB {
+			t.Fatalf("the failed start read of task a handed a's target to its base's reads %t and b's %t, want a's alone", handedA, handedB)
+		}
+	})
+
+	t.Run("the read of a task whose pull request GitHub shows open reads it back as that task's", func(t *testing.T) {
+		t.Parallel()
+		pool := isolatedOutboxPool(t)
+		seedTwoTasksOnMain(t, pool)
+		if _, err := pool.Exec(context.Background(), "delete from pull_requests where issue = 'CAPTURE-1' and number = 86"); err != nil {
+			t.Fatalf("leave a's #86 unrecorded, as a lost opened leaves it: %v", err)
+		}
+		var mu sync.Mutex
+		var listed []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.EqualFold(r.URL.Path, "/repos/acme/widgets/pulls") || r.URL.Query().Get("state") != "open" {
+				http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
+				return
+			}
+			head := r.URL.Query().Get("head")
+			mu.Lock()
+			listed = append(listed, head)
+			mu.Unlock()
+			if head != "acme:legion/CAPTURE-1" {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"Dispatch: CAPTURE-1",` +
+				`"base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/CAPTURE-1","sha":"head-a","repo":{"full_name":"acme/widgets"}},` +
+				`"updated_at":"2026-11-23T01:00:00Z"}]`))
+		}))
+		t.Cleanup(server.Close)
+		w := readRuntime(pool, server.URL, quietLogger())
+
+		pr, err := w.issuePullRequest(context.Background(), "CAPTURE-1", a)
+		mu.Lock()
+		heads := append([]string(nil), listed...)
+		mu.Unlock()
+		if err != nil || number(pr) != 86 || pr.Task != "a" {
+			t.Fatalf("the read of task a, with a's #86 open on GitHub and none recorded, holds %+v, %v after listing %v; want a's #86 as its opened recorded it", pr, err, heads)
 		}
 	})
 }

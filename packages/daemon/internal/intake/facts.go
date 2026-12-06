@@ -1620,10 +1620,11 @@ type BackwardMove struct {
 	Generation uint64
 	Entry      record.StepEntry
 	// Task is the task of the issue's plan the move is of: for the owner's move, the task it names
-	// or the one task at accepting where it names none (workflow's actScope); for a phase worker's
-	// move, the task of the step its claim works, as record.ClaimTaskOf names it from the claim's
-	// work and the entry it serves (api's taskOfClaim), else the plan's one task. "" for an issue with
-	// no plan rows, which holds no task: a move of it that names one is refused (TaskOfNoPlan).
+	// or the one task at accepting where it names none (workflow's backwardScope, through
+	// actScopeWith and actScopeWithNamingNoTask); for a phase worker's move, the task of the step its
+	// claim works, as record.ClaimTaskOf names it from the claim's work and the entry it serves (api's
+	// taskOfClaim), else the plan's one task. "" for an issue with no plan rows, which holds no task:
+	// a move of it that names one is refused (TaskOfNoPlan).
 	Task string
 	// PhaseEntry is, for a phase worker's move, the entry of the requester's phases row its claim
 	// serves (supervise.Claim.ServingEntry, the entry of the task its turn is on), which the route

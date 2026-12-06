@@ -163,10 +163,13 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/standing.go", fn: "reportsBefore"}:                       {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
 	{file: "internal/workflow/standing.go", fn: "workingCopyOf"}:                       {calls: 1, tests: []string{"TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:                   {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
-	// Whether a task stands at its owner's acceptance, the running step at accepting alone, which a
-	// CI settlement wakes the owning architect for; never admitted.
-	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, tests: []string{"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker"}},
-	{file: "internal/workflow/steps.go", fn: "endOfTransition"}: {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
+	// Whether any running step of the issue stands at its owner's acceptance unheld, for a settlement
+	// of the whole issue (a run with no plan rows, a pull request on a branch no one task holds): the
+	// running steps at accepting alone, which a CI settlement wakes the owning architect for; never
+	// admitted. A settlement of one task reads that task's work at accepting (taskAtAcceptance,
+	// record.Issue.TaskWorksAt), which reads no RoleFor.
+	{file: "internal/workflow/wake.go", fn: "issueAtAcceptance"}: {calls: 1, tests: []string{"TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt", "TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker"}},
+	{file: "internal/workflow/steps.go", fn: "endOfTransition"}:  {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
 }
 
 // R2: the reader list is complete and nothing reads RoleFor that this test does not hold. The

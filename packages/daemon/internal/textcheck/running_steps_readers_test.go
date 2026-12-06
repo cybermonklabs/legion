@@ -190,19 +190,24 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/wake.go", fn: "OpenWorkers"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestAnArchitectGetsNoBackstop"}},
 	// The open steps of the task whose branch the settled pull request is on (settlementReach,
-	// ownSteps), every step of the issue where no one task holds the branch.
+	// ownSteps).
 	{file: "internal/workflow/wake.go", fn: "settlementWakeRoles"}: {calls: 1, tests: []string{
-		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
+		"TestASettlementOfOneTasksPullRequestWakesThatTaskAlone", "TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout"}},
+	// Every open step of the issue, for a settlement of the whole issue: of a run with no plan rows,
+	// or of a pull request on a branch no one task holds (settlementReach's zero task).
+	{file: "internal/workflow/wake.go", fn: "settlementWakeRolesOfIssue"}: {calls: 1, tests: []string{
+		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker"}},
 	// The open steps of the task whose branch the settled pull request is on (settlementReach,
 	// ownSteps), each woken by the claim its own phases row names.
 	{file: "internal/workflow/wake.go", fn: "Engine.wakeOnSettlement"}: {calls: 1, tests: []string{
 		"TestAWakeStartsTheWorkerOfTheRolesStep", "TestASettlementTellsNoRecipientWhoseClaimItWoke"}},
-	// The owner's acceptance the settled pull request's task stands at, by the one rule of a task's
-	// work at a phase (TaskWorksAt), which a CI settlement wakes its owner for; any task's that no hold
-	// holds, where no one task holds the pull request's branch.
-	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, tests: []string{
-		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt",
-		"TestASettlementOfOneTasksPullRequestWakesThatTaskAlone", "TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout"}},
+	// The running steps at the owner's acceptance, for a settlement of the whole issue: any of them
+	// that no hold holds (record.Issue.HoldsStep), whichever task it is of, wakes the owning
+	// architect; a hold from another phase holds none of them. A settlement of one task reads that
+	// task's work at accepting instead (taskAtAcceptance, record.Issue.TaskWorksAt).
+	{file: "internal/workflow/wake.go", fn: "issueAtAcceptance"}: {calls: 1, tests: []string{
+		"TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt", "TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker",
+		"TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout"}},
 }
 
 // goneRunningReaders is the names of a reader of one role for an issue, by the package that would
