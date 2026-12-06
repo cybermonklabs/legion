@@ -4466,7 +4466,13 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		for _, other := range standing.roles {
 			// No claim row, so the claim has never run: there is no session to bring back and no
 			// task this start could carry. Owners were excluded from this list above.
-			if runs[other.token].Claim == nil {
+			run := runs[other.token]
+			if run.Claim == nil {
+				continue
+			}
+			generation := member.GenerationOf("start", other.role)
+			// A claim already running or queued in this tree needs no second generic start.
+			if !workflow.StartFor(run, root, generation, member.Phase) {
 				continue
 			}
 			// The row names the claim beside its role by the one rule (record.SuperviseClaimNamed):
@@ -4476,7 +4482,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				return err
 			}
 			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: named,
-				Generation: member.GenerationOf("start", other.role), Phase: member.Phase}, now); err != nil {
+				Generation: generation, Phase: member.Phase}, now); err != nil {
 				return err
 			}
 		}
