@@ -701,7 +701,7 @@ export class AgentStreamPublisher {
    * away. The `{tokens: 0, contextWindow, percent: null}` answer reports a window and no figure,
    * so it leaves the slot as it is, neither replacing nor clearing it.
    *
-   * In Oh My Pi 18.18.6-sami.20261204-164134 (`.omp-pin`), `ExtensionRunner` returns undefined
+   * In Oh My Pi 18.18.6-sami.20261205-220237 (`.omp-pin`), `ExtensionRunner` returns undefined
    * before it binds the host's context actions. After binding, `SessionStats.getContextUsage`
    * returns a window of zero when the model has no usable window or there is no model.
    * The `percent: null` guard stays for an older pinned build,

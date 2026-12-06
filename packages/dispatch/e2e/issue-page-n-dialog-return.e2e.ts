@@ -1,4 +1,5 @@
-/** The row seeds an issue and its comment threads through the API and reads
+/** @stack real
+ *  The row seeds an issue and its comment threads through the API and reads
  *  `/issues/<key>/conversation` with the new issue page on: the server decides the threads and the
  *  rows of the tree drawn from its answer, on which the row drives a thread row's Copy reference
  *  and the command palette. */

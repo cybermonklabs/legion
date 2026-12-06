@@ -693,22 +693,21 @@ type Admission struct {
 	// it and when (P0BoundView, P0BoundStateTx). Every body the daemon's state route serves at
 	// p0BoundContract carries it; a body served a caller below that contract leaves it out.
 	P0Bound *P0BoundView `json:"p0Bound,omitempty"`
-	// Active is every issue holding an admission slot, a child as much as a root: the cap counts
-	// the issues the daemon has started rather than the trees (dispatch://INFRA-980), and an
-	// issue holds one of the cap's slots while it stands in a phase that keeps one, from the moment
-	// the daemon starts it until it is done or Dispatch takes it out of the workflow — accepting,
-	// retro and merging hold none, and a step after accepting whose phase keeps one waits for one
-	// again — except while it waits on another issue (record.KeepsSlot, blockers.waitsOf). So one tree with three started children holds
-	// three of these, and an issue at work, one held and one waiting on a person are each here,
-	// while one in accepting, retro or merging — a merger at work in merging, and one in merging
-	// whose start a closed design gate holds (the outbox's mergerWaitsForTheDesignGate) — and one
-	// whose phase has left the workflow, done or a status Dispatch took it out of the workflow with,
-	// are in neither list.
-	// An issue the daemon has started that waits on another issue in a phase that keeps a slot is
-	// missing from here too, other than the three roots that keep their slot through such a wait
-	// (blockers.waitsOf): it holds no slot while it waits (record.Issue.ReleasedForWaitAt,
-	// admit.releaseSlotsForWaits) and stands in `waiting` and in `blocked`, which is how a reader
-	// tells it from an issue a person parked, which stands in none of the three.
+	// Active is every issue holding an admission slot, a child as much as a root. The cap counts
+	// the issues the daemon has started rather than the trees (dispatch://INFRA-980), so one tree
+	// with three slot holders has three entries here. A slot holder can be at work, held or
+	// waiting on a person. In accepting, retro and merging an issue keeps a slot only with a live
+	// approval binding (record.SlotRule.KeepsSlotAt). An issue at work in those phases without
+	// that binding is in neither `active` nor `waiting`. Neither is an issue in verifying, whose
+	// merge out of merging ended its binding and which keeps no slot, nor one that is done or out
+	// of the workflow.
+	// A step after accepting that requires a slot waits for one if the issue does not already hold
+	// one.
+	// An issue released to wait on another issue holds no slot while it waits
+	// (record.Issue.ReleasedForWaitAt, admit.releaseSlotsForWaits). It stands in `waiting` and
+	// `blocked`, unlike a parked issue, which stands in none of the three lists. Not every wait
+	// releases a slot. In particular, under the daemon's rule a wait in accepting, retro or
+	// merging gives no slot back (blockers.waitsOf).
 	Active []string `json:"active"`
 	// Waiting is the admission line, in the line's own order: by priority first (the priority
 	// Dispatch resolves for each issue, or with an older Dispatch release its own priority else
@@ -1057,12 +1056,13 @@ type Issue struct {
 	// TreeMovedAt is when the daemon last saw anything of this issue's tree move and QuietHours
 	// is how long that tree has been still at this read, in hours (contract 111). The two are one
 	// measure read at one instant (record.TreeQuiet, through projection's quietTrees), so every
-	// issue of one tree carries the same pair: an issue in accepting, retro or merging, which holds no slot, and
-	// a done child recorded under a live tree each answer their tree's quiet time, because what
-	// has stopped is the tree and not the issue a reader happens to hold. Both are absent
-	// together for an issue whose tree is not live — one whose tree has left the workflow, and
-	// one the workflow does not record — since there is no tree of the deployment's to measure,
-	// and both are absent from the body the route serves a caller below quietTimeContract
+	// issue of one tree carries the same pair, including an issue in accepting, retro or merging
+	// with no slot bound by the effective review approval of its head, and a done child recorded
+	// under a live tree. What has stopped is the tree, not the issue a reader happens to hold.
+	// Both are absent together for an issue whose tree is not live — one whose tree has left
+	// the workflow, and one the workflow does not record — since there is no tree of the
+	// deployment's to measure, and both are absent from the body the route serves a caller
+	// below quietTimeContract
 	// (shaping.go's stateFor, withoutQuietTime). A tree the record shows no movement for at
 	// all is measured from the zero time, as the measure defines it, and a Go duration saturates
 	// there, so such a tree reads as quiet for 2562047.788 hours — the largest span a duration

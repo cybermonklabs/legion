@@ -1,3 +1,6 @@
+/** @stack real each send is a write the server delivers through the fake listener, and the
+ *  outcomes it draws are the server's own deliveries, its broadcast's exclusions and its
+ *  recorder's queued envelope, which only a live server makes */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { BroadcastCreated, Comment, Message, MessageRead } from "../web/src/api/types";

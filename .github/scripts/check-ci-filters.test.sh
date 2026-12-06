@@ -232,7 +232,7 @@ ask() {
 # ci-ok-merge-group's, the verdict that needs no job, exempt too, with ci-ok's checkout and its
 # reconcile step's env written out again where ci.yaml writes an alias of each (the loader reads
 # both as the same).
-# Every job of the fixture is thus in exactly one of ci-ok's three classes.
+# Every job of the fixture is thus in exactly one of ci-ok's four classes.
 # The site filter gates no job and is kept by hand too (.github/ci-gates/site.py): site.yaml,
 # which PUSH_WORKFLOWS pairs with it, runs on a push whose paths are that filter. The root
 # package.json has the one workspace packages/widget, which WORKSPACES names, since rule 13 holds
