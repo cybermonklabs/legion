@@ -1,4 +1,5 @@
-/** Each row writes from the box at the foot and then reads its own write: the comment, reply or
+/** @stack real
+ *  Each row writes from the box at the foot and then reads its own write: the comment, reply or
  *  read mark Dispatch stored, and the row the outline draws from the server's reads. */
 import type { Locator, Page } from "@playwright/test";
 

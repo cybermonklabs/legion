@@ -299,6 +299,17 @@ the session handled that Dispatch message (`handledMessages` in
 turn, is not read back, and the page shows the person's line and the session's reply from
 Dispatch's store instead.
 
+## Stop a turn from Dispatch
+
+Select **Stop** in the live view to end the running turn without closing Oh My Pi or changing
+sessions. The request names that turn, so a late request cannot stop the next one. Dispatch
+confirms the stop when the turn ends. A build that does not let the plugin abort a turn reports
+that Stop is unavailable.
+
+Stop does not remove queued messages. A queued Send starts a new turn when the stopped turn
+ends. A queued follow-up waits for the next turn. You can also send a new message to the same
+session after a stop.
+
 ## The live view after a restart
 
 The live view's replay is the session's answer from a ring of its newest messages held in the
@@ -450,6 +461,26 @@ one side turn over the conversation, which answers WAITING or PROCEEDING. Only a
 word is WAITING steers the agent to open a question in Dispatch. The parse is strict because a
 false WAITING has the agent page a person for nothing, while a false PROCEEDING is only silence.
 A Legion-driven session, a `task` subagent and a run with no UI context are never checked.
+
+The self-check is on by default.
+Either switch turns it off:
+
+- Set `ENVOY_ASK_NUDGE=off` in the session's environment.
+- Set `"askNudge": { "enabled": false }` in the session's own `envoy.json`.
+  A checkout's `.envoy/envoy.json` cannot set this switch.
+
+Either form turns the check off, even if the other setting enables it.
+Disabled sessions make no open-asks query for this check, start no hidden side turn, and send no reminder.
+Dispatch, Envoy and AskGate keep their own settings.
+The plugin reads both settings once at startup.
+A change takes effect after Oh My Pi restarts.
+An unset, empty or `on` environment value and a missing file or section leave the check on.
+The environment value is trimmed.
+An unknown value produces a startup warning naming the variable, value and accepted values.
+An invalid file setting produces a startup warning naming the file and `askNudge.enabled`.
+Each warning says the check stays on only when neither form disables it.
+Otherwise, it says which form turns the check off.
+A checkout's `askNudge` section is ignored with a startup notice naming the section and file.
 
 ## Development install
 

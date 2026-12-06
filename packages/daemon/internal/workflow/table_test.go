@@ -13,15 +13,17 @@ import (
 var allWorkflowTriggers = []TriggerKind{
 	TriggerGateOpened, TriggerPlannerCompleted, TriggerImplementationReady, TriggerTesterPassed,
 	TriggerTesterFailed, TriggerReviewApproved, TriggerReviewRejected, TriggerStepPassed, TriggerStepFailed,
-	TriggerRetroCompleted, TriggerPullRequestMerged, TriggerSignOff, TriggerBackward,
+	TriggerRetroCompleted, TriggerPullRequestMerged, TriggerChecksPassed, TriggerSignOff, TriggerBackward,
 }
 
 // testLines are the lines the table tests hold TableOf to: today's, which an issue with no plan
-// rows walks, and seven that a plan of this release walks (plan.Line): a task of an implementer
+// rows walks, and eight that a plan of this release walks (plan.Line): a task of an implementer
 // and a reviewer, one of a planner, an implementer and the owner's acceptance, one of an
 // implementer alone, three in another order than today's: a review before the test, the owner's
-// acceptance before the review, and a planner after the implementer, and one of an implementer
-// and a role of the deployment, which runs as step.
+// acceptance before the review, and a planner after the implementer, one of an implementer and a
+// role of the deployment, which runs as step, and one of an implementer and a reviewer that
+// another task needs, which does not merge: it ends at its review, with no retro, no merge and no
+// verifying.
 var testLines = [][]phase.Phase{
 	phase.Order,
 	{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging},
@@ -31,11 +33,13 @@ var testLines = [][]phase.Phase{
 	{phase.Implementing, phase.Accepting, phase.Reviewing, phase.Retro, phase.Merging},
 	{phase.Implementing, phase.Planning, phase.Retro, phase.Merging},
 	{phase.Implementing, phase.Step, phase.Retro, phase.Merging},
+	{phase.Implementing, phase.Reviewing},
 }
 
 // todaysTable is the table the workflow walked before an issue's plan picked its line, written
-// out row by row as it stood: the control that TableOf(phase.Order) changes nothing for an issue
-// with no plan rows.
+// out row by row as it stood, with the merge's two rows and verifying's close in place of the one
+// merge row: the control that TableOf(phase.Order) changes nothing else for an issue with no plan
+// rows.
 func todaysTable() []Row {
 	rows := []Row{
 		{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: phase.Planning, Effects: []EffectKind{EffectStart, EffectNotice}},
@@ -47,7 +51,9 @@ func todaysTable() []Row {
 		{From: phase.Accepting, Trigger: TriggerSignOff, Guard: allow, To: phase.Retro, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Reviewing, Trigger: TriggerReviewRejected, Guard: allow, To: phase.Implementing, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Retro, Trigger: TriggerRetroCompleted, Guard: allow, To: phase.Merging, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: allow, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
+		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return !s.CloseWaits }, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
+		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return s.CloseWaits }, To: phase.Verifying, Effects: []EffectKind{EffectNotice}},
+		{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
 	}
 	for _, text := range phase.BackwardPairs() {
 		from, to, _ := phase.ParsePair(text)
@@ -66,7 +72,7 @@ func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	if len(got) != len(want) {
 		t.Fatalf("the table of a walk with no plan rows has %d rows, want today's %d", len(got), len(want))
 	}
-	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true}, {GateOpen: true}, {HasOpenOrMergedPR: true, GateOpen: true}}
+	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true}, {GateOpen: true}, {HasOpenOrMergedPR: true, GateOpen: true}, {CloseWaits: true}, {HasOpenOrMergedPR: true, CloseWaits: true}}
 	for i := range want {
 		g, w := got[i], want[i]
 		if g.From != w.From || g.Trigger != w.Trigger || g.To != w.To || !slices.Equal(g.Effects, w.Effects) {
@@ -83,10 +89,52 @@ func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	}
 }
 
+// The merge has one row for each answer of its guard, on every line that merges: into done where
+// the close waits for nothing, and into verifying where it waits. Verifying's own row closes the
+// issue once the checks of its goal pass, and nothing else moves an issue out of verifying. A line
+// with no merge holds none of those three rows (TableOf), so of it the test holds only the last
+// rule: no other row moves an issue out of verifying.
+func TestTheTableHasOneRowForEachGuardOfTheMerge(t *testing.T) {
+	t.Parallel()
+	for _, line := range testLines {
+		table := TableOf(line)
+		chosen := func(from phase.Phase, trigger TriggerKind, snapshot Snapshot) (phase.Phase, int) {
+			var to phase.Phase
+			rows := 0
+			for _, row := range table {
+				if row.From != from || row.Trigger != trigger {
+					continue
+				}
+				rows++
+				if to == "" && row.Guard(snapshot) {
+					to = row.To
+				}
+			}
+			return to, rows
+		}
+		if slices.Contains(line, phase.Merging) {
+			if to, rows := chosen(phase.Merging, TriggerPullRequestMerged, Snapshot{Phase: phase.Merging}); to != phase.Done || rows != 2 {
+				t.Fatalf("line %v: a merge whose close waits for nothing moves to %q over %d merge rows, want done over two", line, to, rows)
+			}
+			if to, _ := chosen(phase.Merging, TriggerPullRequestMerged, Snapshot{Phase: phase.Merging, CloseWaits: true}); to != phase.Verifying {
+				t.Fatalf("line %v: a merge whose close waits moves to %q, want verifying", line, to)
+			}
+			if to, rows := chosen(phase.Verifying, TriggerChecksPassed, Snapshot{Phase: phase.Verifying}); to != phase.Done || rows != 1 {
+				t.Fatalf("line %v: the checks' pass moves verifying to %q over %d rows, want done over one", line, to, rows)
+			}
+		}
+		for _, row := range table {
+			if row.From == phase.Verifying && row.Trigger != TriggerChecksPassed {
+				t.Fatalf("line %v: verifying moves on %s to %s, want only the checks' pass out of it", line, row.Trigger, row.To)
+			}
+		}
+	}
+}
+
 // The table of a line that ends at its last step, the line of a task another task needs
 // (plan.Line of a task that does not merge), moves that step's pass to done and holds no row out
-// of a retro or a merging it does not walk. A line
-// that merges keeps its retro's move into merging and its merge's move to done.
+// of a retro, a merging or a verifying it does not walk. A line that merges keeps its retro's move
+// into merging and its merge's two moves, to done and to verifying.
 //
 // The fault it catches is a task that does not merge and stands at its last step for ever, or a
 // table built past the end of its line (its control: TableOf moving the last step on to the next
@@ -103,7 +151,7 @@ func TestTheLastStepOfALineThatDoesNotMergeMovesToDone(t *testing.T) {
 		last := len(tc.line)
 		var done []Row
 		for _, row := range TableOf(tc.line) {
-			if row.From == phase.Retro || row.From == phase.Merging {
+			if row.From == phase.Retro || row.From == phase.Merging || row.From == phase.Verifying {
 				t.Fatalf("the table of %v holds the row %s/%s -> %s, out of a phase the line does not walk", tc.line, row.From, row.Trigger, row.To)
 			}
 			if row.To == phase.Done {
@@ -121,8 +169,8 @@ func TestTheLastStepOfALineThatDoesNotMergeMovesToDone(t *testing.T) {
 			into = append(into, row.To)
 		}
 	}
-	if !slices.Equal(into, []phase.Phase{phase.Merging, phase.Done}) {
-		t.Fatalf("the retro's and the merge's rows of a line that merges move into %v, want merging then done", into)
+	if !slices.Equal(into, []phase.Phase{phase.Merging, phase.Done, phase.Verifying}) {
+		t.Fatalf("the retro's and the merge's rows of a line that merges move into %v, want merging, then done and verifying", into)
 	}
 }
 
@@ -341,6 +389,13 @@ func validateTable(line []phase.Phase, rows []Row) error {
 			return fmt.Errorf("%s/backward -> %s is not a declared backward edge", row.From, row.To)
 		}
 	}
+	for _, merge := range []phase.Phase{phase.Done, phase.Verifying} {
+		if slices.Contains(line, phase.Merging) && !slices.ContainsFunc(rows, func(row Row) bool {
+			return row.From == phase.Merging && row.Trigger == TriggerPullRequestMerged && row.To == merge
+		}) {
+			return fmt.Errorf("merging/%s -> %s is missing a transition row", TriggerPullRequestMerged, merge)
+		}
+	}
 	return nil
 }
 
@@ -377,6 +432,8 @@ func workflowTransitionRequired(line []phase.Phase, from phase.Phase, trigger Tr
 		return in(phase.Retro)
 	case TriggerPullRequestMerged:
 		return in(phase.Merging)
+	case TriggerChecksPassed:
+		return from == phase.Verifying && slices.Contains(line, phase.Merging)
 	case TriggerSignOff:
 		return in(phase.Accepting)
 	case TriggerBackward:
@@ -387,17 +444,18 @@ func workflowTransitionRequired(line []phase.Phase, from phase.Phase, trigger Tr
 }
 
 // wantTarget is the phase line sends from to on trigger, ok false for a move back, which
-// requiredBackwardTargets holds: the first phase of the line out of admitted, the next phase of the
-// line on a step's own trigger, implementing on a return, and done on the merge.
+// requiredBackwardTargets holds, and for the merge, whose two rows validateTable holds: the first
+// phase of the line out of admitted, the next phase of the line on a step's own trigger,
+// implementing on a return, and done on the checks' pass out of verifying.
 func wantTarget(line []phase.Phase, from phase.Phase, trigger TriggerKind) (phase.Phase, bool) {
 	switch trigger {
 	case TriggerGateOpened:
 		return line[0], true
 	case TriggerTesterFailed, TriggerReviewRejected, TriggerStepFailed:
 		return phase.Implementing, true
-	case TriggerPullRequestMerged:
+	case TriggerChecksPassed:
 		return phase.Done, true
-	case TriggerBackward:
+	case TriggerBackward, TriggerPullRequestMerged:
 		return "", false
 	}
 	at := slices.Index(line, from)
@@ -447,6 +505,7 @@ var awaitingChildrenIgnores = map[TriggerKind]string{
 	TriggerStepFailed:          "the completion of a step of a role the deployment defines, of a phase the wait stopped, is refused, HANDOFF_NOT_CURRENT_PHASE",
 	TriggerRetroCompleted:      "no retro runs before the parent is accepted, after its children",
 	TriggerPullRequestMerged:   "a merge during the wait is recorded on the pull request and read at the return",
+	TriggerChecksPassed:        "the checks' pass closes only an issue in verifying (judgeClose), and a parent in awaiting_children never stands there",
 	TriggerSignOff:             "sign_off on a parent in awaiting_children is refused, WAITING_ON_CHILDREN",
 	TriggerBackward:            "request_backward_move on a parent in awaiting_children is refused, WAITING_ON_CHILDREN",
 }

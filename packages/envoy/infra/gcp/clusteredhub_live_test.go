@@ -277,26 +277,6 @@ func (r *clusteredHubRender) container(t *testing.T, name string) map[string]any
 	return podContainer(t, dig(t, r.one(t, "StatefulSet", r.release), "spec", "template").(map[string]any), name)
 }
 
-// dig is the value at path in v, each step a key of an object or an index of an array, failing
-// the test when a step is missing.
-func dig(t *testing.T, v any, path ...any) any {
-	t.Helper()
-	for i, step := range path {
-		switch key := step.(type) {
-		case string:
-			object, ok := v.(map[string]any)
-			require.True(t, ok, "%v is an object", path[:i])
-			v, ok = object[key]
-			require.True(t, ok, "%v is set", path[:i+1])
-		case int:
-			array, ok := v.([]any)
-			require.True(t, ok && key < len(array), "%v has an item %d", path[:i], key)
-			v = array[key]
-		}
-	}
-	return v
-}
-
 // stringMap is v, a YAML object of strings, as a map of strings.
 func stringMap(t *testing.T, v any) map[string]string {
 	t.Helper()
@@ -996,13 +976,6 @@ func writeAtomically(t *testing.T, path, text string) {
 	tmp := path + ".new"
 	require.NoError(t, os.WriteFile(tmp, []byte(text), 0o600))
 	require.NoError(t, os.Rename(tmp, path))
-}
-
-// promSeries is one series of an exporter's scrape.
-type promSeries struct {
-	name   string
-	labels map[string]string
-	value  float64
 }
 
 var promLabel = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"`)

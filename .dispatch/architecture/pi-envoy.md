@@ -57,3 +57,11 @@ AskGate's rules check (`extensions/askgate/rules-check.ts`) reads the new asks o
 The ask gate's rules (`extensions/askgate/rules.md`) name the citations an ask may rest on, and one of them is a decision Dispatch already holds. That sentence is written as "a decision already recorded" rather than in the words Dispatch's related-item check once printed over an earlier answered ask: the check makes no such claim since dispatch://INFRA-2337, whose own check `k-claim-gone` greps the tree for those words at review time. No check of CI greps for them.
 
 The Dispatch requests the plugin makes name it in their `User-Agent` as `pi-envoy/<version>`, from its own `package.json` (`PI_ENVOY_USER_AGENT`, `extensions/envoy.ts`), and the `dispatch` command it puts on `PATH` names itself `dispatch/<version> (@sjawhar/pi-envoy)`. They still call `/api/v1`, which Dispatch deprecates from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`.
+
+The live stream in `extensions/envoy.ts` gives each running main-session turn its own id. It
+keeps the id through retries and scheduled continuations. It clears the id when the turn ends
+or the host becomes idle to wait for background work. The NATS control subscription accepts
+an interrupt only for its own session and current turn. It calls the host's `abort()` once for
+that turn and holds up to 16 replies for up to five seconds each. The plugin answers `stopped`
+when the turn settles, with no withdrawn messages, because Oh My Pi still owns its queue.
+A relay socket carries neither the control subscription nor live turn frames.

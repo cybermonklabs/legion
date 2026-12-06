@@ -25,7 +25,7 @@ export interface MessageBoxHelpProps {
 
 /**
  * The question mark under the message box. Its panel explains what the session
- * does with typed input and what Dispatch keeps of the conversation.
+ * does with typed input, when Stop appears, and what Dispatch keeps of the conversation.
  *
  * The host owns `open`, as the context ring's is owned, so one panel of the row stands open at a
  * time. Escape closes the panel wherever the focus is and puts it back on the question mark, and
@@ -86,6 +86,14 @@ export function MessageBoxHelp({
             <li>
               Live from the session: its turns are relayed while this page is open and are not
               stored. Messages sent to it through Dispatch, and its Dispatch replies, are kept.
+            </li>
+            <li>
+              Stop ends the running turn without closing the session. It appears only when the
+              session reports a turn it can stop. You can still send messages while Stop waits.
+            </li>
+            <li>
+              Not run means a stop removed a queued message before it ran. Send again sends a new
+              message in the mode selected under the message box.
             </li>
           </ul>
         </div>

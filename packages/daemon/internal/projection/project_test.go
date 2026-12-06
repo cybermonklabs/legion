@@ -846,8 +846,9 @@ func TestProjectJudgesAdmissionOverThisProjectsRecordsAlone(t *testing.T) {
 
 // Every root answers the deployment's gated steps as its own rows stand, a step it holds no row
 // for included, and a child answers none: the gate is the root's, and its tree's work is held at
-// its steps. A row of a step the deployment no longer gates is kept in the record and is in no
-// entry, while the spec row still fills `designGate` beside the list.
+// its steps. A row of a step the deployment no longer gates — here the spec's, under a deployment
+// that gates the criteria alone — is kept in the record and is in no entry, while that spec row
+// still fills `designGate` beside the list.
 func TestProjectAnswersEveryRootsGatedStepsAndNoChildsOwn(t *testing.T) {
 	approved := 3
 	store := projectionStore{
@@ -859,7 +860,6 @@ func TestProjectAnswersEveryRootsGatedStepsAndNoChildsOwn(t *testing.T) {
 		},
 		gates: map[string]map[record.DesignStep]record.DesignGate{
 			"LEGION-208": {
-				record.DesignStepDecisions: {Issue: "LEGION-208", Step: record.DesignStepDecisions, ArtifactID: "decisions-doc", LatestVersion: 1},
 				record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "spec-doc",
 					LatestVersion: 3, ApprovedVersion: &approved},
 			},
@@ -867,16 +867,13 @@ func TestProjectAnswersEveryRootsGatedStepsAndNoChildsOwn(t *testing.T) {
 	}
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION",
-		Steps: []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, Now: projectedAt})
+		Steps: []record.DesignStep{record.DesignStepCriteria}, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
-	want := []api.GatedStepView{
-		{Step: record.DesignStepCriteria, Status: api.GatedStepUnregistered},
-		{Step: record.DesignStepSpec, ArtifactID: "spec-doc", CurrentVersion: 3, ApprovedVersion: &approved, Status: api.GatedStepApproved},
-	}
+	want := []api.GatedStepView{{Step: record.DesignStepCriteria, Status: api.GatedStepUnregistered}}
 	if root := got.Issues["LEGION-208"]; !reflect.DeepEqual(root.GatedSteps, want) {
-		t.Errorf("the root's gatedSteps = %+v, want %+v: the two steps the deployment gates, and not its decisions row", root.GatedSteps, want)
+		t.Errorf("the root's gatedSteps = %+v, want %+v: the one step the deployment gates, and not its spec row", root.GatedSteps, want)
 	} else if root.DesignGate == nil || root.DesignGate.ArtifactID != "spec-doc" || root.DesignGate.CurrentVersion != 3 {
 		t.Errorf("the root's designGate = %+v, want the spec row beside the list", root.DesignGate)
 	}
@@ -1142,10 +1139,9 @@ func TestProjectShowsATasksCountsAndAnIssueWithNoPlanRowsItsImplementersRow(t *t
 // Every issue of a live tree is served that tree's quiet time (contract 111): `treeMovedAt`, the
 // newest movement the daemon has seen anywhere in the tree, and `quietHours`, how long the tree
 // has been still at the instant the state is measured at. The pair is the tree's, so the root
-// and a child of it in retro carry the same two values, though that child holds no admission
-// slot, since retro keeps none, and the root holds one: what has stopped is the tree, and an
-// issue in retro is measured like every other member of it. The child's own record is the newest
-// movement here, which is what makes the two values the tree's rather than each issue's.
+// and its child in retro carry the same two values. The child has no live binding and holds
+// no slot, but the root does. The child's record has the newest movement, so both issues
+// report that movement rather than the newest movement of each issue.
 //
 // An issue whose tree has left the workflow carries neither key: it is the root of no live tree,
 // there is nothing of the deployment's left waiting on it, and a quiet time for it would be the

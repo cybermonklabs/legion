@@ -19,16 +19,18 @@ const (
 	ScopeChildren Scope = "children"
 )
 
-// The bars of metric 2: Legion's six roles, each holding the phases that role works, a bar for
-// each role the deployment defines that worked a step of an issue, holding that role's spans of
-// `step` (barsOf), and the bar for the phases no role works. "A seventh bar, 'no role', holds the
-// phases no role works: `awaiting_person` and `held`", and the spec's "Phase boundaries before
+// The bars of metric 2: Legion's six roles, each holding the phases that role works, a bar for each
+// role the deployment defines that worked a step of an issue, holding that role's spans of `step`
+// (barsOf), and the bar for the phases no role works. "A seventh bar, 'no role', holds the phases
+// no role works: `awaiting_person` and `held`", and the spec's "Phase boundaries before
 // observations" holds it to those two alone — a handoff starts the next phase, so no hour falls
 // between two phases for it to hold. `awaiting_children`, which dispatch://INFRA-3320 added after
 // that spec, is a third phase no role works (RoleFor in packages/daemon/internal/phase gives it
-// none), a parent waiting on its open children, so it is on that bar too. Time in the queue is on
-// no bar, and neither is an hour the work time leaves out, so the bars of an issue add up to its
-// work time (barPartsOf).
+// none), a parent waiting on its open children, so it is on that bar too, and `verifying` is a
+// fourth: a merged issue whose close waits for the checks of its Verification document, which no
+// role works and which, unlike `done`, is still in the workflow and so inside the work time. Time
+// in the queue is on no bar, and neither is an hour the work time leaves out, so the bars of an
+// issue add up to its work time (barPartsOf).
 const barNoRole = "no_role"
 
 // mergerPhases are the two phases of the merger's bar, "merging and awaiting merge", and the two a
@@ -70,7 +72,7 @@ var bars = []bar{
 	{Role: "tester", Phases: []string{legion.PhaseTesting}},
 	{Role: "reviewer", Phases: []string{legion.PhaseReviewing}},
 	{Role: "merger", Phases: mergerPhases},
-	{Role: barNoRole, Phases: []string{legion.PhaseAwaitingPerson, legion.PhaseAwaitingChildren, legion.PhaseHeld}},
+	{Role: barNoRole, Phases: []string{legion.PhaseAwaitingPerson, legion.PhaseAwaitingChildren, legion.PhaseVerifying, legion.PhaseHeld}},
 }
 
 // barsOf is the bars of metric 2 where roles are the roles the deployment defines that worked a

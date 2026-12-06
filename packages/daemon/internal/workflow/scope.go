@@ -114,12 +114,8 @@ func scopeOfRow(issue record.Issue, stored *record.StoredPlan, row record.PlanTa
 
 // scopeStanding is where the copy of issue read for row's task, of stored, stands, w being that
 // task's walk: record.StandingOfTask on the line the task walks (Walk.Line), the one rule of where
-// a task stands, which starts from the task's own phase and hold (taskStanding) and keeps the
-// issue's own standing over it in three cases: a running task whose issue stands at that task's
-// phase, held by the release before or waiting in awaiting_children on that task's start; a root
-// waiting on a person over the admitted of a task at no act; and a task waiting at no act while no
-// other task of the plan has started. The completion route reads a task of a plan of several by
-// the same rule (api's handoffPosition).
+// a task stands, which the completion route also reads for a task of a plan of several (api's
+// handoffPosition).
 func scopeStanding(issue record.Issue, stored *record.StoredPlan, row record.PlanTask, w Walk) (phase.Phase, *record.Hold) {
 	return record.StandingOfTask(issue, stored, row, w.Line)
 }
@@ -804,12 +800,14 @@ func tasksStandingOn(s TaskScope, stored *record.StoredPlan) (phase.Phase, *reco
 }
 
 // derivedStanding is where an issue standing as issue stands for its tasks, the walk of each
-// (issuePhaseOfTasks), with three readings of the issue's own standing kept over it: a root that
-// waits on a person before its first step stands in awaiting_person over admitted; a parent that
-// waits on its open Dispatch children stands in awaiting_children, whatever phase its other tasks
-// stand at, where a running task stands at the start the wait holds of it (startHeldAt,
-// awaitChildren): its own start (Walk.HeldStart) where the tasks hold starts of their own, which a
-// parent of several tasks writes (waitsByTask), and otherwise the issue's
+// (issuePhaseOfTasks), with four readings of the issue's own standing kept over it: a root that
+// waits on a person before its first step stands in awaiting_person over admitted; a merged issue
+// whose close waits stands in verifying over the done of its tasks, the task that merges done at
+// its merge (enterVerifying), since issuePhaseOfTasks reads no wait after the last task's end; a
+// parent that waits on its open Dispatch children stands in awaiting_children, whatever phase its
+// other tasks stand at, where a running task stands at the start the wait holds of it
+// (startHeldAt, awaitChildren): its own start (Walk.HeldStart) where the tasks hold starts of
+// their own, which a parent of several tasks writes (waitsByTask), and otherwise the issue's
 // (record.ChildrenWait.Start, runsAt), which a plan of one task keeps alone; and, where keepsHold
 // says issue's hold is one the release before wrote on the issue alone beside its running task
 // (heldBefore, heldBeforeOver), that hold stands where the tasks derive none and put the issue in
@@ -826,6 +824,8 @@ func derivedStanding(issue record.Issue, tasks []Walk, keepsHold bool) (phase.Ph
 	at, hold := issuePhaseOfTasks(tasks)
 	switch {
 	case at == phase.Admitted && issue.Phase == phase.AwaitingPerson:
+		return issue.Phase, nil
+	case at == phase.Done && issue.Phase == phase.Verifying:
 		return issue.Phase, nil
 	case startHeldAt(tasks):
 		return phase.AwaitingChildren, nil
