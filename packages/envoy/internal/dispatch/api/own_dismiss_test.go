@@ -754,12 +754,12 @@ func requireOwnAgentReplyReadMarks(t *testing.T, f *ownDismissFixture) {
 	}
 	response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice")
 	requireOwnWriteStatus(t, response, http.StatusOK)
-	window := decodeBody[[]messageRead](t, response)
+	window := decodeBody[[]agentConversationRead](t, response)
 	for _, check := range []struct {
 		root   string
 		unread bool
 	}{{root.ID, false}, {otherRoot.ID, true}} {
-		index := slices.IndexFunc(window, func(row messageRead) bool { return row.Message.ID == check.root })
+		index := slices.IndexFunc(window, func(row agentConversationRead) bool { return row.Message.ID == check.root })
 		if index < 0 || window[index].Unread != check.unread {
 			t.Errorf("Agents page does not show thread %s with unread=%t", check.root, check.unread)
 		}
