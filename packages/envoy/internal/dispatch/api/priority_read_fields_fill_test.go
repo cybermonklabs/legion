@@ -34,17 +34,7 @@ func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 	corpus := seedPrioritiesReadCorpus(t)
 	corpus.census.hold(t)
 	ctx := context.Background()
-	largest := readCorpusLargestProjects(t, corpus.database, 1)
-	type read struct {
-		target  string
-		summary bool
-	}
-	reads := []read{}
-	for _, form := range prioritiesReadForms {
-		for _, projects := range [][]string{{}, largest} {
-			reads = append(reads, read{form.target(projects), form.summary})
-		}
-	}
+	reads := fieldsFillReads(t, corpus.database)
 
 	filled := newFieldsFillReader(t, corpus.database)
 	requirePriorityMembersRead(t, filled.server, true, true, "the filled corpus")
@@ -59,10 +49,7 @@ func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 		where hashtext(issue_key) % 2 = 0`); err != nil {
 		t.Fatalf("write half the rows' fields null: %v", err)
 	}
-	if _, err := corpus.database.Pool.Exec(ctx, `
-		update priority_members_fields_fill set cursor = '', done = false, completed_at = null, migration_xid = '0'::xid8`); err != nil {
-		t.Fatalf("set the fill's record back to its start: %v", err)
-	}
+	resetFieldsFill(t, corpus.database)
 	nulled := fieldsDiffering(t, corpus.database)
 	t.Logf("%d rows of priority_members hold fields that are not their issue's before the fill", nulled)
 	if nulled == 0 {
@@ -141,17 +128,7 @@ func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFi
 	corpus := seedPrioritiesReadCorpus(t)
 	corpus.census.hold(t)
 	ctx := context.Background()
-	largest := readCorpusLargestProjects(t, corpus.database, 1)
-	type read struct {
-		target  string
-		summary bool
-	}
-	reads := []read{}
-	for _, form := range prioritiesReadForms {
-		for _, projects := range [][]string{{}, largest} {
-			reads = append(reads, read{form.target(projects), form.summary})
-		}
-	}
+	reads := fieldsFillReads(t, corpus.database)
 	setMembershipDone := func(done bool) {
 		t.Helper()
 		if _, err := corpus.database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, done); err != nil {
@@ -178,10 +155,7 @@ func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFi
 		limit 1`); err != nil {
 		t.Fatalf("write a row of an issue that is gone: %v", err)
 	}
-	if _, err := corpus.database.Pool.Exec(ctx, `
-		update priority_members_fields_fill set cursor = '', done = false, completed_at = null, migration_xid = '0'::xid8`); err != nil {
-		t.Fatalf("set the fill's record back to its start: %v", err)
-	}
+	resetFieldsFill(t, corpus.database)
 	if _, err := corpus.database.FillPriorityMembersFields(ctx); err != nil {
 		t.Fatalf("FillPriorityMembersFields: %v", err)
 	}
@@ -201,6 +175,38 @@ func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFi
 			t.Errorf("GET %s over the stored fields after the fill answers %d bytes, want the walk's %d byte for byte: %s",
 				r.target, len(got), len(want[r.target]), firstJSONDifference(got, want[r.target]))
 		}
+	}
+}
+
+// fieldsFillRead is one read the tests of the fill of the fields send: target, a form of the
+// priorities read, and whether that form is the summary.
+type fieldsFillRead struct {
+	target  string
+	summary bool
+}
+
+// fieldsFillReads is every form of the priorities read (prioritiesReadForms) with no project named
+// and with the largest project of database named.
+func fieldsFillReads(t *testing.T, database *store.Store) []fieldsFillRead {
+	t.Helper()
+	largest := readCorpusLargestProjects(t, database, 1)
+	reads := []fieldsFillRead{}
+	for _, form := range prioritiesReadForms {
+		for _, projects := range [][]string{{}, largest} {
+			reads = append(reads, fieldsFillRead{form.target(projects), form.summary})
+		}
+	}
+	return reads
+}
+
+// resetFieldsFill sets the record of the fill of the fields (priority_members_fields_fill) back to
+// its start: no cursor, not done, never completed, and a migration_xid of 0, so the next
+// store.FillPriorityMembersFields waits for no transaction before its first batch.
+func resetFieldsFill(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		update priority_members_fields_fill set cursor = '', done = false, completed_at = null, migration_xid = '0'::xid8`); err != nil {
+		t.Fatalf("set the fill of the fields back to its start: %v", err)
 	}
 }
 

@@ -17,14 +17,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The order in which two transactions of one Dispatch session take priority_members_lock and the
-// session's row of session_titles at their commits (cmd/dispatch/README.md, "Database
-// migrations", the paragraphs of the lock of priority_members). Each test holds two transactions
-// open, fires the deferred triggers of each, one constraint at a time with `set constraints …
-// immediate`, in an order that deadlocked before events_session_title took the lock before the
-// title row (20261205102001) and the trigger on priority_tuples had its twin (20261205101959), and
-// then commits both at once behind one barrier. Both commits must succeed, and the census of
-// priority_members then reads no difference from the walk.
+// Two transactions that write what priority_members follows, held open and committed at once
+// (cmd/dispatch/README.md, "Database migrations", the paragraphs of the lock of priority_members).
+// Each test fires the deferred triggers of each transaction, one constraint at a time with `set
+// constraints … immediate`, so that one of them holds priority_members_lock when a trigger of the
+// other asks for it, and then commits both at once behind one barrier. Both commits must succeed,
+// and the census of priority_members then reads no difference from the walk. What each test holds:
+//
+//   - TestAStatusPatchAndACommentOfOneSessionCommitAtOnce: a status patch and a comment of one
+//     session on two issues. The triggers of both take the lock shared, beside each other, and the
+//     comment's title trigger takes it before the session's title row, so the patch waits for that
+//     row while the comment waits for nothing the patch holds.
+//   - TestAChildMadeUnderAMemberAndACommentOfOneSessionCommitAtOnce: a child made under a member
+//     and a comment of one session on two issues. The child's recompute holds the lock exclusive,
+//     and the comment's title trigger waits for it before it locks the session's title row, so the
+//     comment holds nothing the child's transaction waits for.
+//   - TestATransactionThatTakesTheLockSharedAndThenExclusiveTakesItExclusiveFirst: transactions
+//     that queue a trigger that takes the lock shared and then one that takes it exclusive. The
+//     later trigger's twin marks the transaction, so the first trigger takes the lock exclusive and
+//     no commit asks to raise a shared hold.
+//
+// Each test's own comment names its negative control: the change of the schema under which its
+// order deadlocks.
 
 // lockOrderSession is the one session every event of these tests is written by. Each event stamps
 // a title, so its insert fires events_session_title, which upserts this session's row.
@@ -173,21 +187,20 @@ func requireSessionTitled(t *testing.T, database *store.Store) {
 	}
 }
 
-// TestAStatusPatchAndACommentOfOneSessionCommitAtOnce commits at once, in the order that
-// deadlocked, a status patch of one issue and a comment of the same session on another issue
-// (review 6205729278 of cybermonklabs/legion#7266). The patch moves its issue's status and appends
-// its event, as PATCH /api/v1/issues/{key} does (api/issue_patch.go), so its fields trigger is
-// queued before its event's title trigger; the comment appends its event, whose title trigger is
-// queued before its pair trigger. The patch fires its fields trigger, which takes
-// priority_members_lock; the comment then fires its title trigger, which takes the lock, shared
-// beside the patch's, before it locks the session's title row. Then both commit: the patch's
-// title trigger waits for the row until the comment, whose pair trigger already holds the lock,
-// commits.
+// TestAStatusPatchAndACommentOfOneSessionCommitAtOnce commits at once a status patch of one issue
+// and a comment of the same session on another issue, in an order that deadlocks under its
+// negative control. The patch moves its issue's status and appends its event, as
+// PATCH /api/v1/issues/{key} does (api/issue_patch.go), so its fields trigger is queued before its
+// event's title trigger; the comment appends its event, whose title trigger is queued before its
+// pair trigger. The patch fires its fields trigger, which takes priority_members_lock; the comment
+// then fires its title trigger, which takes the lock, shared beside the patch's, before it locks
+// the session's title row. Then both commit: the patch's title trigger waits for the row until the
+// comment, whose pair trigger already holds the lock, commits.
 //
 // Negative control: priority_members_lock_shared taking the lock exclusive and events_session_title
-// as 20261117100015 wrote it, which takes no lock before the row, as cybermonklabs/legion#7266 stood
-// at e2a8ea96: the comment locks the row, the patch holds the lock and waits for the row, the
-// comment's pair trigger waits for the lock, and one commit fails with SQLSTATE 40P01.
+// as 20261117100015 wrote it, which takes no lock before the row: the comment locks the row, the
+// patch holds the lock and waits for the row, the comment's pair trigger waits for the lock, and
+// one commit fails with SQLSTATE 40P01.
 func TestAStatusPatchAndACommentOfOneSessionCommitAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -230,12 +243,9 @@ func TestAChildMadeUnderAMemberAndACommentOfOneSessionCommitAtOnce(t *testing.T)
 	database := openLockOrderStore(t, "LOCKB", "lock-b")
 	parent := lockOrderMember(t, database, "LOCKB", 1, "lock-b")
 	commented := lockOrderMember(t, database, "LOCKB", 2, "lock-b")
-	child := "LOCKB-3"
 
 	made := beginLockOrder(t, ctx, database)
-	lockOrderExec(t, ctx, made, "make "+child+" under "+parent, `
-		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-		values ($1, 'LOCKB', 3, 'Made under a member', $2, '{"kind":"user","id":"alice"}', '00000003')`, child, parent)
+	child := insertIssue(t, ctx, made, "LOCKB", 3, &parent)
 	appendTitled(t, ctx, made, child, "issue.created")
 	comment := beginLockOrder(t, ctx, database)
 	appendTitled(t, ctx, comment, commented, "comment.created")
@@ -310,13 +320,10 @@ func TestATransactionThatTakesTheLockSharedAndThenExclusiveTakesItExclusiveFirst
 		database := openLockOrderStore(t, "LOCKD", "lock-d")
 		parent := lockOrderMember(t, database, "LOCKD", 1, "lock-d")
 		commented := lockOrderMember(t, database, "LOCKD", 2, "lock-d")
-		child := "LOCKD-3"
 
 		first := beginLockOrder(t, ctx, database)
 		appendTitled(t, ctx, first, parent, "comment.created")
-		lockOrderExec(t, ctx, first, "make "+child+" under "+parent, `
-			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-			values ($1, 'LOCKD', 3, 'Made under a member', $2, '{"kind":"user","id":"alice"}', '00000003')`, child, parent)
+		child := insertIssue(t, ctx, first, "LOCKD", 3, &parent)
 		comment := beginLockOrder(t, ctx, database)
 		appendTitled(t, ctx, comment, commented, "comment.created")
 

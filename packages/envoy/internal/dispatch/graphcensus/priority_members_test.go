@@ -50,16 +50,30 @@ func seedPriorityProject(t *testing.T, database *store.Store, project string) {
 	}
 }
 
-func insertPriorityIssue(t *testing.T, database *store.Store, project string, number int, parent *string) string {
+// execer is what insertIssue writes through: a transaction of the test's (pgx.Tx) or the store's
+// pool.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// insertIssue inserts the issue number of project, under parent where it is not nil, through
+// executor, and answers its key.
+func insertIssue(t *testing.T, ctx context.Context, executor execer, project string, number int, parent *string) string {
 	t.Helper()
 	key := fmt.Sprintf("%s-%d", project, number)
-	if _, err := database.Pool.Exec(context.Background(), `
+	if _, err := executor.Exec(ctx, `
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		values ($1, $2, $3, $4, $5, '{"kind":"user","id":"alice"}', $6)
 	`, key, project, number, "Issue "+key, parent, fmt.Sprintf("%08d", number)); err != nil {
 		t.Fatalf("insert issue %s: %v", key, err)
 	}
 	return key
+}
+
+// insertPriorityIssue is insertIssue on the store's pool, outside any transaction of the test's.
+func insertPriorityIssue(t *testing.T, database *store.Store, project string, number int, parent *string) string {
+	t.Helper()
+	return insertIssue(t, context.Background(), database.Pool, project, number, parent)
 }
 
 func createPriorityNode(t *testing.T, database *store.Store, id string) {

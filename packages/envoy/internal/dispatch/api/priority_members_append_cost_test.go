@@ -241,10 +241,7 @@ func (c *appendCostClients) atRate(t *testing.T, rate int, more func(time.Durati
 func appendDuringFieldsFill(t *testing.T, database *store.Store, appends *appendCostClients) (took, batches []time.Duration) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-		update priority_members_fields_fill set cursor = '', done = false, completed_at = null, migration_xid = '0'::xid8`); err != nil {
-		t.Fatalf("set the fill of the fields back to its start: %v", err)
-	}
+	resetFieldsFill(t, database)
 	var fillErr error
 	filled := make(chan struct{})
 	began := time.Now()

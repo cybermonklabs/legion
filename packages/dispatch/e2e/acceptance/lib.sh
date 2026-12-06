@@ -236,12 +236,16 @@ epoch() {
   epoch_s="$(jq -rn --arg t "${!1}" '$t | fromdateiso8601 | floor')"
 }
 
-# p90 FILE: the p90 of the numbers FILE holds, one a line: the value at rank ceil(0.9 n) of them in
+# p90_rank N: the rank of the p90 among N values in ascending order, ceil(0.9 N).
+p90_rank() { printf '%s' $(((9 * $1 + 9) / 10)); }
+
+# p90 FILE: the p90 of the numbers FILE holds, one a line: the value at rank `p90_rank` of them in
 # ascending order.
 p90() {
   local -a sorted
+  local rank
   mapfile -t sorted < <(sort -n "$1")
-  local rank=$(((9 * ${#sorted[@]} + 9) / 10))
+  rank="$(p90_rank "${#sorted[@]}")"
   printf '%s' "${sorted[rank - 1]}"
 }
 
@@ -415,17 +419,23 @@ fleet_waits() {
 # is not 200, which ends the look as one that cannot measure, and checks the rest of that answer
 # through the look's own `probe_first_answer FORM`, which nothing here defines.
 
-# The probe's numbers, which both looks take from here. The probe sends `reads_per_form` reads of
-# each form, and a form passes where the p90 of its lines by the server's clock is at most
-# `bound_ms`. The p90 of n values is the one at rank ceil(0.9 n) in ascending order (p90), so any
-# n - ceil(0.9 n) + 1 of them over a bound, `stop_after` for `reads_per_form`, put the p90 over that
-# bound whatever the others are: the probe stops once `stop_after` reads of one form took more than
-# `slow_read_us` by curl's own clock (`time_total`), and `stop_after` of that form's lines over
-# `bound_ms` fail it. The probe's lines count from PROBE_AT for `log_window_s`, and a look reads
-# them again every `log_pause_s` for at most `log_pauses` pauses.
-readonly reads_per_form=200 bound_ms=200 slow_read_us=1000000
-readonly stop_after=$((reads_per_form - (9 * reads_per_form + 9) / 10 + 1))
-readonly log_window_s=7200 log_pause_s=30 log_pauses=20
+# probe_numbers: sets the probe's numbers, which both looks take from here. Each look calls it
+# before `probe_inputs`, its first step of the probe, so no other script that sources this file
+# holds these names. The probe sends `reads_per_form` reads of each form, and a form passes where
+# the p90 of its lines by the server's clock is at most `bound_ms`. The p90 of n values is the one
+# at rank `p90_rank n` in ascending order (p90), so any n - `p90_rank n` + 1 of them over a bound,
+# `stop_after` for `reads_per_form`, put the p90 over that bound whatever the others are: the probe
+# stops once `stop_after` reads of one form took more than `slow_read_us` by curl's own clock
+# (`time_total`), and `stop_after` of that form's lines over `bound_ms` fail it. The probe's lines
+# count from PROBE_AT for `log_window_s`, and a look reads them again every `log_pause_s` for at
+# most `log_pauses` pauses.
+probe_numbers() {
+  local rank
+  readonly reads_per_form=200 bound_ms=200 slow_read_us=1000000
+  rank="$(p90_rank "$reads_per_form")"
+  readonly stop_after=$((reads_per_form - rank + 1))
+  readonly log_window_s=7200 log_pause_s=30 log_pauses=20
+}
 
 # probe_inputs: an earlier look's probe, PROBE_ID, PROBE_AT and PROBE_STOPPED as the line that ends
 # a look prints them, all three or none. Sets `replay` to 1 where they are given, and then

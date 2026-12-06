@@ -109,6 +109,7 @@ probe_first_answer() {
 if ((before_deploy)); then wanted=no; else wanted=yes; fi
 readonly wanted
 
+probe_numbers
 probe_inputs
 if ((replay)); then
   # A look that reads back an earlier probe: it sends nothing.

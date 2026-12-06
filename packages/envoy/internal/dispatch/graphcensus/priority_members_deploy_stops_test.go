@@ -115,18 +115,6 @@ func (s deployStop) fireBehind(t *testing.T, ctx context.Context, holder, waiter
 	return fireBehind(t, ctx, holder, waiter, constraint)
 }
 
-// makeChildUnder inserts the issue number of project under parent in tx, as POST /api/v1/issues
-// does for a child, and answers its key.
-func makeChildUnder(t *testing.T, ctx context.Context, tx pgx.Tx, project string, number int, parent string) string {
-	t.Helper()
-	key := fmt.Sprintf("%s-%d", project, number)
-	lockOrderExec(t, ctx, tx, "make "+key+" under "+parent, `
-		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-		values ($1, $2, $3, 'Made under a member', $4, '{"kind":"user","id":"alice"}', $5)`,
-		key, project, number, parent, fmt.Sprintf("%08d", number))
-	return key
-}
-
 // moveAppendAssert moves moved's status and appends its event, as PATCH /api/v1/issues/{key}
 // does, and then asserts priority on asserted, in tx. The event's insert comes before the assert,
 // whose twin marks the transaction: the order in which a title that took the lock at the insert
@@ -177,10 +165,11 @@ type deployStopForm struct {
 // and the title takes no lock. The forms run one after another at a stop: they share its database,
 // whose one lock they are about.
 //
-// Negative control: the migrations as cybermonklabs/legion#7266 stood at e1d112a0, where
-// 20261205102001 creates the triggers that take the lock shared and 20261205204952, after the
-// in-flight index, replaces the title and twins priority_tuples. At after_20261205102001,
-// after_20261205102002 and after_20261205102003 a_child_made_under_a_member_beside_a_comment,
+// Negative control: the title's replacement moved out of 20261205102001, and the twin on
+// priority_tuples out of 20261205101959, into a migration after 20261205102003, so that from
+// 20261205102001 to 20261205102003 the triggers on issues take the lock shared while the title
+// takes no lock and an assert marks no transaction. At after_20261205102001, after_20261205102002
+// and after_20261205102003 a_child_made_under_a_member_beside_a_comment,
 // two_status_moves_that_assert and a_status_move_that_asserts_beside_a_status_patch each fail with
 // SQLSTATE 40P01. A second control, the title's replacement in 20261205102000 rather than
 // 20261205102001, fails an_append_then_a_child_made_under_a_member_beside_a_comment at
@@ -193,7 +182,7 @@ func TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy(t *testin
 			parent := lockOrderMember(t, stop.database, project, 1, priority)
 			commented := lockOrderMember(t, stop.database, project, 2, priority)
 			made := beginLockOrder(t, ctx, stop.database)
-			child := makeChildUnder(t, ctx, made, project, 3, parent)
+			child := insertIssue(t, ctx, made, project, 3, &parent)
 			appendTitled(t, ctx, made, child, "issue.created")
 			comment := beginLockOrder(t, ctx, stop.database)
 			appendTitled(t, ctx, comment, commented, "comment.created")
@@ -242,7 +231,7 @@ func TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy(t *testin
 			commented := lockOrderMember(t, stop.database, project, 2, priority)
 			first := beginLockOrder(t, ctx, stop.database)
 			appendTitled(t, ctx, first, parent, "comment.created")
-			makeChildUnder(t, ctx, first, project, 3, parent)
+			insertIssue(t, ctx, first, project, 3, &parent)
 			comment := beginLockOrder(t, ctx, stop.database)
 			appendTitled(t, ctx, comment, commented, "comment.created")
 

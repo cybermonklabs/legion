@@ -104,7 +104,7 @@ readonly merge="$MERGE_SHA"
   cannot_measure "FLEET_SINCE and WINDOW_START both name the start of the three hours: set one"
 
 readonly route=/api/v1/priorities full='the full read'
-# The full read's bound is the probe's, lib.sh's `bound_ms`.
+# The full read's bound is the probe's, lib.sh's `bound_ms`, which probe_numbers sets.
 readonly summary_below=2048 reads_wanted=200 window_s=10800 max_time_s=60
 # The probe's one form, the summary, as lib.sh's steps of a probe read it, with lib.sh's numbers.
 readonly forms=(summary)
@@ -125,6 +125,7 @@ probe_first_answer() {
     cannot_measure "${title[$1]}: the first answer of GET ${probe_path[$1]} holds no work_under_no_priority.count and priority_work_parked.count as numbers: $(head -c 300 "$work/body" 2>/dev/null)"
 }
 
+probe_numbers
 probe_inputs
 [[ -z "${WINDOW_START:-}" ]] || ((replay == 0)) ||
   cannot_measure "WINDOW_START sends no probe and reads none back: set it without PROBE_ID, PROBE_AT and PROBE_STOPPED"
