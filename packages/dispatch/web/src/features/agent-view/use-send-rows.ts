@@ -332,6 +332,10 @@ interface PlacedTranscript {
   readonly ready: boolean;
   readonly streamTail: StreamPosition | undefined;
   readonly tail: TranscriptTail | null;
+  /** Each local Send's turn position once the session took it, so the Send never waits again once
+   *  the turn frame leaves the live conversation: the reconnect replay keeps only the newest
+   *  entries, and a clear removes them all. */
+  readonly taken: ReadonlyMap<string, StreamPosition>;
 }
 
 /** A streamed row is placed at its sort time (`StreamPosition.at`), which differs from the time it
@@ -387,18 +391,13 @@ function isAfterSend(
 }
 
 /** A drawn row above a waiting Send can follow the turn of that Send, or of a later Send that Oh
- *  My Pi took first, in stream order: the turn reached the view after the row, as a turn frame
- *  lost live and brought by the reconnect replay does. On the normal path no drawn row crosses a
- *  Send, so only a take moves the row: a Send in `awaited` (the previous placement's waiting
- *  Sends) that now has its turn's stream position. Scanning down from the row, the row passes a
- *  Send with no stream position (one that still waits, or one the session takes as no turn),
- *  which holds none to compare, and a Send whose turn it does not follow: Oh My Pi can take a
- *  later Send first, so a Send above the take can hold a later turn, one that can reach the view
- *  live before the replay brings the take's. Only a take the row follows starts the move, since a
- *  Send that took its turn in an earlier placement has already settled the row's side of it, even
- *  when a corrected publisher order later puts the row past that turn. From that take on, the row
- *  moves below the last Send whose turn it follows, so a row of an earlier running turn, which
- *  follows no take, stays where it was drawn. */
+ *  My Pi took first: a turn frame lost live reaches the view with the reconnect replay, after the
+ *  row. Only a take, a Send in `awaited` that now has its turn, starts a move. A Send taken in an
+ *  earlier placement never starts one, since the row's side of it was settled then, so a
+ *  corrected publisher order alone never moves a drawn row; a move that a later take starts can
+ *  still carry the row across such a Send. The scan passes a Send whose turn the row does not
+ *  follow: since Oh My Pi can take a later Send first, a Send above a take can hold a later turn,
+ *  one that can reach the view live before the replay brings the take's. */
 function belowLostEcho(
   row: TranscriptMessage,
   group: number,
@@ -458,12 +457,18 @@ export function placeSendRows(
   const anchorTimes = new Set<number>();
   const missingAnchors = new Set<string>();
   const awaiting = new Set<string>();
+  const taken = new Map<string, StreamPosition>();
   const sends = [];
   for (const [id, position] of positions) {
     const send = local.get(id);
     if (send === undefined) continue;
-    sends.push({ position, send });
-    if (send.awaitsTurn) awaiting.add(id);
+    const turn = send.stream ?? previous?.taken.get(id);
+    if (turn !== undefined) taken.set(id, turn);
+    // `sendRow` cannot tell a Send whose turn frame left the conversation from one that waits.
+    const placed: TranscriptSend =
+      send.stream === turn ? send : { ...send, awaitsTurn: undefined, stream: turn };
+    sends.push({ position, send: placed });
+    if (placed.awaitsTurn) awaiting.add(id);
     if (position !== null && "at" in position) {
       anchorTimes.add(position.at);
       missingAnchors.add(position.id);
@@ -529,7 +534,7 @@ export function placeSendRows(
   }
   if (sends.length === 0) {
     const tail = anchorOf(timeline.at(-1));
-    return { awaiting, messages: timeline, positions, ready, streamTail, tail };
+    return { awaiting, messages: timeline, positions, ready, streamTail, tail, taken };
   }
 
   // Partition rows individually: a later stored reply must not pull its Send above an older
@@ -588,5 +593,5 @@ export function placeSendRows(
     const entry = sends[i];
     if (entry !== undefined) messages.push(entry.send.message);
   }
-  return { awaiting, messages, positions, ready, streamTail, tail: anchorOf(lastRow) };
+  return { awaiting, messages, positions, ready, streamTail, tail: anchorOf(lastRow), taken };
 }
