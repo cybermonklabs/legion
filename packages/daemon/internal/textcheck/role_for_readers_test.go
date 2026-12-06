@@ -95,7 +95,6 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:            {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall"}},
 	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}:           {calls: 1, tests: []string{"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"}},
 	{file: "internal/api/owed.go", fn: "owedBy"}:                            {calls: 1, tests: []string{"TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
-	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}:      {calls: 1, tests: []string{"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
 	{file: "internal/intake/facts.go", fn: "EntryFence"}:                    {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted"}},
 	{file: "internal/phase/phase.go", fn: "Of"}:                             {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted"}},
 	{file: "internal/projection/project.go", fn: "Project"}:                 {calls: 1, tests: []string{"TestProjectShowsARootsArchitectHandshake"}},
