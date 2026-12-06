@@ -821,7 +821,6 @@ export async function gapBoxes(root: Locator, top: number, bottom: number): Prom
 export async function closeControlPanel(within: Locator | Page): Promise<void> {
   const trigger = control(rowControls(within), CONTROL.panelTrigger).first();
   await setExpanded("the row's filter trigger", trigger, "shut");
-  await expect(trigger).toHaveAttribute("aria-expanded", "false");
 }
 
 /** Ticks one value of one of the Inbox's four fields, from the panel its one trigger opens, and
@@ -839,7 +838,6 @@ export async function pickInboxField(
   await page.getByRole("option", { name: option }).first().click();
   // The popover stays open on a pick, as a multi-select does; its own trigger shuts it.
   await clickExpandedControl(`the ${field} filter`, trigger, "shut");
-  await expect(trigger).toHaveAttribute("aria-expanded", "false");
   await closeControlPanel(within);
 }
 

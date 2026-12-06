@@ -704,7 +704,6 @@ export async function toggleAgentGroup(page: Page, group: AgentGroup): Promise<v
     toggle,
     fold === "open" ? "shut" : "open"
   );
-  await expect(toggle).toHaveAttribute("aria-expanded", fold === "open" ? "false" : "true");
 }
 
 /** The three filters live in the panel the row's one **Filter** trigger opens: opens it unless

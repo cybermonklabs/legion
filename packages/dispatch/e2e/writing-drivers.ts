@@ -122,7 +122,6 @@ async function openMarginCard(page: Page, id: string): Promise<Locator> {
   const card = marginCard(page, id);
   const toggle = card.getByRole("button", { expanded: false }).first();
   await setExpanded("the margin thread", toggle, "open", card);
-  await expect(card).toHaveAttribute("aria-expanded", "true");
   return card;
 }
 

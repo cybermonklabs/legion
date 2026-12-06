@@ -130,7 +130,6 @@ export async function headControls(page: Page): Promise<Locator> {
     }
     await clickExpandedControl("the reading view's More", more, "open");
   }
-  await expect(more).toHaveAttribute("aria-expanded", "true");
   return readingView(page).locator("[data-inbox-more-menu] header");
 }
 
