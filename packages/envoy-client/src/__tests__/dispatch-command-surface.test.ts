@@ -31,6 +31,7 @@ import {
   projectBody,
   reviewBody,
   SESSION,
+  specSourceBody,
   stepsBody,
   UUID,
   versionBody,
@@ -293,6 +294,13 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
         resolution: { kind: "retracted", reason: "A newer question supersedes this one.", actor },
       });
     }
+    if (rest === "answer") {
+      return response({
+        ...askBody(),
+        state: "answered",
+        answer: { user: "alice@example.com", selected: ["Ship"], text: null, at: AT },
+      });
+    }
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "comments" && segments.length >= 4) {
@@ -308,6 +316,18 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     }
     if (rest === "architecture-sources") return response([architectureSource()]);
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());
+    // `dispatch spec-source --action add`: the repository named a spec source on the branch the
+    // call sent.
+    if (rest.startsWith("spec-sources/") && method === "PUT") {
+      const sent = typeof body === "string" ? (JSON.parse(body) as { branch?: unknown }) : {};
+      return response(
+        specSourceBody(
+          segments[3],
+          segments.slice(5).join("/"),
+          typeof sent.branch === "string" ? sent.branch : ""
+        )
+      );
+    }
     if (rest === "artifacts") return response([]);
     if (rest === "plans") return response(plansBody());
     if (rest === "proven-sessions") return response(projectBody(method === "PUT"));
@@ -461,6 +481,16 @@ const refusals: readonly RefusalCase[] = [
     tool: "dispatch_resolve_ask",
     call: "ask that is not an ask reference",
     args: { ask: commentRef, kind: "retracted", reason: "A newer question supersedes this one." },
+  },
+  {
+    tool: "dispatch_answer",
+    call: "ask that is not an ask reference",
+    args: { ask: commentRef, options: ["Ship"], edited_at: "null" },
+  },
+  {
+    tool: "dispatch_answer",
+    call: "ask that is no whole id",
+    args: { ask: "01234567", options: ["Ship"], edited_at: "null" },
   },
   {
     tool: "dispatch_follow",

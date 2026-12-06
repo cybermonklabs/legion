@@ -2,21 +2,30 @@ import type { WebSocket as BrowserWebSocket, Page, WebSocketRoute } from "@playw
 
 import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 
+/** Whether `url` is the page's one live socket, whatever query its address carries: the page names
+ *  its build there (`LIVE_SOCKET_WEB_BUILD_PARAM`), so a matcher that ends at `/ws/live` stops
+ *  intercepting it. It is every row's `page.routeWebSocket` matcher for that socket. */
+export function isLiveSocketUrl(url: URL): boolean {
+  return url.pathname === "/ws/live";
+}
+
 /** Whether a socket the page opened is its one live socket, the one every live view rides. */
 export function isLiveSocket(socket: BrowserWebSocket): boolean {
-  return new URL(socket.url()).pathname === "/ws/live";
+  return isLiveSocketUrl(new URL(socket.url()));
 }
 
 /** Lets a routed live socket use Dispatch's own messages and preserves its close code, so a row
- *  that routes the live socket to hold one of its opens still talks to the real server. */
-export function connect(route: WebSocketRoute): void {
+ *  that routes the live socket to hold one of its opens still talks to the real server. `closed`,
+ *  where given, is told each code Dispatch closes the socket with, as the page is handed it. */
+export function connect(route: WebSocketRoute, closed?: (code: number | undefined) => void): void {
   const server = route.connectToServer();
-  server.onClose((code, reason) =>
-    route.close({
+  server.onClose((code, reason) => {
+    closed?.(code);
+    return route.close({
       ...(code === undefined ? {} : { code }),
       ...(reason === undefined ? {} : { reason }),
-    })
-  );
+    });
+  });
 }
 
 /** What a page's live sockets did: those open now, every one it opened, every frame it sent, and

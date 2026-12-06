@@ -15,10 +15,12 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { controlBar } from "../../__tests__/chips-line";
 import { installCountingStorage } from "../../__tests__/counting-storage";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pick, pickNamed } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -66,6 +68,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     route: null,
     repo: null,
     resolved_repo: null,
+    due_date: null,
     route_status: null,
     route_holder: null,
     route_status_reason: null,
@@ -190,7 +193,9 @@ test("the whole card is the drag activator: no Reorder button, no status pill, s
     // The column header names the status; the card does not repeat it.
     expect(within(card).queryByText("Triage")).not.toBeInTheDocument();
     expect(within(card).getByRole("link", { name: /CORE-1/ })).toBeDefined();
-    expect(within(card).getByRole("combobox", { name: "Priority of CORE-1" })).toBeDefined();
+    expect(
+      within(card).getByRole("button", { name: pickNamed("Priority of CORE-1") })
+    ).toBeDefined();
   } finally {
     cleanup();
   }
@@ -304,6 +309,7 @@ const patched: Issue = {
   closed_at: null,
   created_at: "2026-09-13T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],
@@ -692,7 +698,7 @@ function priorityCard(): HTMLElement {
 }
 
 function priorityPicker(): HTMLElement {
-  return within(priorityCard()).getByRole("combobox", { name: "Priority of CORE-1" });
+  return within(priorityCard()).getByRole("button", { name: pickNamed("Priority of CORE-1") });
 }
 
 test("picking P1 on an inherited P0 board card gives it its own P1 before the answer", async () => {
@@ -702,7 +708,7 @@ test("picking P1 on an inherited P0 board card gives it its own P1 before the an
   try {
     const card = await screen.findByRole("article", { name: "CORE-1 Plan the work" });
     const before = card.textContent;
-    await user.selectOptions(priorityPicker(), "1");
+    await pick(user, "Priority of CORE-1", "P1");
     await waitFor(() =>
       expect(patchIssue, "board pick PATCH").toHaveBeenCalledWith(
         "CORE-1",
@@ -733,7 +739,7 @@ test("clearing an own P2 on the board keeps P2 pending until the answer says it 
   const { cleanup } = renderBoard({}, undefined, list, "/projects/CORE", true);
   try {
     await screen.findByRole("article", { name: "CORE-1 Plan the work" });
-    await user.selectOptions(priorityPicker(), "");
+    await pick(user, "Priority of CORE-1", "Unset");
     await waitFor(() =>
       expect(patchIssue, "board clear PATCH").toHaveBeenCalledWith(
         "CORE-1",
@@ -833,7 +839,7 @@ test("a refused board priority pick restores the inherited P0 and offers Retry",
   const { cleanup } = renderBoard({}, undefined, [priorityChild]);
   try {
     await screen.findByRole("article", { name: "CORE-1 Plan the work" });
-    await user.selectOptions(priorityPicker(), "1");
+    await pick(user, "Priority of CORE-1", "P1");
     await waitFor(() =>
       expect(patchIssue, "refused board pick PATCH").toHaveBeenCalledWith(
         "CORE-1",
@@ -1046,7 +1052,7 @@ test("j/k/h/l rove real focus over cards, columns and rails", async () => {
   }
 });
 
-test("Enter and o open the focused card once, p focuses its priority select, Escape returns to the card and then out", async () => {
+test("Enter and o open the focused card once, p focuses its priority list's trigger, Escape returns to the card and then out", async () => {
   const user = userEvent.setup();
   const { cleanup } = renderBoard({}, undefined, keyboardIssues);
   try {
@@ -1058,11 +1064,16 @@ test("Enter and o open the focused card once, p focuses its priority select, Esc
     act(() => alpha.focus());
 
     await user.keyboard("p");
-    const select = within(alpha).getByRole("combobox", { name: "Priority of CORE-1" });
-    expect(select).toHaveFocus();
-    // Single letters never fire on an editable target.
+    const priority = within(alpha).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+    expect(priority).toHaveFocus();
+    // Single letters never fire on an editable target: on the closed trigger a letter is the
+    // list's, which opens with it in its text box, and the board's `j` moves to no other card.
     await user.keyboard("j");
-    expect(select).toHaveFocus();
+    const search = screen.getByRole("combobox", { name: "Search priorities" });
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("j");
+    await user.keyboard("{Escape}");
+    expect(priority).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(alpha).toHaveFocus();
     await user.keyboard("{Escape}");
@@ -1411,13 +1422,20 @@ function LocationSearch(): ReactNode {
   return <output data-testid="location-search">{useLocation().search}</output>;
 }
 
-/** Opens the row's filter panel if it is closed. */
+/** Opens the row's filter panel if it is closed. In the bar's look the trigger says its count
+ *  only while a narrowing is on. */
 async function openFilters(): Promise<void> {
   const user = userEvent.setup();
-  const disclosure = await screen.findByRole("button", { name: /^Filters · \d+$/ });
+  const disclosure = await screen.findByRole("button", { name: /^Filters( · \d+)?$/ });
   if (disclosure.getAttribute("aria-expanded") === "false") {
     await user.click(disclosure);
   }
+}
+
+/** The Board's control bar itself: a chip is drawn there and, while the filter panel is open,
+ *  again at the panel's top, which is portalled outside the bar. */
+function bar(): HTMLElement {
+  return controlBar("the Board");
 }
 
 /** Opens the `Labels` picker inside the filter panel if it is closed and toggles one option. */
@@ -1472,7 +1490,7 @@ test("Needs you keeps only issues with open asks and lives in the URL", async ()
     expect(screen.getByText("Answer me")).toBeTruthy();
     expect(screen.queryByText("Quiet")).not.toBeInTheDocument();
     expect(screen.getByTestId("location-search").textContent).toBe("?needs-you=1");
-    await user.click(screen.getByRole("button", { name: "Remove Needs you filter" }));
+    await user.click(within(bar()).getByRole("button", { name: "Remove Needs you filter" }));
     expect(screen.getByTestId("location-search").textContent).toBe("");
     expect(await screen.findByText("Quiet")).toBeTruthy();
   } finally {
@@ -1597,7 +1615,7 @@ test("a search restored from ?q= narrows the list before anyone types", async ()
   try {
     await screen.findByText("Guidance");
     expect(screen.queryByText("Navigation")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Remove Search: guid filter" })).toBeTruthy();
+    expect(within(bar()).getByRole("button", { name: "Remove Search: guid filter" })).toBeTruthy();
   } finally {
     view.unmount();
     getMyState.mockRestore();
@@ -1658,7 +1676,7 @@ test("collapses filter controls by default and retains the disclosure preference
 
   try {
     await screen.findByText("Core work");
-    const disclosure = screen.getByRole("button", { name: "Filters · 0" });
+    const disclosure = screen.getByRole("button", { name: "Filters" });
     expect(disclosure).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("button", { name: "Labels" })).not.toBeInTheDocument();
 
@@ -1670,8 +1688,8 @@ test("collapses filter controls by default and retains the disclosure preference
     );
 
     await user.click(screen.getByRole("button", { name: "Filters · 1" }));
-    await user.click(screen.getByRole("button", { name: "Remove Needs you filter" }));
-    expect(screen.getByRole("button", { name: "Filters · 0" })).toBeTruthy();
+    await user.click(within(bar()).getByRole("button", { name: "Remove Needs you filter" }));
+    expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
     expect(
       window.localStorage.getItem(userPreferenceStorageKey("alice", "project.issue-filters"))
     ).toBe("collapsed");
@@ -1693,7 +1711,7 @@ test("collapses a saved filter disclosure when no filters are active", async () 
   try {
     await screen.findByText("Core work");
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Filters · 0" })).toHaveAttribute(
+      expect(screen.getByRole("button", { name: "Filters" })).toHaveAttribute(
         "aria-expanded",
         "false"
       )
@@ -1753,7 +1771,7 @@ test("a ?status= in the URL is neither counted nor chipped by the control row", 
     expect(
       screen.queryByRole("button", { name: "Remove Status: Done filter" })
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Remove Label: x filter" })).toBeTruthy();
+    expect(within(bar()).getByRole("button", { name: "Remove Label: x filter" })).toBeTruthy();
   } finally {
     view.unmount();
     getMyState.mockRestore();
@@ -1787,14 +1805,15 @@ test("a panel the stored choice opens as the Board loads takes no focus, and a p
     expect(document.activeElement).toBe(document.body);
     expect(window.localStorage.getItem(PANEL_CHOICE)).toBeNull();
 
-    // The reader's own press closes it, and their next one opens it with the focus in it.
+    // The reader's own press closes it, and their next one opens it with the focus in it, on its
+    // first control: the chip of the narrowing that is on, which the panel lists at its top.
     await user.click(trigger);
     expect(window.localStorage.getItem(PANEL_CHOICE)).toBe("collapsed");
     await user.click(trigger);
     expect(window.localStorage.getItem(PANEL_CHOICE)).toBe("expanded");
     expect(
       within(screen.getByRole("dialog", { name: "Filters" })).getByRole("button", {
-        name: "Labels · 1",
+        name: "Remove Label: bug filter",
       })
     ).toHaveFocus();
   } finally {
@@ -1812,7 +1831,7 @@ test("the trigger's press either way, Escape and a press outside that closes the
 
   try {
     await screen.findByText("Core work");
-    const trigger = screen.getByRole("button", { name: "Filters · 0" });
+    const trigger = screen.getByRole("button", { name: "Filters" });
     await user.click(trigger);
     expect(window.localStorage.getItem(PANEL_CHOICE)).toBe("expanded");
     await user.click(trigger);
@@ -2805,7 +2824,14 @@ describe("board keymap with pointer focus on a scroll box", () => {
     const { cleanup } = renderBoard({}, undefined, keyboardIssues);
     let helpOpened = 0;
     const unregisterHelp = appKeymap.register("global", [
-      { id: "help", keys: "?", label: "Keyboard shortcuts", run: () => (helpOpened += 1) },
+      {
+        // It only counts its presses, so it moves no one's focus.
+        effect: "moves nothing",
+        id: "help",
+        keys: "?",
+        label: "Keyboard shortcuts",
+        run: () => (helpOpened += 1),
+      },
     ]);
     try {
       const board = await screen.findByRole("region", { name: "Project board" });

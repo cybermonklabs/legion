@@ -197,17 +197,12 @@ func (p *PgVersioned) foldBuffer() int64 {
 	return foldBufferBytes
 }
 
-// storedLog is what a load reads of a room's stored updates before it reads the updates
-// themselves, in one statement of its transaction: the stamp of the state at their head
-// (readDocumentStamp), the head included, and how many rows stand at or below the head and their
-// total bytes, which decide where the fold reads them from (foldRead).
 type storedLog struct {
 	stamp DocumentStamp
 	rows  int
 	bytes int64
 }
 
-// readStoredLog is the room's storedLog as tx reads it.
 func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, error) {
 	var stored storedLog
 	if err := tx.QueryRow(ctx, `
@@ -348,8 +343,6 @@ func readsBackOtherwise(state []byte, made crdt.StateVector, maxPending int) (*c
 	return doc, nil
 }
 
-// eachUpdateThrough calls use with each of the room's stored updates through version, oldest first,
-// reading one row at a time through q.
 func eachUpdateThrough(ctx context.Context, q Queryer, room string, version persistence.Version, use func([]byte) error) error {
 	rows, err := q.Query(ctx, `
 		select update from doc_updates

@@ -194,6 +194,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"messages",
 		"message_deliveries",
 		"refs",
+		"reference_excerpt_freshness",
+		"reference_excerpt_owed",
 		"events",
 		"event_horizon",
 		"user_issue_state",
@@ -215,8 +217,13 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"message_block_refs",
 		"document_search",
 		"search_term_queue",
+		"search_items",
+		"search_items_fill",
+		"search_items_queue",
 		"handoffs",
 		"post_body_history",
+		"issue_sessions",
+		"issue_sessions_fill",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select tablename
@@ -283,6 +290,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_refs_naming_no_node",
 		"events_person_words_destinations",
 		"events_backlog_moves",
+		"events_issue_ask_turns",
+		"events_issue_status_marks",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -420,6 +429,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"handoffs_phase_check",
 		"handoffs_version_check",
 		"handoffs_issue_key_phase_version_key",
+		"issue_sessions_pkey",
+		"issue_sessions_fill_pkey",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select conname
@@ -891,7 +902,6 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 // retry, and the third row fails on the first attempt's timeout.
 func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 	attempts := time.Duration(pgmigrate.LockTimeoutAttempts)
-	bound := attempts*pgmigrate.LockTimeout + (attempts-1)*pgmigrate.LockTimeoutRetryPause
 	for name, tc := range map[string]struct {
 		versionType string
 		set         []pgmigrate.Migration
@@ -924,7 +934,7 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			}
 			t.Cleanup(func() { <-released })
 
-			ctx, cancel := context.WithTimeout(setup, bound+10*time.Second)
+			ctx, cancel := context.WithTimeout(setup, runnerGivesUpAfter+10*time.Second)
 			defer cancel()
 			started := time.Now()
 			_, err := store.prepareVersionTable(ctx, tc.set)
@@ -945,8 +955,8 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			if pgmigrate.IsRefusal(err) {
 				t.Errorf("prepareVersionTable = %v; a lock timeout reads as a refusal of the recorded rows", err)
 			}
-			if elapsed < attempts*pgmigrate.LockTimeout || elapsed > bound+5*time.Second {
-				t.Errorf("prepareVersionTable returned after %v; want about %v, every attempt's LockTimeout and the pauses between", elapsed, bound)
+			if elapsed < attempts*pgmigrate.LockTimeout || elapsed > runnerGivesUpAfter+5*time.Second {
+				t.Errorf("prepareVersionTable returned after %v; want about %v, every attempt's LockTimeout and the pauses between", elapsed, runnerGivesUpAfter)
 			}
 		})
 	}

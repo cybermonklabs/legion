@@ -51,7 +51,9 @@ const (
 	// /api/v1, whether or not it names this row as its Successor. Such a row can share its path
 	// with that route: GET /api/v2/issues/{key}/steps lists the runs GET /api/v1/issues/{key}/steps
 	// answers, which names GET /api/v2/issues/{key}/step-tasks, and serving the row at /api/v1 too
-	// would collide with it. A row with no older /api/v1 answer takes the zero value instead.
+	// would collide with it. A row with no older /api/v1 answer takes the zero value instead, but
+	// for one whose own requirement names its /api/v2 path as the only path that answers it:
+	// GET /api/v2/source-maps/{file} is such a row.
 	onlyV2
 )
 
@@ -437,6 +439,11 @@ type routeRow struct {
 	OAuthScopes routeScopeSet
 	// Authorities are the scopes one value of a request needs beside OAuthScopes (R1.8).
 	Authorities []authorityRule
+	// CreatesCredential marks a whole route a box sign-in with approve cannot call.
+	// CreatesCredentialStates marks only the listed states of a route that takes several.
+	// The gates refuse before the handler and the keyed layer.
+	CreatesCredential       bool
+	CreatesCredentialStates []string
 	// Scope is the write class of a mutating route (writeScope), which the project check decides
 	// a caller by; every route whose method is not GET names one.
 	Scope writeScope
@@ -573,7 +580,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
-		IDs: declaration.ID, Read: declaration.Read,
+		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)

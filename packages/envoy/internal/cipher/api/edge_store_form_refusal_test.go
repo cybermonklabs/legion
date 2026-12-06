@@ -22,8 +22,9 @@ import (
 // server_error, at the edge and on the broker's own address alike, and a request the broker
 // refuses writes no row. The provider stores the whole form as JSON (oauth_device_codes.request,
 // jsonb), which holds no U+0000, and it writes that row before the request object is verified: at
-// the edge a caller anywhere on the internet sends the form, and a 500 there is an alert any caller
-// can raise, and an answer the client cannot read as a refusal of its own request.
+// the edge a caller anywhere on the internet sends the form, and a 500 there is a failure of the
+// broker's own that any caller could cause, and an answer the client cannot read as a refusal of
+// its own request.
 //
 // The named revert: store the device authorization's form as the client sent it, and each row
 // answers 500 server_error.

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `agent-secrets login --approve` opens a request for Dispatch's `approve` scope for the box sign-in.
+  Only the person signed in to Dispatch in a browser can decide the request.
+  After confirmation, the broker issues a `person approve` token for that sign-in.
+  Dispatch Settings marks the sign-in `approve` in the Sign-ins table.
+time: 2026-11-29T14:09:40Z
+custom:
+    Issue: pr6279

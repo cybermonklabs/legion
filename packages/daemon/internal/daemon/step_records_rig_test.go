@@ -485,19 +485,26 @@ func (r *stepRecordsRig) work(role claim.Role, word string, req api.HandoffCompl
 	r.finish(c, word, req, next)
 }
 
-// finish is the end of c's turn: it writes its handoff record of word to Dispatch under its own
-// session (none for word ""), completes, ends its turn, and waits for the issue to reach next.
+// finish is finishOf the walk's issue.
 func (r *stepRecordsRig) finish(c *stepClaimant, word string, req api.HandoffCompleteRequest, next phase.Phase) {
+	r.t.Helper()
+	r.finishOf(r.key, c, word, req, next)
+}
+
+// finishOf is the end of c's turn on issue: it writes issue's handoff record of word to Dispatch
+// under c's own session (none for word ""), completes, ends its turn, and waits for issue to reach
+// next.
+func (r *stepRecordsRig) finishOf(issue string, c *stepClaimant, word string, req api.HandoffCompleteRequest, next phase.Phase) {
 	t := r.t
 	t.Helper()
 	if word != "" {
-		req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, word)
+		req.HandoffID, req.HandoffVersion = r.writeHandoffOf(issue, c.session, word)
 	}
 	if status, body := r.complete(c, req); status != http.StatusOK {
-		t.Fatalf("the %s's completion = %d %s, want 200", c.role, status, body)
+		t.Fatalf("the %s's completion of %s = %d %s, want 200", c.role, issue, status, body)
 	}
 	c.endTurn()
-	r.waitPhase(next)
+	r.waitPhaseOf(issue, next)
 }
 
 // complete posts c's completion req with a grant minted for it now, and answers the daemon's
@@ -526,31 +533,37 @@ func (r *stepRecordsRig) review(state string, next phase.Phase) {
 	r.waitPhase(next)
 }
 
-// approve is reviewer, the walk's reviewer, approving pull request number at stepRecordsHead with a
-// review of its own: the review App's, whose Legion footer names the session the reviewer's claim
-// registered and that head (workflow's byReviewer). It ends the round with no completion, where a
-// person's approval waits for one.
+// approve is approveAt stepRecordsHead, the head every walk of the rig works at.
 func (r *stepRecordsRig) approve(reviewer *stepClaimant, number int) {
 	r.t.Helper()
-	r.publishReviewBy(number, "APPROVED", reviewAppLogin, legionFooter(reviewer.session, stepRecordsHead))
+	r.approveAt(reviewer, number, stepRecordsHead)
+}
+
+// approveAt is reviewer, the walk's reviewer, approving pull request number at head with a review
+// of its own: the review App's, whose Legion footer names the session the reviewer's claim
+// registered and that head (workflow's byReviewer). It ends the round with no completion, where a
+// person's approval waits for one.
+func (r *stepRecordsRig) approveAt(reviewer *stepClaimant, number int, head string) {
+	r.t.Helper()
+	r.publishReviewBy(number, head, "APPROVED", reviewAppLogin, legionFooter(reviewer.session, head))
 }
 
 // publishReview is a person with write access submitting state on pull request number at
-// stepRecordsHead, as Envoy relays GitHub's review.
+// stepRecordsHead, the head every walk of the rig works at, as Envoy relays GitHub's review.
 func (r *stepRecordsRig) publishReview(number int, state string) {
 	r.t.Helper()
-	r.publishReviewBy(number, state, stepRecordsPerson, "")
+	r.publishReviewBy(number, stepRecordsHead, state, stepRecordsPerson, "")
 }
 
-// publishReviewBy is author submitting state on pull request number at stepRecordsHead, the body
-// naming the review's number and ending with footer, as Envoy relays GitHub's review.
-func (r *stepRecordsRig) publishReviewBy(number int, state, author, footer string) {
+// publishReviewBy is author submitting state on pull request number at head, the body naming the
+// review's number and ending with footer, as Envoy relays GitHub's review.
+func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer string) {
 	t := r.t
 	t.Helper()
 	r.reviews++
 	payload, err := json.Marshal(map[string]string{
 		"action": "submitted", "kind": "review", "repo": liveRepo, "number": strconv.Itoa(number), "state": state,
-		"commit_id": stepRecordsHead, "head_sha": stepRecordsHead, "author": author, "body": "round " + strconv.Itoa(r.reviews) + footer,
+		"commit_id": head, "head_sha": head, "author": author, "body": "round " + strconv.Itoa(r.reviews) + footer,
 		"review_id": strconv.Itoa(number*10 + r.reviews), "submitted_at": time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
@@ -581,13 +594,17 @@ func (r *stepRecordsRig) signOff(issue string) {
 }
 
 // merge waits for the merger's launch and publishes GitHub's merge of the pull request
-// (publishMergeOf), which ends the walk at done.
+// (publishMergeOf), which ends the walk's last step. The merge closes nothing by itself: the issue
+// waits in verifying for the checks of its goal, and the read of the checks the merge queues runs
+// on its own. An issue whose close waits for nothing closes at that read, often before a poll here
+// sees verifying, so merge waits for the issue to leave merging into either, and a caller that
+// needs one of them waits for it.
 func (r *stepRecordsRig) merge() {
 	r.t.Helper()
 	r.awaitLaunch(r.token(claim.RoleMerger))
 	r.github.merged(r.number)
 	r.publishMergeOf(r.number, r.key, stepRecordsHead, "main")
-	r.waitPhase(phase.Done)
+	r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
 }
 
 // waitPhase waits for the issue to stand in want.
@@ -596,16 +613,16 @@ func (r *stepRecordsRig) waitPhase(want phase.Phase) {
 	r.waitPhaseOf(r.key, want)
 }
 
-// waitPhaseOf waits for issue to stand in want.
-func (r *stepRecordsRig) waitPhaseOf(issue string, want phase.Phase) {
+// waitPhaseOf waits for issue to stand in one of want.
+func (r *stepRecordsRig) waitPhaseOf(issue string, want ...phase.Phase) {
 	r.t.Helper()
 	var last string
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		got, ok := r.d.state().Issues[issue]
 		last = string(got.Phase)
-		return ok && last == string(want)
+		return ok && slices.Contains(want, got.Phase)
 	}) {
-		r.t.Fatalf("%s stands in %q, want %s", issue, last, want)
+		r.t.Fatalf("%s stands in %q, want %v", issue, last, want)
 	}
 }
 
@@ -643,17 +660,7 @@ func (r *stepRecordsRig) awaitLaunch(token claim.Token) {
 func (r *stepRecordsRig) person(method, path string, body any, want int, into any) {
 	t := r.t
 	t.Helper()
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request, err := http.NewRequest(method, r.dispatch.base+path, bytes.NewReader(encoded))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", "step-records")
-	status, answer := r.send(request)
+	status, answer := r.dispatchRequest(method, path, body, "X-Dispatch-User", "step-records")
 	if status != want {
 		t.Fatalf("%s %s = %d %s, want %d", method, path, status, answer, want)
 	}
@@ -664,47 +671,78 @@ func (r *stepRecordsRig) person(method, path string, body any, want int, into an
 	}
 }
 
-// personMoves is a person setting the walk's issue to status in Dispatch. Dispatch then relays the
-// event of that write, of type kind, which carries the issue's title. The daemon's consumer reads
-// it as it reads any issue event.
-func (r *stepRecordsRig) personMoves(status, kind string) {
-	t := r.t
-	t.Helper()
-	var moved createdIssue
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"status": status}, http.StatusOK, &moved)
-	payload, err := json.Marshal(map[string]any{
-		"id": moved.LastSeq, "issue_key": r.key, "project": r.cfg.Project, "seq": moved.LastSeq, "type": kind,
-		"actor": map[string]string{"kind": "user", "id": "a-person"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"key": r.key, "status": status, "title": r.title, "parent": nil, "rank": moved.Rank,
-			"labels": liveDispatchLabels(true), "last_seq": moved.LastSeq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-		},
-	})
-	if err != nil {
-		t.Fatalf("encode the Dispatch event of %s: %v", r.key, err)
-	}
-	r.publish("notifications.dispatch.issue."+r.key+"."+kind, "dispatch", fmt.Sprintf("%s-%s-%d", r.key, status, moved.LastSeq), string(payload))
+// agent sends one request to Dispatch with the agent bearer, as a role's session sends one, and
+// answers the status and the body.
+func (r *stepRecordsRig) agent(method, path string, body any) (int, []byte) {
+	r.t.Helper()
+	return r.dispatchRequest(method, path, body, "Authorization", "Bearer "+r.dispatch.token)
 }
 
-// writeHandoff writes the issue's handoff record of word under session, as `dispatch
-// handoff-write` does with the agent's bearer, and answers its id and version.
-func (r *stepRecordsRig) writeHandoff(session, word string) (string, int) {
+// dispatchRequest sends body to Dispatch as JSON, with header set to value as the caller's
+// identity, and answers the status and the body.
+func (r *stepRecordsRig) dispatchRequest(method, path string, body any, header, value string) (int, []byte) {
 	t := r.t
 	t.Helper()
-	body := fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, r.key, session)
-	encoded, err := json.Marshal(map[string]any{"actor": map[string]string{"kind": "session", "id": session}, "body": body})
+	encoded, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, r.dispatch.base+"/api/v1/issues/"+r.key+"/handoffs/"+word, bytes.NewReader(encoded))
+	request, err := http.NewRequest(method, r.dispatch.base+path, bytes.NewReader(encoded))
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+r.dispatch.token)
-	status, answer := r.send(request)
+	request.Header.Set(header, value)
+	return r.send(request)
+}
+
+// personMoves is a person setting the walk's issue to status in Dispatch. Dispatch then relays the
+// event of that write, of type kind, which carries the issue's title. The daemon's consumer reads
+// it as it reads any issue event.
+func (r *stepRecordsRig) personMoves(status, kind string) {
+	r.t.Helper()
+	var moved createdIssue
+	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"status": status}, http.StatusOK, &moved)
+	r.relayIssueEvent(r.key, status, kind, r.title, nil, liveDispatchLabels(true), moved)
+}
+
+// relayIssueEvent is the event of type kind Dispatch relays for a person's write of status on key,
+// as Dispatch answered that write (moved), carrying the issue's title, parent and labels. The
+// daemon's consumer reads it as it reads any issue event.
+func (r *stepRecordsRig) relayIssueEvent(key, status, kind, title string, parent *string, labels []string, moved createdIssue) {
+	t := r.t
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"id": moved.LastSeq, "issue_key": key, "project": r.cfg.Project, "seq": moved.LastSeq, "type": kind,
+		"actor": map[string]string{"kind": "user", "id": "a-person"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"payload": map[string]any{
+			"key": key, "status": status, "title": title, "parent": parent, "rank": moved.Rank,
+			"labels": labels, "last_seq": moved.LastSeq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+		},
+	})
+	if err != nil {
+		t.Fatalf("encode the Dispatch event of %s: %v", key, err)
+	}
+	r.publish("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("%s-%s-%d", key, status, moved.LastSeq), string(payload))
+}
+
+// writeHandoff is writeHandoffOf the walk's issue.
+func (r *stepRecordsRig) writeHandoff(session, word string) (string, int) {
+	r.t.Helper()
+	return r.writeHandoffOf(r.key, session, word)
+}
+
+// writeHandoffOf writes issue's handoff record of word under session, as `dispatch handoff-write`
+// does with the agent's bearer (agent), and answers its id and version.
+func (r *stepRecordsRig) writeHandoffOf(issue, session, word string) (string, int) {
+	t := r.t
+	t.Helper()
+	body := fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
+	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/"+word, map[string]any{
+		"actor": map[string]string{"kind": "session", "id": session}, "body": body,
+	})
 	if status != http.StatusCreated {
-		t.Fatalf("write the %s handoff of %s as %s = %d %s, want 201", word, r.key, session, status, answer)
+		t.Fatalf("write the %s handoff of %s as %s = %d %s, want 201", word, issue, session, status, answer)
 	}
 	var written struct {
 		ID      string `json:"id"`
@@ -1048,15 +1086,8 @@ type stepClaimant struct {
 	inTurn bool
 	// alone is the delivery of each task the pane took to work in a turn of its own (workAlone),
 	// oldest first.
-	alone []string
-	// aloneLast closes once the pane has worked the last task it took to work in a turn of its own
-	// (workAlone), and so every task before it, since each such turn waits for the one before. It
-	// is nil until the first.
-	aloneLast chan struct{}
-	// aloneTurns is how many tasks the pane took to work in turns of their own (workAlone) whose
-	// turn has not come to its agent_end: get_state reads the pane streaming while one has not, as
-	// Oh My Pi reads itself streaming from a prompt it took until that turn's agent_end.
-	aloneTurns int
+	alone      []string
+	aloneTurns aloneTurnQueue
 	// setModel is the launch's set model, which each read of its totals reports. It is
 	// stepRecordsModel at creation, and serve reads it under mu.
 	setModel string
@@ -1131,6 +1162,33 @@ func (c *stepClaimant) reconnect() {
 	sh.serve(func() { c.serve(sh, d) })
 }
 
+// attach is the pane coming up in launch, its claim's latest: a resume of c's own session, or a
+// spawn of a session of its own, which c holds from then on. The launch stopped the pane c played,
+// so that pane's connection closes (closeConn), and the claim's stream takes the new pane's hello
+// once the listener has read the close. The new pane's shim says hello with the launch's boot token
+// and counts the agent's calls from zero, its read number too (dialCountingShim); its agent
+// registers in its session and says ready, as the plugin does (register, ready).
+func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
+	t := c.r.t
+	t.Helper()
+	if launch.ResumeSessionFile != c.sessionFile() {
+		c.session = "ses_" + string(c.role) + "_" + randomSuffix(t)[:6]
+	}
+	c.r.built.mu.Lock()
+	address := c.r.built.address
+	c.r.built.mu.Unlock()
+	c.closeConn()
+	sh := dialCountingShim(t, address, launch.BootToken)
+	secret := c.register(launch.BootToken)
+	c.mu.Lock()
+	c.sh, c.bootToken, c.secret, c.open, c.inTurn = sh, launch.BootToken, secret, nil, false
+	c.counts, c.outsideForm, c.overflowed, c.read = nil, 0, false, 0
+	c.mu.Unlock()
+	d := c.r.d
+	sh.serve(func() { c.serve(sh, d) })
+	c.ready(launch.Generation)
+}
+
 // refusedHello says why the daemon that runs now acknowledged no hello of c's pane, naming what it
 // compared: the plugin contract the claim records against its own (api.DaemonAPIVersion), the
 // claim as it holds it now, and the launch of the claim this boot made. A boot relaunches at once a
@@ -1186,7 +1244,7 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			c.mu.Lock()
-			streaming := len(c.open) > 0 || c.aloneTurns > 0
+			streaming := len(c.open) > 0 || c.aloneTurns.streaming()
 			c.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
@@ -1231,7 +1289,7 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 //
 // The turn runs on a goroutine of its own, which sh's end waits for (shim.serving): its report
 // waits on the daemon (settle), which serve must go on answering meanwhile. Each such turn waits
-// for the one before it (aloneLast), as Oh My Pi runs a task sent while it streams once the turn
+// for the one before it, as Oh My Pi runs a task sent while it streams once the turn
 // under way ends, and the walk's own turn waits for them all (send). The check of inTurn and the
 // claim of the turn are one hold of c.mu, which send takes around the walk's agent_start and
 // agent_end, so the walk's turn never begins or ends inside one of these.
@@ -1244,23 +1302,10 @@ func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame)
 	if c.inTurn {
 		return false
 	}
-	before, worked := c.aloneLast, make(chan struct{})
-	c.aloneLast = worked
 	c.alone = append(c.alone, prompt.DeliveryID)
-	c.aloneTurns++
-	sh.serving.Add(1)
-	go func() {
-		defer sh.serving.Done()
-		defer close(worked)
-		if before != nil {
-			select {
-			case <-before:
-			case <-sh.stopping:
-				return
-			}
-		}
-		c.turnAlone(sh, d, reply, prompt)
-	}()
+	c.aloneTurns.queue(sh, &c.mu, func(beforeEnd func()) {
+		c.turnAlone(sh, d, reply, prompt, beforeEnd)
+	})
 	return true
 }
 
@@ -1270,10 +1315,9 @@ func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame)
 // (supervise's startTurn), so the report waits for a start line of c's claim that the rig's log
 // gains from the agent_start on: a report read before the turn's start says nothing of the turn
 // (claim.ReadSessionWork). The wait gives up once the test cuts it short (cutShort), and the turn
-// then ends with writes that fail nothing. get_state stops reading the pane streaming before the
-// agent_end is written (aloneTurns), as endTurn clears open before the walk's, so a question d
-// asks once it has read that end reads the turn over.
-func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt) {
+// then ends with writes that fail nothing. beforeEnd stops counting the turn as streaming
+// before agent_end, so a probe d sends after reading that frame does not count the ended turn.
+func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt, beforeEnd func()) {
 	mark := c.r.logs.Len()
 	reply(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
 	started := func() bool {
@@ -1290,26 +1334,9 @@ func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame)
 		c.r.t.Errorf("the daemon logged no start of %s's turn on delivery %s within %s of its agent_start", c.token, prompt.DeliveryID, stepRecordsWait)
 	}
 	c.reportActivity(d, sh, claim.BackgroundWork{})
-	c.mu.Lock()
-	c.aloneTurns--
-	c.mu.Unlock()
+	beforeEnd()
 	reply(shimwire.AgentEnd{})
 	reply(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
-}
-
-// aloneOpen is whether the pane holds a task to work in a turn of its own (workAlone) whose turn's
-// frames are not all written: in its turn now or waiting for the one before it. The caller holds
-// mu.
-func (c *stepClaimant) aloneOpen() bool {
-	if c.aloneLast == nil {
-		return false
-	}
-	select {
-	case <-c.aloneLast:
-		return false
-	default:
-		return true
-	}
 }
 
 // reportActivity posts through the plugin's claim-activity route. Turn-end callers report
@@ -1324,35 +1351,15 @@ func (c *stepClaimant) reportActivity(d *daemon, sh *shim, background claim.Back
 	c.mu.Lock()
 	secret := c.secret
 	c.mu.Unlock()
-	encoded, err := json.Marshal(claim.ActivityRequest{ClaimToken: c.token, SessionID: c.session, Secret: secret,
-		Activity: claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: background}})
-	if err != nil {
-		c.r.t.Errorf("encode the turn's report of %s: %v", c.token, err)
-		return
-	}
-	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
-	if err != nil {
-		if !c.cutShort(sh, d) {
-			c.r.t.Errorf("post the turn's report of %s: %v", c.token, err)
-		}
-		return
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent && !c.cutShort(sh, d) {
-		body, _ := io.ReadAll(response.Body)
-		c.r.t.Errorf("the turn's report of %s = %d %s, want 204", c.token, response.StatusCode, body)
+	if err := d.reportActivity(c.token, c.session, secret, background); err != nil && !c.cutShort(sh, d) {
+		c.r.t.Errorf("%v", err)
 	}
 }
 
 // cutShort says whether the test has cut short what c's pane waits for on sh from d: it stopped d,
 // closed sh itself (closeConn) or ended it (shim.end).
 func (c *stepClaimant) cutShort(sh *shim, d *daemon) bool {
-	select {
-	case <-sh.stopping:
-		return true
-	default:
-	}
-	return d.stopped.Load() || c.cut.Load() == sh
+	return sh.ending() || d.stopped.Load() || c.cut.Load() == sh
 }
 
 // workedAlone is how many tasks the pane has taken to work in turns of their own (workAlone).
@@ -1374,7 +1381,7 @@ func (c *stepClaimant) awaitAlone(n int) {
 	var open bool
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
 		c.mu.Lock()
-		worked, open = slices.Clone(c.alone), c.aloneOpen()
+		worked, open = slices.Clone(c.alone), c.aloneTurns.open() != nil
 		c.mu.Unlock()
 		unapplied = ""
 		for _, delivery := range worked {
@@ -1403,8 +1410,7 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 	_, starts := frame.(shimwire.AgentStart)
 	_, ends := frame.(shimwire.AgentEnd)
 	c.mu.Lock()
-	for starts && c.aloneOpen() {
-		last := c.aloneLast
+	for last := c.aloneTurns.open(); starts && last != nil; last = c.aloneTurns.open() {
 		c.mu.Unlock()
 		<-last
 		c.mu.Lock()
@@ -1423,9 +1429,10 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 }
 
 // take waits for the daemon's next task of this claim and starts the turn that works it, its
-// model answering first: the claim's machine reads a connection's frames in order, so once the
-// turn's start shows the claim working, the answer before it has been read too. It answers the
-// prompt that carried the task, which a walk reads where it holds what the claim was told.
+// model answering first (answer, startTurn): the claim's machine reads a connection's frames in
+// order, so once the turn's start shows the claim working, the answer before it has been read too.
+// It answers the prompt that carried the task, which a walk reads where it holds what the claim
+// was told.
 func (c *stepClaimant) take() shimwire.Prompt {
 	c.r.t.Helper()
 	prompt := c.receive()
@@ -1476,6 +1483,28 @@ func (c *stepClaimant) receive() shimwire.Prompt {
 		c.r.t.Fatalf("%s was prompted with no task within %s", c.token, stepRecordsWait)
 		return shimwire.Prompt{}
 	}
+}
+
+// receiveWithin is receive bounded by bound, false where no task came, for a claim the daemon may
+// have launched again since c's pane came up: a latest launch whose boot token is not the one c's
+// pane holds is met in its new pane first (relaunched, the caller's rule for what that launch must
+// be), so the task that launch carries reaches the walk.
+func (c *stepClaimant) receiveWithin(bound time.Duration, relaunched func(*stepClaimant)) (shimwire.Prompt, bool) {
+	t := c.r.t
+	t.Helper()
+	var prompt shimwire.Prompt
+	told := testwait.Holds(bound, 50*time.Millisecond, func() bool {
+		select {
+		case prompt = <-c.prompts:
+			return true
+		default:
+		}
+		if lastLaunch(t, c.r.rt, c.token).BootToken != c.bootToken {
+			relaunched(c)
+		}
+		return false
+	})
+	return prompt, told
 }
 
 // endTurnUnseen ends every turn a prompt started with no daemon of this release there to read it,
@@ -1581,7 +1610,7 @@ func (c *stepClaimant) register(bootToken string) string {
 	t := c.r.t
 	t.Helper()
 	status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: bootToken, SessionID: c.session, OmpSessionFile: "/sessions/" + c.session + ".jsonl",
+		BootToken: bootToken, SessionID: c.session, OmpSessionFile: c.sessionFile(),
 		AgentID: c.session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
@@ -1593,6 +1622,9 @@ func (c *stepClaimant) register(bootToken string) string {
 	}
 	return registered.Secret
 }
+
+// sessionFile is the session file of c's session, which its agent registers.
+func (c *stepClaimant) sessionFile() string { return "/sessions/" + c.session + ".jsonl" }
 
 // ready is the claimant's agent saying it is ready at generation, its launch's.
 func (c *stepClaimant) ready(generation uint64) {
@@ -1676,26 +1708,13 @@ func (c *stepClaimant) exit(final bool) {
 	})
 }
 
-// relaunched is the pane of the launch exit waited for. A counting shim connects with the new
-// launch's boot token. The agent registers in the same session and says ready at the new
-// generation. The new launch counts from zero, its read number too. The daemon then sends the task
-// the claim held again, which take takes.
+// relaunched is the pane of the launch exit waited for, the claim's latest, coming up in it as
+// attach says: it counts from zero, its read number too, and its agent registers in the session
+// the launch resumes and says ready at the new generation. The daemon then sends the task the
+// claim held again, which take takes.
 func (c *stepClaimant) relaunched() {
-	t := c.r.t
-	t.Helper()
-	launch := lastLaunch(t, c.r.rt, c.token)
-	c.r.built.mu.Lock()
-	address := c.r.built.address
-	c.r.built.mu.Unlock()
-	sh := dialCountingShim(t, address, launch.BootToken)
-	secret := c.register(launch.BootToken)
-	c.mu.Lock()
-	c.sh, c.bootToken, c.secret, c.open, c.inTurn = sh, launch.BootToken, secret, nil, false
-	c.counts, c.outsideForm, c.overflowed, c.read = nil, 0, false, 0
-	c.mu.Unlock()
-	d := c.r.d
-	sh.serve(func() { c.serve(sh, d) })
-	c.ready(launch.Generation)
+	c.r.t.Helper()
+	c.attach(lastLaunch(c.r.t, c.r.rt, c.token))
 }
 
 // disconnect closes the shim's connection while its process lives on. No probe is scripted, so
@@ -1706,11 +1725,7 @@ func (c *stepClaimant) disconnect() {
 	t.Helper()
 	c.closeConn()
 	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the daemon's drop of the connection of "+string(c.token), func() bool {
-		c.r.built.mu.Lock()
-		conns := c.r.built.conns
-		c.r.built.mu.Unlock()
-		_, connected := conns.Conn(c.token)
-		return !connected
+		return !c.r.built.connected(c.token)
 	})
 }
 

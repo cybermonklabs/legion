@@ -144,6 +144,8 @@ describe.skipIf(!dispatchStackEnabled)(
         "pass",
         "--commit",
         COMMIT,
+        "--negative-control",
+        "Dropped the role check and the test failed.",
       ]);
 
     /** A record of check k1 of the issue at COMMIT posted straight to the route as the session,
@@ -258,6 +260,7 @@ describe.skipIf(!dispatchStackEnabled)(
         check: "k1",
         verdict: "pass",
         commit: COMMIT,
+        negative_control: "Dropped the role check and the test failed.",
       });
       expect(recorded.result).toMatchObject({ role: "", session: NO_ROLE });
       // A call that names no role is told why the session has none, and nothing of a named role.

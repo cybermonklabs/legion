@@ -1,30 +1,21 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
-import { useLocation } from "react-router-dom";
 
+import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
   focusVisibleRing,
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   railBg,
   railBorder,
   railHoverBg,
   railText,
-} from "../../theme/classes";
-import { DETAILS_ATTRIBUTE, type MarginDrawer, useMarginDrawer } from "../issue-page/margin-slot";
+} from "../../theme/shell-classes";
+import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
-import { routeHasMargin } from "../refs/routes";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
-import {
-  COMPACT_VIEWPORT_QUERY,
-  dialogOpen,
-  PHONE_VIEWPORT_QUERY,
-  useDialog,
-  useMediaQuery,
-} from "../shell/useDialog";
+import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
@@ -35,6 +26,7 @@ import {
   MIN_MARGIN_WIDTH,
   maxMarginWidth,
 } from "./margin-width";
+import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
 import { useMarginSheet } from "./useMarginSheet";
 
 export interface MarginProps {
@@ -45,30 +37,27 @@ export interface MarginProps {
 }
 
 export function Margin({
-  collapsed = false,
+  collapsed,
   onCollapsedChange,
   onWidthChange,
   width,
 }: MarginProps): ReactNode {
   const model = useMarginSheet();
-  const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
-  const { pathname, search } = useLocation();
-  // The new issue page's Details drawer, where the shell draws that page's frame; undefined on
-  // every other page, where the margin is the column it has always been.
-  const drawer = useMarginDrawer();
+  const {
+    columnShown,
+    drawer,
+    hasMargin,
+    isCompactViewport,
+    railShown,
+    width: marginWidth,
+  } = useMarginLayout({ collapsed, width });
   const resizePointer = useRef<
     { pointerId: number; startWidth: number; startX: number } | undefined
   >(undefined);
-  const marginWidth = clampMarginWidth(width ?? DEFAULT_MARGIN_WIDTH);
   const maxWidth = maxMarginWidth();
   const setClampedMarginWidth = (nextWidth: number) => {
     onWidthChange?.(clampMarginWidth(nextWidth));
   };
-  const hasMargin = routeHasMargin(pathname, search);
-  // Collapsed to its rail, the margin stays mounted under it, hidden: an open composer's unsent
-  // draft is still there when the margin comes back. A drawer has no rail: closed, it is gone
-  // from the screen, and Details opens it.
-  const railShown = drawer === undefined && !isCompactViewport && collapsed && hasMargin;
   // Each compose the margin shows - a new one, one a newer selection-bar action had to wait on,
   // or one held for the document the reader came back to - is the reader's to see, so the rail
   // opens for it; collapsing the rail with a compose open keeps it collapsed.
@@ -124,12 +113,19 @@ export function Margin({
     return null;
   }
 
+  // Where the margin stands is CSS's, from the same `xl:` breakpoint the shell's `xl:flex` reads
+  // (`web/src/app.tsx`): the desktop column, the rail, and the compact sheet that the wrapper's
+  // `display: contents` hands to the shell. The browser applies those classes in the frame the
+  // window crosses 1280 px, and `isCompactViewport` follows a task or two later, so the state
+  // chooses what the margin holds - a column's controls, or a sheet's - and never where its box
+  // goes. A route with no margin, and a margin collapsed to its rail, draw no column; the shell
+  // pads the rail's gutter.
   return (
     <>
       {railShown ? (
         <aside
           aria-label="Collapsed margin"
-          className={`fixed inset-y-0 right-0 z-10 flex w-14 justify-center border-l p-2 ${railBorder} ${railBg} ${railText}`}
+          className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
           data-testid="margin-rail"
         >
           <button
@@ -143,10 +139,9 @@ export function Margin({
         </aside>
       ) : null}
       <div
-        className={isCompactViewport ? "contents" : "relative order-3 shrink-0"}
+        className={`contents ${columnShown ? MARGIN_COLUMN_CLASS : "xl:hidden"}`}
         data-testid={isCompactViewport ? undefined : "desktop-margin-shell"}
-        hidden={railShown || (!isCompactViewport && !hasMargin)}
-        style={isCompactViewport ? undefined : { width: `${marginWidth}px` }}
+        style={{ width: `${marginWidth}px` }}
       >
         <hr
           aria-controls="review-margin"
@@ -155,11 +150,7 @@ export function Margin({
           aria-valuemax={maxWidth}
           aria-valuemin={MIN_MARGIN_WIDTH}
           aria-valuenow={marginWidth}
-          className={
-            isCompactViewport
-              ? "hidden"
-              : `absolute top-0 -left-1 z-20 h-full w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`
-          }
+          className={`absolute top-0 -left-1 z-20 hidden h-full w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 xl:block ${borderDefault} ${focusVisibleRing}`}
           onDoubleClick={() => setClampedMarginWidth(DEFAULT_MARGIN_WIDTH)}
           onKeyDown={(event) => {
             if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
@@ -282,6 +273,8 @@ function DetailsDrawer({
     open && isPhoneViewport
       ? [
           {
+            // Closing Details gives the focus back to what opened it.
+            effect: "moves the reader",
             id: "details.close",
             keys: "Shift+M",
             label: "Open or close Details",
@@ -378,7 +371,7 @@ function DetailsDrawer({
         // The prototype's `#scrim`, at its `isNarrow` width alone.
         <div
           aria-hidden="true"
-          className="fixed inset-0 z-40 hidden bg-[rgba(28,25,23,0.25)] max-[761px]:block"
+          className={`fixed inset-0 z-40 hidden ${detailsBackdrop25} max-[761px]:block`}
           data-testid="details-shade"
           onClick={() => setOpen(false)}
         />
@@ -387,7 +380,7 @@ function DetailsDrawer({
       <aside
         aria-label={page?.words.details}
         aria-modal={open && isPhoneViewport ? true : undefined}
-        className={`fixed inset-y-0 right-0 z-40 flex max-w-full flex-col border-l shadow-[-12px_0_30px_rgba(28,25,23,0.14)] ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
+        className={`fixed inset-y-0 right-0 z-40 flex max-w-full flex-col border-l shadow-[-12px_0_30px_var(--color-margin-shadow)] ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
           isPhoneViewport ? "w-full" : ""
         }`}
         data-testid="desktop-margin-shell"

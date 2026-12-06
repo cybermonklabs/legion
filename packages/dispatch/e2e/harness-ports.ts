@@ -185,14 +185,24 @@ export function withoutHarnessPort(
   return rest;
 }
 
-function harnessPort(env: NodeJS.ProcessEnv, variable: string): HarnessPort {
+/** `variable` as this process's stack carries it (`stackValue`), as a port: 0 where it is unset or
+ *  empty, and a refusal naming the variable where it is set to anything but a port in canonical
+ *  decimal. The refusal ends on `whenUnset`, the sentence that says what leaving the variable unset
+ *  does: by default that the OS chooses the port, which is true of every listener's variable.
+ *  `harnessPorts` resolves each listener's port through it, and a reader of a variable of its own
+ *  that is no listener's (`controlPort` in `e2e/process-control.ts`) calls it for the same answer,
+ *  with a `whenUnset` of its own where no OS chooses that port. */
+export function harnessPort(
+  env: NodeJS.ProcessEnv,
+  variable: string,
+  whenUnset = "Leave it unset to have the OS choose one."
+): HarnessPort {
   const given = stackValue(env, variable) ?? "";
   if (given === "") return { port: 0, variable };
   const port = Number(given);
   if (!/^[1-9][0-9]{0,4}$/.test(given) || port > 65535) {
     throw new Error(
-      `${variable} must be a port number, not ${JSON.stringify(given)}. Leave it unset to have ` +
-        "the OS choose one."
+      `${variable} must be a port number, not ${JSON.stringify(given)}. ${whenUnset}`
     );
   }
   return { port, variable };
@@ -263,6 +273,10 @@ export function harnessPorts(
 const stackConflictReasons: Record<string, string> = {
   DATABASE_URL:
     "each stack runs its own Postgres, whose URL the harness hands its servers and its psql",
+  DISPATCH_E2E_NATS_URLS:
+    "each stack of a bus run runs its own JetStream server (e2e/harness-bus.ts), whose stream " +
+    "and buckets that stack's Dispatch server and fake listener read, so one bus would hand " +
+    "every stack's listener the other stacks' frames",
   DISPATCH_E2E_PROCESSES:
     "two-process mode is two servers on one stack's database, which one stack runs",
   DISPATCH_E2E_REUSE_SERVERS:

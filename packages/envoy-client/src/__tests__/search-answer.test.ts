@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
   type SearchAsk,
   type SearchResponse,
   type SearchResult,
@@ -58,6 +59,32 @@ describe("searchAnswer: degraded wording", () => {
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
     expect(text).toContain("Searched by keyword only: meaning search timed out.");
     expect(details.degraded).toBe("meaning_timeout");
+  });
+
+  test("labels keyword results at a cut after the meaning statement times out", () => {
+    // `dispatch search --as-of` hands searchAnswer the cut; a search at a cut whose meaning
+    // statement ran out answers its keyword hits at the cut marked as one of the present does.
+    // A hit at a cut can leave out its snippet (`Dispatch-As-Of-Absent`), and its line then names
+    // the cut in the snippet's place, under the same notice.
+    const cut = "2026-11-15T16:30:00Z";
+    const { snippet: _snippet, ...leftOut } = hit;
+    const search = {
+      ...fakeSearchResponse([leftOut as SearchResult], { took_ms: 9 }),
+      degraded: SEARCH_DEGRADED_MEANING_TIMEOUT,
+    };
+    const { text, details } = searchAnswer(
+      search,
+      "astrolabe",
+      undefined,
+      "http://dispatch.test",
+      cut
+    );
+    expect(text.split("\n")).toEqual([
+      '1 result for "astrolabe" (9 ms)',
+      "Searched by keyword only: meaning search timed out.",
+      `LEGION-2 [triage] Astrolabe - comment: snippet left out at ${cut} -> http://dispatch.test/issues/LEGION-2/spec#comment-2`,
+    ]);
+    expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_TIMEOUT);
   });
 
   test("names the degraded reason even when the fallback finds nothing", () => {
@@ -383,5 +410,23 @@ describe("searchAnswer: an edited post's hit", () => {
       askHeader,
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
     ]);
+  });
+});
+
+describe("searchAnswer: the id of the search's record", () => {
+  // Dispatch answers a search with the id of its record (search_id), which the command
+  // bar reports an opened hit under. This client reads the members it knows by name and names no
+  // opened hit, so an answer that carries the id reads exactly as one without it, as an answer of
+  // a Dispatch built before the record does.
+  test("an answer that carries search_id reads as one without it", () => {
+    const without = fakeSearchResponse([hit], { took_ms: 9 });
+    const carrying: SearchResponse & { readonly search_id: string } = {
+      ...without,
+      search_id: "0b7f3c1e-5d2a-4c8e-9f61-2a4b6c8d0e1f",
+    };
+
+    expect(searchAnswer(carrying, "astrolabe", undefined, "http://dispatch.test")).toEqual(
+      searchAnswer(without, "astrolabe", undefined, "http://dispatch.test")
+    );
   });
 });

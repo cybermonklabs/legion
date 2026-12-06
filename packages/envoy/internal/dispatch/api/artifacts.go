@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -98,6 +99,8 @@ type artifactUploadInput struct {
 	// document's are checked as bytes for U+0000 and for a byte that is not UTF-8
 	// (documentTextRefusal), which a JSON body's content, read as a string, holds neither of.
 	file bool
+	// filePicker reports the exact source marker in the parsed multipart form.
+	filePicker bool
 }
 
 // artifactTarget is the owner an upload or a slug lookup names: an issue (IssueKey), a project
@@ -546,6 +549,7 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		return artifactUploadInput{}, false
 	}
 	contentType := uploadContentType(header.Header.Get("Content-Type"), name)
+	sources := r.MultipartForm.Value[contracts.DispatchUploadSourceField]
 	return artifactUploadInput{
 		name:         name,
 		content:      content,
@@ -554,6 +558,7 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		summary:      strings.TrimSpace(r.FormValue("summary")),
 		supplied:     supplied,
 		file:         true,
+		filePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
 	}, true
 }
 
@@ -1024,14 +1029,15 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// It carries the document's newest approval when its text is the approved text again and
-		// its decision blocks are as their rows have them, as every version the document service
-		// writes does (docs.carryApproval): an exact undo uploaded is the approved document,
-		// unless its text breaks the form of The Spec (carryBreaksForm). It runs where the route's
-		// other document work runs, so the open approval request and the ask rows it reads are as
-		// this transaction's own queued writes leave them, its own writes join the queue, and its
-		// events reach the ledger beside the move's.
-		if err := docs.CarryRestoredApproval(
+		// It carries the document's newest approval as every version the document service writes
+		// does (docs.carryApproval): when its text is the approved text again, or when every
+		// difference from it is a carry case - the server-owned ask attributes an upload drops -
+		// and its ask blocks agree with their nodes, unless its text breaks the form of The Spec
+		// (carryBreaksForm). It runs where the route's other document work runs, so the open
+		// approval request and the ask rows it reads are as this transaction's own queued writes
+		// leave them, its own writes join the queue, and its events reach the ledger beside the
+		// move's.
+		if err := docs.CarryUploadedApproval(
 			documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentReadBack, s.deps.Origins,
 		); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1130,6 +1136,9 @@ func (s *server) storeArtifact(
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if input.filePicker && target.Session != "" {
+		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
+	}
 	// A conversion seeds a live tree instead of replacing either kind of content unchecked.
 	if !created && !converted && input.precondition == nil {
 		if kind == "doc" {
@@ -1195,10 +1204,18 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/issues/{key}/artifacts/{slug}/text and
 // GET /api/v1/projects/{key}/artifacts/{slug}/text answer, and the text the /api/v2 artifact
 // reads take for include=text (documentText), whose fields each document row carries
-// (artifactRowsV2). Blocks is absent unless the request asked for it: ?blocks=true at /api/v1,
-// include=text,blocks at /api/v2.
+// (artifactRowsV2). For a reader that sent `Dispatch-Asks: 1` (contracts.DispatchAsksHeader),
+// Markdown holds no server-owned attribute on any ask block (docs.TextWithAsks); for every other
+// reader it holds the kept form of them (docs.KeptText). Asks answers each ask block of it, in
+// document order: its state and answer, read from the ask. Token is the same for both. Blocks is
+// absent unless the request asked for it: ?blocks=true at /api/v1, include=text,blocks at /api/v2.
 type artifactText struct {
-	Markdown string `json:"markdown"`
+	// Asks comes first so the fields stand in the sorted order of their keys, as the map the
+	// handler wrote before the body was named did (TestResponseShapes). It is absent for a
+	// document with no ask block (docs.AskedText leaves it nil, which omitzero drops), as the
+	// release before answered every document, and the document marks it optional to a reader.
+	Asks     []model.TextAsk `json:"asks,omitzero"`
+	Markdown string          `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
 	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
@@ -1216,6 +1233,9 @@ type artifactText struct {
 }
 
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
+	// The markdown depends on the request's Dispatch-Asks header, so no cache between a reader and
+	// Dispatch hands a reader that sent it the answer written for one that did not.
+	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -1249,62 +1269,80 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// artifactTextBody is what the text routes answer, with the blocks for a request that asked
-// for them with ?blocks=true (documentText).
-func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactText, error) {
-	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true")
+// readsAsks reports whether this request said that it reads the asks member of the text routes'
+// answer: `Dispatch-Asks: 1` (contracts.DispatchAsksHeader) and nothing else. Such a reader is
+// served markdown with none of the eight server-owned attributes on any ask block
+// (docs.TextWithAsks), which it uploads back unchanged: every reader of this build that reads asks
+// sends it, `dispatch doc-read` and the dashboard among them. A request without it, which is every
+// reader of a release before this one, is served the kept form (docs.KeptText), from which that
+// reader reads which asks are answered or resolved, and by whom (R5). Both forms answer the same
+// token. The /api/v2 artifact reads with include=text read it as the text routes do (documentText).
+func readsAsks(r *http.Request) bool {
+	return r.Header.Get(contracts.DispatchAsksHeader) == "1"
 }
 
-// documentText is a document's markdown and token, with its blocks beside them where withBlocks
-// asks for them, and the version it names beside that markdown (versionOfText): the newest
-// version whose stored markdown it is, or, where no version stores it, the newest version with
-// unsettled true. It is what the /api/v1 text routes answer and what include=text adds to a
-// /api/v2 artifact row, with the blocks where include names blocks too; include=blocks alone
-// reads documentBlocks instead (artifactRowsV2). The markdown, the token and the blocks come from
-// one rendering of one tree (docs.TextWithTokenAndBlocks), so a write by another session cannot
-// leave a listing's byte ranges indexing markdown they were not computed over; nil blocks for a
-// read that asked for none, which pays for none of that rendering. At a cut they come from the
-// document's newest version then, and the live document is not read (artifactTextAtTheCut). The
-// version is read once the markdown is rendered, by that markdown: no database read holds a
-// room's tree, so the version cannot come from the tree's read, and a version another session
-// writes between the two stores other text, so it is not named over this one.
-func (s *server) documentText(ctx context.Context, artifactID string, withBlocks bool) (artifactText, error) {
-	var text artifactText
-	_, atCut := asof.CutFrom(ctx)
-	switch {
-	case atCut:
-		markdown, token, blocks, err := s.artifactTextAtTheCut(ctx, artifactID, withBlocks)
-		if err != nil {
+// artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with
+// the blocks for a request that asked for them with ?blocks=true (documentText).
+func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactText, error) {
+	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true", !readsAsks(r))
+}
+
+// documentText is a document's markdown, with no server-owned attribute on any ask block for a
+// reader that reads asks (docs.TextWithAsks) and the kept form of them where kept, for every other
+// reader (docs.KeptText), its token and its asks, with its blocks beside them where withBlocks asks
+// for them, and the version it names beside that markdown (versionOfText): the newest version whose
+// stored markdown it is, or, where no version stores it, the newest version with unsettled true. A
+// version stores an ask block in the kept form (R5), so the version is named by the markdown in that
+// form (docs.AskedText.Kept), which a reader that reads asks reads with the kept attributes taken
+// off. It is what the /api/v1 text routes answer and what include=text adds to a /api/v2 artifact
+// row, with the blocks where include names blocks too; include=blocks alone reads documentBlocks
+// instead (artifactRowsV2). The markdown, the token and the blocks come from one rendering of one
+// tree, so a write by another session cannot leave a listing's byte ranges indexing markdown they
+// were not computed over; nil blocks for a read that asked for none, which pays for none of that
+// rendering. At a cut they come from the document's newest version then, in the same form, and the
+// live document is not read (artifactTextAtTheCut). The version is read once the markdown is
+// rendered, by that markdown: no database read holds a room's tree, so the version cannot come from
+// the tree's read, and a version another session writes between the two stores other text, so it
+// is not named over this one.
+func (s *server) documentText(ctx context.Context, artifactID string, withBlocks, kept bool) (artifactText, error) {
+	var text docs.AskedText
+	var blocks *[]model.ArtifactBlock
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		var err error
+		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, withBlocks, kept); err != nil {
 			return artifactText{}, err
 		}
-		text = artifactText{Markdown: markdown, Token: token, Blocks: blocks}
-	case withBlocks:
-		markdown, token, blocks, err := s.deps.Docs.TextWithTokenAndBlocks(ctx, artifactID)
-		if err != nil {
+	} else {
+		read := s.deps.Docs.TextWithAsks
+		// kept for one release: stored-ask-state
+		if kept {
+			read = s.deps.Docs.KeptText
+		}
+		var err error
+		if text, err = read(ctx, artifactID, withBlocks); err != nil {
 			return artifactText{}, err
 		}
-		if err := s.describeBlocks(ctx, artifactID, blocks); err != nil {
-			return artifactText{}, err
+		if withBlocks {
+			if err := s.describeBlocks(ctx, artifactID, text.Blocks); err != nil {
+				return artifactText{}, err
+			}
+			// A document with no blocks answers the empty list, never a missing key: the key is
+			// absent only where the request asked for no blocks.
+			listed := text.Blocks
+			if listed == nil {
+				listed = []model.ArtifactBlock{}
+			}
+			blocks = &listed
 		}
-		// A document with no blocks answers the empty list, never a missing key: the key is absent
-		// only where the request asked for no blocks.
-		if blocks == nil {
-			blocks = []model.ArtifactBlock{}
-		}
-		text = artifactText{Markdown: markdown, Token: token, Blocks: &blocks}
-	default:
-		markdown, token, err := s.deps.Docs.TextWithToken(ctx, artifactID)
-		if err != nil {
-			return artifactText{}, err
-		}
-		text = artifactText{Markdown: markdown, Token: token}
 	}
-	version, unsettled, err := versionOfText(ctx, s.deps.Store.Pool, artifactID, text.Markdown)
+	// kept for one release: stored-ask-state
+	version, unsettled, err := versionOfText(ctx, s.deps.Store.Pool, artifactID, text.Kept)
 	if err != nil {
 		return artifactText{}, err
 	}
-	text.Version, text.Unsettled = version, unsettled
-	return text, nil
+	return artifactText{
+		Asks: text.Asks, Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version, Blocks: blocks,
+	}, nil
 }
 
 func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
@@ -1534,7 +1572,12 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 // that version's typed blocks (docs.VersionBlocks), /api/v1's `blocks=true` and /api/v2's
 // `include=blocks`. What the version stores decides how it is served, not the artifact's kind: a
 // document holds a version that stores bytes and no Markdown when an upload made a file or an image
-// that document (storeArtifact), and that version is served as the file it was.
+// that document (storeArtifact), and that version is served as the file it was. The version of the
+// route that called it (requestAPIVersion) decides the validator of a download and of a file's
+// bytes: /api/v2 tags each with versionETag and answers it 304, while /api/v1's answers do not
+// change (a file keeps its bare stored hash, a download carries no ETag, and neither reads
+// If-None-Match). A document version's JSON on /api/v2 is tagged by the conditional-read layer
+// (tagAnswers).
 func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, download, withBlocks bool) {
 	latest := 0
 	for _, version := range artifact.Versions {
@@ -1558,7 +1601,17 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		markdown := *stored
 		if download {
 			// The download is the Markdown file itself, not the JSON that wraps it: the text the
-			// JSON's `markdown` field holds, with no display tree read.
+			// JSON's `markdown` field holds, with no display tree read. /api/v2 tags it with the
+			// entity-tag of that text and its file name (versionETag) and answers a reader who holds
+			// that tag 304; /api/v1 sends no ETag and reads no If-None-Match so its answers do not
+			// change.
+			if requestAPIVersion(r) == apiV2 {
+				tag := versionETag(markdown, filename)
+				if versionNotModified(w, r, tag, downloadCacheControl) {
+					return
+				}
+				w.Header().Set("ETag", tag)
+			}
 			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 			w.Header().Set("Cache-Control", downloadCacheControl)
@@ -1591,12 +1644,12 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		// A past version's text is read in the version mode: the attributes the server wrote
 		// into that text are part of what that version said (pmdoc.DisplayVersion).
 		//
-		// No write stores that mode - every writer stores the latest one, and the two modes read
-		// one text into two different trees - so this read is where a version's tree first
-		// reaches the table: it reads the table, and stores what the table did not hold on a
-		// goroutine of its own, beside the rest of the request. A version is read again far
-		// more often than it is written, which is what makes the first read's store worth its
-		// one statement.
+		// No write stores that mode - a document's writer stores the latest one, a body's writer
+		// the body one, and the modes read one text into different trees - so this read is where
+		// a version's tree first reaches the table: it reads the table, and stores what the table
+		// did not hold on a goroutine of its own, beside the rest of the request. A version is
+		// read again far more often than it is written, which is what makes the first read's
+		// store worth its one statement.
 		reader := s.readVersionDisplayTrees(r.Context(), wantsDisplayTrees(r))
 		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.text(&answer.MarkdownTree, markdown)
@@ -2057,7 +2110,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	// code and containers, which a caller's own reading of that markdown would only approximate.
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
-		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, wantsDisplayTrees(r)),
+		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor),
 	}
 	if artifact.IssueKey == nil || advice == nil {
 		WriteJSON(w, http.StatusOK, withRawAdvice(responsePayload, documentWriteAdvice{

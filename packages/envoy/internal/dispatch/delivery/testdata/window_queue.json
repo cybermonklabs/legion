@@ -1,0 +1,111 @@
+{
+  "about": "GitHub's answer to the merge window reconcile's queue read, captured on 2026-11-29 by TestWindowReconcileLive (DISPATCH_WINDOW_LIVE=1) through gh's user token, not Dispatch's App installation token: `gh api graphql --include --input -`, with request on its standard input.",
+  "command": ["gh", "api", "graphql", "--include", "--input", "-"],
+  "request": {
+    "query": "query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} pullRequest{number headRefOid}}}}}rateLimit{cost remaining}}",
+    "variables": {
+      "cursor": null,
+      "name": "legion",
+      "owner": "cybermonklabs"
+    }
+  },
+  "response": {
+    "data": {
+      "rateLimit": {
+        "cost": 1,
+        "remaining": 8675
+      },
+      "repository": {
+        "defaultBranchRef": {
+          "name": "main",
+          "target": {
+            "oid": "3201a5781bc9a6e6b8237ebb410298ce654dfa5d"
+          }
+        },
+        "mergeQueue": {
+          "entries": {
+            "nodes": [
+              {
+                "headCommit": {
+                  "oid": "aea47e61d013f54520d174ec63546b07c044a5f6"
+                },
+                "pullRequest": {
+                  "headRefOid": "99af24dc1dd4930b35e0cb9015d52f561118f049",
+                  "number": 6151
+                }
+              },
+              {
+                "headCommit": {
+                  "oid": "395728f66e8346eacd5d3a1123e579c8a30729e6"
+                },
+                "pullRequest": {
+                  "headRefOid": "610de19e6d0533c2fcb2f584aafef870801ebba8",
+                  "number": 6177
+                }
+              },
+              {
+                "headCommit": {
+                  "oid": "d1e461bae7d1d4b788ab561f3e1af2378ed76861"
+                },
+                "pullRequest": {
+                  "headRefOid": "0ce4ff0b9ca55b79af542409e590d9cc70715175",
+                  "number": 6069
+                }
+              },
+              {
+                "headCommit": {
+                  "oid": "54901da5f8a54875fce7d869eb16938ee15daecd"
+                },
+                "pullRequest": {
+                  "headRefOid": "f0c7b77b9fa121fb131f6cfc15a2b257e5cdeb05",
+                  "number": 6081
+                }
+              },
+              {
+                "headCommit": {
+                  "oid": "389fccdcfd04380c43db177b4c6e393a9724d167"
+                },
+                "pullRequest": {
+                  "headRefOid": "6bb79782c86875e189a3edde0f0057db093c4ed8",
+                  "number": 6214
+                }
+              },
+              {
+                "headCommit": {
+                  "oid": "7246af3563ddfa7eb0c34d6ff4041af7d5830833"
+                },
+                "pullRequest": {
+                  "headRefOid": "c35c6461808b7f039fd38886a2e27955bbf0e693",
+                  "number": 5882
+                }
+              },
+              {
+                "headCommit": {
+                  "oid": "824cea7ea76f9c1e580ba168b2110aa0af98d4cb"
+                },
+                "pullRequest": {
+                  "headRefOid": "1fd857bf3fa19f73c0aa61a2ac7b0a46a3c0294b",
+                  "number": 5874
+                }
+              },
+              {
+                "headCommit": {
+                  "oid": "e05bbcb439d6b31ba699b50ae7840f5afa8cdc3a"
+                },
+                "pullRequest": {
+                  "headRefOid": "0069744aac591e74e021abdbe07f72385e5c05c0",
+                  "number": 6154
+                }
+              }
+            ],
+            "pageInfo": {
+              "endCursor": "OA",
+              "hasNextPage": false
+            }
+          }
+        },
+        "nameWithOwner": "cybermonklabs/legion"
+      }
+    }
+  }
+}

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -292,6 +293,56 @@ func TestAResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheTableWroteItsSessio
 	if logged := g.stderr.String(); !strings.Contains(logged, filepath.Join(dir, ".jj", "legion-created")) ||
 		!strings.Contains(logged, "the workspace is taken as not recreated") {
 		t.Errorf("the launcher logged %q, want the unreadable creation record named", logged)
+	}
+}
+
+// A reviewer's LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation), which
+// carries no creation record: the recreated notice of its resume reads the issue's workspace beside
+// it (workspace.IssueWorkspace), whose record provisioning writes, so a reviewer resumed in a pod
+// made after its session's last write is told the workspace was recreated, as every other role of
+// that pod is, and one resumed in the pod that wrote it is not.
+func TestAReviewersResumeIsToldWhetherItsIssuesWorkspaceWasRecreated(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
+	t.Setenv(WorkspaceRecreatedVariable, "true")
+	_, dsnFile := testdb.DSNFile(t, "legion_launcher_reviewer_recreated_test")
+	g := newRig(t)
+	sessionFile := filepath.Join(t.TempDir(), "sessions", "2026-10-08T12-00-00-000Z_0004.jsonl")
+	written := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
+	conn, err := ompsessions.Connect(context.Background(), dsnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := ompsessions.Import(context.Background(), conn, sessionFile, []byte("{}\n"), written); err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	repo := ghrepo.MustParse("acme/widgets")
+	located, err := workspace.Location(state, repo, "ACME-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := workspace.ReviewLocation(state, repo, "ACME-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{located.Dir, review} {
+		if err := os.MkdirAll(filepath.Join(dir, ".jj"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := []string{"LEGION_WORKSPACE=" + review, ompsessions.DSNFileVariable + "=" + dsnFile}
+	if err := workspace.RecordCreated(located.Dir, written.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.toldRecreated(1, env, sessionFile); got != "false" {
+		t.Errorf("a reviewer resumed over an issue workspace older than the table's last write was told %q, want false", got)
+	}
+	if err := workspace.RecordCreated(located.Dir, written.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.toldRecreated(2, env, sessionFile); got != "true" {
+		t.Errorf("a reviewer resumed over an issue workspace recreated after the table's last write was told %q, want true", got)
 	}
 }
 

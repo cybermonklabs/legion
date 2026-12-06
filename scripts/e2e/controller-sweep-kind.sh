@@ -9,7 +9,10 @@
 # control runs the same launch and sweep on a driver built from a scratch copy of the checkout
 # whose sweep never reads the store (controllerOwned answers false): main's sweep before the fix,
 # which must delete the launched controller's Sandbox. Each check prints `== <name>`, what it
-# observed and `ok <name> (<s>s)`; the first that fails ends the run non-zero, naming it.
+# observed and `ok <name> (<s>s)`; the first that fails ends the run non-zero, naming it. A
+# driver's check holds only when the driver exits 0 and prints its test's own `--- PASS` line,
+# which lib/go-tests-passed.sh reads: a driver that skipped, or whose -test.run matched no test,
+# exits 0 too.
 #
 # Run it from a checkout on an amd64 (x86_64) Linux host — the gVisor release and the static test
 # binary it builds are amd64 only — as
@@ -31,6 +34,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
 
 # The store's image: the pinned Postgres the repository's CI tests against.
 pg_image=mirror.gcr.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
@@ -62,18 +67,28 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# drive EXPECT BINARY runs the driver BINARY, built with -tags e2e, in a container on the kind
+# drive EXPECT BINARY WHO runs the driver BINARY, built with -tags e2e, in a container on the kind
 # network beside the node, its worker stream bound on that container's own address: the pods reach
 # the kind network's containers, while a host firewall can drop what they send the host at the
 # network's gateway. It reads the cluster through kind's internal kubeconfig, whose server is the
-# node's address on that network, and the store by the Postgres container's name there.
+# node's address on that network, and the store by the Postgres container's name there. The
+# driver's output reaches the terminal, and so the transcript, and driver-EXPECT.log in the work
+# directory, which the check reads and the run removes with that directory. drive fails, naming
+# WHO, when the driver fails, and when the driver printed no `--- PASS` line of its test's own
+# (lib/go-tests-passed.sh), since a driver that skipped, or whose -test.run matched no test,
+# exits 0. The test's name reaches the container's script as its first argument, after the
+# binary, so the pattern and the check read one name.
 drive() {
+  local name=TestTheControllerOrphanSweepLive missing
   docker run --rm --name "$driver" --cpus 2 --memory 2g --network kind --user "$(id -u):$(id -g)" \
     -v "$work:$work" -e HOME=/tmp \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
     -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_WORK="$work" -e LEGION_E2E_EXPECT="$1" \
     -e LEGION_E2E_STORE_DSN="postgres://postgres:p@$pg:5432/postgres?sslmode=disable" \
-    mirror.gcr.io/library/busybox:1.37 sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=30m -test.v -test.run "^TestTheControllerOrphanSweepLive\$"' "$2"
+    mirror.gcr.io/library/busybox:1.37 sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=30m -test.v -test.run "^$1\$"' "$2" "$name" 2>&1 |
+    tee "$work/driver-$1.log" || fail "$3 failed"
+  missing=$(go_tests_passed "$work/driver-$1.log" "$name") ||
+    fail "$3 printed no --- PASS line for $missing: it skipped, or -test.run matched no test; its output is above"
 }
 
 # left says what the legion namespace holds of Sandboxes and volume claims, and fails unless it
@@ -139,12 +154,12 @@ note "Postgres $pg on the kind network: $(docker exec "$pg" postgres --version)"
 pass
 
 begin sweep
-drive kept "$work/controller-sweep.test" || fail "the driver failed"
+drive kept "$work/controller-sweep.test" "the driver"
 left
 pass
 
 begin negative-control
-drive deleted "$work/controller-sweep-reverted.test" || fail "the negative control's driver failed"
+drive deleted "$work/controller-sweep-reverted.test" "the negative control's driver"
 left
 pass
 run_end

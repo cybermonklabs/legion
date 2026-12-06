@@ -117,10 +117,8 @@ abs_file() {
   printf '%s/%s\n' "$(cd -- "$(dirname -- "$2")" && pwd -P)" "$(basename -- "$2")"
 }
 
-# sha256_of FILE: FILE's sha256, the hex alone.
 sha256_of() { sha256sum -- "$1" | cut -d' ' -f1; }
 
-# joined_sha256 FILE...: the sha256 of the files' concatenation.
 joined_sha256() { cat -- "$@" | sha256sum | cut -d' ' -f1; }
 
 usage() {
@@ -668,13 +666,10 @@ stack_ports() {
 # naming a holder that does not exist.
 LOCK_WAIT_TRIES=${LOADTEST_LOCK_WAIT_TRIES:-30}
 
-# lock_field NAME RECORD: the value of NAME= in a lock record.
 lock_field() { sed -n "s/^$1=//p" <<<"$2"; }
 
-# lock_pidns: this process's PID namespace ("pid:[N]"), empty when /proc does not show it.
 lock_pidns() { readlink /proc/self/ns/pid 2>/dev/null || true; }
 
-# lock_pid_alive PID: PID is a running process, not a zombie.
 lock_pid_alive() {
   local stat
   [[ $1 =~ ^[0-9]+$ ]] || return 1
@@ -682,8 +677,6 @@ lock_pid_alive() {
   [[ ${stat##*) } != Z* ]]
 }
 
-# lock_record_ns RECORD: where RECORD was written: "here" (this PID namespace), "elsewhere" (another
-# one) or "unknown" (the record names no PID namespace).
 lock_record_ns() {
   local ns
   ns=$(lock_field pidns "$1")
@@ -1131,8 +1124,6 @@ replay_fetch_parts() {
     seed) key=dump_sha256 ;;
     *) die "replay_fetch_parts: no part list $which" ;;
   esac
-  # The manifest names no issue: the operator names it, and nothing is read or downloaded without
-  # it (stack.sh replay-get, cluster.sh replay-prepare).
   [ -n "${LOADTEST_REPLAY_ISSUE:-}" ] ||
     die "LOADTEST_REPLAY_ISSUE is not set: set it to the issue the replay's parts are file artifacts of (the manifest names none)"
   issue=$LOADTEST_REPLAY_ISSUE
@@ -1148,11 +1139,6 @@ replay_fetch_parts() {
   [ "$got" = "$want" ] || die "the joined $which parts' sha256 is $got, the manifest's $key $want"
 }
 
-# replay_get_bundle MANIFEST DIR FROM_DIR LOADGEN: the bundle's parts under DIR/parts
-# (replay_fetch_parts), unpacked with `LOADGEN replay-unpack` into DIR/bundle (not again while
-# DIR/bundle.unpacked.json names the same parts and the bundle's bundle.meta.json), then checked
-# file by file with `LOADGEN replay-verify-bundle`, whose line goes into REPLAY_BUNDLE_VERIFIED.
-# LOADGEN is the caller's command (a function) that runs its loadgen.
 replay_get_bundle() {
   local manifest=$1 dir=$2 from_dir=$3 loadgen_cmd=$4 want
   replay_fetch_parts "$manifest" bundle "$dir/parts" "$from_dir"
