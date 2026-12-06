@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
-	"fmt"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -18,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
@@ -188,20 +187,9 @@ func qmMigrationsWithoutReplaces(t *testing.T) fs.FS {
 	return set
 }
 
-type qmMigrationRow struct {
-	Version         int64
-	Name            string
-	Checksum        string
-	AppliedChecksum string
-}
-
-func qmRecordedMigrations(t *testing.T, database *store.Store) []qmMigrationRow {
+func qmRecordedMigrations(t *testing.T, database *store.Store) []pgmigrate.Recorded {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select version, name, checksum, applied_checksum from schema_migrations order by version`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recorded, err := pgx.CollectRows(rows, pgx.RowToStructByPos[qmMigrationRow])
+	recorded, err := pgmigrate.ReadRecorded(context.Background(), database.Pool, "schema_migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,33 +198,34 @@ func qmRecordedMigrations(t *testing.T, database *store.Store) []qmMigrationRow 
 
 func qmRequireMigrationIdentities(t *testing.T, database *store.Store, firstText bool) {
 	t.Helper()
-	recorded := map[int64]qmMigrationRow{}
+	recorded := map[int]pgmigrate.Recorded{}
 	for _, row := range qmRecordedMigrations(t, database) {
 		recorded[row.Version] = row
 	}
-	files, err := fs.Glob(store.Migrations(), "migrations/*.up.sql")
+	migrations, err := pgmigrate.LoadBuilt(store.Migrations(), "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range files {
-		versionText, _, _ := strings.Cut(strings.TrimPrefix(path, "migrations/"), "_")
-		version, err := strconv.ParseInt(versionText, 10, 64)
-		if err != nil {
-			t.Fatal(err)
+	applied := ""
+	for _, migration := range migrations {
+		if _, ok := recorded[migration.Version]; !ok {
+			t.Errorf("boot left embedded migration %s unrecorded", migration.Name)
 		}
-		if _, ok := recorded[version]; !ok {
-			t.Errorf("boot left embedded migration %s unrecorded", path)
+		if migration.Version == qmRevisionVersion {
+			applied = migration.Checksum
 		}
 	}
-	head, err := fs.ReadFile(store.Migrations(), "migrations/"+qmRevisionUpFile)
-	if err != nil {
-		t.Fatal(err)
+	if applied == "" {
+		t.Fatalf("no embedded migration of version %d", qmRevisionVersion)
 	}
-	applied := fmt.Sprintf("%x", sha256.Sum256(head))
 	if firstText {
 		applied = qmRevisionFirstChecksum
 	}
-	want := qmMigrationRow{qmRevisionVersion, qmRevisionUpFile, qmRevisionFirstChecksum, applied}
+	want := pgmigrate.Recorded{
+		Version:  qmRevisionVersion,
+		Identity: pgmigrate.Identity{Name: qmRevisionUpFile, Checksum: qmRevisionFirstChecksum},
+		Applied:  applied,
+	}
 	if got := recorded[qmRevisionVersion]; got != want {
 		t.Errorf("question revision migration identity=%+v, want %+v", got, want)
 	}

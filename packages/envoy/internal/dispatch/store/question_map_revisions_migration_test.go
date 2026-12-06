@@ -162,11 +162,9 @@ func questionMapRevisionsUp(t *testing.T) string {
 }
 
 // The migration locks the nine tables that carry its triggers, and names its own four tables for
-// their indexes, and no other table. messages is not among them: the first text of the migration
-// created two triggers on messages, and each `create trigger` there waited on every open writer of
-// messages, so the release's migration run stopped behind the old release's writes. The migration
-// moves messages' revisions through the body of messages_search_items_queue(), which it replaces
-// with no lock on messages.
+// their indexes, and no other table. messages is not among them: a `create trigger` on messages
+// waits on every open writer of messages, so the migration moves messages' revisions with
+// `create or replace function messages_search_items_queue()`, which takes no lock on messages.
 func TestTheQuestionMapRevisionsMigrationTouchesOnlyWhatItMustLock(t *testing.T) {
 	t.Parallel()
 	want := append(slices.Clone(questionMapTriggeredTables),
