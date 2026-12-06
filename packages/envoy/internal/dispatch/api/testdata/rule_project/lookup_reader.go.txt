@@ -1,0 +1,19 @@
+// The negative control of TestEachRowHoldsTheProjectItsRuleReads/every_lookup_is_called_only_by_its_writers
+// (plan section 2, the lookups' bullet): a read-side query that names a lookup, which the inventory's
+// reading of the module's Go SQL must flag. No build compiles this file: it is a .go.txt under testdata,
+// which the module's source walk does not read.
+package fixture
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// projectOfIssue answers an issue's project through dispatch_rule_project_of_issue, a lookup, on a
+// read: the lookup locks the issue's row, and a read-only transaction refuses it.
+func projectOfIssue(ctx context.Context, tx pgx.Tx, key string) (string, error) {
+	var project string
+	err := tx.QueryRow(ctx, `select public.dispatch_rule_project_of_issue(i.key) from public.issues i where i.key = $1`, key).Scan(&project)
+	return project, err
+}

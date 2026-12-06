@@ -1,0 +1,18 @@
+// The negative control of TestEachRowHoldsTheProjectItsRuleReads/only_the_arrivals_turn_the_copies_off
+// (plan section 6, "Arrivals"): a server statement that turns R1's copies off, which no statement of the
+// module but the two arrival triggers and the trigger at the last graceful deregistration may make, and
+// which the inventory must flag. No build compiles this file: it is a .go.txt under testdata, which the
+// module's source walk does not read.
+package fixture
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// turnTheCopiesOff sets writing false and raises generation, as an arrival does, from Go.
+func turnTheCopiesOff(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `update public.rule_project_earlier_mark set writing = false, generation = generation + 1 where singleton`)
+	return err
+}
