@@ -1368,6 +1368,12 @@ func main() {
 	// singleton cursor row, so processes booting together share the work and exit as soon as
 	// `priority_members_fill.done` reads true (api.RunPriorityMembersFill).
 	go api.RunPriorityMembersFill(ctx, database)
+	// issue_resolved (migrations 20261205103100 to 20261205103102) stores what each issue resolves
+	// by its parent chain, kept by deferred constraint triggers on issues and issue_components. Its
+	// fill writes the row of every issue stored before the triggers existed, once, in the
+	// background on the shared pool with no lease, as priority_members' does and for the same
+	// reasons (api.RunIssueResolvedFill).
+	go api.RunIssueResolvedFill(ctx, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)

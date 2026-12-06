@@ -4347,6 +4347,8 @@ type Message struct {
 	// Scope is the document a reader-specific read named for the message's body (TextScope), set
 	// on those reads alone and never written to JSON.
 	Scope TextScope `json:"-"`
+	// SendRequestKey is private to the author and is never serialized as part of the message.
+	SendRequestKey *string `json:"-"`
 }
 
 // MessageDelivery records one attempt to reach a live agent with a targeted message.

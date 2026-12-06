@@ -562,7 +562,6 @@ test("a message's card names the #id in its body from the document its read name
       target: null,
     },
     replies: [],
-    unread: false,
   };
   const getMessage = spyOn(api, "getMessage").mockResolvedValue(messageRead);
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
