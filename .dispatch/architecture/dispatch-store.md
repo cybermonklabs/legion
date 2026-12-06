@@ -135,7 +135,7 @@ The relation inventory test (`api/as_of_relations_test.go`) admits the tables of
 Some reads at a cut also read other tables as they are now, outside these lists.
 The shadows read `schema_migrations`, and some statements name `public.events`, `public.asks`, `public.comments` or `public.messages` to read their present rows (`asof.AsksWordingUnknownStatement`, `store.TextVersions`).
 `asof.AbsentFields` holds, by route, the members that an answer at a cut can leave out, each with its reason.
-Ten indexes on `events` serve the shadows' reads.
+Twelve indexes on `events` serve the reads at a cut.
 A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, the `-- pgmigrate:non-transactional` marker and a `select 0` census.
 `events_repo_project` (`20261120140005`) serves no read in this release.
 The index stays with the table `repo_projects`, which this release still holds: the release that drops the table can drop the index too.
