@@ -102,7 +102,7 @@ Your `gh` reads every repository your App is installed on (`-R owner/repo`).
 
 Record each wait by what it holds, as `skill://legion-architect/references/waits.md` says.
 Set `blocked_by` when the issue needs the other's finished work to start.
-Set `merge_after` when only its merge must follow the other's, and `blocked_by` for that wait after Dispatch refuses `merge_after` with `409 MERGE_ORDER_UNAVAILABLE`.
+Set `merge_after` when only its merge must follow, and `blocked_by` after a `409 MERGE_ORDER_UNAVAILABLE`.
 Record no link for a list order alone.
 
 ## A root with no code of its own
