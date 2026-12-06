@@ -17,13 +17,16 @@ import (
 // that asked the model, and Applied when it is not absent. AppliedUnknown, Error and NotApplied
 // are written exactly when they are set, an empty string included, as each key was written
 // whenever its condition held; NotPending, RawAnswer and Verdict are left out when empty.
+//
+// Reason, RawAnswer and Error, and each call's, are a model's or its provider's text, which read
+// the session's reason and may quote it: a row holds them redacted (redacted).
 type Judged struct {
 	// Applied is what the decision did: set from the transaction's own outcome on a row the
 	// decision writes, false or unknown on a row for an approval that wrote nothing.
 	Applied Applied `json:"applied,omitzero"`
 	// AppliedUnknown is why whether that approval applied could not be read; nil where it was
 	// read.
-	AppliedUnknown *string `json:"applied_unknown,omitempty"`
+	AppliedUnknown *string `json:"applied_unknown,omitempty" source:"broker"`
 	// Asked is whether the run asked the model at all.
 	Asked bool `json:"asked"`
 	// Calls is each key's own model call, in the request's key order.
@@ -31,33 +34,48 @@ type Judged struct {
 	// Checks are the checks the run made before the model, in the order it made them.
 	Checks []JudgedCheck `json:"checks"`
 	// Error is what failed where the model gave no verdict; nil where it gave one.
-	Error *string `json:"error,omitempty"`
+	Error *string `json:"error,omitempty" source:"model"`
 	// Model is the id of the model the run asks.
-	Model string `json:"model"`
+	Model string `json:"model" source:"operator"`
 	// NotApplied is why the judge's approval wrote nothing; nil for every other row.
-	NotApplied *string `json:"not_applied,omitempty"`
+	NotApplied *string `json:"not_applied,omitempty" source:"broker"`
 	// NotPending is why a run whose checks passed asked the model nothing: the request was no
 	// longer pending.
-	NotPending string `json:"not_pending,omitempty"`
+	NotPending string `json:"not_pending,omitempty" source:"broker"`
 	// Priced is whether the token counts were priced, which the judge never does.
 	Priced bool `json:"priced"`
 	// RawAnswer is the model's reply where it did not parse.
-	RawAnswer string `json:"raw_answer,omitempty"`
+	RawAnswer string `json:"raw_answer,omitempty" source:"model"`
 	// Reason is the run's reason: the model's, or the first denying key's.
-	Reason string `json:"reason"`
+	Reason string `json:"reason" source:"model"`
 	// Tokens are the run's token counts, summed over its calls, for a run that asked the model.
 	Tokens *JudgedTokens `json:"tokens,omitzero"`
 	// Verdict is what became of the request, which the request machine sets: never a model's
 	// answer, which is each call's own (JudgedCall.Verdict).
-	Verdict string `json:"verdict,omitempty"`
+	Verdict string `json:"verdict,omitempty" source:"broker"`
+}
+
+// redacted is j with the text a model or its provider wrote, its own and each call's, redacted of
+// every credential of a known shape, in a copy: j and its calls are left as they are.
+func (j Judged) redacted() Judged {
+	j.Error, j.RawAnswer, j.Reason = knownShapesOf(j.Error), knownShapes(j.RawAnswer), knownShapes(j.Reason)
+	if j.Calls != nil {
+		calls := make([]JudgedCall, len(j.Calls))
+		for i, call := range j.Calls {
+			call.Error, call.RawAnswer, call.Reason = knownShapesOf(call.Error), knownShapes(call.RawAnswer), knownShapes(call.Reason)
+			calls[i] = call
+		}
+		j.Calls = calls
+	}
+	return j
 }
 
 // JudgedCheck is one check a judge run made: its name, whether it passed, what it read where it
 // failed, and whether its failure refuses the request for good.
 type JudgedCheck struct {
-	Check  string `json:"check"`
+	Check  string `json:"check" source:"broker"`
 	Passed bool   `json:"passed"`
-	Detail string `json:"detail,omitempty"`
+	Detail string `json:"detail,omitempty" source:"broker"`
 	Final  bool   `json:"final,omitempty"`
 }
 
@@ -77,11 +95,11 @@ type JudgedTokens struct {
 // set) and the raw answer of one whose answer did not parse. Its fields are in the order of their
 // keys.
 type JudgedCall struct {
-	Error     *string     `json:"error,omitempty"`
-	Key       string      `json:"key"`
-	RawAnswer string      `json:"raw_answer,omitempty"`
-	Reason    string      `json:"reason"`
-	Verdict   CallVerdict `json:"verdict"`
+	Error     *string     `json:"error,omitempty" source:"model"`
+	Key       string      `json:"key" source:"broker"`
+	RawAnswer string      `json:"raw_answer,omitempty" source:"model"`
+	Reason    string      `json:"reason" source:"model"`
+	Verdict   CallVerdict `json:"verdict" source:"broker"`
 }
 
 // CallVerdict is what one key's model call did.

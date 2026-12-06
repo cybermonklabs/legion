@@ -57,11 +57,14 @@ type grantLogResponse struct {
 // It logs nothing per row. Nothing per row, because the broker already wrote one
 // store.GrantLogMessage line for each decision as it made it, so a line here would say the same
 // thing a second time, once per row of a whole quarter, and drown the log the review's own
-// pipeline keeps. It answers each row's audit detail as it is stored, and a grant.used row's
-// detail holds what a session said of its release: the command it starts and the reason its
-// call gave. A release redacts each secret it can name in them (requests.loggedCommand); a
-// secret of no such kind that a session typed into its command is answered as typed, to every
-// account this route admits.
+// pipeline keeps. It answers each row as store.ReadGrantLog projects it: the reason a session
+// signed and a decision's detail redacted of every credential of a known shape, and each row's
+// detail by its kind (audit.ProjectDetail), so a grant.used row's command and call reason, and any
+// session's or model's text in a row written before the broker redacted it, reach no account this
+// route admits with such a credential in them. A release's own values are redacted from its row as
+// the release writes it (audit.NewRedactor); a row from before that holds what its release did not
+// redact, apart from the known shapes. A secret of no such kind that a session typed is answered as
+// typed.
 func (s *server) listGrantLog(w http.ResponseWriter, r *http.Request, _ string) {
 	query := r.URL.Query()
 	since, ok := grantLogBound(w, query.Get("since"), "since")

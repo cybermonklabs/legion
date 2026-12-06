@@ -11,6 +11,11 @@
 // detail of a request.judged row, which the judge and the request machine exchange as this one
 // type.
 //
+// The text a session or a model wrote reaches a row, a grant-log line, the grant-log route's
+// answer and a release's line only through the one redactor (redact.go): a row's detail is
+// redacted before Row serializes it, and a stored row's detail is projected by its kind
+// (ProjectDetail). AirlockCall is the airlock's per-call log line, which is no row.
+//
 // The package holds no SQL and imports no database driver, no store and no model SDK.
 package audit
 

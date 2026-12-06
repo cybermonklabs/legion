@@ -200,11 +200,14 @@ var insertIntoAudit = regexp.MustCompile(`(?i)\binsert\s+into\s+(?:\w+\.)?(?:"au
 
 // auditTestFixtures are the test files that insert audit rows directly, each a fixture of its own
 // test and no writer of the broker's: seeded rows for the grant-log route's period and paging
-// (api/grantlog_test.go) and for ReadGrantLog (store/grantlog_test.go), the append-only trigger's
-// own appends (store/audit_append_only_test.go), and the frozen statement of the default branch
-// that withhold's write is compared with (requests/grant_readers_test.go).
+// (api/grantlog_test.go) and for ReadGrantLog (store/grantlog_test.go), a row of the shape an
+// older broker wrote, with caller text in its detail, for the grant-log answer's redaction
+// (api/redact_record_test.go), the append-only trigger's own appends
+// (store/audit_append_only_test.go), and the frozen statement of the default branch that
+// withhold's write is compared with (requests/grant_readers_test.go).
 var auditTestFixtures = []string{
 	"api/grantlog_test.go",
+	"api/redact_record_test.go",
 	"requests/grant_readers_test.go",
 	"store/audit_append_only_test.go",
 	"store/grantlog_test.go",

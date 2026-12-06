@@ -12,14 +12,15 @@ import (
 // expire. It names no enrollment, request or grant. Expires and TokenExpires are rendered by the
 // database (Row.Times).
 type TokenLogin struct {
-	Actor            string
-	CredentialID     string
-	Service, Subject string
+	Actor            string `source:"broker"`
+	CredentialID     string `source:"broker"`
+	Service, Subject string `source:"broker"`
 	// PodUID and Operator are left out of the detail when empty.
-	PodUID, Operator string
-	KeyThumbprint    string
-	Expires          time.Time
-	TokenExpires     time.Time
+	PodUID        string `source:"broker"`
+	Operator      string `source:"operator"`
+	KeyThumbprint string `source:"broker"`
+	Expires       time.Time
+	TokenExpires  time.Time
 }
 
 func (e TokenLogin) Row() (Row, error) {
@@ -43,10 +44,10 @@ func (TokenLogin) forms() []Form {
 // CredentialRetired is the launcher_credential.retired row of an operator's retire of launcher
 // credential CredentialID. A nil Service leaves service out of the detail.
 type CredentialRetired struct {
-	Actor        string
-	CredentialID string
-	Host         string
-	Service      *string
+	Actor        string  `source:"broker"`
+	CredentialID string  `source:"broker"`
+	Host         string  `source:"operator"`
+	Service      *string `source:"operator"`
 }
 
 func (e CredentialRetired) Row() (Row, error) {
@@ -66,11 +67,11 @@ func (CredentialRetired) forms() []Form {
 // CredentialID, naming the enrollments the revoke ended, an empty array for none. A nil Service
 // leaves service out of the detail.
 type CredentialRevoked struct {
-	Actor        string
-	CredentialID string
-	Host         string
-	Service      *string
-	Enrollments  []string
+	Actor        string   `source:"broker"`
+	CredentialID string   `source:"broker"`
+	Host         string   `source:"operator"`
+	Service      *string  `source:"operator"`
+	Enrollments  []string `source:"broker"`
 }
 
 func (e CredentialRevoked) Row() (Row, error) {
@@ -95,12 +96,12 @@ func (CredentialRevoked) forms() []Form {
 // EnrollmentCreated is the enrollment.created row of enrollment EnrollmentID: its kind, runtime
 // and key, and the slot and claim it names, each left out of the detail when empty.
 type EnrollmentCreated struct {
-	EnrollmentID   string
-	Actor          string
-	EnrollmentKind string
-	RuntimeID      string
-	Thumbprint     string
-	Slot, Claim    string
+	EnrollmentID   string `source:"broker"`
+	Actor          string `source:"broker"`
+	EnrollmentKind string `source:"broker"`
+	RuntimeID      string `source:"operator"`
+	Thumbprint     string `source:"operator"`
+	Slot, Claim    string `source:"operator"`
 }
 
 func (e EnrollmentCreated) Row() (Row, error) {
@@ -132,11 +133,11 @@ const (
 // enrollment From held: whether From was dormant, the rule it moved by, and how many grants,
 // requests and withheld names moved.
 type EnrollmentAdopted struct {
-	EnrollmentID                      string
-	Actor                             string
-	From                              string
+	EnrollmentID                      string `source:"broker"`
+	Actor                             string `source:"broker"`
+	From                              string `source:"broker"`
 	Dormant                           bool
-	Rule                              AdoptionRule
+	Rule                              AdoptionRule `source:"broker"`
 	Grants, Requests, WithheldSecrets int64
 }
 
@@ -166,12 +167,12 @@ func (EnrollmentAdopted) forms() []Form {
 // enrollment dormant says dormant true; one that handed what it held to a live pod of its claim
 // names that pod (HandedTo); a terminal end says neither.
 type EnrollmentEnded struct {
-	Kind         Kind
-	EnrollmentID string
-	Actor        string
-	Reason       string
+	Kind         Kind   `source:"broker"`
+	EnrollmentID string `source:"broker"`
+	Actor        string `source:"broker"`
+	Reason       string `source:"broker"`
 	Dormant      bool
-	HandedTo     string
+	HandedTo     string `source:"broker"`
 }
 
 func (e EnrollmentEnded) Row() (Row, error) {
@@ -199,9 +200,9 @@ func (EnrollmentEnded) forms() []Form {
 // GrantMoved is the grant.moved row of grant GrantID, moved from enrollment From onto enrollment
 // To, which the row names as its enrollment.
 type GrantMoved struct {
-	GrantID  string
-	Actor    string
-	From, To string
+	GrantID  string `source:"broker"`
+	Actor    string `source:"broker"`
+	From, To string `source:"broker"`
 }
 
 func (e GrantMoved) Row() (Row, error) {
@@ -219,11 +220,11 @@ func (GrantMoved) forms() []Form {
 // GrantEnded is a grant.revoked row, of a grant that ended, or a grant.withheld row, of an
 // operator's revoke that found the grant already ended and withheld names all the same.
 type GrantEnded struct {
-	Kind         Kind
-	EnrollmentID string
-	RequestID    string
-	GrantID      string
-	Actor        string
+	Kind         Kind   `source:"broker"`
+	EnrollmentID string `source:"broker"`
+	RequestID    string `source:"broker"`
+	GrantID      string `source:"broker"`
+	Actor        string `source:"broker"`
 	Detail       GrantEndDetail
 }
 
@@ -235,11 +236,11 @@ type GrantEndDetail struct {
 	// that person is a restricted member.
 	MemberKindUnchecked bool `json:"member_kind_unchecked,omitempty"`
 	// Reason is why the broker itself ended the grant; nil for an end of anyone else's.
-	Reason *string `json:"reason,omitempty"`
+	Reason *string `json:"reason,omitempty" source:"broker"`
 	// Withheld are the names the end withheld from the session, sorted, and WithheldOn the
 	// session's other enrollments it withheld them on.
-	Withheld   []string `json:"withheld,omitempty"`
-	WithheldOn []string `json:"withheld_on,omitempty"`
+	Withheld   []string `json:"withheld,omitempty" source:"broker"`
+	WithheldOn []string `json:"withheld_on,omitempty" source:"broker"`
 }
 
 func (e GrantEnded) Row() (Row, error) {
@@ -260,22 +261,24 @@ func (GrantEnded) forms() []Form {
 
 // GrantUsed is the grant.used row of one release of grant GrantID: the names it released and
 // the reason of the grant's request, and either the session's own release (Session) or, when
-// Session is nil, the airlock's.
+// Session is nil, the airlock's. The reason, the call's reason and the command are a session's
+// text, which the release's own Redactor made (NewRedactor), so the row and the release's line
+// hold them redacted of every value that release handed out.
 type GrantUsed struct {
-	EnrollmentID string
-	RequestID    string
-	GrantID      string
-	Actor        string
-	Names        []string
-	Reason       string
+	EnrollmentID string     `source:"broker"`
+	RequestID    string     `source:"broker"`
+	GrantID      string     `source:"broker"`
+	Actor        string     `source:"broker"`
+	Names        []string   `source:"broker"`
+	Reason       CallerText `source:"session"`
 	Session      *SessionRelease
 }
 
 // SessionRelease is what a session's own release adds to its grant.used row: the reason its call
 // gave, left out when empty, and the command it starts.
 type SessionRelease struct {
-	CallReason string
-	Command    []string
+	CallReason CallerText `source:"session"`
+	Command    Command    `source:"session"`
 }
 
 func (e GrantUsed) Row() (Row, error) {
@@ -285,14 +288,14 @@ func (e GrantUsed) Row() (Row, error) {
 			Airlock bool     `json:"airlock"`
 			Names   []string `json:"names"`
 			Reason  string   `json:"reason"`
-		}{true, e.Names, e.Reason}
+		}{true, e.Names, e.Reason.String()}
 	} else {
 		detail = struct {
 			CallReason string   `json:"call_reason,omitempty"`
 			Command    []string `json:"command"`
 			Names      []string `json:"names"`
 			Reason     string   `json:"reason"`
-		}{e.Session.CallReason, e.Session.Command, e.Names, e.Reason}
+		}{e.Session.CallReason.String(), e.Session.Command.Args(), e.Names, e.Reason.String()}
 	}
 	return row(keys{kind: KindGrantUsed, enrollmentID: e.EnrollmentID, requestID: e.RequestID, grantID: e.GrantID, actor: e.Actor},
 		[]Kind{KindGrantUsed}, detail)
@@ -305,9 +308,9 @@ func (GrantUsed) forms() []Form {
 
 // RequestCreated is the request.created row of request RequestID.
 type RequestCreated struct {
-	EnrollmentID string
-	RequestID    string
-	Actor        string
+	EnrollmentID string `source:"broker"`
+	RequestID    string `source:"broker"`
+	Actor        string `source:"broker"`
 	Detail       RequestCreatedDetail
 }
 
@@ -315,11 +318,11 @@ type RequestCreated struct {
 // for, and who asked, each of Person, Service and ProjectMissing left out when empty. Its fields
 // are in the order of their keys, so its JSON is a grant-log line's raw detail as it always was.
 type RequestCreatedDetail struct {
-	Person         string   `json:"person,omitempty"`
-	ProjectMissing []string `json:"project_missing,omitempty"`
-	Secrets        []string `json:"secrets"`
-	Service        string   `json:"service,omitempty"`
-	State          string   `json:"state"`
+	Person         string   `json:"person,omitempty" source:"operator"`
+	ProjectMissing []string `json:"project_missing,omitempty" source:"broker"`
+	Secrets        []string `json:"secrets" source:"broker"`
+	Service        string   `json:"service,omitempty" source:"broker"`
+	State          string   `json:"state" source:"broker"`
 }
 
 func (e RequestCreated) Row() (Row, error) {
@@ -336,17 +339,17 @@ func (RequestCreated) forms() []Form {
 // RequestEnded is the request.cancelled, request.expired or request.denied row of a pending
 // request store.EndPendingRequests ended.
 type RequestEnded struct {
-	Kind         Kind
-	EnrollmentID string
-	RequestID    string
-	Actor        string
+	Kind         Kind   `source:"broker"`
+	EnrollmentID string `source:"broker"`
+	RequestID    string `source:"broker"`
+	Actor        string `source:"broker"`
 	Detail       RequestEndDetail
 }
 
 // RequestEndDetail is an ended request's detail: why it ended, left out when empty, which leaves
 // the empty object.
 type RequestEndDetail struct {
-	Reason string `json:"reason,omitempty"`
+	Reason string `json:"reason,omitempty" source:"broker"`
 }
 
 func (e RequestEnded) Row() (Row, error) {
@@ -369,25 +372,28 @@ func (RequestEnded) forms() []Form {
 // RequestDecided is the request.granted or request.denied row of a decision on request
 // RequestID, naming the grant it made, if any.
 type RequestDecided struct {
-	Kind         Kind
-	EnrollmentID string
-	RequestID    string
-	GrantID      string
-	Actor        string
+	Kind         Kind   `source:"broker"`
+	EnrollmentID string `source:"broker"`
+	RequestID    string `source:"broker"`
+	GrantID      string `source:"broker"`
+	Actor        string `source:"broker"`
 	Detail       RequestDecisionDetail
 }
 
 // RequestDecisionDetail is a decision's detail: the request's decision_detail, "" for none, and
 // the record decided. Its fields are in the order of their keys, so its JSON is a grant-log line's
-// raw detail as it always was.
+// raw detail as it always was. Detail is the broker's words, or, for a request the model judge
+// refused, the judge's refusal, which a model wrote: the row holds it redacted (knownShapes).
 type RequestDecisionDetail struct {
-	Detail   string `json:"detail"`
-	RecordID string `json:"record_id"`
+	Detail   string `json:"detail" source:"model"`
+	RecordID string `json:"record_id" source:"broker"`
 }
 
 func (e RequestDecided) Row() (Row, error) {
+	detail := e.Detail
+	detail.Detail = knownShapes(detail.Detail)
 	return row(keys{kind: e.Kind, enrollmentID: e.EnrollmentID, requestID: e.RequestID, grantID: e.GrantID, actor: e.Actor},
-		[]Kind{KindRequestGranted, KindRequestDenied}, e.Detail)
+		[]Kind{KindRequestGranted, KindRequestDenied}, detail)
 }
 
 func (RequestDecided) forms() []Form {
@@ -401,16 +407,17 @@ func (RequestDecided) forms() []Form {
 // RequestJudged is the request.judged row of the model judge's verdict on request RequestID,
 // naming the grant the verdict's decision made, if any.
 type RequestJudged struct {
-	EnrollmentID string
-	RequestID    string
-	GrantID      string
-	Actor        string
+	EnrollmentID string `source:"broker"`
+	RequestID    string `source:"broker"`
+	GrantID      string `source:"broker"`
+	Actor        string `source:"broker"`
 	Judged       Judged
 }
 
+// Row holds the verdict's text a model wrote redacted (Judged.redacted).
 func (e RequestJudged) Row() (Row, error) {
 	return row(keys{kind: KindRequestJudged, enrollmentID: e.EnrollmentID, requestID: e.RequestID, grantID: e.GrantID, actor: e.Actor},
-		[]Kind{KindRequestJudged}, e.Judged)
+		[]Kind{KindRequestJudged}, e.Judged.redacted())
 }
 
 func (RequestJudged) forms() []Form {

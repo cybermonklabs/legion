@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -142,17 +143,18 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 // request gave> and then, for the session's release (Values), call_reason=<the reason the
 // session's own call gave, as record.Sanitize leaves it> where that says something the grant's
 // reason does not, and command=<the argument vector the session said the release starts, as
-// loggedCommand records it: empty from a client from before the field>; or, for the proxy's
-// (AirlockValues), airlock=true, since that release starts no command. It is the operator's line
-// for what each grant was spent on and why.
+// audit.Redactor.Command records it: empty from a client from before the field>; or, for the
+// proxy's (AirlockValues), airlock=true, since that release starts no command. It is the
+// operator's line for what each grant was spent on and why.
 //
-// What the command does not hold is what loggedCommand redacts (redact.go): each value this
-// release handed out of eight bytes or more, each string of eight bytes or more inside a stored
-// JSON value, each token inside a minted document, each airlock placeholder, and every credential
-// of a shape knownCredential matches, whatever its source. A secret that is none of these — a
-// value from another store, a password typed in, a token of a shape not listed — is logged as
-// the session typed it. A session passes its secrets in the command's environment, as the exec
-// form does, and never on its command line.
+// What the reason, the call's reason and the command do not hold is what the release's redactor
+// redacts (audit.NewRedactor, with the values redact.go hands it): each value this release handed
+// out of eight bytes or more, each string of eight bytes or more inside a stored JSON value, each
+// token inside a minted document, each airlock placeholder, and every credential of a well-known
+// shape, whatever its source. The request keeps its reason as it was signed. A secret that is
+// none of these — a value from another store, a password typed in, a token of a shape not listed
+// — is logged as the session typed it. A session passes its secrets in the command's
+// environment, as the exec form does, and never on its command line.
 const ReleasedMessage = "broker: released a grant"
 
 // ReleaseCall is what a session says of one release of its grant (Values): the command the
@@ -173,7 +175,10 @@ type grantUse struct {
 	// airlock marks the proxy's release (AirlockValues), which starts no command; command and
 	// callReason are the session's release's (Values) alone.
 	airlock bool
-	// command is the argument vector the session's release starts, as loggedCommand records it.
+	// redact is the release's redactor (audit.NewRedactor of the values it handed out, handedOut),
+	// which every text of the row and the line passes through.
+	redact audit.Redactor
+	// command is the argument vector the session's release starts, as the session sent it.
 	command []string
 	// callReason is the reason the session's own call gave, as callReasonOf records it: "" when
 	// it gave none or gave the grant's own.
@@ -181,15 +186,22 @@ type grantUse struct {
 }
 
 // event is this release of grantID, which checked read, as its grant.used row, whose detail
-// names the reason of the grant's request beside what use records. Its detail is also every field
-// its ReleasedMessage line writes (releasedAttrs), so a field added here reaches both.
+// names the reason of the grant's request beside what use records, each text redacted by the
+// release's redactor. Its detail is also every field its ReleasedMessage line writes
+// (releasedAttrs), so a field added here reaches both, redacted alike. A call's reason that
+// record.Sanitize may have cut, at its whole length, is held to the rule at the cut
+// (audit.Redactor.CutText); the request's own reason was signed whole.
 func (u grantUse) event(grantID string, checked grantRelease) audit.GrantUsed {
 	used := audit.GrantUsed{
 		EnrollmentID: checked.enrollmentID, RequestID: checked.requestID, GrantID: grantID,
-		Actor: "session:" + checked.enrollmentID, Names: u.names, Reason: checked.reason,
+		Actor: "session:" + checked.enrollmentID, Names: u.names, Reason: u.redact.Text(checked.reason),
 	}
 	if !u.airlock {
-		used.Session = &audit.SessionRelease{CallReason: u.callReason, Command: u.command}
+		redactCall := u.redact.Text
+		if utf8.RuneCountInString(u.callReason) == record.MaxReasonRunes {
+			redactCall = u.redact.CutText
+		}
+		used.Session = &audit.SessionRelease{CallReason: redactCall(u.callReason), Command: u.redact.Command(u.command)}
 	}
 	return used
 }
@@ -197,14 +209,14 @@ func (u grantUse) event(grantID string, checked grantRelease) audit.GrantUsed {
 // releasedAttrs is the ReleasedMessage line of the release used records: the grant, request and
 // enrollment it names, then the fields of its detail in the order the line writes them.
 func releasedAttrs(used audit.GrantUsed) []any {
-	attrs := []any{"grant", used.GrantID, "request", used.RequestID, "enrollment", used.EnrollmentID, "names", used.Names, "reason", used.Reason}
+	attrs := []any{"grant", used.GrantID, "request", used.RequestID, "enrollment", used.EnrollmentID, "names", used.Names, "reason", used.Reason.String()}
 	if used.Session == nil {
 		return append(attrs, "airlock", true)
 	}
-	if used.Session.CallReason != "" {
-		attrs = append(attrs, "call_reason", used.Session.CallReason)
+	if callReason := used.Session.CallReason.String(); callReason != "" {
+		attrs = append(attrs, "call_reason", callReason)
 	}
-	return append(attrs, "command", used.Session.Command)
+	return append(attrs, "command", used.Session.Command.Args())
 }
 
 // callReasonOf is the reason a session's call gave (said) as its release records it, beside

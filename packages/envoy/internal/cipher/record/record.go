@@ -626,7 +626,7 @@ func ClampRunes(s string, n int) string {
 }
 
 // MaxCommandArguments and MaxCommandArgumentBytes bound the command a release of a grant records
-// (requests.loggedCommand): its first 32 arguments, each cut to 256 bytes. The agent-secrets
+// (audit.Redactor.Command): its first 32 arguments, each cut to 256 bytes. The agent-secrets
 // client sends no more than that (ClipCommand), which keeps a release's body far under the
 // broker's 1 MiB cap whatever the command, and the broker holds every body to the same bounds
 // again, since a session may send any body.
@@ -661,7 +661,7 @@ func ClipArgument(arg string) string {
 
 // ReachesTheCut reports whether arg is as long as an argument ClipArgument cut, so that its end
 // may be where a secret was cut through: the rule a release's redaction applies to such an end
-// (requests.redactArgument).
+// (audit's redactArgument).
 func ReachesTheCut(arg string) bool {
 	return len(arg) > MaxCommandArgumentBytes-utf8.UTFMax
 }
