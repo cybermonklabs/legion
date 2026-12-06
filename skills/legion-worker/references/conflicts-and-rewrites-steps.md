@@ -76,16 +76,19 @@ The read of *Reintegrating the base* that decides whether a `BEHIND` head needs 
 GitHub merges no head that is behind a strict base, which is either a ruleset's `required_status_checks` rule with `strict_required_status_checks_policy: true` or classic branch protection whose required status checks are `strict`.
 `<base_path>` is the base branch escaped as `jq -rn --arg b '<base>' '$b | split("/") | map(@uri) | join("/")'` prints it, since a raw `#` or `%` reads another branch.
 
-1. Read both forms, one command at a time:
+1. Read the base's rules and its classic protection, one command at a time:
 
    ```bash
-   gh api --paginate "repos/<o>/<r>/rules/branches/<base_path>" --jq '.[] | select(.type == "required_status_checks") | .parameters.strict_required_status_checks_policy'
+   gh api --paginate "repos/<o>/<r>/rules/branches/<base_path>" --jq '.[] | [.type, (.parameters.strict_required_status_checks_policy // empty)] | @tsv'
    gh api "repos/<o>/<r>/branches/<base_path>/protection/required_status_checks" --jq .strict
    ```
 
-2. The base is strict where either read prints `true`.
+2. A `merge_queue` line from the first read is a base with a merge queue, where `BEHIND` starts no merge.
+   Otherwise the base is strict where the first read prints `required_status_checks` with `true` beside it, or the second read prints `true`.
    A `404` from the second read is a base with no classic required status checks.
 
 3. The second read needs the repository's administration read.
-   Where GitHub refuses either read, it decides nothing: a `BEHIND` head starts no merge until GitHub refuses the pull request's merge because the head branch is not up to date with the base branch.
-   That refusal is the same named check: the merger merges the base forward then, and the forward-merge comment quotes it.
+   Where GitHub refuses it, GitHub's own `BEHIND` is its up-to-date rule: a head that GitHub reads `BEHIND` on a base whose first read shows no merge queue is on a strict base.
+   Where GitHub refuses the first read, the base's merge queue is unknown: merge nothing for `BEHIND`, and tell your architect.
+   That merge comes only once the head is approved: through the architect's send-back of a `behind` head, or by the merger in `merging`, never before the review.
+   Its forward-merge comment names GitHub's `BEHIND` read, the refused read and the base SHA.
