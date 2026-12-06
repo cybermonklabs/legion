@@ -48,13 +48,12 @@ func templateContract(annotations map[string]string) PodContract {
 }
 
 // reviewCloneDrift adds to drifted a reason for each of roles that needs the ReviewRoles capability
-// (needsReviewRolesCapability) of a pod whose template records pod. The built-in reviewer uses the
-// floor alone.
+// (needsReviewRolesCapability) of a pod whose template records pod (reviewRolesGap). The built-in
+// reviewer uses the floor alone.
 func (r *Runtime) reviewCloneDrift(drifted runtime.DriftReasons, pod PodContract, roles []claim.Role) runtime.DriftReasons {
 	for _, role := range roles {
 		if r.needsReviewRolesCapability(role) && r.contracts.BelowReviewRoles(pod) {
-			drifted = drifted.Union(runtime.DriftReason{Kind: runtime.DriftRoles,
-				Text: fmt.Sprintf("review role %s needs clone capability %d", role, r.contracts.ReviewRoles)})
+			drifted = drifted.Union(r.reviewRolesGap(role))
 		}
 	}
 	return drifted
@@ -63,9 +62,19 @@ func (r *Runtime) reviewCloneDrift(drifted runtime.DriftReasons, pod PodContract
 // needsReviewRolesCapability is whether a launch of role needs the ReviewRoles capability of the
 // pod it runs in: a deployment role of type review that this runtime gives its own clone
 // (reviewClone), and never the built-in reviewer, whose own clone every pod at or above the floor
-// makes (Contracts.Below, reviewerAwaitsFloor).
+// makes (Contracts.Below). A launch of such a role (reviewerAwaitsFloor), the drift read
+// (reviewCloneDrift) and the targeted read (PodLacksReviewClone) each ask it.
 func (r *Runtime) needsReviewRolesCapability(role claim.Role) bool {
 	return role != claim.RoleReviewer && r.reviewClone(role)
+}
+
+// reviewRolesGap is the one reason for role, which needs the ReviewRoles capability
+// (needsReviewRolesCapability), in a pod made below it (Contracts.BelowReviewRoles): the reason a
+// launch of role into that pod waits by (reviewerAwaitsFloor) and the reason the drift read gives
+// (reviewCloneDrift).
+func (r *Runtime) reviewRolesGap(role claim.Role) runtime.DriftReason {
+	return runtime.DriftReason{Kind: runtime.DriftRoles,
+		Text: fmt.Sprintf("review role %s needs clone capability %d", role, r.contracts.ReviewRoles)}
 }
 
 // Below is the floor's reason for pod, whose template records its maker's contract, and whether

@@ -46,6 +46,14 @@ const (
 // and the PATH whose git and jj role-init and the agents run.
 type reviewStagePlan struct{ Self, Mount, Path string }
 
+// reviewStageRoles are the review roles the review stage starts, the reviewer first, as the first
+// role on the issue's volume, and writeStageRoles the roles it starts after them in the issue's
+// workspace. The stage and the test that reads its report take both lists from here alone.
+var (
+	reviewStageRoles = []string{"reviewer", "security-reviewer", "critic"}
+	writeStageRoles  = []string{"tester", "implementer"}
+)
+
 // In a pod each review role, the reviewer and every deployment role of type review, works in its
 // own clone of the issue on the issue's volume, which no other role's process sees or writes. The
 // reviewer's role-init, in the reviewer's own namespace once it is built, makes the clone from the
@@ -67,7 +75,7 @@ type reviewStagePlan struct{ Self, Mount, Path string }
 // workspace: the role sees no clone there, and what it writes there never reaches the volume.
 //
 // The fault it catches is a review role's role-init that leaves the volume's reviews directory as
-// the container holds it (its control: roleWorkspace without coverOtherReviews), under which each
+// the container holds it (its control: roleWorkspace without coverReviewDirs), under which each
 // review role lists, reads and writes the other review roles' clones and their configuration.
 func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 	requireRoleNamespaces(t)
@@ -105,88 +113,75 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 		t.Fatalf("the stage: %v\n%s", err, output)
 	}
 	report := reported(string(output))
-	for _, want := range []struct{ key, value, why string }{
-		{"stage tmpdir-before", "absent", "nothing made the roles' TMPDIR on the volume before the reviewer, the first role, started"},
-		{"stage reviewer status", "0", "the reviewer's role-init made its clone and ran its shim"},
-		{"agent-reviewer pwd", report["stage review"], "the reviewer's shim starts in its own clone"},
-		{"agent-reviewer head", report["stage first"], "the reviewer's clone stands on the head it is given"},
-		{"stage reviewer3 status", "none", "a start at a head neither the shared clone nor a reachable origin holds is refused before the shim runs"},
-		{"stage review-kept", "present", "the reviewer's clone is still on the volume after the refused start and the other roles ran"},
-		{"stage control-list", "listed", "negative control: the same peer probe can list the real fixture clone without the cover"},
-		{"stage control-config", "read", "negative control: the same peer probe can read the real fixture configuration without the cover"},
-		{"stage control-write", "written", "negative control: the same peer probe can modify the real fixture clone without the cover"},
-	} {
-		if got, ok := report[want.key]; !ok || got != want.value || got == "" {
-			t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
-		}
-	}
-	if pwd, ran := report["agent-reviewer3 pwd"]; ran {
-		t.Errorf("the reviewer's shim ran in %s at a head the shared clone does not hold\n%s", pwd, output)
-	}
-	if third := report["stage third"]; third == "" || !strings.Contains(string(output), "the head under review "+third) {
-		t.Errorf("the refused start names no head under review %q\n%s", third, output)
-	}
-	seen := map[string]bool{report["stage review"]: true}
-	for _, role := range []string{"security-reviewer", "critic"} {
-		dir := report["stage "+role+"-review"]
-		if dir == "" || seen[dir] || report["stage "+role+" status"] != "0" ||
-			report["agent-"+role+" pwd"] != dir || report["agent-"+role+" head"] != report["stage first"] {
-			t.Errorf("%s did not run in its own clone at the requested head:\n%s", role, output)
-		}
-		seen[dir] = true
-	}
-	reviewRoles := []string{"reviewer", "security-reviewer", "critic"}
-	clones := map[string]string{"reviewer": report["stage review"]}
-	for _, role := range reviewRoles[1:] {
+	clones, distinct := map[string]string{}, map[string]bool{}
+	for _, role := range reviewStageRoles {
 		clones[role] = report["stage "+role+"-review"]
+		if clones[role] != "" {
+			distinct[clones[role]] = true
+		}
 	}
-	type expectation struct{ key, value, why string }
-	var expected []expectation
-	for _, role := range reviewRoles {
+	// Each row holds what the stage or an agent reported and what it must be, and a row with
+	// nothing reported fails whatever it wants. line is the row of one reported key.
+	type expectation struct{ key, got, want, why string }
+	line := func(key, want, why string) expectation { return expectation{key, report[key], want, why} }
+	_, reviewer3Ran := report["agent-reviewer3 pwd"]
+	third := report["stage third"]
+	expected := []expectation{
+		line("stage tmpdir-before", "absent", "nothing made the roles' TMPDIR on the volume before the reviewer, the first role, started"),
+		{"stage review clones", strconv.Itoa(len(distinct)), strconv.Itoa(len(reviewStageRoles)), "each review role made a clone of its own"},
+		line("stage reviewer3 status", "none", "a start at a head neither the shared clone nor a reachable origin holds is refused before the shim runs"),
+		{"agent-reviewer3 ran", strconv.FormatBool(reviewer3Ran), "false", "the reviewer's shim runs at no head the shared clone does not hold"},
+		{"stage third named", strconv.FormatBool(third != "" && strings.Contains(string(output), "the head under review "+third)), "true", "the refused start names the head under review"},
+		line("stage review-kept", "present", "the reviewer's clone is still on the volume after the refused start and the other roles ran"),
+		line("stage control-list", "listed", "negative control: the same peer probe can list the real fixture clone without the cover"),
+		line("stage control-config", "read", "negative control: the same peer probe can read the real fixture configuration without the cover"),
+		line("stage control-write", "written", "negative control: the same peer probe can modify the real fixture clone without the cover"),
+	}
+	for _, role := range reviewStageRoles {
+		label := "agent-" + role
 		expected = append(expected,
-			expectation{"agent-" + role + " own-config", "agent-" + role, "the review role writes and reads its own clone's configuration"},
-			expectation{"stage " + role + "-sentinel", "agent-" + role, "what the review role wrote in its own clone reached the volume"},
-			expectation{"stage " + role + "-control", "listed", "control: the stage lists the review role's clone in the container's view"},
-			expectation{"stage " + role + "-config-planted", "absent", "no other review role wrote this clone's configuration on the volume"},
-			expectation{"stage " + role + "-files-planted", "0", "no other review role wrote a file in this clone on the volume"},
+			line("stage "+role+" status", "0", "the review role's role-init made its clone and ran its shim"),
+			line(label+" pwd", clones[role], "the review role's shim starts in its own clone"),
+			line(label+" head", report["stage first"], "the review role's clone stands on the head it is given"),
+			line(label+" own-config", label, "the review role writes and reads its own clone's configuration"),
+			line("stage "+role+"-sentinel", label, "what the review role wrote in its own clone reached the volume"),
+			line("stage "+role+"-control", "listed", "control: the stage lists the review role's clone in the container's view"),
+			line("stage "+role+"-config-planted", "absent", "no other review role wrote this clone's configuration on the volume"),
+			line("stage "+role+"-files-planted", "0", "no other review role wrote a file in this clone on the volume"),
 		)
 		// The second start of each review role, once every review clone is on the volume.
-		label := "agent-" + role + "2"
+		label += "2"
 		expected = append(expected,
-			expectation{"stage " + role + "2 status", "0", "the review role's next role-init brought its clone to the new head and ran its shim"},
-			expectation{label + " pwd", clones[role], "the review role's shim starts in its own clone"},
-			expectation{label + " head", report["stage second"], "the review role's next start reviews the head it is given, not the shared clone's moved record"},
-			expectation{label + " own-config", label, "the review role writes and reads its own clone's configuration"},
-			expectation{label + " siblings", "1", "the directory the review role's clone is in shows it that one clone"},
-			expectation{"stage " + label + "-planted", "absent", "what the review role writes beside its clone never reaches the volume"},
+			line("stage "+role+"2 status", "0", "the review role's next role-init brought its clone to the new head and ran its shim"),
+			line(label+" pwd", clones[role], "the review role's shim starts in its own clone"),
+			line(label+" head", report["stage second"], "the review role's next start reviews the head it is given, not the shared clone's moved record"),
+			line(label+" own-config", label, "the review role writes and reads its own clone's configuration"),
+			line(label+" siblings", "1", "the directory the review role's clone is in shows it that one clone"),
+			line("stage "+label+"-planted", "absent", "what the review role writes beside its clone never reaches the volume"),
 		)
-		for _, peer := range reviewRoles {
+		for _, peer := range reviewStageRoles {
 			if peer == role {
 				continue
 			}
 			expected = append(expected,
-				expectation{label + " " + peer + "-list", "refused", "the review role lists no other review role's clone"},
-				expectation{label + " " + peer + "-config", "refused", "the review role reads no other review role's configuration"},
-				expectation{label + " " + peer + "-write", "refused", "the review role writes no other review role's clone or configuration"},
+				line(label+" "+peer+"-list", "refused", "the review role lists no other review role's clone"),
+				line(label+" "+peer+"-config", "refused", "the review role reads no other review role's configuration"),
+				line(label+" "+peer+"-write", "refused", "the review role writes no other review role's clone or configuration"),
 			)
 		}
 	}
-	for _, want := range expected {
-		if got, ok := report[want.key]; !ok || got != want.value || got == "" {
-			t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
-		}
+	for _, role := range writeStageRoles {
+		expected = append(expected,
+			line("stage "+role+" status", "0", "the role's role-init covered the reviews directory and ran its shim"),
+			line("agent-"+role+" pwd", report["stage workspace"], "every other role starts in the issue's workspace"),
+			line("agent-"+role+" reviews", "0", "no other role sees a reviewer's clone"),
+			line("agent-"+role+" planted", "written", "what another role writes there lands on its own cover"),
+			line("stage "+role+"-planted", "absent", "what another role writes there never reaches the volume"),
+		)
 	}
-	for _, role := range []string{"tester", "implementer"} {
-		for _, want := range []struct{ key, value, why string }{
-			{"stage " + role + " status", "0", "the role's role-init covered the reviews directory and ran its shim"},
-			{"agent-" + role + " pwd", report["stage workspace"], "every other role starts in the issue's workspace"},
-			{"agent-" + role + " reviews", "0", "no other role sees a reviewer's clone"},
-			{"agent-" + role + " planted", "written", "what another role writes there lands on its own cover"},
-			{"stage " + role + "-planted", "absent", "what another role writes there never reaches the volume"},
-		} {
-			if got, ok := report[want.key]; !ok || got != want.value || got == "" {
-				t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
-			}
+	for _, want := range expected {
+		if want.got != want.want || want.got == "" {
+			t.Errorf("%s = %q, want %q: %s\n%s", want.key, want.got, want.want, want.why, output)
 		}
 	}
 }
@@ -244,7 +239,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 			return err
 		}
 	}
-	for _, role := range []string{"reviewer", "security-reviewer", "critic", "tester", "implementer"} {
+	for _, role := range slices.Concat(reviewStageRoles, writeStageRoles) {
 		for _, name := range []string{RoleLauncherDir, RoleGHDir, RoleStateDir, filepath.Join(RolePrivateDir, "g1")} {
 			if err := os.MkdirAll(filepath.Join(rolesDir, role, name), 0o755); err != nil {
 				return err
@@ -256,10 +251,6 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	state := filepath.Join(plan.Mount, "legion")
 	repo := ghrepo.MustParse("acme/widgets")
 	located, err := workspace.Location(state, repo, "ACME-1")
-	if err != nil {
-		return err
-	}
-	review, err := workspace.ReviewLocation(state, repo, "ACME-1", claim.RoleReviewer)
 	if err != nil {
 		return err
 	}
@@ -322,12 +313,11 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	// (podsafety.EnsureScratch). Nothing makes that TMPDIR before the reviewer, the first role,
 	// starts.
 	tmp := filepath.Join(state, "scratch", "tmp")
-	fmt.Printf("stage review=%s\nstage workspace=%s\nstage first=%s\nstage tmpdir-before=%s\n", review, located.Dir, first, presence(tmp))
+	fmt.Printf("stage workspace=%s\nstage first=%s\nstage tmpdir-before=%s\n", located.Dir, first, presence(tmp))
 	// Each review role's own clone: the reviewer's, and the security reviewer's and the critic's
 	// beside it.
-	reviewRoles := []string{"reviewer", "security-reviewer", "critic"}
-	clones := map[string]string{"reviewer": review}
-	for _, role := range reviewRoles[1:] {
+	clones := map[string]string{}
+	for _, role := range reviewStageRoles {
 		dir, err := workspace.ReviewLocation(state, repo, "ACME-1", claim.Role(role))
 		if err != nil {
 			return err
@@ -335,6 +325,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		clones[role] = dir
 		fmt.Printf("stage %s-review=%s\n", role, dir)
 	}
+	review := clones["reviewer"]
 	roleBase := slices.DeleteFunc(slices.Clone(env), func(pair string) bool {
 		name, _, _ := strings.Cut(pair, "=")
 		return slices.Contains(podsafety.ScratchVariables, name)
@@ -342,16 +333,11 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 
 	roleInitLaunch = roleInitHelperLaunch(t, self)
 	cover := RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot}
-	generation := func(role, label, workspaceDir, head string, peersReady bool) error {
-		// Peer visibility is tested only after all three real clones have been provisioned.
-		agent := label + " " + workspace.ReviewRoot(state)
-		if peersReady {
-			for _, peer := range reviewRoles {
-				if peer != role {
-					agent += " " + peer + "=" + clones[peer]
-				}
-			}
-		}
+	// generation starts role's role-init in workspaceDir at head and reports its status. Its agent
+	// is told label, the reviews directory and peers, each other review role's clone it probes
+	// (`<role>=<clone>`).
+	generation := func(role, label, workspaceDir, head string, peers []string) error {
+		agent := strings.Join(append([]string{label, workspace.ReviewRoot(state)}, peers...), " ")
 		roleEnv := append(slices.Clip(roleBase), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1", "LEGION_DEFAULT_BRANCH=main",
 			"TMPDIR="+tmp, reviewAgentEnv+"="+agent)
 		roleEnv = append(roleEnv, "LEGION_ROLE="+role)
@@ -378,15 +364,17 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		fmt.Printf("stage %s status=%s\n", strings.TrimPrefix(label, "agent-"), reportedStatus)
 		return nil
 	}
-	for _, role := range reviewRoles {
-		if err := generation(role, "agent-"+role, clones[role], first, false); err != nil {
+	// The first start of each review role, before every review clone is on the volume, probes no
+	// peer.
+	for _, role := range reviewStageRoles {
+		if err := generation(role, "agent-"+role, clones[role], first, nil); err != nil {
 			return err
 		}
 	}
 	// Every review clone is on the volume now. The stage, in the container's view, reads the
 	// sentinel each review role's agent wrote into its own clone's configuration, and lists each
 	// clone: the control that each clone a review role is refused below is there and can be read.
-	for _, role := range reviewRoles {
+	for _, role := range reviewStageRoles {
 		sentinel, err := git(plan.Mount, "config", "--file", filepath.Join(clones[role], ".git", "config"), "--get", reviewSentinelKey)
 		if err != nil {
 			sentinel = "none"
@@ -410,10 +398,16 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	}
 	fmt.Printf("stage second=%s\n", second)
 	// Each review role starts again at the second head, every other review clone on the volume
-	// beside its own.
-	for _, role := range reviewRoles {
+	// beside its own, and its agent probes each of them.
+	for _, role := range reviewStageRoles {
+		var peers []string
+		for _, peer := range reviewStageRoles {
+			if peer != role {
+				peers = append(peers, peer+"="+clones[peer])
+			}
+		}
 		label := "agent-" + role + "2"
-		if err := generation(role, label, clones[role], second, true); err != nil {
+		if err := generation(role, label, clones[role], second, peers); err != nil {
 			return err
 		}
 		fmt.Printf("stage %s-planted=%s\n", label, presence(filepath.Join(workspace.ReviewRoot(state), reviewPlantedMark+label)))
@@ -424,17 +418,17 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage third=%s\n", third)
-	if err := generation("reviewer", "agent-reviewer3", review, third, false); err != nil {
+	if err := generation("reviewer", "agent-reviewer3", review, third, nil); err != nil {
 		return err
 	}
-	for _, role := range []string{"tester", "implementer"} {
-		if err := generation(role, "agent-"+role, located.Dir, "", false); err != nil {
+	for _, role := range writeStageRoles {
+		if err := generation(role, "agent-"+role, located.Dir, "", nil); err != nil {
 			return err
 		}
 		fmt.Printf("stage %s-planted=%s\n", role, presence(filepath.Join(workspace.ReviewRoot(state), reviewPlantedMark+"agent-"+role)))
 	}
 	// What an agent wrote into a review clone that is not its own, as the volume holds it.
-	for _, role := range reviewRoles {
+	for _, role := range reviewStageRoles {
 		planted := "absent"
 		if config, err := os.ReadFile(filepath.Join(clones[role], ".git", "config")); err != nil {
 			planted = "unread"

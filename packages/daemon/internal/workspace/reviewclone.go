@@ -29,22 +29,22 @@ const ReviewHeadEnv = "LEGION_REVIEW_HEAD"
 // ReviewCloneEnv tells the image's git wrapper that the runtime gave this role a review clone.
 const ReviewCloneEnv = "LEGION_REVIEW_CLONE"
 
-// ReviewRequestFor is the request a pod reviewer's role-init makes or refreshes its own clone with
-// (internal/launcher): dir, its LEGION_WORKSPACE, must be the ReviewLocation of issue's workspace in
-// a state directory's layout, and that workspace's shared clone is what it is cloned from; head is
-// the head the daemon gives the reviewer (ReviewHeadEnv), "" from a daemon that gives none. A head
-// the shared clone lacks is fetched into the review clone from GitHub, at the repository the
-// layout names (the issue's recorded repository, which the runtime built the layout from), with
-// the reviewer's own GitHub credential helper (OriginWithHelper), the one its gh bundle answers.
-// Any other dir is refused, naming it.
+// ReviewRequestFor is the request a pod review role's role-init makes or refreshes its own clone
+// with (internal/launcher): dir, its LEGION_WORKSPACE, must be role's ReviewLocation of issue's
+// workspace in a state directory's layout, and that workspace's shared clone is what it is cloned
+// from; head is the head the daemon gives the review role (ReviewHeadEnv), "" from a daemon that
+// gives none. A head the shared clone lacks is fetched into the review clone from GitHub, at the
+// repository the layout names (the issue's recorded repository, which the runtime built the
+// layout from), with the review role's own GitHub credential helper (OriginWithHelper), the one
+// its gh bundle answers. Any other dir is refused, naming it and role.
 func ReviewRequestFor(dir, issue string, role claim.Role, defaultBranch, head string) (ReviewRequest, error) {
 	shared := IssueWorkspace(dir)
 	located, err := locationOf(shared)
 	if err != nil || shared == dir {
-		return ReviewRequest{}, fmt.Errorf("%s is no reviewer's clone of an issue's workspace in a state directory's layout", dir)
+		return ReviewRequest{}, fmt.Errorf("review role %q: %s is no clone of an issue's workspace in a state directory's layout", role, dir)
 	}
 	if want, err := ReviewLocation(stateDirOf(shared), located.Repo, issue, role); err != nil || want != dir {
-		return ReviewRequest{}, fmt.Errorf("%s is not the reviewer's clone of %s", dir, issue)
+		return ReviewRequest{}, fmt.Errorf("review role %q: %s is not its clone of %s", role, dir, issue)
 	}
 	return ReviewRequest{Clone: located.Clone, Dir: dir, Repo: located.Repo, Issue: issue, DefaultBranch: defaultBranch, Head: head,
 		Origin: OriginWithHelper(GitHubURL(located.Repo))}, nil
@@ -185,11 +185,12 @@ const reviewUploadPack = "git -c uploadpack.allowFilter=true upload-pack"
 // (`remote.github.gh-resolved base`, the line `gh repo set-default` writes).
 const ReviewGitHubRemote = "github"
 
-// reviewStagingSuffix, then os.MkdirTemp's digits, ends the name of the temporary sibling a review
-// clone is made in. The review clones of an issue's tasks stand side by side, `<key>` and
-// `<key>.<part>`, and each clone makeReviewClone makes first removes every sibling named its
-// clone's name, this suffix and digits; a slug holds no underscore (claim.IsTaskSlug), so no
-// task's clone is such a sibling.
+// reviewStagingSuffix, then os.MkdirTemp's digits (mkdirTempDigits), ends the name of the
+// temporary sibling a review clone is made in (makeReviewClone). The review clones of an issue's
+// tasks stand side by side, `<key>` and `<key>.<part>`, and each clone makeReviewClone makes first
+// removes every sibling named its clone's name, this suffix and anything after it; a slug holds no
+// underscore (claim.IsTaskSlug), so no task's clone is such a sibling. A provisioning command in a
+// pod sees only the siblings its clone's name, this suffix and digits name (ReviewProvisionDirs).
 const reviewStagingSuffix = ".review_"
 
 // oldReviewStagingPrefix, then os.MkdirTemp's digits, ends the name os.MkdirTemp gave a review
@@ -201,6 +202,40 @@ const reviewStagingSuffix = ".review_"
 // clone, and code that makes one must keep it off every name a task of the issue holds. This
 // constant is no suffix, so TestNoTaskBranchIsAnotherWithASuffixOfAWorkingCopy does not read it.
 const oldReviewStagingPrefix = ".review-"
+
+// mkdirTempDigits is whether s is what os.MkdirTemp puts after the name it is given: one decimal
+// digit or more.
+func mkdirTempDigits(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
+}
+
+// ReviewProvisionDirs is each directory beside the review clone dir that a provision of it
+// (ProvisionReviewClone) runs a command in, as they stand now: dir itself where it is, and each
+// temporary sibling makeReviewClone makes a new clone in, named dir's name, reviewStagingSuffix and
+// os.MkdirTemp's digits. It names no other entry of dir's parent: not the parent itself, no other
+// review role's clone, and none of that clone's temporary siblings, whose names begin with that
+// clone's own name. A pod's role-init shows each provisioning command these directories alone
+// (internal/launcher's reviewSetupStarter). A parent that is not there holds none.
+func ReviewProvisionDirs(dir string) ([]string, error) {
+	parent, base := filepath.Dir(dir), filepath.Base(dir)
+	entries, err := os.ReadDir(parent)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list the siblings of review clone %s: %w", dir, err)
+	}
+	prefix := base + reviewStagingSuffix
+	var dirs []string
+	for _, entry := range entries {
+		name := entry.Name()
+		digits, staging := strings.CutPrefix(name, prefix)
+		if name == base || staging && mkdirTempDigits(digits) {
+			dirs = append(dirs, filepath.Join(parent, name))
+		}
+	}
+	return dirs, nil
+}
 
 // ProvisionReviewClone makes the reviewer's own clone at request.Dir, or brings the one there to
 // the head. A new one is a partial clone of the shared clone over its file:// URL, `git clone
@@ -340,8 +375,7 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 		return err
 	}
 	for _, dir := range old {
-		digits := strings.TrimPrefix(filepath.Base(dir), base+oldReviewStagingPrefix)
-		if digits != "" && strings.Trim(digits, "0123456789") == "" {
+		if mkdirTempDigits(strings.TrimPrefix(filepath.Base(dir), base+oldReviewStagingPrefix)) {
 			abandoned = append(abandoned, dir)
 		}
 	}
