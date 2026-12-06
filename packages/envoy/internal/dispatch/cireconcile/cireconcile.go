@@ -208,7 +208,8 @@ type Reconciler struct {
 	// now is the clock the verify loop's backoffs are timed by, and time.Now when it is nil, which
 	// is every Reconciler but a test's.
 	now func() time.Time
-	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
+	// passClock owns pass deadlines, pacing gaps and the waits between a listing page's tries
+	// (deadlineClock). Nil uses clock.Real.
 	passClock clock.Clock
 
 	// verifyFailed is the heads the verify loop could not answer a verify request of, by head

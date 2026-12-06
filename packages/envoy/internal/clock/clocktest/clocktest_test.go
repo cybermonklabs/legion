@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -21,8 +22,9 @@ import (
 var epoch = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 
 // childEnv tells the re-executed test binary to run the child its parent names
-// (TestAMoveWhoseFunctionNeverReturnsChild, TestAStartedMoveThatGivesUpChild), each of which skips
-// in an ordinary run.
+// (TestAMoveWhoseFunctionNeverReturnsChild, TestAStartedMoveThatGivesUpChild,
+// TestMovePastWaitsThatNeverEndsChild, TestAWaitForATimerNoOneArmsChild), each of which skips in
+// an ordinary run.
 const childEnv = "CLOCKTEST_CHILD"
 
 // childTimeout is the -timeout TestAStartedMoveThatGivesUpFailsTheTestByName gives its child: the
@@ -37,6 +39,14 @@ const childTimeout = "35s"
 // the margin itself, so the child's move gives up as it begins, 30 s before the deadline where Go's
 // alarm would end it. The move's give-up names no reading, so the child needs no room before it.
 const moveChildTimeout = "30s"
+
+// movePastChildTimeout is the -timeout TestMovePastWaitsGivesUpNamingCodeThatNeverStopsArming gives
+// its child: two seconds past the shared wait's margin, so the child's loop, which ends a second
+// before the shared wait gives up, 31 s before the deadline, spins about 1 s before that end. The
+// loop moves the fake as fast as the machine runs, so the second keeps that spin short. The row
+// needs no room before the end: a loop that reaches its first check past it fails there by name
+// too, having moved past no wait, and the row accepts any count.
+const movePastChildTimeout = "32s"
 
 // Arms counts each deadline armed on the fake, one that fires as it is armed among them, while
 // Armed holds only the deadline still pending: a driver that reads Arms sees a wait of zero that
@@ -217,6 +227,85 @@ func TestAStartedMoveThatGivesUpFailsTheTestByName(t *testing.T) {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("the child's output does not say %q:\n%s\nstderr:\n%s", want, &stdout, &stderr)
 		}
+	}
+}
+
+// MovePastWaits moves the fake to each deadline the code arms on it, the earliest first, until the
+// code reports it has finished, and returns the span of each wait it moved past, in that order:
+// code that sleeps 1 s and then 2 s on the fake, on a goroutine of its own, gives [1s 2s] and
+// leaves the fake 3 s past its start, and code that finishes with no wait gives none and leaves
+// the fake where it stood.
+func TestMovePastWaitsReturnsTheSpanOfEachWaitItMovedPast(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		waits []time.Duration
+	}{
+		{name: "a sleep of 1 s and then one of 2 s", waits: []time.Duration{time.Second, 2 * time.Second}},
+		{name: "no wait"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			c := clocktest.New(epoch)
+			finished := make(chan struct{})
+			go func() {
+				defer close(finished)
+				for _, wait := range row.waits {
+					// The row's context ends a sleep the row did not move past, so a row that
+					// failed leaves no goroutine behind.
+					if c.Sleep(t.Context(), wait) != nil {
+						return
+					}
+				}
+			}()
+			spans := c.MovePastWaits(t, "the code's sleeps", func() (string, bool) {
+				select {
+				case <-finished:
+					return "the code has finished", true
+				default:
+					return "the code has not finished", false
+				}
+			})
+			if !slices.Equal(spans, row.waits) {
+				t.Errorf("MovePastWaits moved past the waits %v, want %v", spans, row.waits)
+			}
+			var slept time.Duration
+			for _, wait := range row.waits {
+				slept += wait
+			}
+			if now := c.Now(); !now.Equal(epoch.Add(slept)) {
+				t.Errorf("once MovePastWaits returned the fake reads %s, want %s", now, epoch.Add(slept))
+			}
+		})
+	}
+}
+
+// MovePastWaits is bounded by the wait the tests share: code that never stops arming waits fails
+// the row that drives it by name, on the test goroutine, a second before that wait gives up,
+// naming the code and how many waits the loop moved past, and the test binary goes on
+// (TestMovePastWaitsThatNeverEndsChild, under -timeout 32s, whose loop ends about 1 s in). The
+// negative control: a loop with no bound of its own never stops moving, since every reading finds
+// the child's next wait armed; past the shared wait's give-up, the wait a move makes for the
+// function it fired gives up at once and panics, and the row fails on the panic.
+func TestMovePastWaitsGivesUpNamingCodeThatNeverStopsArming(t *testing.T) {
+	// As in TestAMoveGivesUpNamingAFunctionThatNeverReturns, the child is waited for through
+	// Returns and runs on testwait.Context, so this row cannot outlast its own binary's deadline.
+	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestMovePastWaitsThatNeverEndsChild$", "-test.timeout="+movePastChildTimeout, "-test.v")
+	child.Env = append(os.Environ(), childEnv+"=1")
+	var stdout, stderr bytes.Buffer
+	child.Stdout, child.Stderr = &stdout, &stderr
+	var ran error
+	testwait.Returns(t, "the child under -timeout "+movePastChildTimeout+" to exit", func() { ran = child.Run() })
+	if ran == nil {
+		t.Fatalf("the child was meant to fail; it passed:\n%s\nstderr:\n%s", &stdout, &stderr)
+	}
+	if strings.Contains(stdout.String(), "panic:") || strings.Contains(stderr.String(), "panic:") {
+		t.Fatalf("the child panicked rather than failing its test by name:\n%s\nstderr:\n%s", &stdout, &stderr)
+	}
+	gaveUp := regexp.MustCompile(`clocktest: TestMovePastWaitsThatNeverEndsChild: the child's endless waits had not finished a second before the shared wait gives up \(\S+\), after the fake was moved past [0-9]+ of its waits: \[(1s( 1s){0,2}( …)?)?\]; last read: the waits never end\n`)
+	if !gaveUp.MatchString(stdout.String()) {
+		t.Errorf("the child's output does not match %q:\n%s\nstderr:\n%s", gaveUp, &stdout, &stderr)
+	}
+	if want := "--- FAIL: TestMovePastWaitsThatNeverEndsChild ("; !strings.Contains(stdout.String(), want) {
+		t.Errorf("the child's output does not say %q:\n%s\nstderr:\n%s", want, &stdout, &stderr)
 	}
 }
 
@@ -815,4 +904,22 @@ func TestAStartedMoveThatGivesUpChild(t *testing.T) {
 	c.AfterFunc(time.Second, func() { <-never })
 	join := c.StartMove("the move past the timer due at 1s", epoch.Add(5*time.Second))
 	join(t)
+}
+
+// TestMovePastWaitsThatNeverEndsChild is the child of
+// TestMovePastWaitsGivesUpNamingCodeThatNeverStopsArming, run under -timeout 32s: its code always
+// has a wait armed on the fake, an AfterFunc whose function arms the next one, a second on, before
+// it returns. A move waits for each function it fires to return, so once a move ends the next wait
+// is armed: every reading finds one, testwait.Until never gives up, and only MovePastWaits's own
+// bound ends the child, about 1 s in. It runs only when the parent re-executes this binary.
+func TestMovePastWaitsThatNeverEndsChild(t *testing.T) {
+	if os.Getenv(childEnv) == "" {
+		t.Skip(childEnv + " is not set: this test is the child of TestMovePastWaitsGivesUpNamingCodeThatNeverStopsArming")
+	}
+	c := clocktest.New(epoch)
+	var armNext func()
+	armNext = func() { c.AfterFunc(time.Second, armNext) }
+	armNext()
+	c.MovePastWaits(t, "the child's endless waits", func() (string, bool) { return "the waits never end", false })
+	t.Fatal("MovePastWaits returned, though the code it drove never finishes")
 }

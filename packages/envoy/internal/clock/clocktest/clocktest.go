@@ -50,6 +50,10 @@
 // begins, though the reading that decided the move never saw it. SetWhen leaves no such gap: a
 // timer the code arms while it runs is armed after the question, at the moment the move reached.
 //
+// MovePastWaits moves the fake past each wait that code on a goroutine of its own arms on it, the
+// earliest first and one at a time, until the code reports it has finished, and returns the span of
+// each wait it moved past.
+//
 // # Deadline contexts
 //
 // WithTimeout, WithTimeoutCause and WithDeadline give a context that ends once the fake reaches its
@@ -338,6 +342,86 @@ func (m *startedMove) reading() string {
 		return "the move waits for no timer's function"
 	}
 	return "the move waits for " + m.waiting
+}
+
+// MovePastWaits moves the fake to the deadline of each wait armed on it, the earliest first and
+// one at a time, until done reports true, and returns the span of each wait it moved past, in
+// the order it moved them: from the fake's moment to that deadline. Each move reads what is armed
+// and moves under one hold of the fake's lock (SetWhen), so no timer is armed between the reading
+// and the move. It is for a row whose code waits on the fake between tries on a goroutine of its
+// own and then finishes, such as a read asked again after an answer it retries: the row starts
+// the code, calls MovePastWaits with a done that reports whether the code has finished, with a
+// reading of it for the failure text, and checks the spans or their count. Every deadline armed
+// on the fake is moved past, so nothing but the code's waits may be armed on it. Call it on the
+// test goroutine.
+//
+// Each wait, for the next arm or for done, is one testwait.Until over both facts, done read first
+// so that code which has finished is never moved past a deadline it left armed. Its failure names
+// what, done's reading, that no wait is armed, where the fake stands, and how many waits it moved
+// past so far with the first few of their spans (someSpans). The loop ends a second before the
+// shared wait gives up: at the earlier of testwait.GiveUpAt and testwait.MainGiveUpAt, where the
+// wait a move makes for a fired function gives up (sharedWait), less movePastSlack. Before each
+// move, once that end has passed on the clock the waits read (testwait.Now), it fails t by name,
+// naming what, how many waits it moved past and the first few of their spans. So code that never
+// stops arming waits ends the row with a named failure, as code that neither arms a wait nor
+// finishes does at testwait.Until's give-up, and a fired function that never returns ends it with
+// the shared wait's panic, as on every other move of the fake.
+func (c *Fake) MovePastWaits(t testing.TB, what string, done func() (string, bool)) []time.Duration {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	if shared, sharedBounded := testwait.MainGiveUpAt(); sharedBounded && (!bounded || shared.Before(end)) {
+		end, bounded = shared, true
+	}
+	end = end.Add(-movePastSlack)
+	var spans []time.Duration
+	for {
+		finished, last := false, ""
+		testwait.Until(t, what+" to finish, or to arm a wait on the fake clock", func() (string, bool) {
+			reading, ok := done()
+			finished, last = ok, reading
+			if ok {
+				return reading, true
+			}
+			armed, armedText, _ := c.armedReading()
+			if len(armed) > 0 {
+				return armedText, true
+			}
+			return fmt.Sprintf("%s; %s; moved past %d waits so far: %s", reading, armedText, len(spans), someSpans(spans)), false
+		})
+		if finished {
+			return spans
+		}
+		if bounded && !testwait.Now().Before(end) {
+			t.Fatalf("clocktest: %s: %s had not finished a second before the shared wait gives up (%s), after the fake was moved past %d of its waits: %s; last read: %s",
+				t.Name(), what, end.Format(time.RFC3339Nano), len(spans), someSpans(spans), last)
+		}
+		c.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			if len(armed) == 0 {
+				// A wait the code stopped since the reading above leaves nothing to move past.
+				return now, false
+			}
+			spans = append(spans, armed[0].Sub(now))
+			return armed[0], true
+		})
+	}
+}
+
+// movePastSlack is how long before the shared wait gives up MovePastWaits ends its loop. A move
+// waits for each function it fires through the shared wait (sharedWait), which panics at its
+// give-up: a move the loop begins before its end has this second to fire its timer and see the
+// fired function return before the shared wait could give up on it, so code that never stops
+// arming waits ends at the loop's own failure by name rather than at that panic.
+const movePastSlack = time.Second
+
+// someSpans is spans as a failure prints them: all of them when there are a few, and otherwise the
+// first few and an ellipsis, since code that never stops arming waits is moved past very many.
+func someSpans(spans []time.Duration) string {
+	const shown = 3
+	if len(spans) <= shown {
+		return fmt.Sprint(spans)
+	}
+	first := fmt.Sprint(spans[:shown])
+	return first[:len(first)-1] + " …]"
 }
 
 // dueLocked is the pending timer due earliest by target, the earliest armed among those due
