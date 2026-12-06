@@ -592,11 +592,14 @@ const (
 // the next one's, whatever woke it (duty.WokenLoop.MinGap), and also how long a pass waits when
 // another process holds the lease (duty.WokenLoop.Retry); retryBase is how long a document whose
 // read or record failed waits before its first retry, doubling with each failure after
-// (refs.DeferExcerptsAt), and how long a pass whose own read failed waits before the next. A test
+// (refs.DeferExcerptsAt), and how long a pass whose own read failed waits before the next. idle,
+// nil in production, is called each time the loop is about to rest with nothing owed and nothing
+// due (duty.WokenLoop.Idle), for a test that reads what the loop left only once it rests. A test
 // runs the loop faster.
 type excerptSchedule struct {
 	minGap    time.Duration
 	retryBase time.Duration
+	idle      func()
 }
 
 // referenceExcerptSchedule is the server's pace: two seconds between passes, the step the timer
@@ -653,6 +656,7 @@ func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases 
 		Wake:   wake,
 		MinGap: schedule.minGap,
 		Retry:  schedule.minGap,
+		Idle:   schedule.idle,
 		Pass: func(ctx context.Context) time.Time {
 			if !marked {
 				marked = s.markStaleExcerpts(ctx)
@@ -694,8 +698,9 @@ func (s *Service) markStaleExcerpts(ctx context.Context) bool {
 // retry's own moment, as Postgres stamped it (refs.NextExcerptRetry), as on main. Where a test set a
 // clock, the retry was stamped and is judged on that clock's reading (excerptMoment), so the due
 // time is the wait to it from that reading (refs.NextExcerptRetryAt), added to this process's wall
-// clock, the one the loop arms its timer on (duty.RunWoken) until duty takes a clock (INFRA-6392):
-// a fake however far from the wall clock moves the timer by no more than the wait.
+// clock, the one the loop arms its timer on: this runner leaves duty.WokenLoop.Clock unset, so
+// duty.RunWoken runs its timer on the real clock whatever Deps.Clock is, and a fake however far
+// from the wall clock moves the timer by no more than the wait.
 func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSchedule) time.Time {
 	documents, full, err := s.reconcileReferenceExcerpts(ctx, schedule.retryBase)
 	if documents > 0 {
