@@ -848,10 +848,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "inbox-thread-title",
   },
-  // The issue's Decisions panel, which names the decisions document by its artifact id: a
-  // decision's heading and paragraphs, and the open questions. A link to a spec block a decision
-  // shaped is the decision card's statement line (`decision-statement-line`), which reads the
-  // block's own text and no stored text of the decisions read.
+  // The issue's Decisions panel reads each decision's heading and paragraphs in that decision's
+  // document, and the open questions. A link to a spec block a decision shaped is the decision
+  // card's statement line (`decision-statement-line`), which reads the block's own text and no
+  // stored text of the decisions read.
   {
     files: ["packages/dispatch/web/src/features/issue/DecisionsPanel.tsx"],
     reach: "/issues/<ISSUE>/decisions, a decision's heading and paragraphs",
@@ -991,8 +991,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   // A document's margin: the decision card and the pinned conversations, which an issue's page
   // shows beside its spec, a suggestion's two sides and a thread's comments. The decision card's
-  // text is a passage of the issue's `decisions.md`, named by that document's artifact id as the
-  // Decisions panel names it (`issue-decision`).
+  // text is a passage of the decision's document, which the Decisions read names by artifact id.
   {
     files: ["packages/dispatch/web/src/features/margin/DecisionCard.tsx"],
     reach: "/issues/<ISSUE>/spec, a margin decision card's heading and passage",

@@ -127,7 +127,7 @@ func (b *goldenBuild) rootResumes(r goldenRendering) {
 	add("version", record.Awaiting{GateVersion: version, Artifact: art, AnsweredBy: record.AnsweredByVersion,
 		AnsweredDetail: fmt.Sprintf("version %d", version+1)}, closed, []record.RootAsk{request},
 		goldenWant("act", texts.ActVersion, "document", spec, "version", version+1, "approval_request", version))
-	// An ask retracted with its decision block.
+	// An ask retracted with its ask block.
 	add("retracted", record.Awaiting{Ask: ask("retracted"), AnsweredBy: record.AnsweredByRetraction}, open, nil,
 		goldenWant("act", texts.ActRetracted, "ask", link(ask("retracted"))))
 	// An ask closed by an agent.

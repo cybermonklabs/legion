@@ -1277,21 +1277,28 @@ func awaitAuth(t testing.TB, uri string, admit bool) {
 }
 
 // ConnectSeed connects to uri as the nkey user whose seed is seed, or with no credential when seed
-// is "", with main's one-second connect timeout (connectSeedTimeout) and no reconnect, then opts,
-// and returns the connection or the server's answer: a test that expects a refusal reads it from
-// the error. It makes one try, whose dial and handshake that timeout bounds, which a caller may
-// replace by passing natsgo.Timeout among opts; a test whose verdict needs the server's answer
-// connects through AwaitConnectSeed instead.
+// is "", with no reconnect and a connect timeout of half of what is left of the test's wait
+// (connectSeedTimeout), then opts, and returns the connection or the server's answer: a test that
+// expects a refusal reads it from the error. It makes one try at each server uri names and no
+// second at any of them, so a server that counts its connects counts this one once; a caller may
+// replace the timeout by passing natsgo.Timeout among opts.
 func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo.Conn, error) {
 	t.Helper()
-	options := append([]natsgo.Option{natsgo.Timeout(connectSeedTimeout), natsgo.NoReconnect()}, seedOptions(t, seed)...)
+	options := append([]natsgo.Option{natsgo.Timeout(connectSeedTimeout(t)), natsgo.NoReconnect()}, seedOptions(t, seed)...)
 	return natsgo.Connect(uri, append(options, opts...)...)
 }
 
-// connectSeedTimeout is ConnectSeed's connect timeout (natsgo.Timeout), main's one second: it
-// bounds the try's dial through nats.go's own dialer and its handshake (nats.go v1.55.0
-// nats.go:2017-2021, 2944).
-const connectSeedTimeout = time.Second
+// connectSeedTimeout is ConnectSeed's connect timeout (natsgo.Timeout): half of what is left of
+// the test's wait (left), since nats.go spends it once on the try's dial, through the net.Dialer it
+// builds from it, and again on its handshake (nats.go v1.55.0 nats.go:2017-2021, 2944), so a try at
+// one server ends by the end of the wait; with no deadline (-timeout 0) it is no bound a test can
+// reach. A fixed bound such as one second ends a connect on a loaded runner with "i/o timeout"
+// before the server's answer comes, and a test then reads that timeout as the answer: the callout
+// cluster test as an admission, the loopback test's control as a dial that did not reach its
+// server, and the grant test as an admin the server would not take. A try at each of several
+// servers takes it anew, so a list of servers that each give no answer can hold a connect past the
+// wait.
+func connectSeedTimeout(t testing.TB) time.Duration { return left(t) / 2 }
 
 // seedOptions is the option that signs a connect as the nkey user whose seed is seed, or none when
 // seed is "".
@@ -1314,8 +1321,9 @@ func seedOptions(t testing.TB, seed string) []natsgo.Option {
 // AwaitConnectSeed is ConnectSeed made until the end of a wait on a server's own fact (until,
 // testDeadline), for a test whose verdict needs the server's answer to the connect: the
 // connection, or the server's refusal, which it returns as ConnectSeed returns them. Each try sets
-// nats.go's default timeout (2 s) in place of ConnectSeed's second: it bounds the try's handshake
-// (processConnectInit, nats.go v1.55.0 nats.go:2944), and the try's dial takes the same (endDial).
+// nats.go's default timeout (2 s) in place of ConnectSeed's (connectSeedTimeout): it bounds the
+// try's handshake (processConnectInit, nats.go v1.55.0 nats.go:2944), and the try's dial takes the
+// same (endDial).
 // On a loaded machine a server that answers can answer later than that. So a try that ends on a
 // timeout (timedOut) is made again, and a slow answer costs the test time and not its result; a
 // server that never answers fails the test at the wait's end, naming the wait and its last try's

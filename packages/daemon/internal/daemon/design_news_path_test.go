@@ -883,11 +883,11 @@ func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T)
 // openingDelivery), for the holder of role on the rig's root, which is between turns on its
 // phase's task: a version that changes nothing of the work closed the gate, so the holder was told
 // so by its gate-moved role message (gate closed, merge held), and a person then approved it. The
-// version changes decision blocks alone, or, where unchanged, holds the same text as the one before
+// version changes ask blocks alone, or, where unchanged, holds the same text as the one before
 // it. The holder is owed the opening and, of the work, nothing: so it gets exactly one delivery of
 // the opening, the news task, whose one design-news record gives the gate open with the merge
 // released and one item whose changes field says why nothing its issue holds changed
-// (decision_blocks_only or same_text), with no section or block row, and no role message beside
+// (ask_blocks_only or same_text), with no section or block row, and no role message beside
 // it. Every outbox row and every delivery addressed to the holder's claim or its role from the
 // approval to the end of the case is counted.
 func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unchanged bool) {
@@ -904,7 +904,7 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		t.Fatalf("the %s holds %+v after its turn, want nothing: the case's own premise", role, got.Pending)
 	}
 
-	// A writer saves version 5, which changes decision blocks alone or nothing at all, and the gate
+	// A writer saves version 5, which changes ask blocks alone or nothing at all, and the gate
 	// closes: the holder is told so by its role message.
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.run(ofKind(record.OutboxKindRoleMessage))
@@ -940,7 +940,7 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
 		t.Fatalf("the %s's prompts after the approval = %+v, want the news task, once", role, prompted)
 	}
-	changes := "decision_blocks_only"
+	changes := "ask_blocks_only"
 	if unchanged {
 		changes = "same_text"
 	}
@@ -956,7 +956,7 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 }
 
 // The reviewer's half of oneDeliveryOfTheOpening: a reviewer between turns on its review, told the
-// gate closed, gets the decision-only opening once, as the news task, and no role message.
+// gate closed, gets the ask-only opening once, as the news task, and no role message.
 func TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -967,7 +967,7 @@ func TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *test
 }
 
 // The merger's half of oneDeliveryOfTheOpening: a merger waiting between turns, told the gate
-// closed, gets the decision-only opening that releases its merge once, by its news-only start, and
+// closed, gets the ask-only opening that releases its merge once, by its news-only start, and
 // no role_message row is written for it.
 func TestAMergerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
 	t.Parallel()

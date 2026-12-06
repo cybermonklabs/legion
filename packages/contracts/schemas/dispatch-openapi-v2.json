@@ -10397,7 +10397,7 @@
         }
       },
       "post": {
-        "description": "Upload an issue document or file. JSON stores a markdown document, or multipart with a file part stores the file: a text/markdown file is a document, any other an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are, and otherwise a file under its declared type. An upload under a name or slug the owner already holds is that artifact's next version. To replace a document, precondition {document} names the token GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), which Dispatch checks under the write lock; a replacement naming none is taken for now and counted (envoy_dispatch_document_replacements_unguarded_total on /metrics). To replace a file or a picture, precondition {document} names the latest version's token, which GET /api/v2/artifacts/{id}/versions?sort=-number\u0026limit=1 answers on that version; a replacement naming none is taken unchecked. A stale token is 409 PRECONDITION_FAILED with the token and version that stand; a first upload or a version with no token also refuses a named token. A precondition naming blocks is 400 INVALID_PRECONDITION. An issue's plan, Verification document and decisions document are always documents: a file or an image under the name or the slug of one of them (plan.md, verification.md, decisions.md; plan-md, verification-md, decisions-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an earlier upload stored a file or an image makes it that document as its next version, its earlier versions still served as the files they are. Answers 201, artifact the artifact's row as it stands once the upload is stored and version the version the upload wrote, for a new artifact and for a new version alike. A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing document's name), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB. The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one that does not exist, both decided before the body is stored to disk or parsed; the body is still read and discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead. On an issue Legion runs, an upload of its spec or Verification document, a file under the name verification.md among them, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
+        "description": "Upload an issue document or file. JSON stores a markdown document, or multipart with a file part stores the file: a text/markdown file is a document, any other an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are, and otherwise a file under its declared type. An upload under a name or slug the owner already holds is that artifact's next version. To replace a document, precondition {document} names the token GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), which Dispatch checks under the write lock; a replacement naming none is taken for now and counted (envoy_dispatch_document_replacements_unguarded_total on /metrics). To replace a file or a picture, precondition {document} names the latest version's token, which GET /api/v2/artifacts/{id}/versions?sort=-number\u0026limit=1 answers on that version; a replacement naming none is taken unchecked. A stale token is 409 PRECONDITION_FAILED with the token and version that stand; a first upload or a version with no token also refuses a named token. A precondition naming blocks is 400 INVALID_PRECONDITION. An issue's plan and Verification document are always documents: a file or an image under the name or the slug of one of them (plan.md, verification.md; plan-md, verification-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an earlier upload stored a file or an image makes it that document as its next version, its earlier versions still served as the files they are. A new artifact whose name gives the slug of the issue's decisions document is 409 DECISIONS_ARE_NODES: a decision is a `decision` block in the spec. Answers 201, artifact the artifact's row as it stands once the upload is stored and version the version the upload wrote, for a new artifact and for a new version alike. A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing document's name), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB. The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one that does not exist, both decided before the body is stored to disk or parsed; the body is still read and discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead. On an issue Legion runs, an upload of its spec or Verification document, a file under the name verification.md among them, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
         "operationId": "postApiV2IssuesByKeyArtifacts",
         "parameters": [
           {
@@ -11756,7 +11756,7 @@
     },
     "/api/v2/issues/{key}/decisions": {
       "get": {
-        "description": "The issue's decisions: the `##` sections of its decisions.md in document order - a `###` section under `## Replaced` for a replaced one - with its heading block, ref and markdown, its text_sha256, the ask ids its blocks mention (kind person when it has any, agent otherwise), whether a paragraph of it starts `Unsure:`, the version its text last changed in, the keep a person recorded, whether it waits for review, and one entry per link from its blocks to a spec block, each stale when the decision changed after it first linked that block and the block has not changed since. limit 1 to 200 (default 50) and offset; document the dispatch:// address of its decisions.md, null with no decisions where it has none. include=open_questions adds open_questions beside them, its open asks whose block is in its spec, oldest first, each as GET /api/v2/asks answers it. 404 ISSUE_NOT_FOUND.",
+        "description": "The issue's decisions, read from the store as GET /api/v1/issues/{key}/decisions answers its decisions member: each live `decision` block node of any of its documents and each answered ask the issue asked, in the order of that read's entries, with its block, ref and text, its text_sha256 (a decision's own words, none of the readings it closes with), kind agent for a decision and person for an answered ask or a decision a person decided that nobody kept, the asks it came from, its uncertainty, whether it is replaced, the version its words last changed in, the keep a person recorded, whether it waits for review, and one link per spec node it shaped, each stale when the decision's words changed after the tie and the node's text has not changed since. No read answers from the text of a decisions document. limit 1 to 200 (default 50) and offset; document is the dispatch:// address of the issue's decisions document, or null if none stands. A retired document stands again if it has a version newer than its latest retirement, or a content-changing update or checkpoint above its retirement's update mark. include=open_questions adds open_questions beside them, its open asks whose block is in its spec, oldest first, each as GET /api/v2/asks answers it. 404 ISSUE_NOT_FOUND.",
         "operationId": "getApiV2IssuesByKeyDecisions",
         "parameters": [
           {
@@ -11891,7 +11891,7 @@
     },
     "/api/v2/issues/{key}/decisions/{block_id}/state": {
       "put": {
-        "description": "Record that the caller, a person, agrees with a decision as the text they read it at (the person and approve scopes): text_sha256 is the decision's own from GET /api/v2/issues/{key}/decisions, and a decision whose text changed since is 409 DECISION_CHANGED with nothing written (400 INVALID_KEEP for a body without it). Answers the keep and appends decision.kept, which wakes nobody; a keep of the same text_sha256 by the person who kept it answers the keep as it stands and writes nothing, and anybody else's moves the keep to them. 400 STATE_INVALID for any other state; {block_id} is the heading block of a decision of the issue's decisions.md outside `## Replaced`, and any other block is 404 BLOCK_NOT_FOUND; 404 ISSUE_NOT_FOUND.",
+        "description": "Record that the caller, a person, agrees with a decision as the text they read it at (the person and approve scopes): text_sha256 is the decision's own from GET /api/v2/issues/{key}/decisions, and a decision whose text changed since is 409 DECISION_CHANGED with nothing written (400 INVALID_KEEP for a body without it). {block_id} is the block of an agent's decision, a decision block of one of the issue's documents (the oldest of them that holds a decision at that block id), on whose node the keep appends a kept_by tuple to the caller and a kept_text_sum value holding the sum, with the decision_keeps row as their projection, as POST /api/v1/artifacts/{id}/blocks/{block_id}/keep does; until the decisions step retires it, it may also be a section heading of the issue's decisions document an earlier release stored, outside `## Replaced`, whose keep is that row alone. Answers the keep and appends decision.kept, which wakes nobody; a keep of the same text_sha256 by the person who kept it answers the keep as it stands and writes nothing, and anybody else's moves the keep to them. 400 STATE_INVALID for any other state; a decision marked replaced, a heading of a retired decisions document and any other block are 404 BLOCK_NOT_FOUND; 404 ISSUE_NOT_FOUND.",
         "operationId": "putApiV2IssuesByKeyDecisionsByBlockIdState",
         "parameters": [
           {
@@ -30576,6 +30576,9 @@
       "DecisionLink": {
         "additionalProperties": false,
         "properties": {
+          "changed_since_tie": {
+            "type": "boolean"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -30583,11 +30586,21 @@
           "created_version": {
             "type": "integer"
           },
+          "event": {
+            "type": "integer"
+          },
           "from_block": {
             "type": "string"
           },
           "stale": {
             "type": "boolean"
+          },
+          "text_changed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "text_changed_event": {
+            "type": "integer"
           },
           "to": {
             "$ref": "#/components/schemas/GraphNode"
@@ -30598,7 +30611,8 @@
           "to",
           "created_version",
           "created_at",
-          "stale"
+          "stale",
+          "changed_since_tie"
         ],
         "type": "object"
       },
@@ -32810,6 +32824,9 @@
             "type": "string"
           },
           "index": {},
+          "into": {
+            "type": "string"
+          },
           "markdown": {
             "type": "string"
           },
@@ -44882,6 +44899,7 @@
       "AMBIGUOUS_ISSUE_REF": 400,
       "ANCHOR_MISSING": 409,
       "ANCHOR_ORPHANED": 409,
+      "ANSWERED_ASK_KEPT": 409,
       "ANSWER_NOT_KEPT": "*",
       "APPROVAL_WAITS_ON_HUMAN": 409,
       "APPROVER_ACCOUNT_INPUT": 400,
@@ -44947,6 +44965,7 @@
       "CREDENTIAL_REQUEST_NOT_FOUND": 404,
       "DATABASE_UNAVAILABLE": 503,
       "DECIDE_ON_BROKER_PAGE": 403,
+      "DECISIONS_ARE_NODES": 409,
       "DECISION_BLOCK_IN_BODY": 400,
       "DECISION_CHANGED": 409,
       "DELETE_CONTENDED": 409,
@@ -44961,6 +44980,7 @@
       "DISPATCH_SIGNIN_OFF": 400,
       "DOCUMENT_LIVE": 409,
       "DOCUMENT_LOADS": 409,
+      "DOCUMENT_RETIRED": 409,
       "DOCUMENT_UNLOADABLE": 409,
       "DOCUMENT_WRITER_NOT_ARCHITECT": 403,
       "DOC_NEWER_CONTENT": 409,

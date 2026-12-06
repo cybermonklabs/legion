@@ -157,7 +157,7 @@ const (
 	// summary names that architect (NewsMember.Architect).
 	NewsYouAnswer NewsState = "you-answer"
 	// NewsWorkUnchanged is a member told nothing because no version it is owed changes anything of
-	// its work: each approved version differs from the version it took in decision blocks alone,
+	// its work: each approved version differs from the version it took in ask blocks alone,
 	// or in nothing at all (record.DesignChanges.WorkUnchanged). One state says both, because the
 	// reconcile raises such a member by one rule (the daemon's settlementOf) whatever mix of the
 	// two its steps hold, so its words must be true of each mix.
@@ -434,8 +434,8 @@ type newsItems struct {
 // not say which, and no pair (texts.NewsChangesNoPair), with the reason, never as a first approval.
 // A pair Dispatch could not answer for names its reason (texts.NewsChangesUnavailable). A pair that
 // changed nothing of the work (record.DesignChanges.WorkUnchanged) says which of the two it is: the
-// same text, or decision blocks alone. Every other pair names each changed section and block as a
-// row naming the item (texts.NewsChangesListed): every block of the spec and the decisions document
+// same text, or ask blocks alone. Every other pair names each changed section and block as a
+// row naming the item (texts.NewsChangesListed): every block of the spec
 // but its checks, and only the checks of the Verification document (criteria), which are the
 // root's to prove. A pair that names none is a first approval (from version 0, which the reconcile
 // records read with nothing named and never asks Dispatch about), with no earlier version to
@@ -462,7 +462,7 @@ func (n newsItems) changed(at int, item NewsChange) (*int, string, *texts.Words)
 	case changes.Unchanged:
 		return taken, texts.NewsChangesSameText, nil
 	case changes.DecisionOnly:
-		return taken, texts.NewsChangesDecisionBlocksOnly, nil
+		return taken, texts.NewsChangesAskBlocksOnly, nil
 	}
 	named := len(n.rec.Sections) + len(n.rec.Blocks)
 	for _, section := range changes.Sections {

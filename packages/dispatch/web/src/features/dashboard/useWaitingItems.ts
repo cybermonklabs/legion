@@ -1,11 +1,12 @@
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
 import type {
   AskApprovalDocument,
-  Decision,
+  Comment,
+  DecisionEntry,
   IssueAskRow,
   IssueCoverage,
   IssueDecisions,
@@ -14,11 +15,16 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
-import { decisionsDocumentId } from "../decision-card/change-anchor";
+import { decisionBlockId } from "../decision-card/change-anchor";
 import { approvalDocuments } from "../doc/form-refusals";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
-import { type ChangeComment, decisionChanges, inReviewList } from "../issue-page/decision-review";
+import {
+  type ChangeComment,
+  changeDocumentIds,
+  decisionChanges,
+  inReviewList,
+} from "../issue-page/decision-review";
 import { coverageStatements } from "../issue-page/statement-rules";
 import { EVENT_FRESH } from "../refs/reference-target";
 
@@ -32,7 +38,10 @@ import { EVENT_FRESH } from "../refs/reference-target";
  *   (`waitingOnHuman`) and that person (`waiting_on_person`) is the reader.
  * - The decisions: each decision of the review list (`inReviewList`, over the statements of the
  *   coverage read, `coverageStatements`), less one a person asked to change since it last changed
- *   (`decisionChanges`, a Change matched to its decision by its anchor, with no blocks read).
+ *   (`decisionChanges`, a Change matched to its decision by its anchor, with no blocks read). A
+ *   decision is an entry of the decisions read (`DecisionEntry`), a `decision` block of one of the
+ *   issue's documents; a person's decision waits for no review (`waiting_review`) and is never an
+ *   item.
  * - The approval requests: one item for each open approval request whose turn is the reader's,
  *   naming each document it covers with its version, so one request on the spec and the
  *   Verification document together is one item.
@@ -70,9 +79,10 @@ export interface WaitingReads {
   /** The issue's open asks (`asks?state=open`). */
   readonly asks: readonly IssueAskRow[] | undefined;
   readonly decisions: IssueDecisions | undefined;
-  /** The comments of the decisions document (`comments?artifact=`), which hold the Changes. No
-   *  decision is an item until they answer, where the issue holds a decisions document, so no
-   *  item is drawn that leaves as they answer. */
+  /** The comments of each document a decision a Change can be asked of stands in
+   *  (`changeDocumentIds`, `comments?artifact=`), which hold the Changes, undefined until each of
+   *  them has answered. No decision is an item until they answer, so no item is drawn that leaves
+   *  as they answer. */
   readonly changes: readonly ChangeComment[] | undefined;
   readonly coverage: IssueCoverage | undefined;
   /** The reader's unread threads of the issue (`me/replies?issue=<KEY>&state=unread`). */
@@ -101,7 +111,7 @@ export type WaitingItem =
       readonly documents: readonly AskApprovalDocument[];
     })
   | (ItemBase & { readonly kind: "stale"; readonly document: IssueDocument })
-  | (ItemBase & { readonly kind: "decision"; readonly decision: Decision })
+  | (ItemBase & { readonly kind: "decision"; readonly decision: DecisionEntry })
   | (ItemBase & { readonly kind: "thread"; readonly row: MyReplyRow });
 
 /** The newest of `moments` that is a time, or "" where none is. */
@@ -216,26 +226,30 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
     ];
   });
 
-  const decisionsDocument = decisionsDocumentId(documents, reads.decisions);
-  const changesRead = decisionsDocument === undefined || reads.changes !== undefined;
-  const changed = decisionChanges(reads.decisions, reads.changes, documents, undefined);
+  const changesRead = reads.changes !== undefined;
+  const changed =
+    issue === undefined
+      ? new Map<string, ChangeComment>()
+      : decisionChanges(reads.decisions, reads.changes, issue, undefined);
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
   const decisions: WaitingItem[] = changesRead
-    ? (reads.decisions?.decisions ?? [])
-        .filter(
-          (decision) =>
-            inReviewList(decision, isStatement, changed.has(decision.ref)) &&
-            !overtaken.has(decision.block_id)
-        )
-        .map((decision) => ({
-          at: newest([
-            decision.changed_at,
-            ...(decision.links ?? []).map((link) => link.created_at),
-          ]),
-          decision,
-          id: decision.block_id,
-          kind: "decision",
-        }))
+    ? (reads.decisions?.entries ?? []).flatMap((decision) => {
+        const block = decisionBlockId(decision) ?? decision.node.id;
+        return inReviewList(decision, isStatement, changed.has(decision.ref)) &&
+          !overtaken.has(block)
+          ? [
+              {
+                at: newest([
+                  decision.changed_at,
+                  ...(decision.shaped ?? []).map((link) => link.created_at),
+                ]),
+                decision,
+                id: block,
+                kind: "decision" as const,
+              },
+            ]
+          : [];
+      })
     : [];
 
   const asked = new Set(readersAsks.map((ask) => ask.id));
@@ -259,15 +273,24 @@ export const openAsksQuery = (key: string) =>
     queryFn: () => api.listIssueAsks(key, "open"),
   });
 
-/** The comments of the issue's decisions document, which hold the Changes: one document's
- *  comments, never the issue's whole list, read through the issue's route, since the document's
- *  own refuses an issue's document (`400 ARTIFACT_LINKED`). A comment event's refresh of the prefix
- *  `["comments", key]` reaches it. */
+/** The comments of one document a decision of the issue stands in, which hold the Changes asked
+ *  of it: one document's comments, never the issue's whole list, read through the issue's route,
+ *  since the document's own refuses an issue's document (`400 ARTIFACT_LINKED`). A comment event's
+ *  refresh of the prefix `["comments", key]` reaches it. */
 const decisionChangesQuery = (key: string, artifact: string) =>
   queryOptions({
     queryKey: ["comments", key, { artifact }],
     queryFn: () => api.listComments(key, artifact),
   });
+
+/** The comments of every document a Change can be anchored in, once each has answered. */
+function everyDocumentsChanges(
+  answers: readonly { readonly data: readonly Comment[] | undefined }[]
+): readonly Comment[] | undefined {
+  return answers.some((answer) => answer.data === undefined)
+    ? undefined
+    : answers.flatMap((answer) => answer.data ?? []);
+}
 
 /** The reader's unread threads of the issue, every one, with no `limit`, under a key of its own
  *  beneath `myRepliesKey`, so each refresh of that prefix reaches it and it replaces no other
@@ -286,8 +309,8 @@ export interface WaitingView {
   readonly items: readonly WaitingItem[];
   /** Whether every read the items come from has answered - the reader's login, the issue, its
    *  open asks, its decisions, its coverage and the reader's unread threads - so no item drawn
-   *  leaves, and no count moves, as a read lands. The decisions document's comments are waited
-   *  on by `waitingItems` itself. */
+   *  leaves, and no count moves, as a read lands. The comments of the documents the decisions
+   *  stand in are waited on by `waitingItems` itself. */
   readonly loaded: boolean;
 }
 
@@ -303,12 +326,18 @@ export function useWaitingItems(issueKey: string): WaitingView {
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
-  const decisionsDocument = decisionsDocumentId(issue?.artifacts, decisions);
-  const changes = useQuery({
-    ...decisionChangesQuery(issueKey, decisionsDocument ?? ""),
-    ...EVENT_FRESH,
-    enabled: decisionsDocument !== undefined,
-  }).data;
+  // The documents a Change of one of the decisions can be anchored in, whose comments hold them.
+  const changeDocuments = useMemo(
+    () => (issue === undefined ? [] : [...changeDocumentIds(issue, decisions)]),
+    [decisions, issue]
+  );
+  const changes = useQueries({
+    combine: everyDocumentsChanges,
+    queries: changeDocuments.map((artifact) => ({
+      ...decisionChangesQuery(issueKey, artifact),
+      ...EVENT_FRESH,
+    })),
+  });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH }).data;
   const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH }).data;
   const loaded =

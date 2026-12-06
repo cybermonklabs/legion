@@ -233,7 +233,7 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"items[1].taken", "items[1].changes"}},
 	{kind: texts.DesignNews, variants: []string{"gate-open"}, from: "workflow/design_news.go:nothingChanged " +
 		"(Nothing your issue holds changed since version <from>, which your phase took. Version <to> of its <step> document (<artifact>) " +
-		"differs from it only in decision blocks)",
+		"differs from it only in ask blocks)",
 		keys: []string{"items[0].taken", "items[0].changes"}},
 	{kind: texts.DesignNews, variants: []string{"history-unread"}, from: "workflow/design_news.go:sinceWords, couldNotRead " +
 		"(since a version the daemon could not read, and the reason the version your phase last took could not be read)",

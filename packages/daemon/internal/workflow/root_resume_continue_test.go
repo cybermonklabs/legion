@@ -113,9 +113,9 @@ func TestAnApprovalResumeOfAStepWithNoGateSaysWhetherAPersonApproved(t *testing.
 	t.Parallel()
 	answered := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 	three := 3
-	steps := []record.DesignStep{record.DesignStepDecisions, record.DesignStepSpec}
-	gates := map[record.DesignStep]record.DesignGate{record.DesignStepDecisions: {Issue: "LEGION-208", Step: record.DesignStepDecisions,
-		ArtifactID: "decisions-208", LatestVersion: 3, ApprovedVersion: &three}}
+	steps := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
+	gates := map[record.DesignStep]record.DesignGate{record.DesignStepCriteria: {Issue: "LEGION-208", Step: record.DesignStepCriteria,
+		ArtifactID: "criteria-208", LatestVersion: 3, ApprovedVersion: &three}}
 	step := stepInQuestion(steps, gates)
 	if gate := gateOf(gates, step); gate != nil {
 		t.Fatalf("stepInQuestion = %s, whose gate is %+v; want the unregistered spec step with no gate row", step, *gate)

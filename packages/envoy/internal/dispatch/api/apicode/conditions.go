@@ -177,7 +177,7 @@ var (
 	// UploadKindMismatch is an upload under the name of an artifact of another kind.
 	UploadKindMismatch = Condition{"upload of another kind than its artifact"}
 	// RoleDocumentName is a file, or a document with no content, under the name of an issue's
-	// plan, Verification document or decisions document, or a title giving another document one.
+	// plan or Verification document, or a title giving another document one.
 	RoleDocumentName = Condition{"name of a role document"}
 	// ArtifactNameInvalid is a title that is empty or past its bound.
 	ArtifactNameInvalid = Condition{"artifact name invalid"}

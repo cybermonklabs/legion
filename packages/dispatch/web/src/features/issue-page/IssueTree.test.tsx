@@ -72,7 +72,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { writesOf } from "../writes/write-store";
-import { issueDetails } from "./decisions-filter/decisions-fixtures";
+import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
   DocumentAdmissionProvider,
   type ReportAdmission,
@@ -89,7 +89,7 @@ import {
   IDENTITY_HEIGHT_PROPERTY,
 } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
-import type { NodeChip, TreeNode } from "./issue-tree";
+import { buildIssueTree, type IssueTreeReads, type NodeChip, type TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import * as nodeCaret from "./node-caret";
 import { EDITOR_BOX_ATTRIBUTE, MAC_PLATFORM } from "./node-caret";
@@ -140,28 +140,25 @@ import { overflowing } from "./words-scroll-fixtures";
 
 const KEY = "CORE-1";
 
-const decisionsDocument: Artifact = {
+/** The issue's spec, whose `decision` blocks are the agent's decisions: the document a Keep is
+ *  written against and a Change is anchored in. */
+const specDocument: Artifact = {
   created_at: "2026-11-05T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
-  id: "artifact-decisions",
+  id: "artifact-spec",
   issue_key: KEY,
   kind: "doc",
-  name: "Decisions",
+  name: "Spec",
   primary: false,
   project: "CORE",
-  ref_key: "artifact:artifact-decisions",
+  ref_key: "artifact:artifact-spec",
   session_id: null,
-  slug: "decisions",
+  slug: "spec",
   versions: [],
 };
 
-const specDocument: Artifact = {
-  ...decisionsDocument,
-  id: "artifact-spec",
-  name: "Spec",
-  slug: "spec",
-};
-
+/** The agent's one decision: a `decision` block of the spec's `## Decisions` part, whose entry the
+ *  decisions read answers (`decisionsRead`), drawn as the spec's block node `spec#b-d1`. */
 const decision: Decision = {
   asks: [],
   block_id: "d1",
@@ -171,9 +168,9 @@ const decision: Decision = {
   kept: null,
   kind: "agent",
   links: [],
-  ref: `dispatch://${KEY}/decisions#b-d1`,
+  ref: `dispatch://${KEY}/spec#b-d1`,
   replaced: false,
-  text: "## Ship behind a flag\n\nWe ship it behind a flag.",
+  text: ":::decision{#d1}\n### Ship behind a flag\n\nWe ship it behind a flag.\n:::\n",
   text_sha256: "sha256:one",
   unsure: false,
   waiting_review: true,
@@ -732,7 +729,7 @@ test("the whole tree is one tab stop, and the focused row's keys work its contro
             ref: `dispatch://${KEY}/spec#b-r1`,
           },
         ],
-        id: "decisions#b-d1",
+        id: "spec#b-d1",
         reference: decision.ref,
         type: "decision",
         waiting: true,
@@ -742,11 +739,11 @@ test("the whole tree is one tab stop, and the focused row's keys work its contro
     type: "issue",
   });
   const view = renderTree(root, {
-    artifacts: [decisionsDocument],
-    decisions: { decisions: [decision], document: null, open_questions: [] },
+    artifacts: [specDocument],
+    decisions: decisionsRead([decision]),
   });
   try {
-    const [row] = rowsFor(view.container, "decisions#b-d1");
+    const [row] = rowsFor(view.container, "spec#b-d1");
     if (row === undefined) throw new Error("the decision has no row");
 
     // The tree offers one tab stop and nothing inside a row offers another, standing on the
@@ -781,11 +778,11 @@ test("Enter sends the change the reader typed, instead of putting a caret in the
   setViewport(1440);
   const user = userEvent.setup();
   const sent = spyOn(api, "createComment").mockResolvedValue({ id: "comment-1" } as never);
-  const read = readDecisionsText();
+  const read = readSpecText();
   const root = node({
     children: [
       node({
-        id: "decisions#b-d1",
+        id: "spec#b-d1",
         reference: decision.ref,
         type: "decision",
         waiting: true,
@@ -795,11 +792,11 @@ test("Enter sends the change the reader typed, instead of putting a caret in the
     type: "issue",
   });
   const view = renderTree(root, {
-    artifacts: [decisionsDocument],
-    decisions: { decisions: [decision], document: null, open_questions: [] },
+    artifacts: [specDocument],
+    decisions: decisionsRead([decision]),
   });
   try {
-    const [row] = rowsFor(view.container, "decisions#b-d1");
+    const [row] = rowsFor(view.container, "spec#b-d1");
     await act(async () => row?.focus());
     await user.click(await view.findByRole("button", { name: "Change" }));
     await user.click(view.getByRole("textbox", { name: "Your change" }));
@@ -822,20 +819,18 @@ test("Enter sends the change the reader typed, instead of putting a caret in the
 /** The one decision's tree the two rows below press its controls in. */
 function decisionTree(): TreeNode {
   return node({
-    children: [
-      node({ id: "decisions#b-d1", reference: decision.ref, type: "decision", waiting: true }),
-    ],
+    children: [node({ id: "spec#b-d1", reference: decision.ref, type: "decision", waiting: true })],
     id: KEY,
     type: "issue",
   });
 }
 
-/** Answers the decisions document's text, which a Change reads as it is sent to count its
- *  quote's places over (`DecisionActions.tsx`). */
-function readDecisionsText() {
+/** Answers the text of the spec, which holds the decision's block in its `## Decisions` part and
+ *  which a Change reads as it is sent to count its quote's places over (`DecisionActions.tsx`). */
+function readSpecText() {
   return spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: decision.text,
-    token: "sha256:decisions-text",
+    markdown: `## Decisions\n\n${decision.text}`,
+    token: "sha256:spec-text",
     version: null,
     unsettled: true,
   });
@@ -853,11 +848,11 @@ test("Keep keeps the focus on its decision's row while its write is out, and aft
   const answer = Promise.withResolvers<never>();
   const kept = spyOn(api, "keepDecision").mockReturnValue(answer.promise);
   const view = renderTree(decisionTree(), {
-    artifacts: [decisionsDocument],
-    decisions: { decisions: [decision], document: null, open_questions: [] },
+    artifacts: [specDocument],
+    decisions: decisionsRead([decision]),
   });
   try {
-    const [row] = rowsFor(view.container, "decisions#b-d1");
+    const [row] = rowsFor(view.container, "spec#b-d1");
     if (row === undefined) throw new Error("the decision has no row");
     await act(async () => row.focus());
     const keep = await view.findByRole("button", { name: "Keep" });
@@ -886,13 +881,13 @@ test("Send change keeps the focus on its decision's row while the comment is out
   const user = userEvent.setup();
   const answer = Promise.withResolvers<never>();
   const sent = spyOn(api, "createComment").mockReturnValue(answer.promise);
-  const read = readDecisionsText();
+  const read = readSpecText();
   const view = renderTree(decisionTree(), {
-    artifacts: [decisionsDocument],
-    decisions: { decisions: [decision], document: null, open_questions: [] },
+    artifacts: [specDocument],
+    decisions: decisionsRead([decision]),
   });
   try {
-    const [row] = rowsFor(view.container, "decisions#b-d1");
+    const [row] = rowsFor(view.container, "spec#b-d1");
     if (row === undefined) throw new Error("the decision has no row");
     await act(async () => row.focus());
     await user.click(await view.findByRole("button", { name: "Change" }));
@@ -927,17 +922,17 @@ test("a Change the reader typed in comes back with its decision's body", async (
   const user = userEvent.setup();
   const root = node({
     children: [
-      node({ id: "decisions#b-d1", reference: decision.ref, type: "decision", waiting: true }),
+      node({ id: "spec#b-d1", reference: decision.ref, type: "decision", waiting: true }),
       node({ id: "comment-1", text: "The next words.", type: "comment" }),
     ],
     id: KEY,
     type: "issue",
   });
   const view = renderTree(root, {
-    artifacts: [decisionsDocument],
-    decisions: { decisions: [decision], document: null, open_questions: [] },
+    artifacts: [specDocument],
+    decisions: decisionsRead([decision]),
   });
-  const [row] = rowsFor(view.container, "decisions#b-d1");
+  const [row] = rowsFor(view.container, "spec#b-d1");
   if (row === undefined) throw new Error("the decision has no row");
   await act(async () => row.focus());
   await view.findByRole("button", { name: "Change" });
@@ -954,7 +949,7 @@ test("a Change the reader typed in comes back with its decision's body", async (
   await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
   expect(view.queryByRole("textbox", { name: "Your change" })).toBeNull();
   await user.keyboard("k");
-  await waitFor(() => expect(focusedRow(view.container)).toBe("decisions#b-d1"));
+  await waitFor(() => expect(focusedRow(view.container)).toBe("spec#b-d1"));
   const back = await view.findByRole("textbox", { name: "Your change" });
   expect((back as HTMLTextAreaElement).value).toBe("Say more about the flag.");
 });
@@ -1621,7 +1616,7 @@ test("a statement's and a check's rows carry data-editable, a comment's, a resul
   const artifacts: Artifact[] = [
     specDocument,
     {
-      ...decisionsDocument,
+      ...specDocument,
       id: "artifact-verification",
       name: "Verification",
       slug: "verification",
@@ -1690,7 +1685,7 @@ test("the rows of a document its room admitted read-only carry no data-editable,
   const artifacts: Artifact[] = [
     specDocument,
     {
-      ...decisionsDocument,
+      ...specDocument,
       id: "artifact-verification",
       name: "Verification",
       slug: "verification",
@@ -3866,6 +3861,89 @@ test("the keys that would change the node's heading's level or lines leave it as
   );
 });
 
+// A decision is a `decision` block whose heading and words are blocks of their own inside it, and
+// the editor holds every block inside the node's block to the type and the attributes it had, as
+// it holds the node's block itself (`holdEditsToBlock`): measured on the outline's row of a
+// decision, three Backspaces at its heading's start made the heading a paragraph. Delete and
+// Backspace at the heading's start lower it a level (DowngradeHeading) and Ctrl+Alt+0 makes it a
+// paragraph; Backspace at the start of the words joins them to the heading, and Ctrl+Alt+1 and
+// `# ` typed at their start make them a heading. The editor refuses each, and leaves every block
+// as it was; a letter typed in either goes in. The editor mints an id for the heading as it draws
+// it, so Enter's caret at the decision's start is in a block of another id than `r1`, inside `r1`'s
+// section: the row is entered here rather than through `editLive`, which waits for the caret in a
+// block of `r1`'s own id.
+test("the keys that would change a block inside the node's decision leave it as it was", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const blocks = liveBlocks({
+    attrs: { blockId: "r1" },
+    content: [
+      {
+        attrs: { level: 3 },
+        content: [{ text: "Ship behind a flag", type: "text" }],
+        type: "heading",
+      },
+      { content: [{ text: "We ship it behind a flag.", type: "text" }], type: "paragraph" },
+    ],
+    type: "decision",
+  });
+  const room = liveRoom();
+  const { editable } = await enterStatement(user, (handlers) => (
+    <LiveEditor blocks={blocks} handlers={handlers} room={room} />
+  ));
+  const caretInDecision = () => {
+    const anchor = window.getSelection()?.anchorNode;
+    const element = anchor instanceof Element ? anchor : anchor?.parentElement;
+    return element?.closest('[data-block-id="r1"]') != null;
+  };
+  await waitFor(
+    () =>
+      expect(
+        document.activeElement === editable && caretInDecision(),
+        "Enter did not put the caret in the decision"
+      ).toBe(true),
+    { timeout: 10_000 }
+  );
+  const { view } = await madeEditor(room, "the row's editor was never made");
+  /** The words of the decision's block `tag` draws: its heading, `h3`, or its words, `p`. */
+  const wordsIn = (tag: "h3" | "p"): Text => {
+    const drawn = editable.querySelector(`[data-block-id="r1"] ${tag}`)?.firstChild;
+    if (!(drawn instanceof Text)) throw new Error(`the editor draws no ${tag} in the decision`);
+    return drawn;
+  };
+  /** The blocks `blocksOf` reads, with the id of each block inside the decision left out: the
+   *  editor mints one for a block of it an edit goes into. */
+  const shapes = (lines: readonly string[]) => lines.map((line) => line.replace(/^1 \S+ /, "1 "));
+  const before = blocksOf(view);
+  /** `lines`, read without ids (`shapes`), with the line of the decision's block of `type`,
+   *  `heading 3` or `paragraph`, now holding `text`. */
+  const inside = (lines: readonly string[], type: string, text: string) =>
+    lines.map((line) => (line.startsWith(`1 ${type}: `) ? `1 ${type}: ${text}` : line));
+  for (const [tag, key, modifiers] of [
+    ["h3", "Delete", {}],
+    ["h3", "Backspace", {}],
+    ["h3", "0", { altKey: true, ctrlKey: true }],
+    ["p", "Backspace", {}],
+    ["p", "1", { altKey: true, ctrlKey: true }],
+  ] as const) {
+    await select(wordsIn(tag), 0);
+    pressIn(editable, key, modifiers);
+    const name = `${Object.keys(modifiers).join("+")} ${key} at the ${tag}'s start`;
+    expect(blocksOf(view), `${name} changed the document`).toEqual(before);
+  }
+  await select(wordsIn("p"), 0);
+  typeInEditor(view, "# ");
+  const typed = inside(shapes(before), "paragraph", "#We ship it behind a flag.");
+  expect(shapes(blocksOf(view)), "`# ` typed at the words' start made them a heading").toEqual(
+    typed
+  );
+  await select(wordsIn("h3"), 4);
+  typeInEditor(view, "Y");
+  expect(shapes(blocksOf(view)), "a letter typed in the heading did not go in").toEqual(
+    inside(typed, "heading 3", "ShipY behind a flag")
+  );
+});
+
 // The editor answers Backspace, Delete and Enter itself, on its own selection, which it reads from
 // the page only once the browser reports a move of the caret, a task later. Measured in a Job like
 // CI's, Backspace pressed right after ArrowRight at a heading's start acted at the start, where
@@ -4189,6 +4267,56 @@ test("Tab right after the caret moved to the next item of the node's list sinks 
   } finally {
     restore();
   }
+});
+
+// A numbered list sinks an item into a list of its own, which numbers from 1, and Shift+Tab lifts
+// the item back into the node's list, which numbers from 4: the list the lift empties hands its
+// item to a list of another start. The editor holds both moves to the node's block, which is the
+// list itself (`holdEditsToBlock`), and the lift is no change of a block's type or attributes, as
+// a heading made a paragraph would be (`innerBlocksKept`).
+test("Tab and Shift+Tab sink an item of the node's numbered list and lift it back", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const item = (words: string): LiveBlock => ({
+    content: [{ content: [{ text: words, type: "text" }], type: "paragraph" }],
+    type: "list_item",
+  });
+  const { editable, view } = await editLive(
+    user,
+    liveBlocks({
+      attrs: { blockId: "r1", order: 4 },
+      content: [item("The first item."), item("The second item.")],
+      type: "ordered_list",
+    })
+  );
+  const second = editable.querySelectorAll('[data-block-id="r1"] p')[1]?.firstChild;
+  if (!(second instanceof Text)) throw new Error("the editor draws no second item in the list");
+  // Each paragraph's depth and words: 2 for an item of the node's list, 4 for an item of a list in
+  // one of its items.
+  const outline = () =>
+    blocksOf(view).flatMap((line) => {
+      const read = /^(\d+) \S+ paragraph: (.*)$/s.exec(line);
+      return read === null ? [] : [`${read[1]} ${read[2]}`];
+    });
+  const top = [
+    "0 The words above the statement.",
+    "2 The first item.",
+    "2 The second item.",
+    "0 The words below the statement.",
+  ];
+  await select(second, 3);
+  pressIn(editable, "Tab");
+  expect(outline(), "Tab did not sink the second item").toEqual([
+    "0 The words above the statement.",
+    "2 The first item.",
+    "4 The second item.",
+    "0 The words below the statement.",
+  ]);
+  pressIn(editable, "Tab", { shiftKey: true });
+  expect(outline(), "Shift+Tab did not lift the second item back into the node's list").toEqual(
+    top
+  );
+  expect(view.state.doc.child(1).attrs.order, "the node's list numbers from another start").toBe(4);
 });
 
 /** A plan task `blockId` of `words`, which serves the words above the statement: the editor draws
@@ -9171,7 +9299,7 @@ function seedBodyReads(
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   client.setQueryData(issueCoverageQuery(KEY).queryKey, { requirements: [] } as never);
   client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
-  client.setQueryData(["decisions", KEY], { decisions: [], document: null, open_questions: [] });
+  client.setQueryData(["decisions", KEY], decisionsRead([]));
   client.setQueryData(["asks", KEY], []);
   if (comments !== undefined) client.setQueryData(["comments", KEY], comments);
   client.setQueryData(["issue-messages", KEY], []);
@@ -9415,11 +9543,7 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
   seedBodyReads(client, { comments: [] });
   const reads = [
     spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
-    spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
-      open_questions: [],
-    } as never),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
     spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
     spyOn(api, "listIssueAsks").mockResolvedValue([] as never),
     spyOn(api, "listComments").mockResolvedValue([] as never),
@@ -9717,8 +9841,8 @@ test("an item's failed line stays drawn, with the focus on it and the same alert
     );
     const alert = body.view.getByRole("alert");
 
-    // The issue's read answers with its spec and its decisions document, whose blocks are then
-    // read, and are out.
+    // The issue's read answers with its spec, whose blocks are then read, and are out; no
+    // decisions document stands beside it, a decision being a block of the spec.
     body.redraw(issueDetails());
     await waitFor(() =>
       expect(blocks, "the added documents' blocks were never read").toHaveBeenCalled()
@@ -9832,8 +9956,8 @@ test("an agents-only turn's landing on the issue, kept while a document added to
     const zoomedOn = focusedRow(container);
     expect(zoomedOn, "the zoom left the focus on no row").toBeDefined();
 
-    // The issue's read answers with its spec and its decisions document, whose blocks are then
-    // read, and are out.
+    // The issue's read answers with its spec, whose blocks are then read, and are out; no
+    // decisions document stands beside it, a decision being a block of the spec.
     body.redraw(issueDetails());
     await waitFor(() =>
       expect(blocks, "the added documents' blocks were never read").toHaveBeenCalled()
@@ -11650,8 +11774,8 @@ test("the line that the issue has no children stays drawn, with the focus on it,
       expect(document.activeElement, "the children's line does not hold the focus").toBe(heading)
     );
 
-    // The issue's read answers with its spec and its decisions document, whose blocks are then
-    // read, and are out.
+    // The issue's read answers with its spec, whose blocks are then read, and are out; no
+    // decisions document stands beside it, a decision being a block of the spec.
     body.redraw(issueDetails());
     await waitFor(() =>
       expect(blocks, "the added documents' blocks were never read").toHaveBeenCalled()
@@ -12040,7 +12164,7 @@ test.each([
               node({
                 children: replies,
                 held: replies.length,
-                id: "decisions#b-d1",
+                id: "spec#b-d1",
                 reference: decision.ref,
                 type: "decision",
                 waiting,
@@ -12056,13 +12180,13 @@ test.each([
         type: "issue",
       });
     const view = renderTree(issue(true), {
-      artifacts: [decisionsDocument],
-      decisions: { decisions: [decision], document: null, open_questions: [] },
+      artifacts: [specDocument],
+      decisions: decisionsRead([decision]),
     });
     try {
       await waitFor(() => expect(focusedRow(view.container)).toBe("ask-1"));
       await user.keyboard("j");
-      await waitFor(() => expect(focusedRow(view.container)).toBe("decisions#b-d1"));
+      await waitFor(() => expect(focusedRow(view.container)).toBe("spec#b-d1"));
       await view.findByRole("button", { name: "Keep" });
 
       await user.keyboard("{Shift>}K{/Shift}");
@@ -12073,12 +12197,12 @@ test.each([
         expect(
           focusedRow(view.container),
           "another session's read that drew the decision as it was took the focus off its row"
-        ).toBe("decisions#b-d1");
+        ).toBe("spec#b-d1");
       }
       // The decisions' read draws the decision kept.
       await act(async () => view.reread(issue(false, readBetween ? [reply] : [])));
       expect(
-        rowsFor(view.container, "decisions#b-d1"),
+        rowsFor(view.container, "spec#b-d1"),
         "the question's branch did not fold over the kept decision"
       ).toEqual([]);
       expect(focusedRow(view.container), lost).toBe("ask-1");
@@ -12232,21 +12356,27 @@ function statementRead(words?: string, tree?: DisplayTree): TreeNode {
   return node({ children: [first, ...statement, arrived], id: KEY, type: "issue" });
 }
 
-/** The words of `room`'s block at `block`, the statement's by default, edited by a collaborator:
+/** The words of `room`'s block at `path`, the statement's by default, edited by a collaborator:
  *  `length` of them from `from` typed over with `words`, which y-prosemirror draws in the row's
- *  editor. */
+ *  editor. `path` is the index of each block on the way down to the one edited: `[1]` is the
+ *  document's second block, and `[0, 0]` the first block inside its first. */
 function collaboratorEdits(
   room: LiveRoom,
   from: number,
   length: number,
   words: string,
-  block = 1
+  path: readonly number[] = [1]
 ): void {
   act(() => {
     room.server.transact(() => {
-      const edited = room.server.getXmlFragment("prosemirror").get(block);
+      let edited: Y.XmlFragment | Y.XmlText | undefined = room.server.getXmlFragment("prosemirror");
+      for (const index of path) {
+        edited = edited instanceof Y.XmlFragment ? edited.get(index) : undefined;
+      }
       const text = edited instanceof Y.XmlElement ? edited.get(0) : undefined;
-      if (!(text instanceof Y.XmlText)) throw new Error(`the room's block ${block} holds no words`);
+      if (!(text instanceof Y.XmlText)) {
+        throw new Error(`the room's block at ${path.join(".")} holds no words`);
+      }
       text.delete(from, length);
       text.insert(from, words);
     });
@@ -12383,7 +12513,7 @@ test("the heading id the editor writes after a collaborator's edit notes nothing
   const headingId = () => editor.state.doc.firstChild?.attrs.id;
   const idBefore = headingId();
   expect(typeof idBefore, "the editor wrote no id for the heading").toBe("string");
-  collaboratorEdits(room, 0, 0, "New: ", 0);
+  collaboratorEdits(room, 0, 0, "New: ", [0]);
   expect(headingId(), "the editor wrote no new id for the edited heading").not.toBe(idBefore);
 
   await dropStatement(view);
@@ -12660,80 +12790,183 @@ test("the read that draws the reader's edit of a statement holding a link and a 
   }
 });
 
-// A decision's row edits the decision's `## ` heading, and a read draws the decision by the
-// reading of its whole section, which opens with that heading (`own-act.ts`'s `drawnWords`): the
-// read that draws the heading's new words spends the edit's note, though the section holds more
-// words under the heading. A collaborator's edit of the heading then takes the filter's word out,
-// and the read that drops the row is another session's.
-test("the read that draws the reader's edit of a decision's heading spends the edit's note", async () => {
+/** Decision `d1`'s text as the spec stores it, its heading reading `title`: a `decision` block
+ *  whose heading and words close with an agent's reading of it. */
+function storedDecision(title: string): string {
+  return `::::decision{#d1}\n### ${title}\n\nKeep the model pure.\n\n:::reading{#g1}\nThe agent reads it as pure.\n:::\n::::\n`;
+}
+
+/** Decision `d1`'s text as the decisions read answers it, its heading reading `title`: the
+ *  `decision` block rendered alone, with the reading it closes with left out
+ *  (`pmdoc.TypedContent`), where the spec stores it with that reading (`storedDecision`). */
+function decisionsReadText(title: string): string {
+  return `:::decision{#d1}\n### ${title}\n\nKeep the model pure.\n:::\n`;
+}
+
+/** The node `spec#b-d1` the page's own builder draws from `reads` of the issue
+ *  (`buildIssueTree`), taken out of the tree it built. */
+function builtDecision(reads: Omit<IssueTreeReads, "issue">): TreeNode {
+  const built = buildIssueTree({ ...reads, issue: issueDetails() }).children.find(
+    (child) => child.id === "spec#b-d1"
+  );
+  if (built?.type !== "decision") throw new Error("the page's builder drew no decision d1");
+  return built;
+}
+
+/**
+ * The reader's edit of decision `d1`'s heading in its row's editor, the document's own, whose
+ * block closes with a reading, and then a collaborator's edit that takes the filter's word out.
+ * `decided` is the node a read draws the decision as, its heading reading `title`, between two
+ * comments. The read that draws the reader's words must spend the edit's note, so the read that
+ * then drops the row is another session's and the focus stays on the page's body.
+ */
+async function editDecisionHeading(decided: (title: string) => TreeNode): Promise<void> {
   setViewport(1440);
   const user = userEvent.setup();
   const room = liveRoom();
   // One list for every drawing of the editor, which the editor is made again for each new one of.
-  const blocks = [heading("d1", 2, "Keep it"), paragraph("d2", "Keep the model pure.")];
+  const blocks = liveBlocks({
+    attrs: { blockId: "d1" },
+    content: [
+      { attrs: { level: 3 }, content: [{ text: "Keep it", type: "text" }], type: "heading" },
+      { content: [{ text: "Keep the model pure.", type: "text" }], type: "paragraph" },
+      {
+        attrs: { blockId: "g1" },
+        content: [
+          { content: [{ text: "The agent reads it as pure.", type: "text" }], type: "paragraph" },
+        ],
+        type: "reading",
+      },
+    ],
+    type: "decision",
+  });
   const first = node({ id: "comment-1", text: "The first words.", type: "comment" });
   const arrived = node({ id: "comment-3", text: "A comment that arrived.", type: "comment" });
   // The issue as a read draws it, the decision's heading reading `title`, or with no decision.
-  const read = (title?: string) => {
-    const section = `## ${title}\n\nKeep the model pure.`;
-    const decided =
-      title === undefined
-        ? []
-        : [
-            node({
-              id: "decisions#b-d1",
-              text: section,
-              tree: readingOf(section),
-              type: "decision",
-            }),
-          ];
-    return node({ children: [first, ...decided, arrived], id: KEY, type: "issue" });
-  };
+  const read = (title?: string) =>
+    node({
+      children: [first, ...(title === undefined ? [] : [decided(title)]), arrived],
+      id: KEY,
+      type: "issue",
+    });
   const view = renderTree(read("Keep it"), {
-    artifacts: [decisionsDocument],
+    artifacts: [specDocument],
     editor: (handlers) => <LiveEditor blocks={blocks} handlers={handlers} room={room} />,
   });
   await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
   await user.keyboard("j");
-  await waitFor(() => expect(focusedRow(view.container)).toBe("decisions#b-d1"));
+  await waitFor(() => expect(focusedRow(view.container)).toBe("spec#b-d1"));
   await user.keyboard("{Enter}");
+  // The editor mints an id for the heading as it draws it, so the caret is in a block of another
+  // id than `d1`, inside `d1`.
   const editable = await waitFor(
     () => {
-      const found = rowsFor(view.container, "decisions#b-d1")[0]?.querySelector<HTMLElement>(
+      const found = rowsFor(view.container, "spec#b-d1")[0]?.querySelector<HTMLElement>(
         '[contenteditable="true"]'
       );
       if (found === null || found === undefined)
         throw new Error("the decision's row took no editor");
       expect(found, "Enter did not put the caret in the decision's heading").toHaveFocus();
-      expect(caretBlock(), "Enter did not put the caret in the decision's heading").toBe("d1");
+      const anchor = window.getSelection()?.anchorNode;
+      const at = anchor instanceof Element ? anchor : anchor?.parentElement;
+      expect(
+        at?.closest("h3")?.closest('[data-block-id="d1"]') != null,
+        "Enter did not put the caret in the decision's heading"
+      ).toBe(true);
       return found;
     },
     { timeout: 10_000 }
   );
   const { view: editor } = await madeEditor(room, "the decision's row took no editor");
+  expect(
+    editor.state.doc.child(1).lastChild?.type.name,
+    "the editor's decision closes with no reading"
+  ).toBe("reading");
+  const headingWords = editable.querySelector('[data-block-id="d1"] h3')?.firstChild;
+  if (!(headingWords instanceof Text))
+    throw new Error("the editor draws no heading in the decision");
 
   // The edit keeps the filter's word, `Keep`.
-  await select(wordsOf(editable, "d1"), "Keep it".length);
+  await select(headingWords, "Keep it".length);
   typeInEditor(editor, " all");
-  expect(editor.state.doc.firstChild?.textContent, "the reader's edit did not go in").toBe(
+  expect(editor.state.doc.child(1).firstChild?.textContent, "the reader's edit did not go in").toBe(
     "Keep it all"
   );
   await act(async () => view.reread(read("Keep it all")));
   expect(
-    rowsFor(view.container, "decisions#b-d1"),
+    rowsFor(view.container, "spec#b-d1"),
     "the read of the reader's edit dropped the row"
   ).toHaveLength(1);
 
-  // The filter's word typed over.
-  collaboratorEdits(room, 0, 4, "Hold", 0);
+  // The filter's word typed over, in the decision's heading.
+  collaboratorEdits(room, 0, 4, "Hold", [1, 0]);
   await act(async () => view.reread(read()));
-  expect(rowsFor(view.container, "decisions#b-d1"), "the read did not drop the decision").toEqual(
-    []
-  );
+  expect(rowsFor(view.container, "spec#b-d1"), "the read did not drop the decision").toEqual([]);
   await expectEditingEndedOnBody(
     view,
     "after a collaborator's edit that followed the read of the reader's edit"
   );
+}
+
+// A decision is a `decision` block whose heading, words and the readings it closes with are
+// blocks of their own inside it, and its row's editor holds that whole block
+// (`holdEditsToBlock`). An edit of the heading is noted with the words of the decision's own
+// content, its heading and the words under it, the reading left out (`own-act.ts`'s `editNote`).
+// The decisions read sends the decision's reading as that one block, with the reading it closes
+// with left out, and the page's builder marks the node it draws so (`tree-drafts.ts`'s
+// `addDecisions`, `TreeNode.decisionBlock`). A read draws the decision by the same rule
+// (`drawnWords`), and the read that draws the heading's new words spends the edit's note.
+// A collaborator's edit of the heading then takes the filter's word out, and the read that drops
+// the row is another session's. Noted with the reading's words, the edit was drawn by no read;
+// read by its first block that holds words, as a section of the release before is, the decision
+// was drawn with its heading's words alone. Either way no read spent the note, and the read that
+// dropped the row counted as the reader's.
+test("the read that draws the reader's edit of a decision's heading spends the edit's note", async () => {
+  await editDecisionHeading((title) => {
+    const text = decisionsReadText(title);
+    return builtDecision({
+      decisions: decisionsRead([{ ...decision, text, text_tree: readingOf(text) }]),
+    });
+  });
+});
+
+// The same edit where the decisions read has failed: the outline keeps the decision as the block
+// index draws it (`tree-drafts.ts`'s `addDocumentBlocks`), with the reference read's reading of
+// the block's whole stored text, its reading included. The builder marks that node too, so a read
+// draws it by its own content, and the read that draws the heading's new words spends the edit's
+// note. Unmarked, it was read by its first block that holds words, its heading, so no read spent
+// the note.
+test("the read that draws the reader's edit of a decision's heading spends the edit's note where the decisions read has failed", async () => {
+  await editDecisionHeading((title) => {
+    const text = storedDecision(title);
+    return builtDecision({
+      documents: [
+        {
+          artifactId: specDocument.id,
+          blocks: [
+            {
+              attributes: [],
+              from: 0,
+              id: "d1",
+              references: { asks: 0, comments: 0 },
+              to: text.length,
+              token: "d1",
+              type: "decision",
+            },
+          ],
+        },
+      ],
+      targets: [
+        {
+          gone: false,
+          kind: "block",
+          name: text,
+          ref: `dispatch://${KEY}/artifact/spec#b-d1`,
+          text_tree: readingOf(text),
+        },
+      ],
+    });
+  });
 });
 
 // A read that takes the row being edited out while a press on another row is held ends the

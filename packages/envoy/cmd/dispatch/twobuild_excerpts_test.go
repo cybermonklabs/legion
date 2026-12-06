@@ -54,6 +54,11 @@ const (
 	// referenceExcerptsLease is the lease name of docs.RunReferenceExcerptReconciliation
 	// (docs/reference_excerpts.go:574, unexported).
 	referenceExcerptsLease = "reference-excerpts"
+	// previousRefsFormsLease is the lease the release before drains refs_forms_owed under. This
+	// build's forms drain runs under docs.RefsFormsLease, a name the release before does not know
+	// (cmd/dispatch's README, "Its lease has a new name"), so a row that holds the forms drain of a
+	// database a process of the release before serves holds both names (formsLeases).
+	previousRefsFormsLease = "refs-forms"
 
 	// excerptLeaseRan matches the log line duty.Exclusive writes once a leased pass runs.
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
@@ -205,15 +210,19 @@ func processOutputs(processes ...*dispatchProcess) string {
 // of them: duty.FreeSessionLock scans the one boolean pg_advisory_unlock answers.
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
+// formsLeases is the forms drain's lease under each name a build of the pair takes it by: this
+// build's docs.RefsFormsLease and the release before's previousRefsFormsLease.
+var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease}
+
 // holdExcerptWorkerLeases takes, on one dedicated session of database, the session-level two-key
-// advisory locks of the three background drains (reference-excerpts, block-index and refs-forms),
-// keyed exactly as duty.takeLease keys them (holdWorkerLeases). While held, any server serving
-// database skips those passes ("leased pass skipped"). The returned release function frees all
-// three locks once, requiring the session held each of them, and is also registered with
-// t.Cleanup.
+// advisory locks of the three background drains (reference-excerpts, block-index and the forms
+// drain, under both its names, formsLeases), keyed exactly as duty.takeLease keys them
+// (holdWorkerLeases). While held, any server serving database skips those passes ("leased pass
+// skipped"). The returned release function frees all four locks once, requiring the session held
+// each of them, and is also registered with t.Cleanup.
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
-	return holdWorkerLeases(t, label, database, []string{referenceExcerptsLease, docs.BlockIndexLease, docs.RefsFormsLease}, processes...)
+	return holdWorkerLeases(t, label, database, append([]string{referenceExcerptsLease, docs.BlockIndexLease}, formsLeases...), processes...)
 }
 
 // holdWorkerLeases takes, on one dedicated session of database, the session-level two-key advisory
@@ -2077,7 +2086,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	// delete version 1's block_refs, so each mention's artifact edge is listed until a block-index
 	// pass indexes the latest version.
 	releaseSharedExcerpts := holdWorkerLeases(t, alone.name, alone.database, []string{referenceExcerptsLease}, curr)
-	releaseSharedIndex := holdWorkerLeases(t, alone.name, alone.database, []string{docs.BlockIndexLease, docs.RefsFormsLease}, curr)
+	releaseSharedIndex := holdWorkerLeases(t, alone.name, alone.database, append([]string{docs.BlockIndexLease}, formsLeases...), curr)
 	releaseTwin := holdExcerptWorkerLeases(t, twin.name, twin.database, twin.process)
 	for _, s := range sides {
 		if _, err := s.side.database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1::uuid`, s.docID); err != nil {

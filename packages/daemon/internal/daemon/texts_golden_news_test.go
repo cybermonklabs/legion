@@ -119,7 +119,7 @@ func (b *goldenBuild) designNews(r goldenRendering) {
 		item(want, 1, record.DesignStepCriteria, checksDoc, checksArtifact, checksTo, fmt.Sprint(checksFrom), texts.NewsChangesSameText)
 		add("accepting", claim.RoleArchitect, holder(r.key(73), phase.Accepting, specChanges(specTo-1), same), want)
 	}
-	// The root architect's summary: its own pairs, one of decision blocks alone, then every member in
+	// The root architect's summary: its own pairs, one of ask blocks alone, then every member in
 	// each state, one held in accepting by its own architect and one by the architect of the issue
 	// above it.
 	members := func(n int) []workflow.NewsMember {
@@ -158,7 +158,7 @@ func (b *goldenBuild) designNews(r goldenRendering) {
 			"members[16].issue", r.key(96), "members[16].opening", true, "members[16].unnamed", r.n,
 			"owed[0].issue", r.key(81), "owed[0].item", 2)
 		item(want, 0, record.DesignStepSpec, specDoc, specArtifact, specTo, fmt.Sprint(specTo-2), texts.NewsChangesListed)
-		item(want, 1, record.DesignStepCriteria, checksDoc, checksArtifact, checksTo, fmt.Sprint(checksFrom), texts.NewsChangesDecisionBlocksOnly)
+		item(want, 1, record.DesignStepCriteria, checksDoc, checksArtifact, checksTo, fmt.Sprint(checksFrom), texts.NewsChangesAskBlocksOnly)
 		item(want, 2, record.DesignStepSpec, specDoc, specArtifact, specTo, fmt.Sprint(specTo-1), texts.NewsChangesListed)
 		add("summary", claim.RoleArchitect, news, want)
 	}
@@ -197,7 +197,7 @@ func (b *goldenBuild) designNews(r goldenRendering) {
 		item(want, 0, record.DesignStepSpec, specDoc, specArtifact, specTo, fmt.Sprint(specTo-1), texts.NewsChangesUnavailable)
 		add("changes-unavailable", claim.RoleMerger, holder(r.key(77), phase.Merging, unavailable), want)
 	}
-	// A holder owed the opening: told it while the gate stands open, with a version of decision
+	// A holder owed the opening: told it while the gate stands open, with a version of ask
 	// blocks alone, and told the gate closed again when a later version closed it before the send.
 	{
 		decisions := change(record.DesignStepSpec, specArtifact, specTo-1, specTo)
@@ -206,7 +206,7 @@ func (b *goldenBuild) designNews(r goldenRendering) {
 		news.OpeningOwed = true
 		want := goldenWant("audience", texts.NewsToHolder, "phase", phase.Merging, "gate", texts.GateOpened, "gate_step", "spec",
 			"gate_document", specDoc, "gate_artifact", specArtifact, "gate_version", specTo, "merge", texts.MergeReleased)
-		item(want, 0, record.DesignStepSpec, specDoc, specArtifact, specTo, fmt.Sprint(specTo-1), texts.NewsChangesDecisionBlocksOnly)
+		item(want, 0, record.DesignStepSpec, specDoc, specArtifact, specTo, fmt.Sprint(specTo-1), texts.NewsChangesAskBlocksOnly)
 		add("gate-open", claim.RoleMerger, news, want)
 	}
 	{

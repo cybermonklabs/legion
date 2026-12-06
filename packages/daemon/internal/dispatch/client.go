@@ -842,8 +842,8 @@ func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, e
 
 // Approval reads GET /api/v1/artifacts/{id} and returns the document's derived approval state,
 // with Dispatch's hash-gate verdict on its latest version where it sends one, the issue carrying
-// it, and what the document is on that issue: its primary flag, its role and its slug, which is
-// how a design-gate step finds the document it binds to.
+// it, and what the document is on that issue: its primary flag and its role, which is how a
+// design-gate step finds the document it binds to, and its slug.
 func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval, error) {
 	var response artifactResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID), nil, &response); err != nil {

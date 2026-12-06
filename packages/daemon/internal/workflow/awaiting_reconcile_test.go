@@ -266,14 +266,14 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 				DocumentVersion: 3, GateOpen: new(true), GateArmed: new(true), WithPerson: still, WaitingOnYou: yours},
 		},
 		{
-			// A deployment that gates the decisions step first stands on that step, not on the
-			// spec: the task names the decisions document, whose version it gives.
-			name:    "an approval of the decisions document, the step the work stands on",
+			// A deployment that gates the criteria step first stands on that step, not on the
+			// spec: the task names the Verification document, whose version it gives.
+			name:    "an approval of the Verification document, the step the work stands on",
 			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval, AnsweredDetail: "version 3"},
-			step:    record.DesignStepDecisions,
-			gate: &record.DesignGate{Issue: "LEGION-208", Step: record.DesignStepDecisions, ArtifactID: "artifact-decisions",
+			step:    record.DesignStepCriteria,
+			gate: &record.DesignGate{Issue: "LEGION-208", Step: record.DesignStepCriteria, ArtifactID: "artifact-criteria",
 				LatestVersion: 3, ApprovedVersion: &version},
-			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: "dispatch://LEGION-208/artifact/" + dispatch.DecisionsSlug,
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: "dispatch://LEGION-208/artifact/" + dispatch.VerificationSlug,
 				Version: 3, DocumentVersion: 3, GateOpen: new(true), GateArmed: new(true), WithPerson: still, WaitingOnYou: yours},
 		},
 		{

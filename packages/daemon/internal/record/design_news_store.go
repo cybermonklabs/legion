@@ -77,12 +77,15 @@ const gateApprovals = `coalesce(jsonb_object_agg(step, approved_version) filter 
 // are read in the statement that writes them, from the rows the caller's transaction holds, so the
 // baseline is the gate as that transaction leaves it: the write that opens the tree's gate for the
 // first time (workflow's putGateTold), or the hand-over of a gate to a re-admitted root (admit's
-// readmit).
+// readmit). A row of a step that is not one of DesignSteps, a `decisions` row an earlier release
+// wrote, is left out, as every read of the gate rows leaves it (Postgres.GatesOf), so the row it
+// writes takes no version of that step.
 func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
 		select $1::text, 'architect', `+gateApprovals+`, false, $3::timestamptz
 		from design_gates where issue = $2::text
-		on conflict (issue, audience, agent) do nothing`, issue, root, at); err != nil {
+		  and step = any($4::text[]) -- kept for one release: design-gate-rows
+		on conflict (issue, audience, agent) do nothing`, issue, root, at, StepNames(DesignSteps)); err != nil {
 		return fmt.Errorf("write the baseline %s's architect takes from %s's gate: %w", issue, root, err)
 	}
 	return nil
@@ -160,10 +163,11 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 		if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, agent, session, versions, opening_owed, opening_seq, told_at)
 			select $1::text, 'holder', $2::text, $3::text, `+gateApprovals+`, false, 0, $4::timestamptz
 			from design_gates where issue = $5::text
+			  and step = any($6::text[]) -- kept for one release: design-gate-rows
 			on conflict (issue, audience, agent) do update set session = excluded.session, versions = excluded.versions,
 				unreached = '[]'::jsonb, opening_owed = excluded.opening_owed, opening_seq = excluded.opening_seq,
 				opening_mark = 0, told_at = excluded.told_at`,
-			issue, string(agent.Name), agent.Session, at, root); err != nil {
+			issue, string(agent.Name), agent.Session, at, root, StepNames(DesignSteps)); err != nil {
 			return fmt.Errorf("write the record %s's fresh agent %s starts from %s's gate: %w", issue, agent.Name, root, err)
 		}
 		return nil
@@ -437,7 +441,7 @@ func (s *Postgres) DesignChangesOf(ctx context.Context, tx pgx.Tx, pairs []Versi
 // recorded unavailable takes the new row, so a Dispatch that has gained the route since can still
 // say what changed. It refuses a set the table's shape does not hold: a state that is neither,
 // a pair whose From is not below its To, a reason given or missing against the state, and an
-// unchanged pair that is unavailable or decision-only.
+// unchanged pair that is unavailable or ask-only (DecisionOnly).
 func (s *Postgres) PutDesignChanges(ctx context.Context, tx pgx.Tx, changes DesignChanges) error {
 	switch {
 	case changes.State != DesignChangesRead && changes.State != DesignChangesUnavailable:
@@ -447,7 +451,7 @@ func (s *Postgres) PutDesignChanges(ctx context.Context, tx pgx.Tx, changes Desi
 	case (changes.State == DesignChangesUnavailable) != (changes.Reason != ""):
 		return fmt.Errorf("record the change set of %+v: an unavailable pair says why, and a read one has no reason to give", changes.VersionPair)
 	case changes.Unchanged && (changes.State != DesignChangesRead || changes.DecisionOnly):
-		return fmt.Errorf("record the change set of %+v: only a pair read from Dispatch can be unchanged, and a decision-only one is not", changes.VersionPair)
+		return fmt.Errorf("record the change set of %+v: only a pair read from Dispatch can be unchanged, and an ask-only one is not", changes.VersionPair)
 	}
 	sections, err := json.Marshal(append([]SectionChange{}, changes.Sections...))
 	if err != nil {

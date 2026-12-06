@@ -123,6 +123,10 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee); err != nil {
 			return projectV2{}, err
 		}
+		// A stored list may hold the retired `decisions` step until the decisions step rewrites
+		// it, as GET /api/v1/projects reads it (scanListedProject).
+		// kept for one release: check-narrowings
+		project.GatedSteps = gatedStepsWithout(project.GatedSteps)
 		if withDefault {
 			project.DefaultAssignee = &assignee
 		}
@@ -177,6 +181,7 @@ type patchProjectV2Input struct {
 	DefaultAssignee *string `json:"default_assignee"`
 	// GatedSteps is the design-gate steps the deployment that serves the project gates, in the
 	// order it gates them, [] for none.
+	// kept for one release: steps-write-admits
 	GatedSteps *[]string `json:"gated_steps" enum:"decisions,criteria,spec"`
 	// DefaultRepository is the repository an issue of the project resolves to when neither the
 	// issue nor an issue above it names one: "owner/name" sets it and null clears it. It is held as

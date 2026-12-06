@@ -124,7 +124,7 @@ func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
 		}
 		return nil
 	}
-	if err := guard.fileLines(bound(t), repo, "HEAD", 1, emit); err != nil {
+	if err := guard.fileLines(bound(t), repo, "commit", "HEAD", 1, emit); err != nil {
 		t.Fatalf("the read of the commit's files: %v", err)
 	}
 	want := []string{leakguardtest.ReportLine("f.md", leakguardtest.RulesHostClass, leakguardtest.RulesHost, 1, "the runner answers at "+leakguardtest.RulesHost)}
@@ -295,7 +295,7 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 			name: "git exits 3",
 			then: "exit 3",
 			check: func(t *testing.T, _ aPush, err error, waitErr error) {
-				says(t, setupFailure(t, err), "the push's commits could not be read: git diff-tree exited 3")
+				says(t, setupFailure(t, err), "what the push adds could not be read: git diff-tree exited 3")
 				var exitErr *exec.ExitError
 				if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() != 3 {
 					t.Errorf("the listing's Wait answered %v, want git's *exec.ExitError of status 3", waitErr)

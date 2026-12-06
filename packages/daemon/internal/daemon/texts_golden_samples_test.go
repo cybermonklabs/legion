@@ -690,16 +690,16 @@ func (b *goldenBuild) architectStarts(r goldenRendering) {
 
 	version := 2 + r.n
 	changes := version
-	standing := record.TreeGate{Steps: []record.DesignStep{record.DesignStepDecisions, record.DesignStepSpec},
+	standing := record.TreeGate{Steps: []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
 		Rows: map[record.DesignStep]record.DesignGate{
-			record.DesignStepDecisions: {Issue: key, Step: record.DesignStepDecisions, ArtifactID: r.id("decisions"), LatestVersion: version,
+			record.DesignStepCriteria: {Issue: key, Step: record.DesignStepCriteria, ArtifactID: r.id("criteria"), LatestVersion: version,
 				ToldChangesVersion: &changes},
 		}}
 	add("gate-standing", workflow.ArchitectStart{Root: root, Gate: standing},
 		goldenWant("shape", texts.ShapeGateStanding, "phase", phase.Admitted, "decompose", false,
 			"first_act", []string{workflow.FirstActClaim, workflow.FirstActCarryGate, workflow.FirstActTakeUpTree}, "first_phase_waits_for", []string{workflow.WaitsForGate},
-			"gated", "decisions,spec",
-			"gates[0].step", "decisions", "gates[0].document", "dispatch://"+key+"/artifact/"+dispatch.DecisionsSlug,
+			"gated", "criteria,spec",
+			"gates[0].step", "criteria", "gates[0].document", "dispatch://"+key+"/artifact/"+dispatch.VerificationSlug,
 			"gates[0].version", version, "gates[0].state", texts.GateChangesRequested,
 			"gates[1].step", "spec", "gates[1].document", "dispatch://"+key+"/spec", "gates[1].version", 0, "gates[1].state", texts.GateUnregistered))
 

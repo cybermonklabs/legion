@@ -166,7 +166,6 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 			"primary_artifact_id":      "artifact-8",
 			"verification_artifact_id": "artifact-9",
 			"plan_artifact_id":         "artifact-10",
-			"decisions_artifact_id":    "artifact-11",
 			"last_seq":                 47,
 		})
 	}))
@@ -177,7 +176,7 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 		t.Fatalf("read issue: %v", err)
 	}
 	if issue.Key != "LEGION-8" || issue.Project != "LEGION" || issue.Title != "Ship Dispatch client" || issue.Status != "in_progress" || issue.PrimaryArtifactID != "artifact-8" || issue.LastSeq != 47 ||
-		issue.VerificationArtifactID != "artifact-9" || issue.DecisionsArtifactID != "artifact-11" ||
+		issue.VerificationArtifactID != "artifact-9" ||
 		issue.Rank != "opaque-rank" || !issue.HandedOver || len(issue.Labels) != 2 || issue.Labels[0] != "repo:x" || issue.Labels[1] != "LEGION" {
 		t.Fatalf("issue = %#v, want workflow fields from Dispatch", issue)
 	}
@@ -278,8 +277,8 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	acme1 := Issue{
 		Key: "ACME-1", Project: "ACME", Title: "The issue the row read reads", Status: "triage", Parent: &parent, Rank: "U",
 		Labels: []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
-		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", DecisionsArtifactID: "97de7b7a-29c0-4c49-a633-e56e55eee9d4",
-		LastSeq: 7, Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
+		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", LastSeq: 7,
+		Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
 		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{},
 	}
 	rowBody := issueRowFixture(t, http.StatusOK, "row.json")
@@ -870,7 +869,7 @@ func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testin
 			{"id": "artifact-1", "issue_key": "LEGION-5", "slug": "spec", "name": "spec", "kind": "doc", "primary": true, "versions": versions(1, 2, 3),
 				"approval": map[string]any{"state": "approved", "latest_version": 3, "version": 3}},
 			{"id": "artifact-2", "issue_key": "LEGION-5", "slug": "verification-md", "name": "verification.md", "kind": "doc", "primary": false, "role": "verification", "versions": versions(1, 2)},
-			{"id": "artifact-3", "issue_key": "LEGION-5", "slug": "decisions-md", "name": "decisions.md", "kind": "doc", "primary": false, "role": "decisions", "versions": versions()},
+			{"id": "artifact-3", "issue_key": "LEGION-5", "slug": "plan-md", "name": "plan.md", "kind": "doc", "primary": false, "role": "plan", "versions": versions()},
 			{"id": "artifact-4", "issue_key": "LEGION-5", "slug": "screenshot-png", "name": "screenshot.png", "kind": "image", "primary": false, "versions": versions(1)},
 		})
 	}))
@@ -883,7 +882,7 @@ func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testin
 	want := []Artifact{
 		{ID: "artifact-1", Slug: "spec", Kind: "doc", Primary: true, LatestVersion: 3},
 		{ID: "artifact-2", Slug: "verification-md", Kind: "doc", Role: ArtifactRoleVerification, LatestVersion: 2},
-		{ID: "artifact-3", Slug: "decisions-md", Kind: "doc", Role: ArtifactRoleDecisions},
+		{ID: "artifact-3", Slug: "plan-md", Kind: "doc", Role: "plan"},
 		{ID: "artifact-4", Slug: "screenshot-png", Kind: "image", LatestVersion: 1},
 	}
 	if !reflect.DeepEqual(artifacts, want) {

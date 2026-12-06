@@ -45,9 +45,17 @@ func logUnindexedAskBlocks(logger *slog.Logger, issueKey string, blocks []BlockR
 // hold.
 var errSettleJoined = errors.New("docs: an issue's documents settle outside every transaction")
 
-// issueDocumentIDs lists the documents of the issue $1, in id order: the order WriteIssueAskStates
-// writes them and SettleIssueDocuments settles them.
-const issueDocumentIDs = `select id::text from artifacts where issue_key = $1 and kind = 'doc' order by id`
+// issueDocumentIDs lists the documents of the issue $1 that are not retired, in id order: the order
+// WriteIssueAskStates writes them. Leaving a retired document out of the list is the cheap first
+// pick, not the read that decides: WriteIssueAskStates reads each document's retirement again
+// under its owner's lock before it writes into it (retiredUnderOwnerLock).
+const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.id`
+
+// issueDocumentRooms lists every document of the issue $1, a retired one too, in id order: the
+// order SettleIssueDocuments settles them. A retired document's settlement stores the updates it
+// reads and writes no version (commitVersion, which reads artifactOwner.Retired under the owner's
+// lock the settlement takes).
+const issueDocumentRooms = `select id::text from artifacts where issue_key = $1 and kind = 'doc' order by id`
 
 type lifecycleWriteContextKey struct{}
 
@@ -102,6 +110,12 @@ func isLifecycleWrite(ctx context.Context) bool {
 // rebuild writes the close's states into the document it seeds (RebuildDocument), so the blocks
 // this left as they were do not come back open on the closed issue. Every other error, a failed or
 // rebuilding room's ErrServiceUnavailable and the database's included, is returned.
+//
+// A retired document (RetireDocument), which takes no new text, is written nothing, and nothing is
+// refused for it: the other documents are written, so a close or a reopen is never refused for a
+// document the decisions step retired. The list leaves retired documents out (issueDocumentIDs),
+// and each document's retirement is read again under its owner's lock before it is written
+// (retiredUnderOwnerLock), so a retirement that commits after the list is read is read there too.
 //
 // An answered ask, which the close's final sweep passes, is written into its copies alone, never
 // into its own block, which settlement keeps in step with its row. While another build serves,
@@ -171,6 +185,13 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	owner := artifactOwner{IssueKey: &issueKey}
 	var unindexed []BlockRef
 	for _, document := range documents {
+		retired, err := retiredUnderOwnerLock(ctx, tx, document)
+		if err != nil {
+			return nil, fmt.Errorf("read whether document %s is retired: %w", document, err)
+		}
+		if retired {
+			continue
+		}
 		marked, err := s.writeDocumentAskStates(ctx, tx, document, owner, given, actor, markUnindexed, twoBuilds)
 		if err != nil {
 			return nil, fmt.Errorf("write the ask states of document %s: %w", document, err)
@@ -394,6 +415,11 @@ func FollowedDocuments(documents []model.AskApprovalDocument, versions []ClosedI
 // that version, of a document whose history cannot load. The close's sweep and the ask repair
 // write nothing into a document whose blocks already show the states they write.
 //
+// A retired document (RetireDocument), which takes no new text, is left out, so it is followed in
+// nothing: no request is moved onto its latest version and no approval is carried to it, and the
+// issue's other documents are followed. Its retirement is read under its owner's lock
+// (retiredUnderOwnerLock), whatever the list read.
+//
 // Each version names its mover: the editor that a settlement while the issue was closed credited
 // and kept for the document (doc_closed_edit_sources, clearSettlementPending), since the edit that
 // moves the request is that editor's, saved in that settlement's version, not the reopener's act,
@@ -429,6 +455,13 @@ func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string) ([]C
 	}
 	var versions []ClosedIssueVersion
 	for _, document := range documents {
+		retired, err := retiredUnderOwnerLock(ctx, tx, document.artifactID)
+		if err != nil {
+			return nil, fmt.Errorf("read whether document %s is retired: %w", document.artifactID, err)
+		}
+		if retired {
+			continue
+		}
 		mover := SettlementActor
 		if document.lastActor != nil {
 			if err := json.Unmarshal(document.lastActor, &mover); err != nil {
@@ -502,8 +535,8 @@ type closedEditSource struct {
 	lastActor  []byte
 }
 
-// issueDocumentEditSources lists the documents of the issue $1 in id order, as issueDocumentIDs
-// does, each with its kept closed edit source (doc_closed_edit_sources), null for none.
+// issueDocumentEditSources lists the documents of the issue $1 in id order, a retired one too, each
+// with its kept closed edit source (doc_closed_edit_sources), null for none.
 const issueDocumentEditSources = `
 	select a.id::text, kept.last_actor
 	from artifacts a left join doc_closed_edit_sources kept on kept.artifact_id = a.id
@@ -542,7 +575,7 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	if err != nil {
 		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
 	}
-	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: tree, markdown: latest.markdown}, *newest, eventSink(ctx))
+	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: tree, markdown: latest.markdown}, *newest, decisionStepCases{}, eventSink(ctx))
 }
 
 // issueAskStateWrites is what WriteIssueAskStates writes into one document of an issue, read off
@@ -696,7 +729,7 @@ func closedIssueAskState(row model.Ask) (model.Ask, bool) {
 //
 // kept for one release: roll-window-attributes
 func answeredCopyWrite(ask model.Ask, copied string) func(*pmdoc.Node) bool {
-	whole := askReadableWrite(true, ask, copied)
+	whole := askReadableWith(rollWindowAskAttributes(true, ask, copied))
 	withheld := askReadableWriteWithheld(ask, copied)
 	return func(node *pmdoc.Node) bool {
 		if !whole(attributesOf(node)) {
@@ -872,7 +905,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 	if ledgerFrom(ctx).inTransaction() {
 		return errSettleJoined
 	}
-	rooms, err := s.documentRooms(ctx, "the issue's documents", issueDocumentIDs, issueKey)
+	rooms, err := s.documentRooms(ctx, "the issue's documents", issueDocumentRooms, issueKey)
 	if err != nil {
 		return err
 	}

@@ -47,6 +47,10 @@ import { harnessApplicationName, sql } from "./psql";
 //   - comment_watermarks, whose deferred triggers on comments write a list's row again at the
 //     reset's commit, so a delete here would not hold; the comment list's validator hashes the
 //     issue's created_at for that reason (internal/dispatch/api/comment_queries.go).
+//   - The question-map revisions (question_document_revisions, question_owner_revisions,
+//     question_project_revisions and question_version_revisions, migration 20261203165018).
+//     Their stamps only rise, including when a key is reused, so a live process's parsed-block
+//     cache and a reader's validator cannot mistake a new row for the old row under that key.
 //   - The cursors over an event log that outlives the reset or that a live process tracks in
 //     memory. outbox_kept_expiry_cursor follows the NATS stream, which a bus run keeps across
 //     every reset (e2e/harness-bus.ts): emptied, the next read would start at the stream's first
@@ -172,6 +176,13 @@ const tables = [
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
   "refs_forms_owed",
+  // The Decisions read's live and bootstrap queues carry no foreign key either. The delete of
+  // refs_forms_owed relays a source that still exists into the live queue, and the reset's repeat
+  // delete pass empties what the relay wrote.
+  // kept for one release: decisions-ref-repair
+  "refs_decisions_forms_owed",
+  // kept for one release: decisions-ref-repair
+  "refs_decisions_forms_seed_owed",
   "refs_grammar_owed",
   "block_grammar_owed",
   "doc_compaction_owed",
@@ -637,8 +648,10 @@ async function resetDatabaseOnce(): Promise<void> {
         -- delivery tables log their own deletions into delivery_changes, a delete of a text's
         -- references or blocks owes refs_forms_owed its source, and a delete of an issue, a
         -- text or a document queues search_items_queue and search_term_queue. So a pass that
-        -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again; none
-        -- of those tables has such a trigger, so the second pass ends them.
+        -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again.
+        -- refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
+        -- 20261126040100): its relay writes refs_decisions_forms_owed only for a source that still
+        -- exists, so once the sources are gone a later pass empties what it wrote.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;

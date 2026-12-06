@@ -139,7 +139,7 @@ func plannerHolderNews() News {
 		Steps: newsSteps, Gates: newsGates(), Documents: newsDocuments(), Items: []NewsChange{specChanges(4)}}
 }
 
-// decisionOnlyHolderNews is the one news task of a version whose only difference is decision
+// decisionOnlyHolderNews is the one news task of a version whose only difference is ask
 // blocks: the gate closed on it, its holder was told so, and a person approved it later, so the
 // opening is owed and nothing else is.
 func decisionOnlyHolderNews() News {
@@ -234,7 +234,7 @@ func everyNewsForm() map[string]string {
 		"the holder whose taken version could not be read":   RenderNews(unreadBaselineHolderNews()),
 		"the sub-architect of an accepting child":            RenderNews(acceptingHolderNews()),
 		"the planner of a child":                             RenderNews(plannerHolderNews()),
-		"the holder of a decision-only version":              RenderNews(decisionOnlyHolderNews()),
+		"the holder of an ask-only version":                  RenderNews(decisionOnlyHolderNews()),
 		"the holder of an unchanged version":                 RenderNews(unchangedHolderNews()),
 		"the root architect's tree summary":                  RenderNews(treeSummaryNews()),
 		"the root architect of a merged root":                RenderNews(mergedRootSummaryNews()),
@@ -564,31 +564,31 @@ func TestNoHoldersNewsNamesThePlanDocument(t *testing.T) {
 	}
 }
 
-// A version whose only difference is decision blocks, owed only for its opening, tells the holder
-// the gate opened and that the version its phase took differs from the new one only in decision
+// A version whose only difference is ask blocks, owed only for its opening, tells the holder
+// the gate opened and that the version its phase took differs from the new one only in ask
 // blocks, so nothing its issue holds changed: no change rows, no command and no rule.
 func TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged(t *testing.T) {
 	t.Parallel()
 	wantGate(t, decisionOnlyHolderNews(), "open", record.DesignStepSpec, specDocument, "artifact-spec", 5, 0)
 	text, rec := RenderNews(decisionOnlyHolderNews()), NewsRecord(decisionOnlyHolderNews())
-	wantLines(t, "items", linesOf(rec.Items, itemLine), []string{`spec ` + specDocument + ` artifact-spec 5 taken=4 yours=- decision_blocks_only ""`})
+	wantLines(t, "items", linesOf(rec.Items, itemLine), []string{`spec ` + specDocument + ` artifact-spec 5 taken=4 yours=- ask_blocks_only ""`})
 	for _, unwanted := range []string{"sections[", "blocks[", "doc-read", "request_backward_move", "dispatch comment"} {
 		if strings.Contains(text, unwanted) {
-			t.Errorf("the news of a decision-only version says %q:\n%s", unwanted, text)
+			t.Errorf("the news of an ask-only version says %q:\n%s", unwanted, text)
 		}
 	}
 }
 
 // A version that holds the same text as the one before it, owed only for its opening, tells the
 // holder the gate opened, the version its phase took, and why nothing its issue holds changed: the
-// new version holds the same text. It names no change rows, empty or not, no decision blocks, and
+// new version holds the same text. It names no change rows, empty or not, no ask blocks, and
 // no command and no rule.
 func TestAnUnchangedVersionOwedTheOpeningSaysItHoldsTheSameText(t *testing.T) {
 	t.Parallel()
 	wantGate(t, unchangedHolderNews(), "open", record.DesignStepSpec, specDocument, "artifact-spec", 5, 0)
 	text, rec := RenderNews(unchangedHolderNews()), NewsRecord(unchangedHolderNews())
 	wantLines(t, "items", linesOf(rec.Items, itemLine), []string{`spec ` + specDocument + ` artifact-spec 5 taken=4 yours=- same_text ""`})
-	for _, unwanted := range []string{"sections[", "blocks[", "none_named", "decision", "doc-read", "request_backward_move", "dispatch comment"} {
+	for _, unwanted := range []string{"sections[", "blocks[", "none_named", "ask_blocks_only", "doc-read", "request_backward_move", "dispatch comment"} {
 		if strings.Contains(text, unwanted) {
 			t.Errorf("the news of an unchanged version says %q:\n%s", unwanted, text)
 		}

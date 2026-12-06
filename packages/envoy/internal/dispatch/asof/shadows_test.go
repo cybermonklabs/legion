@@ -13,14 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // shadowedTables are the tables the plan's decision 2 gives a shadow, events among them, and
 // graph_tuples, whose shadow holds no row at any cut (emptyAtEveryCut).
 var shadowedTables = []string{
-	"events", "issues", "asks", "comments", "messages", "artifacts", "artifact_versions",
-	"artifact_reviews", "check_results", "check_result_retractions", "issue_links",
-	"issue_external_links", "issue_components", "priority_tuples", "projects",
+	"events", "issues", "asks", "comments", "messages", "artifacts", "artifact_retirements",
+	"artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
+	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
 	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
 }
 
@@ -246,6 +247,13 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	}
 	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'The spec of every table.', $2)`, spec, made)
 	w.event(issueOwned("ASOF-1"), "artifact.created", alice, map[string]any{"artifact": map[string]any{"id": spec}}, made)
+	var retiredDoc string
+	if err := w.database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ('ASOF-1', 'ASOF', 'retired-md', 'retired.md', 'doc', $1, $2) returning id::text`, w.encode(alice), made).Scan(&retiredDoc); err != nil {
+		t.Fatalf("insert a retired document: %v", err)
+	}
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, retiredDoc, made)
 	w.exec(`insert into artifact_reviews (artifact_id, version, state, actor, created_at) values ($1, 1, 'approved', $2, $3)`,
 		spec, w.encode(alice), made)
 	var result string
@@ -918,7 +926,7 @@ func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 
 	w.exec(`insert into repo_projects (repo, project, created_by, is_default, created_at) values ('acme/rowed', 'ROWED', $1, true, $2)`,
 		w.encode(alice), when(t, "2026-11-05T00:00:00Z"))
-	steps := []string{model.GatedStepDecisions}
+	steps := []string{model.GatedStepCriteria}
 	w.exec(`update projects set default_repo = 'acme/rowed', gated_steps = $1 where key = 'ROWED'`, steps)
 	w.event(projectOwned("ROWED"), "project.updated", alice,
 		map[string]any{"key": "ROWED", "name": "ROWED", "gated_steps": steps, "default_repo": "acme/rowed"}, when(t, "2026-11-20T00:00:00Z"))
@@ -1025,6 +1033,197 @@ func TestAnArtifactRenamedAfterTheCutCarriesItsOldName(t *testing.T) {
 			if exists := !when(t, row.cut).Before(later.CreatedAt); seen != exists {
 				t.Errorf("the document made at %s is in the shadow: %t, want %t", later.CreatedAt, seen, exists)
 			}
+		})
+	}
+}
+
+// A retirement clears the document's role, inserts its artifact_retirements row and records the
+// role it held in its document.retired event (docs.RetireDocument), so at a cut before the
+// retirement the document stands with that role and no retirement row, and at a cut after it, with
+// no role and a retirement row.
+func TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	made := when(t, "2026-11-10T09:00:00Z")
+	key := "ASOF-2"
+	w.project("ASOF", "carol", made.Add(-time.Hour))
+	issue := newIssue(key, "ASOF", 2, "A retired plan", made.Add(-time.Hour))
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, issue.CreatedAt)
+	var id string
+	if err := w.database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at, role)
+		values ($1, 'ASOF', 'plan-md', 'plan.md', 'doc', $2, $3, 'plan') returning id::text`, key, w.encode(alice), made).Scan(&id); err != nil {
+		t.Fatalf("insert the plan document: %v", err)
+	}
+	retired := when(t, "2026-11-10T12:00:00Z")
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, id, retired)
+	w.exec(`update artifacts set role = null where id = $1`, id)
+	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, model.DocumentRetiredEventPayload{
+		ArtifactID: id, RefKey: key, Name: "plan.md", Role: "plan", Reason: "folded into the spec",
+	}, retired)
+
+	for _, row := range []struct {
+		cut     string
+		role    any
+		retired bool
+	}{
+		{"2026-11-10T10:00:00Z", "plan", false},
+		{"2026-11-10T13:00:00Z", nil, true},
+	} {
+		t.Run(row.cut, func(t *testing.T) {
+			rows, err := w.database.Pool.Query(atCut(t, row.cut), `
+				select a.id::text, a.role, exists (select 1 from artifact_retirements r where r.artifact_id = a.id) as retired
+				from artifacts a where a.issue_key = $1`, key)
+			read := scanAll(t, rows, err)
+			if len(read) != 1 || read[0]["id"] != id {
+				t.Fatalf("the shadow's documents of %s at the cut = %v, want the plan document alone", key, read)
+			}
+			if read[0]["role"] != row.role {
+				t.Errorf("the document's role at the cut = %v, want %v", read[0]["role"], row.role)
+			}
+			if got := read[0]["retired"]; got != row.retired {
+				t.Errorf("the document is retired at the cut: %v, want %t", got, row.retired)
+			}
+		})
+	}
+}
+
+func TestADecisionsDocumentUsesItsLatestRetirementAtTheCut(t *testing.T) {
+	w := newWorld(t)
+	const key = "ASOF-2"
+	made := when(t, "2026-11-10T09:00:00Z")
+	first, second, latest := made.Add(time.Hour), made.Add(3*time.Hour), made.Add(5*time.Hour)
+	id, payload := w.seedDecisionsDocument(key, 2, made)
+	// The latest retirement follows the rollback version below, so its version mark is that version;
+	// each retirement's event records the mark it held.
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through) values ($1, $2, $3, 1)`, id, first, latest)
+	for _, retirement := range []struct {
+		at   time.Time
+		mark int64
+	}{{first, 0}, {second, 0}, {latest, 1}} {
+		payload.VersionsThrough = retirement.mark
+		w.event(issueOwned(key), model.DocumentRetiredEventType, alice, payload, retirement.at)
+	}
+	edited := second.Add(time.Hour)
+	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'A rollback edit.', $2)`, id, edited)
+	for _, row := range []struct {
+		cut, last time.Time
+		owed      bool
+	}{
+		{first.Add(time.Minute), first, false},
+		{second.Add(time.Minute), second, false},
+		{edited, second, true},
+		{latest, latest, false},
+	} {
+		cut := row.cut.Format(time.RFC3339)
+		t.Run(cut, func(t *testing.T) {
+			var gotFirst, gotLast time.Time
+			var owed bool
+			if err := w.database.Pool.QueryRow(atCut(t, cut), `
+				select retired_at, last_retired_at, (select a.id `+refs.DecisionsDocumentOf("$2", true)+`) is not null
+				from artifact_retirements where artifact_id = $1
+			`, id, key).Scan(&gotFirst, &gotLast, &owed); err != nil {
+				t.Fatalf("read the retirement at the cut: %v", err)
+			}
+			if !gotFirst.Equal(first) || !gotLast.Equal(row.last) || owed != row.owed {
+				t.Errorf("the cut reads first %v, last %v, owed %t; want %v, %v, %t",
+					gotFirst, gotLast, owed, first, row.last, row.owed)
+			}
+		})
+	}
+}
+
+// A release that knows no retirement can give a retired decisions document its role back.
+// The same cut still sees the document retired before, during, and after that rollback.
+func TestARetiredDecisionsDocumentKeepsItsNullRoleAtTheSameCut(t *testing.T) {
+	w := newWorld(t)
+	const key = "ASOF-2"
+	made := when(t, "2026-11-10T09:00:00Z")
+	first := made.Add(time.Hour)
+	cut := atCut(t, first.Add(time.Minute).Format(time.RFC3339))
+	id, retirement := w.seedDecisionsDocument(key, 2, made)
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, id, first)
+	retirement.Role = "decisions"
+	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, first)
+	requireNullRole := func(stage string) {
+		t.Helper()
+		var role *string
+		if err := w.database.Pool.QueryRow(cut, `select role from artifacts where id = $1`, id).Scan(&role); err != nil {
+			t.Fatalf("%s: read the role at the cut: %v", stage, err)
+		}
+		if role != nil {
+			t.Errorf("%s: the role at the same cut is %q, want null", stage, *role)
+		}
+	}
+	requireNullRole("after the first retirement")
+	w.exec(`update artifacts set role = 'decisions' where id = $1`, id)
+	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'A rollback edit.', $2)`,
+		id, first.Add(time.Hour))
+	requireNullRole("after the rollback upload repaired the role")
+	second := first.Add(2 * time.Hour)
+	w.exec(`update artifact_retirements set last_retired_at = $2, versions_through = 1 where artifact_id = $1`, id, second)
+	w.exec(`update artifacts set role = null where id = $1`, id)
+	retirement.VersionsThrough = 1
+	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, second)
+	requireNullRole("after the second retirement")
+}
+
+// A cut between two retirements of a decisions document reads the first retirement's version mark
+// from that retirement's document.retired event, the event it takes last_retired_at from, so the
+// second retirement, after the cut, changes nothing the cut reads. Each case reads the cut before
+// the second retirement and after it; between the cut and the second retirement a rollback edit
+// writes a version, which the second retirement's mark covers.
+//   - A version the first mark covers: the decisions step's transaction began at the retirement's
+//     time, and a named version of the document committed after that and before the step took the
+//     owner's lock, so the step, which wrote no version of its own, retired the document with that
+//     version under its mark. The cut reads the document owed nothing.
+//   - A version above the first mark, committed before the cut: the cut reads the document owed
+//     again.
+func TestACutBetweenTwoRetirementsReadsTheFirstRetirementsVersionMark(t *testing.T) {
+	made := when(t, "2026-11-10T09:00:00Z")
+	retired := made.Add(time.Hour)
+	cut := retired.Add(time.Hour)
+	edited, second := cut.Add(time.Hour), cut.Add(2*time.Hour)
+	for _, c := range []struct {
+		name string
+		// versions are the dates of the document's versions at the cut, numbered from 1; the
+		// first retirement's mark is 1.
+		versions []time.Time
+		owed     bool
+	}{
+		{"a version the first mark covers", []time.Time{retired.Add(time.Minute)}, false},
+		{"a version above the first mark", []time.Time{retired, retired.Add(time.Minute)}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			const key = "ASOF-2"
+			id, retirement := w.seedDecisionsDocument(key, 2, made)
+			for number, at := range c.versions {
+				w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A version.', $3)`, id, number+1, at)
+			}
+			w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through) values ($1, $2, $2, 1)`, id, retired)
+			retirement.VersionsThrough = 1
+			w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, retired)
+			requireAtCut := func(stage string) {
+				t.Helper()
+				var owed bool
+				if err := w.database.Pool.QueryRow(atCut(t, cut.Format(time.RFC3339)),
+					`select (select a.id `+refs.DecisionsDocumentOf("$1", true)+`) is not null`, key).Scan(&owed); err != nil {
+					t.Fatalf("%s: read the decisions document at the cut: %v", stage, err)
+				}
+				if owed != c.owed {
+					t.Errorf("%s: the cut names the decisions document %t, want %t: the first retirement's mark is 1 and the document's newest version at the cut is %d",
+						stage, owed, c.owed, len(c.versions))
+				}
+			}
+			requireAtCut("before the second retirement")
+			newest := len(c.versions) + 1
+			w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A rollback edit.', $3)`, id, newest, edited)
+			w.exec(`update artifact_retirements set last_retired_at = $2, versions_through = $3 where artifact_id = $1`, id, second, newest)
+			retirement.VersionsThrough = int64(newest)
+			w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, second)
+			requireAtCut("after the second retirement")
 		})
 	}
 }

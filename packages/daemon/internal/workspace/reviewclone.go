@@ -419,10 +419,11 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 }
 
 // refreshReviewClone brings the review clone at request.Dir to the head (ProvisionReviewClone):
-// the stale locks under its git directory removed, origin set again to the shared clone and its
-// upload-pack (restoreSharedOrigin), origin's branches and the head fetched again from the shared
-// clone, under its store lock, then the head's blobs the clone lacks fetched in one transfer and
-// `jj new <head>` in the clone, in a checkout place.
+// the stale locks under its git directory and the packed-refs.new a killed git left at its top
+// removed (removeLocksUnder), since the prune of the fetch below writes packed-refs, origin set
+// again to the shared clone and its upload-pack (restoreSharedOrigin), origin's branches and the
+// head fetched again from the shared clone, under its store lock, then the head's blobs the clone
+// lacks fetched in one transfer and `jj new <head>` in the clone, in a checkout place.
 func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) error {
 	log := request.Log
 	if log == nil {

@@ -436,12 +436,12 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 			model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
 			t.Fatalf("edit the unsettled spec: %v", err)
 		}
-		versions := specVersionCount(t, rig.database, issue.PrimaryArtifactID)
+		versions := uploadedVersionCount(t, rig.database, issue.PrimaryArtifactID)
 		before := readP0Issue(t, rig.database, issue.Key)
 		refused := rig.send(t, "controller", http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done", "priority": 0})
 		requireP0Refusal(t, refused)
 		requireP0IssueKept(t, rig.database, issue.Key, before)
-		if after := specVersionCount(t, rig.database, issue.PrimaryArtifactID); after != versions {
+		if after := uploadedVersionCount(t, rig.database, issue.PrimaryArtifactID); after != versions {
 			t.Errorf("refused close settled the document: %d versions, want %d", after, versions)
 		}
 	})

@@ -100,7 +100,7 @@ test("one decision stands once beside the run of statements it shaped", () => {
   ]);
   expect(groups).toHaveLength(1);
   expect(groups[0]?.runs).toHaveLength(1);
-  expect(groups[0]?.runs[0]?.decision?.id).toBe("decisions-md#b-d1");
+  expect(groups[0]?.runs[0]?.decision?.id).toBe("spec#b-d1");
   expect(groups[0]?.runs[0]?.statements.map((one) => one.node.id)).toEqual([
     "spec#b-r1",
     "spec#b-r2",
@@ -133,9 +133,9 @@ test("a statement another decision shaped opens a run of its own", () => {
       run.statements.map((one) => one.node.id).join(" "),
     ])
   ).toEqual([
-    ["decisions-md#b-d1", "spec#b-r1"],
-    ["decisions-md#b-d2", "spec#b-r2"],
-    ["decisions-md#b-d1", "spec#b-r3"],
+    ["spec#b-d1", "spec#b-r1"],
+    ["spec#b-d2", "spec#b-r2"],
+    ["spec#b-d1", "spec#b-r3"],
   ]);
 });
 
@@ -206,12 +206,12 @@ test("another person's answer is not drawn as the reader's own words", () => {
 test("an agent's decision is quoted by its own words, with how sure it was and how it stands", () => {
   const text = "One batched read names every address. The page asks the server once for them all.";
   const tree = { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
-  const source = { id: "artifact-dec", issue: KEY, kind: "artifact" } as const;
+  const source = { id: "artifact-spec", issue: KEY, kind: "artifact" } as const;
   const made = node({
     at: "2026-11-13T07:00:00Z",
     author: { id: "session-planner", kind: "agent" },
-    id: "decisions-md#b-d1",
-    reference: `dispatch://${KEY}/artifact/decisions-md#b-d1`,
+    id: "spec#b-d1",
+    reference: `dispatch://${KEY}/spec#b-d1`,
     source,
     state: "waiting_review",
     text,
@@ -235,7 +235,7 @@ test("an agent's decision is quoted by its own words, with how sure it was and h
   expect(decided).toMatchObject({
     at: "2026-11-13T07:00:00Z",
     by: { id: "session-planner", kind: "agent" },
-    id: "decisions-md#b-d1",
+    id: "spec#b-d1",
     quote: "One batched read names every address.",
     said: "agent",
     state: "waiting_review",
@@ -330,7 +330,7 @@ test("a statement informed by two decisions names the second by its words within
     lineNamesOf(KEY, { lines: new Map([[cited, "the second statement"]]) })
   );
   const informed = groups[0]?.runs[0]?.statements[0]?.alsoShapedBy ?? [];
-  expect(informed.map((one) => one.id)).toEqual(["decisions-md#b-d2"]);
+  expect(informed.map((one) => one.id)).toEqual(["spec#b-d2"]);
   expect(informed[0]?.quote).toBe(
     "Name each tie by the second statement and never by its address."
   );
@@ -418,7 +418,7 @@ test("a person's decision that waits on the asks read still heads its run, and n
   expect(
     runOf("r2")?.decision?.id,
     "a decision that only informed statement r2 heads its run while the person's decision waits"
-  ).not.toBe("decisions-md#b-d2");
+  ).not.toBe("spec#b-d2");
   expect(
     runOf("r2"),
     "statement r2 leaves the run of the person's decision that shaped it and r1"
@@ -464,9 +464,9 @@ test("every other decision that shaped a statement is named after the first", ()
     decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))] }),
     decision({ block_id: "d2", kind: "agent", links: [shaped(statementRef("r1"))] }),
   ]);
-  expect(groups[0]?.runs[0]?.decision?.id).toBe("decisions-md#b-d1");
+  expect(groups[0]?.runs[0]?.decision?.id).toBe("spec#b-d1");
   expect(groups[0]?.runs[0]?.statements[0]?.alsoShapedBy.map((one) => one.id)).toEqual([
-    "decisions-md#b-d2",
+    "spec#b-d2",
   ]);
 });
 
@@ -483,7 +483,7 @@ test("a statement under an answered question keeps that answer when a tie names 
   );
   expect(groups[0]?.runs[0]?.decision).toMatchObject({ id: "ask-1", type: "ask" });
   expect(groups[0]?.runs[0]?.statements[0]?.alsoShapedBy.map((one) => one.id)).toEqual([
-    "decisions-md#b-d1",
+    "spec#b-d1",
   ]);
 });
 
@@ -851,25 +851,24 @@ test("a question is given by its first sentence whole, past 100 characters", () 
 });
 
 // R5: where a statement's words changed after the tie that names the decision its run is headed
-// by, it carries Changed since: the tie's far end's `changed_at` is later than the tie's
-// `created_at`, read as the instants they name, and a time that cannot be read is no change. A
-// decision that names a statement in two of its blocks holds two ties to it, and the statement
-// changed since that decision only where it changed after both. Only the head's tie decides it,
-// never that of a decision that only informed the statement, and the answered question a
-// statement hangs under has no tie, so a run it heads never says it.
+// by, it carries Changed since: the tie's own word for it in the decisions read
+// (`changed_since_tie`), which the server orders by events before times, so a tie whose times
+// read the other way still says it. A decision that names a statement in two of its blocks holds
+// two ties to it, and the statement changed since that decision only where both say so. Only
+// the head's tie decides it, never that of a decision that only informed the statement, and the
+// answered question a statement hangs under has no tie, so a run it heads never says it.
 test("a statement changed after the tie of the decision heading its run, and only that tie, carries Changed since", () => {
-  const tie = (block: string, created: string, changed: string | null) => {
-    const made = shaped(statementRef(block));
-    return { ...made, created_at: created, to: { ...made.to, changed_at: changed } };
-  };
-  const before = "2026-11-14T09:00:00Z";
-  const tied = "2026-11-14T10:00:00Z";
-  const after = "2026-11-14T11:00:00Z";
-  const later = "2026-11-14T12:00:00Z";
+  const tie = (block: string, changed: boolean) => ({
+    ...shaped(statementRef(block)),
+    changed_since_tie: changed,
+    created_at: "2026-11-14T10:00:00Z",
+    // The far end's text time is before the tie, which a clock read would take for no change.
+    text_changed_at: "2026-11-14T09:00:00Z",
+  });
   const groups = bodyOf(
     issueTree([
       answeredAsk("ask-1", { text: "Keep it whole." }, [statement("r6")]),
-      ...["r1", "r2", "r3", "r4", "r5", "r7"].map((block) => statement(block)),
+      ...["r1", "r2", "r5", "r7"].map((block) => statement(block)),
       ...["d1", "d2", "d3", "d4"].map((block) => decisionNode(block)),
     ]),
     [
@@ -877,27 +876,25 @@ test("a statement changed after the tie of the decision heading its run, and onl
         block_id: "d1",
         kind: "agent",
         links: [
-          tie("r1", tied, after),
-          tie("r2", tied, before),
-          tie("r3", "yesterday", after),
-          tie("r4", tied, "not a time"),
-          // Named in two of its blocks: changed after the first tie and before the second.
-          tie("r5", tied, after),
-          { ...tie("r5", later, after), from_block: "d1-again" },
-          tie("r7", tied, null),
+          tie("r1", true),
+          tie("r2", false),
+          // Named in two of its blocks: changed since the first tie and not since the second.
+          tie("r5", true),
+          { ...tie("r5", false), from_block: "d1-again" },
+          tie("r7", false),
         ],
       }),
-      // A decision that only informs r2, which changed after this decision's tie to it.
-      decision({ block_id: "d2", kind: "agent", links: [tie("r2", tied, after)] }),
-      // An agent's decision that only informs r6, which changed after its tie, under the
+      // A decision that only informs r2, which changed since this decision's tie to it.
+      decision({ block_id: "d2", kind: "agent", links: [tie("r2", true)] }),
+      // An agent's decision that only informs r6, which changed since its tie, under the
       // answered question that heads r6's run.
-      decision({ block_id: "d3", kind: "agent", links: [tie("r6", tied, after)] }),
-      // The person's own decision for the question r6 hangs under, changed after its tie.
+      decision({ block_id: "d3", kind: "agent", links: [tie("r6", true)] }),
+      // The person's own decision for the question r6 hangs under, changed since its tie.
       decision({
         asks: ["ask-1"],
         block_id: "d4",
         kind: "person",
-        links: [tie("r6", tied, after)],
+        links: [tie("r6", true)],
       }),
     ]
   );
@@ -911,8 +908,6 @@ test("a statement changed after the tie of the decision heading its run, and onl
   expect(changed).toEqual({
     r1: true,
     r2: false,
-    r3: false,
-    r4: false,
     r5: false,
     r6: false,
     r7: false,

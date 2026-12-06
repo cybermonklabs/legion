@@ -3945,6 +3945,8 @@ describe("what a card carries", () => {
       "artifact.created": "the document's row: its name and its versions",
       "artifact.renamed": "the document's row: its name and its versions",
       "artifact.removed": "the document's row: its name and its versions",
+      "document.retired":
+        "the retired document's row and superseded approval, with the conversion's fixed reason",
       "artifact.version": "the version's number and the summary that names it, and the diff",
       "artifact.human_edited":
         "the versions and the editors, and the diff as a fenced block after the card",

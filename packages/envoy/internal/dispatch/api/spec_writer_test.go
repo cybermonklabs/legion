@@ -2235,11 +2235,13 @@ func TestSpecWriteChecksEachCopyOfAResolvedAsk(t *testing.T) {
 		})
 	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.c.key, "notes.md", "The notes of the child issue.\n\n"+specWriterAsk(noted)).Artifact.ID
 	rig.quiet(t)
+	// A copy's source is held on the ask's node, and the text route serves it in the asks member,
+	// never on the block's opening line (agentText).
 	for _, held := range []struct{ document, block string }{{spec, copied}, {notes, noted}} {
-		stamp := `copied_from="` + rig.asks[held.block] + `"`
-		if live, version := documentTexts(t, rig.handler, held.document); !strings.Contains(live, stamp) || !strings.Contains(version, stamp) {
-			t.Fatalf("rig: once no document owes a settlement, the copy of %s in %s does not hold %s in both its live text %q and its latest version %q",
-				held.block, held.document, stamp, live, version)
+		source := `copied_from="` + rig.asks[held.block] + `"`
+		if text := agentText(t, rig.handler, held.document); !strings.Contains(text, source) {
+			t.Fatalf("rig: once no document owes a settlement, the asks member of %s does not name the source of its copy of %s, %s:\n%s",
+				held.document, held.block, source, text)
 		}
 	}
 
@@ -2673,7 +2675,7 @@ func (rig *specWriterRig) requireRefusedWith(t *testing.T, status int, code stri
 // versionsOf is how many versions the document id holds.
 func (rig *specWriterRig) versionsOf(t *testing.T, id string) int {
 	t.Helper()
-	return specVersionCount(t, rig.database, id)
+	return uploadedVersionCount(t, rig.database, id)
 }
 
 // commentState is a comment's row as it is stored: whether it is resolved, and, for a suggestion,

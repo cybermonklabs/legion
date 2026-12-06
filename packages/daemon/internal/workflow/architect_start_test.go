@@ -75,7 +75,7 @@ var startHead = texts.TaskHead{Kind: texts.ArchitectStart, Issue: "LEGION-208"}
 // start something or bring a message.
 func TestTheArchitectTaskOfEachShape(t *testing.T) {
 	t.Parallel()
-	two := []record.DesignStep{record.DesignStepDecisions, record.DesignStepCriteria}
+	two := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
 	yes, no := true, false
 	freshActs := []string{FirstActClaim, FirstActWriteSpec, FirstActDecompose, FirstActRequestApproval, FirstActRegisterGate}
 	carriedActs := []string{FirstActClaim, FirstActResumePhase}
@@ -99,7 +99,7 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 			name:  "a tree nobody has architected, under a deployment that gates two steps",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: two}},
 			want: texts.ArchitectStartRecord{TaskHead: startHead, Shape: texts.ShapeFreshTree, Generation: 2, HoldsSlot: true, Phase: phase.Admitted,
-				Gated: []string{"decisions", "criteria"}, FirstAct: freshActs, Decompose: true, NothingElseStarts: true},
+				Gated: []string{"criteria", "spec"}, FirstAct: freshActs, Decompose: true, NothingElseStarts: true},
 		},
 		{
 			name:  "a tree nobody has architected, under a deployment that gates no step",
@@ -161,13 +161,13 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 		{
 			name: "a root whose two gated steps stand at a changes request and at nothing",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: two, Rows: map[record.DesignStep]record.DesignGate{
-				record.DesignStepDecisions: {Issue: "LEGION-208", Step: record.DesignStepDecisions, LatestVersion: 3,
+				record.DesignStepCriteria: {Issue: "LEGION-208", Step: record.DesignStepCriteria, LatestVersion: 3,
 					ToldChangesVersion: new(3), ToldChangesReason: "name the alternative"}}}},
 			want: texts.ArchitectStartRecord{TaskHead: startHead, Shape: texts.ShapeGateStanding, Generation: 2, Phase: phase.Admitted,
 				Gates: []texts.ArchitectGate{
-					{Step: "decisions", Document: stepRef("LEGION-208", record.DesignStepDecisions), Version: 3, State: texts.GateChangesRequested},
-					{Step: "criteria", Document: stepRef("LEGION-208", record.DesignStepCriteria), State: texts.GateUnregistered}},
-				Gated: []string{"decisions", "criteria"}, FirstAct: []string{FirstActClaim, FirstActCarryGate, FirstActTakeUpTree}, FirstPhaseWaitsFor: []string{WaitsForGate}},
+					{Step: "criteria", Document: stepRef("LEGION-208", record.DesignStepCriteria), Version: 3, State: texts.GateChangesRequested},
+					{Step: "spec", Document: stepRef("LEGION-208", record.DesignStepSpec), State: texts.GateUnregistered}},
+				Gated: []string{"criteria", "spec"}, FirstAct: []string{FirstActClaim, FirstActCarryGate, FirstActTakeUpTree}, FirstPhaseWaitsFor: []string{WaitsForGate}},
 		},
 		{
 			name: "a root whose registered step no person has answered",
@@ -190,6 +190,12 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 1},
 			want: texts.ArchitectStartRecord{TaskHead: startHead, Shape: texts.ShapeEarlierGeneration, Generation: 2, HoldsSlot: true, Phase: phase.Admitted,
 				Gated: []string{"spec"}, FirstAct: []string{FirstActClaim, FirstActRequestApproval, FirstActRegisterGate}, FirstPhaseWaitsFor: []string{WaitsForGate}},
+		},
+		{
+			name:  "a tree that ran at an earlier generation, under a deployment that gates two steps",
+			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: two}, Served: 1},
+			want: texts.ArchitectStartRecord{TaskHead: startHead, Shape: texts.ShapeEarlierGeneration, Generation: 2, HoldsSlot: true, Phase: phase.Admitted,
+				Gated: []string{"criteria", "spec"}, FirstAct: []string{FirstActClaim, FirstActRequestApproval, FirstActRegisterGate}, FirstPhaseWaitsFor: []string{WaitsForGate}},
 		},
 		{
 			name:  "a tree that ran at an earlier generation, under a deployment that gates no step",

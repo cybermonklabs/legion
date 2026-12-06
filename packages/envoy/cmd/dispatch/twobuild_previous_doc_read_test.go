@@ -90,7 +90,7 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 		if ask.state != asks.StateAnswered {
 			continue
 		}
-		state, answeredBy, answeredAt := askNodeAnswerOf(t, ctx, builds, ask.ask)
+		state, answeredBy, answeredAt := nodeAnswerOf(t, ctx, builds, ask.ask)
 		if state != asks.StateAnswered || answeredBy == "" || answeredAt == "" {
 			t.Fatalf("the node of ask %s (block %s) holds state %q, answered_by %q and answered_at %q, want the person's answer", ask.ask, ask.block, state, answeredBy, answeredAt)
 		}
@@ -169,6 +169,8 @@ func requireReadFromTheAsksMember(t *testing.T, reader, printed string, want []d
 		if !wanted {
 			continue
 		}
+		// This build's trailer quotes each block id as JSON, so a block id holding a line feed forges
+		// no trailer line (text-asks.ts, settledAskLines).
 		id, _ := json.Marshal(ask.block)
 		quoted, _ := json.Marshal(ask.words)
 		if line := fmt.Sprintf("Answered %s by %s at %s: %s", id, node[0], node[1], quoted); !strings.Contains(printed, line) {

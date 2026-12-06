@@ -300,7 +300,7 @@
  function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
    const attributes: Record<string, string> = {};
    const blockId = node.attrs.blockId;
-@@ -171,74 +362,177 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
+@@ -171,74 +362,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
    attributes.id = blockId;
    for (const [name, definition] of Object.entries(type.attributes)) {
      const value = node.attrs[name];
@@ -347,9 +347,10 @@
 + * the others keep their defaults. A section whose attribute the schema refuses, or holds a value an
 + * editor of schema version `version` may not write yet, is not read as the typed block at all (the
 + * rule does not match), since this editor never writes one. So is one naming something of another
-+ * issue than the document's, `documentRef` (`otherIssueRefusal`): a paste - HTML, or plain text,
-+ * which the editor reads through this rule too - builds no block that ties the document to
-+ * another issue.
++ * issue than the document's, `documentRef` (`otherIssueRefusal`), which the document service
++ * refuses on every write that takes markdown and records no tie of on a browser's write: a paste -
++ * HTML, or plain text, which the editor reads through this rule too - builds no block a write of
++ * the document would be refused for.
 + */
 +function parsedDomAttrs(
 +  type: BlockTypeSchema,
@@ -535,7 +536,7 @@
    }
    for (const child of node.children ?? []) visit(child, schema);
  }
-@@ -246,10 +540,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
+@@ -246,10 +541,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  /** The document service's reason for refusing a paragraph line that opens with `:`
   *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
   *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
@@ -555,7 +556,7 @@
      return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
    }
    if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
-@@ -259,7 +559,7 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+@@ -259,7 +560,7 @@ function unsupportedDirectiveReason(line: string): string | undefined {
  }
  
  export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
@@ -564,7 +565,7 @@
      if (node.type === "paragraph") {
        const start = node.position?.start;
        const end = node.position?.end;
-@@ -268,20 +568,21 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
+@@ -268,20 +569,21 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
            .slice(start.offset, end.offset)
            .split("\n")
            .entries()) {

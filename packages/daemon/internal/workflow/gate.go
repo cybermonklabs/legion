@@ -1194,9 +1194,14 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 // session's or Dispatch's own review, a person's approval of an issue that is not parked or carries
 // no label — queues nothing, since the daemon reads the issue only when a person's own act could
 // queue it. A carried approval (CarriedApproval) queues nothing either: it is the review Dispatch
-// writes in the person's name when their answer to a decision block was the whole change since the
-// version they approved, or when a later version's text is that version's, Dispatch's bookkeeping
-// of an earlier approval and not a new act of theirs.
+// writes in the person's name at a later version that holds nothing they have not agreed to, such
+// as one whose text is the approved version's, Dispatch's bookkeeping of an earlier approval and
+// not a new act of theirs. A person's answer, resolve or decline of an ask writes one version.
+// When the answer, resolve or decline is that version's whole change (changesAskAttributesAlone
+// in packages/envoy/internal/dispatch/docs: text a person was editing in the browser can settle
+// into the same version), the version changes only the server-owned attributes of the ask's
+// block, and Dispatch's carry of the approval across it is a carried approval like any other, so
+// it queues nothing either.
 //
 // The controller's parked-root walk (skill://legion-controller/references/parked-decisions.md,
 // "The walk", step 3) repeats this decision in prose to skip the approvals it queues, on an issue
@@ -1691,7 +1696,7 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // which settles every told row of the tree, linger or not, since an opening owed before a close is
 // never told. Each moves the row's opening number, so a task that carried an earlier opening never
 // clears a later one at its confirmation, and an opened message never leaves a holder owed an
-// opening it was told: a later version that changes decision blocks alone then sends that holder
+// opening it was told: a later version that changes ask blocks alone then sends that holder
 // nothing (the daemon's settlementOf).
 //
 // A holder whose message token cannot be built is logged and skipped, and the rest are told. The

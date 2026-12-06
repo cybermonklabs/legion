@@ -346,11 +346,12 @@ func (tour *routeTour) claim(t *testing.T, issue tourIssue) {
 	}
 }
 
-// decision writes issue a decisions.md holding one decision, answering its heading block and its
-// text_sha256 as GET /api/v1/issues/{key}/decisions reads them.
+// decision writes issue a document holding one `decision` block, answering its block and its
+// text_sha256 as GET /api/v1/issues/{key}/decisions reads them. A decision is a node of a document
+// of the issue, and no decisions document is written (409 DECISIONS_ARE_NODES).
 func (tour *routeTour) decision(t *testing.T, issue tourIssue) (block, sum string) {
 	t.Helper()
-	tour.issueDocument(t, issue.Key, "decisions.md", "## Keep the tour short\n\nThe tour reads one decision and keeps it.\n")
+	tour.issueDocument(t, issue.Key, "choices.md", ":::decision{#keep-the-tour-short}\nThe tour reads one decision and keeps it.\n:::\n")
 	read := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the decisions of %s: %d %s", issue.Key, read.Code, read.Body.String())

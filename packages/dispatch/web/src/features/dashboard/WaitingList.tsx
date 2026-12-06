@@ -1,7 +1,7 @@
 import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
-import type { Decision, IssueAskRow, IssueDetails } from "../../api/types";
+import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
 import { pageHairBorder } from "../../theme/classes";
 import {
   pageInkText,
@@ -9,7 +9,13 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { cardPaths, fromDecision, withStatementTexts } from "../decision-card/adapters";
+import {
+  cardPaths,
+  fromEntry,
+  textBelowHeading,
+  withStatementTexts,
+} from "../decision-card/adapters";
+import { decisionDocumentId } from "../decision-card/change-anchor";
 import {
   type CardPalette,
   DecisionCard,
@@ -17,7 +23,7 @@ import {
 } from "../decision-card/DecisionCard";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { authorText, pageChrome } from "../issue-page/page-structure";
@@ -126,23 +132,21 @@ function StaleItem({
  *  statement of its own (R8). */
 function DecisionItem({
   decision,
-  documentId,
   issue,
   names,
   palette,
 }: {
-  decision: Decision;
-  /** The issue's decisions document, which Keep and Change write to; none until it is known. */
-  documentId: string | undefined;
+  decision: DecisionEntry;
   issue: IssueDetails;
   names: DashboardNames;
   palette: CardPalette;
 }): ReactNode {
+  const documentId = decisionDocumentId(issue, decision);
   const source = textSourceOf("artifact", documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
   const shown = useMemo(
     () =>
-      withStatementTexts(fromDecision(decision), (reference) => ({
+      withStatementTexts(fromEntry(decision), (reference) => ({
         text: names.excerptOf(reference),
       })),
     [decision, names]
@@ -151,15 +155,26 @@ function DecisionItem({
     authorLine: true,
     decision: shown,
     heading: {
-      node: <RowText markdown={decision.heading} source={source} tabStops tree={headingTree} />,
+      node: (
+        <RowText
+          markdown={decisionHeading(decision)}
+          source={source}
+          tabStops
+          tree={headingWords(headingTree)}
+        />
+      ),
       words: name,
     },
     marks: textMarks,
     palette,
     paths: cardPaths(issue.key, primarySpec(issue)),
-    renderText: (text) => (
-      <RowText markdown={text.markdown} source={source} tabStops tree={text.tree} />
-    ),
+    renderText: (text) => {
+      // The card draws the decision's heading above the text, so neither the text's own heading
+      // nor the plain block that names it is drawn again, as the margin leaves them out
+      // (`textBelowHeading`).
+      const body = textBelowHeading(text, decision.question === null ? shown.heading : undefined);
+      return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
+    },
   };
   return (
     <>
@@ -178,15 +193,29 @@ function DecisionItem({
   );
 }
 
+/** The reading of a decision's heading as the card's own heading element draws it: the card's
+ *  heading is the one heading the reader's tools name, so a heading block of the reading is drawn
+ *  as a paragraph of its words, as the heading parsed from its words is (`decisionHeading`). */
+function headingWords(tree: DisplayTree | undefined): DisplayTree | undefined {
+  const content = tree?.content;
+  if (tree === undefined || !Array.isArray(content)) return tree;
+  return {
+    ...tree,
+    content: (content as DisplayTree[]).map((node) => {
+      if (node.type !== "heading") return node;
+      const { attrs: _level, ...words } = node;
+      return { ...words, type: "paragraph" };
+    }),
+  };
+}
+
 function ItemBody({
-  decisionsDocument,
   issue,
   item,
   names,
   page,
   viewer,
 }: {
-  decisionsDocument: string | undefined;
   issue: IssueDetails;
   item: WaitingItem;
   names: DashboardNames;
@@ -203,7 +232,6 @@ function ItemBody({
       return (
         <DecisionItem
           decision={item.decision}
-          documentId={decisionsDocument}
           issue={issue}
           names={names}
           palette={PALETTES[page]}
@@ -230,7 +258,6 @@ function ItemBody({
  * the items come from have answered, it draws neither a count nor a line.
  */
 export function WaitingList({
-  decisionsDocument,
   drawn,
   issue,
   items,
@@ -239,9 +266,6 @@ export function WaitingList({
   page,
   viewer,
 }: {
-  /** The issue's decisions document, as the decisions read names it. */
-  decisionsDocument: string | undefined;
-  /** How many items the list draws, a step of `WAITING_STEP` at a time. */
   drawn: number;
   /** The issue, once its read has answered. */
   issue: IssueDetails | undefined;
@@ -283,14 +307,7 @@ export function WaitingList({
               data-testid={`dashboard-item-${item.kind}-${item.id}`}
               key={`${item.kind}-${item.id}`}
             >
-              <ItemBody
-                decisionsDocument={decisionsDocument}
-                issue={issue}
-                item={item}
-                names={names}
-                page={page}
-                viewer={viewer}
-              />
+              <ItemBody issue={issue} item={item} names={names} page={page} viewer={viewer} />
             </li>
           ))}
         </ol>

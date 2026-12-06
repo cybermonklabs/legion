@@ -47,6 +47,7 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { subsetRanges } from "../../fonts/inter/subset-script";
+import { decision } from "../decision-card/decision-fixture";
 import {
   answerStatusChanges,
   fixtureAnswer,
@@ -54,13 +55,13 @@ import {
 } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
-import { buildDispatchReference, DECISIONS_DOCUMENT_SLUG } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { ShellNavigationContext } from "../shell/shell-navigation";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
+import { decisionsRead } from "./decisions-filter/decisions-fixtures";
 import { LABELS_MEASURE } from "./IssuePropertiesRow";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
@@ -353,38 +354,28 @@ test("the header hides whose turn when the server sent open asks without waiting
   }
 });
 
-// The count reads the reader's login, the decisions, the coverage, the comments and the decisions
-// document's blocks, under the keys the outline reads them by, and a root issue's header reads the
-// projects for its gated steps, under the key the shell's sidebar reads them by. The header mounts
-// again each time the reader comes back to the issue's page, and under the app's `staleTime` a
-// read is stale 30 s after it answered (`main.tsx`), each observer judging it by its own options:
-// read with the app's defaults, the header mounted again past that would send all six and the
-// projects read again, although the feed's events keep them fresh (decision 180).
+// The count reads Dashboard's reads (`useWaitingItems`): the reader's login, the decisions, the
+// coverage, the comments of each document a decision's block stands in, the open asks and the
+// reader's unread threads, and a root issue's header reads the projects for its gated steps, under
+// the key the shell's sidebar reads them by. The header mounts again each time the reader comes
+// back to the issue's page, and under the app's `staleTime` a read is stale 30 s after it answered
+// (`main.tsx`), each observer judging it by its own options: read with the app's defaults, the
+// header mounted again past that would send all six and the projects read again, although the
+// feed's events keep them fresh (decision 180).
 test("the header mounted again past 30 s sends none of its count's reads, nor the projects read, again", async () => {
-  const decisionsDocument = {
-    ...issue.artifacts[0],
-    id: "artifact-decisions",
-    name: "decisions.md",
-    primary: false,
-    ref_key: `CORE-1/${DECISIONS_DOCUMENT_SLUG}`,
-    slug: DECISIONS_DOCUMENT_SLUG,
-  };
-  const restore = stubHeader({ ...issue, artifacts: [...issue.artifacts, decisionsDocument] });
+  const restore = stubHeader(issue);
   // The issue's own read keeps the app's 30 s, so the header mounted again reads it again: that is
   // what says the mount came past the age the six and the projects read would go stale at.
   const getIssue = spyOn(api, "getIssue");
   // The count's reads are Dashboard's (`useWaitingItems`, dispatch://INFRA-5702/spec#b-r-header-count):
-  // the login and the decisions answered here, and the coverage, the decisions document's
-  // comments, the open asks and the reader's unread threads by what the file and the suite
-  // already answer them with. The decisions name the issue's decisions document, so its comments
-  // are read, and no blocks are.
+  // the login and the decisions answered here, and the coverage, the comments of the document the
+  // decision stands in (the spec), the open asks and the reader's unread threads by what the file
+  // and the suite already answer them with. No blocks are read.
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: buildDispatchReference({ key: "CORE-1", kind: "decisions" }),
-      open_questions: [],
-    }),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(
+      decisionsRead([decision("d1")], issue.artifacts[0])
+    ),
     spyOn(api, "getIssueCoverage"),
     spyOn(api, "listComments"),
     spyOn(api, "listIssueAsks"),
@@ -608,7 +599,6 @@ test("the count draws no control where nothing waits", async () => {
     restore();
   }
 });
-
 test("the header keeps state actions available while approval awaits", async () => {
   // The request waits on the reader, so its chip carries Approve in the header.
   const restore = stubHeader({
@@ -659,7 +649,7 @@ test("the header draws a gated root issue's steps where the header's one chip sa
   });
   const gated: Project = {
     created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria", "spec"],
+    gated_steps: ["criteria", "spec"],
     open_asks: 0,
     key: "CORE",
     name: "Core",
@@ -677,12 +667,12 @@ test("the header draws a gated root issue's steps where the header's one chip sa
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["criteria", "spec"]);
     // The primary document keeps today's chip and its review actions, inside its own step.
     expect(within(steps).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
-    // The two steps nobody has written say so, rather than borrowing the spec's state.
-    expect(within(steps).getAllByText("Not requested").length).toBe(2);
+    // The step nobody has written says so, rather than borrowing the spec's state.
+    expect(within(steps).getAllByText("Not requested").length).toBe(1);
     // The steps take the chip's place when one of them holds the primary document: the row
     // draws one approval area, not both, so it carries one pair of controls.
     expect(
@@ -702,7 +692,7 @@ test("the header draws the steps of a root whose parent is in another project", 
   const restore = stubHeader({ ...issue, parent: "OTHR-6" });
   const gated: Project = {
     created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria", "spec"],
+    gated_steps: ["criteria", "spec"],
     open_asks: 0,
     key: "CORE",
     name: "Core",
@@ -719,7 +709,7 @@ test("the header draws the steps of a root whose parent is in another project", 
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["criteria", "spec"]);
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -738,11 +728,11 @@ test("the header keeps the primary document's chip when no gated step reviews it
     ],
     open_asks: [approvalAsk()],
   });
-  // A deployment may gate the decisions and the Verification document and not the spec; the
-  // spec still has an approval to answer, and only the header's own chip can answer it.
+  // A deployment may gate the Verification document and not the spec; the spec still has an
+  // approval to answer, and only the header's own chip can answer it.
   const gated: Project = {
     created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria"],
+    gated_steps: ["criteria"],
     open_asks: 0,
     key: "CORE",
     name: "Core",
@@ -759,9 +749,9 @@ test("the header keeps the primary document's chip when no gated step reviews it
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria"]);
-    // Neither step holds the primary document, so neither carries its state or its actions.
-    expect(within(steps).getAllByText("Not requested").length).toBe(2);
+    ).toEqual(["criteria"]);
+    // The step holds no primary document, so it carries neither its state nor its actions.
+    expect(within(steps).getAllByText("Not requested").length).toBe(1);
     expect(within(steps).queryByRole("button", { name: "Awaiting approval" })).toBeNull();
     // The primary document's own chip stays in the state row, with both of its controls.
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();

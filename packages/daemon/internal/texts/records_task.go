@@ -772,9 +772,9 @@ const (
 	NewsChangesUnavailable = "unavailable"
 	// NewsChangesSameText is a new version that holds the same text as the version taken.
 	NewsChangesSameText = "same_text"
-	// NewsChangesDecisionBlocksOnly is a new version that differs from the version taken only in
-	// decision blocks.
-	NewsChangesDecisionBlocksOnly = "decision_blocks_only"
+	// NewsChangesAskBlocksOnly is a new version that differs from the version taken only in
+	// ask blocks.
+	NewsChangesAskBlocksOnly = "ask_blocks_only"
 	// NewsChangesNoPair is an item with no earlier version to compare with: none was approved
 	// before it (taken 0), or the version taken could not be read (taken null, its reason block
 	// saying why).

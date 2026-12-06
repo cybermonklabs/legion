@@ -126,14 +126,19 @@ func PushName(remote string) string {
 // Push checks a push before it is made. The shared check runs in its pre-push shape — the update
 // lines on its standard input, the repository as its working directory — and then, where a rule is
 // named and for a destination GitHub reports public, the deployment's private-name rules read the
-// push's records: each ref name, and for each commit neither the destination nor its public fork
-// parent already holds, the author, the committer, the message, each added or renamed path, and
-// each added line. Where no rule is named, no visibility is read and no git reads a commit.
-// Under a deployment that runs no shared check (sharedCheck) the rules are the whole of it.
+// push's records: each ref name; for each annotated tag the destination does not hold, along the
+// chain of tags it is of, the tag's name, its tagger, each other header and its message
+// (Guard.tagRecords); for each commit neither the destination nor its public fork parent already
+// holds, the author, the committer, each other header (a merge's mergetag), the message, each
+// added or renamed path, and each added line; and for a blob or a tree a ref or a tag is at, the
+// blob's lines or the tree's paths and lines (Guard.blobRecords, Guard.treeRecords). Where no rule
+// is named, no visibility is read and no git reads a commit. Under a deployment that runs no
+// shared check (sharedCheck) the rules are the whole of it.
 //
-// What the destination already holds is read from the destination itself, once, where an update
-// is no deletion (Guard.advertised), and a read that fails refuses the push as a setup failure
-// naming the URL. No ref of the repository's own says what it holds: git moves
+// What the destination already holds, the commits and the tag objects, blobs and trees at its
+// refs, is read from the destination itself, once, where an update is no deletion
+// (Guard.advertised), and a read that fails refuses the push as a setup failure naming the URL.
+// No ref of the repository's own says what it holds: git moves
 // refs/remotes/<remote>/* for a push to whatever URL the remote pushes to at the time, a
 // rehearsal's pushurl included, and a ref can be written by hand.
 // After that read the guard checks for a public fork parent and counts its advertised history
@@ -180,9 +185,10 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 		return nil
 	}
 	var not string
+	var objects []string
 	var parent parentHistory
 	if slices.ContainsFunc(req.Updates, func(update Update) bool { return !update.deletion() }) {
-		not, err = g.advertised(ctx, req.Dir, req.URL)
+		not, objects, err = g.advertised(ctx, req.Dir, req.URL)
 		if err != nil {
 			return &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: err}
 		}
@@ -194,24 +200,29 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 		}
 	}
 	pass := rules.newPass(ctx)
-	if err := g.pushRecords(ctx, req, not, parent, pass.add); err != nil && pass.err == nil {
-		return &SetupFailure{What: what, Why: "the push's commits could not be read", Err: err}
+	if err := g.pushRecords(ctx, req, not, objects, parent, pass.add); err != nil && pass.err == nil {
+		return &SetupFailure{What: what, Why: "what the push adds could not be read", Err: err}
 	}
 	return pass.end(what)
 }
 
-// pushRecords hands emit everything a push would publish, as records: one per ref name, and for
-// each commit the push would add, one for the author identity, one for the committer identity,
-// one for the message, one for each added or renamed path and one for each added line. not is
-// what the destination holds, as rev-list's exclusions (Guard.advertised). parent is the fork
-// parent's read (Guard.readParent). Every update's commits are listed before any record reaches
-// emit. If a walk with the parent's exclusions fails, every update is listed again using only
-// the destination's exclusions. A commit reached by two of the push's refs is read once. A
-// deletion adds no commit, and a push of deletions alone reads nothing of the repository.
-// An error of emit stops the read and is the answer. The guard reads no attribute and no config
-// of its own: git's own diff decides whether a commit's file with a zero byte is binary
-// (Guard.fileLines).
-func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, parent parentHistory, emit func(Record) error) error {
+// pushRecords hands emit everything a push would publish, as records, update by update: the ref
+// name; then the records of each annotated tag along the chain the update's local side is at,
+// down to the first tag the destination holds or this push read already (Guard.tagRecords); then,
+// where that side or the chain is at a blob or a tree neither holds nor read, the blob's lines
+// (Guard.blobRecords) or the tree's paths and lines (Guard.treeRecords), and else, for each commit
+// the update would add, one for the author identity, one for the committer identity, one for each
+// other header (Guard.commitRecords), one for the message, one for each added or renamed path and
+// one for each added line. not is what the destination holds, as rev-list's exclusions, and
+// objects the tag objects, blobs and trees it holds at its refs (Guard.advertised). parent is the
+// fork parent's read (Guard.readParent). Every update's commits are listed before any record
+// reaches emit. If a walk with the parent's exclusions fails, every update is listed again using
+// only the destination's exclusions. A commit, a tag, a blob or a tree reached by two of the
+// push's refs is read once. A deletion adds nothing, and a push of deletions alone reads nothing
+// of the repository. An error of emit stops the read and is the answer. The guard reads no
+// attribute and no config of its own: git's own diff decides whether a commit's file with a zero
+// byte is binary (Guard.fileLines).
+func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, objects []string, parent parentHistory, emit func(Record) error) (err error) {
 	updates, err := g.pushCommits(ctx, req, not, parent)
 	var walk *parentWalkError
 	switch {
@@ -226,19 +237,71 @@ func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, pa
 	if err != nil {
 		return err
 	}
-	read := map[string]bool{}
+	// batch reads the push's commit objects and the blobs its refs are at, one git for the whole
+	// push rather than one apiece, started at the first of them (start) and ended once the push is
+	// read or has failed.
+	var batch *blobBatch
+	defer func() {
+		if batch != nil {
+			err = batch.close(err)
+		}
+	}()
+	start := func() error {
+		if batch != nil {
+			return nil
+		}
+		started, err := g.startGit(ctx, req.Dir, "cat-file", "--batch")
+		if err != nil {
+			return err
+		}
+		batch = &blobBatch{gitBatch: started}
+		return nil
+	}
+	// read are the commits, the tag objects, the blobs and the trees read already, and objects,
+	// which the destination holds and are never read.
+	read := make(map[string]bool, len(objects))
+	for _, object := range objects {
+		read[object] = true
+	}
 	for i, update := range req.Updates {
 		if ref := update.ref(); ref != "" {
 			if err := emit(RefRecord(ref)); err != nil {
 				return err
 			}
 		}
+		if update.deletion() {
+			continue
+		}
+		kind, object, err := g.tagRecords(ctx, req.Dir, update.LocalSHA, read, emit)
+		if err != nil {
+			return err
+		}
+		switch kind {
+		case "blob":
+			read[object] = true
+			if err := start(); err != nil {
+				return err
+			}
+			if err := g.blobRecords(batch, object, emit); err != nil {
+				return err
+			}
+			continue
+		case "tree":
+			read[object] = true
+			if err := g.treeRecords(ctx, req.Dir, object, emit); err != nil {
+				return err
+			}
+			continue
+		}
 		for _, commit := range updates[i] {
 			if read[commit] {
 				continue
 			}
 			read[commit] = true
-			if err := g.commitRecords(ctx, req.Dir, commit, emit); err != nil {
+			if err := start(); err != nil {
+				return err
+			}
+			if err := g.commitRecords(ctx, req.Dir, commit, batch, emit); err != nil {
 				return err
 			}
 		}
@@ -421,16 +484,26 @@ func zeroSHA(sha string) bool {
 	return sha != "" && strings.Trim(sha, "0") == ""
 }
 
-// commitRecords hands emit one commit as records. The identities and the message come from the
-// commit itself, and the added and renamed paths from diff-tree's listing of its files, in the
-// shape its number of parents calls for (diffTree). The added lines of a commit of at most one
-// parent come from its blobs (Guard.fileLines), git's own diff deciding whether a file with a zero
-// byte is binary, and a merge's from its combined diff (Guard.addedLines).
+// commitRecords hands emit one commit as records: the identities, the commit's other headers, the
+// message, then the added and renamed paths and the added lines. The identities and the message
+// come from the commit itself as git show formats them, and the added and renamed paths from
+// diff-tree's listing of its files, in the shape its number of parents calls for (diffTree). The
+// added lines of a commit of at most one parent come from its blobs (Guard.fileLines), git's own
+// diff deciding whether a file with a zero byte is binary, and a merge's from its combined diff
+// (Guard.addedLines).
+//
+// A commit publishes every header it holds, and git show formats no other: a merge of a signed
+// tag holds that whole tag object in its mergetag header, the tag's name, its tagger and its
+// message. So each header is read too, from the commit's object as batch, the push's one
+// cat-file --batch, answers it (Guard.pushRecords), as a record of the whole header
+// (headerRecord, objectHeaders), unless the commit's other records hold it already: a tree or a
+// parent line that holds an object id, and an author or a committer line that holds the identity
+// read as that record and its date alone (identityLine).
 //
 // A record about a file carries that file's path as its label and as its Path, which is what the
 // engine's path rules and a rule file's path-scoped allowlist read, and the path or the line as its
 // text; an added line carries the line of the file it is added at as its FirstLine.
-func (g *Guard) commitRecords(ctx context.Context, dir, commit string, emit func(Record) error) error {
+func (g *Guard) commitRecords(ctx context.Context, dir, commit string, batch *blobBatch, emit func(Record) error) error {
 	// git writes the separator for itself, as %x00 in the format: an argument of this process's
 	// own holding a zero byte is a child that cannot be started at all. %P comes before the
 	// body, which is the one field that can hold a newline, so the parents are read without a
@@ -445,15 +518,33 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, emit func
 	if len(parts) < 5 {
 		return fmt.Errorf("git show %s answered no identity, parents and message", short(commit))
 	}
+	object, err := batch.object(commit, "commit")
+	if err != nil {
+		return fmt.Errorf("commit %s could not be read: %w", short(commit), err)
+	}
+	headers, _, _ := bytes.Cut(object, []byte("\n\n"))
 	parents := len(strings.Fields(parts[3]))
+	label := "commit " + short(commit)
 	for _, record := range []Record{
-		{Label: "commit " + short(commit) + " author", Text: parts[1]},
-		{Label: "commit " + short(commit) + " committer", Text: parts[2]},
-		{Label: "commit " + short(commit) + " message", Text: parts[4]},
+		{Label: label + " author", Text: parts[1]},
+		{Label: label + " committer", Text: parts[2]},
 	} {
 		if err := emit(record); err != nil {
 			return err
 		}
+	}
+	for name, value := range objectHeaders(string(headers)) {
+		if (name == "tree" || name == "parent") && isObjectID(value) ||
+			name == "author" && identityLine(value, parts[1]) ||
+			name == "committer" && identityLine(value, parts[2]) {
+			continue
+		}
+		if err := emit(headerRecord(label, name, value, commitHeaders)); err != nil {
+			return err
+		}
+	}
+	if err := emit(Record{Label: label + " message", Text: parts[4]}); err != nil {
+		return err
 	}
 	if err := g.addedPaths(ctx, dir, commit, parents, emit); err != nil {
 		return err
@@ -461,11 +552,12 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, emit func
 	if parents > 1 {
 		return g.addedLines(ctx, dir, commit, parents, emit)
 	}
-	return g.fileLines(ctx, dir, commit, parents, emit)
+	return g.fileLines(ctx, dir, "commit", commit, parents, emit)
 }
 
-// diffTree is a diff-tree of one commit, in the shape its parents call for: --root for a root
-// commit, whose diff is otherwise empty, and -c for a merge.
+// diffTree is a diff-tree of id, a commit or a tree, in the shape its parents call for: a root
+// commit, and a tree, are listed against the tree that holds nothing (emptyTree), so that each file
+// they hold is listed as added, and a merge with -c.
 //
 // -c is the combined diff, which is the merge's own resolution: the lines of the result that
 // stand in none of the parents, and the files modified from all of them. That is what a merge
@@ -480,18 +572,20 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, emit func
 // A git that refuses the option answers a non-zero status, which Guard.git makes an error of and
 // Guard.Push a setup failure: a diff that could not be read refuses the push, and is never a
 // commit read as clean.
-func diffTree(parents int, args ...string) []string {
+func diffTree(parents int, id string, args ...string) []string {
 	argv := []string{"diff-tree", "-r", "-M", "--no-commit-id"}
+	objects := []string{id}
 	switch {
 	case parents == 0:
-		argv = append(argv, "--root")
+		objects = []string{emptyTree(id), id}
 	case parents > 1:
 		argv = append(argv, "-c")
 	}
-	return append(argv, args...)
+	return append(append(argv, args...), objects...)
 }
 
 // addedPaths hands emit, as a record of each, the paths one commit adds or renames a file to,
+// or one tree holds a file at (a tree's files are listed as a root commit's are, diffTree),
 // which are the paths the destination would hold that it does not hold already. They are read as
 // git writes them, one field at a time (eachField).
 //
@@ -526,7 +620,7 @@ func (g *Guard) addedPaths(ctx context.Context, dir, commit string, parents int,
 			path := string(field)
 			return emit(Record{Label: path, Text: path, Path: path})
 		})
-	}, diffTree(parents, "--name-status", "--diff-filter=AR", "-z", commit)...)
+	}, diffTree(parents, commit, "--name-status", "--diff-filter=AR", "-z")...)
 	return err
 }
 
@@ -582,7 +676,7 @@ func (g *Guard) addedLines(ctx context.Context, dir, commit string, parents int,
 			}
 			return nil
 		})
-	}, diffTree(parents, "--unified=0", "--no-color", commit)...)
+	}, diffTree(parents, commit, "--unified=0", "--no-color")...)
 	return err
 }
 
@@ -649,7 +743,7 @@ func diffPath(field string) string {
 	return strings.TrimPrefix(field, "b/")
 }
 
-// short is a commit as a report names it.
+// short is an object, a commit, a tag, a blob or a tree, as a report names it.
 func short(commit string) string {
 	return commit[:min(len(commit), 7)]
 }

@@ -1516,7 +1516,7 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1030",
-      "text": "kind: architect-start\nissue: ALPHA-1030\nshape: gate-standing\ngeneration: 8\nphase: admitted\ngates[2]{step,document,version,state,approved_version,current_for,basis_issue,basis_document,basis_version}:\n  decisions,\"dispatch://ALPHA-1030/artifact/decisions-md\",3,changes-requested,0,0,\"\",\"\",0\n  spec,\"dispatch://ALPHA-1030/spec\",0,unregistered,0,0,\"\",\"\",0\ngated[2]: decisions,spec\nfirst_act[3]: claim,carry_gate,take_up_tree\ndecompose: false\nfirst_phase_waits_for[1]: gate"
+      "text": "kind: architect-start\nissue: ALPHA-1030\nshape: gate-standing\ngeneration: 8\nphase: admitted\ngates[2]{step,document,version,state,approved_version,current_for,basis_issue,basis_document,basis_version}:\n  criteria,\"dispatch://ALPHA-1030/artifact/verification-md\",3,changes-requested,0,0,\"\",\"\",0\n  spec,\"dispatch://ALPHA-1030/spec\",0,unregistered,0,0,\"\",\"\",0\ngated[2]: criteria,spec\nfirst_act[3]: claim,carry_gate,take_up_tree\ndecompose: false\nfirst_phase_waits_for[1]: gate"
     },
     {
       "kind": "architect-start",
@@ -1526,7 +1526,7 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2030",
-      "text": "kind: architect-start\nissue: BRAVO-2030\nshape: gate-standing\ngeneration: 13\nphase: admitted\ngates[2]{step,document,version,state,approved_version,current_for,basis_issue,basis_document,basis_version}:\n  decisions,\"dispatch://BRAVO-2030/artifact/decisions-md\",4,changes-requested,0,0,\"\",\"\",0\n  spec,\"dispatch://BRAVO-2030/spec\",0,unregistered,0,0,\"\",\"\",0\ngated[2]: decisions,spec\nfirst_act[3]: claim,carry_gate,take_up_tree\ndecompose: false\nfirst_phase_waits_for[1]: gate"
+      "text": "kind: architect-start\nissue: BRAVO-2030\nshape: gate-standing\ngeneration: 13\nphase: admitted\ngates[2]{step,document,version,state,approved_version,current_for,basis_issue,basis_document,basis_version}:\n  criteria,\"dispatch://BRAVO-2030/artifact/verification-md\",4,changes-requested,0,0,\"\",\"\",0\n  spec,\"dispatch://BRAVO-2030/spec\",0,unregistered,0,0,\"\",\"\",0\ngated[2]: criteria,spec\nfirst_act[3]: claim,carry_gate,take_up_tree\ndecompose: false\nfirst_phase_waits_for[1]: gate"
     },
     {
       "kind": "kept-decisions",
@@ -2028,7 +2028,7 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1078",
-      "text": "kind: design-news\nissue: ALPHA-1078\ntree: ALPHA-1070\naudience: holder\nphase: merging\ngate: open\ngate_step: spec\ngate_document: \"dispatch://ALPHA-1070/spec\"\ngate_artifact: artifact-e9e0d276-d766-3f28-4a3b-04f27c1613c5\ngate_version: 6\nmerge: released\nitems[1]{step,document,artifact,version,taken,changes}:\n  spec,\"dispatch://ALPHA-1070/spec\",artifact-e9e0d276-d766-3f28-4a3b-04f27c1613c5,6,5,decision_blocks_only"
+      "text": "kind: design-news\nissue: ALPHA-1078\ntree: ALPHA-1070\naudience: holder\nphase: merging\ngate: open\ngate_step: spec\ngate_document: \"dispatch://ALPHA-1070/spec\"\ngate_artifact: artifact-e9e0d276-d766-3f28-4a3b-04f27c1613c5\ngate_version: 6\nmerge: released\nitems[1]{step,document,artifact,version,taken,changes}:\n  spec,\"dispatch://ALPHA-1070/spec\",artifact-e9e0d276-d766-3f28-4a3b-04f27c1613c5,6,5,ask_blocks_only"
     },
     {
       "kind": "design-news",
@@ -2038,7 +2038,7 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2078",
-      "text": "kind: design-news\nissue: BRAVO-2078\ntree: BRAVO-2070\naudience: holder\nphase: merging\ngate: open\ngate_step: spec\ngate_document: \"dispatch://BRAVO-2070/spec\"\ngate_artifact: artifact-96a316f3-beb9-edec-809a-08f34cc99ece\ngate_version: 7\nmerge: released\nitems[1]{step,document,artifact,version,taken,changes}:\n  spec,\"dispatch://BRAVO-2070/spec\",artifact-96a316f3-beb9-edec-809a-08f34cc99ece,7,6,decision_blocks_only"
+      "text": "kind: design-news\nissue: BRAVO-2078\ntree: BRAVO-2070\naudience: holder\nphase: merging\ngate: open\ngate_step: spec\ngate_document: \"dispatch://BRAVO-2070/spec\"\ngate_artifact: artifact-96a316f3-beb9-edec-809a-08f34cc99ece\ngate_version: 7\nmerge: released\nitems[1]{step,document,artifact,version,taken,changes}:\n  spec,\"dispatch://BRAVO-2070/spec\",artifact-96a316f3-beb9-edec-809a-08f34cc99ece,7,6,ask_blocks_only"
     },
     {
       "kind": "design-news",
@@ -2272,91 +2272,91 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1070",
-      "text": "kind: design-news\nissue: ALPHA-1070\ntree: ALPHA-1070\naudience: root_architect\nitems[3]{step,document,artifact,version,taken,yours,changes}:\n  spec,\"dispatch://ALPHA-1070/spec\",artifact-e9e0d276-d766-3f28-4a3b-04f27c1613c5,6,4,true,listed\n  criteria,\"dispatch://ALPHA-1070/artifact/verification-md\",artifact-1a52eaba-1742-73e4-9f2a-8558d8c3da9f,5,4,true,decision_blocks_only\n  spec,\"dispatch://ALPHA-1070/spec\",artifact-e9e0d276-d766-3f28-4a3b-04f27c1613c5,6,5,false,listed\nsections[12]{item,unit,nth,change,after_nth}:\n  0,before_first_section,0,moved,0\n  0,section,1,changed,0\n  0,after_section,0,added,1\n  0,section,2,removed,0\n  0,section,1,changed,0\n  0,outside_sections,0,changed,0\n  2,before_first_section,0,moved,0\n  2,section,1,changed,0\n  2,after_section,0,added,1\n  2,section,2,removed,0\n  2,section,1,changed,0\n  2,outside_sections,0,changed,0\nblocks[6]{item,type,change}:\n  0,requirement,changed\n  0,callout,added\n  0,other,removed\n  2,requirement,changed\n  2,callout,added\n  2,other,removed\nmembers[17]{issue,phase,told,why,holder,opening,unnamed,architect_of}:\n  ALPHA-1070,awaiting_person,nothing,waits_on_person,\"\",false,0,\"\"\n  ALPHA-1081,implementing,now,\"\",implementer,false,0,\"\"\n  ALPHA-1082,testing,when_task_taken,\"\",tester,false,0,\"\"\n  ALPHA-1083,reviewing,at_next_start,\"\",reviewer,false,0,\"\"\n  ALPHA-1084,accepting,by_you,\"\",architect,false,0,\"\"\n  ALPHA-1085,accepting,now,\"\",architect,false,0,ALPHA-1085\n  ALPHA-1086,accepting,when_task_taken,\"\",architect,false,0,ALPHA-1081\n  ALPHA-1087,testing,nothing,work_unchanged,\"\",false,0,\"\"\n  ALPHA-1088,implementing,nothing,root_checks_only,\"\",false,0,\"\"\n  ALPHA-1089,planning,nothing,already_taken,\"\",false,0,\"\"\n  ALPHA-1090,admitted,nothing,not_started,\"\",false,0,\"\"\n  ALPHA-1091,held,nothing,stopped,\"\",false,0,\"\"\n  ALPHA-1092,done,nothing,done,\"\",false,0,\"\"\n  ALPHA-1093,implementing,nothing,out_of_workflow,\"\",false,0,\"\"\n  ALPHA-1094,merging,nothing,merged,\"\",false,0,\"\"\n  ALPHA-1095,implementing,now,\"\",implementer,true,0,\"\"\n  ALPHA-1096,testing,at_next_start,\"\",tester,true,1,\"\"\nowed[7]{issue,item}:\n  ALPHA-1081,2\n  ALPHA-1082,2\n  ALPHA-1083,2\n  ALPHA-1084,2\n  ALPHA-1085,2\n  ALPHA-1086,2\n  ALPHA-1096,2\n<heading field=\"sections[1].heading\">\nzquyawim aedhn\n</heading>\n<after_heading field=\"sections[2].after_heading\">\nzquyawim aedhn\n</after_heading>\n<heading-1 field=\"sections[3].heading\">\nehuggy ipd \n</heading-1>\n<heading-2 field=\"sections[7].heading\">\nzquyawim aedhn\n</heading-2>\n<after_heading-1 field=\"sections[8].after_heading\">\nzquyawim aedhn\n</after_heading-1>\n<heading-3 field=\"sections[9].heading\">\nehuggy ipd \n</heading-3>\n<id field=\"blocks[0].id\">\nr-fmvtos\n</id>\n<id-1 field=\"blocks[1].id\">\nnote-ypr z\n</id-1>\n<id-2 field=\"blocks[2].id\">\nnote-ypr z-x\n</id-2>\n<other_type field=\"blocks[2].other_type\">\nbuewvnuz\n</other_type>\n<id-3 field=\"blocks[3].id\">\nr-fmvtos\n</id-3>\n<id-4 field=\"blocks[4].id\">\nnote-ypr z\n</id-4>\n<id-5 field=\"blocks[5].id\">\nnote-ypr z-x\n</id-5>\n<other_type-1 field=\"blocks[5].other_type\">\nbuewvnuz\n</other_type-1>",
+      "text": "kind: design-news\nissue: ALPHA-1070\ntree: ALPHA-1070\naudience: root_architect\nitems[3]{step,document,artifact,version,taken,yours,changes}:\n  spec,\"dispatch://ALPHA-1070/spec\",artifact-e9e0d276-d766-3f28-4a3b-04f27c1613c5,6,4,true,listed\n  criteria,\"dispatch://ALPHA-1070/artifact/verification-md\",artifact-1a52eaba-1742-73e4-9f2a-8558d8c3da9f,5,4,true,ask_blocks_only\n  spec,\"dispatch://ALPHA-1070/spec\",artifact-e9e0d276-d766-3f28-4a3b-04f27c1613c5,6,5,false,listed\nsections[12]{item,unit,nth,change,after_nth}:\n  0,before_first_section,0,moved,0\n  0,section,1,changed,0\n  0,after_section,0,added,1\n  0,section,2,removed,0\n  0,section,1,changed,0\n  0,outside_sections,0,changed,0\n  2,before_first_section,0,moved,0\n  2,section,1,changed,0\n  2,after_section,0,added,1\n  2,section,2,removed,0\n  2,section,1,changed,0\n  2,outside_sections,0,changed,0\nblocks[6]{item,type,change}:\n  0,requirement,changed\n  0,callout,added\n  0,other,removed\n  2,requirement,changed\n  2,callout,added\n  2,other,removed\nmembers[17]{issue,phase,told,why,holder,opening,unnamed,architect_of}:\n  ALPHA-1070,awaiting_person,nothing,waits_on_person,\"\",false,0,\"\"\n  ALPHA-1081,implementing,now,\"\",implementer,false,0,\"\"\n  ALPHA-1082,testing,when_task_taken,\"\",tester,false,0,\"\"\n  ALPHA-1083,reviewing,at_next_start,\"\",reviewer,false,0,\"\"\n  ALPHA-1084,accepting,by_you,\"\",architect,false,0,\"\"\n  ALPHA-1085,accepting,now,\"\",architect,false,0,ALPHA-1085\n  ALPHA-1086,accepting,when_task_taken,\"\",architect,false,0,ALPHA-1081\n  ALPHA-1087,testing,nothing,work_unchanged,\"\",false,0,\"\"\n  ALPHA-1088,implementing,nothing,root_checks_only,\"\",false,0,\"\"\n  ALPHA-1089,planning,nothing,already_taken,\"\",false,0,\"\"\n  ALPHA-1090,admitted,nothing,not_started,\"\",false,0,\"\"\n  ALPHA-1091,held,nothing,stopped,\"\",false,0,\"\"\n  ALPHA-1092,done,nothing,done,\"\",false,0,\"\"\n  ALPHA-1093,implementing,nothing,out_of_workflow,\"\",false,0,\"\"\n  ALPHA-1094,merging,nothing,merged,\"\",false,0,\"\"\n  ALPHA-1095,implementing,now,\"\",implementer,true,0,\"\"\n  ALPHA-1096,testing,at_next_start,\"\",tester,true,1,\"\"\nowed[7]{issue,item}:\n  ALPHA-1081,2\n  ALPHA-1082,2\n  ALPHA-1083,2\n  ALPHA-1084,2\n  ALPHA-1085,2\n  ALPHA-1086,2\n  ALPHA-1096,2\n<heading field=\"sections[1].heading\">\nzquyawim aedhn\n</heading>\n<after_heading field=\"sections[2].after_heading\">\nzquyawim aedhn\n</after_heading>\n<heading-1 field=\"sections[3].heading\">\nehuggy ipd \n</heading-1>\n<heading-2 field=\"sections[7].heading\">\nzquyawim aedhn\n</heading-2>\n<after_heading-1 field=\"sections[8].after_heading\">\nzquyawim aedhn\n</after_heading-1>\n<heading-3 field=\"sections[9].heading\">\nehuggy ipd \n</heading-3>\n<id field=\"blocks[0].id\">\nr-fmvtos\n</id>\n<id-1 field=\"blocks[1].id\">\nnote-ypr z\n</id-1>\n<id-2 field=\"blocks[2].id\">\nnote-ypr z-x\n</id-2>\n<other_type field=\"blocks[2].other_type\">\nbuewvnuz\n</other_type>\n<id-3 field=\"blocks[3].id\">\nr-fmvtos\n</id-3>\n<id-4 field=\"blocks[4].id\">\nnote-ypr z\n</id-4>\n<id-5 field=\"blocks[5].id\">\nnote-ypr z-x\n</id-5>\n<other_type-1 field=\"blocks[5].other_type\">\nbuewvnuz\n</other_type-1>",
       "spans": [
         {
           "part": "block",
           "name": "heading",
-          "start": 2180,
-          "end": 2243
+          "start": 2175,
+          "end": 2238
         },
         {
           "part": "block",
           "name": "after_heading",
-          "start": 2244,
-          "end": 2325
+          "start": 2239,
+          "end": 2320
         },
         {
           "part": "block",
           "name": "heading-1",
-          "start": 2326,
-          "end": 2390
+          "start": 2321,
+          "end": 2385
         },
         {
           "part": "block",
           "name": "heading-2",
-          "start": 2391,
-          "end": 2458
+          "start": 2386,
+          "end": 2453
         },
         {
           "part": "block",
           "name": "after_heading-1",
-          "start": 2459,
-          "end": 2544
+          "start": 2454,
+          "end": 2539
         },
         {
           "part": "block",
           "name": "heading-3",
-          "start": 2545,
-          "end": 2609
+          "start": 2540,
+          "end": 2604
         },
         {
           "part": "block",
           "name": "id",
-          "start": 2610,
-          "end": 2650
+          "start": 2605,
+          "end": 2645
         },
         {
           "part": "block",
           "name": "id-1",
-          "start": 2651,
-          "end": 2697
+          "start": 2646,
+          "end": 2692
         },
         {
           "part": "block",
           "name": "id-2",
-          "start": 2698,
-          "end": 2746
+          "start": 2693,
+          "end": 2741
         },
         {
           "part": "block",
           "name": "other_type",
-          "start": 2747,
-          "end": 2811
+          "start": 2742,
+          "end": 2806
         },
         {
           "part": "block",
           "name": "id-3",
-          "start": 2812,
-          "end": 2856
+          "start": 2807,
+          "end": 2851
         },
         {
           "part": "block",
           "name": "id-4",
-          "start": 2857,
-          "end": 2903
+          "start": 2852,
+          "end": 2898
         },
         {
           "part": "block",
           "name": "id-5",
-          "start": 2904,
-          "end": 2952
+          "start": 2899,
+          "end": 2947
         },
         {
           "part": "block",
           "name": "other_type-1",
-          "start": 2953,
-          "end": 3021
+          "start": 2948,
+          "end": 3016
         }
       ]
     },
@@ -2368,91 +2368,91 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2070",
-      "text": "kind: design-news\nissue: BRAVO-2070\ntree: BRAVO-2070\naudience: root_architect\nitems[3]{step,document,artifact,version,taken,yours,changes}:\n  spec,\"dispatch://BRAVO-2070/spec\",artifact-96a316f3-beb9-edec-809a-08f34cc99ece,7,5,true,listed\n  criteria,\"dispatch://BRAVO-2070/artifact/verification-md\",artifact-62e3cf96-faa7-5cd7-ccc5-c44d4a7c58d7,7,6,true,decision_blocks_only\n  spec,\"dispatch://BRAVO-2070/spec\",artifact-96a316f3-beb9-edec-809a-08f34cc99ece,7,6,false,listed\nsections[12]{item,unit,nth,change,after_nth}:\n  0,before_first_section,0,moved,0\n  0,section,1,changed,0\n  0,after_section,0,added,1\n  0,section,2,removed,0\n  0,section,1,changed,0\n  0,outside_sections,0,changed,0\n  2,before_first_section,0,moved,0\n  2,section,1,changed,0\n  2,after_section,0,added,1\n  2,section,2,removed,0\n  2,section,1,changed,0\n  2,outside_sections,0,changed,0\nblocks[6]{item,type,change}:\n  0,requirement,changed\n  0,callout,added\n  0,other,removed\n  2,requirement,changed\n  2,callout,added\n  2,other,removed\nmembers[17]{issue,phase,told,why,holder,opening,unnamed,architect_of}:\n  BRAVO-2070,awaiting_person,nothing,waits_on_person,\"\",false,0,\"\"\n  BRAVO-2081,implementing,now,\"\",implementer,false,0,\"\"\n  BRAVO-2082,testing,when_task_taken,\"\",tester,false,0,\"\"\n  BRAVO-2083,reviewing,at_next_start,\"\",reviewer,false,0,\"\"\n  BRAVO-2084,accepting,by_you,\"\",architect,false,0,\"\"\n  BRAVO-2085,accepting,now,\"\",architect,false,0,BRAVO-2085\n  BRAVO-2086,accepting,when_task_taken,\"\",architect,false,0,BRAVO-2081\n  BRAVO-2087,testing,nothing,work_unchanged,\"\",false,0,\"\"\n  BRAVO-2088,implementing,nothing,root_checks_only,\"\",false,0,\"\"\n  BRAVO-2089,planning,nothing,already_taken,\"\",false,0,\"\"\n  BRAVO-2090,admitted,nothing,not_started,\"\",false,0,\"\"\n  BRAVO-2091,held,nothing,stopped,\"\",false,0,\"\"\n  BRAVO-2092,done,nothing,done,\"\",false,0,\"\"\n  BRAVO-2093,implementing,nothing,out_of_workflow,\"\",false,0,\"\"\n  BRAVO-2094,merging,nothing,merged,\"\",false,0,\"\"\n  BRAVO-2095,implementing,now,\"\",implementer,true,0,\"\"\n  BRAVO-2096,testing,at_next_start,\"\",tester,true,2,\"\"\nowed[7]{issue,item}:\n  BRAVO-2081,2\n  BRAVO-2082,2\n  BRAVO-2083,2\n  BRAVO-2084,2\n  BRAVO-2085,2\n  BRAVO-2086,2\n  BRAVO-2096,2\n<heading field=\"sections[1].heading\">\nupohja xdaikqc\n</heading>\n<after_heading field=\"sections[2].after_heading\">\nupohja xdaikqc\n</after_heading>\n<heading-1 field=\"sections[3].heading\">\njazkb oeyxe\n</heading-1>\n<heading-2 field=\"sections[7].heading\">\nupohja xdaikqc\n</heading-2>\n<after_heading-1 field=\"sections[8].after_heading\">\nupohja xdaikqc\n</after_heading-1>\n<heading-3 field=\"sections[9].heading\">\njazkb oeyxe\n</heading-3>\n<id field=\"blocks[0].id\">\nr-fmncgk\n</id>\n<id-1 field=\"blocks[1].id\">\nnote-vqhlb\n</id-1>\n<id-2 field=\"blocks[2].id\">\nnote-vqhlb-x\n</id-2>\n<other_type field=\"blocks[2].other_type\">\nrpjjzqqp\n</other_type>\n<id-3 field=\"blocks[3].id\">\nr-fmncgk\n</id-3>\n<id-4 field=\"blocks[4].id\">\nnote-vqhlb\n</id-4>\n<id-5 field=\"blocks[5].id\">\nnote-vqhlb-x\n</id-5>\n<other_type-1 field=\"blocks[5].other_type\">\nrpjjzqqp\n</other_type-1>",
+      "text": "kind: design-news\nissue: BRAVO-2070\ntree: BRAVO-2070\naudience: root_architect\nitems[3]{step,document,artifact,version,taken,yours,changes}:\n  spec,\"dispatch://BRAVO-2070/spec\",artifact-96a316f3-beb9-edec-809a-08f34cc99ece,7,5,true,listed\n  criteria,\"dispatch://BRAVO-2070/artifact/verification-md\",artifact-62e3cf96-faa7-5cd7-ccc5-c44d4a7c58d7,7,6,true,ask_blocks_only\n  spec,\"dispatch://BRAVO-2070/spec\",artifact-96a316f3-beb9-edec-809a-08f34cc99ece,7,6,false,listed\nsections[12]{item,unit,nth,change,after_nth}:\n  0,before_first_section,0,moved,0\n  0,section,1,changed,0\n  0,after_section,0,added,1\n  0,section,2,removed,0\n  0,section,1,changed,0\n  0,outside_sections,0,changed,0\n  2,before_first_section,0,moved,0\n  2,section,1,changed,0\n  2,after_section,0,added,1\n  2,section,2,removed,0\n  2,section,1,changed,0\n  2,outside_sections,0,changed,0\nblocks[6]{item,type,change}:\n  0,requirement,changed\n  0,callout,added\n  0,other,removed\n  2,requirement,changed\n  2,callout,added\n  2,other,removed\nmembers[17]{issue,phase,told,why,holder,opening,unnamed,architect_of}:\n  BRAVO-2070,awaiting_person,nothing,waits_on_person,\"\",false,0,\"\"\n  BRAVO-2081,implementing,now,\"\",implementer,false,0,\"\"\n  BRAVO-2082,testing,when_task_taken,\"\",tester,false,0,\"\"\n  BRAVO-2083,reviewing,at_next_start,\"\",reviewer,false,0,\"\"\n  BRAVO-2084,accepting,by_you,\"\",architect,false,0,\"\"\n  BRAVO-2085,accepting,now,\"\",architect,false,0,BRAVO-2085\n  BRAVO-2086,accepting,when_task_taken,\"\",architect,false,0,BRAVO-2081\n  BRAVO-2087,testing,nothing,work_unchanged,\"\",false,0,\"\"\n  BRAVO-2088,implementing,nothing,root_checks_only,\"\",false,0,\"\"\n  BRAVO-2089,planning,nothing,already_taken,\"\",false,0,\"\"\n  BRAVO-2090,admitted,nothing,not_started,\"\",false,0,\"\"\n  BRAVO-2091,held,nothing,stopped,\"\",false,0,\"\"\n  BRAVO-2092,done,nothing,done,\"\",false,0,\"\"\n  BRAVO-2093,implementing,nothing,out_of_workflow,\"\",false,0,\"\"\n  BRAVO-2094,merging,nothing,merged,\"\",false,0,\"\"\n  BRAVO-2095,implementing,now,\"\",implementer,true,0,\"\"\n  BRAVO-2096,testing,at_next_start,\"\",tester,true,2,\"\"\nowed[7]{issue,item}:\n  BRAVO-2081,2\n  BRAVO-2082,2\n  BRAVO-2083,2\n  BRAVO-2084,2\n  BRAVO-2085,2\n  BRAVO-2086,2\n  BRAVO-2096,2\n<heading field=\"sections[1].heading\">\nupohja xdaikqc\n</heading>\n<after_heading field=\"sections[2].after_heading\">\nupohja xdaikqc\n</after_heading>\n<heading-1 field=\"sections[3].heading\">\njazkb oeyxe\n</heading-1>\n<heading-2 field=\"sections[7].heading\">\nupohja xdaikqc\n</heading-2>\n<after_heading-1 field=\"sections[8].after_heading\">\nupohja xdaikqc\n</after_heading-1>\n<heading-3 field=\"sections[9].heading\">\njazkb oeyxe\n</heading-3>\n<id field=\"blocks[0].id\">\nr-fmncgk\n</id>\n<id-1 field=\"blocks[1].id\">\nnote-vqhlb\n</id-1>\n<id-2 field=\"blocks[2].id\">\nnote-vqhlb-x\n</id-2>\n<other_type field=\"blocks[2].other_type\">\nrpjjzqqp\n</other_type>\n<id-3 field=\"blocks[3].id\">\nr-fmncgk\n</id-3>\n<id-4 field=\"blocks[4].id\">\nnote-vqhlb\n</id-4>\n<id-5 field=\"blocks[5].id\">\nnote-vqhlb-x\n</id-5>\n<other_type-1 field=\"blocks[5].other_type\">\nrpjjzqqp\n</other_type-1>",
       "spans": [
         {
           "part": "block",
           "name": "heading",
-          "start": 2180,
-          "end": 2243
+          "start": 2175,
+          "end": 2238
         },
         {
           "part": "block",
           "name": "after_heading",
-          "start": 2244,
-          "end": 2325
+          "start": 2239,
+          "end": 2320
         },
         {
           "part": "block",
           "name": "heading-1",
-          "start": 2326,
-          "end": 2390
+          "start": 2321,
+          "end": 2385
         },
         {
           "part": "block",
           "name": "heading-2",
-          "start": 2391,
-          "end": 2458
+          "start": 2386,
+          "end": 2453
         },
         {
           "part": "block",
           "name": "after_heading-1",
-          "start": 2459,
-          "end": 2544
+          "start": 2454,
+          "end": 2539
         },
         {
           "part": "block",
           "name": "heading-3",
-          "start": 2545,
-          "end": 2609
+          "start": 2540,
+          "end": 2604
         },
         {
           "part": "block",
           "name": "id",
-          "start": 2610,
-          "end": 2650
+          "start": 2605,
+          "end": 2645
         },
         {
           "part": "block",
           "name": "id-1",
-          "start": 2651,
-          "end": 2697
+          "start": 2646,
+          "end": 2692
         },
         {
           "part": "block",
           "name": "id-2",
-          "start": 2698,
-          "end": 2746
+          "start": 2693,
+          "end": 2741
         },
         {
           "part": "block",
           "name": "other_type",
-          "start": 2747,
-          "end": 2811
+          "start": 2742,
+          "end": 2806
         },
         {
           "part": "block",
           "name": "id-3",
-          "start": 2812,
-          "end": 2856
+          "start": 2807,
+          "end": 2851
         },
         {
           "part": "block",
           "name": "id-4",
-          "start": 2857,
-          "end": 2903
+          "start": 2852,
+          "end": 2898
         },
         {
           "part": "block",
           "name": "id-5",
-          "start": 2904,
-          "end": 2952
+          "start": 2899,
+          "end": 2947
         },
         {
           "part": "block",
           "name": "other_type-1",
-          "start": 2953,
-          "end": 3021
+          "start": 2948,
+          "end": 3016
         }
       ]
     },
