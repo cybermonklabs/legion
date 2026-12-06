@@ -13,7 +13,7 @@
 //
 // GET /healthz is the readiness probe. It needs no credential.
 //
-// Postgres alone determines readiness. If it answers within store.healthProbeTimeout, the response
+// Postgres alone determines readiness. If it answers within store.HealthProbeTimeout, the response
 // is 200 and ok is true.
 //
 // The probe uses the dedicated health pool, not the shared pool.
@@ -43,7 +43,7 @@
 // discovery and null if its issuer is not configured.
 //
 // The process checks the database and file store in parallel. Each check has its own deadline:
-// store.healthProbeTimeout or files.HealthTimeout. Both leave time for the three-second
+// store.HealthProbeTimeout or files.HealthTimeout. Both leave time for the three-second
 // Compose health check and auto-deployer probe, and the five-second default for an
 // Application Load Balancer with IP or instance targets.
 //
