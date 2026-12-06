@@ -9,6 +9,8 @@
 //   - mints an answer id, which the answer carries in its X-Broker-Answer-Id header and, in a
 //     JSON refusal body, as answer_id, so a refused caller has a thing to quote;
 //   - counts the answer in broker_answers_total by outcome, code and caller class (NewAnswers);
+//   - times each API and edge request in broker_http_request_duration_seconds by route,
+//     method, status class and caller class;
 //   - and, for a refusal, writes one line at WARN under RefusalMessage naming the answer id, the
 //     status, the code, the method, the route, the caller's class and identity, the secret names
 //     the request named (SecretNames: the first of them, up to 32 KiB of names as the line writes
@@ -162,25 +164,31 @@ const (
 // counter's code label stays a small set.
 var codePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 
-// Metrics is broker_answers_total, which Middleware, serving the API port, EdgeMiddleware, serving
-// the edge, and the airlock's proxy port count their answers on (Count, CountCarried,
-// CountCallerEnded). A nil *Metrics counts nothing.
+// Metrics counts answers on all three broker ports and times requests on the API port and edge.
+// A nil *Metrics records nothing.
 type Metrics struct {
 	// answers is broker_answers_total, by outcome, code, caller_class and port: PortEdge on the
 	// edge's samples, and empty on the API port's and the airlock's, which the scrape writes as
 	// port="" and Prometheus stores as no port label.
 	answers *prometheus.CounterVec
+	// duration is broker_http_request_duration_seconds, by route, method, code and caller_class.
+	duration *prometheus.HistogramVec
 }
 
-// NewAnswers registers broker_answers_total on r and answers it; its HELP names the three ports
-// and the port label the edge's samples alone carry (PortEdge).
+// NewAnswers registers the answer counter and request duration histogram on r.
+// The counter's HELP names the three ports and the port label the edge's samples alone carry.
 func NewAnswers(r prometheus.Registerer) *Metrics {
 	answers := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "broker_answers_total",
 		Help: "Answers of the broker's API port, its edge and its airlock's proxy port, by outcome (served, refused, rate_limited, pending, failed, cancelled), the code the answer named and the caller's class; the edge's answers also carry the label port=edge, which the other two ports' do not.",
 	}, []string{"outcome", "code", "caller_class", "port"})
-	r.MustRegister(answers)
-	return &Metrics{answers: answers}
+	duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "broker_http_request_duration_seconds",
+		Help:    "Time to answer each API and edge request, by mux route, HTTP method, status class and caller class.",
+		Buckets: DurationBuckets(),
+	}, []string{"route", "method", "code", "caller_class"})
+	r.MustRegister(answers, duration)
+	return &Metrics{answers: answers, duration: duration}
 }
 
 // count counts one answer of outcome naming code for a caller of class, at port: PortEdge for the
@@ -190,6 +198,36 @@ func (m *Metrics) count(outcome, code, class, port string) {
 		return
 	}
 	m.answers.WithLabelValues(outcome, code, class, port).Inc()
+}
+
+// DurationBuckets is the broker's request and airlock timing boundaries, in seconds.
+// Each caller gets its own slice, so configuring one histogram cannot change another's.
+func DurationBuckets() []float64 {
+	return []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5, 1, 2, 5, 10, 30}
+}
+
+// MetricMethod keeps standard HTTP methods and groups every caller-chosen extension as other.
+func MetricMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodDelete,
+		http.MethodConnect, http.MethodOptions, http.MethodTrace, http.MethodPatch:
+		return method
+	default:
+		return "other"
+	}
+}
+
+// observe times one answered API or edge request, including the 500 counted for a panic.
+func (m *Metrics) observe(r *http.Request, status int, class string, elapsed time.Duration) {
+	if m == nil {
+		return
+	}
+	route := r.Pattern
+	if route == "" {
+		route = "unmatched"
+	}
+	code := [...]string{"0xx", "1xx", "2xx", "3xx", "4xx", "5xx", "6xx", "7xx", "8xx", "9xx"}[status/100]
+	m.duration.WithLabelValues(route, MetricMethod(r.Method), code, class).Observe(elapsed.Seconds())
 }
 
 // recorderKey carries the request's Recorder on its context.
@@ -210,6 +248,8 @@ type Recorder struct {
 	// arrived is when Middleware first saw the request, on the clock it was given, before the mux
 	// routed it or any route authenticated its caller (Arrived).
 	arrived time.Time
+	// clock reads the end of the request on the same clock as arrived.
+	clock clock.Clock
 
 	// mu guards the notes: a handler may note from a goroutine of its own while the answer is
 	// being written.
@@ -273,7 +313,7 @@ func MiddlewareOn(next http.Handler, answers *Metrics, clk clock.Clock) http.Han
 // with each arrival read on clk.
 func middleware(next http.Handler, answers *Metrics, port string, clk clock.Clock) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rec := &Recorder{ResponseWriter: w, id: NewID(), correlation: CorrelationID(r), arrived: clk.Now(), class: CallerPublic, port: port}
+		rec := &Recorder{ResponseWriter: w, id: NewID(), correlation: CorrelationID(r), arrived: clk.Now(), clock: clk, class: CallerPublic, port: port}
 		// The request the mux is handed, whose Pattern names the route once next has returned.
 		r = r.WithContext(context.WithValue(r.Context(), recorderKey{}, rec))
 		completed := false
@@ -286,6 +326,7 @@ func middleware(next http.Handler, answers *Metrics, port string, clk clock.Cloc
 				class := rec.class
 				rec.mu.Unlock()
 				countAt(answers, http.StatusInternalServerError, "", class, port)
+				answers.observe(r, http.StatusInternalServerError, class, clk.Now().Sub(rec.arrived))
 			}
 		}()
 		next.ServeHTTP(rec, r)
@@ -493,9 +534,9 @@ const refusalLineFields = 32
 // answer_id, status, code, method, route, caller_class, caller, the names
 // (SecretNames.AppendFields), then extras, a port's own fields that come before correlation_id,
 // then correlation_id when the caller sent one, then trailing, a port's own fields that come
-// after it. The API port has none of either, the edge names port=edge as its one extra, and the
-// airlock's proxy port names its host, reason and path as extras, and its issue and slot as
-// trailing.
+// after it. The API port and the edge name elapsed_ms as trailing, and the edge names port=edge
+// as its one extra. The airlock's proxy port names its host, reason and path as extras, and its
+// issue and slot as trailing.
 //
 // Every text field of the line, extras and trailing included, is cut by Clip here (ClipFields),
 // where it enters the line, rather than by each writer: the method, the host and the path are
@@ -655,6 +696,7 @@ func (rec *Recorder) release() {
 // the answer can find its line. An answer whose caller had gone (NoteCallerEnded) writes no line
 // and is counted cancelled.
 func (rec *Recorder) finish(r *http.Request, answers *Metrics) {
+	elapsed := rec.clock.Now().Sub(rec.arrived)
 	if rec.status == 0 {
 		// A handler that wrote nothing answers 200 with no body, which net/http sends once it
 		// returns.
@@ -664,6 +706,7 @@ func (rec *Recorder) finish(r *http.Request, answers *Metrics) {
 	rec.mu.Lock()
 	class, caller, secrets, noted, ended, quiet := rec.class, rec.caller, rec.secrets, rec.code, rec.callerEnded, rec.quiet
 	rec.mu.Unlock()
+	answers.observe(r, rec.status, class, elapsed)
 
 	body := rec.body.Bytes()
 	answerCode := httpCode(rec.status)
@@ -682,7 +725,7 @@ func (rec *Recorder) finish(r *http.Request, answers *Metrics) {
 			if rec.port != "" {
 				extras = []any{"port", rec.port}
 			}
-			slog.Warn(RefusalMessage, line.Fields(extras)...)
+			slog.Warn(RefusalMessage, line.Fields(extras, "elapsed_ms", elapsed.Milliseconds())...)
 		}
 		countAt(answers, rec.status, answerCode, class, rec.port)
 	}

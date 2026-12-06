@@ -355,6 +355,26 @@ func TestArrivedIsWhenTheRequestReachedTheRecorder(t *testing.T) {
 	}
 }
 
+// A refusal's elapsed_ms is measured on the recorder's clock, from arrival through the
+// handler's work, rather than from time.Since on the wall clock.
+func TestEveryRequestLineCarriesItsElapsedTime(t *testing.T) {
+	fake := clocktest.New(time.Unix(1_700_000_000, 0))
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /refused", func(w http.ResponseWriter, _ *http.Request) {
+		fake.Advance(250 * time.Millisecond)
+		writeJSON(w, http.StatusForbidden, `{"code":"REFUSED","error":"not allowed"}`)
+	})
+	r := newRigOn(t, fake, mux)
+	r.serve(httptest.NewRequest(http.MethodGet, "/refused", nil))
+	lines := r.lines(t)
+	if len(lines) != 1 {
+		t.Fatalf("refusal lines = %v, want exactly one", lines)
+	}
+	if got := lines[0]["elapsed_ms"]; got != int64(250) {
+		t.Errorf("refusal elapsed_ms = %v, want 250 on the recorder's clock", got)
+	}
+}
+
 // The line names the pattern of the route the mux matched, read from the request the recorder
 // hands the mux, though a handler outside the recorder handed it a request of its own, and an empty
 // route for the mux's own 404 and 405. A caller's X-Correlation-Id is kept as its printable ASCII,

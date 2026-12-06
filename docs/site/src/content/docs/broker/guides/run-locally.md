@@ -673,6 +673,15 @@ Project `EXAMPLE` then exists, so a second run needs `bun run dispatch:local` st
 
 ## Read the log and the metrics
 
+Read `GET /healthz` to identify the broker that answered:
+
+```sh
+curl -s "$AGENT_SECRETS_URL/healthz" | jq '{status, commit, schema_version}'
+```
+
+Healthy API and edge answers carry `status: "ok"`, the explicitly stamped `commit` (JSON `null` for an unstamped local build), and `schema_version`.
+The schema id is the newest applied migration this binary embeds, read once after boot migration, not a later id another binary recorded.
+
 The broker writes its log to the first shell and to `$DEV_BROKER_DIR/broker.log`, one JSON object
 per line, so `jq` finds a line by any of its fields. Each refusal writes one line,
 `broker: answer refused`, but a `429` and the two answers of a device login's poll, which the
@@ -696,8 +705,11 @@ $ jq -c 'select(.answer_id == "1ec6d8793f9e78c8dab14204e2da8e69")' "$DEV_BROKER_
 `agent-secrets` ends the broker's refusal with the same id, as `(answer <id>)`, for whoever was
 refused to quote ([Refusals and the answer id](/legion/broker/operate/#refusals-and-the-answer-id)).
 
+Current API and edge refusal lines also carry `elapsed_ms`, whole milliseconds on the recorder's clock from arrival until the handler returns.
+The captured refusal above predates that field.
+
 `$DEV_BROKER_METRICS_URL` is the broker's metrics port ([Metrics](/legion/broker/operate/#metrics)).
-This scrape was taken on a stack that had answered only these calls since it started: the
+This excerpt was captured before request timing was added, on a stack that had answered only these calls since it started: the
 listener token's refusal and the `bad name` reread above, the two rereads of `DEMO_BROKEN_APP`,
 the enrolment of the pod session the banner's command makes (its key directory in `$KEYS`), and
 one release of `DEMO_GITHUB_APP` to that session, with the GitHub stand set to `fail-once` first.
@@ -726,6 +738,11 @@ broker_answers_total{outcome="served",code="HTTP_200",caller_class="session"} 4
 broker_answers_total{outcome="served",code="HTTP_201",caller_class="launcher"} 1
 broker_unservable_secrets{secret="example/agent-secrets/demo-broken-app",reason="value-malformed",owner="legion-daemon"} 1
 ```
+
+Current scrapes also contain `broker_http_request_duration_seconds{route,method,code,caller_class}`.
+It times every API and edge answer once, quiet refusals and unmatched routes included; a panic is one `5xx` sample.
+The route is the mux pattern or `unmatched`, the method is standard or `other`, and `code` is the status class.
+Its fourteen bucket boundaries run from 0.005 to 30 seconds ([Metrics](/legion/broker/operate/#metrics)).
 
 The release made two calls to the stand. Its listing of the App's installations took one attempt,
 and its token request two: the first answered `503`, `outcome="upstream"`, and the broker's second

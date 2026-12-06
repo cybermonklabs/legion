@@ -207,6 +207,26 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return s.migrate(ctx, migrationFiles)
 }
 
+// AppliedSchemaVersion reads the newest applied migration id this binary embeds, or zero when
+// none is applied. A later release's recorded id is not this binary's schema identity.
+// The broker reads it once after Migrate and serves that immutable value on both health ports.
+func (s *Store) AppliedSchemaVersion(ctx context.Context) (int64, error) {
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		return 0, fmt.Errorf("migrations refused: %w", err)
+	}
+	versions := make([]int, len(migrations))
+	for i, migration := range migrations {
+		versions[i] = migration.Version
+	}
+	var version int64
+	err = s.Pool.QueryRow(ctx, `select coalesce(max(version), 0)::bigint from broker_schema_migrations where version = any($1)`, versions).Scan(&version)
+	if err != nil {
+		return 0, fmt.Errorf("read applied embedded migration id: %w", err)
+	}
+	return version, nil
+}
+
 // MigrationsDigest is the SHA-256, in hex, of every embedded migration file's path, length and
 // bytes, in path order: the same set Migrate applies digests the same, and any edit to it moves
 // the digest. storetest names the database it migrates once and clones for each test by it, so a

@@ -547,9 +547,13 @@ func signMachineLoginRequest(t *testing.T, key *ecdsa.PrivateKey, audience, logi
 func TestHealthzIsPublic(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
-	status, _ := ts.req(t, http.MethodGet, "/healthz", nil, nil)
+	status, body := ts.req(t, http.MethodGet, "/healthz", nil, nil)
 	if status != http.StatusOK {
 		t.Fatalf("GET /healthz = %d, want 200", status)
+	}
+	health := decode[map[string]any](t, body)
+	if commit, present := health["commit"]; !present || commit != nil || health["status"] != "ok" || health["schema_version"] != float64(0) || len(health) != 3 {
+		t.Errorf("GET /healthz with no build identity = %s, want exactly status=ok, commit=null and schema_version=0", body)
 	}
 }
 

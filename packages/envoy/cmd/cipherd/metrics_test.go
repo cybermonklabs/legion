@@ -146,9 +146,10 @@ func mainMetricSamples(t *testing.T) *prometheus.Registry {
 	return registry
 }
 
-// metricShapes records the family, type and each nonempty label-name set. Empty label values
-// disappear when Prometheus stores a scrape. le belongs to histogram buckets, not to the family.
-func metricShapes(text string) string {
+// metricShapes records the original families' types and each nonempty label-name set. Empty
+// label values disappear when Prometheus stores a scrape. le belongs to histogram buckets,
+// not to the family. New families do not change main's immutable preservation golden.
+func metricShapes(text string, original map[string]bool) string {
 	types := map[string]string{}
 	for line := range strings.Lines(text) {
 		if fields := strings.Fields(line); len(fields) == 4 && fields[0] == "#" && fields[1] == "TYPE" {
@@ -170,6 +171,9 @@ func metricShapes(text string) string {
 					break
 				}
 			}
+		}
+		if !original[family] {
+			continue
 		}
 		var names []string
 		for _, match := range labels.FindAllStringSubmatch(line, -1) {
@@ -201,7 +205,13 @@ func TestTheMetricsPortKeepsEverySeriesNameOfMain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := metricShapes(w.Body.String()); got != string(want) {
+	original := map[string]bool{}
+	for line := range strings.Lines(string(want)) {
+		if fields := strings.Fields(line); len(fields) != 0 {
+			original[fields[0]] = true
+		}
+	}
+	if got := metricShapes(w.Body.String(), original); got != string(want) {
 		t.Errorf("metric families, types and nonempty label-name sets differ from main:\ngot:\n%swant:\n%s", got, want)
 	}
 }

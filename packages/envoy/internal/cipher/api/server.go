@@ -43,6 +43,12 @@ type DeviceLoginFunc func(ctx context.Context, form url.Values, userCode string)
 
 type Deps struct {
 	PublicURL string
+	// BuildCommit is the explicitly stamped main.buildCommit, empty for an unstamped build.
+	// GET /healthz reports it as null when empty, never as a VCS-derived release.
+	BuildCommit string
+	// SchemaVersion is the newest applied embedded migration id, read once after boot migration.
+	// Both the API and the edge serve this immutable value.
+	SchemaVersion int64
 	// APIAccounts is BROKER_API_ACCOUNTS: the account of each listed caller of the routes
 	// accountAuth authenticates — a ServiceAccount subject, or the Google account address a
 	// caller's Google identity token carries in its email claim, each with its kind — answering
@@ -1096,6 +1102,10 @@ type stateResponse = wire.StateResponse
 type healthResponse struct {
 	// "ok".
 	Status string `json:"status"`
+	// The explicitly stamped build commit, or null when this binary was built without a stamp.
+	Commit *string `json:"commit"`
+	// The newest migration id this binary embeds that was applied when it booted.
+	SchemaVersion int64 `json:"schema_version"`
 }
 
 func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
@@ -1125,7 +1135,11 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "ping Postgres", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, healthResponse{Status: "ok"})
+	var commit *string
+	if s.deps.BuildCommit != "" {
+		commit = &s.deps.BuildCommit
+	}
+	writeJSON(w, http.StatusOK, healthResponse{Status: "ok", Commit: commit, SchemaVersion: s.deps.SchemaVersion})
 }
 
 // healthCacheFor is how long the edge's GET /healthz answers from one Postgres ping: the load

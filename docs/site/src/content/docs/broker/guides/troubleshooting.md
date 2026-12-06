@@ -24,6 +24,19 @@ it carries a user name, password, query, fragment or `%` escape, with the failur
 class alone (`connection refused`, `name resolution failed`, `timed out`, and so on). The
 messages below leave that part and the answer id out.
 
+## Identify the broker and its request time
+
+While healthy, both the API port and the edge answer `GET /healthz` with `status: "ok"`, `commit` and `schema_version`.
+Quote the stamped commit when reporting a problem.
+A JSON `null` commit means the binary was built without an explicit stamp, not that a VCS revision was detected.
+The schema id is the newest applied migration the binary embeds, read once after boot migration; a newer database id alone does not identify this binary.
+The edge still shares one Postgres ping per second.
+
+For a refused API or edge request, find `broker: answer refused` by its answer id and read `elapsed_ms`, whole milliseconds from arrival until the handler returned.
+Quiet refusals have no such line but still add one sample to `broker_http_request_duration_seconds`.
+That histogram times all API and edge routes, unmatched requests and panics included, by mux pattern (or `unmatched`), standard method (or `other`), status class and caller class.
+Its buckets are listed under [Metrics](/legion/broker/operate/#metrics).
+
 ## The session has no broker identity
 
 | Message | Cause | Fix |

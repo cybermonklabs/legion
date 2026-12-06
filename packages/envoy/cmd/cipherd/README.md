@@ -52,6 +52,16 @@ The existing metric families keep their names, types, labels, help and histogram
 API and airlock answers carry `port=""`, which Prometheus stores as no port label; edge answers carry `port="edge"`.
 `GET /livez` on that port still reports the NATS auth service's liveness.
 
+Every API and edge request adds one sample to `broker_http_request_duration_seconds{route,method,code,caller_class}`, including quiet refusals, unmatched paths, empty answers and a panic's `5xx`.
+The route is the mux pattern or `unmatched`, the method is standard or `other`, and the code is the HTTP status class.
+Its buckets in seconds are 0.005, 0.01, 0.025, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5, 1, 2, 5, 10 and 30.
+API and edge refusal lines carry `elapsed_ms` from arrival until the handler returns, on the recorder's clock.
+
+Healthy `GET /healthz` answers on both the API and edge carry `status`, `commit` and `schema_version`.
+The commit is the explicit `main.buildCommit` stamp, or JSON `null` when unstamped, never the VCS fallback used for outbound reads.
+The schema version is the newest applied migration id embedded in this binary, computed once after boot migration; later recorded ids it does not embed are excluded.
+The edge keeps its one-second Postgres ping cache.
+
 `envoy-broker` with no argument serves.
 It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".
