@@ -98,9 +98,9 @@ func requirePriorityPageRowsFromTheIndex(t *testing.T, reading forcedPlanReading
 	t.Helper()
 	rows := readingSubplan(t, reading, "CTE priority_page")
 	var (
-		ordered     *analyzedNode
-		read        float64
-		reads, sort []string
+		ordered            *analyzedNode
+		read               float64
+		reads, scans, sort []string
 	)
 	for _, node := range rows.everyNode() {
 		switch {
@@ -110,6 +110,7 @@ func requirePriorityPageRowsFromTheIndex(t *testing.T, reading forcedPlanReading
 			taken := (node.Rows + node.RemovedByFilter) * node.Loops
 			read += taken
 			reads = append(reads, fmt.Sprintf("%s: %.0f rows over %.0f loops, %.0f thrown away by its filter", node.name(), node.Rows*node.Loops, node.Loops, node.RemovedByFilter*node.Loops))
+			scans = append(scans, node.name())
 			if node.NodeType == "Index Scan" && node.IndexName == priorityPageIndex && node.ScanDirection == "Forward" {
 				ordered = &node
 			}
@@ -125,8 +126,8 @@ func requirePriorityPageRowsFromTheIndex(t *testing.T, reading forcedPlanReading
 	if len(sort) > 0 {
 		t.Errorf("the page's rows (%s) sort: %v, where the index answers in the page's order:\n%s", where, sort, reading.plan)
 	}
-	t.Logf("page rows: Index Scan using %s, %.0f rows, %d sorts, %.3f ms [%s] (%s)",
-		priorityPageIndex, read, len(sort), rows.TotalTime*rows.Loops, planChain(rows), where)
+	t.Logf("page rows: %s, %.0f rows, %d sorts, %.3f ms [%s] (%s)",
+		strings.Join(scans, " + "), read, len(sort), rows.TotalTime*rows.Loops, planChain(rows), where)
 }
 
 // requirePriorityPageCountFromTheIndex holds the count of a page of one priority's issues, the
