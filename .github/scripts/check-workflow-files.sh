@@ -128,9 +128,10 @@
 #      refusal names the file, the line of the `${{` and the field's keys.
 #  12. a GitHub token grant or default-token action absent from .github/api-callers.yaml, a
 #      census row naming no step, or an API caller without its recorder route: the action once
-#      after its own-commit checkout with literal job-workflow and matrix inputs; both are
-#      unconditional except the two image build jobs' matching conditions; a Node caller without
-#      its step-local preload; a bare gh outside
+#      after its own-commit checkout (a ref read from env counts where that env holds
+#      github.sha) with literal job-workflow and matrix inputs; both are unconditional except
+#      browser-image's build job's matching conditions; a Node caller without its step-local
+#      preload; a bare gh outside
 #      gh-read's bridge; a credentialed release job without release-push.sh's open/close pair; or
 #      image-candidate's isolated listener without its inline observations.
 #      .github/scripts/api_caller_steps.py reuses rule 6's shell reachability. Each refusal names

@@ -290,6 +290,7 @@ callers:
   - {<<: [*report, *w21], job: envoy-go-claim-model, step: 'uses:./.github/actions/ci-ok-report#1'}
   - &w22 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-envoy-go-race-api.yaml, events: *ci_events, job: envoy-go-race-api-legs, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_go, *w22], job: envoy-go-race-api-legs, step: 'id:setup-go'}
+  - {<<: [*setup_bun, *w22], job: envoy-go-race-api-legs, step: 'uses:./.github/actions/setup-bun#1'}
   - {<<: [*report, *w22], job: envoy-go-race-api-legs, step: 'uses:./.github/actions/ci-ok-report#1'}
   - &w23 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-envoy-go-race-docs.yaml, events: *ci_events, job: envoy-go-race-docs-legs, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_go, *w23], job: envoy-go-race-docs-legs, step: 'id:setup-go'}
@@ -494,6 +495,8 @@ callers:
   - {<<: [*artifact, *w53], job: private-names, step: 'uses:actions/download-artifact#1'}
   - {<<: [*report, *w53], job: private-names, step: 'uses:./.github/actions/ci-ok-report#1'}
   - &w54 {<<: [*checkout, *base], workflow: .github/workflows/e2e.yaml, events: [workflow_dispatch, pull_request, schedule], job: select, step: 'uses:actions/checkout#1'}
+  - {<<: [*checkout, *w54], job: head-worker-image, step: 'uses:actions/checkout#1', events: [workflow_dispatch]}
+  - {<<: [*gh, *w54], job: head-worker-image, step: "name:Build this head's worker image", events: [workflow_dispatch], evidence: "`.github/workflows/e2e.yaml#Build this head's worker image`", additional_evidence: "`.github/scripts/dispatch-worker-image.sh#gh_wait_reset`", research_rows: []}
   - {<<: [*checkout, *w54], job: proof, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_bun, *w54], job: proof, step: 'uses:./.github/actions/setup-bun#1'}
   - {<<: [*mise, *w54], job: proof, step: 'uses:./.github/actions/install-jj#1'}
@@ -607,11 +610,10 @@ callers:
   - {<<: [*checkout, *w64], job: worker_image_release, step: 'uses:actions/checkout#1'}
   - {<<: [*registry, *w64], job: worker_image_release, step: 'uses:docker/login-action#1'}
   - {<<: [*gh, *w64], job: worker_image_release, step: 'name:Name the worker image on the legion release', recorder: release-push, evidence: "`.github/workflows/release.yaml#Name the worker image on the legion release`", research_rows: [49], proof_route: proof_push}
-  - &w66 {<<: [*checkout, *base], workflow: .github/workflows/worker-image.yaml, events: [workflow_dispatch, pull_request, push, merge_group, schedule, pull_request_review], job: build, step: 'uses:actions/checkout#1'}
+  - &w66 {<<: [*checkout, *base], workflow: .github/workflows/worker-image.yaml, events: [workflow_dispatch, push, merge_group], job: build, step: 'uses:actions/checkout#1'}
   - {<<: [*buildx, *w66], job: build, step: 'uses:docker/setup-buildx-action#1'}
   - {<<: [*registry, *w66], job: build, step: 'uses:docker/login-action#1'}
   - {<<: [*docker_build, *w66], job: build, step: 'id:build'}
-  - {<<: [*checkout, *w66], job: build, step: 'uses:actions/checkout#2'}
   - {<<: [*report, *w66], job: build, step: 'uses:./.github/actions/ci-ok-report#1'}
   - {<<: [*checkout, *w66], job: attest, step: 'uses:actions/checkout#1', events: [workflow_dispatch, push]}
   - {<<: [*attest, *w66], job: attest, step: 'uses:actions/attest#1', events: [workflow_dispatch, push]}

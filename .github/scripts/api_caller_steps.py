@@ -48,6 +48,8 @@ WRITE_SCOPES = ('contents', 'id-token', 'attestations', 'actions', 'packages')
 DEPLOY_KEY_REF = re.compile(r"secrets\s*(\.\s*DEPLOY_KEY\b|\[\s*['\"]DEPLOY_KEY['\"]\s*\])", re.IGNORECASE)
 RELEASE_PUSH = '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh"'
 MATRIX = '${{ toJSON(matrix) }}'
+# A checkout ref read from env, which own_checkout resolves through the step's, job's and workflow's env.
+ENV_REF = re.compile(r'\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}')
 CLIENTS = {'gh', 'curl', 'node', 'go', 'mise', 'none'}
 # A named, temporary exception, not a directory-wide exception for proof workflows.
 PROOF_EXCLUSION = {
@@ -56,6 +58,11 @@ PROOF_EXCLUSION = {
     'scripts': ['.github/scripts/api-record-proof*', '.github/actions/api-record-proof-composite/action.yml',
                 'tools/quality/cmd/apirecord-proof/main.go'],
 }
+
+
+def scope(env):
+    """An env block as a mapping; an env written as one expression names no variable here."""
+    return env if isinstance(env, dict) else {}
 
 
 def selectors(steps):
@@ -281,6 +288,7 @@ class ApiCallerCheck:
             keys = list(selectors(steps))
             rows_by_index = {}
             inherited = str(document.get('env', {})) + str(job.get('env', {}))
+            env = {**scope(document.get('env')), **scope(job.get('env'))}
             for index, (step, node, key) in enumerate(zip(steps, steps_node.value, keys)):
                 identity = (str(path), job_id, key)
                 self.seen.add(identity)
@@ -326,7 +334,7 @@ class ApiCallerCheck:
                 continue
             if is_credentialed(path, document, job):
                 self.check_release(path, steps, refuse, first)
-                own = next((s for s in steps if self.own_checkout(s)), {})
+                own = next((s for s in steps if self.own_checkout(s, env)), {})
                 self.check_node_steps(job, steps, active, str((own.get('with') or {}).get('path', '')).strip('/'), refuse)
                 continue
             recorders = [index for index, step in enumerate(steps) if self.is_recorder(step)]
@@ -334,21 +342,21 @@ class ApiCallerCheck:
                 refuse(first, 'the action route needs exactly one api-record step immediately after its own-commit checkout, or the two-build jobs\' exact checkout-recovery sequence.', 'a')
                 continue
             recorder = recorders[0]
-            own = [(i, s) for i, s in enumerate(steps) if self.own_checkout(s)]
+            own = [(i, s) for i, s in enumerate(steps) if self.own_checkout(s, env)]
             expected = self.recorder_after_checkout(path, job_id, steps, own)
             step = steps[recorder]
             checkout = own[0][1] if own else {}
             checkout_path = str((checkout.get('with') or {}).get('path', '')).strip('/')
             action_path = './' + (checkout_path + '/' if checkout_path else '') + '.github/actions/api-record'
-            # Only the two image build jobs copy an existing checkout condition. Other action
+            # Only browser-image's build job copies an existing checkout condition. Other action
             # jobs open even on zero-call legs, so neither checkout nor recorder may be guarded.
-            image = path.name in {'browser-image.yaml', 'worker-image.yaml'} and job_id == 'build'
+            image = path.name == 'browser-image.yaml' and job_id == 'build'
             condition_ok = (step.get('if') == checkout.get('if') if image else 'if' not in step and 'if' not in checkout)
             inputs = step.get('with') or {}
             if (recorder != expected or str(step.get('uses')) != action_path
                     or inputs.get('matrix') != MATRIX or inputs.get('job-workflow') != str(path)
                     or 'continue-on-error' in step or not condition_ok):
-                refuse(recorder, f'use {action_path} immediately after the first own-commit checkout that contains it (after the exact recovery sequence in the two two-build jobs), with matrix: {MATRIX}, literal job-workflow: {path}, no continue-on-error and no if on the checkout or recorder (only the two image build jobs copy their checkout if).', 'a')
+                refuse(recorder, f'use {action_path} immediately after the first own-commit checkout that contains it (after the exact recovery sequence in the two two-build jobs), with matrix: {MATRIX}, literal job-workflow: {path}, no continue-on-error and no if on the checkout or recorder (only browser-image\'s build job copies its checkout if).', 'a')
             self.check_node_steps(job, steps, active, checkout_path, refuse)
             for index, row in active:
                 if index <= recorder:
@@ -409,11 +417,16 @@ class ApiCallerCheck:
         return bool(re.search(r'(?:^|/)\.github/actions/api-record/?$', str(step.get('uses', ''))))
 
     @staticmethod
-    def own_checkout(step):
+    def own_checkout(step, env=None):
         if not str(step.get('uses', '')).lower().startswith('actions/checkout@'):
             return False
         inputs = step.get('with') or {}
-        if inputs.get('ref', '${{ github.sha }}') != '${{ github.sha }}' or inputs.get('repository', '${{ github.repository }}') != '${{ github.repository }}':
+        ref = inputs.get('ref', '${{ github.sha }}')
+        # worker-image.yaml's build checks out ${{ env.BUILT_SHA }}, which its job sets to ${{ github.sha }}.
+        named = ENV_REF.fullmatch(str(ref).strip())
+        if named:
+            ref = {**(env or {}), **scope(step.get('env'))}.get(named.group(1), ref)
+        if ref != '${{ github.sha }}' or inputs.get('repository', '${{ github.repository }}') != '${{ github.repository }}':
             return False
         sparse = str(inputs.get('sparse-checkout', '')).strip()
         if not sparse:

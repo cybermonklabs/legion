@@ -124,7 +124,7 @@ The e2e reachability walk includes only the `hosted` entries in `.github/e2e-scr
 | Checkout recovery | `.github/workflows/ci-job-dispatch-two-builds.yaml#dispatch-two-builds` and `.github/workflows/ci-job-dispatch-two-builds.yaml#dispatch-two-builds-same` | After their unchanged first checkout, cleanup and conditional retry; both checkouts are unobserved runner setup |
 | CI cancel | `.github/workflows/ci.yaml#cancel-started` and `.github/workflows/merge-group-removed.yaml#cancel-removed-group` | The same action, with the cancel grants unchanged under R4 |
 | Container | `.github/workflows/dispatch-browser.yaml#shard` and `.github/workflows/dispatch-browser.yaml#alone` | The same action; the channel's container route, its real-run probe pending; no anchor, null offsets and a null job start |
-| Pull-request head checked out first | `.github/workflows/browser-image.yaml#build` and `.github/workflows/worker-image.yaml#build` | After the own-commit `.github` checkout, with exactly its condition, before `ci-ok-report` |
+| Pull-request head checked out first | `.github/workflows/browser-image.yaml#build` | After the own-commit `.github` checkout, with exactly its condition, before `ci-ok-report` |
 | `pull_request_target` | `.github/workflows/private-names.yaml#private-names` | The recorder from `./trusted/.github/actions/api-record`, never the candidate head's code |
 | No checkout at present, outside release credential rules | `.github/workflows/docs-pages.yaml#deploy`; `.github/workflows/browser-image.yaml#attest` and `.github/workflows/worker-image.yaml#attest` | A sparse own-commit checkout of the recorder, then the action |
 | Credentialed release | Release `publish` and `worker_image_release`; release-envoy-listener `release_publish`, `attest` and `merge_window_attest`; release-envoy-infra `publish` | `release-push.sh api-record-open` after checkout and `api-record-close` last |
@@ -133,12 +133,14 @@ The e2e reachability walk includes only the `hosted` entries in `.github/e2e-scr
 | Not GitHub | Proof SDK offline's fault-proxy curl | No request reaches GitHub and no recorder is needed for that stand-in |
 
 The action route supplies `matrix: ${{ toJSON(matrix) }}` and a literal `job-workflow` equal to the file defining the job.
-It has no `continue-on-error`; checkout and recorder are unconditional except for the two image build jobs, which copy their existing checkout's exact condition.
+It has no `continue-on-error`; checkout and recorder are unconditional except for `.github/workflows/browser-image.yaml#build`, which copies its existing checkout's exact condition.
 A local action whose checkout a condition skipped has no `action.yml` to load, so a recorder step that ran then would fail its job.
 The jobs `.github/workflows/ci-caches.yaml#refill-superseded`, `.github/workflows/ci-caches.yaml#envoy-infra-superseded` and `.github/workflows/ci-caches.yaml#dispatch-builds-superseded` therefore keep their existing sparse checkout but run it unconditionally before the unconditional recorder.
 Each delete/caller step keeps its original condition: a leg with no replacement still makes no delete call, but writes its open and zero-request close.
 The extra checkout is instrumentation/setup overhead, explicitly unobserved before the recorder, not zero traffic.
-The census refuses a guarded checkout or recorder outside the two image exceptions, including a matching pair that would omit zero-call jobs from coverage.
+The census refuses a guarded checkout or recorder outside that image exception, including a matching pair that would omit zero-call jobs from coverage.
+A checkout whose `ref` is `${{ env.<name> }}` counts as the run's own commit only where the step's, job's or workflow's `env` sets that name to `${{ github.sha }}`.
+`.github/workflows/worker-image.yaml#build` checks out `BUILT_SHA`, which its job sets to `github.sha`, so its recorder follows that first checkout unconditionally.
 A YAML alias of a file's anchored recorder step is allowed.
 A Node action that makes API calls gets the preload in that step's own `NODE_OPTIONS`, preserving its other options.
 The attest composite replaces `NODE_OPTIONS`, so its pinned `actions/attest` child replaces it and keeps `--max-http-header-size=32768` beside the preload.
@@ -152,7 +154,7 @@ This proof uses neither `GH_DEBUG` nor an extra upload.
 
 Each workflow defines the recorder's action and inputs once, with `github-token: ${{ github.token }}`.
 Jobs that share the whole step use `*api-record`; matrix expressions are evaluated for the job using the alias.
-The image build jobs anchor their `uses` and `with` values instead, so attest jobs can reuse them without inheriting the builds' checkout conditions.
+The image workflows anchor their build's `uses` and `with` values instead, so attest jobs reuse them without a build step's checkout condition.
 The CI cancel job reuses the action and inputs the same way to add its own trace environment without changing other jobs.
 These forms use YAML aliases, not merge keys, which GitHub Actions does not support.
 Those attest jobs check out `.github/actions/api-record/` alone, with sparse cone mode disabled.
@@ -444,6 +446,8 @@ The additional login grants are release-envoy-listener's `merge_window_push`, `i
 The worker image release reads its token from job-level env, and its release-section call needs a row even though that step repeats no token expression.
 The offline SDK probe sends no GitHub request, and both anonymous compare scripts remain caller rows.
 The expanded census also includes each no-call checkout, setup-node, setup-bun, setup-go, buildx, path-context Docker build and tokenless artifact download with its pinned-source evidence.
+Main's `1b5ea0a0` moved `.github/workflows/worker-image.yaml#build` from pull requests to merge groups, and its rows' events follow.
+It also added `.github/workflows/e2e.yaml#head-worker-image`, whose dispatch caller postdates the research and so names no research row.
 
 ## Adding or changing a caller
 

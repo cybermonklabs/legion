@@ -1459,6 +1459,8 @@ api_action_fixture() {
     guarded) condition=$guard; recorder_condition=$guard ;;
     unguarded) condition=$guard ;;
     mismatched) condition=$guard; recorder_condition='if: always()' ;;
+    env-sha) container=$'env:\n      BUILT_SHA: ${{ github.sha }}'; ref='ref: ${{ env.BUILT_SHA }}' ;;
+    env-head) container=$'env:\n      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}'; ref='ref: ${{ env.BUILT_SHA }}' ;;
     raw-gh) caller='run: gh api repos/example/repository' ;;
     version) caller='run: gh --version' ;;
     wrapper) caller=$'run: |\n          "$RUNNER_TEMP/api-record/bin/gh" api repos/example/repository' ;;
@@ -1511,14 +1513,28 @@ for route in gh node curl go mise wrapper wait-reset version trusted container-n
   check "the $route route passes" "$(is "$status" 0)"
 done
 
-# Only the two image build jobs retain a checkout condition and copy it exactly.
-echo "case: the two image build jobs may copy their checkout's exact condition"
-for file in browser-image.yaml worker-image.yaml; do
-  root=$(fixture "api-guard-$file")
-  api_action_fixture "$root" image gh "$file"
-  run_check "$root"
-  check "the image recorder with its checkout's condition passes in $file" "$(is "$status" 0)"
-done
+# Only browser-image's build job retains a checkout condition and copies it exactly.
+echo "case: browser-image's build job may copy its checkout's exact condition"
+root=$(fixture "api-guard-browser-image.yaml")
+api_action_fixture "$root" image gh browser-image.yaml
+run_check "$root"
+check "the image recorder with its checkout's condition passes in browser-image.yaml" "$(is "$status" 0)"
+
+echo "case: worker-image's build job checks out its own commit first, so a condition there is refused"
+root=$(fixture "api-guard-worker-image.yaml")
+api_action_fixture "$root" image gh worker-image.yaml
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names file, job, step, line and clause a" \
+  "$(contains "$out" "^::error file=.github/workflows/worker-image.yaml,line=[0-9]*::.github/workflows/worker-image.yaml${colon}[0-9]*: job build, step [0-9].*API census (a):")"
+
+# A checkout of a ref read from env is the run's own commit where that env holds github.sha, as
+# worker-image.yaml's build checks out env.BUILT_SHA; env-head, below, is refused.
+echo "case: a checkout of env.BUILT_SHA set to github.sha is the own-commit checkout"
+root=$(fixture "api-env-sha")
+api_action_fixture "$root" env-sha
+run_check "$root"
+check "the recorder after it passes" "$(is "$status" 0)"
 
 api_checkout_recovery_fixture() {
   local root=$1 job=$2 variant=$3 file=${4:-ci-job-dispatch-two-builds.yaml}
@@ -1619,7 +1635,7 @@ for fault in early late missing-cleanup cleanup-command cleanup-api cleanup-cond
   check "names the recorder placement clause" "$(contains "$out" 'API census (a):')"
 done
 
-for fault in missing duplicate misplaced wrong-matrix wrong-workflow conditional guarded unguarded mismatched continue wrong-ref sparse-missing; do
+for fault in missing duplicate misplaced wrong-matrix wrong-workflow conditional guarded unguarded mismatched continue wrong-ref env-head sparse-missing; do
   echo "case: API action route refuses $fault (a)"
   root=$(fixture "api-a-$fault")
   api_action_fixture "$root" "$fault"
