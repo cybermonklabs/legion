@@ -163,7 +163,7 @@ func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, tre
 		return nil, err
 	}
 	for index, tree := range typedTrees {
-		registerBlockTree(trees, &requirements[index].TextTree, tree.markdown, tree.source)
+		registerBlockTree(trees, pmdoc.DisplayLatest, &requirements[index].TextTree, tree.markdown, tree.source)
 	}
 	return requirements, nil
 }
@@ -274,6 +274,15 @@ func (s *server) typedBlockMarkdown(ctx context.Context, artifactID, blockType s
 	}
 	markdown, err := s.deps.Docs.Text(ctx, artifactID)
 	return markdown, nil, err
+}
+
+// sliceMarkdown is markdown[from:to] held to the string's own bounds: a block range the document
+// read gives lies inside it, and a range that does not answers "" rather than panicking.
+func sliceMarkdown(markdown string, from, to int) string {
+	if from < 0 || to > len(markdown) || from > to {
+		return ""
+	}
+	return markdown[from:to]
 }
 
 // servingCounts is how many `check` and `plan_task` blocks serve one requirement.

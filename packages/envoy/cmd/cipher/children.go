@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipher/children.go
-//
-// The one tracker of every child process the secret forms start: gcloud today, and any tool a
-// store runs. Each store reaches it as the secretstore.RunChild its writer is opened with.
 package main
 
 import (
@@ -16,21 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/procgroup"
 )
 
-// childWaitDelay is how long runChild waits for a killed child's output to close before it gives
-// the call up, where the caller set no WaitDelay of its own: a second.
 const childWaitDelay = time.Second
 
-// runningChildren holds the pid of each child runChild has started and not yet waited for.
 var runningChildren = struct {
 	sync.Mutex
 	pids map[int]bool
 }{pids: map[int]bool{}}
 
-// formWatchesSignals counts the form watches of createSignals running now (watchCreateSignals),
-// each of which ends the form by a signal through exitBySignal itself.
 var formWatchesSignals atomic.Int32
 
-// childStarted and childWaited name the two moments of runChild at which onChildStep runs.
 const (
 	childStarted = "started" // the child has started; its pid is not recorded yet
 	childWaited  = "waited"  // the child has been waited for; what it left is not killed yet

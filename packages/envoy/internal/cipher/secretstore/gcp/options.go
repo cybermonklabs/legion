@@ -7,6 +7,8 @@ import (
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"golang.org/x/oauth2/google"
 	"google.golang.org/grpc"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // Options are the collaborators the GCP writer reaches Google through, a secretstore.StoreOptions
@@ -28,6 +30,9 @@ type Options struct {
 	// GcloudSettingsDeadline bounds the read of gcloud's auth settings (readGcloudSettings); unset,
 	// DefaultGcloudSettingsDeadline.
 	GcloudSettingsDeadline time.Duration
+	// Clock is the clock the gcloud settings read's bound (GcloudSettingsDeadline) runs on; unset,
+	// clock.Real().
+	Clock clock.Clock
 }
 
 // StoreID is the GCP store's ID, Backend.ID.
@@ -56,6 +61,9 @@ func (o Options) WithDefaults() Options {
 	}
 	if o.GcloudSettingsDeadline <= 0 {
 		o.GcloudSettingsDeadline = DefaultGcloudSettingsDeadline
+	}
+	if o.Clock == nil {
+		o.Clock = clock.Real()
 	}
 	return o
 }

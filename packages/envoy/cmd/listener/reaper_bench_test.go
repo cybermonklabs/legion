@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,16 +22,20 @@ import (
 
 // BenchmarkReap times one interest reaper pass over n live sessions, each with an interest and a
 // session entry, with the liveness check the listener's reaper passes (main.go's StartReaper call).
-// Every session is live, so a pass deletes nothing and each op is the same pass.
+// One case also has 20,000 stopped rows with ten topics each. The live sessions and the stopped
+// rows still within their retention are kept, so a pass changes nothing and each op is the same pass.
 func BenchmarkReap(b *testing.B) {
 	for _, n := range []int{400, 1000, 3000} {
 		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
-			benchmarkReap(b, n)
+			benchmarkReap(b, n, 0)
 		})
 	}
+	b.Run("n=3000/stopped=20000", func(b *testing.B) { benchmarkReap(b, 3000, 20000) })
 }
 
-func benchmarkReap(b *testing.B, n int) {
+// benchmarkReap seeds n live sessions and stopped rows past the grace allowance but within their
+// retention. It checks the copy has all rows before timing the pass and requires an empty sweep.
+func benchmarkReap(b *testing.B, n, stopped int) {
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(b)}, bus.WithReplicas(1))
 	if err != nil {
 		b.Fatalf("connect bus: %v", err)
@@ -57,6 +63,17 @@ func benchmarkReap(b *testing.B, n int) {
 		b.Fatalf("session cache not ready: %v", err)
 	}
 
+	kv := rawInterestBucket(b, client)
+	topics := make([]string, 10)
+	for i := range topics {
+		topics[i] = fmt.Sprintf("notifications.team.bench-%d", i)
+	}
+	encodedTopics, err := json.Marshal(topics)
+	if err != nil {
+		b.Fatal(err)
+	}
+	stoppedAt := time.Now().Add(-time.Hour).UnixMilli()
+
 	// Register the sessions from a few goroutines, so setup does not wait out 2n round trips one
 	// after another. A worker that fails keeps draining ids, so the feed below never blocks.
 	const workers = 16
@@ -68,6 +85,13 @@ func benchmarkReap(b *testing.B, n int) {
 			var failed error
 			for id := range ids {
 				if failed != nil {
+					continue
+				}
+				if strings.HasPrefix(id, "ses_bench_stopped_") {
+					raw := fmt.Appendf(nil, `{"session_id":%q,"stopped":true,"topics":%s,"updated_at":%d}`, id, encodedTopics, stoppedAt)
+					if _, err := kv.Put(id, raw); err != nil {
+						failed = fmt.Errorf("store stopped interest %s: %w", id, err)
+					}
 					continue
 				}
 				if _, err := registry.Upsert(store.Interest{
@@ -92,6 +116,9 @@ func benchmarkReap(b *testing.B, n int) {
 	for i := range n {
 		ids <- fmt.Sprintf("ses_reap_bench_%05d", i)
 	}
+	for i := range stopped {
+		ids <- fmt.Sprintf("ses_bench_stopped_%05d", i)
+	}
 	close(ids)
 	registering.Wait()
 	close(errs)
@@ -103,16 +130,31 @@ func benchmarkReap(b *testing.B, n int) {
 	if got := sessions.CacheSize(); got != n {
 		b.Fatalf("session cache holds %d sessions, want %d", got, n)
 	}
+	// Complete a scan so the benchmark does not measure a pass over only a fraction of the rows.
+	if stopped != 0 {
+		observer, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet))
+		if err != nil {
+			b.Fatalf("open a registry over the seeded rows: %v", err)
+		}
+		b.Cleanup(observer.StopWatch)
+		if err := observer.WaitForCacheReady(ctx); err != nil {
+			b.Fatalf("seeded interest cache not ready: %v", err)
+		}
+		registry = observer
+	}
+	if rows, err := registry.List(); err != nil || len(rows) != n+stopped {
+		b.Fatalf("interest cache holds %d rows (%v), want %d", len(rows), err, n+stopped)
+	}
 
 	isAlive := func(id string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, id) }
 	b.ReportAllocs()
 	for b.Loop() {
-		reaped, err := registry.Reap(isAlive, 10*time.Minute)
+		sweep, err := registry.Reap(isAlive, 10*time.Minute)
 		if err != nil {
 			b.Fatalf("Reap: %v", err)
 		}
-		if reaped != 0 {
-			b.Fatalf("Reap removed %d interests of live sessions", reaped)
+		if sweep != (store.InterestSweep{}) {
+			b.Fatalf("Reap changed interests: %+v", sweep)
 		}
 	}
 }

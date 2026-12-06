@@ -338,8 +338,8 @@ type (
 	}
 	askMarkV2Input struct {
 		// SnoozedUntil is an RFC3339 time, or null to un-snooze; it stays raw so the two can be
-		// told from a body that leaves it out.
-		SnoozedUntil json.RawMessage `json:"snoozed_until"`
+		// told from a body that leaves it out, which planAskMark refuses.
+		SnoozedUntil json.RawMessage `json:"snoozed_until" required:"true"`
 	}
 )
 

@@ -14,6 +14,7 @@ import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
+import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
@@ -39,7 +40,7 @@ import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, issueStatusWord, STATE_LINES } from "./page-words";
-import { nearestScroll, scrollingAncestor } from "./scroll-box";
+import { scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
 import { useIssueSubscribers } from "./useIssueSubscribers";
 
@@ -390,7 +391,9 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   // once for each following.
   const fold = useHandoffFold(issue.key, handoff);
   useKeymap("issue", [
+    // Each chord opens its address and reaches its section in Details, as the view chords do.
     {
+      effect: "moves the reader",
       id: "tab-activity",
       keys: "t v",
       label: CONTROL_LABELS.open_history,
@@ -402,6 +405,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       },
     },
     {
+      effect: "moves the reader",
       id: "tab-collaborators",
       keys: "t o",
       label: CONTROL_LABELS.open_collaborators,
@@ -517,7 +521,7 @@ function onceInDetails(
 function reachInDetails(selector: string): void {
   onceInDetails(selector, (found) => {
     found.focus({ preventScroll: true });
-    found.scrollIntoView({ block: "nearest" });
+    placeInView(found, { block: "nearest" });
   });
 }
 
@@ -666,9 +670,9 @@ function holdLandedPlace(target: string, frames: number): () => void {
     // The hold moves Details' box alone, never the page under it, and marks each move its own.
     const own = ownScrollMark();
     const scrollOwn = (by: number) => {
-      const before = scroller.scrollTop;
-      scroller.scrollTop += by;
-      own.move(before, scroller.scrollTop);
+      const before = whereTheReaderIs(scroller);
+      moveTheBox(scroller, by);
+      own.move(before, whereTheReaderIs(scroller));
     };
     // Where the focused control holds a heading that landed before `findFocus` ran - the
     // history's, which `t v` focuses - that heading is brought back to the top of Details' box

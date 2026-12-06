@@ -198,16 +198,16 @@ func TestACreateStepWhoseStreamReadDrawsNoAnswerGoesOn(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = setupJS.DeleteKeyValue(bucket) })
 
-	relay := startUnansweredRelayOn(t, url, openSubject(bucket))
+	relay := testnats.StartUnansweredRelayOn(t, url, openSubject(bucket))
 	start := time.Unix(0, 0)
 	fake := clocktest.New(start)
 	client := relayedClient(t, relay, WithClock(fake))
-	relay.passThenDrop(0, 1)
+	relay.PassThenDrop(0, 1)
 	opened := runCall(func() (KeyValue, error) {
 		js := &missingOnceJetStream{JetStreamContext: client.JS()}
 		return EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, History: 1})
 	})
-	relay.awaitSent(t, 1, "the create step's stream read, which the relay drops")
+	awaitSent(t, relay, 1, "the create step's stream read, which the relay drops")
 	deadline := moveToEarliest(t, fake, "the relay dropped the create step's stream read, but the start's clock has no pending deadline")
 
 	handle, err := opened.await(t, "the start to go on after the create step's stream read drew no answer")
@@ -217,7 +217,7 @@ func TestACreateStepWhoseStreamReadDrawsNoAnswerGoesOn(t *testing.T) {
 	if want := start.Add(RequestTimeout); !deadline.Equal(want) {
 		t.Fatalf("earliest deadline on the start's clock = %v, want the stream read's %v", deadline, want)
 	}
-	if reads := relay.sent(); reads <= 1 {
+	if reads := relay.Sent(); reads <= 1 {
 		t.Fatalf("stream reads sent = %d, want the dropped read and at least one more", reads)
 	}
 	if _, err := handle.ReadStreamState(testwait.Context(t)); err != nil {

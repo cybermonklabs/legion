@@ -230,9 +230,10 @@ export const ExternalLinkSchema = z
 
 export type ExternalLink = z.output<typeof ExternalLinkSchema>;
 
-/** A design-gate step a Legion deployment gates, as Dispatch stores it: `decisions` names the
- *  root issue's decisions document, `criteria` its Verification document, `spec` its primary
- *  document. */
+/** A design-gate step a Legion deployment gates, as Dispatch stores it: `criteria` names the root
+ *  issue's Verification document, `spec` its primary document. `decisions`, the step that named
+ *  its decisions document, is still read from a Dispatch of the release before; this build
+ *  writes it nowhere. */
 export type GatedStep = (typeof GATED_STEPS)[number];
 
 /** `project.created` and `project.updated` carry the project row itself. */
@@ -244,7 +245,8 @@ export const ProjectSchema = z
     /** The design-gate steps the Legion deployment that serves this project gates, in the order
      *  it gates them, as its daemon last published them. The empty list is a deployment that
      *  gates nothing and one that has not published yet alike: neither holds a step waiting for
-     *  a person. */
+     *  a person. A Dispatch of the release before may still answer `decisions`. */
+    // kept for one release: contract-read-side
     gated_steps: z.array(z.enum(GATED_STEPS)).optional(),
     /** The project's default repository, `owner/name`: an issue that names no repository, and
      *  whose parent chain names none, resolves to it.
@@ -256,24 +258,21 @@ export const ProjectSchema = z
      *  that proves the architect's session, and a role-holder publication only on one that proves
      *  `legion-daemon:<project>`. Off by default. Dispatch always answers it. */
     proven_sessions: z.boolean(),
+    /** The project's delivery-rank setting. Older events and servers omit it. */
+    rank_order: z.enum(["priority_first", "board_rank_alone"]).optional(),
     created_at: z.string(),
   })
   .readonly();
 
-/** A row of `GET /api/v1/settings/repo-projects`, the one route that still reads the repository
- *  mapping. Nothing writes the rows now: they stay as the migration of `Project.default_repo`
- *  left them, for the Legion daemons that read the route at boot, and the next release removes
- *  the route. The retained event `settings.repo_project.updated` carries one as `mapping`. */
+/** The `mapping` of a stored `settings.repo_project.updated` event. No current build writes
+ *  these events. Dispatch keeps events from earlier builds as history. */
 export const RepoProjectSchema = z
   .strictObject({
     repo: z.string(),
     project: z.string(),
     default: z.boolean(),
-    /** The full `owner/name` this repository is called today, null for one that was never
-     *  renamed. Dispatch reads each pair once at boot: it writes the new name in place of the old
-     *  one in every stored repository field, and compares a repository under the new name.
-     *  Optional here because a client written before the field existed builds this shape
-     *  without it; Dispatch always answers it. */
+    /** The full `owner/name` recorded as the repository's new name, or null if it was never
+     *  renamed. The schema accepts a stored mapping without this field for compatibility. */
     renamed_to: z.string().nullable().optional(),
     created_by: ActorSchema,
     created_at: z.string(),

@@ -220,8 +220,8 @@ afterEach(async () => {
 
 /**
  * The store and the session directory of each gate a row binds (`bind`), removed after the row by
- * the maker's afterEach: kept to the file's end, a whole run's of them, over a thousand, would be
- * the work of the suite's one afterAll, which runs under Bun's 5 s hook limit.
+ * the maker's afterEach: kept to the file's end, a whole run's of them, over a thousand, would all
+ * wait for the suite's one afterAll.
  */
 const bindDirectory = temporaryDirectories("gate-bind", { root: SUITE_TMP });
 
@@ -3017,6 +3017,25 @@ console.log(JSON.stringify(args, null, 2));
     expect(g.calls[4].user).toContain('"summary": "A live sync replaces the nightly export."');
     // What can hang here is the five dry runs, real `dispatch` subprocesses the gate spawns
     // through bash, or the model calls the harness answers.
+  });
+  // An answer records a person's answer to an ask in their name, so the gate reviews it: its
+  // options and its text are what the person would have written.
+  test("dispatch answer is reviewed under dispatch_answer, on its options and its text", async () => {
+    enterRow();
+    const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+    await g.bash(
+      "a",
+      "dispatch answer --ask 01234567-0000-4000-8000-000000000001 --option Hold --text 'Hold until Monday.' --edited-at null"
+    );
+    expect(g.entries.map((e) => [e.toolCallId, e.tool, e.outcome])).toEqual([
+      ["a", "dispatch_answer", "verdict"],
+    ]);
+    expect(g.calls).toHaveLength(1);
+    expect(g.calls[0].user).toContain(toolLine("dispatch answer"));
+    expect(g.calls[0].user).toContain('"text": "Hold until Monday."');
+    expect(g.calls[0].user).toContain('"edited_at": "null"');
+    // What can hang here is the dry run, a real `dispatch` subprocess the gate spawns through
+    // bash, or the model call the harness answers.
   });
   // A correction writes or takes down the text a reviewed `comment` or `message` posted, so the
   // gate reviews it too: without this, an agent could post a reviewed comment and rewrite it
@@ -7012,7 +7031,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     DISPATCH_URL: "http://127.0.0.1:9",
     // The gate's dry run starts the real `dispatch` as a child `bun`, which keeps its transpiler
     // cache, about 156 files, in HOME: with the cache off, the afterAll that removes this folder
-    // under Bun's 5 s hook limit removes only what the rows wrote.
+    // removes only what the rows wrote.
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     DISPATCH_TOKEN,
   };
@@ -7110,8 +7129,9 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   // it: under bash, in the call's directory, with the environment the gate was given. The fake
   // Dispatch keeps every request it takes, the dry run's and the call's alike, each a process of
   // its own, so no `fetch` another test file installs in this process reaches them. It answers
-  // behind Dispatch's keyed layer (`keyedLayer`), which names each keyed write's key back, since the
-  // CLI reads a write's 2xx that names no key back as no answer of Dispatch's.
+  // behind Dispatch's keyed layer (`keyedLayer`), which names each keyed write's key back, as
+  // Dispatch's does, since the CLI reads a write's 2xx that names no key back as no answer of
+  // Dispatch's.
   test("the gate's read of an inline upload asks Dispatch nothing, and the call it lets run makes the round trip", async () => {
     enterRow();
     const requests: Array<{ method: string; path: string; body?: unknown }> = [];
@@ -7321,8 +7341,8 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   });
 
   // The gate's dry run starts the real `dispatch` as a child `bun` whose HOME is this folder,
-  // where Bun keeps its transpiler cache, and an afterAll hook removes the folder under Bun's 5 s
-  // hook limit, which no row's own limit covers: what the child leaves there is all it reads.
+  // where Bun keeps its transpiler cache, and the fixture's afterAll removes the folder: what the
+  // child leaves there is all that removal reads.
   test("the dry run's child leaves no Bun cache in the folder, which is its HOME", async () => {
     enterRow();
     fs.writeFileSync(path.join(work, "brief.md"), BRIEF);
@@ -9360,8 +9380,7 @@ test("no gated call of an earlier test made a snapshot directory", () => {
   expect(snapshotDirs()).toEqual([]);
 });
 // Runs last: each gate a row binds has a store and a session directory of the row's own, which go
-// with the row, so the suite's TMPDIR holds none of them for its afterAll hook to remove under
-// Bun's 5 s hook limit.
+// with the row, so the suite's TMPDIR holds none of them for its afterAll hook to remove.
 test("no bound gate of an earlier test left its store or session directory", () => {
   enterRow();
   const left = fs

@@ -21,7 +21,7 @@ const deliveryFlagsSourceNone deliveryFlagsSource = "none"
 
 // deliveryMeasuresResponse is GET /api/v1/delivery/measures and GET /api/v2/delivery/measures,
 // one row served in both versions (OfINFRA979), and the timeline's `measures`: the measures
-// for the window over the pull requests the timeline's search and facets select, Sami's targets,
+// for the window over the pull requests the timeline's search and facets select, the targets,
 // whether each is met, the open P0 issues with no owner, and the timeline's freshness. Mirrors
 // packages/contracts/src/dispatch-api.ts's DeliveryMeasuresResponse exactly. It lives here rather
 // than beside the timeline's views in delivery/model.go because the measures package imports
@@ -64,8 +64,8 @@ func (s *server) getDeliveryMeasures(w http.ResponseWriter, r *http.Request) {
 }
 
 // measuresPRs is the derived pull requests that pass the search and facets, as the measures
-// package reads them. A partial row's lead-time fields are not yet knowable, so it is skipped
-// rather than read as zero.
+// package reads them, each lead-timed as its view says (DeliveryPRView.LeadTimed). A partial row's
+// lead-time fields are not yet knowable, so it is skipped rather than read as zero.
 func (d deliveryDerived) measuresPRs() []measures.PR {
 	prs := make([]measures.PR, 0, len(d.rows))
 	for _, row := range d.rows {
@@ -75,7 +75,7 @@ func (d deliveryDerived) measuresPRs() []measures.PR {
 		}
 		prs = append(prs, measures.PR{
 			ID: view.ID, CreatedAt: *view.CreatedAt, MergedAt: *view.MergedAt, FirstCommitAt: view.FirstCommitAt,
-			DeployRunID: view.DeployRun, DeployedAt: view.DeployedAt, Rework: view.Rework,
+			DeployRunID: view.DeployRun, DeployedAt: view.DeployedAt, LeadTimed: view.LeadTimed != nil && *view.LeadTimed, Rework: view.Rework,
 		})
 	}
 	return prs

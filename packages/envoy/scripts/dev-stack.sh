@@ -214,7 +214,8 @@ option none of this runs, as before.
 first broker's proxy alone, and --callout starts two. The pair is refused with exit 2 before
 anything is created or started.
 
-With --approve, a person's approvals go through Cipher's proxy (scripts/lib/approve-stack.sh):
+With --approve, a box sign-in whose token lacks approve can approve through Cipher's proxy
+(scripts/lib/approve-stack.sh):
 the broker gets its proxy port and the dpop block DISPATCH_APPROVE_TOKEN, bound to
 dispatch.approve.test and sent to this run's Dispatch on loopback, and Dispatch serves under
 https://dispatch.approve.test, the origin the proxy signs its proofs for. --approve-allow-all opens

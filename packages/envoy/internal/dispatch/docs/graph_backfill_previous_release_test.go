@@ -307,7 +307,9 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 
 			document := createOwedDocument(t, database, lower, "CORE-1", "", "kept", nestedSpec("kept"), "")
 			settle(t, database, document)
-			drainBlockIndex(t, lower, "seed")
+			if tick := reconcileBlockIndex(t, lower, ""); tick.Documents != 1 || tick.OwedDocuments != 0 {
+				t.Fatalf("seed tick = %#v, want the one document indexed and nothing owed", tick)
+			}
 			version := restateAsThePreviousRelease(t, database, lower, document)
 			setBlockRow(t, database, document, true, higherRule)
 			statement.mark(t, database, document, lowerRule)

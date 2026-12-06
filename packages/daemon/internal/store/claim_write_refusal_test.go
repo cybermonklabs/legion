@@ -169,7 +169,6 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 	}
 }
 
-// onlyClaimOf is the stored claim of token.
 func onlyClaimOf(t *testing.T, st *Store, token claim.Token) supervise.Claim {
 	t.Helper()
 	c, found, err := st.ReadClaim(context.Background(), token)

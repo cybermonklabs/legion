@@ -19,8 +19,8 @@ import (
 // blockTreeSource is what one block's tree is read with beside its markdown, which
 // registerBlockTree takes on its own: the content typedBlocksIn hands over for the block, the one
 // GET /api/v1/reference-targets cuts from the block's stored text (blockTextContent), a
-// decision's section of decisions.md, or a text of a document's block the reference graph's read
-// draws, an edge's excerpt among them. labels is the footnotes that markdown calls that its
+// decision's `decision` block's content, or a text of a document's block the reference graph's
+// read draws, an edge's excerpt among them. labels is the footnotes that markdown calls that its
 // document defines outside it: the ones the block's node calls (pmdoc.CalledFootnoteLabels), or,
 // for a text no node of the document's parse holds, the ones it writes as a call
 // (footnotesCalledIn).
@@ -41,6 +41,10 @@ type blockTreeSource struct {
 // those it does not, are taken out of the tree before it is set (withoutStandInDefinitions); a
 // block with none registers its markdown as it stands.
 //
+// mode is the reading of the text the markdown is cut from (texttrees.ModeOfKind): the latest one
+// for a document's block, and the body mode for a block of a comment's or a message's body or a
+// cut of one, which the batched reference read and the reference graph read draw too.
+//
 // A markdown can leave open a block that its document closes: an edge's excerpt, read as its cut
 // stands, cut before the end of a fenced code block, or cut from one in a list item, whose stored
 // text carries the item's indentation on each line but its first, so that, read alone, its closing
@@ -49,21 +53,24 @@ type blockTreeSource struct {
 // the fence closes. The stand-ins read after such a markdown then stand inside the block it leaves
 // open, so its tree does not end in them and they cannot be taken out. Such a block keeps the tree
 // of its markdown alone, whatever its source, as a block with no labels does and as a block whose
-// document cannot be read does: the reading of that markdown in trees' mode, taken from the
+// document cannot be read does: the reading of that markdown in mode, taken from the
 // process's display cache or built where the cache holds none (builtDisplayTree), once resolve has
 // the tree with the stand-ins and so knows the block needs it. The shape is the block's own and no
 // fault of the read, so nothing is logged for it.
-func registerBlockTree(trees *displayTreeReader, field *model.DisplayTree, markdown string, source blockTreeSource) {
-	if len(source.labels) == 0 || markdown == "" {
-		trees.text(field, markdown)
+func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *model.DisplayTree, markdown string, source blockTreeSource) {
+	if trees == nil || markdown == "" {
 		return
 	}
-	trees.textInto(func(tree json.RawMessage) {
+	if len(source.labels) == 0 {
+		trees.textIn(mode, field, markdown)
+		return
+	}
+	trees.into(mode, func(tree json.RawMessage) {
 		if shown, ok := withoutStandInDefinitions(tree, len(source.labels)); ok {
 			*field = model.DisplayTree(shown)
 			return
 		}
-		*field = model.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, trees.mode))
+		*field = model.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, mode))
 	}, pmdoc.WithStandInDefinitions(markdown, source.labels))
 }
 
@@ -309,8 +316,8 @@ func (s *server) documentMarkdownAt(ctx context.Context, artifactID string, vers
 // drawnText is the text of a document's block that a read draws a tree of, as calledFootnotes and
 // footnotesCalledIn read the footnotes it calls: block, where the block stands, the id of its
 // document and its own block id; text, the text itself, a block's stored text, a decision's
-// section of decisions.md, or a text of a document's block the reference graph's read draws, an
-// edge's excerpt among them; ambiguous, whether text is a block's whole stored text whose bytes
+// `decision` block's content, or a text of a document's block the reference graph's read draws,
+// an edge's excerpt among them; ambiguous, whether text is a block's whole stored text whose bytes
 // stand at two or more starts that container syntax allows in its outermost container's text,
 // where two of those starts write different prefixes; and unplaced, whether text is a block's
 // whole stored text whose prefix its placement leaves to its document's parse with no answer of
@@ -512,8 +519,9 @@ type footnoteParseKey struct {
 	ranged bool
 }
 
-// footnoteParses is the footnoteParse of each markdown that calledFootnotes or the decisions read
-// (decisionFootnotes) has read, by its SHA-256 and by whether the parse worked out the ranges of
+// footnoteParses is the footnoteParse of each markdown that calledFootnotes has read, for a
+// read of reference targets, of the graph or of the decisions' entries (entryFootnotes), by its
+// SHA-256 and by whether the parse worked out the ranges of
 // its nested blocks (footnoteParseKey). What an entry holds is read from the markdown its key
 // hashes under the block schema installed when it was read: whether the parser refuses the
 // markdown, which of its nodes are typed blocks, and how the renderer writes its blocks back,

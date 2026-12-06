@@ -20,13 +20,13 @@ import (
 
 // Env is what every tool of one report reads.
 type Env struct {
-	Repo       string        // the repository the report reads its commits from
-	HeadRoot   string        // the head's tree, an absolute path: Repo when the head is checked out there, else the report's own worktree of the head
-	BaseRoot   string        // the base worktree, an absolute path; "" when the report made none
-	Base, Head string        // commit SHAs
-	Temp       string        // a per-run directory, an absolute path
-	Cache      string        // the directory tools install into (DefaultCache)
-	Deadline   time.Duration // per tool and side; 0 is DefaultDeadline
+	Repo       string
+	HeadRoot   string
+	BaseRoot   string
+	Base, Head string
+	Temp       string
+	Cache      string
+	Deadline   time.Duration
 
 	// Classes is the census class of each of paths at side ("base" or "head"), read for the whole
 	// batch in one git process; a path git cannot classify has no class (""). Every reader of a
@@ -48,17 +48,17 @@ func (e Env) Config(name string) (string, error) {
 // Side is one side of the change as a tool reads it. A tool uses Root as it is: as a docker
 // mount, or as the root that its tool's absolute paths are read against.
 type Side struct {
-	Name  string   // "base" or "head"
-	Root  string   // an absolute path of a tree holding at least Files at their repository paths
-	Files []string // this side's changed files of the tool's classes, repository-relative
+	Name  string
+	Root  string
+	Files []string
 }
 
 // Plan is what both sides of a tool read.
 type Plan struct {
-	Pin    string   // the version each side's Result.Version must equal
-	Units  []string // what both sides read: package directories, tsconfig paths; nil for a per-file tool
-	Whole  bool     // a trigger file changed
-	Unread []string // changed files no unit holds, so the tool reads them on neither side
+	Pin    string
+	Units  []string
+	Whole  bool
+	Unread []string
 }
 
 // Result is what a tool read and found on one side.
@@ -66,7 +66,7 @@ type Result struct {
 	Version  string
 	Inputs   int // files, packages, programs or modules the tool read on this side
 	Findings []diag.Finding
-	Unread   []string // changed files of this side the tool ran past without reading
+	Unread   []string
 }
 
 // Unreadable is the error a tool's Run returns when the tool could not read its input.
@@ -80,7 +80,7 @@ type Tool interface {
 	Name() string
 	// Triggers lists base names (path.Match patterns) whose change selects the tool and sets Plan.Whole.
 	Triggers() []string
-	Configs() []string // repository-relative configuration files read from the base
+	Configs() []string
 	Plan(ctx context.Context, env Env, base, head []string, whole bool) (Plan, error)
 	Run(ctx context.Context, env Env, side Side, plan Plan) (Result, error) // a side with no input is never called
 }
@@ -88,14 +88,14 @@ type Tool interface {
 // Row is one tool's line of the report.
 type Row struct {
 	Tool, Version string
-	Status        string // "ran", "PARTIAL", "not applicable", "skipped", "FAILED"
+	Status        string
 	Reason        string
 	Inputs        [2]int // base, head
 	Delta         diag.Delta
-	Dropped       int      // findings on a path outside the tool's classes
-	ConfigNew     []string // configuration files the base lacks, read from the head
-	Deleted       []string // changed paths the head deletes; the summary marks a Fixed finding on one "(file deleted)"
-	Unread        []string // for PARTIAL: the changed files the tool did not read, sorted
+	Dropped       int
+	ConfigNew     []string
+	Deleted       []string
+	Unread        []string
 	Elapsed       time.Duration
 }
 

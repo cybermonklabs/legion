@@ -45,13 +45,17 @@ import (
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
 // natslive tag. They need no container runtime: each installs the tools it runs with go install,
-// at the versions the hub runs, into its own temporary directory, and a tool that does not install
-// fails the test. The chart is the vendored archive, so no test reaches the chart repository.
+// at the versions chart 2.15.1 runs by default, into its own temporary directory, and a tool that
+// does not install fails the test. The chart is the vendored archive, so no test reaches the chart
+// repository.
 //
 // The tools are the helm pulumi-kubernetes v4.34.2's provider renders charts with (its
 // provider/go.mod), and the nats-server, config reloader and exporter chart 2.15.1 runs by default
 // (values.yaml: container.image.tag 2.15.1-alpine, reloader.image.tag 0.24.0,
-// promExporter.image.tag 0.20.2), the versions the hub's pinned images hold.
+// promExporter.image.tag 0.20.2). So these tests run nats-server 2.15.1, the chart's default and
+// the release packages/envoy/go.mod links; a deployment's natsImage may pin a later 2.15 release in
+// its place, and the clustered hub's 2.15.3 (testnats.HubImage) is run by the core natslive tests
+// of the rendered authorization, not by these.
 const (
 	helmTool       = "helm.sh/helm/v3/cmd/helm@v3.20.2"
 	natsServerTool = "github.com/nats-io/nats-server/v2@v2.15.1"
@@ -271,26 +275,6 @@ func (r *clusteredHubRender) one(t *testing.T, kind, name string) map[string]any
 func (r *clusteredHubRender) container(t *testing.T, name string) map[string]any {
 	t.Helper()
 	return podContainer(t, dig(t, r.one(t, "StatefulSet", r.release), "spec", "template").(map[string]any), name)
-}
-
-// dig is the value at path in v, each step a key of an object or an index of an array, failing
-// the test when a step is missing.
-func dig(t *testing.T, v any, path ...any) any {
-	t.Helper()
-	for i, step := range path {
-		switch key := step.(type) {
-		case string:
-			object, ok := v.(map[string]any)
-			require.True(t, ok, "%v is an object", path[:i])
-			v, ok = object[key]
-			require.True(t, ok, "%v is set", path[:i+1])
-		case int:
-			array, ok := v.([]any)
-			require.True(t, ok && key < len(array), "%v has an item %d", path[:i], key)
-			v = array[key]
-		}
-	}
-	return v
 }
 
 // stringMap is v, a YAML object of strings, as a map of strings.
@@ -992,13 +976,6 @@ func writeAtomically(t *testing.T, path, text string) {
 	tmp := path + ".new"
 	require.NoError(t, os.WriteFile(tmp, []byte(text), 0o600))
 	require.NoError(t, os.Rename(tmp, path))
-}
-
-// promSeries is one series of an exporter's scrape.
-type promSeries struct {
-	name   string
-	labels map[string]string
-	value  float64
 }
 
 var promLabel = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"`)

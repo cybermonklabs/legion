@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1458,6 +1460,87 @@ func TestStaticHandlerServesBuiltAssets(t *testing.T) {
 	}
 }
 
+// The web build writes each chunk's hidden source map into dist/source-maps, beside dist/assets,
+// and no path the static handler serves answers one, to a signed-in person or to anyone else:
+// /source-maps and every path below it are a 404 before any file is looked for, and so is every
+// path whose last element ends in .map, in any case, before any file or the asset store is looked
+// at. A map left in dist/assets or at the dist's root, or published under assets/ by another build,
+// would otherwise be served to anyone as a file of the build. A map is read at
+// GET /api/v2/source-maps/{file} alone.
+func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
+	t.Parallel()
+	const sourceMap = `{"version":3,"sources":["packages/dispatch/web/src/main.tsx"]}`
+	dist := t.TempDir()
+	for name, content := range map[string]string{
+		"index.html":                      "<!doctype html>",
+		"assets/index-a1b2c3.js":          "console.log(1)",
+		"source-maps/index-a1b2c3.js.map": sourceMap,
+		"assets/leaked.js.map":            sourceMap,
+		"assets/leaked-case.js.MAP":       sourceMap,
+		"leaked.js.map":                   sourceMap,
+	} {
+		path := filepath.Join(dist, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatalf("make the directory of %s: %v", name, err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	store := &fakeAssetStore{assets: map[string]string{
+		"source-maps/index-a1b2c3.js.map": sourceMap,
+		"assets/leaked-store.js.map":      sourceMap,
+	}}
+	sessions := &memorySessionStore{generations: map[string]int64{"sami@d.example": 0}}
+	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+		options.WebDistDir = dist
+		options.AssetStore = store
+		options.Sessions = sessions
+		options.Identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
+	})
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("sami@d.example", 0, testSigningKey, true))
+	if err != nil {
+		t.Fatalf("parse session cookie: %v", err)
+	}
+	get := func(path string, signedIn bool) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
+		if signedIn {
+			request.AddCookie(cookie)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	if chunk := get("/assets/index-a1b2c3.js", false); chunk.Code != http.StatusOK || chunk.Body.String() != "console.log(1)" {
+		t.Fatalf("the chunk itself: status %d body %q, want 200 and the chunk: the rig serves its dist", chunk.Code, chunk.Body.String())
+	}
+	const notFound = "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
+	for _, path := range []string{
+		"/source-maps/index-a1b2c3.js.map", "/source-maps", "/source-maps/", "/assets/index-a1b2c3.js.map",
+		"/assets/leaked.js.map", "/assets/leaked-case.js.MAP", "/assets/leaked-store.js.map", "/leaked.js.map",
+	} {
+		for _, signedIn := range []bool{true, false} {
+			if response := get(path, signedIn); response.Code != http.StatusNotFound || response.Body.String() != notFound {
+				t.Errorf("%s (signed in: %t): status %d body %q, want 404 STATIC_NOT_FOUND", path, signedIn, response.Code, response.Body.String())
+			}
+		}
+	}
+	// A page of the app whose last element ends in .map is still the app's page: a person's login
+	// is an email, and .map is a domain.
+	for _, path := range []string{"/people/someone@example.map", "/issues/ACME-1/artifact/route.map"} {
+		if response := get(path, true); response.Code != http.StatusOK || response.Body.String() != "<!doctype html>" {
+			t.Errorf("%s: status %d body %q, want 200 and the app's page", path, response.Code, response.Body.String())
+		}
+	}
+	for _, keys := range store.calls {
+		if slices.ContainsFunc(keys, func(key string) bool {
+			return strings.HasPrefix(key, "source-maps/") || strings.EqualFold(filepath.Ext(key), ".map")
+		}) {
+			t.Errorf("the static handler asked the store for %q, a map's key", keys)
+		}
+	}
+}
+
 // A page's HTML names the hashed assets of the build that wrote it. A browser that keeps an
 // index.html by heuristic freshness (it carries Last-Modified) runs an older build's page after a
 // deploy and asks for assets the server no longer has, so every HTML answer, the SPA fallback
@@ -1707,6 +1790,87 @@ func TestStaticHandlerRevalidatesPagesByContent(t *testing.T) {
 	}
 }
 
+func TestStaticHandlerRUMOnlyInTheIndexAndInItsValidator(t *testing.T) {
+	t.Parallel()
+	const index = `<!doctype html><html><head></head><body><script type="module" src="/assets/index-abc.js"></script></body></html>`
+	const other = `<!doctype html><html><head></head><body>Other page</body></html>`
+	const opening = `<script id="dispatch-rum-config" type="application/json">`
+	const unsafe = `</script><script>bad</script>&` + "\u2028\u2029"
+	webDist := t.TempDir()
+	for path, body := range map[string]string{"index.html": index, "other.html": other} {
+		if err := os.WriteFile(filepath.Join(webDist, path), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeRouter := func(config *RUMConfig) http.Handler {
+		handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+			options.WebDistDir = webDist
+			options.RUM = config
+			options.AssetStore = &fakeAssetStore{assets: map[string]string{"assets/old.html": other}}
+		})
+		return handler
+	}
+	get := func(handler http.Handler, path, etag string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		if etag != "" {
+			request.Header.Set("If-None-Match", etag)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+
+	build := DashboardBuild(webDist)
+	off := makeRouter(nil)
+	plain := get(off, "/", "")
+	if plain.Code != http.StatusOK || plain.Body.String() != index || plain.Header().Get("ETag") != `"`+build+`"` {
+		t.Fatal("without runtime configuration the index and its validator must be unchanged")
+	}
+	config := RUMConfig{
+		ApplicationID: rand.Text(),
+		ClientToken:   rand.Text(),
+		Site:          "us3.datadoghq.com",
+		Env:           unsafe,
+		IntakeOrigin:  url.URL{Scheme: "http", Host: "127.0.0.1:4200"},
+	}
+	on := makeRouter(&config)
+	full := get(on, "/", plain.Header().Get("ETag"))
+	etag := full.Header().Get("ETag")
+	before, data, opened := strings.Cut(full.Body.String(), opening)
+	data, after, closed := strings.Cut(data, "</script>\n")
+	var decoded map[string]string
+	want := map[string]string{
+		"applicationId": config.ApplicationID,
+		"clientToken":   config.ClientToken,
+		"site":          config.Site,
+		"env":           config.Env,
+		"proxy":         "/api/v2/rum/forward",
+	}
+	if full.Code != http.StatusOK || etag == plain.Header().Get("ETag") || !opened || !closed ||
+		before+after != index || strings.ContainsAny(data, `<>&`+"\u2028\u2029") ||
+		json.Unmarshal([]byte(data), &decoded) != nil || !reflect.DeepEqual(decoded, want) {
+		t.Fatal("the index must add only the HTML-escaped runtime configuration and change its validator")
+	}
+	for _, path := range []string{"/index.html", "/issues/CORE-1"} {
+		shell := get(on, path, etag)
+		if shell.Code != http.StatusNotModified || shell.Header().Get("Cache-Control") != pageCacheControl {
+			t.Errorf("%s did not revalidate against the served index", path)
+		}
+	}
+	for _, path := range []string{"/other.html", "/assets/old.html"} {
+		response := get(on, path, "")
+		if response.Code != http.StatusOK || response.Body.String() != other {
+			t.Errorf("%s must not hold any runtime RUM configuration", path)
+		}
+	}
+	config.Env = "changed"
+	changed := get(makeRouter(&config), "/", etag)
+	if changed.Code != http.StatusOK || changed.Header().Get("ETag") == etag ||
+		get(off, "/", etag).Code != http.StatusOK || DashboardBuild(webDist) != build {
+		t.Fatal("changing or removing RUM must replace the cached index without changing the build identity")
+	}
+}
+
 // The dashboard build is the page's ETag value: the first 16 bytes of the SHA-256 of index.html,
 // in lowercase hex, exactly what the page is served under; "" when there is no dashboard to serve.
 func TestDashboardBuildNamesTheIndexPage(t *testing.T) {
@@ -1824,66 +1988,6 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 		if !reflect.DeepEqual(body, want) {
 			t.Fatalf("%s %s body = %v, want %v", method, path, body, want)
 		}
-	}
-}
-
-// The repository mapping's writes are gone (dispatch://INFRA-4402): a PUT or a DELETE under
-// /api/v1/settings/repo-projects answers the JSON 404 of a route the process does not serve. The
-// read of the stored rows stays mounted, so an anonymous GET of it is refused 401, not 404.
-func TestTheRepositoryMappingWritesAreNoRoute(t *testing.T) {
-	t.Parallel()
-	handler, _ := newTestRouter(t)
-	const path = "/api/v1/settings/repo-projects/acme/widgets"
-	for _, method := range []string{http.MethodPut, http.MethodDelete} {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(method, path, strings.NewReader(`{"project":"CORE"}`)))
-		if response.Code != http.StatusNotFound {
-			t.Fatalf("%s %s status %d: %s", method, path, response.Code, response.Body.String())
-		}
-		if got := response.Header().Get("Content-Type"); got != "application/json" {
-			t.Fatalf("%s %s content type %q", method, path, got)
-		}
-		var body map[string]string
-		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-			t.Fatalf("%s %s body %q: %v", method, path, response.Body.String(), err)
-		}
-		want := map[string]string{
-			"code":  "NOT_FOUND",
-			"error": "no route for " + method + " " + path,
-			"hint":  "GET /api/v1 lists every route",
-		}
-		if !reflect.DeepEqual(body, want) {
-			t.Fatalf("%s %s body = %v, want %v", method, path, body, want)
-		}
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/settings/repo-projects", nil))
-	if response.Code != http.StatusUnauthorized {
-		t.Fatalf("an anonymous GET /api/v1/settings/repo-projects: status %d body %s, want 401 from the mounted read", response.Code, response.Body.String())
-	}
-}
-
-// The repository mapping's writes are gone from /api/v2 too (#4457): a PUT or a DELETE of
-// /api/v2/repositories/{owner}/{repo} answers 404 NO_ROUTE, /api/v2's answer for a path no route
-// serves. The read of the stored rows, GET /api/v2/repositories, stays mounted, so an anonymous
-// GET of it is refused 401, not 404.
-func TestTheV2RepositoryMappingWritesAreNoRoute(t *testing.T) {
-	t.Parallel()
-	handler, _ := newTestRouter(t)
-	const path = "/api/v2/repositories/acme/widgets"
-	for _, method := range []string{http.MethodPut, http.MethodDelete} {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(method, "http://dispatch.test"+path, strings.NewReader(`{"project":"CORE"}`)))
-		body := requireCodedRefusal(t, method+" "+path, response, http.StatusNotFound, "NO_ROUTE")
-		if body.Error != "no route for "+method+" "+path || body.Hint != "GET /api/v2 lists every route" {
-			t.Fatalf("%s %s: body=%s, want error %q and hint %q", method, path, response.Body.String(),
-				"no route for "+method+" "+path, "GET /api/v2 lists every route")
-		}
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v2/repositories", nil))
-	if response.Code != http.StatusUnauthorized {
-		t.Fatalf("an anonymous GET /api/v2/repositories: status %d body %s, want 401 from the mounted read", response.Code, response.Body.String())
 	}
 }
 

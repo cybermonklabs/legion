@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ───── the pair ─────────────────────────────────────────────────────────────
@@ -133,9 +134,10 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 // dashboard build, embedder, file store and owner lock protocol of the newest process of the build
 // beside, so it is admitted beside this tree's processes and leaves the owner lock out of its
 // legacy mode, as the base release, which registers store.OwnerLockProtocol too, does; and with
-// the base release's own schema numbers (pmdoctest.ReleaseBeforeSchemaVersion,
-// pmdoctest.ReleaseBeforeSchemaCreatable), as a process of it registers them. So
-// this tree's fleet guard (docs' anotherBuildServes) reads two builds: the roll window, in which
+// the schema numbers of the last release that reads an ask's answer from its markdown
+// (pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable), as a
+// process of it registers them. So this tree's fleet guard (docs' anotherBuildServes) reads two
+// builds: the roll window, in which
 // this tree keeps the server-owned attributes of each ask block in step with its asks row for the
 // earlier build's pages (docs' rollWindowAskAttributes). A page that
 // presents no schema_creatable, as a test's editor does (documentURL), stays writable beside it:
@@ -160,7 +162,7 @@ func registerOtherBuild(t *testing.T, ctx context.Context, databaseURL, commit, 
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol)
 		select $1::uuid, $2, dashboard_build, signing_keys, now(), now(), $4, $5, embedder_identity, file_store, owner_lock_protocol
 		from server_processes where commit = $3 order by heartbeat_at desc limit 1
-	`, instance, commit, beside, pmdoctest.ReleaseBeforeSchemaVersion, pmdoctest.ReleaseBeforeSchemaCreatable)
+	`, instance, commit, beside, pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("register a process of the build %s beside the build %q: %v (%d rows)", commit, beside, err, tag.RowsAffected())
 	}
@@ -301,11 +303,12 @@ func asReaderOfAsks(login string) http.Header {
 
 // waitForEveryEventPublished waits for every event row the outbox publishes to carry published_at.
 // A row whose payload says `pending` is a subscription command the outbox never publishes, so it
-// is not waited for; the predicate is spelled as the outbox's own (outbox.readBatchSQL).
-func waitForEveryEventPublished(t *testing.T, database *store.Store, within time.Duration) {
+// is not waited for; the predicate is spelled as the outbox's own (outbox.readBatchSQL). The wait
+// has no bound of its own, and one whose events stay unpublished fails by name, with the count it
+// last read, where every shared wait gives up (testwait.Until).
+func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (int, bool) {
 		var unpublished int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from events
@@ -313,14 +316,8 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store, within time
 		`).Scan(&unpublished); err != nil {
 			t.Fatalf("count unpublished events: %v", err)
 		}
-		if unpublished == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d events were still unpublished after %v", unpublished, within)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return unpublished, unpublished == 0
+	})
 }
 
 // streamHead is the last sequence the notification stream holds when a row begins, read before

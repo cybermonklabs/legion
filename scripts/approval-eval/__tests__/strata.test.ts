@@ -47,14 +47,11 @@ import {
  * no stratum the floor hides could have answered the question yes.
  */
 
-/** How far a bound may sit from the reading computed by the binomial sum. */
 const TOLERANCE = 1e-5;
 
-/** The two labels every case of this file offers, which is what a verdict is one of. */
 const APPROVE = "Approve";
 const CHANGES = "Request changes";
 
-/** One case of the corpus, with only the fields the strata read named. */
 function caseRow(
   caseId: string,
   options: {
@@ -118,7 +115,6 @@ function caseRow(
   };
 }
 
-/** `count` cases, the first `changes` of them answered with a request for changes. */
 function caseRows(
   prefix: string,
   count: number,
@@ -133,7 +129,6 @@ function caseRows(
   );
 }
 
-/** The cut of that name, which every test that reads one names exactly. */
 function cutNamed(name: string): StratumCut {
   const cut = CUTS.find((one) => one.name === name);
   if (cut === undefined) throw new RangeError(`no cut is named ${name}`);
@@ -280,8 +275,6 @@ describe("answerOf", () => {
 
 describe("crossings", () => {
   test("keeps a pair that beats both bands it was made of, and names both cuts", () => {
-    // The evening is cleaner than the day, and a document with one earlier case cleaner than one
-    // with none: neither band alone is under the bar, and the two crossed are.
     const rows = [
       ...caseRows("evening-one", 50, 0, { hourPacific: 20, priorCasesOnDocument: 1 }),
       ...caseRows("evening-none", 50, 15, { hourPacific: 20, priorCasesOnDocument: 0 }),

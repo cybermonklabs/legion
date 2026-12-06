@@ -24,10 +24,10 @@ import (
 // not a background one. The test waits for nats.go to report CLOSED, not for a reconnect to
 // take a particular time, so it shortens the reconnect wait without changing the abort rule.
 //
-// Measured at 40c57f5ee5 on nats:2.15.1 (testnats.HubImage) with static nkey users only, the hub
-// restarted without the client's user for 12 s: the client built at the merge base logged two
-// authorization violations and "envoy nats connection closed"; the client built at the head logged
-// one authorization violation a second for 12 s and never closed.
+// Measured at 40c57f5ee5 on nats:2.15.1 (testnats.HubImage at that commit) with static nkey users
+// only, the hub restarted without the client's user for 12 s: the client built at the merge base
+// logged two authorization violations and "envoy nats connection closed"; the client built at the
+// head logged one authorization violation a second for 12 s and never closed.
 func TestANkeyConnectionRefusedTwiceClosesAsAtTheMergeBase(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)

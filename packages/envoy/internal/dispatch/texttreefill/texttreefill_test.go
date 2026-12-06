@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -42,15 +43,15 @@ func seed(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-// storedTreeOf is the tree the table holds for text in the latest display mode, and whether it
-// holds one at all.
-func storedTreeOf(t *testing.T, fill *store.Pool, text string) ([]byte, bool) {
+// storedTreeOf is the tree the table holds for text in mode, and whether it holds one at all.
+func storedTreeOf(t *testing.T, fill *store.Pool, mode pmdoc.DisplayMode, text string) ([]byte, bool) {
 	t.Helper()
-	stored, err := texttrees.New(fill).Read(context.Background(), pmdoc.DisplayLatest, [][32]byte{pmdoc.TextSum(text)})
+	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
+	stored, err := texttrees.New(fill).ReadKeys(context.Background(), []texttrees.Key{key})
 	if err != nil {
 		t.Fatalf("read the stored tree of %.40q: %v", text, err)
 	}
-	tree, held := stored[pmdoc.TextSum(text)]
+	tree, held := stored[key]
 	return tree, held
 }
 
@@ -80,6 +81,11 @@ const (
 	resultObserved    = "Ran `go test ./...`: **ok**, 0 failed."
 	componentProse    = "The **front door** terminates TLS and routes by host."
 )
+
+// seededBodies are the texts of seedOneOfEveryKind a reader is shown as a body - a comment's, a
+// message's and a broadcast's - which the pass stores in the body mode (texttrees.ModeOfKind); it
+// stores every other kind's in the latest mode.
+var seededBodies = []string{commentBody, messageBody, broadcastBody}
 
 // seedOneOfEveryKind writes one row of every kind of row that holds a stored text, by direct SQL
 // and not through a write path, which is what a text written before this table existed is.
@@ -131,7 +137,9 @@ func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 
 // Every kind of row that holds a stored text is one the pass reaches, the two the API's census
 // cannot see among them: a broadcast's body and a direct message's. Each text's stored tree is
-// the bytes a reader is served, so a read of it after the pass copies them and parses nothing.
+// the bytes a reader is served, in the mode the reader is shown it in - a body in the body mode,
+// which no latest-mode row of it stands beside, and every other text in the latest mode - so a
+// read of it after the pass copies them and parses nothing.
 func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -148,12 +156,19 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 		t.Errorf("the pass took %d texts, want the %d seeded", done.texts, len(texts))
 	}
 	for _, text := range texts {
-		tree, held := storedTreeOf(t, fill, text)
+		mode := pmdoc.DisplayLatest
+		if slices.Contains(seededBodies, text) {
+			mode = pmdoc.DisplayBody
+			if _, held := storedTreeOf(t, fill, pmdoc.DisplayLatest, text); held {
+				t.Errorf("the body %q has a latest-mode tree, which no reader of a body asks for", text)
+			}
+		}
+		tree, held := storedTreeOf(t, fill, mode, text)
 		if !held {
-			t.Errorf("no stored tree of %q", text)
+			t.Errorf("no stored tree of %q in mode %d", text, mode)
 			continue
 		}
-		if want := pmdoc.DisplayJSON(text, pmdoc.DisplayLatest); !bytes.Equal(tree, want) {
+		if want := pmdoc.DisplayJSON(text, mode); !bytes.Equal(tree, want) {
 			t.Errorf("the stored tree of %q is\n\t%s\nwant\n\t%s", text, tree, want)
 		}
 	}
@@ -276,7 +291,7 @@ func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 			done.texts, done.finished, len(bodies))
 	}
 	for _, body := range bodies {
-		if _, held := storedTreeOf(t, fill, body); !held {
+		if _, held := storedTreeOf(t, fill, pmdoc.DisplayBody, body); !held {
 			t.Errorf("no tree of %q at the new version", body)
 		}
 	}

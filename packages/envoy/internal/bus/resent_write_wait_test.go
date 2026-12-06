@@ -32,13 +32,13 @@ func TestAResentBucketCreateWaitsAtMostRequestTimeout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			bucket := "envoy_resent_write_wait_" + tc.name
-			relay := startUnansweredRelayOn(t, testnats.URL(t), createSubject(bucket))
+			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), createSubject(bucket))
 			start := time.Unix(0, 0)
 			fake := clocktest.New(start)
 			client := relayedClient(t, relay, WithClock(fake))
 			js := client.JS()
 			t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
-			relay.arm(1)
+			relay.Arm(1)
 
 			ctx := t.Context()
 			if tc.setWait {
@@ -47,7 +47,7 @@ func TestAResentBucketCreateWaitsAtMostRequestTimeout(t *testing.T) {
 			opened := runCall(func() (KeyValue, error) {
 				return EnsureKeyValue(ctx, client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 			})
-			relay.awaitSent(t, 1, "the first bucket create, which the relay drops")
+			awaitSent(t, relay, 1, "the first bucket create, which the relay drops")
 			deadline := moveToEarliest(t, fake, "the relay dropped the bucket create, but the start's clock has no pending deadline")
 
 			handle, err := opened.await(t, "the start to return after the dropped bucket create")
@@ -57,7 +57,7 @@ func TestAResentBucketCreateWaitsAtMostRequestTimeout(t *testing.T) {
 			if want := start.Add(tc.want); !deadline.Equal(want) {
 				t.Fatalf("earliest deadline on the start's clock = %v, want the create's %v", deadline, want)
 			}
-			if sends := relay.sent(); sends < 2 {
+			if sends := relay.Sent(); sends < 2 {
 				t.Fatalf("creates sent = %d, want the dropped create and at least one more", sends)
 			}
 			if _, err := handle.ReadStreamState(testwait.Context(t)); err != nil {

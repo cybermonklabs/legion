@@ -14,7 +14,7 @@
 
 ## Decisions needed
 
-None. Sami settled both spec decisions on 2026-09-10 (documents live only on the project page's Documents tab; cross-project links are ordinary references). Everything the spec leaves open is decided in [Decisions where the spec under-specifies](#decisions-where-the-spec-under-specifies-decided-here-not-open-questions); none of those needs his authority.
+None. Both spec decisions are settled (documents live only on the project page's Documents tab; cross-project links are ordinary references). Everything the spec leaves open is decided in [Decisions where the spec under-specifies](#decisions-where-the-spec-under-specifies-decided-here-not-open-questions); none of those needs a person's authority.
 
 ## Scope boundary
 

@@ -149,6 +149,9 @@ type Settings struct {
 	// RoleConfigFiles is `role_config_files`, the Oh My Pi overlays one role names and no other
 	// does, by role, `{}` while the file names none.
 	RoleConfigFiles map[string][]string `json:"role_config_files"`
+	// RolePromptFiles lists the configured built-in step role prompt paths, never their contents.
+	// It is absent while the file names none.
+	RolePromptFiles map[string]string `json:"role_prompt_files,omitempty"`
 	// WorkerStallBackstopHours is `worker_stall_backstop_hours`, how long after a role's last
 	// recorded step the daemon ends that turn itself, by role, in hours as the file names them,
 	// 0 being the backstop off for that role. It is absent while the file names no role's
@@ -276,16 +279,19 @@ type SandboxSettings struct {
 }
 
 // MicroVMSettings is `runtime.kubernetes.sandbox.microvm`: the ComputeClass of the microVM pods'
-// nodes, absent in a block no issue pod uses that names none; the microVM issue pods' workspace
-// volume's class, `runtime.kubernetes.storage_class` when the block names none, which the
-// controller's disk is on in either sandbox; whether a microVM issue pod keeps that volume, false
-// when the block names none; and the metadata endpoint's two members, absent while the block names
-// none.
+// nodes, absent in a block no issue pod uses that names none; the RuntimeClass every microVM pod
+// runs under, `microvm` when the block names none; the guest memory in MiB every microVM pod asks
+// Kata for, 256 when the block names none; the microVM issue pods' workspace volume's class,
+// `runtime.kubernetes.storage_class` when the block names none, which the controller's disk is on
+// in either sandbox; whether a microVM issue pod keeps that volume, false when the block names
+// none; and the metadata endpoint's two members, absent while the block names none.
 type MicroVMSettings struct {
-	ComputeClass string            `json:"compute_class,omitempty"`
-	StorageClass string            `json:"storage_class"`
-	KeepVolume   bool              `json:"keep_volume"`
-	Metadata     *MetadataSettings `json:"metadata,omitempty"`
+	ComputeClass  string            `json:"compute_class,omitempty"`
+	RuntimeClass  string            `json:"runtime_class"`
+	DefaultMemory int               `json:"default_memory"`
+	StorageClass  string            `json:"storage_class"`
+	KeepVolume    bool              `json:"keep_volume"`
+	Metadata      *MetadataSettings `json:"metadata,omitempty"`
 }
 
 // MetadataSettings is `runtime.kubernetes.sandbox.microvm.metadata`.
@@ -676,6 +682,12 @@ func SettingsOf(cfg config.Config) Settings {
 	for role, files := range cfg.RoleConfigFiles {
 		settings.RoleConfigFiles[string(role)] = stringsOf(files)
 	}
+	if len(cfg.RolePromptFiles) > 0 {
+		settings.RolePromptFiles = make(map[string]string, len(cfg.RolePromptFiles))
+		for role, file := range cfg.RolePromptFiles {
+			settings.RolePromptFiles[string(role)] = file.PathShown(role)
+		}
+	}
 	for role, bound := range cfg.WorkerStallBackstops {
 		if settings.WorkerStallBackstopHours == nil {
 			settings.WorkerStallBackstopHours = make(map[string]float64, len(cfg.WorkerStallBackstops))
@@ -801,7 +813,10 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 		settings.Plugins = &PluginsSettings{PiLegion: PluginSourceOf(plugins.PiLegion), PiEnvoy: PluginSourceOf(plugins.PiEnvoy)}
 	}
 	if microVM := block.Sandbox.MicroVM; microVM != nil {
-		settings.Sandbox.MicroVM = &MicroVMSettings{ComputeClass: microVM.ComputeClass, StorageClass: microVM.StorageClass, KeepVolume: microVM.KeepVolume}
+		settings.Sandbox.MicroVM = &MicroVMSettings{
+			ComputeClass: microVM.ComputeClass, RuntimeClass: microVM.RuntimeClass, DefaultMemory: microVM.DefaultMemory,
+			StorageClass: microVM.StorageClass, KeepVolume: microVM.KeepVolume,
+		}
 		if metadata := microVM.Metadata; metadata != nil {
 			settings.Sandbox.MicroVM.Metadata = &MetadataSettings{WorkloadPool: metadata.WorkloadPool, IdentityProvider: metadata.IdentityProvider}
 		}

@@ -1,7 +1,7 @@
 import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import type { WriteMethod } from "../../api/client";
+import { ApiError, type WriteMethod } from "../../api/client";
 import { newSendKey } from "../../lib/send-key";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { waitingToSend } from "../writes/shown-writes";
@@ -20,6 +20,11 @@ import {
 } from "./issue-field-writes";
 
 export interface IssueFieldWrite<Value> {
+  /** The code of Dispatch's refusal while `error` reports it (`ApiError.code`), such as
+   *  `DUE_DATE_INPUT`, by which a picker with words of its own for a refusal tells it apart;
+   *  undefined for a refusal with no code, for a pick the reader stopped and while this picker
+   *  shows no refusal. */
+  code: string | undefined;
   /** The server's reason for a refused pick, or what a stopped pick may have done (`stopped`),
    *  while this picker shows the refusal. */
   error: string | undefined;
@@ -70,6 +75,7 @@ interface Held<Value> {
 /** The field's name in the sentence a pick the reader stopped says (`stoppedWriteNote`). */
 const FIELD_WORDS: Readonly<Record<IssueField, string>> = {
   assignee: "assignee",
+  due_date: "due date",
   priority: "priority",
   repo: "repository",
 };
@@ -97,20 +103,20 @@ function stoppedPickNote(refused: Refused<unknown>, stopped: SendStoppedError): 
 }
 
 /**
- * The write engine behind each picker of one field of an issue: its priority, its assignee or
- * its repository (`useIssuePriority`, `useIssueAssignee`, `useIssueRepo`). Each `submit` is one
- * write of the page's store of the kind `issueFieldWrite`, joined to the issue's line
- * (`issue:<KEY>`) within the press, behind every other write of that issue, so the picks go out
- * in the order they were made, are kept across a reload, and are sent although the picker is
- * gone. A pick joins and then takes out every other pick of the same field still waiting in the
- * line unsent, from this picker or another of the same field (an Inbox row and its reading
- * pane): two picks nobody has sent are one request, the newest, and the pick taken out shows no
- * error and puts nothing back. The write, not this hook, shows the pick on the issue, each list
- * of issues (a project's board and table, the Priorities view's tables) and each Inbox row, keeps
- * the field shown as its newest live write - whichever control made it - over every answer while
- * the pick is live, and when it ends without landing puts back the newest live write of the
- * field, or else the value Dispatch last answered for it and reads the issue again
- * (`issue-field-writes.ts`).
+ * The write engine behind each picker of one field of an issue: its priority, its assignee, its
+ * repository or its due date (`useIssuePriority`, `useIssueAssignee`, `useIssueRepo`,
+ * `useIssueDueDate`). Each `submit` is one write of the page's store of the kind
+ * `issueFieldWrite`, joined to the issue's line (`issue:<KEY>`) within the press, behind every
+ * other write of that issue, so the picks go out in the order they were made, are kept across a
+ * reload, and are sent although the picker is gone. A pick joins and then takes out every other
+ * pick of the same field still waiting in the line unsent, from this picker or another of the
+ * same field (an Inbox row and its reading pane): two picks nobody has sent are one request, the
+ * newest, and the pick taken out shows no error and puts nothing back. The write, not this hook,
+ * shows the pick on the issue, each list of issues (a project's board and table, the Priorities
+ * view's tables) and each Inbox row that draws the field, keeps the field shown as its newest
+ * live write - whichever control made it - over every answer while the pick is live, and when it
+ * ends without landing puts back the newest live write of the field, or else the value Dispatch
+ * last answered for it and reads the issue again (`issue-field-writes.ts`).
  *
  * The picker claims a refusal if it is still drawn for that issue and field (`inline`).
  * While the picker holds it, Pending changes does not show it. A new pick of the field or
@@ -329,6 +335,7 @@ export function useIssueFieldWrite<F extends IssueField>(
       ? stoppedPickNote(shownRefusal, shownRefusal.refusal)
       : undefined;
   return {
+    code: shownRefusal?.refusal instanceof ApiError ? shownRefusal.refusal.code : undefined,
     error: stoppedText ?? shownRefusal?.refusal.message,
     failed: shownRefusal !== undefined,
     pending: out > 0,

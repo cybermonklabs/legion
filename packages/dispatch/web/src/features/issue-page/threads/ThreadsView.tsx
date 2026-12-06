@@ -140,6 +140,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
       // R12: Escape with no caret in a box closes the record and returns to the list. With the
       // caret in a box the record takes the caret out first (`OpenedRecord`), and a menu, a
       // dialog or Details takes the press before the page does.
+      effect: "moves the reader",
       id: "threads-close-record",
       keys: "Escape",
       label: THREADS_WORDS.close_record,

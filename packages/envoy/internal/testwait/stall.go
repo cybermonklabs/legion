@@ -109,7 +109,7 @@ func StartStallMeter(t *testing.T) *StallMeter {
 	}()
 	t.Cleanup(func() {
 		close(stop)
-		<-stopped
+		Receive(t, "the stall meter to stop", stopped)
 	})
 	return m
 }

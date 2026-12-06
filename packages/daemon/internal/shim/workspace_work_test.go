@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // workIssue is the issue the workspace read's fixtures belong to: its branch on the remote is
@@ -136,6 +138,41 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 	}
 }
 
+// The read the idle release makes counts a file a task's agent edited in its task's working copy
+// and no jj command has recorded yet: a task's working copy is another jj workspace of the issue's
+// clone, beside the issue's own (workspace.TaskDir), and jj counts its working copy
+// (working_copies()) only as its last snapshot left it, so the read snapshots each one first. A
+// first give of a slug and a later give of one alike. The clean read before the edit is the row's
+// own check that the task's working copy holds no work until the edit.
+//
+// The fault it catches is a release that deletes a pod whose task's working copy holds an edit no
+// remote has (its control: the read without the snapshot of each task's working copy, which reads
+// the edit as no work).
+func TestWorkspaceWorkSnapshotsEveryTasksUnsnapshottedEdit(t *testing.T) {
+	for _, part := range []string{"read", "retry.2"} {
+		t.Run(part, func(t *testing.T) {
+			f := newWorkFixture(t)
+			name := strings.ToLower(workIssue) + "." + part
+			dir := filepath.Join(filepath.Dir(f.ws), name)
+			f.jj(f.clone, "workspace", "add", "-R", f.clone, "--name", name, "-r", "main@origin", dir)
+
+			if clean := f.read(); !clean.OK || clean.Count != 0 || clean.Changed {
+				t.Fatalf("the read of a clean task working copy answered %+v, want no work", clean)
+			}
+			f.writeIn(dir, "task-edit.txt")
+			got := f.read()
+			if !got.OK {
+				t.Fatalf("the shim refused the read: %s", got.Error)
+			}
+			head := f.jj(dir, "log", "-R", dir, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id")
+			if got.Changed || got.Count != 1 || !slices.Equal(got.Commits, []string{head}) {
+				t.Fatalf("the read answered %+v after an edit no jj recorded in the working copy of legion/%s.%s, want that working copy's one commit %s counted and the issue's own unchanged",
+					got, workIssue, part, head)
+			}
+		})
+	}
+}
+
 // A workspace-work frame the shim cannot decode is refused, and one with no id to answer is
 // logged and answered nothing: the daemon is the frame's only sender, so Oh My Pi, which would
 // refuse it as an unknown command, never reads either.
@@ -194,7 +231,7 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 	if err := got.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Command failed (exit 3)", "jj log", "the working copy is stale", "cut"} {
+	for _, want := range []string{"Command failed (exit 3)", "jj workspace list", "the working copy is stale", "cut"} {
 		if !strings.Contains(got.Error, want) {
 			t.Fatalf("the refusal reads %.300q, want it to say %q", got.Error, want)
 		}
@@ -211,8 +248,10 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 // workFixture is one remote and an issue pod laid out on it as provisioning lays it out: the
 // pod's colocated clone, which tracks the remote's main and the issue's branch and keeps
 // unreachable commits as Legion's clones do (workspace's ensureFetchConfiguration), and the issue
-// workspace added to that clone. Every command is real git or jj under the fixture's isolated
-// home, which the shim under test is given too (workspaceCommand, docs/testing.md).
+// workspace added to that clone, in the directory workspace.Location gives the issue, from whose
+// name the shim reads its issue's own branch (startsAtBranch, workspace.TaskDir). Every command is
+// real git or jj under the fixture's isolated home, which the shim under test is given too
+// (workspaceCommand, docs/testing.md).
 type workFixture struct {
 	t                             *testing.T
 	root, home, remote, clone, ws string
@@ -226,12 +265,16 @@ func newWorkFixture(t *testing.T) *workFixture {
 		}
 	}
 	root := t.TempDir()
+	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), workIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := &workFixture{
 		t: t, root: root, home: filepath.Join(root, "home"), remote: filepath.Join(root, "remote"),
-		clone: filepath.Join(root, "clone"), ws: filepath.Join(root, "ws"),
+		clone: filepath.Join(root, "clone"), ws: located.Dir,
 	}
 	seed := filepath.Join(root, "seed")
-	for _, dir := range []string{f.home, f.remote, seed} {
+	for _, dir := range []string{f.home, f.remote, seed, filepath.Dir(f.ws)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}

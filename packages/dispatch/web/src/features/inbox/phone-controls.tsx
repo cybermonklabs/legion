@@ -7,7 +7,6 @@ import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-cla
  *  shell's own navigation shape inside it (`ShellNavigationButton`, one `em`). */
 export const phoneControl = `inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-xl outline-none focus-visible:ring-2 disabled:opacity-40 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
-/** The strokes of each shape the phone bars draw, on a 16 px grid. */
 const PHONE_SHAPES = {
   back: "M13.5 8h-11M6.5 4 2.5 8l4 4",
   close: "M4 4l8 8M12 4l-8 8",
@@ -34,5 +33,20 @@ export function PhoneShape({ shape }: { shape: keyof typeof PHONE_SHAPES }): Rea
     >
       <path d={PHONE_SHAPES[shape]} />
     </svg>
+  );
+}
+
+/** The leading control that returns from a phone's reading view to the Inbox list. */
+export function PhoneBackButton({ onBack }: { onBack: () => void }): ReactNode {
+  return (
+    <button
+      aria-label="Back to the Inbox list"
+      className={phoneControl}
+      data-inbox-back=""
+      onClick={onBack}
+      type="button"
+    >
+      <PhoneShape shape="back" />
+    </button>
   );
 }

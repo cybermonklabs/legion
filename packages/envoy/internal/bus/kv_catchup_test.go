@@ -271,10 +271,10 @@ func checkRefusedCreateFailsAtOnce(t *testing.T, cluster *testnats.Cluster) {
 // answer.
 func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 	const bucket = catchupBucket + "_dropped"
-	relay := startUnansweredRelayOn(t, cluster.Servers[0].URL(), createSubject(bucket))
+	relay := testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), createSubject(bucket))
 	fake := clocktest.New(time.Unix(0, 0))
 	client := relayedClient(t, relay, WithClock(fake))
-	relay.arm(1)
+	relay.Arm(1)
 
 	cfg := &nats.KeyValueConfig{
 		Bucket:   bucket,
@@ -284,7 +284,7 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 	ensured := runCall(func() (KeyValue, error) {
 		return EnsureKeyValue(t.Context(), client.Conn, client.JS(), cfg)
 	})
-	relay.awaitSent(t, 1, "the start's first create, which the relay drops")
+	awaitSent(t, relay, 1, "the start's first create, which the relay drops")
 	moveToEarliest(t, fake, "the start's fake clock has no pending deadline after the relay dropped the first create")
 	guard := time.Unix(0, 0).Add(startHangGuard)
 	retryReadsOnceServing(t, fake, guard, ensured.ended, cluster, "KV_"+bucket, cfg.Replicas)
@@ -293,7 +293,7 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 	if err != nil {
 		t.Fatalf("the start whose first create was dropped could not create the bucket: %v", err)
 	}
-	if sends := relay.sent(); sends < 2 {
+	if sends := relay.Sent(); sends < 2 {
 		t.Fatalf("creates sent = %d, want the dropped create and at least one more", sends)
 	}
 	if _, err := kv.Put("key", []byte("value")); err != nil {
@@ -330,10 +330,10 @@ func checkDroppedRaiseIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
 
-	relay := startUnansweredRelayOn(t, cluster.Servers[0].URL(), updateSubject(bucket))
+	relay := testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), updateSubject(bucket))
 	fake := clocktest.New(time.Unix(0, 0))
 	client := relayedClient(t, relay, WithClock(fake))
-	relay.arm(1)
+	relay.Arm(1)
 
 	cfg := &nats.KeyValueConfig{
 		Bucket:   bucket,
@@ -343,7 +343,7 @@ func checkDroppedRaiseIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 	raised := runCall(func() (KeyValue, error) {
 		return EnsureKeyValue(t.Context(), client.Conn, client.JS(), cfg)
 	})
-	relay.awaitSent(t, 1, "the start's first raise, which the relay drops")
+	awaitSent(t, relay, 1, "the start's first raise, which the relay drops")
 	deadline := moveToEarliest(t, fake, "the start's fake clock has no pending deadline after the relay dropped the first raise")
 	guard := time.Unix(0, 0).Add(startHangGuard)
 	retryReadsOnceServing(t, fake, guard, raised.ended, cluster, "KV_"+bucket, cfg.Replicas)
@@ -355,7 +355,7 @@ func checkDroppedRaiseIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 	if want := time.Unix(0, 0).Add(RequestTimeout); !deadline.Equal(want) {
 		t.Fatalf("the earliest pending deadline was %v, want the update's own wait at %v", deadline, want)
 	}
-	if sends := relay.sent(); sends < 2 {
+	if sends := relay.Sent(); sends < 2 {
 		t.Fatalf("raises sent = %d, want the dropped raise and at least one more", sends)
 	}
 	info, err := js.StreamInfo("KV_" + bucket)
@@ -576,7 +576,7 @@ func TestAMemberThatNeverAppliesACreateEndsAtTheCallersContext(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(testwait.Context(t))
 	defer cancel(nil)
 	reads := 0
-	_, err := awaitBucketApplied(ctx, slog.Default(), catchupBucket, bucketMissing, func() (struct{}, error) {
+	_, err := awaitBucketApplied(ctx, slog.Default(), catchupBucket, BucketMissing, func() (struct{}, error) {
 		reads++
 		if reads == 2 {
 			cancel(context.DeadlineExceeded)

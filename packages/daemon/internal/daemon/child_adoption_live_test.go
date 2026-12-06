@@ -152,6 +152,7 @@ func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 		tree: proof.cfg.Project + "-1", filler: proof.cfg.Project + "-2", spare: proof.cfg.Project + "-24", seq: 1,
 	}
 	r.seedTrees()
+	proof.board.approve(childAdoptionGate, 1, 1)
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = childAdoptionGitHub(t)
@@ -219,10 +220,11 @@ func (r *childAdoptionLive) seedTrees() {
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.tree, ArtifactID: childAdoptionGate, LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
 			return err
 		}
-		for _, audience := range []record.DesignAudience{record.AudienceHolder, record.AudienceArchitect} {
-			if err := r.records.BaselineTold(ctx, tx, r.tree, audience, r.tree, time.Now()); err != nil {
-				return err
-			}
+		if err := r.records.BaselineAgentTold(ctx, tx, r.tree, record.ToldAgent{}, r.tree, time.Now()); err != nil {
+			return err
+		}
+		if err := r.records.BaselineTold(ctx, tx, r.tree, r.tree, time.Now()); err != nil {
+			return err
 		}
 		return nil
 	})

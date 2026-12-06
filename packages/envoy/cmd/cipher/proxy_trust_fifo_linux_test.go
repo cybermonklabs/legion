@@ -46,6 +46,7 @@ func pipeOpens(t *testing.T, path string) func() bool {
 // unread: a pipe's bytes can be read once, and the bundle writer reads them after the decision.
 // The control opens the same pipe without waiting, and the watch sees that open.
 func TestProxyRootsTrustedDoesNotOpenANamedPipeItLooksAt(t *testing.T) {
+	t.Parallel()
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -77,6 +78,7 @@ func TestProxyRootsTrustedDoesNotOpenANamedPipeItLooksAt(t *testing.T) {
 // test holds open read-write, which it closes once the decision's open has returned, so the bytes
 // are there and no writer is left, however the goroutines run.
 func TestProxyRootsTrustedReadsNoBytesOfAPipeSwappedInAfterTheLook(t *testing.T) {
+	// Not parallel: swaps trustSourceOpen
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))

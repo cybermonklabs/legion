@@ -893,7 +893,7 @@ test("a second sweep of the same still-open call sends no second message", async
   const rig = tellerRig({ now: () => clock });
   const watchdog = watchdogWith(rig.teller, () => clock);
   watchdog.callRequested({ toolName: "eval", toolCallId: "toolu_stuck", input: { code: "1" } });
-  watchdog.executionStarted({ toolName: "eval", toolCallId: "toolu_stuck", input: { code: "1" } });
+  watchdog.executionStarted({ toolName: "eval", toolCallId: "toolu_stuck", args: { code: "1" } });
 
   clock += 61 * MINUTE;
   await watchdog.sweep();
@@ -919,7 +919,7 @@ test("a call that ends before the bound sends nothing at all", async () => {
   const rig = tellerRig({ now: () => clock });
   const watchdog = watchdogWith(rig.teller, () => clock);
   watchdog.callRequested({ toolName: "eval", toolCallId: "toolu_quick", input: {} });
-  watchdog.executionStarted({ toolName: "eval", toolCallId: "toolu_quick", input: {} });
+  watchdog.executionStarted({ toolName: "eval", toolCallId: "toolu_quick", args: {} });
   clock += 59 * MINUTE;
   await watchdog.sweep();
   watchdog.executionEnded({ toolCallId: "toolu_quick" });

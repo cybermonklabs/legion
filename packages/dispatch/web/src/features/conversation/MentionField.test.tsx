@@ -45,6 +45,7 @@ function Host({ keys, writing }: { keys: HostKeys; writing: DispatchWritingBoxRo
 
 function renderField(writing = dispatchWritingBox("conversation-composer", "comment")) {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
     // The issue has a person on it, whom the picker's People rows are read from.
     issueCollaborators({
@@ -77,6 +78,7 @@ function renderField(writing = dispatchWritingBox("conversation-composer", "comm
       getArchitecture.mockRestore();
       getIssueCollaborators.mockRestore();
       listAgents.mockRestore();
+      listUsers.mockRestore();
       view.unmount();
     },
   };
@@ -164,7 +166,7 @@ test("Enter takes the highlighted row into the draft at the caret", async () => 
     await user.click(field);
     await user.paste("ask @");
     await screen.findByRole("option", PLANNER_ROW);
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.keyboard("{ArrowDown}{ArrowUp}{Enter}");
     await waitFor(() =>
       expect(field.value).toBe("ask [@Planner](dispatch://agent/planner-session)")
     );
@@ -185,7 +187,7 @@ test("a pick replaces the trigger and leaves the text after the caret", async ()
     field.setSelectionRange(0, 0);
     await user.paste("@");
     await screen.findByRole("option", PLANNER_ROW);
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.keyboard("{ArrowDown}{ArrowUp}{Enter}");
     await waitFor(() =>
       expect(field.value).toBe("[@Planner](dispatch://agent/planner-session)tail")
     );
@@ -231,7 +233,7 @@ test("a door opens in a link's address, and a party picked there is its bare add
     await user.click(field);
     await user.paste("[the plan](@");
     await screen.findByRole("option", PLANNER_ROW);
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.keyboard("{Enter}");
     await waitFor(() => expect(field.value).toBe("[the plan](dispatch://agent/planner-session"));
   } finally {
     restore();

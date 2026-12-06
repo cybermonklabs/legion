@@ -98,8 +98,7 @@ var corpusRefusals = []corpusRefusal{
 // token was refused: <the policy's error>." Each is the format the policy writes it with, filled
 // with values of the shape cipher-client's slots take; the format must stand in the policy's
 // source. The refusal that quotes an error text of its own (`not a person's Google identity token
-// (%v)`) is not among them: cipher-client withholds it. Every other refusal the policy writes as
-// `fmt.Errorf("%w: …")` is (TestEveryPolicyRefusalIsInTheCorpus).
+// (%v)`) is not among them: cipher-client withholds it.
 type policyRefusal struct {
 	format string
 	args   []any
@@ -113,6 +112,11 @@ const (
 	corpusWorkflow   = ".github/workflows/ci.yaml"
 	corpusRef        = "refs/heads/main"
 	policySource     = "../exchange/exchange.go"
+	// Each identity provider decides its own subject tokens, in its own package.
+	kubernetesSource    = "../identity/kubernetes/pods.go"
+	githubSource        = "../identity/github/workflow.go"
+	googleMachineSource = "../identity/google/machine.go"
+	googlePersonSource  = "../identity/google/person.go"
 )
 
 const corpusSessionRuleFormat = "a session name is printable, carries no whitespace, '*' or '>', and is at most %d bytes"
@@ -120,36 +124,33 @@ const corpusSessionRuleFormat = "a session name is printable, carries no whitesp
 var corpusSessionRule = fmt.Sprintf(corpusSessionRuleFormat, exchange.MaxSessionBytes)
 
 var policyRefusals = []policyRefusal{
-	{"%w: %s presented a token bound to no pod, which proves only that the account exists", []any{exchange.ErrNoPodBinding, corpusAccount}, policySource},
-	{"%w: no entry lists the service account %s", []any{exchange.ErrNoEntry, corpusAccount}, policySource},
-	{"%w: %s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name", []any{exchange.ErrSessionFixed, corpusAccount, "legion-broker"}, policySource},
-	{"%w: the registration of %s names a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusAccount, 230, corpusSessionRule}, policySource},
-	{"%w: %s ran %s, whose job is written in %s; an entry lists the workflow a job runs in", []any{exchange.ErrNoEntry, corpusRepository, corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, "cybermonklabs/actions/.github/workflows/build.yaml@refs/heads/main"}, policySource},
-	{"%w: the subject token's workflow_ref %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", []any{exchange.ErrClaimMissing, "example-org/other/" + corpusWorkflow + "@" + corpusRef, corpusRepository, corpusRef}, policySource},
-	{"%w: no entry lists the workflow %s of %s on %s", []any{exchange.ErrNoEntry, corpusWorkflow, corpusRepository, corpusRef}, policySource},
-	{"%w: the result entries of the workflow %s of %s under the ref patterns %s all match %s; list the workflow under patterns no ref matches two of", []any{exchange.ErrTwoEntries, corpusWorkflow, corpusRepository, "refs/heads/*, refs/heads/main", corpusRef}, policySource},
-	// A job written in a result entry's workflow at a ref other than the one the entry takes it
-	// at, here the copy on the run's own branch, and a run of another repository whose job is a
-	// result entry's workflow (exchange.Set.resultRun).
-	{"%w: a run of %s on %s ran a job written in %s, and the result entry of that workflow takes it at %s: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it", []any{exchange.ErrNoEntry, corpusRepository, "refs/heads/legion/INFRA-1", corpusRepository + "/" + corpusWorkflow + "@refs/heads/legion/INFRA-1", corpusRef}, policySource},
-	{"%w: a run of %s on %s ran a job written in %s, the workflow of a result entry of %s, and a result entry takes the runs of its own repository alone", []any{exchange.ErrNoEntry, "example-org/other", "refs/heads/topic", corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, corpusRepository}, policySource},
-	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("sha")}, policySource},
-	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("run_id")}, policySource},
-	{"%w: the subject token carries no email claim, so it names no account (ask for it with format=full)", []any{exchange.ErrClaimMissing}, policySource},
-	{"%w: no entry lists the Google account %s", []any{exchange.ErrNoEntry, corpusMachine}, policySource},
-	{"%w: %s presented a token whose email_verified is not true", []any{exchange.ErrEmailNotVerified, corpusMachine}, policySource},
-	{"%w: %s is the service %s and names no person, and the request named %s", []any{exchange.ErrProjectsNoPerson, corpusMachine, "builder", oauthwire.JoinProjects([]string{"DSP", "INFRA"})}, policySource},
-	{"%w: %s reads as the service %s and names no person, and the request named %s", []any{exchange.ErrProjectsNoPerson, corpusAccount, "builder", oauthwire.JoinProjects([]string{"DSP", "INFRA"})}, policySource},
-	{"%w: %s presented a token carrying no Compute Engine identity, and its entry takes machines of the project %s named %s", []any{exchange.ErrNoComputeEngine, corpusMachine, "legion-prod", "worker-*"}, policySource},
-	{"%w: %s presented a token minted in the project %s, and its entry takes machines of %s", []any{exchange.ErrMachineNotAllowed, corpusMachine, "other-project", "legion-prod"}, policySource},
-	{"%w: %s presented a token minted on the instance %s, and its entry takes the names %s", []any{exchange.ErrMachineNotAllowed, corpusMachine, "box-1", "worker-*"}, policySource},
-	{"%w: a person signs in on a machine, so the machine's own Google identity token is presented as the actor token (%s)", []any{exchange.ErrNoActorToken, oauthwire.ActorTokenTypeMachine}, policySource},
-	{"%w: the actor token carries no email claim, so it names no machine (ask for it with format=full)", []any{exchange.ErrClaimMissing}, policySource},
-	{"%w: no entry lists the Google account %s, which the actor token names as the machine", []any{exchange.ErrNoEntry, corpusMachine}, policySource},
-	{"%w: the machine %s presented an actor token whose email_verified is not true", []any{exchange.ErrEmailNotVerified, corpusMachine}, policySource},
-	{"%w: the subject token carries no sub claim, so it names no person", []any{exchange.ErrClaimMissing}, policySource},
-	{"%w: the subject token carries no email claim of an address's shape, so it names no person", []any{exchange.ErrClaimMissing}, policySource},
-	{"%w: %s signed in, and this broker takes the Google Workspace domain BROKER_SIGNIN_DOMAIN names; sign in again with `agent-secrets login` as an account of that domain", []any{exchange.ErrNotInDomain, corpusPerson}, policySource},
+	{"%w: %s presented a token bound to no pod, which proves only that the account exists", []any{exchange.ErrNoPodBinding, corpusAccount}, kubernetesSource},
+	{"%w: no entry lists the service account %s", []any{exchange.ErrNoEntry, corpusAccount}, kubernetesSource},
+	{"%w: %s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name", []any{exchange.ErrSessionFixed, corpusAccount, "legion-broker"}, kubernetesSource},
+	{"%w: the registration of %s names a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusAccount, 230, corpusSessionRule}, kubernetesSource},
+	{"%w: %s ran %s, whose job is written in %s; an entry lists the workflow a job runs in", []any{exchange.ErrNoEntry, corpusRepository, corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, "cybermonklabs/actions/.github/workflows/build.yaml@refs/heads/main"}, githubSource},
+	{"%w: the subject token's workflow_ref %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", []any{exchange.ErrClaimMissing, "example-org/other/" + corpusWorkflow + "@" + corpusRef, corpusRepository, corpusRef}, githubSource},
+	{"%w: no entry lists the workflow %s of %s on %s", []any{exchange.ErrNoEntry, corpusWorkflow, corpusRepository, corpusRef}, githubSource},
+	{"%w: the result entries of the workflow %s of %s under the ref patterns %s all match %s; list the workflow under patterns no ref matches two of", []any{exchange.ErrTwoEntries, corpusWorkflow, corpusRepository, "refs/heads/*, refs/heads/main", corpusRef}, githubSource},
+	{"%w: a run of %s on %s ran a job written in %s, and the result entry of that workflow takes it at %s: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it", []any{exchange.ErrNoEntry, corpusRepository, "refs/heads/legion/INFRA-1", corpusRepository + "/" + corpusWorkflow + "@refs/heads/legion/INFRA-1", corpusRef}, githubSource},
+	{"%w: a run of %s on %s ran a job written in %s, the workflow of a result entry of %s, and a result entry takes the runs of its own repository alone", []any{exchange.ErrNoEntry, "example-org/other", "refs/heads/topic", corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, corpusRepository}, githubSource},
+	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("sha")}, githubSource},
+	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("run_id")}, githubSource},
+	{"%w: the subject token carries no email claim, so it names no account (ask for it with format=full)", []any{exchange.ErrClaimMissing}, googleMachineSource},
+	{"%w: no entry lists the Google account %s", []any{exchange.ErrNoEntry, corpusMachine}, googleMachineSource},
+	{"%w: %s presented a token whose email_verified is not true", []any{exchange.ErrEmailNotVerified, corpusMachine}, googleMachineSource},
+	{"%w: %s is the service %s and names no person, and the request named %s", []any{exchange.ErrProjectsNoPerson, corpusMachine, "builder", oauthwire.JoinProjects([]string{"DSP", "INFRA"})}, googleMachineSource},
+	{"%w: %s reads as the service %s and names no person, and the request named %s", []any{exchange.ErrProjectsNoPerson, corpusAccount, "builder", oauthwire.JoinProjects([]string{"DSP", "INFRA"})}, kubernetesSource},
+	{"%w: %s presented a token carrying no Compute Engine identity, and its entry takes machines of the project %s named %s", []any{exchange.ErrNoComputeEngine, corpusMachine, "legion-prod", "worker-*"}, googleMachineSource},
+	{"%w: %s presented a token minted in the project %s, and its entry takes machines of %s", []any{exchange.ErrMachineNotAllowed, corpusMachine, "other-project", "legion-prod"}, googleMachineSource},
+	{"%w: %s presented a token minted on the instance %s, and its entry takes the names %s", []any{exchange.ErrMachineNotAllowed, corpusMachine, "box-1", "worker-*"}, googleMachineSource},
+	{"%w: a person signs in on a machine, so the machine's own Google identity token is presented as the actor token (%s)", []any{exchange.ErrNoActorToken, oauthwire.ActorTokenTypeMachine}, googlePersonSource},
+	{"%w: the actor token carries no email claim, so it names no machine (ask for it with format=full)", []any{exchange.ErrClaimMissing}, googlePersonSource},
+	{"%w: no entry lists the Google account %s, which the actor token names as the machine", []any{exchange.ErrNoEntry, corpusMachine}, googlePersonSource},
+	{"%w: the machine %s presented an actor token whose email_verified is not true", []any{exchange.ErrEmailNotVerified, corpusMachine}, googlePersonSource},
+	{"%w: the subject token carries no sub claim, so it names no person", []any{exchange.ErrClaimMissing}, googlePersonSource},
+	{"%w: the subject token carries no email claim of an address's shape, so it names no person", []any{exchange.ErrClaimMissing}, googlePersonSource},
+	{"%w: %s signed in, and this broker takes the Google Workspace domain BROKER_SIGNIN_DOMAIN names; sign in again with `agent-secrets login` as an account of that domain", []any{exchange.ErrNotInDomain, corpusPerson}, googlePersonSource},
 	{"%w: the subject token names no machine credential id, so it is not a machine login's token", []any{exchange.ErrClaimMissing}, policySource},
 	{"%w: the machine credential records no approver to act for", []any{exchange.ErrClaimMissing}, policySource},
 	{"%w: %s's tokens name the session %s", []any{exchange.ErrSessionMismatch, corpusAccount, "legion-broker"}, policySource},
@@ -401,24 +402,26 @@ func TestEveryPolicyRefusalIsInTheCorpus(t *testing.T) {
 	for _, refusal := range policyRefusals {
 		listed[refusal.format] = true
 	}
-	raw, err := os.ReadFile(policySource)
-	if err != nil {
-		t.Fatalf("read %s: %v", policySource, err)
-	}
 	written := regexp.MustCompile(`fmt\.Errorf\(("%w: (?:[^"\\]|\\.)*")`)
-	matches := written.FindAllStringSubmatch(string(raw), -1)
-	if len(matches) == 0 {
-		t.Fatalf("%s holds no fmt.Errorf(\"%%w: …\"): the scan reads nothing", policySource)
-	}
 	seen := map[string]bool{}
-	for _, match := range matches {
-		format, err := strconv.Unquote(match[1])
+	for _, source := range []string{policySource, kubernetesSource, githubSource, googleMachineSource, googlePersonSource} {
+		raw, err := os.ReadFile(source)
 		if err != nil {
-			t.Fatalf("%s: %s does not unquote: %v", policySource, match[1], err)
+			t.Fatalf("read %s: %v", source, err)
 		}
-		seen[format] = true
-		if !listed[format] && !withheld[format] {
-			t.Errorf("%s writes the refusal %q, which policyRefusals does not hold: add it, filled as cipher-client's slots take it, and run UPDATE_REFUSAL_CORPUS=1 go test -run TestTheRefusalCorpusIsWhatTheBrokerWrites ./internal/cipher/oauth", policySource, format)
+		matches := written.FindAllStringSubmatch(string(raw), -1)
+		if len(matches) == 0 {
+			t.Fatalf("%s holds no policy refusal: the scan reads nothing", source)
+		}
+		for _, match := range matches {
+			format, err := strconv.Unquote(match[1])
+			if err != nil {
+				t.Fatalf("%s: %s does not unquote: %v", source, match[1], err)
+			}
+			seen[format] = true
+			if !listed[format] && !withheld[format] {
+				t.Errorf("%s writes the refusal %q, which policyRefusals does not hold: add it, filled as cipher-client's slots take it, and run UPDATE_REFUSAL_CORPUS=1 go test -run TestTheRefusalCorpusIsWhatTheBrokerWrites ./internal/cipher/oauth", source, format)
+			}
 		}
 	}
 	for format := range withheld {
@@ -455,9 +458,9 @@ func TestEveryPolicyRefusalIsInTheCorpus(t *testing.T) {
 	}
 }
 
-// readCIRunClaims are the claims of a run that exchange's readCIRun reads from the subject token
+// readCIRunClaims are the claims of a run that the GitHub provider's readCIRun reads from the subject token
 // and oauthwire.ParseCIRun then holds to a form; readCIRun refuses an absent or empty one first
-// (claimString), so ParseCIRun's own refusal of those is a form they always meet.
+// (exchange.ClaimString), so ParseCIRun's own refusal of those is a form they always meet.
 var readCIRunClaims = []string{"sha", "job_workflow_sha", "run_id", "run_attempt", "check_run_id"}
 
 // runClaimRefusal is oauthwire.ParseCIRun's refusal of a run that is whole but for claim, which

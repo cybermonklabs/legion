@@ -2,7 +2,6 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery } from "../../api/queries";
@@ -18,7 +17,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { issuePriority } from "../issue/issue-priority";
-import { type IssueStatus, statusLabel } from "../project/board-model";
+import { statusText } from "../project/board-model";
 import { AgentName } from "./AgentName";
 import { type BlockItemKind, itemOfBlock } from "./block-reference";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -48,6 +47,7 @@ import {
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
 import { type TextSource, textSourceOf } from "./text-references";
+import { WorkspaceLink } from "./WorkspaceLink";
 
 /** Every hover-card trigger: a Markdown anchor `collectReferenceAnchors` tagged, a Proof link
  * mark (`data-dispatch-href`, the sanitized mark's real target), or a React link that set
@@ -434,7 +434,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         <span className={`ml-2 font-normal ${textPrimaryOnSurface}`}>{issue.title}</span>
       </Heading>
       <span className="mt-2 flex flex-wrap items-center gap-2">
-        <StatusPill>{statusLabel(issue.status as IssueStatus)}</StatusPill>
+        <StatusPill>{statusText(issue.status)}</StatusPill>
         {priority.level === null ? null : (
           // Read-only on purpose: the card is a tooltip whose body is one link, so the editable
           // `PriorityControl` every other surface uses cannot live inside it, and the issue an
@@ -739,9 +739,9 @@ function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
         {href === undefined ? (
           <PreviewContent route={target.route} />
         ) : (
-          <Link className="block" tabIndex={-1} to={href}>
+          <WorkspaceLink className="block" tabIndex={-1} to={href}>
             <PreviewContent route={target.route} />
-          </Link>
+          </WorkspaceLink>
         )}
       </ReferenceHostIs>
     </div>

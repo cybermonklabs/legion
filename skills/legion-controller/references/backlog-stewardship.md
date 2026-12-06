@@ -22,7 +22,21 @@ Run the pass at most once a turn, after the wake's work, as the last step before
 
 1. Read the weekly-planning issue and its newest `plan-week-*` artifact (by its latest `artifact.version` event) before you change any issue.
 2. Rank the plan by the deployment's priorities (`dispatch priorities --project <KEY>`). An issue ranks at the highest priority its `Advances:` line names, its own or inherited, and below all when it advances none. A line that lists several issues ranks at its highest issue. Order the lines by rank, highest first, keeping the plan's order within a rank. Move a line that breaks this order, unless a person asked for another order of that work: then cite that request beside the line (a request to do the work is no request about its order). Name each move in your turn's summary.
-3. For every plan line whose key has this project's prefix (`daemon.project`), make the board order match the line order exactly, from the plan alone. An issue with no priority of its own takes that of the nearest issue above it that has one. Make an issue P0 only on the project owner's own words cited on it, never from a plan line alone (P0 skips the admission cap), and only with the `p0` credential your deployment instructions name. That holds for setting priority 0, a move under a P0 issue (`--parent`) or a clear (`--clear-priority`) that makes an issue P0, and a new issue with no priority under a P0 issue: Dispatch refuses each without that credential, `403 OAUTH_SCOPE_REQUIRED`. With none named, tell the owner to set P0 at a browser. Give a new issue under a P0 issue a priority from 1 to 3 unless those words make it P0. Set any other priority a line states, and leave it where it states none. Change the P0 bound (`set_p0_bound`, `clear_p0_bound`) only on a person's word, cited in its reason.
+3. Match board order exactly to plan line order for this project's keys (`daemon.project` prefix). Use the plan alone for order.
+   An issue with no own priority takes the nearest priority above it.
+   Make an issue P0 only on the project owner's own words cited on the issue, not from a plan line alone.
+   P0 work starts outside the regular admission cap.
+   Use your own broker credential for every write that makes work P0:
+   - Set priority 0.
+   - Move an issue under a P0 issue (`--parent`).
+   - Clear an issue's priority to inherit P0 (`--clear-priority`).
+   - File a child under a P0 issue with no priority of its own.
+
+   On `403 OAUTH_SCOPE_REQUIRED`, tell the owner to set P0 in the browser.
+   Give a new issue under a P0 issue a priority from 1 to 3 unless the owner's words make it P0.
+   Set any other priority a line states, and leave it where it states none.
+   Change the P0 bound (`set_p0_bound`, `clear_p0_bound`) only on a person's word, cited in its reason.
+
 4. Reconcile the one-owner map. An owner that reads `live` or `unresponsive` in `envoy_sessions` keeps its work: change nothing. Only one that reads `gone`, or that the registry does not know, has no session. Route its work to a session whose `dir` is a checkout of the issue's repository (`dispatch issue-update --issue <KEY> --route session:<session id>`) and `envoy_send` it `You own <KEY>: <title>.`. Never route an issue labelled `legion`, and never change its `Assignee:`, which decides who receives asks.
 5. Edit that line's owner in the artifact with `dispatch doc-edit`, guarded by the current `dispatch doc-read`'s token, replacing superseded text rather than logging changes.
 
@@ -34,7 +48,7 @@ Read every delivery on your role topic against live Dispatch and daemon state. Y
 
 ## The owner audit
 
-The pass's step 1 reads the open roots: the rows of `dispatch issues --project <KEY> --all` that name no parent (no ` · child of <KEY>` outside quotes) and are not `done`. In that read:
+The pass's step 1 reads the open roots: the rows of `dispatch issues --project <KEY> --all` with no ` · child of <KEY>` outside quotes, or one of another project, and not `done`. In that read:
 
 - An unclaimed row in `triage`, `icebox`, `backlog` or `todo` is a decision: someone builds it, or it closes.
 - A close that says a defect cannot happen cites the code that prevents it, or the issue is unread.

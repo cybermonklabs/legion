@@ -30,14 +30,14 @@ const v2RouteBound = 137
 // marked OfINFRA979, which both versions serve.
 const c8a44f97Rows = 184
 
-// v1RowsMainRemoved names each of those rows a pull request merged into main took out of /api/v1
-// after c8a44f97, by "<METHOD> <path>": no route file declares any of them, the frozen list holds
-// none of them, and the rows of c8a44f97 the route files declare are c8a44f97Rows less these. A row main removes is
-// named here at the forward merge that brings the removal, so a removal no line names fails the
-// count.
-var v1RowsMainRemoved = map[string]string{
-	"PUT /api/v1/settings/repo-projects/{owner}/{repo}":    "#4457, Dispatch writes no repository mapping",
-	"DELETE /api/v1/settings/repo-projects/{owner}/{repo}": "#4457, Dispatch writes no repository mapping",
+// v1RowsMainRemoved counts the rows of c8a44f97 that main removed from /api/v1, by change.
+// The change that removes a row of c8a44f97 from /api/v1 adds its count here, without keeping the
+// removed path in the test.
+// TestAV1OnlyRowOutsideTheFrozenListFails rejects a route file without a list entry and a list
+// entry without a route file. Restoring a removed row in both makes the count too high.
+var v1RowsMainRemoved = map[string]int{
+	"#4457": 2, // Dispatch writes no repository mapping.
+	"#6497": 1, // Dispatch reads no repository mapping.
 }
 
 // readV1OnlyRoutes reads the frozen list: by "<METHOD> <path>", whether the row is one other work
@@ -364,19 +364,13 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 		t.Logf("routes /api/v1 serves: %d; routes /api/v2 serves: %d", len(servedAt(apiV1, routes)), len(servedAt(apiV2, routes)))
 		t.Logf("distinct /api/v2 routes the %d rows of c8a44f97 name: %d (R2's bound: %d); the routes every v1 row that names one names: %d",
 			ofC8a44f97, len(successorsOfC8a44f97(rows, frozen)), v2RouteBound, len(every))
-		for _, row := range rows {
-			if why, removed := v1RowsMainRemoved[row.Method+" "+row.Pattern]; removed {
-				t.Errorf("a route file declares %s %s, which main removed from /api/v1 (%s)", row.Method, row.Pattern, why)
-			}
+		removed := 0
+		for _, count := range v1RowsMainRemoved {
+			removed += count
 		}
-		for name, why := range v1RowsMainRemoved {
-			if _, listed := frozen[name]; listed {
-				t.Errorf("%s lists %s, which main removed from /api/v1 (%s)", v1OnlyRoutesList, name, why)
-			}
-		}
-		if want := c8a44f97Rows - len(v1RowsMainRemoved); ofC8a44f97 != want {
+		if want := c8a44f97Rows - removed; ofC8a44f97 != want {
 			t.Errorf("the route files declare %d rows of c8a44f97, and %d are mapped to /api/v2, less the %d main removed (v1RowsMainRemoved): %d",
-				ofC8a44f97, c8a44f97Rows, len(v1RowsMainRemoved), want)
+				ofC8a44f97, c8a44f97Rows, removed, want)
 		}
 		if err := successorBoundFault(rows, frozen); err != nil {
 			t.Error(err)

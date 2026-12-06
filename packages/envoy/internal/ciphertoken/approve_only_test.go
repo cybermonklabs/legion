@@ -28,9 +28,13 @@ func approveOnlyToken(jkt string, life time.Duration) ciphertoken.Introspection 
 // The rule is exact: approve beside another word, named twice, beside the named scope, with no
 // person, with a service beside its person, with a project in its list, with a cut (as_of), or
 // under the project scope none or any of the narrowed read words is refused by both verifiers; the
-// person-scoped token with no approve is the control both accept unmarked. Each row goes through
-// Verify and through Live.
-// SessionCaller, the NATS auth service's reading, serves no approve-only token.
+// person-scoped token with no approve is the control both accept unmarked. A confirmed box
+// sign-in's token, the scope set {person, approve} under the project scope person, is admitted by
+// every verifier as an ordinary session marked Approve, in either order and with or without
+// projects, and the same words twice, with no person, beside a service, a cut or a run, or under
+// any other project scope are refused. Each row goes through Verify and through Live, with the
+// switch and without it, and through SessionCaller, the NATS auth service's reading, which serves
+// no approve-only token.
 func TestAnApproveOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) {
 	caller := newSigner(t)
 	approveOnly := approveOnlyToken(caller.jkt, time.Hour)
@@ -58,6 +62,36 @@ func TestAnApproveOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) 
 	person := approveOnlyToken(caller.jkt, time.Hour)
 	person.Scope = "dispatch.write"
 	personCaller := ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson}
+	personApprove := approveOnly
+	personApprove.Scope = "person approve"
+	personApproveCaller := personCaller
+	personApproveCaller.Approve = true
+	reordered := personApprove
+	reordered.Scope = "approve person"
+	personApproveWithProjects := personApprove
+	personApproveWithProjects.Projects = []string{"ACME", "EXAMPLE"}
+	personApproveProjectsCaller := personApproveCaller
+	personApproveProjectsCaller.Projects = personApproveWithProjects.Projects
+
+	approveAndRead := approveOnly
+	approveAndRead.Scope = "approve read"
+	personApproveTwice := personApprove
+	personApproveTwice.Scope = "person approve approve"
+	twoPersonsApprove := personApprove
+	twoPersonsApprove.Scope = "person person approve"
+	personApproveWithoutPerson := personApprove
+	personApproveWithoutPerson.Person = ""
+	personApproveWithService := personApprove
+	personApproveWithService.Service = withService.Service
+	personApproveWithCut := personApprove
+	personApproveWithCut.AsOf = withCut.AsOf
+	personApproveWithRun := personApprove
+	personApproveWithRun.CI = resultsRun()
+	personApproveUnder := func(scope string) ciphertoken.Introspection {
+		answer := personApprove
+		answer.ProjectScope = scope
+		return answer
+	}
 
 	rows := []struct {
 		name          string
@@ -66,6 +100,7 @@ func TestAnApproveOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) 
 	}{
 		{name: "the approve-only token", answer: approveOnly, with: approveCaller},
 		{name: "approve beside another scope", answer: approveAndWrite},
+		{name: "approve read", answer: approveAndRead},
 		{name: "approve beside the named scope", answer: namedApprove},
 		{name: "approve naming a service and no person", answer: noPerson},
 		{name: "approve naming a service beside its person", answer: withService},
@@ -77,6 +112,23 @@ func TestAnApproveOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) 
 		{name: "approve under read-named", answer: underWord(oauthwire.ProjectScopeReadNamed)},
 		{name: "approve under read-person", answer: underWord(oauthwire.ProjectScopeReadPerson)},
 		{name: "approve under read-none", answer: underWord(oauthwire.ProjectScopeReadNone)},
+		{name: "person approve", answer: personApprove, without: personApproveCaller, with: personApproveCaller},
+		{name: "approve person", answer: reordered, without: personApproveCaller, with: personApproveCaller},
+		{name: "person approve naming projects", answer: personApproveWithProjects, without: personApproveProjectsCaller, with: personApproveProjectsCaller},
+		{name: "person approve approve", answer: personApproveTwice},
+		{name: "person person approve", answer: twoPersonsApprove},
+		{name: "person approve naming no person", answer: personApproveWithoutPerson},
+		{name: "person approve beside a service", answer: personApproveWithService},
+		{name: "person approve beside a cut", answer: personApproveWithCut},
+		{name: "person approve beside a run", answer: personApproveWithRun},
+		{name: "person approve under named", answer: personApproveUnder(ciphertoken.ProjectScopeNamed)},
+		{name: "person approve under consented", answer: personApproveUnder(oauthwire.ProjectScopeConsented)},
+		{name: "person approve under none", answer: personApproveUnder(ciphertoken.ProjectScopeNone)},
+		{name: "person approve under public", answer: personApproveUnder(ciphertoken.ProjectScopePublic)},
+		{name: "person approve under results", answer: personApproveUnder(ciphertoken.ProjectScopeResults)},
+		{name: "person approve under read-named", answer: personApproveUnder(oauthwire.ProjectScopeReadNamed)},
+		{name: "person approve under read-person", answer: personApproveUnder(oauthwire.ProjectScopeReadPerson)},
+		{name: "person approve under read-none", answer: personApproveUnder(oauthwire.ProjectScopeReadNone)},
 		{name: "the person scope with no approve", answer: person, without: personCaller, with: personCaller},
 	}
 	for _, serves := range []bool{false, true} {
@@ -99,14 +151,42 @@ func TestAnApproveOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) 
 				}
 				decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 				if !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, want) {
-					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, want, wantErr)
+					t.Errorf("Verify = %+v, %v; want %+v, %v", decided, err, want, wantErr)
 				}
 				live, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
 				if !errors.Is(err, wantErr) || !reflect.DeepEqual(live, want) {
-					t.Fatalf("Live = %+v, %v; want %+v, %v", live, err, want, wantErr)
+					t.Errorf("Live = %+v, %v; want %+v, %v", live, err, want, wantErr)
 				}
 			})
 		}
+	}
+	for _, row := range rows {
+		t.Run("SessionCaller/"+row.name, func(t *testing.T) {
+			want := row.without
+			var wantErr error
+			if reflect.DeepEqual(want, ciphertoken.Caller{}) {
+				wantErr = ciphertoken.ErrNotASession
+			}
+			got, err := ciphertoken.SessionCaller(row.answer)
+			if !errors.Is(err, wantErr) || !reflect.DeepEqual(got, want) {
+				t.Errorf("SessionCaller = %+v, %v; want %+v, %v", got, err, want, wantErr)
+			}
+		})
+	}
+}
+
+func TestSessionCallerAdmitsAPersonApproveTokenAsAnOrdinarySession(t *testing.T) {
+	approveOnly := approveOnlyToken(newSigner(t).jkt, time.Hour)
+	personApprove := approveOnly
+	personApprove.Scope = "person approve"
+	want := ciphertoken.Caller{
+		Session:      personApprove.Session,
+		Person:       personApprove.Person,
+		ProjectScope: ciphertoken.ProjectScopePerson,
+		Approve:      true,
+	}
+	if got, err := ciphertoken.SessionCaller(personApprove); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("SessionCaller(person approve) = %+v, %v; want %+v, nil", got, err, want)
 	}
 	if _, err := ciphertoken.SessionCaller(approveOnly); !errors.Is(err, ciphertoken.ErrNotASession) {
 		t.Fatalf("SessionCaller(the approve-only token) = %v; want ErrNotASession", err)

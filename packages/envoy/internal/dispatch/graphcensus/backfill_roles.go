@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// roleRow is one role the store census holds to a node (addressedRoles) whose node or page the
-// store does not hold: its name, the first event that named it and that event's time, or the
-// sentinel and the run's own time for a role only a row names, and which of its two nodes the
-// store lacks.
 type roleRow struct {
 	name                 string
 	event                int64

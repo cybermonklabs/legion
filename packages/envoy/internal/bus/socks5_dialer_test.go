@@ -62,7 +62,7 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	// The connect's deadline is the input under test, not a wait for the proxy.
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	conn, err := connectWithContext(ctx, slog.Default(), "deadline-test", []string{"nats://nats.example.test:4222"}, nil, dialer, clock.Real(), nil, nil, nil, nil, nil)
+	conn, err := connectWithContext(ctx, newCallbackLines(slog.Default(), "deadline-test"), "deadline-test", []string{"nats://nats.example.test:4222"}, nil, dialer, clock.Real(), connectCallbacks{}, nil)
 	if err == nil {
 		conn.Close()
 		t.Fatal("a connect through a proxy that never answers succeeded")
@@ -87,7 +87,7 @@ func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			conn, err := connectTrying(t.Context(), connectTries, connectRetryWait, fake, slog.Default(), "shared-dialer-test", []string{"nats://nats.example.test:4222"}, nil, dialer, nil, nil, nil, nil, nil)
+			conn, err := connectTrying(t.Context(), connectTries, connectRetryWait, fake, newCallbackLines(slog.Default(), "shared-dialer-test"), "shared-dialer-test", []string{"nats://nats.example.test:4222"}, nil, dialer, connectCallbacks{}, nil)
 			if conn != nil {
 				conn.Close()
 			}

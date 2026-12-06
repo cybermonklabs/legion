@@ -10,6 +10,7 @@ import {
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
+import { placeInView } from "../doc/readers-place";
 import { AgentName } from "./AgentName";
 import { RefKindIcon } from "./kind-icons";
 import { PlainText } from "./plain-text";
@@ -21,7 +22,9 @@ import {
   type RefPickerRow,
   type RefPickerWords,
 } from "./ref-picker";
+import { relativeTimeLabel } from "./relative-time";
 import type { AgentStateWords } from "./SessionName";
+import { Timestamp, useRelativeTimeTick } from "./Timestamp";
 import type { RefPicker } from "./useRefPicker";
 
 /** A line a picker row draws whole where its surface draws no tooltips (the issue page), in the
@@ -82,13 +85,12 @@ export function RefPickerNotes({
   picker: RefPicker;
   words?: RefPickerWords;
 }): ReactNode {
-  // While the agent list refills or could not be read, the picker cannot know which agent and
-  // role rows match, so it never says that no row matches: the list's own line above stands in
-  // its place, as the mention suggestions it replaced drew that line alone. Every door lists the
-  // agent and role rows (`kindOrder`), so this holds behind each of them.
+  // A failed registry cannot answer whether a party matches.
   const partiesUnknown = picker.parties === "refilling" || picker.parties === "unreachable";
   const state =
-    picker.state === "rows" || (picker.state === "empty" && partiesUnknown)
+    picker.searchFailure !== undefined ||
+    picker.state === "rows" ||
+    (picker.state === "empty" && (partiesUnknown || picker.instruction !== undefined))
       ? undefined
       : picker.state;
   return (
@@ -107,6 +109,11 @@ export function RefPickerNotes({
         </p>
       )}
       <RefPickerParties picker={picker} words={words} />
+      {picker.searchFailure === undefined ? null : (
+        <p className={`px-3 py-2 text-sm ${dangerText}`} role="status">
+          {picker.searchFailure}
+        </p>
+      )}
       {state === undefined ? null : state === "unreachable" ? (
         <p className={`px-3 py-2 text-sm ${dangerText}`} data-testid="ref-picker-unreachable">
           {words.states.unreachable}
@@ -189,7 +196,7 @@ function RowAgent({
  * into (`PlainText`), since a row is an option the reader takes, which holds no link: its
  * formatting gone and each reference read as its target's name, never the Markdown it is written
  * in. Until the reader's engine answers, and for a row the server sent no tree for, it draws
- * `label`, the words as written, which `headRefs` cut where no reference crosses the cut.
+ * `label` (`RefPickerRow.label`), which `headRefs` cut where no reference crosses the cut.
  */
 export function RefRowLabel({
   marks,
@@ -217,30 +224,104 @@ export function RefRowLabel({
 }
 
 /**
- * A row's detail line, in both the hosts that draw the picker's rows. A role's row starts its
- * line with the session that holds the role, which it draws as an agent (`RowAgent`).
+ * A party's detail, then when its session was last seen as the `<Timestamp>` every other relative
+ * time on the page is, after a ` · ` unless the detail is empty: a picker row's detail line
+ * (`RefRowDetail`) and the line New thread's chooser draws under a party
+ * (`issue-page/threads/NewThread.tsx`). `children` draws the detail where it is more than its
+ * words, as a role's row draws its holder as an agent; `now` is the clock reading a host's own
+ * text of the same time is measured from (`TimestampProps.now`).
  */
-export function RefRowDetail({
-  marks,
-  row,
+export function DetailAndSeen({
+  children,
+  detail,
+  now,
+  seen,
 }: {
-  marks?: AgentStateWords;
-  row: RefPickerRow;
+  children?: ReactNode;
+  detail: string;
+  now?: number;
+  /** When the session was last seen, ISO; a line with none draws the detail alone. */
+  seen?: string;
 }): ReactNode {
-  if (row.kind !== "role" || row.agent === undefined) return row.detail;
   return (
     <>
-      <RowAgent agent={row.agent} marks={marks} />
-      {row.detail.slice(row.agent.words.length)}
+      {children ?? detail}
+      {seen === undefined ? null : (
+        <>
+          {detail === "" ? null : " · "}
+          <Timestamp at={seen} now={now} />
+        </>
+      )}
     </>
   );
 }
 
 /**
- * The reference picker's rows, drawn for a host that has nowhere of its own to draw them: the
- * groups in the door's order, each under its kind's heading and wearing that kind's icon, with
- * the one instruction row and the words of whichever listing state holds, named and worded by
- * `words`. The host owns the field and the insertion; this owns nothing but the list.
+ * A row's detail line, in both the hosts that draw the picker's rows: cut to the row's width,
+ * with what it reads whole on its `title` for a pointer reader to hover for what was cut. A
+ * surface with no tooltips (the issue page) carries no `title` for it (`useTooltips`), so there
+ * the line is drawn whole (`WRAPPED_LINE`). A role's row starts its line with the session that
+ * holds the role, which it draws as an agent (`RowAgent`), its state mark in `marks`. A party's
+ * row ends it with when that session was last seen (`RefPickerRow.seen`), in either form, drawn
+ * as the `<Timestamp>` every other relative time on the page is: the relative words, the exact
+ * time on its `title` (`DetailAndSeen`). Where the line has a `title`, it ends in the same
+ * relative words, so the line follows the tick `<Timestamp>` follows (`useRelativeTimeTick`)
+ * and hands its `<Timestamp>` the clock reading the line's `title` is measured from: the two say
+ * the same thing, on one subscription. A row with no detail draws its time alone, and one with
+ * neither draws no line.
+ */
+export function RefRowDetail({
+  className,
+  marks,
+  row,
+}: {
+  /** The host's own classes for the line, before the look every host gives it. */
+  className?: string;
+  /** The words the agent's state mark says (`RefPickerWords.marks`); with none, its own. */
+  marks?: AgentStateWords;
+  row: RefPickerRow;
+}): ReactNode {
+  const tooltips = useTooltips();
+  useRelativeTimeTick(row.seen !== undefined);
+  if (row.detail === "" && row.seen === undefined) return null;
+  const now = Date.now();
+  const words = (
+    <DetailAndSeen detail={row.detail} now={now} seen={row.seen}>
+      {row.kind === "role" && row.agent !== undefined ? (
+        <>
+          <RowAgent agent={row.agent} marks={marks} />
+          {row.detail.slice(row.agent.words.length)}
+        </>
+      ) : null}
+    </DetailAndSeen>
+  );
+  if (!tooltips) {
+    return (
+      <span className={className === undefined ? WRAPPED_LINE : `${className} ${WRAPPED_LINE}`}>
+        {words}
+      </span>
+    );
+  }
+  // The stronger muted role, which clears AA over the sky fill a highlighted row wears as well as
+  // over `RefPickerList`'s own recessed surface.
+  const look = `text-xs ${textOptionDescription}`;
+  return (
+    <TruncatedText
+      className={className === undefined ? look : `${className} ${look}`}
+      title={[
+        row.detail,
+        row.seen === undefined ? "" : (relativeTimeLabel(new Date(row.seen), now) ?? row.seen),
+      ]
+        .filter((part) => part !== "")
+        .join(" · ")}
+    >
+      {words}
+    </TruncatedText>
+  );
+}
+
+/**
+ * The reference picker's flat list. The host owns the field and applies each insertion.
  */
 export function RefPickerList({
   id,
@@ -259,10 +340,10 @@ export function RefPickerList({
    *  the host's picker was given them (`RefPickerOptions.words`). */
   words?: RefPickerWords;
 }): ReactNode {
-  const headingPrefix = useId();
+  const rowIdPrefix = useId();
   // A row's detail is cut to one line, and its `title` gives the whole detail back. A surface
-  // with no tooltips (the issue page) carries no `title` for it (`useTooltips`), so there the
-  // detail is drawn whole (`WRAPPED_LINE`).
+  // with no tooltips (the issue page) carries no `title` (`useTooltips`), so there the detail is
+  // drawn whole (`RefRowDetail`), and a session's row draws its full id as a line (below).
   const tooltips = useTooltips();
   if (!picker.open) return null;
   const take = (id: string) => {
@@ -277,7 +358,7 @@ export function RefPickerList({
   // of the row's name. The row names it in `aria-describedby`, which reads a line it names even
   // when that line is hidden, so the id is still the row's description.
   const sessionLineId = (one: RefPickerRow) =>
-    !tooltips && sessionOf(one) !== undefined ? `${headingPrefix}-${one.id}` : undefined;
+    !tooltips && sessionOf(one) !== undefined ? `${rowIdPrefix}-${one.id}` : undefined;
   const sessionLine = (one: RefPickerRow) => {
     const id = sessionLineId(one);
     return id === undefined ? null : (
@@ -297,6 +378,7 @@ export function RefPickerList({
     // (`sessionLine`), and that line is its description.
     <div
       aria-describedby={sessionLineId(one)}
+      aria-disabled={one.held || undefined}
       aria-selected={one.id === picker.activeId}
       className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${surfaceMutedHoverBg} ${
         one.id === picker.activeId ? selectedCardBg : ""
@@ -311,6 +393,18 @@ export function RefPickerList({
       }}
       onMouseDown={(event) => event.preventDefault()}
       onMouseEnter={() => picker.highlight(one.id)}
+      // The active row is kept in view through the call that records the move (`placeInView`,
+      // `features/doc/readers-place.ts`): a composer draws this list in the page's own flow, so a
+      // row near the list's edge can move the page or the Inbox's reading column, which a landing
+      // correction watches.
+      ref={
+        one.id === picker.activeId
+          ? (element) => {
+              if (element !== null) placeInView(element, { block: "nearest" });
+            }
+          : undefined
+      }
+      data-ref-kind={one.kind}
       role="option"
       tabIndex={-1}
       title={tooltips ? sessionOf(one) : undefined}
@@ -318,20 +412,11 @@ export function RefPickerList({
       <RefKindIcon kind={one.kind} />
       <span className="flex min-w-0 flex-1 flex-col">
         <RefRowLabel marks={words.marks} row={one} />
-        {one.detail === "" ? null : tooltips ? (
-          // The stronger muted role, which clears AA over the sky fill a highlighted row wears
-          // as well as over the list's own surface.
-          <TruncatedText className={`text-xs ${textOptionDescription}`} title={one.detail}>
-            <RefRowDetail marks={words.marks} row={one} />
-          </TruncatedText>
-        ) : (
-          <span className={WRAPPED_LINE}>
-            <RefRowDetail marks={words.marks} row={one} />
-          </span>
-        )}
+        <RefRowDetail marks={words.marks} row={one} />
         {sessionLine(one)}
       </span>
-      <RefPartsControl picker={picker} row={one} words={words} />
+      {one.held ? null : <RefPartsControl picker={picker} row={one} words={words} />}
+      <span className="sr-only"> {words.kinds[one.kind]}</span>
     </div>
   );
   return (
@@ -342,20 +427,7 @@ export function RefPickerList({
       id={id}
       role="listbox"
     >
-      {picker.groups.map((group) => (
-        // biome-ignore lint/a11y/useSemanticElements: a listbox owns only options and groups of options; a fieldset is neither.
-        <div aria-labelledby={`${headingPrefix}-${group.kind}`} key={group.kind} role="group">
-          <div
-            className={`px-3 pt-2 pb-1 text-xs font-semibold ${textMutedOnSurface}`}
-            id={`${headingPrefix}-${group.kind}`}
-            role="presentation"
-          >
-            {/* not stored prose: the picker's own name for a group of rows */}
-            {group.heading}
-          </div>
-          {group.rows.map(row)}
-        </div>
-      ))}
+      {picker.rows.map(row)}
       <RefPickerNotes picker={picker} words={words} />
     </div>
   );
