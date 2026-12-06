@@ -17,7 +17,10 @@
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
-// of one search apart from other searches and gives a reader no way back to the text. A dashboard
+// of one search apart from other searches and gives a reader no way back to the text. The line of
+// PUT /api/v2/asks/{id}/state names the state the request set (ask_state, NoteAskState), one
+// word its body's union declares, and the line of GET /api/v2/asks the keys its query was read
+// with (query_keys, NoteQueryKeys), with no value of any of them. A dashboard
 // page's line carries the build the page names (web_build): its request header, or the one query
 // parameter its live socket names it in, since a browser sets no header on a websocket. The text in
 // it a caller wrote - the method, the path, the Host, the session id a bearer names, the address a
@@ -33,9 +36,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"iter"
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -123,6 +128,11 @@ type recorder struct {
 	searchKey      string
 	searchShape    string
 	searchFallback string
+	// askState is the state a PUT /api/v2/asks/{id}/state set (NoteAskState), and queryKeys the
+	// keys of the query a GET /api/v2/asks was read with, sorted, once each and comma-joined
+	// (NoteQueryKeys).
+	askState  string
+	queryKeys string
 
 	// These identify successful conversation writes, never request body fields.
 	uploadArtifactID      string
@@ -244,7 +254,10 @@ func (rec *recorder) Write(body []byte) (int, error) {
 }
 
 // ReadFrom keeps the server's own copy (sendfile, and its buffer reuse) for a handler that
-// streams a body with io.Copy, such as an artifact download.
+// streams a body with io.Copy, such as an artifact download. The copy starts a response with its
+// first byte, timed or not: net/http's ReadFrom writes no header for an empty source, so a status
+// the handler writes after an empty stream is the status the client receives, and the one the
+// line names.
 func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 	from, ok := rec.ResponseWriter.(io.ReaderFrom)
 	var written int64
@@ -254,11 +267,12 @@ func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 		// read. Other responses can still use the server's own copy.
 		written, err = io.Copy(writerOnly{rec}, body)
 	} else {
-		if rec.status == 0 {
-			rec.status = http.StatusOK
-		}
 		written, err = from.ReadFrom(body)
 		rec.written += written
+		if rec.status == 0 && written > 0 {
+			// The copy's first byte sent the implicit 200.
+			rec.status = http.StatusOK
+		}
 	}
 	if err != nil {
 		rec.browserTimingID = ""
@@ -517,6 +531,38 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	rec.mu.Unlock()
 }
 
+// NoteAskState records, on the line of PUT /api/v2/asks/{id}/state, the state the request sets,
+// which the line names as ask_state: one of the states the route's body declares (answered,
+// resolved, retracted, declined), read off the arm the decoder picked, never other text of the
+// body. The handler calls it once it knows the body's state, so a request its write then refuses
+// names it too. It tells apart on the one /api/v2 route what /api/v1's answer, resolve and decline
+// routes served.
+func NoteAskState(ctx context.Context, state string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.askState = state
+	rec.mu.Unlock()
+}
+
+// NoteQueryKeys records, on a read's line, the keys of the query it was read with, which the line
+// names as query_keys: sorted, once each and comma-joined, and no value of any of them. GET
+// /api/v2/asks calls it with the keys its decoder accepted, each one the route declares, so the
+// line tells apart on the one /api/v2 route what /api/v1's Inbox and a document's question map
+// served (include, against source). A read whose query names no key names none.
+func NoteQueryKeys(ctx context.Context, keys iter.Seq[string]) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	sorted := slices.Compact(slices.Sorted(keys))
+	rec.mu.Lock()
+	rec.queryKeys = Clip(strings.Join(sorted, ","))
+	rec.mu.Unlock()
+}
+
 // CutSource is where the cut of a past-time request came from. Zero means no cut.
 type CutSource uint8
 
@@ -612,6 +658,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
+	askState, queryKeys := rec.askState, rec.queryKeys
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
@@ -673,6 +720,12 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if searchFallback != "" {
 		attrs = append(attrs, "search_fallback", searchFallback)
+	}
+	if askState != "" {
+		attrs = append(attrs, "ask_state", askState)
+	}
+	if queryKeys != "" {
+		attrs = append(attrs, "query_keys", queryKeys)
 	}
 	if word := cut.word(); word != "" {
 		attrs = append(attrs, "cut", word)

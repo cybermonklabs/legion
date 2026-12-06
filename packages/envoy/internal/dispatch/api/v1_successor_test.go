@@ -127,10 +127,10 @@ func TestASlugRowLinksTheValueItsHandlerResolved(t *testing.T) {
 	if want := unfilledLinkOf("GET /api/v2/artifacts/{id}/versions/{number}"); missing.Code != http.StatusNotFound || missing.Header().Get("Link") != want {
 		t.Errorf("GET %sno-such-document/versions/1 answered %d with Link %q, want 404 and %q", owner, missing.Code, missing.Header().Get("Link"), want)
 	}
-	// Row 17's keep refuses a body without its sum before it reads the document whose issue its
-	// successor is under.
+	// Row 17's keep names the document's keep (R11 of dispatch://INFRA-4771), whose path its own
+	// path fills, so a body refused before the handler reads the document links it whole.
 	keep := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan.ID+"/blocks/b-heading/keep", map[string]string{}, "alice")
-	if want := unfilledLinkOf("PUT /api/v2/issues/{key}/decisions/{block_id}/state"); keep.Code != http.StatusBadRequest || keep.Header().Get("Link") != want {
+	if want := successorLinkOf("/api/v2/artifacts/" + plan.ID + "/decisions/b-heading/state"); keep.Code != http.StatusBadRequest || keep.Header().Get("Link") != want {
 		t.Errorf("POST /api/v1/artifacts/%s/blocks/b-heading/keep {} answered %d %s with Link %q, want 400 and %q", plan.ID, keep.Code, keep.Body.String(), keep.Header().Get("Link"), want)
 	}
 }

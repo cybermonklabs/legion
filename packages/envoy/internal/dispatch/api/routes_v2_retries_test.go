@@ -213,6 +213,12 @@ func TestV2Retries(t *testing.T) {
 				Path: map[string]string{"key": issue.Key, "block_id": block}, Body: map[string]any{"state": "kept", "text_sha256": sum}, As: alice,
 			}, alice
 		}},
+		{"a document decision's keep by the person who kept it", "/artifacts/{id}/decisions/{block_id}/state", func(t *testing.T) (tourRequest, tourCaller) {
+			document, block, sum := tour.documentDecision(t, tour.issue(t))
+			return tourRequest{
+				Path: map[string]string{"id": document, "block_id": block}, Body: map[string]any{"state": "kept", "text_sha256": sum}, As: alice,
+			}, alice
+		}},
 		{"a result's retraction by the caller who retracted it", "/results/{id}/state", func(t *testing.T) (tourRequest, tourCaller) {
 			return tourRequest{
 				Path: map[string]string{"id": tour.result(t, tour.issue(t))},

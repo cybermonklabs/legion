@@ -19,7 +19,7 @@ package api
 //   - the state, once the decoder has read the body within the row's bound and before the
 //     authority rules (gateApproveOnlyStates): PUT /api/v2/credential-requests/{id}/state takes
 //     the token for the states approved and denied, PUT /api/v2/asks/{id}/state for answered and
-//     PUT /api/v2/issues/{key}/decisions/{block_id}/state for kept, and every other state such a
+//     PUT /api/v2/artifacts/{id}/decisions/{block_id}/state for kept, and every other state such a
 //     row declares is 403 APPROVE_ONLY_TOKEN; a state the row does not declare is the decoder's 400
 //     STATE_INVALID;
 //   - the ask, outside the keyed layer (gateApproveOnlyAskAnswer): a keyed answer of an ask that

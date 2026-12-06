@@ -171,7 +171,10 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 // drifting apart fails it. The list holds 11 /api/v1 routes and 9 /api/v2 routes. The three
 // /api/v2 routes that take their body by state are listed with the states the token may send
 // them: the others (a credential request's dismissal, an ask's resolve, retraction and decline)
-// stay closed to it as they are on /api/v1, held by the state check (gateApproveOnlyStates).
+// stay closed to it as they are on /api/v1, held by the state check (gateApproveOnlyStates). The
+// issue's keep, PUT /api/v2/issues/{key}/decisions/{block_id}/state, needs approve and answers for
+// no /api/v1 route since the /api/v1 keep's successor is the document's keep (R11 of
+// dispatch://INFRA-4771), so the token, which keeps through the document, is not admitted to it.
 func TestTheApproveListIsTheApproveRowsLessTheTokenMintsAndTheAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -179,7 +182,8 @@ func TestTheApproveListIsTheApproveRowsLessTheTokenMintsAndTheAnswer(t *testing.
 	for _, route := range approveRows(rig.served) {
 		name := route.Method + " " + route.Pattern
 		if name == "POST /api/v1/me/agent-tokens" || name == "PATCH /api/v1/me/agent-tokens/{id}" ||
-			name == "POST /api/v2/me/agent-tokens" || name == "PATCH /api/v2/me/agent-tokens/{id}" {
+			name == "POST /api/v2/me/agent-tokens" || name == "PATCH /api/v2/me/agent-tokens/{id}" ||
+			name == "PUT /api/v2/issues/{key}/decisions/{block_id}/state" {
 			continue
 		}
 		want = append(want, name)
@@ -211,9 +215,9 @@ func TestTheApproveListIsTheApproveRowsLessTheTokenMintsAndTheAnswer(t *testing.
 		t.Fatalf("the approve-only token may call %d /api/v1 rows and %d /api/v2 rows; want 11 and 9", onV1, onV2)
 	}
 	wantStates := map[string][]string{
-		"PUT /api/v2/asks/{id}/state":                         {"answered"},
-		"PUT /api/v2/credential-requests/{id}/state":          {"approved", "denied"},
-		"PUT /api/v2/issues/{key}/decisions/{block_id}/state": {"kept"},
+		"PUT /api/v2/asks/{id}/state":                           {"answered"},
+		"PUT /api/v2/credential-requests/{id}/state":            {"approved", "denied"},
+		"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state": {"kept"},
 	}
 	if !maps.EqualFunc(gotStates, wantStates, slices.Equal) {
 		t.Fatalf("the states an approve-only token may send a state route = %v; want %v", gotStates, wantStates)

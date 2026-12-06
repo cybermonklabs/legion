@@ -76,6 +76,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"log/slog"
 	"maps"
 	"mime"
@@ -163,8 +164,8 @@ type uploadFile struct {
 // v2Request is what the decoder read of one request to a route it reads (apiRoute.decoded).
 // register's decoding layers put it on the request's context, the query layer first and each
 // later layer a copy with its own part added, and the handler and the layers behind them read it
-// through v2Query, v2Body, v2BodyArm, v2BodyBytes, v2Upload and requestSession, and the authority
-// gate, the approve-only state gate and logOrder through decodedV2.
+// through v2Query, v2QueryKeys, v2Body, v2BodyArm, v2BodyBytes, v2Upload and requestSession, and
+// the authority gate, the approve-only state gate and logOrder through decodedV2.
 type v2Request struct {
 	// query is the row's Query type decoded, a value of that type; nil for a row that declares
 	// none.
@@ -218,6 +219,17 @@ func v2Query[T any](r *http.Request) T {
 		panic(fmt.Sprintf("v2Query[%T]: the row of %s %s declares its query as %T", *new(T), r.Method, r.Pattern, decoded.query))
 	}
 	return query
+}
+
+// v2QueryKeys are the keys of the query of a request to a route the decoder reads, as the decoder
+// accepted them: each a key the row declares, or session, in no order, and no value of any. It
+// panics, as v2Query does, on a route the decoder does not read.
+func v2QueryKeys(r *http.Request) iter.Seq[string] {
+	decoded, ok := decodedV2(r)
+	if !ok {
+		panic(fmt.Sprintf("v2QueryKeys: the decoder read no query of %s %s: only the handler of a route it reads reads one", r.Method, r.Pattern))
+	}
+	return maps.Keys(decoded.values)
 }
 
 // v2Body is the decoded body of a request to a route the decoder reads, as T: the row's

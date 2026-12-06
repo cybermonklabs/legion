@@ -388,7 +388,7 @@ The initial gate on `POST /api/v1/asks/{id}/answer` and `PUT /api/v2/asks/{id}/s
 The transaction (`recordAnswer`) reads the ask's kind before it checks `approve`.
 On an approval ask, it refuses a token that lacks `approve` with `403 OAUTH_SCOPE_REQUIRED` and leaves the request open.
 A person can make these calls from a browser session or with a personal token they gave `approve`.
-A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` with `kept`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
+A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and on `/api/v2` `PUT /api/v2/artifacts/{id}/decisions/{block_id}/state` and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` with `kept`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
 
 Dispatch answers a confirmed box sign-in's token `403 BROWSER_SIGN_IN_REQUIRED` on the following credential routes.
 
@@ -502,7 +502,8 @@ It holds the OAuth scope `approve` alone and the project scope `person`, and nam
 Dispatch serves it on the routes its approve list names, the routes whose declaration states `ApproveOnly` (`routeDecl.ApproveOnly`, in each route's file under `internal/dispatch/api`, which `approveList` in `approve_policy.go` reads): every route that needs `approve` less the mint and the change of a personal token (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/me/agent-tokens/{id}`), whose token would be an approve credential on the box, and with the answer of an approval request.
 Each route on the list is an `/api/v1` route.
 The token may call, on `/api/v2`, the route each of them has as its successor in the route table and no other, so the list is written once and the two versions cannot drift.
-A successor that takes several operations by the body's `state` takes the token for the states the list's entries name: `PUT /api/v2/credential-requests/{id}/state` for `approved` and `denied` and not `dismissed`, `PUT /api/v2/asks/{id}/state` for `answered` and not `resolved`, `retracted` or `declined`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` for `kept`.
+A successor that takes several operations by the body's `state` takes the token for the states the list's entries name: `PUT /api/v2/credential-requests/{id}/state` for `approved` and `denied` and not `dismissed`, `PUT /api/v2/asks/{id}/state` for `answered` and not `resolved`, `retracted` or `declined`, and `PUT /api/v2/artifacts/{id}/decisions/{block_id}/state`, the successor of the `/api/v1` keep, for `kept`.
+The issue's keep, `PUT /api/v2/issues/{key}/decisions/{block_id}/state`, which keeps the decision of the oldest of the issue's documents that holds one at the block, is no `/api/v1` route's successor, so it answers the token `403 APPROVE_ONLY_TOKEN` though it needs `approve`: the token keeps a decision through the document that holds it.
 Any other state such a route declares is `403 APPROVE_ONLY_TOKEN` once the decoder has read the body within the route's bound: after the route's scope, login, project and session checks, and before the authority gate's rules, the keyed layer and the handler (`gateApproveOnlyStates`).
 A state the route does not declare is the decoder's `400 STATE_INVALID`.
 The `/api/v2` document lists the `403` on the operations the token may not call whole but those of the delivery and Legion rows of the INFRA-979 tree and of the test hooks, which list no refusal codes.
@@ -6504,6 +6505,17 @@ Each item below names a field of the line, then what it holds.
   So a `200` naming `keyword`, or one of its suffixed forms, is a marked answer, whichever way the keyword read was started, and a line that names no `search_fallback` ran no keyword read beside or after its meaning statement.
   `search_shape` keeps the original meaning statement's shape, even when the fallback returns hits.
 
+- `ask_state`
+
+  Only on the line of `PUT /api/v2/asks/{id}/state`: the state the request set, one of the states its body declares (`answered`, `resolved`, `retracted` or `declined`), named once the handler has read the body's state, so a write refused after that names it too.
+  On `/api/v1` an answer, a resolution and a decline were three routes; on `/api/v2` they are one, and this field tells them apart.
+
+- `query_keys`
+
+  Only on the line of `GET /api/v2/asks`: the keys of the query the read was given, as its decoder accepted them, sorted, once each and comma-joined, with no value of any of them: `include,project` for the Inbox's read, `source` for a document's questions.
+  On `/api/v1` those two reads were two routes; on `/api/v2` they are one, and this field tells them apart.
+  A read with no query names none.
+
 - `cut`
 
   Only on the line of a request served at a past time.
@@ -6551,7 +6563,7 @@ Each item below names a field of the line, then what it holds.
   The line is still written, and the panic still reaches the server.
 
 The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `user_agent`, `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
-The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, and a live socket's line carries `web_build` from the one query parameter that names it.
+The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, a live socket's line carries `web_build` from the one query parameter that names it, the ask list's line carries the keys of its query and none of their values (`query_keys`), and the ask state write's line the one state word of its body (`ask_state`).
 The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
 
 A websocket resolves its caller again on every heartbeat, and that resolution does not change the line: it names the caller the connection was admitted as.

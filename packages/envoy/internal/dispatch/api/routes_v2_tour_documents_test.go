@@ -178,6 +178,19 @@ func documentsTourSteps() []tourStep {
 			Missing: documentMissing,
 		},
 		{
+			// The keep of the decision the document holds at the block (R11 of
+			// dispatch://INFRA-4771), as the /api/v1 keep of that document records it.
+			Method: http.MethodPut, Pattern: "/artifacts/{id}/decisions/{block_id}/state", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				document, block, sum := tour.documentDecision(t, tour.issue(t))
+				return tourRequest{
+					Path: map[string]string{"id": document, "block_id": block},
+					Body: map[string]any{"state": "kept", "text_sha256": sum}, As: alice,
+				}
+			},
+			Missing: append([]tourMissing{{Param: "block_id", Value: "b-nope-404", Code: apicode.BlockNotFound}}, documentMissing...),
+		},
+		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/edits", Status: http.StatusOK,
 			Setup: onSpec(nil, func(*testing.T, *routeTour, tourIssue) any {
 				return map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A line the tour adds."}}}

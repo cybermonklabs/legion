@@ -115,12 +115,11 @@ func successorBoundFault(rows []routeDecl, frozen map[string]bool) error {
 }
 
 // handlerResolvedSuccessors are the rows whose successor's path needs a value the v1 request does
-// not carry, which the v1 handler resolves while it answers: rows 6, 17, 89, 91, 92, 161, 164 and
-// 165 of the route map, which need an artifact id or an issue key, and row 178, which answers one
-// link per project it lists.
+// not carry, which the v1 handler resolves while it answers: rows 6, 89, 91, 92, 161, 164 and 165
+// of the route map, which need an artifact id or an issue key, and row 178, which answers one link
+// per project it lists.
 var handlerResolvedSuccessors = map[string]string{
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "id",
-	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":                 "key",
 	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":                   "id",
 	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":                "id",
 	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":        "id",

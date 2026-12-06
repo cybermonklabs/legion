@@ -236,18 +236,7 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 			"text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
-	document, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The keep's /api/v2 route is under the document's issue, which the v1 path does not name
-	// (dispatch://INFRA-4071/spec R3.1); a document of no issue is refused below.
-	if document.IssueKey != nil {
-		successorValue(r, "key", *document.IssueKey)
-	}
-	blockID := r.PathValue("block_id")
-	decision, onNode, err := s.keptDecision(r.Context(), actor, document, blockID)
+	document, decision, onNode, err := s.documentDecisionOf(r.Context(), actor, r.PathValue("id"), r.PathValue("block_id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -265,12 +254,30 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, keep)
 }
 
+// documentDecisionOf is the decision a keep of document id acts on at blockID, the document, and
+// whether the decision is a node's: the decision keptDecision finds at that block of the document
+// the id names, 404 ARTIFACT_NOT_FOUND where it names none, and 404 BLOCK_NOT_FOUND (TARGET_NOT_FOUND
+// under /api/v1) where that block holds no decision, though another document of the issue holds one
+// under the same block id. Both versions' keeps of a document's decision find it here, POST
+// /api/v1/artifacts/{id}/blocks/{block_id}/keep and PUT
+// /api/v2/artifacts/{id}/decisions/{block_id}/state; the issue's keep, which names no document,
+// finds it among the issue's documents (issueDecisionOf).
+func (s *server) documentDecisionOf(ctx context.Context, who model.Actor, id, blockID string) (model.Artifact, model.Decision, bool, error) {
+	document, err := s.loadArtifact(ctx, s.deps.Store.Pool, id)
+	if err != nil {
+		return model.Artifact{}, model.Decision{}, false, err
+	}
+	decision, onNode, err := s.keptDecision(ctx, who, document, blockID)
+	return document, decision, onNode, err
+}
+
 // writeDecisionKeep records that actor keeps decision, which keptDecision found at its block of
 // document, as its text stands, in a transaction of its own: on its node where it is an agent's
 // decision node (onNode, keepDecisionNode), and else, on the heading of a section of the issue's
 // decisions document, on its decision_keeps row alone (keepDecisionHeading); decision.kept is
-// appended on the document's issue and published once the write commits. Both versions' keeps
-// write it, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep and PUT
+// appended on the document's issue and published once the write commits. Every keep writes it,
+// POST /api/v1/artifacts/{id}/blocks/{block_id}/keep and, under /api/v2,
+// PUT /api/v2/artifacts/{id}/decisions/{block_id}/state and PUT
 // /api/v2/issues/{key}/decisions/{block_id}/state.
 func (s *server) writeDecisionKeep(
 	ctx context.Context, actor model.Actor, document model.Artifact, decision model.Decision, onNode bool,
@@ -499,14 +506,12 @@ func (s *server) readDecisionNode(ctx context.Context, q queryer, who model.Acto
 	return decisions[0], true, nil
 }
 
-// issueDecisionOf is the decision a keep under /api/v2 acts on at blockID of issue key, the
-// document that holds it, and whether it is a node's (keptDecision). The path names the issue and
-// the block and no document, so it is the first of the issue's documents, oldest first
+// issueDecisionOf is the decision the issue's keep under /api/v2 acts on at blockID of issue key,
+// the document that holds it, and whether it is a node's (keptDecision). The path names the issue
+// and the block and no document, so it is the first of the issue's documents, oldest first
 // (loadDocumentReferences), at whose block blockID keptDecision finds a decision; where none does
-// it is 404 BLOCK_NOT_FOUND. Kept is the keep the decision holds, its node's, and for a section
-// heading of the issue's decisions document the decision_keeps row of that heading
-// (headingKeep), which keptDecision does not read, so the /api/v2 keep's no-op rule reads a keep
-// on either.
+// it is 404 BLOCK_NOT_FOUND. A keep that names its document finds the decision that document
+// holds instead (documentDecisionOf).
 func (s *server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, model.Decision, bool, error) {
 	documents, err := s.loadDocumentReferences(ctx, s.deps.Store.Pool, artifactTarget{IssueKey: &key})
 	if err != nil {
@@ -519,12 +524,6 @@ func (s *server) issueDecisionOf(ctx context.Context, who model.Actor, key, bloc
 		}
 		if err != nil {
 			return model.Artifact{}, model.Decision{}, false, err
-		}
-		if !onNode {
-			// kept for one release: heading-keep
-			if decision.Kept, err = headingKeep(ctx, s.deps.Store.Pool, document.ID, blockID); err != nil {
-				return model.Artifact{}, model.Decision{}, false, err
-			}
 		}
 		return document, decision, onNode, nil
 	}

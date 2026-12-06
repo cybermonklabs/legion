@@ -409,16 +409,21 @@ type issueDecisionsV2Query struct {
 }
 
 // issueDecisionsV2 is GET /api/v2/issues/{key}/decisions's answer: the envelope of decisions, the
-// address of the issue's decisions document beside it while one an earlier release stored still
-// stands, and the spec's open questions with include=open_questions.
+// issue's entries beside it, the address of the issue's decisions document while one an earlier
+// release stored still stands, and the spec's open questions with include=open_questions. Entries
+// are GET /api/v1/issues/{key}/decisions's entries, the same values of the same type from the one
+// read both versions answer from (decisionEntries), in its order: the issue's whole list, on
+// every page, as open_questions is.
 type issueDecisionsV2 struct {
 	page[model.Decision]
-	Document      *string  `json:"document"`
-	OpenQuestions *[]askV2 `json:"open_questions,omitempty"`
+	Entries       []decisionEntry `json:"entries"`
+	Document      *string         `json:"document"`
+	OpenQuestions *[]askV2        `json:"open_questions,omitempty"`
 }
 
-// keepDecisionStateInput is the kept arm of PUT /api/v2/issues/{key}/decisions/{block_id}/state:
-// the decision's text_sha256 as the caller read it.
+// keepDecisionStateInput is the kept arm of both keeps under /api/v2, PUT
+// /api/v2/artifacts/{id}/decisions/{block_id}/state and PUT
+// /api/v2/issues/{key}/decisions/{block_id}/state: the decision's text_sha256 as the caller read it.
 type keepDecisionStateInput struct {
 	State      string `json:"state"`
 	TextSHA256 string `json:"text_sha256" required:"true"`
@@ -987,10 +992,12 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 
 // listIssueDecisionsV2 answers GET /api/v2/issues/{key}/decisions: one page of the decisions GET
 // /api/v1/issues/{key}/decisions answers in its decisions member, read from the store
-// (decisionEntries), its document member beside them (standingDecisionsDocument), and with
-// include=open_questions the spec's open asks as ask rows. The page is of model.Decision, which
-// the /api/v1 read keeps for one release (compat-objects): that read's removal of it leaves this
-// route its reader.
+// (decisionEntries), and beside it that read's entries whole, as /api/v1 answers them, its
+// document member (standingDecisionsDocument), and with include=open_questions the spec's open
+// asks as ask rows. The entries' trees are registered with the answer's one reader, which
+// resolves them with the decisions' before the answer is written. The page is of model.Decision,
+// which the /api/v1 read keeps for one release (compat-objects): that read's removal of it leaves
+// this route its reader.
 func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1006,7 +1013,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	_, decisions, err := s.decisionEntries(r.Context(), s.requestReader(r), key, reader)
+	entries, decisions, err := s.decisionEntries(r.Context(), s.requestReader(r), key, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1017,7 +1024,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader.resolve()
-	answer := issueDecisionsV2{page: pageOf(decisions, query.pageQuery), Document: document}
+	answer := issueDecisionsV2{page: pageOf(decisions, query.pageQuery), Entries: entries, Document: document}
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []askV2{}
 		if specFound {
@@ -1031,26 +1038,56 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// putDecisionStateV2 answers PUT /api/v2/issues/{key}/decisions/{block_id}/state: the keep POST
-// /api/v1/artifacts/{id}/blocks/{block_id}/keep records (writeDecisionKeep), of the decision at
-// that block of one of the issue's documents (issueDecisionOf), once the no-op rule of
-// dispatch://INFRA-4071/spec R8 has found the body is a change: a keep of the same text_sha256 by
-// the person who kept it answers the keep as it stands and writes nothing (putChangesNothing).
+// putDecisionStateV2 answers PUT /api/v2/issues/{key}/decisions/{block_id}/state: the keep of the
+// decision at that block of the oldest of the issue's documents that holds one (issueDecisionOf),
+// as keepDecisionStateV2 records it.
 func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
-	key, blockID := r.PathValue("key"), r.PathValue("block_id")
+	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
+	s.keepDecisionStateV2(w, r, actor, func() (model.Artifact, model.Decision, bool, error) {
+		return s.issueDecisionOf(r.Context(), actor, key, r.PathValue("block_id"))
+	})
+}
+
+// putDocumentDecisionStateV2 answers PUT /api/v2/artifacts/{id}/decisions/{block_id}/state: the
+// keep of the decision the document {id} holds at that block, found as POST
+// /api/v1/artifacts/{id}/blocks/{block_id}/keep finds it (documentDecisionOf), so a decision of
+// the second of two documents that share its block id is the one kept; as keepDecisionStateV2
+// records it.
+func (s *server) putDocumentDecisionStateV2(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actingPerson(w, r)
+	if !ok {
+		return
+	}
+	s.keepDecisionStateV2(w, r, actor, func() (model.Artifact, model.Decision, bool, error) {
+		return s.documentDecisionOf(r.Context(), actor, r.PathValue("id"), r.PathValue("block_id"))
+	})
+}
+
+// keepDecisionStateV2 answers both keeps under /api/v2: 400 INVALID_KEEP for a kept arm that
+// names no text_sha256, else the keep of the decision find finds at its block of a document: the
+// keep POST /api/v1/artifacts/{id}/blocks/{block_id}/keep records (writeDecisionKeep), once the
+// no-op rule of dispatch://INFRA-4071/spec R8 has found the body is a change: a keep of the same
+// text_sha256 by the person who kept it answers the keep as it stands and writes nothing
+// (putChangesNothing). The keep a decision holds is its node's, and for a section heading of the
+// issue's decisions document the decision_keeps row of that heading (headingKeep), which
+// keptDecision does not read, so the rule reads a keep on either.
+func (s *server) keepDecisionStateV2(
+	w http.ResponseWriter, r *http.Request, actor model.Actor,
+	find func() (model.Artifact, model.Decision, bool, error),
+) {
 	body := v2Body[keepDecisionStateInput](r)
 	if body.TextSHA256 == "" {
 		writeError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
-	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
+	document, decision, onNode, err := find()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1059,6 +1096,15 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.DecisionChanged,
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
+	}
+	if !onNode {
+		// kept for one release: heading-keep
+		kept, err := headingKeep(r.Context(), s.deps.Store.Pool, document.ID, decision.BlockID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		decision.Kept = kept
 	}
 	if kept := decision.Kept; kept != nil {
 		present := body

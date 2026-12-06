@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -716,7 +717,11 @@ func askSource(source string) (kind, id string, err error) {
 // cut, a waiting_on keeps only the asks whose person the records at the cut give, as the Inbox's
 // ?assignee= does (listInbox), and each row leaves out what the records at the cut do not give of
 // it and of its thread (asksV2AtTheCut).
+//
+// Its line names the keys of its query (accesslog.NoteQueryKeys), so the access log tells the
+// Inbox's read from a document's question map, which /api/v1 served on two routes.
 func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
+	accesslog.NoteQueryKeys(r.Context(), v2QueryKeys(r))
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -949,7 +954,9 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 // write's transaction (writtenAskV2). An equal state from the caller who set it answers the ask
 // and writes nothing (putChangesNothing): the answer by the person who gave it, the resolution or
 // the decline by the actor who wrote it. An approval request's answer from a credential that does
-// not hold approve is refused before that compare (approvalAnswerRefusal).
+// not hold approve is refused before that compare (approvalAnswerRefusal). Each arm names its
+// state on the request's line (accesslog.NoteAskState) before it acts, so the access log tells
+// an answer from a decline and a resolution, which /api/v1 served on three routes.
 func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -966,6 +973,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 	written := s.newWrittenAskV2(r)
 	switch body := v2BodyArm(r).(type) {
 	case answerAskStateInput:
+		accesslog.NoteAskState(r.Context(), body.State)
 		actor, ok := s.actingPerson(w, r)
 		if !ok {
 			return
@@ -999,6 +1007,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case resolveAskStateInput:
+		accesslog.NoteAskState(r.Context(), body.State)
 		actor, ok := s.requireActor(w, r, body.Actor)
 		if !ok {
 			return
@@ -1015,6 +1024,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case declineAskStateInput:
+		accesslog.NoteAskState(r.Context(), body.State)
 		actor, ok := s.actingPerson(w, r)
 		if !ok {
 			return

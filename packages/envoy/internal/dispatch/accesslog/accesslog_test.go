@@ -283,6 +283,72 @@ func TestACopiedBodyIsCountedWithoutTheServersReadFrom(t *testing.T) {
 	carries(t, line(t, logged), `bytes=12`, `status=200`)
 }
 
+// serverCopy is the server's own writer with a count of its ReadFrom calls: net/http's copy
+// (sendfile, splice), which a streamed body is still left to.
+type serverCopy struct {
+	http.ResponseWriter
+	copies int
+}
+
+func (w *serverCopy) ReadFrom(body io.Reader) (int64, error) {
+	w.copies++
+	return w.ResponseWriter.(io.ReaderFrom).ReadFrom(body)
+}
+
+// On a route no browser times, a body streamed with ReadFrom is copied by the server's own
+// ReadFrom, and the line names the status the client received: an empty stream sends no header
+// (net/http's ReadFrom writes nothing for an empty source), so a 404 the handler writes after it
+// is the 404 the client reads, and a handler that writes nothing after it answers 200; a stream
+// with bytes answers 200 with them, and the line names 200 and its bytes.
+func TestAnUntimedStreamedBodyLogsTheStatusTheClientReceived(t *testing.T) {
+	long := strings.Repeat("a streamed body longer than the server's sniff. ", 40)
+	for _, tt := range []struct {
+		name   string
+		body   string
+		after  int
+		status int
+	}{
+		{"an empty stream, then a 404", "", http.StatusNotFound, http.StatusNotFound},
+		{"an empty stream and nothing after it", "", 0, http.StatusOK},
+		{"a stream of a few bytes", "twelve bytes", 0, http.StatusOK},
+		{"a stream past the server's sniff", long, 0, http.StatusOK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logged := capture(t)
+			copies := make(chan int, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				copied := &serverCopy{ResponseWriter: w}
+				Handler("/api/v1/artifacts/{id}/download", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if _, err := w.(io.ReaderFrom).ReadFrom(strings.NewReader(tt.body)); err != nil {
+						t.Errorf("stream the body: %v", err)
+					}
+					if tt.after != 0 {
+						w.WriteHeader(tt.after)
+					}
+				})).ServeHTTP(copied, r)
+				copies <- copied.copies
+			}))
+			defer server.Close()
+			response, err := server.Client().Get(server.URL + "/api/v1/artifacts/fixture/download")
+			if err != nil {
+				t.Fatalf("GET the download: %v", err)
+			}
+			received, err := io.ReadAll(response.Body)
+			response.Body.Close()
+			if err != nil {
+				t.Fatalf("read the download: %v", err)
+			}
+			if response.StatusCode != tt.status || string(received) != tt.body {
+				t.Fatalf("the client received %d with %d bytes, want %d with %d", response.StatusCode, len(received), tt.status, len(tt.body))
+			}
+			if got := <-copies; got != 1 {
+				t.Errorf("the server's own ReadFrom copied the body %d times, want once", got)
+			}
+			carries(t, line(t, logged), fmt.Sprintf(" status=%d ", tt.status), fmt.Sprintf(" bytes=%d ", len(tt.body)))
+		})
+	}
+}
+
 // A caller resolved on a detached context names no one, so a heartbeat that resolves only the
 // bearer's credential leaves the session the request named on the line.
 func TestADetachedResolutionLeavesTheLinesCaller(t *testing.T) {
@@ -469,6 +535,27 @@ func TestBrowserTimingIDJoinsOnlyEligiblePersonRequests(t *testing.T) {
 		{"anonymous caller", http.MethodGet, read, KindAnonymous, []string{"1"}, http.StatusOK, false, false},
 		{"failed read", http.MethodGet, read, KindUser, []string{"1"}, http.StatusNotFound, false, false},
 		{"replayed write", http.MethodPost, write, KindUser, []string{"1"}, http.StatusCreated, true, false},
+		// The /api/v2 routes the dashboard times: the five reads, the two writes and the answer's
+		// PUT, each timed for a person's request.
+		{"v2 ask read", http.MethodGet, "/api/v2/asks/{id}", KindUser, []string{"1"}, http.StatusOK, false, true},
+		{"v2 issue comments read", http.MethodGet, "/api/v2/issues/{key}/comments", KindUser, []string{"1"}, http.StatusOK, false, true},
+		{"v2 issue messages read", http.MethodGet, "/api/v2/issues/{key}/messages", KindUser, []string{"1"}, http.StatusOK, false, true},
+		{"v2 document comments read", http.MethodGet, "/api/v2/artifacts/{id}/comments", KindUser, []string{"1"}, http.StatusOK, false, true},
+		{"v2 session messages read", http.MethodGet, "/api/v2/agents/{session_id}/messages", KindUser, []string{"1"}, http.StatusOK, false, true},
+		{"v2 session message write", http.MethodPost, "/api/v2/agents/{session_id}/messages", KindUser, []string{"1"}, http.StatusCreated, false, true},
+		{"v2 issue comment write", http.MethodPost, "/api/v2/issues/{key}/comments", KindUser, []string{"1"}, http.StatusCreated, false, true},
+		{"v2 answer", http.MethodPut, "/api/v2/asks/{id}/state", KindUser, []string{"1"}, http.StatusOK, false, true},
+		{"v2 replayed answer", http.MethodPut, "/api/v2/asks/{id}/state", KindUser, []string{"1"}, http.StatusOK, true, false},
+		{"v2 answer by a session", http.MethodPut, "/api/v2/asks/{id}/state", KindSession, []string{"1"}, http.StatusOK, false, false},
+		// A /api/v1 route a page of the release before times keeps its timing id.
+		{"v1 answer of the release before", http.MethodPost, "/api/v1/asks/{id}/answer", KindUser, []string{"1"}, http.StatusOK, false, true},
+		{"v1 session messages read of the release before", http.MethodGet, "/api/v1/agents/{session_id}/messages", KindUser, []string{"1"}, http.StatusOK, false, true},
+		// A route outside the table, or a listed pattern under another method, is timed for nobody.
+		{"v2 ask edit", http.MethodPut, "/api/v2/asks/{id}", KindUser, []string{"1"}, http.StatusOK, false, false},
+		{"v2 ask state read", http.MethodGet, "/api/v2/asks/{id}/state", KindUser, []string{"1"}, http.StatusOK, false, false},
+		{"v2 ask state delete", http.MethodDelete, "/api/v2/asks/{id}/state", KindUser, []string{"1"}, http.StatusNoContent, false, false},
+		{"v2 comment delete", http.MethodDelete, "/api/v2/issues/{key}/comments", KindUser, []string{"1"}, http.StatusNoContent, false, false},
+		{"v2 ask list", http.MethodGet, "/api/v2/asks", KindUser, []string{"1"}, http.StatusOK, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			logged := capture(t)
@@ -529,7 +616,7 @@ func requireBrowserTimingID(t *testing.T, ids []string, logged string) string {
 }
 
 func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
-	for _, tt := range []struct {
+	cases := []struct {
 		name      string
 		write     func(http.ResponseWriter, context.CancelFunc)
 		status    int
@@ -584,47 +671,62 @@ func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 			panic(http.ErrAbortHandler)
 		}, http.StatusOK, true, false},
+	}
+	// The final response decides the timing id alike on a /api/v1 route of the release before, a
+	// /api/v2 read and the answer's PUT; a route outside the table (PUT /api/v2/asks/{id}, the
+	// ask's edit) publishes and logs none, and its line names the same final status.
+	for _, timed := range []struct {
+		method, route, target string
+		listed                bool
+	}{
+		{http.MethodGet, "/api/v1/asks/{id}", "/api/v1/asks/fixture", true},
+		{http.MethodGet, "/api/v2/asks/{id}", "/api/v2/asks/fixture", true},
+		{http.MethodPut, "/api/v2/asks/{id}/state", "/api/v2/asks/fixture/state", true},
+		{http.MethodPut, "/api/v2/asks/{id}", "/api/v2/asks/fixture", false},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			logged := capture(t)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/asks/fixture", nil)
-			request.Header.Set(contracts.DispatchTimingHeader, "1")
-			response := &timingResponseWriter{ResponseRecorder: httptest.NewRecorder()}
-			handler := HandlerFunc("/api/v1/asks/{id}", func(w http.ResponseWriter, r *http.Request) {
-				Note(r.Context(), KindUser, "fixture")
-				w.Header().Set("Link", "</next>; rel=preload")
-				tt.write(w, cancel)
+		for _, tt := range cases {
+			t.Run(timed.method+" "+timed.route+": "+tt.name, func(t *testing.T) {
+				published, joined := tt.published && timed.listed, tt.joined && timed.listed
+				logged := capture(t)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				request := httptest.NewRequestWithContext(ctx, timed.method, timed.target, nil)
+				request.Header.Set(contracts.DispatchTimingHeader, "1")
+				response := &timingResponseWriter{ResponseRecorder: httptest.NewRecorder()}
+				handler := HandlerFunc(timed.route, func(w http.ResponseWriter, r *http.Request) {
+					Note(r.Context(), KindUser, "fixture")
+					w.Header().Set("Link", "</next>; rel=preload")
+					tt.write(w, cancel)
+				})
+				aborted := func() (panicked any) {
+					defer func() { panicked = recover() }()
+					handler.ServeHTTP(response, request)
+					return nil
+				}()
+				if aborted != nil && aborted != http.ErrAbortHandler {
+					t.Fatalf("unexpected panic: %v", aborted)
+				}
+				if response.early != nil && (response.early.Get("Link") == "" || len(response.early.Values(contracts.DispatchTimingIDHeader)) != 0) {
+					t.Fatalf("the 103 headers = %v, want Link and no timing ID", response.early)
+				}
+				result := response.Result()
+				defer result.Body.Close()
+				if result.StatusCode != tt.status || result.Header.Get("Link") == "" {
+					t.Errorf("response = %d %v, want %d with Link", result.StatusCode, result.Header, tt.status)
+				}
+				got := line(t, logged)
+				carries(t, got, fmt.Sprintf(" status=%d ", tt.status))
+				ids := result.Header.Values(contracts.DispatchTimingIDHeader)
+				if (published && len(ids) != 1) || (!published && len(ids) != 0) {
+					t.Errorf("response timing IDs = %q, want header: %v", ids, published)
+				}
+				if joined {
+					requireBrowserTimingID(t, ids, got)
+				} else if strings.Contains(got, " request_id=") {
+					t.Fatalf("nonjoining request logged a timing ID: %s", got)
+				}
 			})
-			aborted := func() (panicked any) {
-				defer func() { panicked = recover() }()
-				handler.ServeHTTP(response, request)
-				return nil
-			}()
-			if aborted != nil && aborted != http.ErrAbortHandler {
-				t.Fatalf("unexpected panic: %v", aborted)
-			}
-			if response.early != nil && (response.early.Get("Link") == "" || len(response.early.Values(contracts.DispatchTimingIDHeader)) != 0) {
-				t.Fatalf("the 103 headers = %v, want Link and no timing ID", response.early)
-			}
-			result := response.Result()
-			defer result.Body.Close()
-			if result.StatusCode != tt.status || result.Header.Get("Link") == "" {
-				t.Errorf("response = %d %v, want %d with Link", result.StatusCode, result.Header, tt.status)
-			}
-			got := line(t, logged)
-			carries(t, got, fmt.Sprintf(" status=%d ", tt.status))
-			ids := result.Header.Values(contracts.DispatchTimingIDHeader)
-			if (tt.published && len(ids) != 1) || (!tt.published && len(ids) != 0) {
-				t.Errorf("response timing IDs = %q, want header: %v", ids, tt.published)
-			}
-			if tt.joined {
-				requireBrowserTimingID(t, ids, got)
-			} else if strings.Contains(got, " request_id=") {
-				t.Fatalf("nonjoining request logged a timing ID: %s", got)
-			}
-		})
+		}
 	}
 }
 

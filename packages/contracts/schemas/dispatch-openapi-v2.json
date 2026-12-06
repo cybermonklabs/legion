@@ -3184,6 +3184,167 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v2/artifacts/{id}/decisions/{block_id}/state": {
+      "put": {
+        "description": "Record that the caller, a person, agrees with a decision of the document {id} as the text they read it at (the person and approve scopes): text_sha256 is the decision's own from GET /api/v2/issues/{key}/decisions, on the entry whose document is this one, and a decision whose text changed since is 409 DECISION_CHANGED with nothing written (400 INVALID_KEEP for a body without it). {block_id} is the block of an agent's decision, a decision block of this document, which this route keeps though another document of the issue holds a decision under the same block id; on its node the keep appends a kept_by tuple to the caller and a kept_text_sum value holding the sum, with the decision_keeps row as their projection, as POST /api/v1/artifacts/{id}/blocks/{block_id}/keep does; until the decisions step retires it, it may also be a section heading of the issue's decisions document an earlier release stored, outside `## Replaced`, whose keep is that row alone. Answers the keep and appends decision.kept, which wakes nobody; a keep of the same text_sha256 by the person who kept it answers the keep as it stands and writes nothing, and anybody else's moves the keep to them. PUT /api/v2/issues/{key}/decisions/{block_id}/state keeps the decision of the oldest of the issue's documents that holds one at the block id. 400 STATE_INVALID for any other state; a decision marked replaced, a heading of a retired decisions document, any other block and a document of no issue are 404 BLOCK_NOT_FOUND; 404 ARTIFACT_NOT_FOUND.",
+        "operationId": "putApiV2ArtifactsByIdDecisionsByBlockIdState",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "block_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "discriminator": {
+                  "mapping": {
+                    "kept": "#/components/schemas/KeepDecisionStateInput"
+                  },
+                  "propertyName": "state"
+                },
+                "oneOf": [
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/KeepDecisionStateInput"
+                      },
+                      {
+                        "properties": {
+                          "state": {
+                            "enum": [
+                              "kept"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "state"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionKeep"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person",
+          "approve"
+        ],
+        "x-refusal-codes": {
+          "ACTOR_SESSION_MISMATCH": 403,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_NOT_FOUND": 404,
+          "BLOCK_NOT_FOUND": 404,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "DECISION_CHANGED": 409,
+          "DOCUMENT_UNLOADABLE": 409,
+          "DOC_NEWER_CONTENT": 409,
+          "DOC_SCHEMA": 409,
+          "DOC_SERVICE_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "ID_AMBIGUOUS": 409,
+          "INTERNAL": 500,
+          "INVALID_JSON": 400,
+          "INVALID_KEEP": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OAUTH_SCOPE_REQUIRED": 403,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "STATE_INVALID": 400,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/artifacts/{id}/edits": {
       "post": {
         "description": "Apply a batch of quote- and block-anchored edit ops to a document, a bearer naming its session in actor: precondition holds the batch to the tokens the caller read. A batch that changed the document writes a version, named with the summary, else a snapshot, and appends artifact.version. Answers 200 with advice. 409 PRECONDITION_FAILED for a precondition the document no longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. On an issue Legion runs, an edit of its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
@@ -12729,7 +12890,7 @@
     },
     "/api/v2/issues/{key}/decisions": {
       "get": {
-        "description": "The issue's decisions, read from the store as GET /api/v1/issues/{key}/decisions answers its decisions member: each live `decision` block node of any of its documents and each answered ask the issue asked, in the order of that read's entries, with its block, ref and text, its text_sha256 (a decision's own words, none of the readings it closes with), kind agent for a decision and person for an answered ask or a decision a person decided that nobody kept, the asks it came from, its uncertainty, whether it is replaced, the version its words last changed in, the keep a person recorded, whether it waits for review, and one link per spec node it shaped, each stale when the decision's words changed after the tie and the node's text has not changed since. No read answers from the text of a decisions document. limit 1 to 200 (default 50) and offset; document is the dispatch:// address of the issue's decisions document, or null if none stands. A retired document stands again if it has a version newer than its latest retirement, or a content-changing update or checkpoint above its retirement's update mark. include=open_questions adds open_questions beside them, its open asks whose block is in its spec, oldest first, each as GET /api/v2/asks answers it. 404 ISSUE_NOT_FOUND.",
+        "description": "The issue's decisions, read from the store as GET /api/v1/issues/{key}/decisions answers its decisions member: each live `decision` block node of any of its documents and each answered ask the issue asked, in the order of that read's entries, with its block, ref and text, its text_sha256 (a decision's own words, none of the readings it closes with), kind agent for a decision and person for an answered ask or a decision a person decided that nobody kept, the asks it came from, its uncertainty, whether it is replaced, the version its words last changed in, the keep a person recorded, whether it waits for review, and one link per spec node it shaped, each stale when the decision's words changed after the tie and the node's text has not changed since. No read answers from the text of a decisions document. limit 1 to 200 (default 50) and offset; document is the dispatch:// address of the issue's decisions document, or null if none stands. A retired document stands again if it has a version newer than its latest retirement, or a content-changing update or checkpoint above its retirement's update mark. entries stands beside them, the issue's whole list on every page, as GET /api/v1/issues/{key}/decisions answers it from the same read, with the same members in the same order: the read of the store, one entry for each live ask node of a question the issue asked, on any of its documents or on the issue itself, and each live `decision` block node of any of its documents, found by its node and not by a block-index row, so a document that still owes its block index lists its decisions; a copy of an answered ask is no entry. Open asks come first, oldest first, then every other entry by its time (an answer's, a resolution's, or the version its words last changed in). Each entry names the node that holds it (node {kind, id}, ref, document {artifact_id, ref, block_id, block}), kind person for an ask, agent for a decision and declined for an ask the person declined, its text (an ask's question, a decision's own words) and text_sha256, an ask's question, options, urgency and multiple from its row and its answer_state, answer, selected, answered_by, answered_at and resolution from its node, declined and declined_note (a declined ask carries no answer), a decision's uncertainty, uncertainty_reason, kept_by and kept_text_sum, decided_by (the far end of its decided_by tuple, {kind, id, title?}: title is a session's, the newest title it stamped on anything it wrote, absent for a person and for a session that stamped none), from_ask (a decision's, the id of each ask its from_ask tuples reach; [] on an ask), replaced, kept, waiting_review, changed_version and changed_at (the version its own words last changed in, readings left out), shaped (one link for each spec node a shaped tuple reaches, with the tuple's event, the event that wrote the version the node's text last changed in, text_changed_event, stale, true when the decision's own words changed after the tuple and the node's text has not changed since they did, and changed_since_tie, true when the node's text changed after the tuple), and readings (each reading node whose part_of reaches it, with its authored_by, null where it holds none). An entry whose stored value does not parse is left out and logged. include=open_questions adds open_questions beside them, its open asks whose block is in its spec, oldest first, each as GET /api/v2/asks answers it. 404 ISSUE_NOT_FOUND.",
         "operationId": "getApiV2IssuesByKeyDecisions",
         "parameters": [
           {
@@ -12864,7 +13025,7 @@
     },
     "/api/v2/issues/{key}/decisions/{block_id}/state": {
       "put": {
-        "description": "Record that the caller, a person, agrees with a decision as the text they read it at (the person and approve scopes): text_sha256 is the decision's own from GET /api/v2/issues/{key}/decisions, and a decision whose text changed since is 409 DECISION_CHANGED with nothing written (400 INVALID_KEEP for a body without it). {block_id} is the block of an agent's decision, a decision block of one of the issue's documents (the oldest of them that holds a decision at that block id), on whose node the keep appends a kept_by tuple to the caller and a kept_text_sum value holding the sum, with the decision_keeps row as their projection, as POST /api/v1/artifacts/{id}/blocks/{block_id}/keep does; until the decisions step retires it, it may also be a section heading of the issue's decisions document an earlier release stored, outside `## Replaced`, whose keep is that row alone. Answers the keep and appends decision.kept, which wakes nobody; a keep of the same text_sha256 by the person who kept it answers the keep as it stands and writes nothing, and anybody else's moves the keep to them. 400 STATE_INVALID for any other state; a decision marked replaced, a heading of a retired decisions document and any other block are 404 BLOCK_NOT_FOUND; 404 ISSUE_NOT_FOUND.",
+        "description": "Record that the caller, a person, agrees with a decision as the text they read it at (the person and approve scopes): text_sha256 is the decision's own from GET /api/v2/issues/{key}/decisions, and a decision whose text changed since is 409 DECISION_CHANGED with nothing written (400 INVALID_KEEP for a body without it). {block_id} is the block of an agent's decision, a decision block of one of the issue's documents (the oldest of them that holds a decision at that block id; PUT /api/v2/artifacts/{id}/decisions/{block_id}/state keeps the decision one named document holds), on whose node the keep appends a kept_by tuple to the caller and a kept_text_sum value holding the sum, with the decision_keeps row as their projection, as POST /api/v1/artifacts/{id}/blocks/{block_id}/keep does; until the decisions step retires it, it may also be a section heading of the issue's decisions document an earlier release stored, outside `## Replaced`, whose keep is that row alone. Answers the keep and appends decision.kept, which wakes nobody; a keep of the same text_sha256 by the person who kept it answers the keep as it stands and writes nothing, and anybody else's moves the keep to them. 400 STATE_INVALID for any other state; a decision marked replaced, a heading of a retired decisions document and any other block are 404 BLOCK_NOT_FOUND; 404 ISSUE_NOT_FOUND.",
         "operationId": "putApiV2IssuesByKeyDecisionsByBlockIdState",
         "parameters": [
           {
@@ -29350,6 +29511,9 @@
           "revision": {
             "type": "integer"
           },
+          "scope_artifact_id": {
+            "type": "string"
+          },
           "state": {
             "type": "string"
           },
@@ -34223,6 +34387,322 @@
         ],
         "type": "object"
       },
+      "DecisionDecider": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "type": "object"
+      },
+      "DecisionEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "answer_state": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "answer_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "answered_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "answered_by": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "changed_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "changed_version": {
+            "type": "integer"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DecisionDecider"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "declined": {
+            "type": "boolean"
+          },
+          "declined_note": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "document": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DecisionEntryDocument"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "from_ask": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kept": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DecisionKeep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kept_by": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kept_text_sum": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "multiple": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "node": {
+            "$ref": "#/components/schemas/DecisionEntryNode"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/AskOption"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "question": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "readings": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionReading"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "replaced": {
+            "type": "boolean"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AskResolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "selected": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "shaped": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionLink"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "text_sha256": {
+            "type": "string"
+          },
+          "text_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "uncertainty": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "uncertainty_reason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "urgency": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "waiting_review": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "node",
+          "ref",
+          "document",
+          "kind",
+          "text",
+          "text_sha256",
+          "question",
+          "options",
+          "urgency",
+          "multiple",
+          "answer_state",
+          "answer",
+          "selected",
+          "answered_by",
+          "answered_at",
+          "resolution",
+          "declined",
+          "declined_note",
+          "uncertainty",
+          "uncertainty_reason",
+          "decided_by",
+          "kept_by",
+          "kept_text_sum",
+          "replaced",
+          "kept",
+          "waiting_review",
+          "changed_version",
+          "changed_at",
+          "shaped",
+          "from_ask",
+          "readings"
+        ],
+        "type": "object"
+      },
+      "DecisionEntryDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "block": {
+            "type": "string"
+          },
+          "block_id": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "ref",
+          "block_id",
+          "block"
+        ],
+        "type": "object"
+      },
+      "DecisionEntryNode": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "type": "object"
+      },
       "DecisionKeep": {
         "additionalProperties": false,
         "properties": {
@@ -34292,6 +34772,47 @@
           "created_at",
           "stale",
           "changed_since_tie"
+        ],
+        "type": "object"
+      },
+      "DecisionReading": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "authored_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DecisionEntryNode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "block_id": {
+            "type": "string"
+          },
+          "node": {
+            "$ref": "#/components/schemas/DecisionEntryNode"
+          },
+          "text": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "node",
+          "artifact_id",
+          "block_id",
+          "text",
+          "authored_by"
         ],
         "type": "object"
       },
@@ -38309,6 +38830,15 @@
               "string"
             ]
           },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/Decision"
@@ -38339,6 +38869,7 @@
           "total",
           "limit",
           "offset",
+          "entries",
           "document"
         ],
         "type": "object"

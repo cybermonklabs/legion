@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The request line names the status the client received when a handler streams an empty body and
+  then answers a failure: a route no page times logged `status=200` for a download whose stream
+  wrote nothing before its `404`, since the line took the stream's start for the response's.
+  A streamed body with bytes still goes through the server's own copy and logs `200` and its
+  bytes, and a timed response keeps its rules.
+time: 2026-12-07T00:55:00Z
+custom:
+    Issue: INFRA-4771

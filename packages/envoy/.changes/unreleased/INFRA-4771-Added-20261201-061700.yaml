@@ -34,6 +34,38 @@ body: |-
   `withdrawn_at`, so the document marks the member optional on `MessageDeliveryV2`. Both versions
   read it from one column and answer the same value, and an answer at a cut answers it only from
   the time of the withdrawal on, as `/api/v1` does.
+
+  `GET /api/v2/issues/{key}/decisions` answers `entries` beside its page of decisions, as
+  `GET /api/v1/issues/{key}/decisions` does: one entry for each decision node of the issue's
+  documents and each question the issue asked, with who decided it (`decided_by`), the readings
+  under it, the document and block it stands in, and an ask the person declined marked
+  `declined`, open asks first. It is the issue's whole list on every page, and both versions
+  answer it from one read, with the same members in the same order and, for a caller that sends
+  `Dispatch-Trees: 1`, the same `text_tree` and `answer_tree`.
+  The document declares the member on `IssueDecisionsV2` and the schemas `DecisionEntry`,
+  `DecisionEntryDocument`, `DecisionEntryNode`, `DecisionReading` and `DecisionDecider`. The read
+  answers no past time on either version, as before.
+
+  `PUT /api/v2/artifacts/{id}/decisions/{block_id}/state` keeps the decision the document `{id}`
+  holds at the block, with the body `{"state": "kept", "text_sha256": …}`, the answer, the
+  `person` and `approve` scopes and the no-op rule of the issue's keep, and through the same code
+  as `POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, which names it as its `/api/v2`
+  successor: a decision of the second of two documents that share its block id is the one kept. A
+  missing document is `404 ARTIFACT_NOT_FOUND`, and a block that holds no decision
+  `404 BLOCK_NOT_FOUND`. `PUT /api/v2/issues/{key}/decisions/{block_id}/state` keeps, as it did, the
+  decision of the oldest of the issue's documents that holds one at the block. Since the document's
+  keep is the `/api/v1` keep's successor, an approve-only token keeps a decision through it with
+  `kept`, and the issue's keep now answers that token `403 APPROVE_ONLY_TOKEN`; a person's browser
+  session and a personal token with `approve` keep through either. The web app keeps a decision
+  through the document its entry names, and through the issue for an entry that names none.
+
+  Dispatch's request line names two more facts, so the figures read from the access log tell
+  apart what one `/api/v2` route serves for several `/api/v1` routes: the line of
+  `PUT /api/v2/asks/{id}/state` names the state the request set as `ask_state` (`answered`,
+  `resolved`, `retracted` or `declined`), and the line of `GET /api/v2/asks` names the keys its
+  query was read with as `query_keys`, sorted, once each and comma-joined (`include,project` for
+  the Inbox, `source` for a document's questions), and never a value. A read with no query names
+  none. No route or member of either API changes.
 time: 2026-12-01T06:17:00Z
 custom:
     Issue: INFRA-4771

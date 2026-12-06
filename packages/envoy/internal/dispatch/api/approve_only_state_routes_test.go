@@ -30,9 +30,9 @@ func decisionAtBlock(t *testing.T, view issueDecisions, block string) model.Deci
 }
 
 // TestAnApproveOnlyTokenKeepsADecisionOnBothVersions: the token's keep of a decision's block is
-// recorded as its person's on POST /api/v1/artifacts/{id}/blocks/{block_id}/keep and on PUT
-// /api/v2/issues/{key}/decisions/{block_id}/state, and the decision stops waiting for review. The
-// /api/v2 route takes a keep alone, which the list names, so the token needs no
+// recorded as its person's on POST /api/v1/artifacts/{id}/blocks/{block_id}/keep and on its
+// successor PUT /api/v2/artifacts/{id}/decisions/{block_id}/state, and the decision stops waiting
+// for review. The /api/v2 route takes a keep alone, which the list names, so the token needs no
 // other state of it. Each decision is a `decision` block an agent wrote in a document of the
 // issue, which waits for a person's review until one keeps it.
 func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
@@ -64,7 +64,7 @@ func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
 				kept = rig.caller.presenting(t, http.MethodPost, version.prefix+"/artifacts/"+decisions.ID+"/blocks/"+decision.BlockID+"/keep", rig.approveOnly,
 					map[string]any{"text_sha256": decision.TextSHA256})
 			} else {
-				kept = rig.caller.presenting(t, http.MethodPut, version.prefix+"/issues/"+issue.Key+"/decisions/"+decision.BlockID+"/state", rig.approveOnly,
+				kept = rig.caller.presenting(t, http.MethodPut, version.prefix+"/artifacts/"+decisions.ID+"/decisions/"+decision.BlockID+"/state", rig.approveOnly,
 					map[string]any{"state": "kept", "text_sha256": decision.TextSHA256})
 			}
 			response := rig.serve(kept)
@@ -79,6 +79,46 @@ func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
 				t.Fatalf("the decision after the keep = %#v; want it kept and waiting for no review", after)
 			}
 		})
+	}
+}
+
+// TestAnApproveOnlyTokenKeepsThroughTheDocumentAndNotTheIssue: the issue's keep, PUT
+// /api/v2/issues/{key}/decisions/{block_id}/state, is no /api/v1 route's successor since the
+// /api/v1 keep's is the document's keep (R11 of dispatch://INFRA-4771), so it answers an
+// approve-only token 403 APPROVE_ONLY_TOKEN and the decision still waits for review; the document's
+// keep, PUT /api/v2/artifacts/{id}/decisions/{block_id}/state, admits the token for kept and
+// records the keep as its person's.
+func TestAnApproveOnlyTokenKeepsThroughTheDocumentAndNotTheIssue(t *testing.T) {
+	t.Parallel()
+	rig := newApproveOnlyRig(t, testServerOptions{})
+	createReferenceAPIProject(t, rig.handler, "KED")
+	issue := createSpecIssue(t, rig.handler, "KED", "A spec to decide about.\n")
+	uploaded := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		"name": "choices.md", "actor": sessionActor(),
+		"content": ":::decision{#keep-through}\nKeep it through the document that holds it.\n:::\n",
+	})
+	requireAgentWrite(t, "the agent's decision", uploaded, http.StatusCreated)
+	document := decodeBody[artifactUploadResponse](t, uploaded).Artifact
+	decision := decisionAtBlock(t, readIssueDecisions(t, rig.handler, issue.Key), "keep-through")
+	body := map[string]any{"state": "kept", "text_sha256": decision.TextSHA256}
+
+	refused := rig.serve(rig.caller.presenting(t, http.MethodPut, "/api/v2/issues/"+issue.Key+"/decisions/"+decision.BlockID+"/state", rig.approveOnly, body))
+	if !refusedAsApproveOnly(refused) {
+		t.Fatalf("the approve-only token's issue keep = %d %s; want 403 %s", refused.Code, refused.Body.String(), contracts.DispatchApproveOnlyToken)
+	}
+	if after := decisionAtBlock(t, readIssueDecisions(t, rig.handler, issue.Key), decision.BlockID); after.Kept != nil || !after.WaitingReview {
+		t.Fatalf("the decision after the refused issue keep = %#v; want it waiting for review and kept by nobody", after)
+	}
+
+	kept := rig.serve(rig.caller.presenting(t, http.MethodPut, "/api/v2/artifacts/"+document.ID+"/decisions/"+decision.BlockID+"/state", rig.approveOnly, body))
+	if kept.Code != http.StatusOK {
+		t.Fatalf("the approve-only token's document keep = %d %s; want 200", kept.Code, kept.Body.String())
+	}
+	if keep := decodeBody[model.DecisionKeep](t, kept); keep.ArtifactID != document.ID || keep.BlockID != decision.BlockID || keep.KeptBy != brokerTestPerson {
+		t.Fatalf("the document keep = %#v; want %s of %s kept by %s", keep, decision.BlockID, document.ID, brokerTestPerson)
+	}
+	if after := decisionAtBlock(t, readIssueDecisions(t, rig.handler, issue.Key), decision.BlockID); after.Kept == nil || after.WaitingReview {
+		t.Fatalf("the decision after the document keep = %#v; want it kept and waiting for no review", after)
 	}
 }
 

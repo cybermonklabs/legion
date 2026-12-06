@@ -1452,3 +1452,85 @@ func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
 		})
 	}
 }
+
+// requestLine sends method target with body as alice, fails the test unless it is answered want,
+// and answers the one request line it wrote.
+func requestLine(t *testing.T, handler http.Handler, logged *logBuffer, method, target string, body any, want int) string {
+	t.Helper()
+	before := len(accessLines(t, logged))
+	if response := dispatchRequest(t, handler, method, target, body, "alice"); response.Code != want {
+		t.Fatalf("%s %s = %d, want %d: %s", method, target, response.Code, want, response.Body.String())
+	}
+	lines := accessLines(t, logged)[before:]
+	if len(lines) != 1 {
+		t.Fatalf("%s %s wrote %d request lines, want one:\n%s", method, target, len(lines), strings.Join(lines, "\n"))
+	}
+	return lines[0]
+}
+
+// One /api/v2 route, PUT /api/v2/asks/{id}/state, serves what the answer and the decline routes of
+// /api/v1 served, so its line names the state the request set as ask_state: an answer's line
+// names answered and a decline's declined, and neither holds the decline's reason, a value of the
+// body.
+func TestTheAskStateLineNamesTheStateTheRequestSet(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	handler, _ := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "LOGS", "An ask answered and one declined", "A spec")
+	answered, declined := createChangeableAsk(t, handler, issue.Key), createChangeableAsk(t, handler, issue.Key)
+	const reasonMark = "declined-reason-7c41e9"
+	const reason = reasonMark + " stays off the line"
+	logged := captureLog(t)
+
+	answer := requestLine(t, handler, logged, http.MethodPut, "/api/v2/asks/"+answered.ID+"/state",
+		map[string]any{"state": "answered", "selected": []string{"Ship"}, "expected_edited_at": nil}, http.StatusOK)
+	decline := requestLine(t, handler, logged, http.MethodPut, "/api/v2/asks/"+declined.ID+"/state",
+		map[string]any{"state": "declined", "reason": reason}, http.StatusOK)
+	answerState, _ := horizontest.Field(answer, "ask_state")
+	declineState, _ := horizontest.Field(decline, "ask_state")
+	if answerState != "answered" || declineState != "declined" {
+		t.Errorf("the answer's line names ask_state=%q and the decline's ask_state=%q, want answered and declined:\n%s\n%s",
+			answerState, declineState, answer, decline)
+	}
+	for _, line := range []string{answer, decline} {
+		if strings.Contains(line, reasonMark) {
+			t.Errorf("the request line carries the decline's reason, a value of its body: %s", line)
+		}
+	}
+}
+
+// One /api/v2 route, GET /api/v2/asks, serves what the Inbox and a document's question map of
+// /api/v1 served, so its line names the keys of the query it was read with as query_keys, sorted
+// and once each, and no value of any of them: the Inbox's read (include, twice, and project) and
+// a document's question read (source) name different keys, and a read that sends a distinctive
+// value of a key leaves no trace of it on the line.
+func TestTheAskListLineNamesItsQueryKeysAndNoValue(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	handler, _ := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "LOGS", "An ask on the Inbox", "A spec")
+	createChangeableAsk(t, handler, issue.Key)
+	const session = "session-querykeys-5e1d9b7c"
+	logged := captureLog(t)
+
+	for _, read := range []struct {
+		name   string
+		query  url.Values
+		want   string
+		values []string
+	}{
+		{"the Inbox's read", url.Values{"include": {"thread", "mark"}, "project": {"LOGS"}}, "include,project", []string{"thread", "mark", "LOGS"}},
+		{"a document's question read", url.Values{"source": {"artifact:" + issue.PrimaryArtifactID}}, "source", []string{issue.PrimaryArtifactID, "artifact:"}},
+		{"a read with a distinctive value", url.Values{"author_session": {session}, "include": {"thread"}}, "author_session,include", []string{session, "querykeys", "thread"}},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			line := requestLine(t, handler, logged, http.MethodGet, "/api/v2/asks?"+read.query.Encode(), nil, http.StatusOK)
+			if got, found := horizontest.Field(line, "query_keys"); got != read.want || !found {
+				t.Errorf("GET /api/v2/asks?%s names query_keys=%q (present %t), want %q: %s", read.query.Encode(), got, found, read.want, line)
+			}
+			for _, value := range read.values {
+				if strings.Contains(line, value) {
+					t.Errorf("the request line of GET /api/v2/asks?%s carries %q, a value of its query: %s", read.query.Encode(), value, line)
+				}
+			}
+		})
+	}
+}

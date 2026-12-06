@@ -50,6 +50,7 @@ func TestEveryRowThatSettlesWhatAPersonSettlesNeedsApprove(t *testing.T) {
 		name, state string
 	}{
 		{"POST /api/v2/artifacts/{id}/reviews", ""},
+		{"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state", ""},
 		{"PUT /api/v2/issues/{key}/decisions/{block_id}/state", ""},
 		{"PUT /api/v2/credential-requests/{id}/state", "approved"},
 		{"PUT /api/v2/credential-requests/{id}/state", "denied"},
