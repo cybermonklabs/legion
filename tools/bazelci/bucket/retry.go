@@ -12,7 +12,10 @@ import (
 // each call is tried until it succeeds or the caller's context ends, a try that the bucket does
 // not answer within TryTimeout counts as a failed try, and the wait before the next try starts at
 // Initial and doubles up to Max. An answer that another try cannot change (no such object, an
-// object that exists, a refusal such as 403) ends the call at once.
+// object that exists, a refusal such as 403) ends the call at once. S3's 409 to a conditional
+// write is tried again: it answers a delete of the key, such as a lifecycle expiration, that
+// finished while the write was in flight, and S3's guide says to write again
+// (https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html).
 type Retry struct {
 	Initial    time.Duration
 	Max        time.Duration
@@ -24,7 +27,7 @@ type Retry struct {
 // UploadRetry is the upload's tries: a backoff of 1 s doubling to 30 s, and 2 minutes for one try.
 // R20 asks for a write the bucket does not answer to be tried again, so a try needs a limit of its
 // own, or one hung request would hold the whole 15-minute deadline; 2 minutes is a 2 GiB blob (the
-// largest the upload takes) at about 20 MB/s, well under a GitHub-hosted runner's bandwidth to GCS,
+// largest the upload takes) at about 20 MB/s, well under a GitHub-hosted runner's bandwidth to S3,
 // and leaves the deadline room for several tries.
 var UploadRetry = Retry{Initial: time.Second, Max: 30 * time.Second, TryTimeout: 2 * time.Minute}
 
@@ -54,7 +57,7 @@ func final(err error) bool {
 	case errors.Is(err, ErrNotExist), errors.Is(err, ErrExists), errors.As(err, &local):
 		return true
 	case errors.As(err, &status):
-		return status.Code < 500 && status.Code != http.StatusTooManyRequests && status.Code != http.StatusRequestTimeout
+		return status.Code < 500 && status.Code != http.StatusTooManyRequests && status.Code != http.StatusRequestTimeout && status.Code != http.StatusConflict
 	}
 	return false
 }
@@ -126,6 +129,6 @@ func (r *retrying) Create(ctx context.Context, name string, body Body, meta Meta
 	return r.do(ctx, "create", name, func(ctx context.Context) error { return r.b.Create(ctx, name, body, meta) })
 }
 
-func (r *retrying) SetCustomTime(ctx context.Context, name string, t time.Time) error {
-	return r.do(ctx, "move the customTime of", name, func(ctx context.Context) error { return r.b.SetCustomTime(ctx, name, t) })
+func (r *retrying) CopyOntoItself(ctx context.Context, a Attrs) error {
+	return r.do(ctx, "copy onto itself", a.Name, func(ctx context.Context) error { return r.b.CopyOntoItself(ctx, a) })
 }

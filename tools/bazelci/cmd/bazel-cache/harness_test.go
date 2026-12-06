@@ -27,18 +27,25 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/github"
 )
 
-// The upload harness: the program, run as its command line runs it, against bucketfake (through
-// STORAGE_EMULATOR_HOST, so the real Cloud Storage client sends every request) and a fake of
-// GitHub's REST API whose answers are GitHub's own (testdata/github) with the fields a case sets.
-// The artifacts are real paired invocation artifacts that bep.Bundle wrote after real Bazel runs
+// The upload harness: the program, run as its command line runs it, against bucketfake (at
+// --endpoint, so the real S3 client sends every request, signed with the credentials the harness
+// puts in the environment as aws-actions/configure-aws-credentials does) and a fake of GitHub's
+// REST API whose answers are GitHub's own (testdata/github) with the fields a case sets. The
+// artifacts are real paired invocation artifacts that bep.Bundle wrote after real Bazel runs
 // (testdata/artifacts and testdata/uploads), with their manifest's run and attempt set to the
 // case's run.
 
 const (
 	testBucket  = "legion-cache-test"
+	testRegion  = "us-east-1"
 	testRepo    = "cybermonklabs/legion"
 	githubToken = "github-test-token"
 	ciWorkflow  = ".github/workflows/ci.yaml"
+
+	// The credentials of the job's role, as the harness hands them to the program: no account's.
+	testAccessKey    = "AKIDEXAMPLE"
+	testSecretKey    = "not-a-secret"
+	testSessionToken = "session-token-example"
 )
 
 func testdata(parts ...string) string {
@@ -407,23 +414,42 @@ func (g *githubFake) addPair(run int64, s staged, created time.Time) {
 
 // harness is one case's bucket and GitHub.
 type harness struct {
-	t      *testing.T
-	gh     *githubFake
-	fake   *bucketfake.Server
-	record string
+	t        *testing.T
+	gh       *githubFake
+	fake     *bucketfake.Server
+	endpoint string
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	fake := bucketfake.New(testBucket)
-	srv := httptest.NewServer(fake)
+	srv := httptest.NewServer(signedBy(t, fake))
 	t.Cleanup(srv.Close)
-	t.Setenv("STORAGE_EMULATOR_HOST", strings.TrimPrefix(srv.URL, "http://"))
 	t.Setenv("GITHUB_TOKEN", githubToken)
-	t.Setenv("LEGION_CACHE_ACCESS_TOKEN", "")
+	t.Setenv("AWS_ACCESS_KEY_ID", testAccessKey)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", testSecretKey)
+	t.Setenv("AWS_SESSION_TOKEN", testSessionToken)
+	t.Setenv("AWS_REGION", "")
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
-	return &harness{t: t, gh: newGitHub(t), fake: fake, record: filepath.Join(t.TempDir(), "requests.jsonl")}
+	return &harness{t: t, gh: newGitHub(t), fake: fake, endpoint: srv.URL}
+}
+
+// roleSignature is the start of a SigV4 Authorization header by the role's credentials for S3 in
+// the test's region.
+var roleSignature = regexp.MustCompile(`^AWS4-HMAC-SHA256 Credential=` + testAccessKey + `/[0-9]{8}/` + testRegion + `/s3/aws4_request,`)
+
+// signedBy is the stand-in behind a check that each request is signed by the job's role's
+// credentials, with its session token: the program writes as the identity the environment gives it
+// and as no other.
+func signedBy(t *testing.T, fake *bucketfake.Server) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		if !roleSignature.MatchString(auth) || r.Header.Get("X-Amz-Security-Token") != testSessionToken {
+			t.Errorf("the bucket request %s %s is signed %q with the session token %q, want the role's credentials", r.Method, r.URL.Path, auth, r.Header.Get("X-Amz-Security-Token"))
+		}
+		fake.ServeHTTP(w, r)
+	})
 }
 
 // result is one run of the program.
@@ -437,7 +463,7 @@ func (h *harness) upload(run int64, attempt int, trigger string, extra ...string
 	h.t.Helper()
 	args := []string{
 		"upload", "--run", strconv.FormatInt(run, 10), "--attempt", strconv.Itoa(attempt), "--trigger", trigger,
-		"--bucket", testBucket, "--repository", testRepo, "--github-api", h.gh.srv.URL, "--request-record", h.record,
+		"--bucket", testBucket, "--region", testRegion, "--endpoint", h.endpoint, "--repository", testRepo, "--github-api", h.gh.srv.URL,
 		"--deadline", "1m", "--retry-initial", "20ms", "--retry-max", "100ms", "--try-timeout", "30s",
 	}
 	var out bytes.Buffer
@@ -475,28 +501,29 @@ func (h *harness) entry(name string) (*bucket.ActionResult, bucketfake.Object) {
 	return a, o
 }
 
-// requirePass fails unless the bucket's entry at name is a pass that holds the fixture's bytes.
+// requirePass fails unless the bucket's entry at name is a pass that holds the fixture's bytes and
+// carries the tag the lifecycle rules match.
 func (h *harness) requirePass(name string, want []byte) bucketfake.Object {
 	h.t.Helper()
 	a, o := h.entry(name)
 	if a.ExitCode != 0 || o.Metadata[bucket.MetaKind] != string(bucket.KindPass) || !bytes.Equal(o.Data, want) {
 		h.t.Fatalf("%s holds exit code %d, kind %q, and the case needs the pass entry it uploaded", name, a.ExitCode, o.Metadata[bucket.MetaKind])
 	}
-	if o.CustomTime.IsZero() {
-		h.t.Errorf("the pass %s has no customTime", name)
+	if o.Tags[bucket.ExpireTag] != "yes" {
+		h.t.Errorf("the pass %s carries the tags %v, want %s=yes", name, o.Tags, bucket.ExpireTag)
 	}
 	return o
 }
 
-// requireFailure fails unless the bucket's entry at name is a failure entry.
+// requireFailure fails unless the bucket's entry at name is a failure entry, which carries no tag.
 func (h *harness) requireFailure(name string) bucketfake.Object {
 	h.t.Helper()
 	a, o := h.entry(name)
 	if a.ExitCode == 0 || len(a.Paths()) != 0 || o.Metadata[bucket.MetaKind] != string(bucket.KindFailure) {
 		h.t.Fatalf("%s holds exit code %d, %d outputs and kind %q, and the case needs a failure entry", name, a.ExitCode, len(a.Paths()), o.Metadata[bucket.MetaKind])
 	}
-	if !o.CustomTime.IsZero() {
-		h.t.Errorf("the failure %s has the customTime %s, and a failure has none", name, o.CustomTime)
+	if len(o.Tags) != 0 {
+		h.t.Errorf("the failure %s carries the tags %v, and a failure carries none", name, o.Tags)
 	}
 	return o
 }
@@ -514,7 +541,7 @@ func (h *harness) kinds() []bucket.Kind {
 func (h *harness) requireNoRequest() {
 	h.t.Helper()
 	if reqs := h.fake.Requests(); len(reqs) != 0 {
-		h.t.Errorf("the bucket got %d requests, and the case sends none: first %s %s", len(reqs), reqs[0].Method, reqs[0].Path)
+		h.t.Errorf("the bucket got %d requests, and the case sends none: first %s %s", len(reqs), reqs[0].Method, reqs[0].Key)
 	}
 	if names := h.fake.Names(); len(names) != 0 {
 		h.t.Errorf("the bucket holds %v, and the case writes nothing", names)

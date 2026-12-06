@@ -37,8 +37,8 @@ const ciYAML = ".github/workflows/ci.yaml"
 //     on a later try and a Playwright row that failed on a try included; a failure in the daily
 //     audit mode, whose spawn records no digest, takes each D the index holds for its input key;
 //  2. attempt 1 only: each blob a pass entry of step 3 names, created where the bucket holds none,
-//     after its bytes were checked against its name, and the customTime of each one the bucket
-//     holds moved forward;
+//     after its bytes were checked against its name, and each one the bucket holds copied onto
+//     itself, so the lifecycle rules count its days from now;
 //  3. attempt 1 only: each pass entry of a spawn the invocation's compact log records as executed
 //     with that digest, as a conditional create (a 412 where any entry is: the expected answer);
 //     a run of a branch's own code (a pull request's, a dispatch of another branch than main or a
@@ -46,23 +46,26 @@ const ciYAML = ".github/workflows/ci.yaml"
 //  4. one index row for each executed test spawn with a digest (none of the audit mode);
 //  5. the marker uploads/<run>-<attempt>, when nothing was refused.
 //
-// A dispatched run of a scratch/ branch writes into the scratch/ namespace; every other run into
-// the shared one. A fork's run writes nothing.
+// Each pass entry, blob and row of a pass carries the tag legion-expire=yes, which the bucket's
+// lifecycle rules match; a failure entry, its row and the marker carry none. A dispatched run of a
+// scratch/ branch writes into the scratch/ namespace; every other run into the shared one. A
+// fork's run writes nothing.
 
 // uploadOptions are the upload's flags.
 type uploadOptions struct {
-	run          int64
-	attempt      int
-	trigger      string
-	bucketName   string
-	deadline     time.Duration
-	repository   string
-	githubAPI    string
-	record       string
-	audience     string
-	tokeninfoURL string
-	retry        bucket.Retry
-	writers      int
+	run              int64
+	attempt          int
+	trigger          string
+	bucketName       string
+	region           string
+	endpoint         string
+	deadline         time.Duration
+	repository       string
+	githubAPI        string
+	audience         string
+	credentialExpiry string
+	retry            bucket.Retry
+	writers          int
 }
 
 func newUpload(stdout io.Writer) *cobra.Command {
@@ -71,7 +74,7 @@ func newUpload(stdout io.Writer) *cobra.Command {
 		Use:   "upload",
 		Short: "Write one attempt of a ci.yaml run into the remote cache's bucket from its invocation artifacts",
 		Long: "Write one attempt of a ci.yaml run into the bucket: its failure records first, then on a first attempt its blobs and pass entries, its index rows and its marker.\n" +
-			"GITHUB_TOKEN reads the run, its attempts and its artifacts; LEGION_CACHE_ACCESS_TOKEN is the access token the writes carry (with STORAGE_EMULATOR_HOST set, the stand-in there is the bucket).",
+			"GITHUB_TOKEN reads the run, its attempts and its artifacts; AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, which aws-actions/configure-aws-credentials sets for the writer role, sign the writes.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			switch {
@@ -79,8 +82,8 @@ func newUpload(stdout io.Writer) *cobra.Command {
 				return usageError{fmt.Errorf("--run %d and --attempt %d: both start at 1", o.run, o.attempt)}
 			case o.trigger != "workflow_run" && o.trigger != "workflow_dispatch":
 				return usageError{fmt.Errorf("--trigger %q is neither workflow_run nor workflow_dispatch", o.trigger)}
-			case o.bucketName == "" || o.repository == "" || o.record == "":
-				return usageError{errors.New("--bucket, --repository and --request-record are required")}
+			case o.bucketName == "" || o.region == "" || o.repository == "":
+				return usageError{errors.New("--bucket, --region and --repository are required")}
 			case o.writers < 1:
 				return usageError{fmt.Errorf("--writers %d: at least 1", o.writers)}
 			}
@@ -97,21 +100,25 @@ func newUpload(stdout io.Writer) *cobra.Command {
 	// the sweep would name), as the plan's "The upload job" gives the two routes.
 	f.StringVar(&o.trigger, "trigger", "", "the upload workflow's event: workflow_run (a fork's run is skipped) or workflow_dispatch (a fork's run is refused)")
 	f.StringVar(&o.bucketName, "bucket", "", "the bucket")
+	f.StringVar(&o.region, "region", os.Getenv("AWS_REGION"), "the bucket's AWS region")
+	f.StringVar(&o.endpoint, "endpoint", "", "the base URL of a stand-in of S3 to write instead of AWS's endpoint of --region")
 	f.DurationVar(&o.deadline, "deadline", 15*time.Minute, "the upload's own time limit: at it the upload fails and names the run")
 	f.StringVar(&o.repository, "repository", os.Getenv("GITHUB_REPOSITORY"), "the repository of the run (owner/name)")
 	f.StringVar(&o.githubAPI, "github-api", github.DefaultAPI(), "GitHub's REST API")
-	f.StringVar(&o.record, "request-record", "", "the JSONL file every request to the bucket is recorded into (bucket.RequestRecord)")
-	f.StringVar(&o.audience, "id-token-audience", "", "the audience of the GitHub ID token whose claims the upload prints")
-	f.StringVar(&o.tokeninfoURL, "tokeninfo-url", "https://oauth2.googleapis.com/tokeninfo", "Google's tokeninfo endpoint, which says when the access token expires")
+	// sts.amazonaws.com is the audience configure-aws-credentials asks for and the one the writer
+	// role's trust admits (dispatch://INFRA-7803 spec, "The bucket in the owner's AWS account").
+	f.StringVar(&o.audience, "id-token-audience", "sts.amazonaws.com", "the audience of the GitHub ID token whose claims the upload prints")
+	f.StringVar(&o.credentialExpiry, "credential-expiry", "", "when the AWS credentials expire (configure-aws-credentials' aws-expiration output), which the upload prints")
 	f.DurationVar(&o.retry.Initial, "retry-initial", o.retry.Initial, "the wait before a write's second try")
 	f.DurationVar(&o.retry.Max, "retry-max", o.retry.Max, "the longest wait between two tries")
 	f.DurationVar(&o.retry.TryTimeout, "try-timeout", o.retry.TryTimeout, "the time one try waits for the bucket's answer")
 	// 16 requests at once: a full run brings thousands of entries and more blobs (a blob takes a
-	// read, then a create or a customTime update; an entry its create), and one at a time at tens
-	// of milliseconds each would pass the 15-minute deadline; GCS takes many more per bucket, and
-	// the job's runner has 4 cores. The downloads of a run's artifacts take the same bound.
+	// read, then a create or a copy; an entry its create), and one at a time at tens of
+	// milliseconds each would pass the 15-minute deadline; S3 takes thousands a second on a
+	// prefix, and the job's runner has 4 cores. The downloads of a run's artifacts take the same
+	// bound.
 	f.IntVar(&o.writers, "writers", 16, "the requests the upload sends the bucket at once, and the artifacts it downloads at once")
-	for _, hidden := range []string{"tokeninfo-url", "retry-initial", "retry-max", "try-timeout", "writers"} {
+	for _, hidden := range []string{"endpoint", "retry-initial", "retry-max", "try-timeout", "writers"} {
 		_ = f.MarkHidden(hidden)
 	}
 	return cmd
@@ -250,22 +257,21 @@ func (o uploadOptions) upload(ctx context.Context, out io.Writer) error {
 	}
 	u.printCredentials(ctx)
 
-	rec, err := bucket.NewRecorder(o.record)
+	creds, err := bucket.EnvironmentCredentials()
 	if err != nil {
-		return err
-	}
-	g, err := bucket.NewGCS(ctx, o.bucketName, os.Getenv("LEGION_CACHE_ACCESS_TOKEN"), rec)
-	if err != nil {
-		return errors.Join(err, rec.Close())
+		return refuse("%v", err)
 	}
 	retry := o.retry
 	retry.Log = u.logf
-	u.b = bucket.WithRetry(g, retry)
+	u.b = bucket.WithRetry(bucket.NewS3(bucket.S3Options{
+		Bucket: o.bucketName, Region: o.region, Endpoint: o.endpoint, Credentials: creds,
+		HTTPClient: &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()},
+	}), retry)
 	if u.work, err = os.MkdirTemp("", "bazel-cache-upload-"); err != nil {
-		return errors.Join(err, g.Close(), rec.Close())
+		return err
 	}
 	err = u.write(ctx, sel.pairs)
-	err = errors.Join(err, os.RemoveAll(u.work), g.Close(), rec.Close())
+	err = errors.Join(err, os.RemoveAll(u.work))
 	var unanswered bucketError
 	if errors.As(err, &unanswered) {
 		return fmt.Errorf("upload of run %d attempt %d did not reach the bucket: %w", o.run, o.attempt, err)
@@ -362,12 +368,8 @@ func (u *uploader) bucketCall(err error) error {
 	return bucketError{err}
 }
 
-func (u *uploader) meta(kind bucket.Kind, customTime bool) bucket.Meta {
-	m := bucket.Meta{Kind: kind, Run: u.o.run, Attempt: u.o.attempt}
-	if customTime {
-		m.CustomTime = u.now
-	}
-	return m
+func (u *uploader) meta(kind bucket.Kind, expire bool) bucket.Meta {
+	return bucket.Meta{Kind: kind, Run: u.o.run, Attempt: u.o.attempt, Expire: expire}
 }
 
 // readResults downloads and validates a pair's results artifact, whose origin must be the
@@ -785,11 +787,16 @@ func (u *uploader) writeBlobs(ctx context.Context, entries []*entry) error {
 	err := parallel(ctx, u.o.writers, blobs, func(ctx context.Context, b *blob) error {
 		name := ns.CAS(b.digest.Hash)
 		a, err := u.b.Attrs(ctx, name)
+		if err == nil {
+			// A blob the lifecycle rules delete between the read and the copy is gone: it is
+			// written again from the payload below, as one the bucket never held.
+			if err = u.refresh(ctx, a); err == nil {
+				b.ok = true
+				u.blobsFound.Add(1)
+				return nil
+			}
+		}
 		switch {
-		case err == nil:
-			b.ok = true
-			u.blobsFound.Add(1)
-			return u.moveForward(ctx, name, a)
 		case !errors.Is(err, bucket.ErrNotExist):
 			return u.bucketCall(err)
 		case b.path == "":
@@ -803,12 +810,11 @@ func (u *uploader) writeBlobs(ctx context.Context, entries []*entry) error {
 			u.blobsWritten.Add(1)
 			return nil
 		case errors.Is(err, bucket.ErrExists):
+			// Another upload created it after this one's read, so after this upload began: the
+			// rules count its days from then, and it needs no copy.
 			b.ok = true
 			u.blobsFound.Add(1)
-			if a, err = u.b.Attrs(ctx, name); err != nil {
-				return u.bucketCall(err)
-			}
-			return u.moveForward(ctx, name, a)
+			return nil
 		}
 		return u.bucketCall(err)
 	})
@@ -825,22 +831,15 @@ func (u *uploader) writeBlobs(ctx context.Context, entries []*entry) error {
 	return nil
 }
 
-// moveForward sets the customTime of an existing blob, whose attributes a are as the upload read
-// them, to the upload's time where it is earlier, so the blob lives at least as long as the pass
-// entry that names it.
-func (u *uploader) moveForward(ctx context.Context, name string, a bucket.Attrs) error {
-	if !a.CustomTime.Before(u.now) {
+// refresh copies a blob the bucket holds onto itself, whose attributes a are as the upload read
+// them, so the lifecycle rules count its days from now and it outlives the pass entry that names
+// it: the rules count from an object's creation, and the copy is a new object. A blob written
+// since the upload began needs no copy.
+func (u *uploader) refresh(ctx context.Context, a bucket.Attrs) error {
+	if !a.Modified.Before(u.now) {
 		return nil
 	}
-	err := u.b.SetCustomTime(ctx, name, u.now)
-	var status *bucket.HTTPError
-	if errors.As(err, &status) && status.Code == http.StatusBadRequest {
-		// Another upload moved it past this one's time between the read and the update.
-		if a, rerr := u.b.Attrs(ctx, name); rerr == nil && !a.CustomTime.Before(u.now) {
-			return nil
-		}
-	}
-	return u.bucketCall(err)
+	return u.b.CopyOntoItself(ctx, a)
 }
 
 // writePasses writes step 3: each entry not refused, as a conditional create that the bucket

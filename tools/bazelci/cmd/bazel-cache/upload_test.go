@@ -2,7 +2,8 @@ package main
 
 import (
 	"bytes"
-	"context"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -507,9 +508,10 @@ func TestUploadUnreachableBucketFailsNamingTheRun(t *testing.T) {
 	}
 }
 
-// A blob that a pass entry names and that the bucket already holds gets its customTime moved
-// forward, in place, so no entry outlives a blob it names (R5).
-func TestUploadMovesBlobCustomTimeForward(t *testing.T) {
+// A blob that a pass entry names and that the bucket already holds is copied onto itself, with
+// its bytes, its own metadata and its tags: the copy is a new object, which the lifecycle rules
+// count from, so no entry outlives a blob it names (R5).
+func TestUploadCopiesAnExistingBlobOntoItself(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 311, event: "merge_group", branch: "gh-readonly-queue/main/pr-16-" + strings.Repeat("a", 40), attempts: oneAttempt("success")})
 	s := stage(t, artifacts, "executed", 311, 1)
@@ -520,17 +522,128 @@ func TestUploadMovesBlobCustomTimeForward(t *testing.T) {
 	}
 	stdout := a.StdoutDigest.Hash
 	old := time.Now().Add(-20 * 24 * time.Hour).UTC().Truncate(time.Second)
-	generation := h.fake.Put(bucket.Shared.CAS(stdout), cacheEntry(t, s.cache, "cas", stdout), bucket.Meta{Kind: bucket.KindBlob, Run: 1, Attempt: 1}.Metadata(), old)
+	metadata := bucket.Meta{Kind: bucket.KindBlob, Run: 1, Attempt: 1}.Metadata()
+	data := cacheEntry(t, s.cache, "cas", stdout)
+	seq := h.fake.Put(bucket.Shared.CAS(stdout), data, metadata, expireTags, old)
 	h.gh.addPair(311, s, t0.Add(10*time.Minute))
 	h.upload(311, 1, "workflow_run").require(t, 0)
 	blob := h.object(bucket.Shared.CAS(stdout))
-	if !blob.CustomTime.After(old.Add(19*24*time.Hour)) || blob.Generation != generation {
-		t.Errorf("the blob's customTime is %s at generation %d, want it moved forward from %s at generation %d", blob.CustomTime, blob.Generation, old, generation)
+	if blob.Seq == seq || !blob.Created.After(old.Add(19*24*time.Hour)) {
+		t.Errorf("the blob is write %d created %s, want a copy made by the upload, not write %d of %s", blob.Seq, blob.Created, seq, old)
+	}
+	if !bytes.Equal(blob.Data, data) || !maps.Equal(blob.Metadata, metadata) || !maps.Equal(blob.Tags, expireTags) {
+		t.Errorf("the copy holds metadata %v and tags %v, want the blob's own bytes, %v and %v", blob.Metadata, blob.Tags, metadata, expireTags)
+	}
+	copies := 0
+	for _, w := range h.fake.Writes() {
+		if w.Name == blob.Name {
+			copies++
+			if w.Op != "copy" {
+				t.Errorf("the upload wrote the blob it found with a %s", w.Op)
+			}
+		}
+	}
+	if copies != 1 {
+		t.Errorf("the upload wrote the blob it found %d times, want one copy", copies)
 	}
 	entry := h.requirePass(bucket.Shared.AC(pass), cacheEntry(t, s.cache, "ac", pass))
-	if blob.CustomTime.Before(entry.CustomTime) {
-		t.Errorf("the blob's customTime %s is before its entry's %s", blob.CustomTime, entry.CustomTime)
+	rules := bucket.SpecRules()
+	blobGone, _ := bucket.Expiry(rules, blob.Name, blob.Tags, blob.Created)
+	entryGone, _ := bucket.Expiry(rules, entry.Name, entry.Tags, entry.Created)
+	if blobGone.Before(entryGone) {
+		t.Errorf("the blob expires at %s, before the entry that names it at %s", blobGone, entryGone)
 	}
+}
+
+// A blob the bucket held when the upload read it and that a lifecycle rule deleted before its
+// copy (S3's NoSuchKey to the copy) is written again from the cache artifact, tagged, and the
+// entry that names it is written.
+func TestUploadWritesABlobTheRulesDeletedBeforeItsCopy(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 312, event: "merge_group", branch: "gh-readonly-queue/main/pr-25-" + strings.Repeat("d", 40), attempts: oneAttempt("success")})
+	s := stage(t, artifacts, "executed", 312, 1)
+	pass := digestOf(t, artifacts, "executed", "//:pass_test")
+	a, err := bucket.ParseActionResult(cacheEntry(t, s.cache, "ac", pass))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := bucket.Shared.CAS(a.StdoutDigest.Hash)
+	data := cacheEntry(t, s.cache, "cas", a.StdoutDigest.Hash)
+	h.fake.Put(name, data, bucket.Meta{Kind: bucket.KindBlob, Run: 1, Attempt: 1}.Metadata(), expireTags, time.Now().Add(-31*24*time.Hour))
+	hold := h.fake.HoldNext(func(n string) bool { return n == name })
+	go func() {
+		<-hold.Reached()
+		h.fake.Delete(name)
+		hold.Release()
+	}()
+	h.gh.addPair(312, s, t0.Add(10*time.Minute))
+	h.upload(312, 1, "workflow_run").require(t, 0)
+	var ops []string
+	for _, w := range h.fake.Writes() {
+		if w.Name == name {
+			ops = append(ops, w.Op)
+		}
+	}
+	blob := h.object(name)
+	if !slices.Equal(ops, []string{"create"}) || !bytes.Equal(blob.Data, data) || blob.Metadata[bucket.MetaRun] != "312" || !maps.Equal(blob.Tags, expireTags) {
+		t.Errorf("the blob's writes are %v, and it holds metadata %v and tags %v, want one create by run 312, tagged", ops, blob.Metadata, blob.Tags)
+	}
+	h.requirePass(bucket.Shared.AC(pass), cacheEntry(t, s.cache, "ac", pass))
+}
+
+// expireTags are the tags of an object a lifecycle rule may delete.
+var expireTags = map[string]string{bucket.ExpireTag: "yes"}
+
+// Each object the upload writes carries its kind, run and attempt as metadata, which HeadObject
+// reads (the bucket's write log), and the tag legion-expire=yes where a lifecycle rule may delete
+// it: a pass entry, a blob and the index row of a pass; a failure entry, the row of a failure and
+// the marker carry no tag.
+func TestUploadTagsWhatTheRulesMayDelete(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 381, event: "merge_group", branch: "gh-readonly-queue/main/pr-23-" + strings.Repeat("b", 40), attempts: oneAttempt("failure")})
+	h.gh.addPair(381, stage(t, artifacts, "executed", 381, 1), t0.Add(10*time.Minute))
+	h.gh.addPair(381, stage(t, uploads, "flip-fail", 381, 1), t0.Add(11*time.Minute))
+	h.upload(381, 1, "workflow_run").require(t, 0)
+	seen := map[string]int{}
+	for _, name := range h.fake.Names() {
+		o, _ := h.fake.Object(name)
+		kind := bucket.Kind(o.Metadata[bucket.MetaKind])
+		if o.Metadata[bucket.MetaRun] != "381" || o.Metadata[bucket.MetaAttempt] != "1" {
+			t.Errorf("%s carries the metadata %v, want run 381 attempt 1", name, o.Metadata)
+		}
+		expire, what := kind == bucket.KindPass || kind == bucket.KindBlob, string(kind)
+		if kind == bucket.KindRow {
+			r, err := decodeRow(o.Data)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			expire, what = r.Status == statusPass, "row of a "+r.Status
+		}
+		seen[what]++
+		var want map[string]string
+		if expire {
+			want = expireTags
+		}
+		if !maps.Equal(o.Tags, want) {
+			t.Errorf("the %s %s carries the tags %v, want %v", what, name, o.Tags, want)
+		}
+	}
+	for _, what := range []string{"pass", "failure", "blob", "row of a pass", "row of a failure", "marker"} {
+		if seen[what] == 0 {
+			t.Errorf("the upload wrote no %s, and the case reads one of each kind: %v", what, seen)
+		}
+	}
+}
+
+// Without the role's credentials in the environment the upload fails, says so, and sends the
+// bucket nothing.
+func TestUploadWithoutCredentialsWritesNothing(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", "")
+	h.gh.addRun(runSpec{id: 391, event: "merge_group", branch: "gh-readonly-queue/main/pr-24-" + strings.Repeat("c", 40), attempts: oneAttempt("failure")})
+	h.gh.addPair(391, stage(t, uploads, "flip-fail", 391, 1), t0.Add(10*time.Minute))
+	h.upload(391, 1, "workflow_run").require(t, 1, "upload of run 391 attempt 1: no AWS credentials", "nothing written")
+	h.requireNoRequest()
 }
 
 // The real Playwright report of one row that failed and passed on its retry names that row, and
@@ -627,60 +740,24 @@ func TestUploadOfARunWithNoInvocationArtifactsWritesNothing(t *testing.T) {
 	h.requireNoRequest()
 }
 
-// The program's record of every request it sent the bucket is the stand-in's own log of what it
-// received: method, path, status, the bytes each way, and each write's object, generation and size.
-func TestUploadRecordsEveryBucketRequest(t *testing.T) {
-	h := newHarness(t)
-	h.gh.addRun(runSpec{id: 361, event: "merge_group", branch: "gh-readonly-queue/main/pr-20-" + strings.Repeat("e", 40), attempts: oneAttempt("failure")})
-	h.gh.addPair(361, stage(t, artifacts, "executed", 361, 1), t0.Add(10*time.Minute))
-	h.gh.addPair(361, stage(t, uploads, "flip-fail", 361, 1), t0.Add(11*time.Minute))
-	h.upload(361, 1, "workflow_run", "--writers", "1").require(t, 0)
-	recorded, err := bucket.ReadRecords(h.record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	served := h.fake.Requests()
-	if len(recorded) == 0 || len(recorded) != len(served) {
-		t.Fatalf("the program recorded %d requests and the stand-in served %d", len(recorded), len(served))
-	}
-	writes := 0
-	for i := range recorded {
-		got, want := recorded[i], served[i]
-		if got.Time.IsZero() || got.Time.After(want.Time.Add(time.Second)) {
-			t.Errorf("request %d left at %s, and the stand-in got it at %s", i, got.Time, want.Time)
-		}
-		got.Time, want.Time = time.Time{}, time.Time{}
-		if got != want {
-			t.Errorf("request %d: recorded %+v, served %+v", i, got, want)
-		}
-		if got.Method == "POST" && got.Status == 200 {
-			writes++
-			if got.Object == "" || got.Generation == 0 || got.Size == 0 {
-				t.Errorf("the write %+v names no object, generation or size", got)
-			}
-		}
-	}
-	if writes == 0 {
-		t.Errorf("the record holds no write")
-	}
-}
-
-// The program prints the GitHub ID token's issuer, audience and expiry and the access token's
-// expiry, and never either token's value.
+// The program prints the GitHub ID token's issuer, audience and expiry, for the audience the
+// writer role trusts, and the expiry of the AWS credentials the role's session gave, and never a
+// token's or a key's value.
 func TestUploadPrintsTheCredentialsClaimsAndNoToken(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 371, event: "merge_group", branch: "gh-readonly-queue/main/pr-21-" + strings.Repeat("f", 40), attempts: oneAttempt("success")})
 	h.gh.addPair(371, stage(t, artifacts, "executed", 371, 1), t0.Add(10*time.Minute))
 	idExpiry := time.Date(2026, 12, 5, 23, 0, 0, 0, time.UTC)
-	accessExpiry := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
-	tokens := credentialServers(t, "https://iam.googleapis.com/example-provider", idExpiry, accessExpiry)
-	r := h.upload(371, 1, "workflow_run", "--id-token-audience", "https://iam.googleapis.com/example-provider", "--tokeninfo-url", tokens.tokeninfo)
+	idToken, request := credentialServers(t, "sts.amazonaws.com", idExpiry)
+	// configure-aws-credentials' aws-expiration output: the session's expiry as JSON, quotes and
+	// all.
+	r := h.upload(371, 1, "workflow_run", "--credential-expiry", `"2026-12-06T00:00:00.000Z"`)
 	r.require(t, 0,
-		"GitHub ID token: issuer https://token.actions.githubusercontent.com, audience https://iam.googleapis.com/example-provider, expires 2026-12-05T23:00:00Z",
-		"Google access token: expires 2026-12-06T00:00:00Z")
-	for _, secret := range []string{tokens.idToken, tokens.access, tokens.request} {
+		"GitHub ID token: issuer https://token.actions.githubusercontent.com, audience sts.amazonaws.com, expires 2026-12-05T23:00:00Z",
+		"AWS credentials: expire 2026-12-06T00:00:00Z")
+	for _, secret := range []string{idToken, request, testAccessKey, testSecretKey, testSessionToken} {
 		if strings.Contains(r.out, secret) {
-			t.Errorf("the output holds a token's value %q", secret)
+			t.Errorf("the output holds a token's or a key's value %q", secret)
 		}
 	}
 }
@@ -725,18 +802,13 @@ func rowsOf(t *testing.T, h *harness, ns bucket.Namespace, digest string) []row 
 	return rows
 }
 
-// gcsOf is a Cloud Storage client of the harness's stand-in.
-func gcsOf(t *testing.T) *bucket.GCS {
-	t.Helper()
-	rec, err := bucket.NewRecorder(filepath.Join(t.TempDir(), "reads.jsonl"))
+// s3Of is an S3 client of the harness's stand-in, with the credentials the harness put in the
+// environment.
+func s3Of(h *harness) *bucket.S3 {
+	h.t.Helper()
+	creds, err := bucket.EnvironmentCredentials()
 	if err != nil {
-		t.Fatal(err)
+		h.t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = rec.Close() })
-	g, err := bucket.NewGCS(context.Background(), testBucket, "", rec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = g.Close() })
-	return g
+	return bucket.NewS3(bucket.S3Options{Bucket: testBucket, Region: testRegion, Endpoint: h.endpoint, Credentials: creds, HTTPClient: http.DefaultClient})
 }

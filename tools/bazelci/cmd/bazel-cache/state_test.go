@@ -7,12 +7,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/bucket"
+	"github.com/sjawhar/legion/tools/bazelci/bucket/bucketfake"
 )
 
 // The state of D's entry (dispatch://INFRA-7803 plan, "The state of D's entry"): each row of the
@@ -71,44 +71,74 @@ func TestFailureReplacesAnEarlierPass(t *testing.T) {
 		pass := h.requirePass(bucket.Shared.AC(flipDigest(t)), flipPassEntry(t))
 		flipRun(t, h, 432, "flip-fail", attempt).require(t, 0)
 		failure := h.requireFailure(bucket.Shared.AC(flipDigest(t)))
-		if failure.Generation <= pass.Generation {
-			t.Errorf("the failure is generation %d, and the pass it replaced %d", failure.Generation, pass.Generation)
+		if failure.Seq <= pass.Seq {
+			t.Errorf("the failure is write %d, and the pass it replaced %d", failure.Seq, pass.Seq)
 		}
 	}
 }
 
-// pass, a first attempt passes D again: pass, one generation.
+// pass, a first attempt passes D again: pass, one write.
 func TestStatePassOverPassKeepsTheFirst(t *testing.T) {
 	h := newHarness(t)
 	flipRun(t, h, 441, "flip-pass", 1).require(t, 0)
 	first := h.requirePass(bucket.Shared.AC(flipDigest(t)), flipPassEntry(t))
 	flipRun(t, h, 442, "flip-pass", 1).require(t, 0, "entry exists")
 	again := h.requirePass(bucket.Shared.AC(flipDigest(t)), flipPassEntry(t))
-	if again.Generation != first.Generation || again.Metadata[bucket.MetaRun] != "441" {
-		t.Errorf("the entry is generation %d of run %s, want the first pass's generation %d of run 441", again.Generation, again.Metadata[bucket.MetaRun], first.Generation)
+	if again.Seq != first.Seq || again.Metadata[bucket.MetaRun] != "441" {
+		t.Errorf("the entry is write %d of run %s, want the first pass's write %d of run 441", again.Seq, again.Metadata[bucket.MetaRun], first.Seq)
 	}
 }
 
-// pass, the lifecycle rule deletes it at 30 days: absent, and its index row stays until 45.
+// midnightAfter is the time S3 deletes an object a rule of days matches, created at created: the
+// creation plus the days, rounded up to the next midnight UTC.
+func midnightAfter(created time.Time, days int) time.Time {
+	t := created.UTC().AddDate(0, 0, days)
+	day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	if day.Equal(t) {
+		return day
+	}
+	return day.AddDate(0, 0, 1)
+}
+
+// rowObjects are the bucket's index rows of the digest in the namespace.
+func rowObjects(h *harness, ns bucket.Namespace, digest string) []bucketfake.Object {
+	var rows []bucketfake.Object
+	for _, name := range h.fake.Names() {
+		if strings.HasPrefix(name, string(ns)+"index/v1/") && strings.Contains(name, "/"+digest+"/") {
+			o, _ := h.fake.Object(name)
+			rows = append(rows, o)
+		}
+	}
+	return rows
+}
+
+// pass, the lifecycle rule deletes it at 30 days: absent, and its index row stays until 45. The
+// rules are the spec's lifecycle JSON (bucket.SpecRules), which count days from an object's
+// creation for an object that carries legion-expire=yes.
 func TestStateLifecycleLeavesTheRow(t *testing.T) {
 	h := newHarness(t)
 	flipRun(t, h, 451, "flip-pass", 1).require(t, 0)
 	entry := h.requirePass(bucket.Shared.AC(flipDigest(t)), flipPassEntry(t))
-	rows := rowsOf(t, h, bucket.Shared, flipDigest(t))
-	if len(rows) != 1 {
-		t.Fatalf("%d index rows", len(rows))
+	rows := rowObjects(h, bucket.Shared, flipDigest(t))
+	if len(rows) != 1 || rows[0].Tags[bucket.ExpireTag] != "yes" {
+		t.Fatalf("the pass's index rows are %+v, want one that carries %s=yes", rows, bucket.ExpireTag)
 	}
-	created := entry.CustomTime
-	if deleted := h.fake.Lifecycle(bucket.Lifecycle, created.AddDate(0, 0, 30).Add(-time.Second)); len(deleted) != 0 {
+	rules := bucket.SpecRules()
+	entryGone, rowGone := midnightAfter(entry.Created, 30), midnightAfter(rows[0].Created, 45)
+	if deleted := h.fake.Lifecycle(rules, entryGone.Add(-time.Second)); len(deleted) != 0 {
 		t.Errorf("before 30 days the rules deleted %v", deleted)
 	}
-	h.fake.Lifecycle(bucket.Lifecycle, created.AddDate(0, 0, 30))
+	h.fake.Lifecycle(rules, entryGone)
 	h.absent(bucket.Shared.AC(flipDigest(t)))
-	if len(rowsOf(t, h, bucket.Shared, flipDigest(t))) != 1 {
+	if len(rowObjects(h, bucket.Shared, flipDigest(t))) != 1 {
 		t.Errorf("the index row went with its entry at 30 days")
 	}
-	h.fake.Lifecycle(bucket.Lifecycle, created.AddDate(0, 0, 45))
-	if len(rowsOf(t, h, bucket.Shared, flipDigest(t))) != 0 {
+	h.fake.Lifecycle(rules, rowGone.Add(-time.Second))
+	if len(rowObjects(h, bucket.Shared, flipDigest(t))) != 1 {
+		t.Errorf("the index row went before 45 days")
+	}
+	h.fake.Lifecycle(rules, rowGone)
+	if len(rowObjects(h, bucket.Shared, flipDigest(t))) != 0 {
 		t.Errorf("the index row outlived 45 days")
 	}
 }
@@ -164,26 +194,28 @@ func TestPassPausedBetweenReadAndWrite(t *testing.T) {
 	h.requireFailure(bucket.Shared.AC(d))
 }
 
-// failure, the lifecycle rule: failure, since a failure entry and its row have no customTime.
-func TestStateFailureHasNoCustomTime(t *testing.T) {
+// failure, the lifecycle rule: failure, since a failure entry and its row carry no
+// legion-expire=yes, which every rule's filter requires.
+func TestStateFailureHasNoExpireTag(t *testing.T) {
 	h := newHarness(t)
 	flipRun(t, h, 491, "flip-fail", 1).require(t, 0)
-	failure := h.requireFailure(bucket.Shared.AC(flipDigest(t)))
-	if !failure.CustomTime.IsZero() {
-		t.Errorf("the failure entry has the customTime %s", failure.CustomTime)
-	}
-	for _, name := range h.fake.Names() {
-		o, _ := h.fake.Object(name)
-		if o.Metadata[bucket.MetaKind] == string(bucket.KindRow) && !o.CustomTime.IsZero() {
-			t.Errorf("the failure's row %s has the customTime %s", name, o.CustomTime)
+	h.requireFailure(bucket.Shared.AC(flipDigest(t)))
+	for _, o := range rowObjects(h, bucket.Shared, flipDigest(t)) {
+		if len(o.Tags) != 0 {
+			t.Errorf("the failure's row %s carries the tags %v", o.Name, o.Tags)
 		}
 	}
 	// Ten years on, the rules have deleted the run's passes (its test.xml generation's entry and
 	// its blobs) and left the failure and its row.
-	h.fake.Lifecycle(bucket.Lifecycle, time.Now().AddDate(10, 0, 0))
+	h.fake.Lifecycle(bucket.SpecRules(), time.Now().AddDate(10, 0, 0))
 	h.requireFailure(bucket.Shared.AC(flipDigest(t)))
 	if rows := rowsOf(t, h, bucket.Shared, flipDigest(t)); len(rows) != 1 || rows[0].Status != statusFailure {
 		t.Errorf("after the rules the failure's rows are %+v, want its one row", rows)
+	}
+	for _, name := range h.fake.Names() {
+		if o, _ := h.fake.Object(name); o.Metadata[bucket.MetaKind] == string(bucket.KindPass) || o.Metadata[bucket.MetaKind] == string(bucket.KindBlob) {
+			t.Errorf("after the rules the bucket still holds the %s %s", o.Metadata[bucket.MetaKind], name)
+		}
 	}
 }
 
@@ -199,7 +231,7 @@ func TestIndexRowRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := bucket.Shared.IndexRow(key, s.Digest.Hash, 501, 1, a.Manifest.Origin.BazelUUID, 1)
-	data, err := gcsOf(t).Read(context.Background(), name)
+	data, err := s3Of(h).Read(context.Background(), name)
 	if err != nil {
 		t.Fatalf("read of %s: %v (the bucket holds %v)", name, err, h.fake.Names())
 	}
@@ -224,44 +256,27 @@ func TestIndexRowRoundTrip(t *testing.T) {
 	}
 }
 
-// credentials are the fakes of the GitHub ID token's endpoint and of Google's tokeninfo, and the
-// tokens they deal in.
-type credentials struct {
-	idToken, request, access string
-	tokeninfo                string
-}
-
 // credentialServers serves an ID token endpoint, as the Actions runtime does for a job with
 // id-token: write (ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN), whose token
-// carries the audience asked for and the expiry given, and a tokeninfo endpoint that answers the
-// access token's expiry.
-func credentialServers(t *testing.T, audience string, idExpiry, accessExpiry time.Time) credentials {
+// carries the audience asked for and the expiry given, and answers that token and the request's.
+func credentialServers(t *testing.T, audience string, idExpiry time.Time) (idToken, request string) {
 	t.Helper()
-	c := credentials{request: "request-token-value", access: "access-token-value"}
+	request = "request-token-value"
 	part := func(v any) string {
 		data, _ := json.Marshal(v)
 		return base64.RawURLEncoding.EncodeToString(data)
 	}
-	c.idToken = part(map[string]string{"alg": "RS256", "typ": "JWT"}) + "." +
+	idToken = part(map[string]string{"alg": "RS256", "typ": "JWT"}) + "." +
 		part(map[string]any{"iss": "https://token.actions.githubusercontent.com", "aud": audience, "exp": idExpiry.Unix(), "sub": "repo:" + testRepo + ":ref:refs/heads/main"}) +
 		".c2lnbmF0dXJl"
 	ids := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+c.request || r.URL.Query().Get("audience") != audience {
+		if r.Header.Get("Authorization") != "Bearer "+request || r.URL.Query().Get("audience") != audience {
 			t.Errorf("the ID token request carries %q and the audience %q", r.Header.Get("Authorization"), r.URL.Query().Get("audience"))
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"value": c.idToken})
+		_ = json.NewEncoder(w).Encode(map[string]string{"value": idToken})
 	}))
 	t.Cleanup(ids.Close)
-	info := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("access_token") != c.access {
-			t.Errorf("the tokeninfo request names %q", r.URL.Query().Get("access_token"))
-		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"exp": strconv.FormatInt(accessExpiry.Unix(), 10), "expires_in": "3599"})
-	}))
-	t.Cleanup(info.Close)
-	c.tokeninfo = info.URL
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", ids.URL+"/token?api-version=2.0")
-	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", c.request)
-	t.Setenv("LEGION_CACHE_ACCESS_TOKEN", c.access)
-	return c
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", request)
+	return idToken, request
 }

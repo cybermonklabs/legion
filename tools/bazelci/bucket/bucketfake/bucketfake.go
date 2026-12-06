@@ -1,40 +1,47 @@
-// Package bucketfake is a stand-in of Cloud Storage's JSON API for one bucket, the bucket every
-// test of the upload writes to: bucket.GCS reaches it through STORAGE_EMULATOR_HOST, as
-// packages/daemon/internal/repocache/fakegcs is reached in the daemon's tests, so a test runs the
-// real client against it. It answers in the fields and JSON types of Cloud Storage's own answers
-// (packages/daemon/internal/repocache/fakegcs/testdata holds captures of them), and it serves what
-// the upload and the daily comparison call and nothing else. It refuses with 400, rather than
-// ignore, the parameters of those calls that would change the answer and that it does not
-// implement: a list's delimiter, offsets, glob, versions, soft-deleted objects and folders, an
-// upload's conditions other than ifGenerationMatch and any uploadType but multipart, and an
-// object's resource asked for with an alt other than json. It serves:
+// Package bucketfake is a stand-in of Amazon S3's REST API for one bucket, the bucket every test of
+// the upload writes to: bucket.S3 reaches it at its URL, addressing the bucket by path
+// (<url>/<bucket>/<key>), so a test runs the real client against it. It answers in the status
+// codes, headers and XML of S3's own answers
+// (https://docs.aws.amazon.com/AmazonS3/latest/API/API_Operations_Amazon_Simple_Storage_Service.html),
+// and it serves what the upload and the daily comparison call and nothing else. It refuses with
+// 501 NotImplemented, rather than ignore, each header and parameter of those calls that would
+// change the answer and that it does not implement (a range, a condition other than
+// If-None-Match: *, a list's delimiter, start-after or encoding, a version), and every other call.
+// It checks no signature and no checksum: S3 refuses a request whose signature or checksum is
+// wrong, and the stand-in answers it as S3 answers a right one. It serves:
 //
-//   - a multipart upload (POST /upload/storage/v1/b/<bucket>/o?uploadType=multipart) with
-//     ifGenerationMatch, 0 for an object that must not exist: 412 where the condition does not
-//     hold, checked when the upload is installed, after a Hold;
-//   - an object's resource (GET /storage/v1/b/<bucket>/o/<object>), a list by prefix
-//     (GET /storage/v1/b/<bucket>/o) and a customTime update (PATCH, refused with 400 where it
-//     moves the customTime back, as Cloud Storage refuses it);
-//   - an object's bytes by the XML path the Go client reads (GET /<bucket>/<object>).
+//   - PutObject (PUT /<bucket>/<key>) with user metadata (x-amz-meta-*), tags (x-amz-tagging) and
+//     If-None-Match: *, a conditional create, which answers 412 PreconditionFailed where the key
+//     exists, read after a Hold. A write replaces the object whole, its metadata and tags too, so
+//     an object written with no x-amz-tagging carries no tag, as in S3. A body in aws-chunked
+//     encoding, which a streaming signature sends (minio-go, bazel-remote's client, signs each
+//     chunk over plain HTTP), is decoded, as S3 decodes it;
+//   - CopyObject (PUT with x-amz-copy-source) with x-amz-metadata-directive and
+//     x-amz-tagging-directive, each COPY (the default) or REPLACE. The copy is a new object,
+//     created at the copy. A copy of an object onto itself whose metadata directive is not
+//     REPLACE is refused with S3's 400 InvalidRequest, as S3 refuses a copy that changes nothing;
+//     a missing source is 404 NoSuchKey;
+//   - GetObject and HeadObject (GET and HEAD /<bucket>/<key>), with the object's user metadata and
+//     its count of tags; a missing key is 404 NoSuchKey, a HEAD's with no body;
+//   - ListObjectsV2 (GET /<bucket>?list-type=2) by prefix, 1,000 keys a page at most, with
+//     continuation tokens.
 //
-// Its switches are for the tests of R5 and R20: HoldNext stops one upload after its bytes arrived
+// Its switches are for the tests of R5 and R20: HoldNext stops one write after its bytes arrived
 // and before its condition is read, until the test releases it, and StopAnswering holds every
 // request without an answer for a span, then drops it. Writes is the bucket's write log, Requests
-// its own record of every request in bucket.RequestRecord's form, and Lifecycle applies lifecycle
-// rules as of a time.
+// its own record of every request, and Lifecycle applies lifecycle rules as of a time.
 package bucketfake
 
 import (
+	"bufio"
 	"crypto/md5"
 	"encoding/base64"
-	"encoding/binary"
-	"encoding/json"
+	"encoding/hex"
+	"encoding/xml"
+	"errors"
 	"fmt"
-	"hash/crc32"
 	"io"
 	"maps"
-	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"slices"
@@ -45,32 +52,51 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/bucket"
-	"github.com/sjawhar/legion/tools/bazelci/gibtime"
 )
 
 // Object is one object the stand-in holds.
 type Object struct {
-	Name           string
-	Data           []byte
-	Generation     int64
-	Metageneration int64
-	// CustomTime is zero for none.
-	CustomTime time.Time
-	Metadata   map[string]string
-	Created    time.Time
-	Updated    time.Time
+	Name string
+	Data []byte
+	// Seq is the number of the write that made the object, counted over the bucket: an overwrite
+	// and a copy each make a new one, so a test tells two writes of one key apart, which S3 with
+	// versioning off does not number.
+	Seq         int64
+	ContentType string
+	Metadata    map[string]string
+	Tags        map[string]string
+	// Created is the object's creation (its Last-Modified), from which lifecycle rules count.
+	Created time.Time
 }
 
-// Write is one change of the bucket's objects, in the order they happened: an upload that was
-// installed (Op "create" where no object was, "overwrite" where one was) or a customTime update
-// ("update"). Kind is the object's legion-kind.
+// Write is one change of the bucket's objects, in the order they happened: a write that was
+// installed (Op "create" where no object was, "overwrite" where one was) or a copy ("copy"). Kind
+// is the object's legion-kind.
 type Write struct {
 	Op          string
 	Name        string
 	Kind        bucket.Kind
-	Generation  int64
+	Seq         int64
 	Conditional bool
 	Time        time.Time
+}
+
+// Request is one request the stand-in received and its answer, the expected record of a recorder
+// of the client's requests.
+type Request struct {
+	Time   time.Time
+	Method string
+	// Key is the object's key, empty for a list; the record leaves the bucket out.
+	Key string
+	// Query is the names of the request's query parameters, sorted.
+	Query         []string
+	Status        int
+	RequestBytes  int64
+	ResponseBytes int64
+	// ErrorCode is the code of an S3 error answer.
+	ErrorCode string
+	// Error says why no answer was sent.
+	Error string
 }
 
 // Server is the stand-in, an http.Handler.
@@ -78,22 +104,22 @@ type Server struct {
 	bucket string
 	now    func() time.Time
 
-	mu         sync.Mutex
-	objects    map[string]*Object
-	generation int64
-	writes     []Write
-	requests   []bucket.RequestRecord
-	holds      []*Hold
-	downUntil  time.Time
+	mu        sync.Mutex
+	objects   map[string]*Object
+	seq       int64
+	writes    []Write
+	requests  []Request
+	holds     []*Hold
+	downUntil time.Time
 }
 
 // New is a stand-in of the bucket named name, with no object.
 func New(name string) *Server {
-	return &Server{bucket: name, now: time.Now, objects: map[string]*Object{}, generation: 1764000000000000}
+	return &Server{bucket: name, now: time.Now, objects: map[string]*Object{}}
 }
 
-// Hold stops the next upload whose object name matches, once its bytes arrived and before its
-// generation condition is read and it becomes visible, until Release.
+// Hold stops the next write whose object name matches, once its bytes arrived and before its
+// condition is read and it becomes visible, until Release.
 type Hold struct {
 	match   func(name string) bool
 	taken   bool
@@ -102,7 +128,7 @@ type Hold struct {
 	once    sync.Once
 }
 
-// HoldNext sets a Hold on the next upload whose object name match answers true for.
+// HoldNext sets a Hold on the next write whose object name match answers true for.
 func (s *Server) HoldNext(match func(name string) bool) *Hold {
 	h := &Hold{match: match, reached: make(chan struct{}), release: make(chan struct{})}
 	s.mu.Lock()
@@ -111,10 +137,10 @@ func (s *Server) HoldNext(match func(name string) bool) *Hold {
 	return h
 }
 
-// Reached is closed once an upload stopped at the hold.
+// Reached is closed once a write stopped at the hold.
 func (h *Hold) Reached() <-chan struct{} { return h.reached }
 
-// Release lets the upload stopped at the hold go on; a second Release does nothing.
+// Release lets the write stopped at the hold go on; a second Release does nothing.
 func (h *Hold) Release() { h.once.Do(func() { close(h.release) }) }
 
 // StopAnswering makes the stand-in answer no request for the span d from now: each request that
@@ -126,13 +152,16 @@ func (s *Server) StopAnswering(d time.Duration) {
 	s.mu.Unlock()
 }
 
-// Put makes the stand-in hold an object, as a completed upload with no condition would, for a
-// test's setup; it is no Write.
-func (s *Server) Put(name string, data []byte, metadata map[string]string, customTime time.Time) int64 {
+// Put makes the stand-in hold an object, as a completed write with no condition would, created at
+// created (now where it is zero), for a test's setup; it is no Write. It answers the object's Seq.
+func (s *Server) Put(name string, data []byte, metadata, tags map[string]string, created time.Time) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	o := s.install(name, data, metadata, customTime)
-	return o.Generation
+	o := s.install(name, data, "application/octet-stream", metadata, tags)
+	if !created.IsZero() {
+		o.Created = created.UTC()
+	}
+	return o.Seq
 }
 
 // Delete removes an object, as the drills' delete does; it is no Write.
@@ -151,7 +180,9 @@ func (s *Server) Object(name string) (Object, bool) {
 		return Object{}, false
 	}
 	c := *o
-	c.Data = append([]byte(nil), o.Data...)
+	c.Data = slices.Clone(o.Data)
+	c.Metadata = maps.Clone(o.Metadata)
+	c.Tags = maps.Clone(o.Tags)
 	return c, true
 }
 
@@ -166,52 +197,49 @@ func (s *Server) Names() []string {
 func (s *Server) Writes() []Write {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]Write(nil), s.writes...)
+	return slices.Clone(s.writes)
 }
 
 // Requests answers the stand-in's record of every request it received, in the order it finished
 // them.
-func (s *Server) Requests() []bucket.RequestRecord {
+func (s *Server) Requests() []Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]bucket.RequestRecord(nil), s.requests...)
+	return slices.Clone(s.requests)
 }
 
-// Lifecycle applies the rules as of now: it deletes each object under a rule's prefix whose
-// customTime is at least the rule's days before now, and answers their names. An object with no
-// customTime matches no rule.
-func (s *Server) Lifecycle(rules []gibtime.Rule, now time.Time) []string {
+// Lifecycle applies the rules as of now, as S3 applies a bucket's lifecycle configuration: it
+// deletes each object whose expiry under the rules, by its name, its tags and its creation, is not
+// after now, and answers their names.
+func (s *Server) Lifecycle(rules []bucket.Rule, now time.Time) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var deleted []string
 	for name, o := range s.objects {
-		for _, r := range rules {
-			if strings.HasPrefix(name, r.Prefix) && !o.CustomTime.IsZero() && !now.Before(o.CustomTime.AddDate(0, 0, r.DaysSinceCustomTime)) {
-				delete(s.objects, name)
-				deleted = append(deleted, name)
-				break
-			}
+		if at, ok := bucket.Expiry(rules, name, o.Tags, o.Created); ok && !now.Before(at) {
+			delete(s.objects, name)
+			deleted = append(deleted, name)
 		}
 	}
 	sort.Strings(deleted)
 	return deleted
 }
 
-// install makes data the live object name under a new generation. The caller holds s.mu.
-func (s *Server) install(name string, data []byte, metadata map[string]string, customTime time.Time) *Object {
-	s.generation++
-	now := s.now().UTC()
-	o := &Object{Name: name, Data: data, Generation: s.generation, Metageneration: 1, CustomTime: customTime, Metadata: metadata, Created: now, Updated: now}
+// install makes data the live object name under a new Seq, created now. The caller holds s.mu.
+func (s *Server) install(name string, data []byte, contentType string, metadata, tags map[string]string) *Object {
+	s.seq++
+	o := &Object{Name: name, Data: data, Seq: s.seq, ContentType: contentType, Metadata: metadata, Tags: tags, Created: s.now().UTC()}
 	s.objects[name] = o
 	return o
 }
 
-// recorder is the ResponseWriter of one request: it counts the answer's body and keeps its start.
+// recorder is the ResponseWriter of one request: it counts the answer's body and keeps the code
+// of an error answer.
 type recorder struct {
 	http.ResponseWriter
 	status int
 	n      int64
-	head   []byte
+	code   string
 }
 
 func (w *recorder) WriteHeader(status int) {
@@ -227,9 +255,6 @@ func (w *recorder) Write(p []byte) (int, error) {
 	}
 	n, err := w.ResponseWriter.Write(p)
 	w.n += int64(n)
-	if room := 64<<10 - len(w.head); room > 0 {
-		w.head = append(w.head, p[:min(n, room)]...)
-	}
 	return n, err
 }
 
@@ -248,7 +273,10 @@ func (c *countingBody) Read(p []byte) (int, error) {
 // ServeHTTP serves one request and records it. A request that arrives while the stand-in answers
 // none waits, and its connection is dropped.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	record := bucket.RequestRecord{Time: s.now().UTC(), Method: r.Method, Path: r.URL.EscapedPath()}
+	record := Request{Time: s.now().UTC(), Method: r.Method, Query: slices.Sorted(maps.Keys(r.URL.Query()))}
+	if key, ok := strings.CutPrefix(r.URL.Path, "/"+s.bucket+"/"); ok {
+		record.Key = key
+	}
 	body := &countingBody{ReadCloser: r.Body}
 	r.Body = body
 	rec := &recorder{ResponseWriter: w}
@@ -258,9 +286,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		record.Status = rec.status
 		record.RequestBytes = body.n
 		record.ResponseBytes = rec.n
-		if strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
-			record.FillObject(rec.head)
-		}
+		record.ErrorCode = rec.code
 		s.mu.Lock()
 		s.requests = append(s.requests, record)
 		s.mu.Unlock()
@@ -269,7 +295,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		record.Error = "the stand-in did not answer"
 		panic(http.ErrAbortHandler)
 	}
-	s.route(r)(rec, r)
+	rec.Header().Set("x-amz-request-id", "BUCKETFAKE")
+	s.serve(rec, r)
 }
 
 // unanswered waits while the stand-in answers no request, and says whether it waited.
@@ -293,346 +320,203 @@ func (s *Server) unanswered(r *http.Request) bool {
 	return true
 }
 
-func (s *Server) route(r *http.Request) http.HandlerFunc {
-	path := r.URL.EscapedPath()
-	jsonPrefix := "/storage/v1/b/" + url.PathEscape(s.bucket) + "/o"
-	uploadPath := "/upload/storage/v1/b/" + url.PathEscape(s.bucket) + "/o"
-	switch {
-	case path == uploadPath:
-		if r.Method != http.MethodPost {
-			return refuse(http.StatusMethodNotAllowed, "bucketfake serves POST uploads alone")
-		}
-		return s.upload
-	case path == jsonPrefix:
-		if r.Method != http.MethodGet {
-			return refuse(http.StatusMethodNotAllowed, "bucketfake serves a list with GET alone")
-		}
-		return s.list
-	case strings.HasPrefix(path, jsonPrefix+"/"):
-		name, err := url.PathUnescape(strings.TrimPrefix(path, jsonPrefix+"/"))
-		if err != nil || name == "" {
-			return refuse(http.StatusBadRequest, "no object name")
-		}
-		switch r.Method {
-		case http.MethodGet:
-			return func(w http.ResponseWriter, r *http.Request) { s.attrs(w, r, name) }
-		case http.MethodPatch:
-			return func(w http.ResponseWriter, r *http.Request) { s.patch(w, r, name) }
-		}
-		return refuse(http.StatusMethodNotAllowed, "bucketfake serves GET and PATCH of an object alone")
-	case strings.HasPrefix(r.URL.Path, "/"+s.bucket+"/") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
-		return func(w http.ResponseWriter, r *http.Request) {
-			s.read(w, r, strings.TrimPrefix(r.URL.Path, "/"+s.bucket+"/"))
-		}
+// The headers of a call whose meaning the stand-in does not implement, by call.
+var (
+	refusedWrite = []string{
+		"If-Match", "X-Amz-Write-Offset-Bytes", "X-Amz-Object-Lock-Mode", "X-Amz-Object-Lock-Retain-Until-Date",
+		"X-Amz-Object-Lock-Legal-Hold", "X-Amz-Server-Side-Encryption-Customer-Algorithm", "X-Amz-Website-Redirect-Location",
 	}
-	return refuse(http.StatusNotFound, "bucketfake serves no "+r.Method+" "+path)
-}
-
-// apiError is Cloud Storage's JSON error answer.
-type apiError struct {
-	Error apiErrorBody `json:"error"`
-}
-
-type apiErrorBody struct {
-	Code    int            `json:"code"`
-	Message string         `json:"message"`
-	Errors  []apiErrorItem `json:"errors"`
-}
-
-type apiErrorItem struct {
-	Message      string `json:"message"`
-	Domain       string `json:"domain"`
-	Reason       string `json:"reason"`
-	LocationType string `json:"locationType,omitempty"`
-	Location     string `json:"location,omitempty"`
-}
-
-func writeError(w http.ResponseWriter, status int, item apiErrorItem) {
-	item.Domain = "global"
-	writeJSON(w, status, apiError{Error: apiErrorBody{Code: status, Message: item.Message, Errors: []apiErrorItem{item}}})
-}
-
-func refuse(status int, message string) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, status, apiErrorItem{Message: message, Reason: "invalid"})
+	refusedCopy = []string{
+		"If-None-Match", "X-Amz-Copy-Source-If-Match", "X-Amz-Copy-Source-If-None-Match", "X-Amz-Copy-Source-If-Modified-Since",
+		"X-Amz-Copy-Source-If-Unmodified-Since", "X-Amz-Copy-Source-Range",
 	}
-}
+	refusedRead = []string{"Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "X-Amz-Checksum-Mode"}
+)
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=UTF-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func (s *Server) notFound(w http.ResponseWriter, name string) {
-	writeError(w, http.StatusNotFound, apiErrorItem{Message: "No such object: " + s.bucket + "/" + name, Reason: "notFound"})
-}
-
-var conditionNotMet = apiErrorItem{
-	Message: "At least one of the pre-conditions you specified did not hold.", Reason: "conditionNotMet",
-	LocationType: "header", Location: "If-Match",
-}
-
-// resource is Cloud Storage's JSON object resource, every number a string as Cloud Storage writes
-// it.
-type resource struct {
-	Kind           string            `json:"kind"`
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	Bucket         string            `json:"bucket"`
-	Generation     string            `json:"generation"`
-	Metageneration string            `json:"metageneration"`
-	ContentType    string            `json:"contentType"`
-	StorageClass   string            `json:"storageClass"`
-	Size           string            `json:"size"`
-	MD5Hash        string            `json:"md5Hash"`
-	CRC32C         string            `json:"crc32c"`
-	ETag           string            `json:"etag"`
-	TimeCreated    string            `json:"timeCreated"`
-	Updated        string            `json:"updated"`
-	CustomTime     string            `json:"customTime,omitempty"`
-	Metadata       map[string]string `json:"metadata,omitempty"`
-}
-
-func timeText(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z07:00") }
-
-func crc32c(data []byte) string {
-	sum := crc32.Checksum(data, crc32.MakeTable(crc32.Castagnoli))
-	return base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint32(nil, sum))
-}
-
-func (s *Server) resource(o *Object) resource {
-	sum := md5.Sum(o.Data)
-	r := resource{
-		Kind: "storage#object", ID: fmt.Sprintf("%s/%s/%d", s.bucket, o.Name, o.Generation), Name: o.Name, Bucket: s.bucket,
-		Generation: strconv.FormatInt(o.Generation, 10), Metageneration: strconv.FormatInt(o.Metageneration, 10),
-		ContentType: "application/octet-stream", StorageClass: "STANDARD", Size: strconv.Itoa(len(o.Data)),
-		MD5Hash: base64.StdEncoding.EncodeToString(sum[:]), CRC32C: crc32c(o.Data),
-		ETag:        base64.StdEncoding.EncodeToString([]byte(strconv.FormatInt(o.Generation, 10))),
-		TimeCreated: timeText(o.Created), Updated: timeText(o.Updated), Metadata: o.Metadata,
-	}
-	if !o.CustomTime.IsZero() {
-		r.CustomTime = timeText(o.CustomTime)
-	}
-	return r
-}
-
-func (s *Server) attrs(w http.ResponseWriter, r *http.Request, name string) {
-	if alt := r.URL.Query().Get("alt"); alt != "" && alt != "json" {
-		writeError(w, http.StatusBadRequest, apiErrorItem{Message: "bucketfake serves an object's bytes by the XML path alone, not alt=" + alt, Reason: "invalid"})
+func (s *Server) serve(w *recorder, r *http.Request) {
+	key, isObject := strings.CutPrefix(r.URL.Path, "/"+s.bucket+"/")
+	if !isObject && r.URL.Path != "/"+s.bucket && r.URL.Path != "/"+s.bucket+"/" {
+		s.writeError(w, r, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist", "")
 		return
 	}
-	s.mu.Lock()
-	o, ok := s.objects[name]
-	var res resource
-	if ok {
-		res = s.resource(o)
-	}
-	s.mu.Unlock()
-	if !ok {
-		s.notFound(w, name)
+	query := r.URL.Query()
+	if !isObject || key == "" {
+		if r.Method != http.MethodGet || query.Get("list-type") != "2" {
+			s.notImplemented(w, r, "bucketfake serves ListObjectsV2 (GET ?list-type=2) of the bucket alone, not "+r.Method+" ?"+r.URL.RawQuery)
+			return
+		}
+		if name := unknown(query, "list-type", "prefix", "continuation-token", "max-keys", "x-id"); name != "" {
+			s.notImplemented(w, r, "bucketfake does not implement the list parameter "+name)
+			return
+		}
+		s.list(w, r)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) read(w http.ResponseWriter, r *http.Request, name string) {
-	s.mu.Lock()
-	o, ok := s.objects[name]
-	var c Object
-	if ok {
-		c = *o
-	}
-	s.mu.Unlock()
-	if !ok {
-		w.Header().Set("Content-Type", "application/xml; charset=UTF-8")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, "<?xml version='1.0' encoding='UTF-8'?><Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>")
+	if name := unknown(query, "x-id"); name != "" {
+		s.notImplemented(w, r, "bucketfake does not implement the parameter "+name+" of an object")
 		return
 	}
-	sum := md5.Sum(c.Data)
-	h := w.Header()
-	h.Set("Content-Type", "application/octet-stream")
-	h.Set("Content-Length", strconv.Itoa(len(c.Data)))
-	h.Set("Last-Modified", c.Updated.UTC().Format(http.TimeFormat))
-	h.Set("X-Goog-Generation", strconv.FormatInt(c.Generation, 10))
-	h.Set("X-Goog-Metageneration", strconv.FormatInt(c.Metageneration, 10))
-	h.Set("X-Goog-Stored-Content-Encoding", "identity")
-	h.Set("X-Goog-Stored-Content-Length", strconv.Itoa(len(c.Data)))
-	h.Add("X-Goog-Hash", "crc32c="+crc32c(c.Data))
-	h.Add("X-Goog-Hash", "md5="+base64.StdEncoding.EncodeToString(sum[:]))
-	for k, v := range c.Metadata {
-		h.Set("X-Goog-Meta-"+k, v)
-	}
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodGet {
-		_, _ = w.Write(c.Data)
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		if h := present(r.Header, refusedRead...); h != "" {
+			s.notImplemented(w, r, "bucketfake does not implement the header "+h+" of a read")
+			return
+		}
+		s.read(w, r, key)
+	case http.MethodPut:
+		refused := refusedWrite
+		if r.Header.Get("X-Amz-Copy-Source") != "" {
+			refused = append(slices.Clone(refusedWrite), refusedCopy...)
+		}
+		if h := present(r.Header, refused...); h != "" {
+			s.notImplemented(w, r, "bucketfake does not implement the header "+h+" of a write")
+			return
+		}
+		if e := r.Header.Get("Content-Encoding"); e != "" && e != "aws-chunked" {
+			s.notImplemented(w, r, "bucketfake keeps no content encoding but its decoding of aws-chunked, not "+e)
+			return
+		}
+		if c := r.Header.Get("X-Amz-Storage-Class"); c != "" && c != "STANDARD" {
+			s.notImplemented(w, r, "bucketfake keeps the storage class STANDARD alone, not "+c)
+			return
+		}
+		if r.Header.Get("X-Amz-Copy-Source") != "" {
+			s.copy(w, r, key)
+			return
+		}
+		s.put(w, r, key)
+	default:
+		s.notImplemented(w, r, "bucketfake serves no "+r.Method+" of an object")
 	}
 }
 
-// unsupported answers the first parameter of names that the query sets to anything but empty or
-// false: the Go client sends every parameter of a call, unset ones empty or false.
-func unsupported(query url.Values, names ...string) string {
-	for _, name := range names {
-		if v := query.Get(name); v != "" && v != "false" {
+// unknown answers the first query parameter not among allowed.
+func unknown(query url.Values, allowed ...string) string {
+	for _, name := range slices.Sorted(maps.Keys(query)) {
+		if !slices.Contains(allowed, name) {
 			return name
 		}
 	}
 	return ""
 }
 
-func (s *Server) list(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	if name := unsupported(query, "delimiter", "startOffset", "endOffset", "matchGlob", "versions", "softDeleted", "includeFoldersAsPrefixes", "includeTrailingDelimiter"); name != "" {
-		writeError(w, http.StatusBadRequest, apiErrorItem{Message: "bucketfake does not implement the list parameter " + name, Reason: "invalid"})
-		return
-	}
-	prefix, after := query.Get("prefix"), query.Get("pageToken")
-	limit := 1000
-	if v := query.Get("maxResults"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			writeError(w, http.StatusBadRequest, apiErrorItem{Message: "maxResults " + v + " is no positive number", Reason: "invalid"})
-			return
-		}
-		limit = min(n, limit)
-	}
-	s.mu.Lock()
-	var names []string
-	for name := range s.objects {
-		if strings.HasPrefix(name, prefix) && name > after {
-			names = append(names, name)
+// present answers the first of names that the header carries.
+func present(h http.Header, names ...string) string {
+	for _, name := range names {
+		if h.Get(name) != "" {
+			return name
 		}
 	}
-	sort.Strings(names)
-	page := struct {
-		Kind          string     `json:"kind"`
-		Items         []resource `json:"items,omitempty"`
-		NextPageToken string     `json:"nextPageToken,omitempty"`
-	}{Kind: "storage#objects"}
-	for i, name := range names {
-		if i == limit {
-			page.NextPageToken = names[i-1]
-			break
-		}
-		page.Items = append(page.Items, s.resource(s.objects[name]))
-	}
-	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, page)
+	return ""
 }
 
-func (s *Server) patch(w http.ResponseWriter, r *http.Request, name string) {
-	var fields map[string]json.RawMessage
-	if err := json.NewDecoder(r.Body).Decode(&fields); err != nil {
-		writeError(w, http.StatusBadRequest, apiErrorItem{Message: "the update's body is no JSON object: " + err.Error(), Reason: "invalid"})
-		return
-	}
-	var customTime time.Time
-	for key, value := range fields {
-		var text string
-		if json.Unmarshal(value, &text) != nil {
-			writeError(w, http.StatusBadRequest, apiErrorItem{Message: "the update's " + key + " is no string", Reason: "invalid"})
-			return
-		}
-		// The Go client names the object's bucket and name beside what it updates.
-		if key == "bucket" && text == s.bucket || key == "name" && text == name {
-			continue
-		}
-		if key != "customTime" {
-			writeError(w, http.StatusBadRequest, apiErrorItem{Message: "bucketfake updates customTime alone, not " + key, Reason: "invalid"})
-			return
-		}
-		t, err := time.Parse(time.RFC3339Nano, text)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, apiErrorItem{Message: "customTime " + text + " is no RFC 3339 time", Reason: "invalid"})
-			return
-		}
-		customTime = t
-	}
-	s.mu.Lock()
-	o, ok := s.objects[name]
-	if !ok {
-		s.mu.Unlock()
-		s.notFound(w, name)
-		return
-	}
-	if customTime.Before(o.CustomTime) {
-		s.mu.Unlock()
-		writeError(w, http.StatusBadRequest, apiErrorItem{Message: "Custom time cannot be decreased.", Reason: "invalid"})
-		return
-	}
-	o.CustomTime = customTime
-	o.Metageneration++
-	o.Updated = s.now().UTC()
-	s.writes = append(s.writes, Write{Op: "update", Name: name, Kind: bucket.Kind(o.Metadata[bucket.MetaKind]), Generation: o.Generation, Time: o.Updated})
-	res := s.resource(o)
-	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, res)
+// s3Error is S3's XML error answer.
+type s3Error struct {
+	XMLName   xml.Name `xml:"Error"`
+	Code      string   `xml:"Code"`
+	Message   string   `xml:"Message"`
+	Key       string   `xml:"Key,omitempty"`
+	Condition string   `xml:"Condition,omitempty"`
+	RequestID string   `xml:"RequestId"`
 }
 
-// upload reads a multipart upload whole, waits at a Hold that matches it, then installs it where
-// its condition holds.
-func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	if t := query.Get("uploadType"); t != "multipart" {
-		writeError(w, http.StatusBadRequest, apiErrorItem{Message: "bucketfake serves uploadType multipart alone, not " + t, Reason: "invalid"})
+// writeError answers S3's error; a HEAD's answer has no body, as S3's has none.
+func (s *Server) writeError(w *recorder, r *http.Request, status int, code, message, key string) {
+	s.writeErrorBody(w, r, status, s3Error{Code: code, Message: message, Key: key})
+}
+
+func (s *Server) writeErrorBody(w *recorder, r *http.Request, status int, e s3Error) {
+	w.code = e.Code
+	e.RequestID = w.Header().Get("x-amz-request-id")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(status)
 		return
 	}
-	if name := unsupported(query, "ifGenerationNotMatch", "ifMetagenerationMatch", "ifMetagenerationNotMatch"); name != "" {
-		writeError(w, http.StatusBadRequest, apiErrorItem{Message: "bucketfake does not implement the condition " + name, Reason: "invalid"})
-		return
-	}
-	match := int64(-1)
-	if v := query.Get("ifGenerationMatch"); v != "" {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < 0 {
-			writeError(w, http.StatusBadRequest, apiErrorItem{Message: "ifGenerationMatch " + v + " is no generation", Reason: "invalid"})
-			return
-		}
-		match = n
-	}
-	meta, data, err := readMultipart(r)
+	writeXML(w, status, e)
+}
+
+func (s *Server) notImplemented(w *recorder, r *http.Request, message string) {
+	s.writeError(w, r, http.StatusNotImplemented, "NotImplemented", message, "")
+}
+
+func writeXML(w http.ResponseWriter, status int, v any) {
+	data, err := xml.Marshal(v)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, apiErrorItem{Message: err.Error(), Reason: "invalid"})
-		return
+		panic(err)
 	}
-	name := meta.Name
-	if name == "" {
-		name = query.Get("name")
-	}
-	if name == "" {
-		writeError(w, http.StatusBadRequest, apiErrorItem{Message: "the upload names no object", Reason: "invalid"})
-		return
-	}
-	var customTime time.Time
-	if meta.CustomTime != "" {
-		if customTime, err = time.Parse(time.RFC3339Nano, meta.CustomTime); err != nil {
-			writeError(w, http.StatusBadRequest, apiErrorItem{Message: "customTime " + meta.CustomTime + " is no RFC 3339 time", Reason: "invalid"})
-			return
-		}
-	}
-	if !s.waitAtHold(r, name) {
-		return
-	}
-	s.mu.Lock()
-	live, exists := s.objects[name]
-	if match == 0 && exists || match > 0 && (!exists || live.Generation != match) {
-		s.mu.Unlock()
-		writeError(w, http.StatusPreconditionFailed, conditionNotMet)
-		return
-	}
-	op := "create"
-	if exists {
-		op = "overwrite"
-	}
-	o := s.install(name, data, meta.Metadata, customTime)
-	s.writes = append(s.writes, Write{Op: op, Name: name, Kind: bucket.Kind(meta.Metadata[bucket.MetaKind]), Generation: o.Generation, Conditional: match >= 0, Time: o.Created})
-	res := s.resource(o)
-	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, res)
+	w.Header().Set("Content-Type", "application/xml")
+	w.Header().Set("Content-Length", strconv.Itoa(len(xml.Header)+len(data)))
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, xml.Header)
+	_, _ = w.Write(data)
 }
 
-// waitAtHold stops the upload of name at the first Hold that matches it, until the Hold is
+func etag(data []byte) string {
+	sum := md5.Sum(data)
+	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+// timeText is a time as S3's XML writes it.
+func timeText(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z") }
+
+func (s *Server) read(w *recorder, r *http.Request, key string) {
+	o, ok := s.Object(key)
+	if !ok {
+		s.writeError(w, r, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.", key)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", o.ContentType)
+	h.Set("Content-Length", strconv.Itoa(len(o.Data)))
+	h.Set("ETag", etag(o.Data))
+	h.Set("Last-Modified", o.Created.Format(http.TimeFormat))
+	h.Set("Accept-Ranges", "bytes")
+	h.Set("x-amz-server-side-encryption", "AES256")
+	for k, v := range o.Metadata {
+		h.Set("x-amz-meta-"+k, v)
+	}
+	if len(o.Tags) > 0 {
+		h.Set("x-amz-tagging-count", strconv.Itoa(len(o.Tags)))
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(o.Data)
+	}
+}
+
+// metadataOf reads a write's user metadata (x-amz-meta-*), its keys in lower case as S3 keeps
+// them.
+func metadataOf(h http.Header) map[string]string {
+	m := map[string]string{}
+	for name, values := range h {
+		if k, ok := strings.CutPrefix(strings.ToLower(name), "x-amz-meta-"); ok && len(values) > 0 {
+			m[k] = values[0]
+		}
+	}
+	return m
+}
+
+// tagsOf reads a write's x-amz-tagging, a URL query of keys and values.
+func tagsOf(h http.Header) (map[string]string, error) {
+	text := h.Get("X-Amz-Tagging")
+	if text == "" {
+		return nil, nil
+	}
+	values, err := url.ParseQuery(text)
+	if err != nil {
+		return nil, err
+	}
+	tags := map[string]string{}
+	for k, v := range values {
+		if len(v) != 1 {
+			return nil, fmt.Errorf("the tag %s is given %d times", k, len(v))
+		}
+		tags[k] = v[0]
+	}
+	return tags, nil
+}
+
+// waitAtHold stops the write of name at the first Hold that matches it, until the Hold is
 // released (true) or the request ends (false).
 func (s *Server) waitAtHold(r *http.Request, name string) bool {
 	s.mu.Lock()
@@ -657,39 +541,237 @@ func (s *Server) waitAtHold(r *http.Request, name string) bool {
 	}
 }
 
-// uploadMeta is the part of the object resource an upload's first part carries that the
-// stand-in reads.
-type uploadMeta struct {
-	Name       string            `json:"name"`
-	Metadata   map[string]string `json:"metadata"`
-	CustomTime string            `json:"customTime"`
+// put serves PutObject: it reads the body whole, waits at a Hold that matches it, then installs it
+// where its condition holds.
+func (s *Server) put(w *recorder, r *http.Request, key string) {
+	conditional := false
+	switch v := r.Header.Get("If-None-Match"); v {
+	case "":
+	case "*":
+		conditional = true
+	default:
+		s.notImplemented(w, r, "bucketfake implements If-None-Match: * alone, not "+v)
+		return
+	}
+	tags, err := tagsOf(r.Header)
+	if err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "InvalidArgument", "The header 'x-amz-tagging' shall be encoded as UTF-8 then URLEncoded URL query parameters without tag name duplicates: "+err.Error(), key)
+		return
+	}
+	data, err := readBody(r)
+	var bad malformed
+	if errors.As(err, &bad) {
+		s.writeError(w, r, http.StatusBadRequest, "IncompleteBody", bad.Error(), key)
+		return
+	}
+	if err != nil {
+		return
+	}
+	want, err := strconv.ParseInt(r.Header.Get("X-Amz-Decoded-Content-Length"), 10, 64)
+	if err != nil {
+		want = r.ContentLength
+	}
+	if want >= 0 && int64(len(data)) != want {
+		s.writeError(w, r, http.StatusBadRequest, "IncompleteBody", "You did not provide the number of bytes specified by the Content-Length HTTP header.", key)
+		return
+	}
+	if !s.waitAtHold(r, key) {
+		return
+	}
+	s.mu.Lock()
+	_, exists := s.objects[key]
+	if conditional && exists {
+		s.mu.Unlock()
+		s.writeErrorBody(w, r, http.StatusPreconditionFailed, s3Error{
+			Code: "PreconditionFailed", Message: "At least one of the pre-conditions you specified did not hold", Condition: "If-None-Match",
+		})
+		return
+	}
+	op := "create"
+	if exists {
+		op = "overwrite"
+	}
+	o := s.install(key, data, r.Header.Get("Content-Type"), metadataOf(r.Header), tags)
+	s.writes = append(s.writes, Write{Op: op, Name: key, Kind: bucket.Kind(o.Metadata[bucket.MetaKind]), Seq: o.Seq, Conditional: conditional, Time: o.Created})
+	s.mu.Unlock()
+	w.Header().Set("ETag", etag(data))
+	w.Header().Set("x-amz-server-side-encryption", "AES256")
+	w.WriteHeader(http.StatusOK)
 }
 
-// readMultipart reads a multipart/related upload: the object resource, then the object's bytes.
-func readMultipart(r *http.Request) (uploadMeta, []byte, error) {
-	var meta uploadMeta
-	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "multipart/related" {
-		return meta, nil, fmt.Errorf("a multipart upload's Content-Type is multipart/related, not %q", r.Header.Get("Content-Type"))
+// malformed is a write's body whose aws-chunked encoding does not parse.
+type malformed struct{ error }
+
+// readBody reads a write's body whole, decoding aws-chunked encoding where the request's
+// x-amz-content-sha256 names a streaming payload or its Content-Encoding names aws-chunked.
+func readBody(r *http.Request) ([]byte, error) {
+	if !strings.HasPrefix(r.Header.Get("X-Amz-Content-Sha256"), "STREAMING-") && r.Header.Get("Content-Encoding") != "aws-chunked" {
+		return io.ReadAll(r.Body)
 	}
-	parts := multipart.NewReader(r.Body, params["boundary"])
-	first, err := parts.NextPart()
+	return decodeChunks(bufio.NewReader(r.Body))
+}
+
+// decodeChunks reads aws-chunked encoding
+// (https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-streaming.html): chunks each of a hex
+// size, a chunk-signature where the payload is signed, CRLF, the bytes and CRLF, up to one of size
+// 0, then any trailing headers up to an empty line.
+func decodeChunks(br *bufio.Reader) ([]byte, error) {
+	var data []byte
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		size, _, _ := strings.Cut(strings.TrimSuffix(line, "\r\n"), ";")
+		n, err := strconv.ParseInt(size, 16, 64)
+		if err != nil || n < 0 || !strings.HasSuffix(line, "\r\n") {
+			return nil, malformed{fmt.Errorf("the aws-chunked header %q is no hex size", line)}
+		}
+		if n == 0 {
+			for {
+				line, err := br.ReadString('\n')
+				if err != nil {
+					return nil, malformed{fmt.Errorf("the aws-chunked body ends before the empty line after its last chunk: %w", err)}
+				}
+				if line == "\r\n" {
+					return data, nil
+				}
+			}
+		}
+		start := len(data)
+		data = append(data, make([]byte, n)...)
+		if _, err := io.ReadFull(br, data[start:]); err != nil {
+			return nil, err
+		}
+		if end, err := br.ReadString('\n'); err != nil || end != "\r\n" {
+			return nil, malformed{fmt.Errorf("an aws-chunked chunk of %d bytes ends in %q, not CRLF", n, end)}
+		}
+	}
+}
+
+// copyResult is CopyObject's answer.
+type copyResult struct {
+	XMLName      xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ CopyObjectResult"`
+	LastModified string   `xml:"LastModified"`
+	ETag         string   `xml:"ETag"`
+}
+
+// copy serves CopyObject.
+func (s *Server) copy(w *recorder, r *http.Request, key string) {
+	source, err := url.PathUnescape(strings.TrimPrefix(r.Header.Get("X-Amz-Copy-Source"), "/"))
+	if err != nil || strings.Contains(source, "?") {
+		s.notImplemented(w, r, "bucketfake copies from an unversioned bucket/key alone, not "+r.Header.Get("X-Amz-Copy-Source"))
+		return
+	}
+	srcBucket, srcKey, _ := strings.Cut(source, "/")
+	if srcBucket != s.bucket {
+		s.writeError(w, r, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist", "")
+		return
+	}
+	metadataDirective, taggingDirective := r.Header.Get("X-Amz-Metadata-Directive"), r.Header.Get("X-Amz-Tagging-Directive")
+	for _, d := range []string{metadataDirective, taggingDirective} {
+		if d != "" && d != "COPY" && d != "REPLACE" {
+			s.writeError(w, r, http.StatusBadRequest, "InvalidArgument", "Unknown directive "+d, key)
+			return
+		}
+	}
+	tags, err := tagsOf(r.Header)
 	if err != nil {
-		return meta, nil, fmt.Errorf("the upload has no metadata part: %w", err)
+		s.writeError(w, r, http.StatusBadRequest, "InvalidArgument", err.Error(), key)
+		return
 	}
-	if err := json.NewDecoder(first).Decode(&meta); err != nil {
-		return meta, nil, fmt.Errorf("the upload's metadata part is no object resource: %w", err)
+	if srcKey == key && metadataDirective != "REPLACE" {
+		s.writeError(w, r, http.StatusBadRequest, "InvalidRequest", "This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes.", "")
+		return
 	}
-	second, err := parts.NextPart()
-	if err != nil {
-		return meta, nil, fmt.Errorf("the upload has no media part: %w", err)
+	if !s.waitAtHold(r, key) {
+		return
 	}
-	data, err := io.ReadAll(second)
-	if err != nil {
-		return meta, nil, err
+	s.mu.Lock()
+	src, ok := s.objects[srcKey]
+	if !ok {
+		s.mu.Unlock()
+		s.writeError(w, r, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.", srcKey)
+		return
 	}
-	if _, err := parts.NextPart(); err != io.EOF {
-		return meta, nil, fmt.Errorf("the upload has more than two parts")
+	contentType, metadata := src.ContentType, maps.Clone(src.Metadata)
+	if metadataDirective == "REPLACE" {
+		contentType, metadata = r.Header.Get("Content-Type"), metadataOf(r.Header)
 	}
-	return meta, data, nil
+	if taggingDirective != "REPLACE" {
+		tags = maps.Clone(src.Tags)
+	}
+	data := src.Data
+	o := s.install(key, data, contentType, metadata, tags)
+	s.writes = append(s.writes, Write{Op: "copy", Name: key, Kind: bucket.Kind(o.Metadata[bucket.MetaKind]), Seq: o.Seq, Time: o.Created})
+	s.mu.Unlock()
+	w.Header().Set("x-amz-server-side-encryption", "AES256")
+	writeXML(w, http.StatusOK, copyResult{LastModified: timeText(o.Created), ETag: etag(data)})
+}
+
+// listResult is ListObjectsV2's answer.
+type listResult struct {
+	XMLName               xml.Name      `xml:"http://s3.amazonaws.com/doc/2006-03-01/ ListBucketResult"`
+	Name                  string        `xml:"Name"`
+	Prefix                string        `xml:"Prefix"`
+	KeyCount              int           `xml:"KeyCount"`
+	MaxKeys               int           `xml:"MaxKeys"`
+	IsTruncated           bool          `xml:"IsTruncated"`
+	ContinuationToken     string        `xml:"ContinuationToken,omitempty"`
+	NextContinuationToken string        `xml:"NextContinuationToken,omitempty"`
+	Contents              []listContent `xml:"Contents"`
+}
+
+type listContent struct {
+	Key          string `xml:"Key"`
+	LastModified string `xml:"LastModified"`
+	ETag         string `xml:"ETag"`
+	Size         int    `xml:"Size"`
+	StorageClass string `xml:"StorageClass"`
+}
+
+// list serves ListObjectsV2: the keys under the prefix in order, from after the key a
+// continuation token names.
+func (s *Server) list(w *recorder, r *http.Request) {
+	query := r.URL.Query()
+	prefix, token := query.Get("prefix"), query.Get("continuation-token")
+	limit := 1000
+	if v := query.Get("max-keys"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			s.writeError(w, r, http.StatusBadRequest, "InvalidArgument", "Provided max-keys not an integer or within integer range", "")
+			return
+		}
+		limit = min(n, limit)
+	}
+	after := ""
+	if token != "" {
+		b, err := base64.RawURLEncoding.DecodeString(token)
+		if err != nil {
+			s.writeError(w, r, http.StatusBadRequest, "InvalidArgument", "The continuation token provided is incorrect", "")
+			return
+		}
+		after = string(b)
+	}
+	s.mu.Lock()
+	var names []string
+	for name := range s.objects {
+		if strings.HasPrefix(name, prefix) && name > after {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	page := listResult{Name: s.bucket, Prefix: prefix, MaxKeys: limit, ContinuationToken: token}
+	for i, name := range names {
+		if i == limit {
+			page.IsTruncated = true
+			page.NextContinuationToken = base64.RawURLEncoding.EncodeToString([]byte(names[i-1]))
+			break
+		}
+		o := s.objects[name]
+		page.Contents = append(page.Contents, listContent{Key: name, LastModified: timeText(o.Created), ETag: etag(o.Data), Size: len(o.Data), StorageClass: "STANDARD"})
+	}
+	page.KeyCount = len(page.Contents)
+	s.mu.Unlock()
+	writeXML(w, http.StatusOK, page)
 }

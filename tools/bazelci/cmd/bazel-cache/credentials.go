@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,11 +17,11 @@ import (
 )
 
 // printCredentials prints the issuer, audience and expiry of a GitHub ID token the upload requests
-// for its audience (the token google-github-actions/auth exchanged is the same kind, for the same
-// audience), and the expiry Google's tokeninfo gives the access token the writes carry, so a
-// reader of the job's log can check the writer's credential (dispatch://INFRA-7803 spec, R3). It
-// prints neither token's value, and a failure to read either is printed, not fatal: the writes do
-// not depend on it.
+// for its audience (the token aws-actions/configure-aws-credentials exchanged for the writer
+// role's session is the same kind, for the same audience), and when that session's credentials
+// expire, as the action gave it (--credential-expiry), so a reader of the job's log can check the
+// writer's credential (dispatch://INFRA-7803 spec, R3). It prints no token's or key's value, and a
+// failure to read either is printed, not fatal: the writes do not depend on it.
 func (u *uploader) printCredentials(ctx context.Context) {
 	requestURL, requestToken := os.Getenv("ACTIONS_ID_TOKEN_REQUEST_URL"), os.Getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
 	switch {
@@ -45,17 +44,18 @@ func (u *uploader) printCredentials(ctx context.Context) {
 			u.logf("GitHub ID token: issuer %s, audience %s, expires %s", iss, aud, github.Stamp(exp))
 		}
 	}
-	token := os.Getenv("LEGION_CACHE_ACCESS_TOKEN")
-	if token == "" {
-		u.logf("Google access token: none (LEGION_CACHE_ACCESS_TOKEN is empty)")
+	if u.o.credentialExpiry == "" {
+		u.logf("AWS credentials: no --credential-expiry says when they expire")
 		return
 	}
-	exp, err := accessTokenExpiry(ctx, u.o.tokeninfoURL, token)
+	// The action writes the session's expiry as a JSON value, a quoted RFC 3339 time.
+	text := strings.Trim(u.o.credentialExpiry, `"`)
+	exp, err := time.Parse(time.RFC3339Nano, text)
 	if err != nil {
-		u.logf("Google access token: %v", err)
+		u.logf("AWS credentials: --credential-expiry %q is no RFC 3339 time", text)
 		return
 	}
-	u.logf("Google access token: expires %s, %s after the upload started", github.Stamp(exp), exp.Sub(u.now).Round(time.Second))
+	u.logf("AWS credentials: expire %s, %s after the upload started", github.Stamp(exp), exp.Sub(u.now).Round(time.Second))
 }
 
 // getJSON reads a JSON answer, with an error that names neither the address's query nor a header.
@@ -120,19 +120,4 @@ func idTokenClaims(ctx context.Context, requestURL, requestToken, audience strin
 		aud = strings.Join(many, " ")
 	}
 	return claims.Iss, aud, time.Unix(claims.Exp, 0).UTC(), nil
-}
-
-// accessTokenExpiry asks Google's tokeninfo when the access token expires.
-func accessTokenExpiry(ctx context.Context, tokeninfo, token string) (time.Time, error) {
-	var answer struct {
-		Exp string `json:"exp"`
-	}
-	if err := getJSON(ctx, tokeninfo+"?access_token="+url.QueryEscape(token), "", &answer); err != nil {
-		return time.Time{}, err
-	}
-	seconds, err := strconv.ParseInt(answer.Exp, 10, 64)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("tokeninfo's exp %q is no time", answer.Exp)
-	}
-	return time.Unix(seconds, 0).UTC(), nil
 }
