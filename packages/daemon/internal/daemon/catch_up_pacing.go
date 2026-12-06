@@ -152,6 +152,14 @@ func (p *catchUpPacing) again(what string, id int64, issue string, err error, wr
 // across the read, because a reader of the daemon's state holds a connection while it asks for an
 // estimate (estimate), and the read needs one.
 //
+// The estimate the place was given as it joined goes with its release, as a machine's paced launch
+// keeps the one its join was given (supervise's wake.dueAtJoin): the let-out writes it on the row
+// beside what moved the place meanwhile, for the line the catch-up's wake writes
+// (record.ReleaseHeldCatchUp, the outbox's wakeRan). It is the pacer's own record of the join,
+// taken inside Join (wakepace.Place.Joined), because the pending turn's timer may let the place out
+// before Join returns: a place already let out when its release is bound may have waited a turn,
+// and its estimate then is its let-out moment. A place let out at its join was given no due time.
+//
 // A daemon that paces nothing has no queue to join, and makes the row due at once
 // (releaseUnpaced).
 func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error {
@@ -198,7 +206,15 @@ func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error 
 	entry.place = place
 	p.mu.Unlock()
 
-	letOut := func(let wakepace.Let) { p.letOut(id, issue, let) }
+	joined := place.Joined()
+	letOut := func(let wakepace.Let) {
+		out := record.CatchUpLetOut{Let: let}
+		if joined.Waited {
+			out.Due = joined.Due
+			out.PassedBy, out.LeftAhead = place.Waited()
+		}
+		p.letOut(id, issue, out)
+	}
 	if let, out := place.Bind(letOut); out {
 		letOut(let)
 	}
@@ -213,16 +229,16 @@ func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error 
 // under mu between the read and the write, so mu is held across no database call.
 func (p *catchUpPacing) releaseUnpaced(ctx context.Context, id int64, issue string) error {
 	at := p.now()
-	return p.release(ctx, id, issue, func(ctx context.Context, tx pgx.Tx) (wakepace.Let, error) {
+	return p.release(ctx, id, issue, func(ctx context.Context, tx pgx.Tx) (record.CatchUpLetOut, error) {
 		observation, err := readWakePriority(ctx, tx, record.NewStore(), issue)
 		if err != nil {
-			return wakepace.Let{}, err
+			return record.CatchUpLetOut{}, err
 		}
 		p.mu.Lock()
 		observation = p.priorities.newest(issue, observation)
 		p.mu.Unlock()
-		return wakepace.Let{At: at, Class: observation.class,
-			ResolvedPriority: observation.priority.ResolvedPriority, PrioritySeq: observation.priority.Seq}, nil
+		return record.CatchUpLetOut{Let: wakepace.Let{At: at, Class: observation.class,
+			ResolvedPriority: observation.priority.ResolvedPriority, PrioritySeq: observation.priority.Seq}}, nil
 	})
 }
 
@@ -230,8 +246,8 @@ func (p *catchUpPacing) releaseUnpaced(ctx context.Context, id int64, issue stri
 // its place is forgotten. It runs on the goroutine of the pacer's turn, or on the joiner's where
 // the pacer let the place out at once, so a write that fails is made again on a goroutine of its
 // own (again): the place is spent, and nothing else would let the row out.
-func (p *catchUpPacing) letOut(id int64, issue string, let wakepace.Let) {
-	turn := func(context.Context, pgx.Tx) (wakepace.Let, error) { return let, nil }
+func (p *catchUpPacing) letOut(id int64, issue string, out record.CatchUpLetOut) {
+	turn := func(context.Context, pgx.Tx) (record.CatchUpLetOut, error) { return out, nil }
 	release := func(ctx context.Context) error {
 		if err := p.release(ctx, id, issue, turn); err != nil {
 			return err
@@ -246,15 +262,15 @@ func (p *catchUpPacing) letOut(id int64, issue string, let wakepace.Let) {
 // recording how the pacing let it out for the line its wake writes (record.ReleaseHeldCatchUp), and
 // wakes the row's lane once that commits. A row that was dropped or released already is left as it
 // is, and wakes nothing.
-func (p *catchUpPacing) release(ctx context.Context, id int64, issue string, turn func(context.Context, pgx.Tx) (wakepace.Let, error)) error {
+func (p *catchUpPacing) release(ctx context.Context, id int64, issue string, turn func(context.Context, pgx.Tx) (record.CatchUpLetOut, error)) error {
 	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(ctx), readyReleaseTimeout)
 	defer cancel()
 	return store.Transact(ctx, p.pool, func(ctx context.Context, tx pgx.Tx) error {
-		let, err := turn(ctx, tx)
+		out, err := turn(ctx, tx)
 		if err != nil {
 			return err
 		}
-		moved, err := record.ReleaseHeldCatchUp(ctx, tx, id, let)
+		moved, err := record.ReleaseHeldCatchUp(ctx, tx, id, out)
 		if moved && p.wake != nil {
 			store.OnCommit(ctx, func() { p.wake(issue, record.OutboxKindNotice) })
 		}

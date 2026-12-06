@@ -107,7 +107,11 @@ type outbox struct {
 	handlers   []intake.Handler
 	// Only a broker-enabled outbox may claim or send controller publications.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
-	project              string
+	// controllerP0 is `controller_p0` (config.Config.ControllerP0): a controller publication sends
+	// the registered session only while it is on, and null otherwise, which clears the binding
+	// Dispatch grants the controller its P0 writes by (publishProjectController).
+	controllerP0 bool
+	project      string
 	// dispatchProject is the Dispatch project whose issues' rows this outbox claims: the database
 	// is shared, and another project's rows are another daemon's.
 	dispatchProject string
@@ -1847,7 +1851,10 @@ func (r *outbox) publishGatedSteps(ctx context.Context, payload record.GatedStep
 
 // publishProjectController reads the session and revision on every attempt, including retries of
 // a publication queued before a later registration or mint. Dispatch orders the effects by
-// revision even if this runner has lost the lease by the time the request arrives.
+// revision even if this runner has lost the lease by the time the request arrives. With
+// controller_p0 off it sends null in place of the session, at the same revision: Dispatch then
+// holds no controller session, and refuses the controller a P0 write as it refuses every other
+// role, and a binding an earlier boot published with the setting on is cleared at the next boot.
 func (r *outbox) publishProjectController(ctx context.Context, project string) error {
 	if r.putProjectController == nil {
 		return errors.New("project controller publication requires a broker-enabled Dispatch client")
@@ -1865,7 +1872,7 @@ func (r *outbox) publishProjectController(ctx context.Context, project string) e
 		return err
 	}
 	var controller *string
-	if session != "" {
+	if session != "" && r.controllerP0 {
 		controller = &session
 	}
 	stored, err := r.putProjectController(ctx, project, controller, revision)
@@ -2334,26 +2341,37 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // attempt would count one wake many times in the minute it lands in (scripts/wake-windows.py
 // counts every paced line and builds a window for each).
 //
-// How long the wake waited is the row's record, not the publication's clock or
-// next_at (catchUpWaited). For a release that waited turns, PacedAt less PacedFrom
-// is its wait. A zero-turn release waited nothing, even if its write, commit or a
-// restart came between the old hold and its join: its wait is explicitly zero,
-// decided by the turn count the release recorded (record.Notice.PacedTurns), which
-// a re-held copy keeps, zero included, so a row whose PacedLet is missing reports it
-// too; PacedAt still records its actual release time. Reading created_at instead
-// would include the skew between the database's and the engine's clocks.
+// How long the wake waited is the row's own record, not a clock and not its next_at: the notice
+// carries both the moment the pacing let it out and the moment its hold began, so PacedAt less
+// PacedFrom is what the pacing held this wake for, whatever a retry since has written into
+// next_at (record.Notice.PacedAt, PacedFrom, the store's RetryOutbox). The pair is one clock's:
+// the row's created_at is the database's now() at the start of the fact's transaction, so a wake
+// read against it would be the engine's clock less the database's. A row the pacer let straight
+// out — the first wake of a wave, let out at the instant it joined, after the commit of the fact
+// that wrote it, or an old hold released at once after a restart — waited no turn, and its wait is
+// explicitly zero, decided by the turn count the release recorded (record.Notice.PacedTurns, which
+// a re-held copy keeps, zero included: catchUpWaited). Its PacedAt is still the real let-out
+// moment (record.ReleaseHeldCatchUp), so the turn's lateness the line reads from the let-out to
+// this publish counts none of the commit either. Reading the wait from the runner's clock instead
+// would call every such row held, by however long the lane took to pick it up.
 //
-// Whether the pacing held the wake is the row's record too, never the pace the
-// daemon runs at now. Every let-out the pacer made records the moment its place
-// joined (wakepace.Let.JoinedAt); a hold released by a daemon pacing nothing joined
-// no place, and its line says paced=false and names no turn, as a machine's unpaced
-// wake's line does, whatever the pace is by its publication. The rate and burst are
-// the current configuration. Everything about a paced turn itself is the immutable
-// PacedLet stored at release, including its class and priority observation, even
-// when publication or its retry comes much later. A notice with no PacedLet is a
-// turn the previous release's pacing made (legacyPacing): it keeps the let-out time
-// and the turn count it stored, and invents nothing else. A catch-up carries no
-// Envoy message, so it never reports lateForMessage.
+// Whether the pacing held the wake is the row's record too, never the pace the daemon runs at now.
+// Every let-out the pacer made records the moment its place joined (wakepace.Let.JoinedAt); a hold
+// released by a daemon pacing nothing joined no place, and its line says paced=false and names no
+// turn, as a machine's unpaced wake's line does, whatever the pace is by its publication. The rate
+// and burst are the one pace the daemon holds its machines to (supervise.WakePace, set in
+// openSupervision). Everything about a paced turn itself is the immutable PacedLet stored at
+// release, including its class and priority observation, even when publication or its retry comes
+// much later; its lateness is PacedLate, where the release stored it. A notice with no PacedLet is
+// a turn the previous release's pacing made (legacyPacing): it keeps the let-out time and the turn
+// count it stored, and invents nothing else. A catch-up carries no Envoy message, so it never
+// reports lateForMessage.
+//
+// A catch-up that waited in the queue names what a machine's paced launch names of its wait
+// (supervise.WakeWait): the due time its join was given, the wakes that
+// passed it and that left ahead of it, which its let-out recorded on the notice
+// (record.Notice.PacedDue, PacedPassedBy, PacedLeftAhead), against the moment its work starts,
+// which for a catch-up is this publish, read from the runner's clock now.
 func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	architect, _ := claim.NewToken(r.project, row.Issue, claim.RoleArchitect)
 	pace := r.supervisor.deps.WakePace
@@ -2361,11 +2379,13 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	if turn := notice.PacedLet; turn != nil {
 		if paced = !turn.JoinedAt.IsZero(); paced {
 			let = *turn
+			let.Late = notice.PacedLate
 		}
 	}
 	fields := append([]any{"claim", string(architect)},
 		supervise.WakeRanFields(supervise.WakeCatchUp, paced, catchUpWaited(notice),
-			let, false, pace.Rate, pace.Burst)...)
+			let, false, pace.Rate, pace.Burst,
+			supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()})...)
 	if notice.PacedLet == nil {
 		// The older row knows these values, but not a class, priority
 		// observation, pre-turn counts or its place's join. Never substitute
@@ -3491,10 +3511,24 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 }
 
 // startRetry is the retry a start row asks of a failed or retired claim (supervise.RequestRetry):
-// a new session where the row asks for one. The retry carries the phase and run the row was
-// queued for (work, supervise.StartWork), which the machine judges again under its lock.
+// a new session where the row asks for one. A start a person's re-admission produced
+// (record.SuperviseRequest.Readmission) hands that re-admission on (readmissionOf), which starts
+// the hour of the claim's failed launches over once for each claim (supervise's takeReadmission):
+// the next attempt of the same row hands the same re-admission and
+// resets nothing. The retry carries the phase and run the row was queued for (work,
+// supervise.StartWork), which the machine judges again under its lock.
 func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork) supervise.RequestRetry {
-	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession, Start: work}
+	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession,
+		Readmission: readmissionOf(payload), Start: work}
+}
+
+// readmissionOf is the person's re-admission a start row names (record.SuperviseRequest.Readmission)
+// as the machine reads it (supervise.Readmission), the zero value for a row that names none.
+func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
+	if payload.Readmission == nil {
+		return supervise.Readmission{}
+	}
+	return supervise.Readmission{Issue: payload.Readmission.Issue, Seq: payload.Readmission.Seq}
 }
 
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
@@ -3950,7 +3984,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// back (supervise.StartWork): the fences above read the issue in a transaction of their
 		// own, which the workflow's move of the issue does not wait on, so the machine judges the
 		// same rule again under its own lock before it starts a process, and a start the issue has
-		// left since starts none and is finished without acting here (supervise.ErrStartLeft). So
+		// left since starts no process for that phase or run (supervise.ErrStartLeft); a re-admission
+		// it carries is still taken below, which ends a hold of its failed launches. So
 		// does the agent of the start's step (startAgent): the decision that brings the claim back
 		// leaves the claim's session behind where it is another agent's, and records this one.
 		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, found)
@@ -3958,10 +3993,19 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent}
+		// A start a person's re-admission produced names it (record.SuperviseRequest.Readmission),
+		// and every decision below that brings the claim back hands it on (readmissionOf): the claim
+		// takes it once, which starts the hour of its failed launches over for that re-admission
+		// alone (supervise's takeReadmission). A start the switch brings back by no decision, and a
+		// decision that was refused, has the claim take it after the switch instead
+		// (supervise.Machine.TakeReadmission), so the claim takes it at the first start of it that
+		// reaches the claim, whatever its state. releasedHold says this row released a launch held for
+		// those failures, which the row retried as it retries a failed claim.
 		var brought error
+		releasedHold := false
 		switch state {
 		case supervise.StateQueued:
-			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work}); err != nil {
+			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
 				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
 		case supervise.StateSuspended:
@@ -3981,9 +4025,29 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			case payload.RetroWake:
 				reason = fmt.Sprintf("start row %d of %s (a finding of a retro after a close in its tree)", row.ID, issue.Key)
 			}
-			if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason, Start: work}); err != nil {
+			if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason, Start: work,
+				Readmission: readmissionOf(payload)}); err != nil {
 				brought = fmt.Errorf("resume claim %s: %w", token, err)
 			}
+		case supervise.StateLaunching:
+			// A launch held for its claim's failed launches waits launching with no process, its view
+			// naming the held launch (supervise's waitOutLaunchFailures, WakeLaunchHeld), and a
+			// re-admission meets it there, the park's suspends of the old generation among the rows the
+			// re-admission's start fenced off (StartedBy above). A start the re-admission produced is a
+			// person's retry of the claim: it goes to the machine as that retry, which under its lock
+			// releases the hold, starts the hour over and launches the claim where the claim has not
+			// taken that re-admission, and leaves the hold where it took it already (supervise's
+			// retryHeldLaunch). Every other launching claim, and every other start of one, is brought
+			// back by nothing here: the table answers a launching claim's retry "the claim has not
+			// failed". Such a start takes its re-admission after the switch.
+			if wake := machine.View().WakeWaiting; payload.Readmission == nil || wake == nil || wake.Kind != supervise.WakeLaunchHeld {
+				break
+			}
+			if err := machine.Handle(ctx, startRetry(token, payload, work)); err != nil {
+				brought = fmt.Errorf("release the held launch of claim %s: %w", token, err)
+			}
+			readmission := readmissionOf(payload)
+			releasedHold = !found.Readmissions.Took(readmission) && machine.Claim().Readmissions.Took(readmission)
 		case supervise.StateFailed:
 			// A boot rule-resume that spent its launch budget is terminal for this row: retrying it
 			// with RequestRetry would reset that budget and launch forever. The failure's workflow
@@ -4006,9 +4070,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			again := startRetry(token, payload, work)
 			again.OneAttemptLeft = payload.CheckLook > 0
 			if err := machine.Handle(ctx, again); err != nil {
-				if !errors.Is(err, supervise.ErrStartLeft) {
-					return fmt.Errorf("retry claim %s: %w", token, err)
-				}
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
 			}
 		case supervise.StateRetired:
@@ -4025,15 +4086,28 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return err
 			}
 			if err := machine.Handle(ctx, retry); err != nil {
-				if !errors.Is(err, supervise.ErrStartLeft) {
-					return fmt.Errorf("launch again the agent of retired claim %s: %w", token, err)
-				}
 				brought = fmt.Errorf("relaunch retired claim %s: %w", token, err)
+				if !errors.Is(err, supervise.ErrStartLeft) {
+					brought = fmt.Errorf("launch again the agent of retired claim %s: %w", token, err)
+				}
+			}
+		}
+		// The claim takes the re-admission this start names whatever the decision above did: a
+		// claim running a process, or launching one outside a hold, which no decision brings back,
+		// and a decision that was refused, take it here. So the failures the claim counts after this
+		// start stand against every later start of the same re-admission, the workflow's revive of a
+		// failed architect and its restart of a failed owner among them, which name the re-admission
+		// that opened the issue's generation (workflow's childArchitectStart). A decision that took
+		// it already leaves nothing to take.
+		if payload.Readmission != nil {
+			if err := machine.TakeReadmission(ctx, readmissionOf(payload)); err != nil {
+				return errors.Join(brought, fmt.Errorf("take the re-admission of %s at sequence %d at claim %s: %w",
+					payload.Readmission.Issue, payload.Readmission.Seq, token, err))
 			}
 		}
 		if errors.Is(brought, supervise.ErrStartLeft) {
-			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; finished without acting", "row", row.ID,
-				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
+			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; it starts no process for it", "row", row.ID,
+				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "readmissionTaken", payload.Readmission != nil, "error", brought)
 			return nil
 		}
 		if brought != nil {
@@ -4045,9 +4119,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// saying so), or one confirmed in the turn the claim is working. The row's own task would
 		// follow it as a second prompt for work already under way, so it is not delivered when it is
 		// the phase's resume task (promotion's) or this row retried a claim that was running nothing —
-		// one that failed, as the architect's retry of the held phase relaunches it, or one an
-		// operator stopped, as the operator's retry of its phase relaunches it — since the retry sends
-		// the kept task itself. A confirmed task on a claim not working is over: the decision above
+		// one that failed, as the architect's retry of the held phase relaunches it, one an operator
+		// stopped, as the operator's retry of its phase relaunches it, or one held for its failed
+		// launches, which a re-admission's start released (releasedHold) — since the retry sends the
+		// kept task itself. A confirmed task on a claim not working is over: the decision above
 		// retired it here, or retires it first when a launch whose outcome was uncertain is released
 		// and spawned again, after this start, so the row's task goes in its place. A check start
 		// and a retro's start name no phase, so neither is ever one of these: each look's task, and
@@ -4055,7 +4130,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// by nothing (supervise's phaseHolds), so the task reaches the role the record names
 		// whatever the issue's phase.
 		held, gave := machine.Claim(), false
-		if (payload.ResumeTask || supervise.FailedOrRetired(state)) && keepsStartTask(held, payload) {
+		if (payload.ResumeTask || supervise.FailedOrRetired(state) || releasedHold) && keepsStartTask(held, payload) {
 			r.log.Info("outbox start of a claim that holds its phase's task; not delivered again", "row", row.ID, "issue", issue.Key,
 				"role", payload.Role, "phase", payload.Phase, "held", held.Pending.ID)
 			// Which entry the claim is recorded as given here is the entry of the task it is
