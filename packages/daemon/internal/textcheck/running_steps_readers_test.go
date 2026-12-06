@@ -110,9 +110,12 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestOnlyAPhaseWorkerHoldsAMembersPhase", "TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}: {calls: 1, tests: []string{
 		"TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep", "TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"}},
-	// The step the claim's agent runs, whose task's copy of the issue and pull request the claim's
-	// merge-forward hold is read on (idleHoldOf).
-	{file: "internal/record/record.go", fn: "idleHoldOf"}: {calls: 1, tests: []string{
+	// The step the claim's agent runs, whose own row the idle claim's entry and completion are read
+	// off (RunningStep.RowOf, else the role's row now), and whose task's copy of the issue and pull
+	// request the claim's merge-forward hold is read on (idleHoldOf).
+	{file: "internal/record/record.go", fn: "FillIdleClaimsFrom"}: {calls: 1, tests: []string{
+		"TestTheIdleClaimsOfTwoTasksOfOneRoleReadEachOwnStepsRow", "TestTheIdleClaimsReadTheRolesRowNow",
+		"TestTheIdleClaimsDistinguishAPlannedStepFromANoPlanRolesRow",
 		"TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask", "TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds"}},
 	{file: "internal/record/record.go", fn: "IssueStanding"}:   {calls: 1, tests: []string{"TestTheIdleViewReadsEachRunningStep"}},
 	{file: "internal/record/record.go", fn: "Issue.RunningAt"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
@@ -233,7 +236,8 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// The open steps of the task whose branch the settled pull request is on (settlementReach,
 	// ownSteps), every step of the issue where no one task holds the branch.
 	{file: "internal/workflow/wake.go", fn: "settlementWakeRoles"}: {calls: 1, tests: []string{
-		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
+		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestASettlementOfOneTasksPullRequestWakesThatTaskAlone",
+		"TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect"}},
 	// The same open steps, each of whose released agents the settlement wakes, the worker of its
 	// task's step (ScopeWorker).
 	{file: "internal/workflow/wake.go", fn: "Engine.wakeOnSettlement"}: {calls: 1, tests: []string{

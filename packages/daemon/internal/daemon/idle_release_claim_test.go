@@ -106,14 +106,10 @@ func TestTheReleaseRowsNameEachLiveClaimAndSuspendIt(t *testing.T) {
 			}
 			assertClaimTarget(t, rig.issue.Key, stops[0], "", rig.token)
 			assertClaimTarget(t, rig.issue.Key, stops[1], secondNamed, secondToken)
-			// The release mark records suspensions by role (ReleaseSuspendedClaim).
-			// Drain only the case whose claims hold distinct roles.
-			if tc.role == claim.RoleTester {
-				rig.drain(t)
-				for _, m := range []*supervise.Machine{rig.machine, second} {
-					if c := m.Claim(); !c.Released() {
-						t.Errorf("claim %s = %s by %s, want released", c.Token, c.State, c.SuspendedBy)
-					}
+			rig.drain(t)
+			for _, m := range []*supervise.Machine{rig.machine, second} {
+				if c := m.Claim(); !c.Released() {
+					t.Errorf("claim %s = %s by %s, want released", c.Token, c.State, c.SuspendedBy)
 				}
 			}
 		})

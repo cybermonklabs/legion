@@ -113,9 +113,10 @@ func (phaseRowsStore) MergePullRequestRow(context.Context, pgx.Tx, string) (*Pul
 	return nil, nil
 }
 
-// The idle view reads each claim's role off its row now (PhaseRowOf), the row with the highest
-// entry: its entry, and whether it records a completion, whatever another row of the role holds.
-// Here the tester's row on entry 3 records none, between two rows on lower entries that do.
+// The idle view reads the role of a claim that runs no step (here a claim of no token, on an issue
+// of no running step) off its row now (PhaseRowOf), the row with the highest entry: its entry, and
+// whether it records a completion, whatever another row of the role holds. Here the tester's row on
+// entry 3 records none, between two rows on lower entries that do.
 func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
 	t.Parallel()
 	store := phaseRowsStore{rows: []PhaseRow{
@@ -129,6 +130,88 @@ func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
 	}
 	if got := claims[0]; got.RowEntry != 3 || got.RowCompleted {
 		t.Fatalf("the tester's claim reads entry %d, completed %t; want entry 3, not completed: its row now", got.RowEntry, got.RowCompleted)
+	}
+}
+
+// Two tasks of a plan of several that each stand at a step of one role run them on claims of
+// their own (PlaceClaim): the idle view reads each claim's entry and completion off the row of the
+// step it runs (Issue.StepOfClaimAgent, RunningStep.RowOf), whatever the other task's row of the
+// role holds. Task a's tester row on entry 3 records its completion; task b's on entry 7, the
+// role's row now, records none.
+//
+// The fault it catches is each claim of the role read on the role's row now (its control:
+// FillIdleClaimsFrom reading PhaseRowOf for every claim, under which task a's tester reads task b's
+// entry 7, not completed, in place of its own entry 3, completed).
+func TestTheIdleClaimsOfTwoTasksOfOneRoleReadEachOwnStepsRow(t *testing.T) {
+	t.Parallel()
+	testerA, err := claim.AgentToken("legion", "INFRA-12", "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testerB, err := claim.AgentToken("legion", "INFRA-12", "tester-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := TaskPlace{Kind: PlaceStep, Position: 2}
+	issue := Issue{Key: "INFRA-12", Phase: phase.Testing, Generation: 1, ClaimsByTask: true, Running: []RunningStep{
+		{Task: "a", Place: at, Role: claim.RoleTester, Phase: phase.Testing, Agent: "tester", RunsAsAgent: "tester"},
+		{Task: "b", Place: at, Role: claim.RoleTester, Phase: phase.Testing, Agent: "tester-2", RunsAsAgent: "tester-2"},
+	}}
+	rows := []PhaseRow{
+		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Claim: testerA, Entry: 3, HandoffRecord: "test-a"},
+		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "b", StepPlace: 2, Claim: testerB, Entry: 7},
+	}
+	claims := []pods.IdleClaim{{Token: testerA, Role: claim.RoleTester}, {Token: testerB, Role: claim.RoleTester}}
+	if err := FillIdleClaimsFrom(context.Background(), taskRowsStore{}, nil, issue, rows, claims); err != nil {
+		t.Fatalf("FillIdleClaimsFrom: %v", err)
+	}
+	if got := claims[0]; got.RowEntry != 3 || !got.RowCompleted {
+		t.Errorf("task a's tester reads entry %d, completed %t; want entry 3, completed: its own step's row", got.RowEntry, got.RowCompleted)
+	}
+	if got := claims[1]; got.RowEntry != 7 || got.RowCompleted {
+		t.Errorf("task b's tester reads entry %d, completed %t; want entry 7, not completed: its own step's row", got.RowEntry, got.RowCompleted)
+	}
+}
+
+// A plan of one task still reads its running step's row, even when the task is named default.
+// A synthetic step of a run with no plan rows instead keeps the role-wide lookup. This isolates
+// both the tempting ClaimsByTask-only fix and an unconditional planned lookup for legacy runs.
+func TestTheIdleClaimsDistinguishAPlannedStepFromANoPlanRolesRow(t *testing.T) {
+	t.Parallel()
+	token, err := claim.AgentToken("legion", "INFRA-12", "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []PhaseRow{
+		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "default", StepPlace: 2, Entry: 3, HandoffRecord: "test"},
+		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "old-task", StepPlace: 3, Entry: 7},
+	}
+	for _, tc := range []struct {
+		name      string
+		planned   bool
+		entry     int64
+		completed bool
+	}{
+		{"a plan of one task", true, 3, true},
+		{"a run with no plan rows", false, 7, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := Issue{Key: "INFRA-12", Phase: phase.Testing}
+			if tc.planned {
+				issue.Running = []RunningStep{{Task: "default", Place: TaskPlace{Kind: PlaceStep, Position: 2},
+					Role: claim.RoleTester, Phase: phase.Testing, Agent: "tester", RunsAsAgent: "tester"}}
+			} else {
+				issue.Running = RunningOf(issue, false, nil)
+			}
+			claims := []pods.IdleClaim{{Token: token, Role: claim.RoleTester}}
+			if err := FillIdleClaims(context.Background(), phaseRowsStore{rows: rows}, nil, issue, claims); err != nil {
+				t.Fatal(err)
+			}
+			if got := claims[0]; got.RowEntry != tc.entry || got.RowCompleted != tc.completed {
+				t.Fatalf("the idle claim reads entry %d, completed %t; want entry %d, completed %t",
+					got.RowEntry, got.RowCompleted, tc.entry, tc.completed)
+			}
+		})
 	}
 }
 

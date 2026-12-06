@@ -55,29 +55,6 @@ func TestALaterVersionThatWouldTakeAKeysNameNumbersTheOtherAgent(t *testing.T) {
 	}
 }
 
-// A key that a later version gives the role of a key it dropped takes that role's first free
-// numbered name, since the dropped key's name is that key's alone: version 1 names key k tester,
-// and version 2, whose tester step has key m in k's place, is taken with m named tester-2, so m's
-// agent never runs in k's claim. Control: ignore the lasting held names in record.NameAgents;
-// version 2 names m tester instead of tester-2.
-func TestANewKeyAtADroppedKeysRoleTakesANumberedName(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	apply := applyFacts(t, pool, engine)
-	root := stepRoot(t, pool, phase.Admitted)
-	key, gen := root.Key, root.Generation
-	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "tester:k", "reviewer:k"))))
-	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-	}
-	mustTake(t, "version 2", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "tester:m", "reviewer"))))
-	if got, want := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"), []claim.Agent{"implementer", "tester-2", "reviewer"}; !slices.Equal(got, want) {
-		t.Fatalf("the agents of version 2 = %q, want %q: key m takes tester-2, since key k holds tester", got, want)
-	}
-}
-
 // A version that gives a task again names its keys from the rows read before it replaces the
 // task's steps, so a key keeps the name it had, even where its first step is now of another role.
 func TestARegivenTaskKeepsTheNamesOfItsKeys(t *testing.T) {

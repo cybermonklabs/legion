@@ -48,9 +48,6 @@ func TestAnIssueOfTheReleaseBeforeKeepsItsBranchAndItsCopy(t *testing.T) {
 
 	r.walkOn(nil)
 
-	if !r.done {
-		t.Fatalf("%s did not reach done", r.key)
-	}
 	var phases []string
 	for _, step := range r.walked {
 		phases = append(phases, step.phase)

@@ -377,34 +377,57 @@ func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 }
 
 // A row of a task the plan no longer holds, of an issue of a tree that lingers, or of a generation
-// the issue has left finishes without acting: it makes no branch and moves no ref.
+// the issue has left finishes without acting: it makes no branch and moves no ref. Each case has
+// its own rig, and every real task's row names its current join attempt, so neither another case's
+// lingering root nor an obsolete attempt can mask the fence under test. The unfenced control
+// creates b's branch at main with that same current-attempt row.
 func TestATaskBranchRowThatServesNoStartingTaskFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
-	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
-	before := rig.refs(t)
-	execute := func(task string, generation uint64) {
-		t.Helper()
-		row := mustOutboxRow(t, taskBranchIssue.Key, record.TaskBranch{Generation: generation, Task: task}, time.Now())
-		if err := rig.runner.execute(context.Background(), row); err != nil {
-			t.Fatalf("execute the branch row of task %s at generation %d: %v", task, generation, err)
-		}
-		if after := rig.refs(t); after != before {
-			t.Fatalf("the refs after the row of task %s at generation %d:\n%s\nwant them as they were:\n%s", task, generation, after, before)
-		}
+	for _, name := range []string{"removed task", "lingering tree", "stale generation", "current unfenced row"} {
+		t.Run(name, func(t *testing.T) {
+			rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
+			row, err := rig.rowOf(taskBranchIssue.Generation, "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, err := record.DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := payload.(record.TaskBranch).Attempt, rig.task(t, "b").JoinAttempt; got == 0 || got != want {
+				t.Fatalf("b's row names attempt %d, want its current attempt %d", got, want)
+			}
+			switch name {
+			case "removed task":
+				row = mustOutboxRow(t, taskBranchIssue.Key, record.TaskBranch{Generation: taskBranchIssue.Generation, Task: "gone"}, time.Now())
+			case "lingering tree":
+				until := time.Now().Add(time.Hour)
+				putOutboxIssue(t, rig.pool, rig.records, record.Issue{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+					Tree: "LEGION-210", Title: "Closed", Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "V", LingerUntil: &until})
+				child, root := taskBranchIssue, "LEGION-210"
+				child.Tree, child.Parent = root, &root
+				putOutboxIssue(t, rig.pool, rig.records, child)
+			case "stale generation":
+				left := taskBranchIssue
+				left.Generation++
+				putOutboxIssue(t, rig.pool, rig.records, left)
+			}
+			before := rig.refs(t)
+			main := rig.github.Head(t, "main")
+			if err := rig.runner.execute(context.Background(), row); err != nil {
+				t.Fatalf("execute the %s's branch row: %v", name, err)
+			}
+			after := rig.refs(t)
+			if name == "current unfenced row" {
+				if head := rig.github.Head(t, rig.branch(t, "b")); head != main {
+					t.Fatalf("b's unfenced branch stands at %s, want main's head %s", head, main)
+				}
+				if after == before {
+					t.Fatal("the current unfenced row created no branch")
+				}
+			} else if after != before {
+				t.Fatalf("the refs after the %s's row:\n%s\nwant them as they were:\n%s", name, after, before)
+			}
+		})
 	}
-
-	execute("gone", taskBranchIssue.Generation)
-
-	until := time.Now().Add(time.Hour)
-	putOutboxIssue(t, rig.pool, rig.records, record.Issue{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: "LEGION-210", Title: "Closed", Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "V", LingerUntil: &until})
-	child, root := taskBranchIssue, "LEGION-210"
-	child.Tree, child.Parent = root, &root
-	putOutboxIssue(t, rig.pool, rig.records, child)
-	execute("b", taskBranchIssue.Generation)
-
-	left := taskBranchIssue
-	left.Generation++
-	putOutboxIssue(t, rig.pool, rig.records, left)
-	execute("b", taskBranchIssue.Generation)
 }

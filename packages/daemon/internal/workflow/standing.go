@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // Standing is the part of a start's task that names where the started worker's work stands, as
@@ -97,10 +98,11 @@ func taskWorkingCopy(issue record.Issue, branch string, dir WorkspaceDir) (Stand
 const issueWorkingCopyArg = `"$LEGION_WORKSPACE"`
 
 // WorkingCopyArg is the working copy a jj command of a remedy the daemon tells the worker of
-// issue's task on branch names after -R, quoted for the shell: for a task on a branch of its own,
+// issue's task on branch names after -R, as one shell word: for a task on a branch of its own,
 // the directory the working copy line of that task's text names (taskWorkingCopy, under
 // Config.WorkspaceDir), since LEGION_WORKSPACE is the issue's working copy, the one the task on the
-// issue's own branch works in; and "$LEGION_WORKSPACE" for the issue's own branch
+// issue's own branch works in, rendered as the daemon renders an argument (shellprefix.Word), so
+// the shell reads its bytes as they are; and "$LEGION_WORKSPACE" for the issue's own branch
 // (claim.IssueBranch), for a run with no plan rows (""), for a task whose line names no directory
 // (no WorkspaceDir, or none it gives: no launch reaches such a record) and for a branch of no task
 // of the issue, which no plan gives. The api's refusal of a completion and the workflow's notice
@@ -113,7 +115,7 @@ func (e *Engine) WorkingCopyArg(issue record.Issue, branch string) string {
 	if err != nil || at.where == "" {
 		return issueWorkingCopyArg
 	}
-	return `"` + at.where + `"`
+	return shellprefix.Word(at.where)
 }
 
 // workingCopyOf is the standing whose working copy line names issue's working copy name
@@ -645,10 +647,10 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 
 // joinToRepair is what the first step of a task is told where GitHub refused part of the join of its
 // needs as a conflict (planTold), so that its agent repairs it before its own work, at where, the
-// directory the runtime places the task's working copy at (`jj` with no `-R` where none is known),
-// each repair a merge commit that names what it joins, pushed with the commands that push it, and
-// the agent's own work then starts on a new commit, so no push of that work rewrites the pushed
-// repair.
+// directory the runtime places the task's working copy at, named after `-R` as one shell word
+// (shellprefix.Word; `jj` with no `-R` where none is known), each repair a merge commit that names
+// what it joins, pushed with the commands that push it, and the agent's own work then starts on a
+// new commit, so no push of that work rewrites the pushed repair.
 //
 // A task with several needs joins them on its join branch (planTold.join), whatever its base: the
 // conflicts of its needs are repaired on that join branch and pushed there. Where the join branch
@@ -669,7 +671,7 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 	}
 	jj := "jj"
 	if where != "" {
-		jj = "jj -R " + where
+		jj = "jj -R " + shellprefix.Word(where)
 	}
 	resolve := fmt.Sprintf("repair each path that `%s resolve --list` lists", jj)
 	push := func(to string) string {

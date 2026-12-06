@@ -1187,13 +1187,13 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 // a session — the completion's task (workflow's completionScope, api's completingTask), a move
 // back's (workflow's backwardScope, api's taskOfAgent), a failure's and a restart's (workflow's
 // scopeOfRole), a retry's held task (api's heldTaskOfClaim), a merge forward's (workflow's
-// agentTask), a start's branch (workflow's nameStartBranch) and a merge forward's idle hold
-// (idleHoldOf). Busy-agent reads use Agent. The workflow's waitForAgent, agentBusyIn and handOn
-// compare both names: RunsAsAgent serializes steps sharing a claim, while Agent serializes steps
-// sharing the plan's agent (stepAgents.claim and stepAgents.planned). The design news is kept
-// under RunsAsAgent too (DesignTold.Agent), so it follows the claim and its session: the
-// holder of an agent's news (PhaseHolder, NewsClaims.HoldsRecord), the records OwedNews weighs
-// (newsRecords), the opening a gate's move settles (workflow's tellGateMoved and
+// agentTask), a start's branch (workflow's nameStartBranch) and an idle claim's row and merge
+// forward hold (FillIdleClaimsFrom). Busy-agent reads use Agent. The workflow's waitForAgent,
+// agentBusyIn and handOn compare both names: RunsAsAgent serializes steps sharing a claim, while
+// Agent serializes steps sharing the plan's agent (stepAgents.claim and stepAgents.planned). The
+// design news is kept under RunsAsAgent too (DesignTold.Agent), so it follows the claim and its
+// session: the holder of an agent's news (PhaseHolder, NewsClaims.HoldsRecord), the records
+// OwedNews weighs (newsRecords), the opening a gate's move settles (workflow's tellGateMoved and
 // acceptingStepAgent) and the record a start writes (workflow's baselineTold, through agentOf) read
 // it. The retro of a task with no step of the type implementation is its owner's (OwnersRetro):
 // as a step of the key owner, it names neither name, and its claim is the issue's own architect's
@@ -5337,8 +5337,9 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // FillIdleClaims gives each of claims, the claims of the pod of issue as the idle view reads them
 // (pods.IdleView), what the record holds of its role while issue stands at issue.Phase, with the
 // running steps issue carries (Issue.Running: those the idle view read with the issue,
-// IssueStanding, or the issue's own): the entry its role's phases row stands on and whether that
-// row records a completion (PhaseRowOf, PhaseRow.Entry, PhaseRow.Completed), zero and false where
+// IssueStanding, or the issue's own): the entry of the phases row of the step the claim runs
+// (Issue.StepOfClaimAgent, RunningStep.RowOf), else of its role's row now (PhaseRowOf), and
+// whether that row records a completion (PhaseRow.Entry, PhaseRow.Completed), zero and false where
 // the role has no row, whether a merge forward holds the role (MergeForwardHolds, whose worker at
 // step is the role of the running step there), read on the claim's own task (idleHoldOf), and
 // whether the pull request of the issue's task that merges is merged while issue stands in merging
@@ -5380,26 +5381,32 @@ func FillIdleClaimsFrom(ctx context.Context, store Store, tx pgx.Tx, issue Issue
 	}
 	merged := MergedInMerging(merge, issue.Phase)
 	for i := range claims {
-		row := PhaseRowOf(rows, claims[i].Role)
+		_, agent, _ := claims[i].Token.Cut()
+		step, runs := issue.StepOfClaimAgent(agent)
+		var row PhaseRow
+		if runs {
+			row, _ = step.RowOf(rows)
+		} else {
+			row = PhaseRowOf(rows, claims[i].Role)
+		}
 		claims[i].RowEntry, claims[i].RowCompleted = row.Entry, row.Completed()
-		held, pr := idleHoldOf(issue, prs, merge, claims[i].Token)
+		held, pr := idleHoldOf(issue, prs, merge, step, runs)
 		claims[i].MergeForwardHeld = MergeForwardHolds(pr, held, held.Phase, claims[i].Role)
 		claims[i].MergedInMerging = merged
 	}
 	return nil
 }
 
-// idleHoldOf is the copy of issue and the pull request that a merge forward's hold of the claim
-// token is read on (FillIdleClaimsFrom), so the idle view and a backstop read it as the workflow
-// and the owed route read it for the claim's own task. Where the claim runs a step of issue
-// (Issue.StepOfClaimAgent) and issue's plan holds several tasks (Issue.ClaimsByTask), it is the
-// copy of issue read for that step's task (Issue.ViewTask), standing at that step's phase, and
-// that task's pull request among prs (PullRequest.Task), nil where it has none: another task's ask
-// holds no step of this one. Otherwise it is issue itself and merge, the pull request of the task
-// that merges, as for a plan of one task and a run with no plan rows.
-func idleHoldOf(issue Issue, prs []PullRequest, merge *PullRequest, token claim.Token) (Issue, *PullRequest) {
-	_, agent, _ := token.Cut()
-	step, runs := issue.StepOfClaimAgent(agent)
+// idleHoldOf is the copy of issue and the pull request that a merge forward's hold of a claim is
+// read on (FillIdleClaimsFrom), so the idle view and a backstop read it as the workflow and the
+// owed route read it for the claim's own task. Where the claim runs step of issue (runs, the step
+// FillIdleClaimsFrom reads by Issue.StepOfClaimAgent) and issue's plan holds several tasks
+// (Issue.ClaimsByTask), it is the copy of issue read for that step's task (Issue.ViewTask),
+// standing at that step's phase, and that task's pull request among prs (PullRequest.Task), nil
+// where it has none: another task's ask holds no step of this one. Otherwise it is issue itself and
+// merge, the pull request of the task that merges, as for a plan of one task and a run with no
+// plan rows.
+func idleHoldOf(issue Issue, prs []PullRequest, merge *PullRequest, step RunningStep, runs bool) (Issue, *PullRequest) {
 	if !runs || !issue.ClaimsByTask {
 		return issue, merge
 	}

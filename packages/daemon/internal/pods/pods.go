@@ -107,9 +107,10 @@ type IdleClaim struct {
 	// delivered serves that task's run and entry. Each is 0 for a claim that serves none.
 	ServingGeneration uint64
 	ServingEntry      int64
-	// RowEntry and RowCompleted are the claim's role's phases row: the entry it stands on and
-	// whether it records the role's completion (record.PhaseRow.Entry, record.PhaseRow.Completed),
-	// 0 and false where the role has no row.
+	// RowEntry and RowCompleted are the phases row of the step the claim runs, else its role's row
+	// now (record.FillIdleClaims): the entry it stands on and whether it records the role's
+	// completion (record.PhaseRow.Entry, record.PhaseRow.Completed), 0 and false where the role has
+	// no row.
 	RowEntry     int64
 	RowCompleted bool
 	// MergeForwardHeld is whether a merge forward of the issue's pull request holds the claim's
