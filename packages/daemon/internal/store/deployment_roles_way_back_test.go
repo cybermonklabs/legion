@@ -80,8 +80,10 @@ func tokenRoleBeforeTheRoles(token string) bool {
 	return prefixed && suffixed && project != "" && strings.Trim(project, "abcdefghijklmnopqrstuvwxyz0123456789") == ""
 }
 
-// mergeForwardBeforeTheRoles is record.MergeForwardMessage as the release before declares it, the
-// same fields as this release's shape.
+// mergeForwardBeforeTheRoles is record.MergeForwardMessage as the release before declares it: every
+// field of this release's shape but Checks, which the release before does not decode. The way back
+// to it strips `checks` from the queued rows first (docs/kubernetes.md, "Rolling back the release
+// that names the checks a merge forward waits on").
 type mergeForwardBeforeTheRoles struct {
 	Role        claim.Role              `json:"role"`
 	Step        record.MergeForwardStep `json:"step"`
