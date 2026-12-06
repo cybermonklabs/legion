@@ -59,6 +59,7 @@ The same loop attempts a complete read every five minutes to recover missed even
 Each complete read lists GitHub's open pull requests, 100 a page, with their writers-only reviews instead of using the approval search index.
 From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page.
 `readPull` reads further review pages, subject to the existing ten-page bound.
+A pull request past that bound is still recorded from the list read, with its head and facts, and its reviews marked unread; its review rows stay as they were.
 It reads retained approvals, queued pull requests and unread reviews directly when the list did not record them.
 The pass logs the number of list pages as `open_pages`.
 A sibling's refresh does not satisfy a due complete read under the shared `merge-window-reconcile` lease.

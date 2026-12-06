@@ -871,8 +871,8 @@ func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 }
 
 // A pull request whose opinionated reviews run past windowReviewPages pages is not read to their
-// end: its reviews are marked unread after that many pages, and the pass reads the rest of the
-// repository. #7's review event came before the pass, so #7 has the facts row the pass marks.
+// end: its reviews are marked unread after that many pages, the review row #7's event wrote stays,
+// and the pass reads the rest of the repository.
 func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -889,8 +889,15 @@ func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("Pass over a pull request with endless review pages: %v", err)
 	}
-	if got := factsRow(t, r, 7); !strings.Contains(got, " reviews ") {
+	got := factsRow(t, r, 7)
+	_, unread, _ := strings.Cut(got, "unread=[")
+	unread, _, _ = strings.Cut(unread, "]")
+	if !slices.Contains(strings.Fields(unread), mergewindow.UnreadReviews) {
 		t.Fatalf("#7's facts after endless review pages = %s, want its reviews unread", got)
+	}
+	var kept int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where number = 7 and reviewer = 'bob'`).Scan(&kept); err != nil || kept != 1 {
+		t.Fatalf("bob's review row of #7 after endless review pages: %d rows (%v), want it kept", kept, err)
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()

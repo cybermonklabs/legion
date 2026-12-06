@@ -752,19 +752,21 @@ type windowStack struct {
 
 // windowGitHubPull is one pull request as windowPullSelection reads it. StackUnread is set when
 // GitHub refused its stack fields (acceptWindowErrors), where a null stack means no stack, or
-// answered a stack without its number or trunk (readPull).
+// answered a stack without its number or trunk (readPull). ReviewsUnread is set when readPull did
+// not read its reviews to their end: Reviews then holds only the pages it read.
 type windowGitHubPull struct {
-	Number      int           `json:"number"`
-	State       string        `json:"state"`
-	UpdatedAt   *time.Time    `json:"updatedAt"`
-	Head        string        `json:"headRefOid"`
-	HeadRef     string        `json:"headRefName"`
-	BaseRef     string        `json:"baseRefName"`
-	Cross       *bool         `json:"isCrossRepository"`
-	Draft       bool          `json:"isDraft"`
-	Reviews     windowReviews `json:"latestOpinionatedReviews"`
-	Stack       *windowStack  `json:"stack"`
-	StackUnread bool          `json:"-"`
+	Number        int           `json:"number"`
+	State         string        `json:"state"`
+	UpdatedAt     *time.Time    `json:"updatedAt"`
+	Head          string        `json:"headRefOid"`
+	HeadRef       string        `json:"headRefName"`
+	BaseRef       string        `json:"baseRefName"`
+	Cross         *bool         `json:"isCrossRepository"`
+	Draft         bool          `json:"isDraft"`
+	Reviews       windowReviews `json:"latestOpinionatedReviews"`
+	Stack         *windowStack  `json:"stack"`
+	StackUnread   bool          `json:"-"`
+	ReviewsUnread bool          `json:"-"`
 }
 
 // approved is whether p holds an opinionated approval at any commit.
@@ -963,21 +965,24 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 }
 
 // readPull records one pull request GitHub answered, read at started, after reading the rest of
-// its reviews, at most windowReviewPages pages in all: a pull request with more has its reviews
-// marked unread and nothing of this read written, and so does one whose further page fails
-// (markReviewsUnread). Nothing is written over an event that reached the row since started. It
-// answers whether it wrote the pull request's reviews from this read, also when a later step
-// fails. A pull request that is no longer open loses its reviews, so it leaves the retained set,
-// and an open head row it still has is repaired (headRow). An open one gets a head row where none
-// is open, and has one that holds another head, head branch or base than this read answered
-// repaired (headRow), and, approved at any commit, has its head's checks read when this read
-// wrote its row: a row an event reached since started keeps what the event wrote, and its checks
-// wait for the next read.
+// its reviews, at most windowReviewPages pages in all. A pull request with more, or whose further
+// page answers no pull request, is recorded with its reviews unread: its head row and facts are
+// written from this read, and its review rows are left as they were (ReviewsUnread), so a pull
+// request no event has reached is still a subject of the window, judged unknown. One whose further
+// page fails has its reviews marked unread (markReviewsUnread). Nothing is written over an event
+// that reached the row since started. It answers whether it wrote the pull request from this read,
+// also when a later step fails. A pull request that is no longer open loses its reviews, so it
+// leaves the retained set, and an open head row it still has is repaired (headRow). An open one
+// gets a head row where none is open, and has one that holds another head, head branch or base
+// than this read answered repaired (headRow), and, approved at any commit, has its head's checks
+// read when this read wrote its row: a row an event reached since started keeps what the event
+// wrote, and its checks wait for the next read.
 func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) (bool, error) {
 	var cursor *string
 	for page := 1; p.Reviews.PageInfo.HasNextPage; page++ {
 		if page >= windowReviewPages {
-			return false, r.markUnread(ctx, repo, p.Number, started, mergewindow.UnreadReviews)
+			p.ReviewsUnread = true
+			break
 		}
 		var data struct {
 			Repository *struct {
@@ -995,7 +1000,8 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 			return false, errors.Join(err, r.markReviewsUnread(ctx, repo, p.Number))
 		}
 		if data.Repository == nil || data.Repository.Pull == nil {
-			return false, r.markUnread(ctx, repo, p.Number, started, mergewindow.UnreadReviews)
+			p.ReviewsUnread = true
+			break
 		}
 		p.Reviews.Nodes = append(p.Reviews.Nodes, data.Repository.Pull.Reviews.Nodes...)
 		p.Reviews.PageInfo = data.Repository.Pull.Reviews.PageInfo
@@ -1028,6 +1034,10 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 // reviews are read, the read asks for another refresh (MergeWindowRefreshChannel), which reads it
 // again a windowWakeGap later at the reconcile's pace; an event that touches the row again fences
 // that read too, so the reads go on only while events do.
+//
+// A read that did not reach the end of an open pull request's reviews (ReviewsUnread) leaves its
+// review rows as they were and marks its reviews unread, and writes its head and facts as any
+// other read does.
 //
 // A read that answers the pull request closed or merged also records the head it answered that
 // at (closed_head), in the same fenced write, which keeps the pull request out of every chain
@@ -1062,11 +1072,14 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		}
 		return false, tx.Commit(ctx)
 	}
-	if _, err := tx.Exec(ctx, `
-		delete from pull_request_reviews where repo = $1 and number = $2 and state <> 'DISMISSED'`, repo.full, p.Number); err != nil {
-		return false, err
+	reviewsRead := !open || !p.ReviewsUnread
+	if reviewsRead {
+		if _, err := tx.Exec(ctx, `
+			delete from pull_request_reviews where repo = $1 and number = $2 and state <> 'DISMISSED'`, repo.full, p.Number); err != nil {
+			return false, err
+		}
 	}
-	if open {
+	if open && reviewsRead {
 		for _, review := range p.Reviews.Nodes {
 			if !review.opinion() {
 				continue
@@ -1086,9 +1099,14 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 	keepStack := !open || p.StackUnread
 	// The base can be read even when GitHub refuses the stack field.
 	refreshQueue := queueBaseChanged && open && p.BaseRef != ""
-	add, clear := windowNames(), windowNames(mergewindow.UnreadState, mergewindow.UnreadReviews)
+	add, clear := windowNames(), windowNames(mergewindow.UnreadState)
+	if reviewsRead {
+		clear = append(clear, mergewindow.UnreadReviews)
+	} else {
+		add = append(add, mergewindow.UnreadReviews)
+	}
 	if open && p.StackUnread {
-		add = windowNames(mergewindow.UnreadStack)
+		add = append(add, mergewindow.UnreadStack)
 	} else if open {
 		clear = append(clear, mergewindow.UnreadStack)
 	}

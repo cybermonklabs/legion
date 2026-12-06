@@ -4,8 +4,10 @@ body: |-
     and records each with an approval at any commit. It also reads pull requests whose
     reviews continue beyond the first page, so `readPull` can complete the review read.
     An approved pull request no longer misses its merge-window verdict while GitHub's
-    search index trails its review. Retained approvals, queue places and unread reviews
-    still get a direct read when the list did not record them.
+    search index trails its review. A pull request whose reviews run past the ten-page bound
+    is recorded with its reviews unread, so it stays in the window as `Not judged`. Retained
+    approvals, queue places and unread reviews still get a direct read when the list did not
+    record them.
 time: 2026-12-06T10:52:33.049238648Z
 custom:
     Issue: pr7496
