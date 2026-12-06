@@ -135,10 +135,11 @@ type LineWaited struct {
 }
 
 // QueueCourse is one repository's merge queue over a timeline: each stay of a pull request in
-// it, and how many groups it built again.
+// it, and the moment the build of each group it built again started, which counts that group
+// in the span it falls in.
 type QueueCourse struct {
 	Stays   []Stay
-	Rebuilt int
+	Rebuilt []time.Time
 }
 
 // Stay is one stay of a pull request in a merge queue: when it entered, when it left, whether
@@ -387,13 +388,15 @@ func recordQueue(repo *window.Repository) *QueueCourse {
 	return queue
 }
 
-// rebuiltGroups is how many groups the record shows a repository's queue building again: each
-// group of a pull request after the first one it built.
-func rebuiltGroups(repo *window.Repository) int {
-	built, rebuilt := map[int]bool{}, 0
+// rebuiltGroups is the start of each group the record shows a repository's queue building
+// again, over the whole of the collected reach: each group of a pull request after the first
+// one it built. The measures count each in the span its build started in (measuring.queues).
+func rebuiltGroups(repo *window.Repository) []time.Time {
+	built := map[int]bool{}
+	var rebuilt []time.Time
 	for _, group := range repo.MergeGroups {
 		if built[group.PullRequest] {
-			rebuilt++
+			rebuilt = append(rebuilt, group.Start)
 			continue
 		}
 		built[group.PullRequest] = true

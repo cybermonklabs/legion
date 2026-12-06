@@ -339,14 +339,15 @@ type MergeRule interface {
 	Step(q Queue, at time.Time) MergeStep
 }
 
-// GroupsBuilt is a merge rule that keeps a count of the groups it built again, which R4's
-// measure of the groups a queue rebuilt reads of a run. A rule that keeps none — the rule that
-// leaves each entry at the moment the record shows it leaving — leaves that measure to the
-// groups the record itself shows.
+// GroupsBuilt is a merge rule that keeps the groups it built again, which R4's measure of the
+// groups a queue rebuilt reads of a run. A rule that keeps none — the rule that leaves each
+// entry at the moment the record shows it leaving — leaves that measure to the groups the record
+// itself shows.
 type GroupsBuilt interface {
-	// RebuiltGroups is how many groups of the repository repo the rule built again: each group
-	// of an entry that a change of the queue ahead of it took back.
-	RebuiltGroups(repo string) int
+	// RebuiltGroups is the start of each group of the repository repo the rule built again:
+	// each group of an entry that a change of the queue ahead of it took back. The measures
+	// count each in the span its build started in, as they count the record's.
+	RebuiltGroups(repo string) []time.Time
 }
 
 // DrawKind is one kind of draw a run makes. Each kind draws from a source of its own, seeded by

@@ -658,6 +658,61 @@ func TestTheFirstDayTheWorkLeftAndTheWaitingPodsAreApart(t *testing.T) {
 	}
 }
 
+// A group a merge queue built again counts in the span its build started in, in a record's
+// scorecard and in a run's alike: the window of two days here, with half a day of reach on each
+// side, holds groups of one pull request that the queue built first at 06:00 of the window's
+// first day and then built again at 07:00, before the window's start, at 12:00 of its first day,
+// at 12:00 of its second, and at 10:00 of the day after it ends, in the reach past its end. The
+// window counts its two, and its first day the one of 12:00.
+func TestARebuiltGroupCountsInTheSpanItsBuildStartedIn(t *testing.T) {
+	t.Parallel()
+	group := func(day int, from, to string) window.MergeGroup {
+		return window.MergeGroup{
+			PullRequest: 10, Start: onDay(t, day, from), End: onDay(t, day, to), Conclusion: "failure",
+		}
+	}
+	w := window.Window{
+		Format: window.Format, Project: "ACME",
+		From: at(t, "08:00"), To: onDay(t, 7, "08:00"),
+		Before: window.Duration(12 * time.Hour), After: window.Duration(12 * time.Hour),
+		Caps:         []window.CapAt{{At: at(t, "00:00"), Cap: 2}},
+		TickInterval: window.Duration(2 * time.Hour),
+		Issues:       map[string]*window.Issue{},
+		Repositories: map[string]*window.Repository{
+			"acme/repo-1": {
+				BaseBranch: "main",
+				MergeGroups: []window.MergeGroup{
+					group(5, "06:00", "06:10"), group(5, "07:00", "07:10"), group(5, "12:00", "12:10"),
+					group(6, "12:00", "12:10"), group(7, "10:00", "10:10"),
+				},
+			},
+		},
+	}
+	run, err := Run(w, Options{Admission: "main+cap=2", Merge: "recorded", Priority: "rank", Seed: 1})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, card := range []Scorecard{Score(w), run.Scorecard} {
+		measured := map[string]float64{}
+		for _, each := range MeasuresOf(card) {
+			measured[each.Name] = each.Value
+		}
+		for _, row := range []struct {
+			name string
+			want float64
+		}{
+			{"queue[acme/repo-1].rebuiltGroups", 2},
+			{"firstDay.queue[acme/repo-1].rebuiltGroups", 1},
+		} {
+			if got, ok := measured[row.name]; !ok {
+				t.Errorf("the %s's scorecard holds no measure %s", card.Source, row.name)
+			} else if got != row.want {
+				t.Errorf("the %s's scorecard gives %s as %g; want %g", card.Source, row.name, got, row.want)
+			}
+		}
+	}
+}
+
 // A work segment that starts with n issues in flight in the run and m in the record takes its
 // recorded time times the slowdown factor f to the power (n − m) / 42 (spec R3). The rows are
 // the factor at a difference of none, of the step of 42 the record's test measured, and of half

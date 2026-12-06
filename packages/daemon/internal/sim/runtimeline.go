@@ -385,10 +385,11 @@ func (r *run) timeline() Timeline {
 	return tl
 }
 
-// rebuiltGroups is how many groups the run's merge rule built again for the repository: the
-// rule's own count where it keeps one, and the groups the record shows otherwise, which is what
-// the rule that keeps the record's merges ran.
-func (r *run) rebuiltGroups(repo string) int {
+// rebuiltGroups is the start of each group the run's merge rule built again for the
+// repository: the rule's own groups where it keeps them, and the groups the record shows
+// otherwise, which is what the rule that keeps the record's merges ran. The measures count each
+// in the span its build started in, as they count the record's.
+func (r *run) rebuiltGroups(repo string) []time.Time {
 	if built, keeps := r.merge.(GroupsBuilt); keeps {
 		return built.RebuiltGroups(repo)
 	}

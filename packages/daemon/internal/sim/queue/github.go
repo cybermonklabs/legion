@@ -86,14 +86,15 @@ type Group struct {
 // Groups is every group the rule has built, in the order it built them.
 func (r *GitHubRule) Groups() []Group { return r.groups }
 
-// RebuiltGroups is how many groups of the repository repo the rule built again: each group it
-// built for an entry in place of one a change of the queue ahead of that entry took back. It
-// is what the measures of the spec's R4 read the groups a queue rebuilt from (sim.GroupsBuilt).
-func (r *GitHubRule) RebuiltGroups(repo string) int {
-	rebuilt := 0
+// RebuiltGroups is the start of each group of the repository repo the rule built again: each
+// group it built for an entry in place of one a change of the queue ahead of that entry took
+// back. It is what the measures of the spec's R4 read the groups a queue rebuilt from
+// (sim.GroupsBuilt), each in the span its build started in.
+func (r *GitHubRule) RebuiltGroups(repo string) []time.Time {
+	var rebuilt []time.Time
 	for _, group := range r.groups {
 		if group.Repo == repo && group.Rebuilt {
-			rebuilt++
+			rebuilt = append(rebuilt, group.Start)
 		}
 	}
 	return rebuilt

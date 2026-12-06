@@ -193,12 +193,18 @@ func (m measuring) urgent(from, to time.Time) map[string]UrgentWait {
 }
 
 // queues is each repository's merge queue over [from, to): the wait of each stay that began in
-// the span from its entry to its merge and to its removal, the groups the queue built again,
-// and the removals by cause. A stay the span's end cuts is counted to that end.
+// the span from its entry to its merge and to its removal, the groups the queue built again
+// whose build started in the span, and the removals by cause. A stay the span's end cuts is
+// counted to that end.
 func (m measuring) queues(from, to time.Time) map[string]QueueMeasure {
 	queues := make(map[string]QueueMeasure, len(m.tl.Queues))
 	for name, queue := range m.tl.Queues {
-		measure := QueueMeasure{RebuiltGroups: queue.Rebuilt, Removals: map[string]int{}}
+		measure := QueueMeasure{Removals: map[string]int{}}
+		for _, start := range queue.Rebuilt {
+			if !start.Before(from) && start.Before(to) {
+				measure.RebuiltGroups++
+			}
+		}
 		for _, cause := range RemovalCauses {
 			measure.Removals[cause] = 0
 		}
