@@ -2,15 +2,16 @@
 # packages/envoy/scripts/session-titles-scale.sh
 #
 # Times what the first boot of the release that carries session_titles does before it listens, on a
-# store larger than production's (R4 of that release's scale contract): migrations 20261117100008,
-# 20261117100010, 20261117100015 and 20261117100016, applied by store.MigrateThrough at
-# 20261117100016 (the runner the boot's store.Migrate calls), and store.FillSessionTitles, timed
-# together as one span, which must end within 60 s. Before the span each run applies every shipped
-# migration up to 20261117100016 but those four, and no migration of a later release, which may
-# depend on them. It runs TestSessionTitlesBootScale (internal/dispatch/store), once for each
-# session count, each run on a database of its own that holds the larger of 1.5 million and 1.25
-# times production's newest event id of titled session events, each with about 1.7 KB of JSON
-# payload that does not compress
+# store larger than production's (R4 of that release's scale contract). That release is the one
+# whose last migration is 20261117100016; its four session-title migrations are 20261117100008,
+# 20261117100010, 20261117100015 and 20261117100016. The timed span applies those four with
+# store.MigrateThrough at 20261117100016, which runs the same internal runner as the boot's
+# store.Migrate, stopped at that version, then runs store.FillSessionTitles; the span must end
+# within 60 s. Before the span each run applies every shipped migration up to 20261117100016 but
+# those four, and no migration of a later release, which may depend on them. It runs
+# TestSessionTitlesBootScale (internal/dispatch/store), once for each session count, each run on a
+# database of its own that holds the larger of 1.5 million and 1.25 times production's newest event
+# id of titled session events, each with about 1.7 KB of JSON payload that does not compress
 # (production's mean is about 2 KB). It is what a Job in the cluster's builds namespace runs, from
 # packages/envoy of a clone, beside a Postgres of the Job's own. Never run it against a server that
 # holds anything of value: the test creates and drops its databases there.

@@ -53,19 +53,22 @@ const (
 	sessionTitlesScaleBatch = 100_000
 )
 
-// sessionTitlesSliceVersions are the four migrations of the release that carries session_titles.
-// The largest is that release's last version: each run's setup applies every shipped migration up
-// to it but these four, as a deployed database stands before that release, and the measured span
-// applies these alone with MigrateThrough at it, the runner Migrate itself calls. A migration of a
-// later release never runs before the four it may build on.
+// sessionTitlesSliceVersions are the four migrations of the release that carries session_titles,
+// the release whose last migration is 20261117100016: 20261117100008 creates session_titles,
+// 20261117100010 builds issues_open_p0, 20261117100015 adds the trigger on events that keeps the
+// table, and 20261117100016 creates the row that stands for the boot's fill. Each run's setup
+// applies every shipped migration up to 20261117100016 but these four, as a deployed database
+// stands before that release. The measured span applies these alone with MigrateThrough, which
+// runs the same internal runner as Migrate, stopped at the given version. No migration of a later
+// release runs before the four it may build on.
 var sessionTitlesSliceVersions = []int{20261117100008, 20261117100010, 20261117100015, 20261117100016}
 
 // TestSessionTitlesBootScale times what the first boot of the release that carries
 // session_titles does before it listens, on a store larger than production's
 // (R4): the four migrations of the slice, applied by MigrateThrough at the slice's last version,
-// through the runner the boot's Migrate calls, and FillSessionTitles, timed together as one span.
-// For each session count of DISPATCH_SESSION_TITLES_SCALE_SESSIONS it makes a database of its own
-// and:
+// and FillSessionTitles, timed together as one span. MigrateThrough runs the same internal runner
+// as the boot's Migrate, stopped at that version. For each session count of
+// DISPATCH_SESSION_TITLES_SCALE_SESSIONS it makes a database of its own and:
 //
 //  1. migrates it with every shipped migration up to the slice's last version but the four;
 //  2. writes sessionTitlesScaleIssues issues, and the floor of events, every one by a session
@@ -167,8 +170,8 @@ func runSessionTitlesBootScale(t *testing.T, admin url.URL, newest, floor, load 
 		t.Fatalf("%d of the slice's migrations are applied before the span; want none", applied)
 	}
 
-	// 4. The span: the boot's runner through the slice's last version, which finds the four alone
-	// unapplied, then the fill.
+	// 4. The span: MigrateThrough at the slice's last version, which runs Migrate's internal runner
+	// up to that version and finds the four alone unapplied, then the fill.
 	spanStart := time.Now()
 	if err := database.MigrateThrough(ctx, lastVersion); err != nil {
 		t.Fatalf("Migrate: %v", err)
