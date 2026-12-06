@@ -347,9 +347,9 @@ func (s *DecisionStep) backfill(ctx context.Context) error {
 		if kind.Rows == 0 {
 			continue
 		}
-		line := []any{"kind", kind.Kind, "rows", kind.Rows, "tuples", kind.Tuples}
-		if kind.Complete || kind.Remaining > 0 {
-			line = append(line, "remaining", kind.Remaining)
+		line := []any{"kind", kind.Kind, "rows", kind.Rows, "tuples", kind.Tuples, "remaining", kind.Remaining}
+		if !kind.Complete && kind.Remaining <= 0 {
+			line = line[:len(line)-2]
 		}
 		s.log().Info("dispatch: decisions step stated rows written before this release on the store", line...)
 	}
