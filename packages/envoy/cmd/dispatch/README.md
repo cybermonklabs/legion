@@ -1585,6 +1585,11 @@ A step that made the template then sweeps: it drops each other template of the s
 It takes the hold of each without waiting, so it drops no template that a clone copies or a step uses, and it drops each with no `FORCE` (`docs/testing.md`).
 So a server that outlives runs keeps one template of each shape beside those in use.
 The step exits 0 where it found or made the template, 1 where it failed or passed a bound, and 2 on a shape or a `DISPATCH_SEED_BOUND_SCALE` it cannot take.
+A `--counts` seed, and the default data set, run `CHECKPOINT` after each step (`checkpoint`, `cmd/dispatch-seed/run.go`), so the server may recycle the write-ahead log the step wrote rather than keep it to its own next checkpoint.
+A seed writes about twice its template's bytes of log, and on a server whose checkpoints are an hour or gigabytes apart, as the harness's template cluster is (`checkpoint_timeout=60min`, `max_wal_size=4GB`, `packages/dispatch/e2e/harness-postgres.ts`), that log was most of the data directory at the seed's peak, and stayed in the stopped data directory each stack takes.
+Measured on such a server at a fifth of `production`'s issues: the data directory peaked at 2.30 GB, 1.53 GB of it `pg_wal`, and kept 1.54 GB of `pg_wal` once stopped; with the checkpoints it peaked at 1.24 GB, at most 0.55 GB of it `pg_wal`, and kept 0.40 GB, and the seed took 154 s against 157 s and 172 s for two runs without them.
+A step that writes more log than the server's `max_wal_size` still meets the server's own checkpoints within it.
+A login that may not checkpoint (neither a superuser nor a member of `pg_checkpoint`) is refused; the seed then prints `dispatch-seed: the server refused CHECKPOINT (<reason>), so the steps leave their write-ahead log to the server's own checkpoints` once, and its steps go on.
 
 The clone step makes the database `--database-url` names a copy of a shape's template that the template step made on the same server, with `CREATE DATABASE <database> TEMPLATE <template> STRATEGY FILE_COPY`: a copy of the template's files, not a copy through the write-ahead log.
 It takes `--database-url` and `--replace` alone, and its URL is a `postgres://` URL that names a database, never a shape's template.

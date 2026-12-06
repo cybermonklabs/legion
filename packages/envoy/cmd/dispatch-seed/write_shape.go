@@ -167,6 +167,7 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 		{"pull request link", func(ctx context.Context) error { return run.writeShapePullRequest(ctx, shape) }},
 		{"documents", run.writeDocuments},
 		{"issue events", run.writeShapeIssueEvents},
+		{"rows' block index", run.drainRowsBlockIndex},
 		{"subject spec", func(ctx context.Context) error { return run.writeShapeSpec(ctx, shape) }},
 		{"subject issues' documents", func(ctx context.Context) error { return run.writeShapeDocuments(ctx, shape) }},
 		{"question answers", func(ctx context.Context) error {
@@ -327,6 +328,37 @@ func (r *seedRun) drainBlockIndex(ctx context.Context, bound time.Duration) erro
 		}
 		return true, nil
 	})
+}
+
+// rowsBlockIndexBound is how long the seed waits for the block index tick to drain the work the
+// rows written before the document service leave owed (drainRowsBlockIndex): two minutes, a second
+// more for every 100 sources and documents owed an index, and one for every page of events after
+// the build's cursor (blockIndexEventPage, 1,000), the most one tick reads. At a fifth of
+// production the tick drained the documents' 4,384 owed sources in about 3.5 s, some 1,250 a
+// second, in an issue pod of two cores shared with other work.
+func rowsBlockIndexBound(owed, events int) time.Duration {
+	return 2*time.Minute + time.Duration(owed/100+events/1000)*time.Second
+}
+
+// drainRowsBlockIndex drains, with the server's own tick (drainBlockIndex), what the documents
+// written as rows and the other issues' events leave the block index, before the document service
+// writes anything: each document's row of refs_grammar_owed, which its version's trigger writes
+// (artifact_versions_refs_grammar_owed) and the tick re-indexes with this build's whole grammar,
+// 200 to a tick, any document owed a block index, and the events after the build's cursor, which
+// the tick reads 1,000 to a tick. That work grows with the documents and the issues, not with the
+// subject spec, so it is a step of its own, bounded by what it waits on (rowsBlockIndexBound), and
+// the subject spec's drain (writeShapeSpec) waits on the spec's own work alone, which its bound
+// counts.
+func (r *seedRun) drainRowsBlockIndex(ctx context.Context) error {
+	var owed, events int
+	if err := r.database.Pool.QueryRow(ctx, `
+		select (select count(*) from refs_grammar_owed)
+		       + (select count(*) from document_block_versions where version is null),
+		       (select count(*) from events)
+	`).Scan(&owed, &events); err != nil {
+		return fmt.Errorf("count the block index's owed work: %w", err)
+	}
+	return r.drainBlockIndex(ctx, rowsBlockIndexBound(owed, events))
 }
 
 // waitFor runs done until it answers true, or fails with its error, or with what it waited on once

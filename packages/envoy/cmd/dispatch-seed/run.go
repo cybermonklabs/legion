@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -67,6 +69,10 @@ type seedRun struct {
 	// (seedCounts), and 0, one batch after the other in plan order, for the default data set.
 	writers int
 
+	// checkpointRefused is whether the server refused the run's CHECKPOINT (checkpoint), which
+	// it then runs no more.
+	checkpointRefused bool
+
 	// actorJSONs is each actor the run has encoded, as the model encodes it, by its kind and id
 	// (actorJSON).
 	actorJSONs map[[2]string]string
@@ -86,14 +92,41 @@ type runStep struct {
 }
 
 // runSteps runs steps in order, reporting how long each took, and stops at the first that fails,
-// naming it.
+// naming it. After each step it checkpoints the server (checkpoint).
 func (r *seedRun) runSteps(ctx context.Context, steps []runStep) error {
 	for _, step := range steps {
 		started := time.Now()
 		if err := step.run(ctx); err != nil {
 			return fmt.Errorf("%s: %w", step.name, err)
 		}
+		if err := r.checkpoint(ctx); err != nil {
+			return fmt.Errorf("%s: %w", step.name, err)
+		}
 		fmt.Fprintf(r.out, "%s: done in %s\n", step.name, time.Since(started).Round(time.Millisecond))
+	}
+	return nil
+}
+
+// checkpoint runs CHECKPOINT, so the server may recycle the write-ahead log the step wrote rather
+// than keep it to its next checkpoint of its own: a seed writes about twice its template's bytes
+// of log, and on a server whose checkpoints are an hour or gigabytes apart, as the harness's
+// template cluster is (packages/dispatch/e2e/harness-postgres.ts), that log was most of the data
+// directory at the seed's peak (cmd/dispatch/README.md, "A large test database"). A login that may
+// not checkpoint (neither a superuser nor a member of pg_checkpoint) is refused, SQLSTATE 42501:
+// the run says so once and checkpoints no more, and its steps go on.
+func (r *seedRun) checkpoint(ctx context.Context) error {
+	if r.checkpointRefused {
+		return nil
+	}
+	_, err := r.database.Pool.Exec(ctx, "checkpoint")
+	var pgError *pgconn.PgError
+	if errors.As(err, &pgError) && pgError.Code == "42501" {
+		r.checkpointRefused = true
+		fmt.Fprintf(r.out, "dispatch-seed: the server refused CHECKPOINT (%s), so the steps leave their write-ahead log to the server's own checkpoints\n", pgError.Message)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("checkpoint: %w", err)
 	}
 	return nil
 }

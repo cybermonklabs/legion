@@ -37,9 +37,19 @@ const onePixelPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN
 // no reference change, and `changed` naming each field it holds a value in, in the order api's
 // issueChangedFields names them. The events take the ids from 1, in the plan's order, each the
 // first seq of its issue, dated at the issue, and are published. They come before every event
-// the document service appends, so the events sequence is set past them and the issues' counters
-// brought to them before that service writes. Each batch encodes its own events, so no more than
-// one batch of them is held at once.
+// the document service appends, so the events sequence is set past them before that service
+// writes. Each batch encodes its own events, so no more than one batch of them is held at once.
+//
+// The issues' counters are left to the event counters step (settleShapeEventCounters), which
+// runs after every writer. No writer before it reads the counter of an issue holding one of these
+// events: the document service, whose appends read the owner's counter, appends only to the
+// subject issues, which hold none, and the question answers, the asks and the day's events number
+// their seqs from the events themselves (answerQuestion, issueSeqs). Bringing the counters here
+// wrote every issue row once more for nothing the rows keep, and each row's new version writes
+// every lexeme of its title and spec into issues_search again, a GIN index with no pending list,
+// whose cost per row grows with the index: at a fifth of production that update took 684 ms of
+// the step's 1,023 ms, against 57 ms for the read of the issues (statusMovePayloads), and the
+// step's time grew faster than the issues did.
 func (r *seedRun) writeShapeIssueEvents(ctx context.Context) error {
 	payloads, err := r.statusMovePayloads(ctx)
 	if err != nil {
@@ -78,10 +88,7 @@ func (r *seedRun) writeShapeIssueEvents(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	if err := r.setEventsSequencePastNewest(ctx); err != nil {
-		return err
-	}
-	return r.settleEventCounters(ctx)
+	return r.setEventsSequencePastNewest(ctx)
 }
 
 // createdFields is the `changed` list of a new issue's issue.created: each field issue holds a

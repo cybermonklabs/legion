@@ -28,7 +28,12 @@ import (
 // and its batch waits for none; a batch that holds any other document waits for every batch
 // before it, since its mentions name earlier documents, whose blocks and rows the index of its
 // latest version reads. Every document a --counts shape writes as rows is small.
+//
+// The step first analyzes embeddings (analyzeEmbeddings), whose rows the issues' writes made.
 func (r *seedRun) writeDocuments(ctx context.Context) error {
+	if err := r.analyzeEmbeddings(ctx); err != nil {
+		return err
+	}
 	return r.inPreparedBatches(ctx, "documents", len(r.plan.documents), batchDocuments, func(from, to int) (preparedBatch, error) {
 		drafts := make([]documentDraft, 0, to-from)
 		var after []int
@@ -57,6 +62,27 @@ func (r *seedRun) writeDocuments(ctx context.Context) error {
 			return nil
 		}}, nil
 	})
+}
+
+// analyzeEmbeddings analyzes embeddings, so the plans the server's triggers cached while the table
+// was near empty are made again at its size. Each version of a primary document, each primary
+// document's row and each issue row of embeddings a write enqueues refreshes the issue's row of
+// search_coverage_issues (search_coverage_issue_refresh), whose update reads the issue's row of
+// embeddings by kind and id. The migrated template's tables have never been analyzed, so the
+// connections that wrote the issues, while embeddings held a few rows, planned that read on
+// embeddings_kind_project, a smaller index of the same kind, and cached the plan as the
+// function's generic one; the documents step writes on the same connections. Read by kind alone,
+// each refresh walked every issue's row of embeddings, three refreshes to a document, so the step's
+// time per document grew with the issues: at a fifth of production the update read 604 buffers a
+// call against 77 at a twentieth. An analyze invalidates the cached plans, and the next plan,
+// made with the table's statistics, reads embeddings_pkey. Analyze reads the table and writes
+// statistics alone, so no row of the data set moves; the run's last step analyzes every table
+// again (vacuum).
+func (r *seedRun) analyzeEmbeddings(ctx context.Context) error {
+	if _, err := r.database.Pool.Exec(ctx, `analyze embeddings`); err != nil {
+		return fmt.Errorf("analyze embeddings: %w", err)
+	}
+	return nil
 }
 
 // documentDraft is one document of the plan as writeDocument writes it, drawn from the run's text
