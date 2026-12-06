@@ -2515,12 +2515,13 @@ type guardEnded struct {
 	lessParent  uint64
 }
 
-// guardEndedLines are the guard's ended lines in log, read as guardEndeds, in order.
+// guardEndedLines are the guard's ended lines in log, read as guardEndeds, in order, from their
+// fields before the executable, whose name may hold any text (guardEndedFields).
 func guardEndedLines(log *lockedBuffer) []guardEnded {
 	var out []guardEnded
 	for _, line := range guardLines(log, "ended ") {
 		var e guardEnded
-		for _, field := range strings.Fields(strings.TrimPrefix(line, "launcher: memory guard: ended ")) {
+		for _, field := range guardEndedFields(line) {
 			key, value, _ := strings.Cut(field, "=")
 			switch key {
 			case "pid":
@@ -3189,13 +3190,20 @@ func TestControllerPodMemoryGuardRanksANewProcessThatRunsAProgramOfItsOwnByItsWh
 // read of the processes new to the stay, "" where it wrote no such line.
 func guardNewRead(log *lockedBuffer, pid int) string {
 	for _, line := range guardLines(log, fmt.Sprintf("ended pid=%d ", pid)) {
-		for _, field := range strings.Fields(line) {
+		for _, field := range guardEndedFields(line) {
 			if value, ok := strings.CutPrefix(field, "new_read="); ok {
 				return value
 			}
 		}
 	}
 	return ""
+}
+
+// guardEndedFields are the fields of the guard's ended line before its executable: the name comes
+// last and quoted and may hold any text, a field's among it.
+func guardEndedFields(line string) []string {
+	before, _, _ := strings.Cut(strings.TrimPrefix(line, "launcher: memory guard: ended "), ` executable="`)
+	return strings.Fields(before)
 }
 
 // In the controller's tree, the reading at the mark reads again the executable and arguments of a
@@ -4381,9 +4389,9 @@ func TestAMicroVMLauncherRunsNoGuardAndTellsTheKilledProcesssRoleAlone(t *testin
 	f.role("reviewer").noMemoryKill("after the kernel killed the tester's process and one of no role, the reviewer's connection")
 	f.role("tester").noMemoryKill("after its one report, the tester's connection")
 	ended := []string{off,
-		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- executable="python3.13"`,
+		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- warm_up=- first=- executable="python3.13"`,
 			testers, 900*guardMiB, 3500*guardMiB, guardCounter, 64*guardMiB, guardLimit),
-		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=none size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- executable="python3.13"`,
+		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=none size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- warm_up=- first=- executable="python3.13"`,
 			outside, 200*guardMiB, 3500*guardMiB, guardCounter, 64*guardMiB, guardLimit),
 	}
 	if got := guardLines(f.stderr, ""); !slices.Equal(got, ended) {

@@ -846,10 +846,11 @@ func (r *controllerLiveRun) noteLine(line string) {
 }
 
 // controllerLiveEnded is what the guard's ended line says of why it ended a process: rule, the
-// tier of its order of ends that put the process first (grew, new, grew-since-kill or largest), or
-// urgent for a process ended beside the first at a reading at or above the urgent share, and
-// sizes, where the sizes it chose the process by came from (band, reread, search or reading), as
-// memoryguard's lines.go names them.
+// tier of its order of ends that put the process first (grew, new, grew-since-kill or largest),
+// warm-up for a process of the CodeGraph warm-up set a decision ended first, or urgent for a
+// process ended beside the first at a reading at or above the urgent share, and sizes, where the
+// sizes it chose the process by came from (band, reread, search or reading), as memoryguard's
+// lines.go names them. The fields after them, new_read, warm_up and first, it does not read.
 type controllerLiveEnded struct{ rule, sizes string }
 
 // controllerLiveEndedOf is the pid, the rule and the sizes the guard's ended line names, and false
