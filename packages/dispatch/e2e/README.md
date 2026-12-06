@@ -86,6 +86,14 @@ deployment that configures none (`e2e/run-server.sh` and `e2e/harness-broker.ts`
 switch). It also starts
 `e2e/plain-http-proxy.ts` for the plain-HTTP project.
 
+The reset before each row (`resetDatabase`, `e2e/seed.ts`) accounts for every table of the
+schema in one of four groups: the tables its list names and every table whose foreign key
+reaches one of those, directly or through another such table; the store's tables it deletes a
+scenario's rows from; the rows it writes back; and the tables it keeps, each with its reason
+beside its name (`kept`). A migration that adds a table puts it in one of them: the row of
+`e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
+empty table included.
+
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
 it was asked for, so a row reads back how many embeddings a stretch of typing cost. The rows of
