@@ -65,7 +65,7 @@ import (
 // is record.ConflictCheckNotGreen, which mergeability gives, and nil for every other why: the
 // record's ask keeps them (record.MergeForward.Checks), and the ask and the hold queued here name
 // them, as each row of the ask that states its reason does later (mergeForwardMessageOf), so the
-// role reads which checks the merge is asked for (dispatch://INFRA-8195 R3). The move into a phase
+// role reads which checks the merge is asked for. The move into a phase
 // decides with no rules, which never answers that why, and passes none (mergeForwardOnEntry).
 func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest, why record.ConflictWhy, checks []string) error {
 	at := record.StandsAt(issue)

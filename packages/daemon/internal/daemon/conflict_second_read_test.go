@@ -399,7 +399,7 @@ var (
 // when GitHub answers, and its answer decides: CONFLICTING again confirms the conflict, which R0
 // decides on with the base's rules that read carried, asking the implementer of an issue in
 // implementing to merge the base forward (captureInImplementing). There the decision reads the
-// head's checks (dispatch://INFRA-8195 R1), so the read's CONFLICTING REST answer takes the whole
+// head's checks, so the read's CONFLICTING REST answer takes the whole
 // answer, GitHub's GraphQL answer with the head's rollup (applyMergeability), which the rig counts
 // as a second read of GitHub. GitHub's UNKNOWN is read again,
 // the runtime's wait later, five attempts in all, and so is a read that failed; after the last, the
@@ -532,8 +532,8 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 // row then reads nothing and leaves the newer first read standing: neither the read it would make
 // nor the release its last attempt applies is about that first read. The newer first read's own
 // row reads GitHub a minute after it, and GitHub's CONFLICTING then confirms the conflict, which
-// R0 decides on: the issue stands in implementing (captureInImplementing), so the read takes the
-// whole answer, which reads the head's checks (dispatch://INFRA-8195 R1), and the implementer is
+// the daemon decides on: the issue stands in implementing (captureInImplementing), so the read
+// takes the whole answer, which reads the head's checks, and the implementer is
 // asked to merge the base forward.
 func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(t *testing.T) {
 	t.Parallel()

@@ -177,13 +177,13 @@ func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing
 }
 
 // A head that conflicts with its base can still have checks running, and a merge pushed onto it
-// while they run cancels them (dispatch://INFRA-8195). So in each phase where ConflictNeedsMerge
+// while they run cancels them. So in each phase where ConflictNeedsMerge
 // decides a confirmed conflict by the base's rules - implementing, a planner's step after the
 // implementer, a step of a role the deployment defines, and an acceptance a step of the task
 // follows - and held from each, a required check with no pass on the head asks for nothing while
 // the read shows a check of the head running (record.HeadChecksRunning), and asks for the merge
 // (record.ConflictCheckNotGreen) once the read shows the checks ended, naming the required check
-// with no pass (RequiredWithNoPass) (R1, R3). A read that gave no rollup decides as one that
+// with no pass (RequiredWithNoPass). A read that gave no rollup decides as one that
 // showed the checks ended. The other reasons keep their order and their answers while the checks
 // run: the merge is next in merging, and rules the daemon could not read or a base that requires
 // a current head ask for the merge at once; a head whose every required check passed asks for
@@ -259,7 +259,7 @@ func TestConflictNeedsMergeWaitsWhileTheHeadsChecksRun(t *testing.T) {
 }
 
 // A merge-state read that finds a head conflicting reads the head's checks wherever the decision
-// on the conflict reads them (dispatch://INFRA-8195 R1): in each phase where ConflictNeedsMerge
+// on the conflict reads them: in each phase where ConflictNeedsMerge
 // decides by the base's rules, and held from each, since a required check with no pass waits
 // there while a check of the head runs; and in reviewing itself after a technical handoff at the
 // head, where technicalReviewNeedsMerge decides on concluded checks alone. Nowhere else does the

@@ -153,8 +153,8 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 
 	t.Run("unknown five times and then CONFLICTING is recorded and reaches R0's decision", func(t *testing.T) {
 		// The second read's CONFLICTING REST answer, at the head of a first read that stands in
-		// implementing, takes the whole answer, which reads the head's checks (applyMergeability,
-		// dispatch://INFRA-8195 R1). That query is timed by the real clock (queryChunk), which here
+		// implementing, takes the whole answer, which reads the head's checks (applyMergeability).
+		// That query is timed by the real clock (queryChunk), which here
 		// stands before the minute the row's clock is moved on, so an answer from it would date the
 		// read inside the confirmation's minute; the rig answers it 502 (unavailablePull at read
 		// wholeAnswer), and the read decides on its REST answer, at the row's clock, with no rollup:

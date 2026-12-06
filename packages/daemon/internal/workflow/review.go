@@ -201,14 +201,14 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 // (intake.PullRequestMergeability.Rules), and on the head's checks the same read found
 // (record.PullRequest.HeadChecks, written on the record before the decision). A reason to act asks
 // the implementer, or in merging the merger, to merge the base forward, and the issue keeps its
-// phase (mergeForward, R1); the ask of a required check with no pass on the head
-// (record.ConflictCheckNotGreen) names each such check (classify.RequiredWithNoPass,
-// dispatch://INFRA-8195 R3). No reason leaves the conflict recorded and logged with the checks the
+// phase (mergeForward); the ask of a required check with no pass on the head
+// (record.ConflictCheckNotGreen) names each such check (classify.RequiredWithNoPass).
+// No reason leaves the conflict recorded and logged with the checks the
 // base requires, those green on the head and the head's checks, and the task's steps go on at that
 // head. Where the base's rules decide, a required check with no pass while a check of the head
 // still runs is no reason yet: a merge pushed onto the head would cancel that run, and the
 // settlement of the head's checks owes the read that decides the conflict again
-// (mergeStateOwed, dispatch://INFRA-8195 R1 and R2). A CONFLICTING read of a head the record
+// (mergeStateOwed). A CONFLICTING read of a head the record
 // already holds conflicting decides again in the same way, since the phase the issue has reached
 // since, or the end of the head's checks, can need what the read before did not; mergeForward
 // asks nothing twice for one head.
@@ -369,8 +369,6 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		green := classify.GreenContexts(*pr)
 		why := classify.ConflictNeedsMerge(*issue, w.Line, pr, &reviewer, fact.Rules, green)
 		if why != "" {
-			// The ask of a required check with no pass names each such check (dispatch://INFRA-8195
-			// R3); every other reason names none.
 			var checks []string
 			if why == record.ConflictCheckNotGreen {
 				checks = classify.RequiredWithNoPass(fact.Rules, green)
@@ -1758,7 +1756,8 @@ func toldFinding(r round) record.StuckTold {
 // when the fact owes that read (mergeStateOwed, Config.ReadMergeState): the round the fact has
 // just been applied to waits for GitHub's answer, a technical review is recorded at a confirmed
 // conflict, the fact moves the head of an active issue's open pull request, or it settles the
-// checks of a head whose confirmed conflict waits for them to end (conflictWaitsOnChecks).
+// checks of a head the record holds conflicting where the decision on that conflict reads them
+// (settlementRedecidesConflict).
 // It is the engine's own account of what the round is owed rather than a second reading of
 // the record beside it, and it runs on the commit, so the fact's transaction waits for no GitHub
 // call.
@@ -1856,17 +1855,18 @@ const (
 	// owes a read for every issue in the workflow.
 	causeMove
 	// causeHeadSettled is a CI settlement of the head the record stands at
-	// (intake.PullRequestChecks). It owes what causeOther owes, and a read where the confirmed
-	// conflict of that head waits for its checks to end (conflictWaitsOnChecks).
+	// (intake.PullRequestChecks). It owes what causeOther owes, and a read where the record holds
+	// that head conflicting and the decision on the conflict reads the head's checks
+	// (settlementRedecidesConflict).
 	causeHeadSettled
 )
 
 // mergeStateOwed reports whether the pull request needs a read, and returns the issue it read,
 // if any. A read is owed only when the issue exists and is in the workflow. It is owed when
 // the head or base moves, when a new fact can change whether a reviewed conflict needs a merge,
-// when a settlement ends the checks of a head whose confirmed conflict waits for them
-// (conflictWaitsOnChecks), or when a review needs an updated merge state to advance. cause is
-// what the fact did to the pull request (mergeStateCause).
+// when a settlement ends the checks of a head the record holds conflicting where the decision on
+// that conflict reads them (settlementRedecidesConflict), or when a review needs an updated merge
+// state to advance. cause is what the fact did to the pull request (mergeStateCause).
 func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, cause mergeStateCause) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
 		return false, nil, nil
@@ -1895,32 +1895,22 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if e.technicalReviewReadOwed(*issue, reviewer, pr) {
 		return true, issue, nil
 	}
-	if cause == causeHeadSettled && conflictWaitsOnChecks(*issue, s.walk.Line, &reviewer, *pr) {
+	if cause == causeHeadSettled && settlementRedecidesConflict(*issue, s.walk.Line, &reviewer, *pr) {
 		return true, issue, nil
 	}
 	r := e.reviewRound(*issue, reviewer, pr)
 	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 
-// conflictWaitsOnChecks says whether pr's confirmed conflict waits for its head's checks to end
-// before it is decided again, so the settlement of that head owes the read that decides it
-// (dispatch://INFRA-8195 R2): the record holds the head conflicting (classify.ConflictRound), the
-// read that last wrote the record found a check of the head still running
-// (record.HeadChecksRunning), no merge forward of the head is owed where issue stands
-// (record.OwedMergeForward), and the decision there reads the head's checks
-// (classify.ConflictReadsHeadChecks, on line, the line of issue's task, and reviewer, the
-// reviewer's row). That is each phase where the base's rules decide, and held from each, where a
-// required check with no pass waits while a check of the head runs (classify.ConflictNeedsMerge,
-// R1); and reviewing after a technical handoff at the head, where the decision waits for the
-// head's checks to conclude and every fact already owes the read (technicalReviewReadOwed).
-// Testing, reviewing otherwise, retro, merging and an acceptance no step of the task follows read
-// no check of the head, so no settlement owes a read for this there. The read goes through
-// Config.ReadMergeState as every owed read does and pushes nothing to the head or the base; the
-// daemon's read of the conflicting head reads its checks again, and mergeability decides on them
-// as they ended: an ask of required-check-not-green where a required check has no pass, and
-// nothing where every one passed.
-func conflictWaitsOnChecks(issue record.Issue, line []phase.Phase, reviewer *record.PhaseRow, pr record.PullRequest) bool {
-	if !classify.ConflictRound(pr) || pr.HeadChecks != record.HeadChecksRunning {
+// A rollup read can remain in flight while the last CI settlement commits, then record running
+// checks after that settlement. Neither an unconfirmed conflict nor the recorded HeadChecks
+// can suppress the settlement's read without losing that event.
+//
+// readMergeStates starts the owed read after the settlement commits. Its newer answer either
+// replaces the stale rollup or makes mergeability drop that older fact by StateReadAt. If the
+// older read was late enough to confirm the conflict, the newer read can confirm it too.
+func settlementRedecidesConflict(issue record.Issue, line []phase.Phase, reviewer *record.PhaseRow, pr record.PullRequest) bool {
+	if !classify.ConflictRound(pr) && !classify.FirstConflictReadWaits(pr) {
 		return false
 	}
 	if _, owed := record.OwedMergeForward(pr, record.StandsAt(issue)); owed {

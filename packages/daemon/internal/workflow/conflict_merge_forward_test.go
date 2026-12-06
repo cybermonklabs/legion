@@ -1054,7 +1054,7 @@ func TestAConflictIsActedOnOnlyWhenNeeded(t *testing.T) {
 // its assignment and its completion stand (dispatch://INFRA-4374 R0). A second confirmed read of
 // the same head asks nothing more. A strict ruleset needs the merge though every check is green;
 // with every required check green and no strict rule nothing is sent. The ask of a required check
-// not green names that check (dispatch://INFRA-8195 R3).
+// not green names that check.
 func TestAConflictInImplementingIsToldOnlyWhenNeeded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

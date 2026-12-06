@@ -1573,7 +1573,7 @@ func MergeStateReadOnce(issue record.Issue) bool {
 // on, and a merge pushed onto the head while it runs cancels it. So a required check with no pass
 // while a check of the head still runs may yet pass, and the conflict stays on record until the
 // checks end: the merge-state read owed then decides it again, on the rollup that read gives
-// (ConflictReadsHeadChecks, dispatch://INFRA-8195 R1 and R2). A read that gave no rollup
+// (ConflictReadsHeadChecks). A read that gave no rollup
 // (record.HeadChecksUnread) decides as one that showed the checks ended.
 func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, pr *record.PullRequest, reviewer *record.PhaseRow, rules *record.BaseRules, green []string) record.ConflictWhy {
 	switch {

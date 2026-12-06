@@ -168,7 +168,7 @@ func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest)
 // and seen by the other. A conflicting REST answer at the head of a confirmed conflict, or of a
 // first conflicting read that stands, takes it too wherever the decision on that conflict reads
 // the head's checks (conflictReadsHeadChecks): a required check with no pass waits there while a
-// check of the head runs (dispatch://INFRA-8195 R1).
+// check of the head runs.
 //
 // The fact names the head GitHub answered for (`head.sha` of the same answer), which the engine
 // records the verdict against only while the record still stands at it: every read that applies

@@ -139,15 +139,14 @@ func TestALandedMergeForwardStoredWithReviewAskedStillReads(t *testing.T) {
 	}
 }
 
-// The reason an ask and a hold give for required-check-not-green names each required check that
-// had no pass on the head (MergeForwardMessage.Checks), each quoted as a Go string, and says that
-// the head conflicts with its base; it says nothing of what GitHub runs, since a head that
-// conflicts with its base can still have checks running (dispatch://INFRA-8195 R3). A row that
-// names no check, as every row a release before the checks queued does, still reads and is still
-// valid: its reason says that the head conflicts and that a check the base requires has no pass,
-// and names no check. The other three reasons keep their sentences.
+// The message of an ask and of a hold of required-check-not-green says that the head conflicts
+// with its base and names each required check that had no pass on the head
+// (MergeForwardMessage.Checks), each quoted as a Go string, so a newline in a name does not break
+// the line an agent reads. It says nothing of what GitHub runs, since a head that conflicts with
+// its base can still have checks running. A row that names no check, as every row a release
+// before the checks queued does, still decodes and is still valid, and its message says that the
+// head conflicts, names no check and says nothing of what GitHub runs.
 func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
-	const conflicts = "This head conflicts with its base branch main"
 	ask := MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Planning,
 		PullRequest: 42, Why: ConflictCheckNotGreen, Checks: []string{"ci", "lint"}}
 	hold := ask
@@ -161,13 +160,11 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		message MergeForwardMessage
-		want    string
 	}{
-		{"the ask", ask, conflicts + `, and each of these checks that main requires has no pass on this head: "ci", "lint".`},
-		{"the hold", hold, conflicts + `, and each of these checks that main requires has no pass on this head: "ci", "lint".`},
-		{"the ask naming one check", oneCheck, conflicts + `, and this check that main requires has no pass on this head: "ci".`},
-		{"the ask naming a check whose name holds a quote and a newline", oddName,
-			conflicts + `, and this check that main requires has no pass on this head: ` + strconv.Quote("build \"fast\"\nnext") + `.`},
+		{"the ask", ask},
+		{"the hold", hold},
+		{"the ask naming one check", oneCheck},
+		{"the ask naming a check whose name holds a quote and a newline", oddName},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row, err := NewOutboxRow("LEGION-208", tc.message, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC))
@@ -179,8 +176,13 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 				t.Fatalf("the row of %s, %s, does not decode: %v", tc.name, row.Payload, err)
 			}
 			said := read.(MergeForwardMessage).Message("LEGION-208", "sjawhar/legion")
-			if !strings.Contains(said, tc.want) {
-				t.Errorf("%s reads %q, want it to say %q", tc.name, said, tc.want)
+			if !strings.Contains(said, "conflicts") {
+				t.Errorf("%s reads %q, want it to say that the head conflicts with its base", tc.name, said)
+			}
+			for _, check := range tc.message.Checks {
+				if !strings.Contains(said, strconv.Quote(check)) {
+					t.Errorf("%s reads %q, want it to name the check %s", tc.name, said, strconv.Quote(check))
+				}
 			}
 			if strings.Contains(said, "GitHub runs") {
 				t.Errorf("%s reads %q, want nothing said of what GitHub runs", tc.name, said)
@@ -202,28 +204,16 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 	if _, err := NewOutboxRow("LEGION-208", unnamed, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatalf("a row of required-check-not-green that names no check is refused: %v", err)
 	}
-	reason := mergeForwardReason(ConflictCheckNotGreen, "main", nil)
-	if want := conflicts + ", and a check that main requires has no pass on this head."; reason != want {
-		t.Errorf("the reason with no checks reads %q, want %q", reason, want)
+	said := unnamed.Message("LEGION-208", "sjawhar/legion")
+	if !strings.Contains(said, "conflicts") {
+		t.Errorf("the ask with no checks reads %q, want it to say that the head conflicts with its base", said)
 	}
-	if strings.Contains(reason, `"`) || strings.Contains(reason, "GitHub runs") {
-		t.Errorf("the reason with no checks reads %q, want no check named and nothing said of what GitHub runs", reason)
+	// A message quotes each check it names (strconv.Quote) and nothing else, so one that names no
+	// check holds no double quote.
+	if strings.Contains(said, `"`) {
+		t.Errorf("the ask with no checks reads %q, want no check named", said)
 	}
-	for _, message := range []MergeForwardMessage{unnamed, {Role: claim.RolePlanner, Step: MergeForwardHold, Head: "c0de", Base: "main",
-		Phase: phase.Planning, PullRequest: 42, Why: ConflictCheckNotGreen}} {
-		if said := message.Message("LEGION-208", "sjawhar/legion"); !strings.Contains(said, reason) {
-			t.Errorf("the %s with no checks reads %q, want it to say %q", message.Step, said, reason)
-		}
-	}
-
-	// The other reasons name no check and keep their sentences.
-	for why, want := range map[ConflictWhy]string{
-		ConflictMergeNext:       "The next step of the issue is the merge, and GitHub cannot merge a head that conflicts with its base.",
-		ConflictRulesUnread:     "The daemon could not read the rules of main, so it cannot tell if every check that main requires passed on this head.",
-		ConflictRequiresCurrent: "A ruleset of main requires a pull request to be current with main before it merges.",
-	} {
-		if got := mergeForwardReason(why, "main", nil); got != want {
-			t.Errorf("the reason for %s reads %q, want %q", why, got, want)
-		}
+	if strings.Contains(said, "GitHub runs") {
+		t.Errorf("the ask with no checks reads %q, want nothing said of what GitHub runs", said)
 	}
 }

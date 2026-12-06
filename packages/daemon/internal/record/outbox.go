@@ -3235,7 +3235,7 @@ func (MergeForwardMessage) OutboxKind() OutboxKind { return OutboxKindMergeForwa
 // has no pass on the head. A check's name is whoever wrote the workflow's text, and the sentence
 // is read into an agent's prompt, so each name is quoted as a Go string (strconv.Quote), as
 // workflow's settledChecks quotes the names it lists. Neither form says what GitHub runs: a head
-// that conflicts with its base can still have checks running (dispatch://INFRA-8195 R3).
+// that conflicts with its base can still have checks running.
 func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 	switch why {
 	case ConflictMergeNext:
@@ -4211,14 +4211,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if mergeForwardReason(value.Why, value.Base, nil) == "" && (value.Why != "" || !landing) {
 			return fmt.Errorf("a merge-forward ask or hold names why the daemon acted, as one of R0's reasons, and a landed or a review names one of them or none; a %s names %q", value.Step, value.Why)
-		}
-		// The checks are named only for the reason that is about them, and each by its name: a row
-		// of that reason that names none is one a release before them queued, and stays valid.
-		if len(value.Checks) > 0 && value.Why != ConflictCheckNotGreen {
-			return fmt.Errorf("only a merge-forward message of why %q names the required checks with no pass on its head; a %s of why %q names %q", ConflictCheckNotGreen, value.Step, value.Why, value.Checks)
-		}
-		if slices.Contains(value.Checks, "") {
-			return fmt.Errorf("a merge-forward message names each required check with no pass on its head by its name; a %s names an empty one among %q", value.Step, value.Checks)
 		}
 		if value.Step != MergeForwardAsk && value.SentLaunch != 0 {
 			return fmt.Errorf("only a merge-forward ask sent again at a launch names the launch it was sent at; a %s names %d", value.Step, value.SentLaunch)

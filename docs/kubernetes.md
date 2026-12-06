@@ -3880,7 +3880,7 @@ The statements take the rows of the project that rolls back alone (`split_part(i
 
 #### Rolling back the release that names the checks a merge forward waits on
 
-This release puts off an ask of `required-check-not-green` while a check of the conflicting head runs, and asks once the head's checks end, if a check the base requires then has no pass on the head (dispatch://INFRA-8195).
+This release puts off an ask of `required-check-not-green` while a check of the conflicting head runs, and asks once the head's checks end, if a check the base requires then has no pass on the head.
 It names each required check with no pass on the record's ask and on its `merge_forward` rows, under the key `checks`.
 It adds no migration: a `merge_forward` row's payload and `pull_requests.merge_forward` are JSON.
 The release before decodes a `merge_forward` row strictly (`DecodeOutboxPayload`, `DisallowUnknownFields`, in `record/outbox.go`) and refuses one that carries `checks`.

@@ -288,7 +288,7 @@ func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.Pu
 // scope that stands where the issue stands: the daemon's read of a head GitHub answers
 // conflicting asks on them whether that read reads the head's checks too
 // (classify.ConflictReadsHeadChecks, the daemon's conflictReadsHeadChecks), which the decision on
-// a confirmed conflict waits on there (mergeability, dispatch://INFRA-8195 R1).
+// a confirmed conflict waits on there (mergeability).
 func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (record.Issue, []phase.Phase, bool, error) {
 	s, ok, err := pullRequestIssueScope(ctx, store, tx, pr)
 	if err != nil || !ok {

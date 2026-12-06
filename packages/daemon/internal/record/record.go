@@ -2214,7 +2214,7 @@ type ConflictRead struct {
 // (PullRequest.MergeForward). Role is the role asked: the implementer before merging, and the
 // merger in merging (MergeForwardAsker, cybermonklabs/legion#4979); Asked reads it. Phase is the phase
 // the issue stood in when the daemon asked, and stays in. Why is the first of R0's reasons that
-// held (dispatch://INFRA-4374 R0, ConflictWhy). Checks is the required checks that had no pass on
+// held (ConflictWhy). Checks is the required checks that had no pass on
 // the head when the ask was made, each once and sorted (classify.RequiredWithNoPass), for why
 // ConflictCheckNotGreen, and empty for every other why; the ask and the hold name them
 // (MergeForwardMessage.Checks). AskedAt is when the ask was written. Landed is the
@@ -2339,7 +2339,7 @@ func MergeForwardAsker(at phase.Phase) claim.Role {
 // head cannot merge into until the base is merged forward. A head that conflicts with its base can
 // still have checks running, and a merge pushed onto it cancels them, so a required check with no
 // pass asks for the merge only once the read shows no check of the head running
-// (HeadChecksRunning, dispatch://INFRA-8195 R1).
+// (HeadChecksRunning).
 //
 // Required is every required status-check context, each once and sorted: the contexts of each
 // `required_status_checks` rule the base's rulesets apply, then a classic protection rule's

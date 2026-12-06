@@ -111,7 +111,7 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 }
 
 // A conflicting head's read reads the head's checks wherever the decision on the conflict reads
-// them (classify.ConflictReadsHeadChecks, dispatch://INFRA-8195 R1), on the issue as it stands for
+// them (classify.ConflictReadsHeadChecks), on the issue as it stands for
 // the pull request's task (workflow.StandingOfPullRequest): in implementing whatever the
 // reviewer's rows hold, and in reviewing where the reviewer's row now (record.PhaseRowOf), the row
 // with the highest entry, reviewed the head, and not where only another row of the role did. In
