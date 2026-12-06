@@ -772,22 +772,41 @@ done
 echo "case: the real gh starts with INT and QUIT at their default, not ignored"
 # A background simple command starts with both ignored, and gh keeps an ignored INT until it
 # installs a handler of its own, so an INT that comes first would be lost; the helper's gh starts gh
-# from a subshell, whose exec does not ignore them. The gh first on PATH here records the signals it
-# was started with ignored, as a process's SigIgn mask, which an exec keeps, and then runs the real
-# gh; the helper takes it for the real gh.
+# from a subshell, whose exec does not ignore them. The gh first on PATH here records how it was
+# started to treat INT and QUIT, then runs the real gh; the helper takes it for the real gh.
+# It records them through a python3 child, which starts with that gh's dispositions (a signal
+# ignored stays ignored across fork and exec, and one at its default stays at its default), and not
+# through /proc, whose status holds no SigIgn mask under some kernels (gVisor's). Python's signal
+# module reads each disposition when it starts: getsignal answers SIG_IGN for a signal ignored on
+# entry, else default_int_handler for INT, which Python installs only over a default INT, and
+# SIG_DFL for QUIT. Any other answer, or none, fails the check.
 rm -rf "$work/maskbin"
 mkdir -p "$work/maskbin"
-printf '%s\n' '#!/usr/bin/env bash' "awk '/^SigIgn:/ { print \$2 }' /proc/self/status > \"$work/sigign\"" \
+cat > "$work/dispositions.py" <<'PY'
+import signal
+
+
+def disposition(signum, default):
+    handler = signal.getsignal(signum)
+    if handler == signal.SIG_IGN:
+        return "ignored"
+    return "default" if handler == default else "unknown"
+
+
+print(f"INT={disposition(signal.SIGINT, signal.default_int_handler)}"
+      f" QUIT={disposition(signal.SIGQUIT, signal.SIG_DFL)}")
+PY
+printf '%s\n' '#!/usr/bin/env bash' \
+  "\"$(command -v python3)\" \"$work/dispositions.py\" > \"$work/dispositions\"" \
   "exec $(command -v gh) \"\$@\"" > "$work/maskbin/gh"
 chmod +x "$work/maskbin/gh"
 github never
 drive JOB_TIMEOUT_MINUTES=5 PATH="$work/maskbin:$PATH" -- 'gh_wait_reset gh api repos/o/r/pulls/1'
-sigign=$(cat "$work/sigign" 2> /dev/null)
+dispositions=$(cat "$work/dispositions" 2> /dev/null || true)
 check "the call was answered through the recording gh" "$(is "$status|$out" '0|{"title":"t"}')"
-check "and its mask was read" "$([[ $sigign =~ ^[0-9a-f]+$ ]] && echo true || echo false)"
-check "with neither INT (bit 2) nor QUIT (bit 3) ignored" \
-  "$([[ $sigign =~ ^[0-9a-f]+$ ]] && (( (16#$sigign & 0x6) == 0 )) && echo true || echo false)"
-rm -rf "$work/maskbin" "$work/sigign"
+check "with neither INT nor QUIT ignored (read: ${dispositions:-nothing})" \
+  "$(is "$dispositions" 'INT=default QUIT=default')"
+rm -rf "$work/maskbin" "$work/dispositions.py" "$work/dispositions"
 
 echo "case: a KILL that ends the command leaves nothing of the helper's in TMPDIR"
 github never

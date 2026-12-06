@@ -65,7 +65,7 @@ budget cancels the job. So the `if: always()` and `if: failure()` upload steps s
 report, the memory samples and the CPU samples still reach the run, which a cancelled job loses.
 A job budget is the backstop above the sum of its step budgets, so it never fires first.
 
-Since dispatch://INFRA-7846 that rule no longer sizes a step that installs or downloads
+Since [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) that rule no longer sizes a step that installs or downloads
 something: each such step carries a limit of its own from
 .github/ci-notes/step-limits.md#the-reading, and no job's limit rose for those limits.
 So at this head the steps' own limits of every job here but the binaries job sum above its
@@ -158,7 +158,7 @@ which the planner measured at 3m37s for ./cmd/dispatch alone, and two minutes wo
 So the budget carries the cold build rather than the warm one, as the multiprocess job's
 Playwright install step, "Install Playwright Chromium", then carried its own retry arithmetic
 rather than its measured maximum.
-Since dispatch://INFRA-7846 the checkout, the Go setup and the cache restore carry limits of
+Since [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) the checkout, the Go setup and the cache restore carry limits of
 their own, 2 minutes each (.github/ci-notes/step-limits.md#the-reading): 6 minutes, under the
 job's 10, and 9 minutes 37 seconds with the cold build of ./cmd/dispatch alone.
 
@@ -250,7 +250,7 @@ took 141 s. The [longest remainder](https://github.com/cybermonklabs/legion/acti
 after excluding the Bun dependency install was 110 s (116 s minus 6 s for Bun).
 The wrapper's bound is 230 s: two attempts, each with a 105 s limit and 5 s before a forced kill, and 10 s for the wrapper itself (.github/ci-notes/step-limits.md#the-steps-that-run-their-bounded-command-alone).
 The 110 s measured remainder plus that bound fits in 6 minutes.
-Since dispatch://INFRA-7846 the checkout and Bun's setup carry limits of their own too, 3 and 4 minutes, and with the install's 4 the three steps' limits come to 11 minutes, above the job's 6, which did not rise for them.
+Since [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) the checkout and Bun's setup carry limits of their own too, 3 and 4 minutes, and with the install's 4 the three steps' limits come to 11 minutes, above the job's 6, which did not rise for them.
 This measurement does not guarantee future run times.
 
 ## What a job that runs rows downloads in place of a dashboard build
@@ -496,7 +496,7 @@ or 55 min 6 s, and the job allows 56 minutes. Those 72 legs' shard jobs ran 705 
 one first download of the binaries reached its two-minute limit (run 47495844252, job
 145600978524) and its second attempt took 24 s.
 
-Since dispatch://INFRA-7846 the checkout, Bun's setup and install and the binaries' first read
+Since [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) the checkout, Bun's setup and install and the binaries' first read
 carry limits of their own from .github/ci-notes/step-limits.md#the-reading, 16, 5, 4 and 3
 minutes, where the sum above counted the first three at their maxima, 20, 7 and 52 s, and the
 read at 2 minutes.
@@ -575,7 +575,7 @@ A BOUND OF ITS OWN AND A SECOND ATTEMPT. A read of this artifact took 2 to 6 s o
 leg but one, which took 428 s (the budget note above), so a slow read is answered by
 reading again rather than by waiting.
 Each attempt carried this file's floor of 2 minutes, twenty times the longest of the other reads,
-and since dispatch://INFRA-7846 each carries a limit of its own from its runs in the 7-day reading
+and since [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) each carries a limit of its own from its runs in the 7-day reading
 (.github/ci-notes/step-limits.md#the-reading).
 Neither is this file's rule of the measured maximum plus 15 per cent, which the 428 s read would
 put at 9 minutes: those 9 minutes are the wait this bound is here to cut, since the same bytes
@@ -1143,7 +1143,7 @@ or 17 min 48 s, rounded up to 18 minutes.
 The browser step's own budget was unchanged, and it then still
 fired first.
 
-Since dispatch://INFRA-7846 the checkout, Bun's setup and install and the binaries' first read
+Since [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) the checkout, Bun's setup and install and the binaries' first read
 carry limits of their own from .github/ci-notes/step-limits.md#the-reading, 2, 6, 4 and 3
 minutes, where the sum above counted the first three at their maxima, 9, 20 and 9 s, and the
 read at 2 minutes.
@@ -1425,7 +1425,7 @@ two kept-write rows. Run 47309483970 (job 144978598086) measured the step at 40 
 rows in it, and the 202 s is still the step's measured maximum, so by the rule in this file's head
 the budget stays at 4 minutes.
 
-Since dispatch://INFRA-7846 each step that installs or downloads something carries a limit of its
+Since [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) each step that installs or downloads something carries a limit of its
 own from .github/ci-notes/step-limits.md#the-reading, the Chromium install's 3 minutes and the
 image's pull's 6 among them, where the sum above counted the pull at 120 s.
 The steps' own limits are then the checkout's 2, the fetch's 2, the Go setup's 2, the cache
@@ -1448,7 +1448,7 @@ a release's files only when a build reads them, which a restored build does not.
 is public, so the fetch needs no token and the checkout keeps none. Each attempt carries 30 s, and
 .github/scripts/gh-read.sh's gh_read tries the fetch again only after a fault of the network and
 only within the step's own limit, which the step passes as STEP_TIMEOUT_MINUTES, and stops at once
-on an answer a retry cannot change (dispatch://INFRA-7846). Before each attempt the script ends
+on an answer a retry cannot change ([pull request #7157](https://github.com/cybermonklabs/legion/pull/7157)). Before each attempt the script ends
 every git process and deletes the locks a killed git can leave. e2e/tools/retention-pair.ts reads
 the same history and tags (`git merge-base HEAD origin/main`). The fetch took at most 5 s in the
 dispatch-two-builds jobs the job budget's section counts.
@@ -1555,7 +1555,7 @@ headless Chromium and compare no screenshot (none holds `toHaveScreenshot` or
 `toMatchSnapshot`), and fonts-liberation and fonts-noto-color-emoji are on the image
 already. A row that later needs CJK or Thai glyphs would fail visibly.
 
-Since dispatch://INFRA-7846 the step's limit in each job is 1.5 times its own longest successful
+Since [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) the step's limit in each job is 1.5 times its own longest successful
 run in the 7-day reading (.github/ci-notes/step-limits.md#the-reading), and no longer the
 4 minutes below, which were derived so.
 
@@ -1689,7 +1689,7 @@ connections read at its two-minute floor. 4 + 4 + 2 min plus 135 s and 120 s = 1
 -> 15 min. The two dashboard download attempts then added up to four minutes. The job's limit is
 4 + 4 + 2 minutes plus 136 s (including placement), 120 s and 240 s: 18 min 16 s, rounded up to 19 minutes.
 
-Since dispatch://INFRA-7846 each step that installs or downloads something carries a limit of its
+Since [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) each step that installs or downloads something carries a limit of its
 own from .github/ci-notes/step-limits.md#the-reading, the Chromium install's 6 minutes and the
 image's pull's 6 among them.
 The steps' own limits are then the checkout's 2, the Go setup's 2, the cache restore's 2, Bun's
@@ -1809,7 +1809,7 @@ that table, 37 s at its maximum, now runs in the producer. The steps without a b
 333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
 and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The job allows 15 minutes.
 
-Since dispatch://INFRA-7846 each step that installs or downloads something carries a limit of its
+Since [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) each step that installs or downloads something carries a limit of its
 own from .github/ci-notes/step-limits.md#the-reading: the checkout's 2 minutes, the Go setup's 2,
 the cache restore's 6, Bun's setup's 4 and its install's 4, the dashboard's first read's 2 and its
 second's 3, the Playwright copy's pull, the image pull of the table above, 7, and the stack's
@@ -2012,7 +2012,7 @@ one-command steps measure. 240 + 37 = 277 s, which is 4 min 37 s, so 5 min. The 
 budget was above the step's, so the step's own budget then fired first and named the step,
 which is the reason this file's head gives for putting budgets on steps.
 
-Since dispatch://INFRA-7846 the checkout, Bun's setup and install and the blob download carry
+Since [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) the checkout, Bun's setup and install and the blob download carry
 limits of their own from .github/ci-notes/step-limits.md#the-reading, 2, 4, 4 and 4 minutes,
 where the sum above counted them at their maxima, 9, 3, 7 and 2 s.
 So the steps without a limit come to 37 - 9 - 3 - 7 - 2 = 16 s, and the sum is those four limits'

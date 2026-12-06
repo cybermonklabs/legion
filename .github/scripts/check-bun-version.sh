@@ -126,10 +126,10 @@ CI_IMAGES = Path(".github/ci-images.yaml")
 CI_TOOLS = Path(".github/ci-tools.yaml")
 MIRROR_REGISTRY = "ghcr.io/cybermonklabs/legion/ci"
 # A directory named `testdata` holds fixtures a test reads, never a workflow, action or image a
-# job runs or builds: `.github/scripts/testdata/step-limits/` keeps verbatim copies of past
-# revisions of `.github/`, the wrapper's direct setup-bun call among them. The other checks of
-# this repository leave the same directories out
-# (`.github/scripts/workflow_paths.py#_SKIP_SCRIPT_DIRS`).
+# job runs or builds: `.github/scripts/testdata/step-limits/` keeps copies of past revisions of
+# `.github/`, the wrapper's direct setup-bun call among them, whose comments name issues by a
+# neutral key (that directory's README.md says how). The other checks of this repository
+# leave the same directories out (`.github/scripts/workflow_paths.py#_SKIP_SCRIPT_DIRS`).
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor", "testdata"}
 MISE_FILES = {
     "mise.toml",

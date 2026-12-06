@@ -2,6 +2,21 @@
 
 Each file under `c49a397a/` is a committed copy from cybermonklabs/legion commit `c49a397a` (the parent head of #6900), trimmed to the jobs that `step-limits.test.sh`'s offline negative-control cases read, so the harness runs without git history in CI's one-commit-deep checkout.
 
+## Neutral keys in the captures
+
+This repository is public, so its captures name no deployment's Dispatch key (AGENTS.md, "Conventions").
+Where a capture held such a key, it now reads the neutral key `ACME` with the same number, and nothing else in the file changed.
+
+- The copied workflow files under `c49a397a/`, `head-60502d9f/` and `heads/` keep the jobs, steps and values the sections below name, as their commit holds them.
+  Nine comment lines changed: each names an issue as `ACME-<n>` where the commit's comment named it by the deployment's key.
+  So each of the five files that hold those lines is no longer byte for byte the file at its commit, and its git blob id differs from that file's, but YAML parses both to the same data, since comments carry none.
+
+- In `runs/`, `jobs/` and `run-objects/46801611985.json`, each `head_branch` of the form `legion/<key>-<n>` reads `legion/ACME-<n>`, with the rest of the branch name as captured (`legion/ACME-5581-stacked-merge`).
+  No other byte changed: each file is the trimmed capture the sections below describe.
+  `step-limits.py` copies each run's `head_branch` into a reading's cache, but neither its join of a run's jobs to the steps of the files at the run's revision nor its limit arithmetic uses that field, so no case depends on the opaque project prefix.
+
+The bytes as captured, deployment keys included, are kept outside this repository, with the private evidence of the issue that [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) links.
+
 ## Source commands
 
 Each file was captured on 2026-12-04 from the local git store with `git show c49a397a:<path>`:

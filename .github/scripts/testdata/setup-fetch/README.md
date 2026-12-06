@@ -1,10 +1,15 @@
 # Captured registry stderr fixtures for setup-fetch tests
 
-Each `.stderr` file in this directory but the `docker-pull-job-*`, `bun-install-*` and `written-*` ones is the verbatim stderr of the named tool captured on a GitHub `ubuntu-24.04` runner (Ubuntu 24.04.5, Docker 28.0.4, skopeo 1.13.3, crane 0.22.1 from `.github/actions/install-crane`, buildx v0.39.1) on 2026-12-04 in scratch pull request cybermonklabs/legion#7139.
+Each `.stderr` file in this directory but the `docker-pull-job-*`, `bun-install-*` and `written-*` ones is the stderr of the named tool captured on a GitHub `ubuntu-24.04` runner (Ubuntu 24.04.5, Docker 28.0.4, skopeo 1.13.3, crane 0.22.1 from `.github/actions/install-crane`, buildx v0.39.1) on 2026-12-04 in scratch pull request cybermonklabs/legion#7139, verbatim but for one image name (below).
 The `docker-pull-job-*` ones come from the logs of CI jobs (the last section), the `bun-install-*` ones from Bun in a Legion pod (the section before it), and the `written-*` ones were written by hand, not captured (the section after Docker's answer to a digest that does not match).
 
-In the commands below, `<zero>` is `sha256:0000000000000000000000000000000000000000000000000000000000000000`, `<ci>` is `ghcr.io/cybermonklabs/legion/ci`, and `<nopkg>` is `ghcr.io/cybermonklabs/no-such-package-infra-7846`.
+In the commands below, `<zero>` is `sha256:0000000000000000000000000000000000000000000000000000000000000000`, `<ci>` is `ghcr.io/cybermonklabs/legion/ci`, and `<nopkg>` is `ghcr.io/cybermonklabs/no-such-package-acme-7846`.
 The 502 stand-in is a Python `http.server` listening on `127.0.0.1:5502` that answers every request with `502 Bad Gateway`.
+
+As first recorded, `<nopkg>` ended in the deployment's Dispatch key in lower case.
+This repository is public and names no such key (AGENTS.md, "Conventions"), so the five `*-no-package.stderr` captures and `written-skopeo-name-unknown.stderr` read `acme` where that key's project part stood, with its number kept, in the plain and the URL-encoded image name alike.
+Nothing else in those files changed: each tool's words, error codes, statuses, digests and times, and each URL but the image name in it, are as captured or written, and no pattern the scripts match against these files names the image.
+The bytes as captured are kept outside this repository, with the private evidence of the issue that [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) links.
 
 ## Run 47365470124, job 145153985682 (`captures`), 2026-12-04T15:44Z
 

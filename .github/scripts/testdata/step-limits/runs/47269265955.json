@@ -8,5 +8,5 @@
  "created_at": "2026-12-04T04:48:34Z",
  "run_attempt": 2,
  "head_sha": "cc0bdda12255e27caa98c829c5e2e5f4e6c685cd",
- "head_branch": "legion/INFRA-7675"
+ "head_branch": "legion/ACME-7675"
 }

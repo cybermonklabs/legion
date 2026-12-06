@@ -68,7 +68,7 @@ a run of such a branch that ended `success` holds both archives.
 The download sets `merge-multiple`, so a leg's archives land in one directory however many the run holds: v8.0.1's src/download-artifact.ts, at the pinned 3e5f45b2, writes into `path` when `merge-multiple` is set or when `artifacts.length === 1`, and into a directory named for each artifact otherwise ([the blob report's download](dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in) reads both layouts).
 Each leg's archive is `<archive>-<arch>.oci.tar`, so no leg's file overwrites another's.
 A run that holds some of the row's archives but not `legs` of them downloads them into that directory and fails at the push's count, which names how many archives it found.
-Before dispatch://INFRA-7846 the download merged nothing and the count read only the directories named for each artifact, so the leg of a run that held one of the row's two archives found 0 of them (Image Candidate run 47569596022, its `listener candidate (loadtest)` job).
+Before [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) the download merged nothing and the count read only the directories named for each artifact, so the leg of a run that held one of the row's two archives found 0 of them (Image Candidate run 47569596022, its `listener candidate (loadtest)` job).
 No listener row carries the mark: skipping any leg that finds no archive would hide a run that lost its envoy archive.
 
 ## What the push checks
