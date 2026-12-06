@@ -381,7 +381,7 @@ which passed. The browser step over them, in seconds:
 
 The browser step's budget was its `timeout-minutes: 11`, that maximum by the rule in this file's
 head: 531 s, shard (2) of run 44917245139 (job 136888588252), and 531 x 1.15 = 611 s -> 11 min.
-It is a hang guard now, 18 minutes, read from the measured legs of the lane at its leg count
+It is a hang guard now, 34 minutes, read from the measured legs of the lane at its leg count
 rather than from this census's maximum, for the reason
 [the step's section](#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is)
 gives with its derivation. The step grows with the suite, not with its rows getting slower: run
@@ -451,7 +451,7 @@ it is built again. So the download now carries a budget of its own and a second 
 (.github/ci-notes/dispatch-browser.md#what-the-shard-job-downloads-in-place-of-a-go-build),
 and the pull is counted at that 355 s, above the census's 176 s: no step holds it, so no step
 budget can cut it and no step can read it again, and Docker's own retry ("Retrying in 5
-seconds" in that log) answers a failed read, not a slow one. The job's budget is the
+seconds" in that log) answers a failed read, not a slow one. The job's budget was the
 browser step's 1,080 s, the two download attempts' 120 s each, and the steps without a
 budget at the census's 565 s: 1,885 s, 31 min 25 s, which rounded up to 32 minutes until the
 file store's two steps raised it (below). The browser step's own budget still fires before
@@ -470,7 +470,18 @@ CI's four shard legs, and no row above. Its `timeout-minutes` is 2, past its own
 for the request and 60 s for the shell, so a store that stops answering fails it by the request
 that hung, not by the step's end. Including dashboard placement, the steps without a budget sum
 to 565 - 35 - 45 + 1 = 486 s. The browser step (1,080 s), four artifact attempts (120 s each),
-and the two file-store steps (180 and 120 s) give 2,346 s, or 39 min 6 s. The job allows 40 minutes.
+and the two file-store steps (180 and 120 s) give 2,346 s, or 39 min 6 s. The job allowed 40 minutes.
+
+THE BROWSER STEP'S 34 MINUTES, AFTER THAT READING. The browser step's guard was read again on
+2026-12-05 from main's own legs, as
+[the step's section](#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is)
+records. Over the 72 legs of that 2026-12-05 census, the steps without a budget of their own
+sum to 424 s with the pull counted at 355 s (the image pull itself took at most 52 s, run
+47489224136, job 145585320707), under the 486 s the job counts. So the job keeps 486 s and
+changes by the browser step alone: 2,040 + 120 + 120 + 120 + 120 + 486 + 180 + 120 = 3,306 s,
+or 55 min 6 s, and the job allows 56 minutes. Those 72 legs' shard jobs ran 705 to 1,161 s, and
+one first download of the binaries reached its two-minute limit (run 47495844252, job
+145600978524) and its second attempt took 24 s.
 
 The rows behind those seconds were the suite of the head those runs measured. Listed
 again at this change's head, the suite holds 1,427 rows in 194 files, which is two
@@ -703,7 +714,7 @@ This wakes a SeaweedFS 3.97 metadata reader that missed the first notification.
 Every request to the store has a bound, and every wait ends by its seconds. Each request goes
 through the script's s3, under curl's --max-time, and one the store took and did not answer
 within it fails the step at once, by name, rather than holding it to the step's 3 minutes or
-the job's 36: a
+the job's 56: a
 store that is still starting refuses the connection at once instead, which the waits try again
 a second later. The store's answers come well inside 10 s. By the server's log of each of CI
 run 44425048628's four shard legs, the S3 port's first answer and prepare's first request to
@@ -729,7 +740,7 @@ port opened. 66.2 s plus 15 per cent is 76.1 s, rounded up to the next whole min
 minutes, which is also the rule's floor. The readiness object's wait keeps its 60 s: it starts
 once prepare has seen the volume server registered. With prepare's own bounds
 (one-collection.sh's head says how) the script could run 11 minutes on a store that answers
-some requests and not others; the step's 3 minutes end it first, well before the job's 36. The
+some requests and not others; the step's 3 minutes end it first, well before the job's 56. The
 script is POSIX sh, as this job's own steps are, and packages/envoy's
 TestTheStoreStepsRunTheRuleWholeUnderTheirBounds (internal/tests3/storesteps_test.go) holds the
 two store steps to their `timeout-minutes`, the script to `set -eu` and to running
@@ -764,33 +775,64 @@ $RUNNER_TEMP beside the stacks' own run directory: a file this step wrote into t
 checkout would leave it dirty afterwards. The blob report goes beside the list
 reporter's output, so a green run reports what it ran too.
 
-The step's budget, `timeout-minutes: 18`, is a hang guard. It is not the maximum plus 15 per
+The step's budget, `timeout-minutes: 34`, is a hang guard. It is not the maximum plus 15 per
 cent of this file's head, because on this step that rule made the limit a verdict on the
 runner: the 11 minutes it gave cut shard (4) of run 44985914477 (job 137096923636) with 401 rows
 passed and none failed, on a machine that ran them slower than another of the same minute.
-How the 18 minutes are read (the legs measured at six legs with the row-by-row placement on
-2026-11-27, and the lane's growth since, read on 2026-11-28):
+How the 34 minutes are read (main's newest full-lane six-leg runs, read on 2026-12-05):
 
-- The legs: every shard leg of the 12 dispatched full-lane runs of the six-leg measurement arm
-  (.github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen), read from the jobs API: 72 legs, every one of which
-  passed. Runs 45958185479, 45958195928, 45960398549, 45960386754, 45962639657, 45962651147,
-  45965076698 and 45965064293 of dispatch-browser-nightly.yaml, and 45950654812, 45950666103,
-  45952714370 and 45952704161 of ci.yaml. The browser step: median 428 s, p90 502 s, maximum
-  555 s.
-- Measured, not rescaled. The four-leg guard before this placement, also 18 minutes, was read
-  from four-leg legs of 2026-11-21 and 2026-11-22, each rescaled to the balanced leg the time
-  split gives (step = 24.0 s + 0.2549 x row time over 68 legs of main), a p90 of 534 s. A rescale
-  runs low: the same method over 112 legs of 2026-11-26 (18.7 s + 0.2610 x row time) put the
-  four-leg p90 at 666 s, and the four-leg arm's own 48 legs measured 722 s. So the guard reads the
-  measured legs of the lane at its leg count, scaled only by how much the lane's row time has
-  grown since they ran.
-- The growth: 1.055. Run 45979370598 of ci.yaml, six legs at this placement on 2026-11-27 10:10Z,
-  held 10,070 s of shard-lane row time over 2,151 rows; main's 17 newest full-lane runs, of
-  2026-11-27 and 2026-11-28, the runs packages/dispatch/e2e/shard-weights.json was read from,
-  held a median 10,623 s over 2,203 to 2,255 rows. A leg's step is 18.7 s plus a part that grows
-  with its row time, so the p90 leg at that size is 18.7 + (502 - 18.7) x 1.055 = 529 s. This
-  scales measured legs at their own leg count by the lane's measured growth; it reads no leg of
-  another count.
+- The legs: the census rule of
+  [the shell-rule section](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget), read
+  from the jobs API on 2026-12-05 near 12:30Z at main `650c28c403`. The queries:
+
+    gh api --paginate 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=merge_group&created=2026-12-01..2026-12-05&per_page=100'
+    gh api --paginate 'repos/cybermonklabs/legion/actions/workflows/dispatch-browser-nightly.yaml/runs?branch=main&created=2026-11-28..2026-12-05&per_page=100'
+    gh api --paginate 'repos/cybermonklabs/legion/actions/runs/<id>/attempts/<n>/jobs?per_page=30'
+
+  The newest 12 completed six-leg runs, each with one attempt: run 47510869649 of
+  dispatch-browser-nightly.yaml and the 11 runs of ci.yaml's merge groups below, created
+  2026-12-05 03:25Z to 10:44Z. There are 72 legs, every one passed, and none ended at the
+  18-minute limit, so no leg is counted as cut. A census leg whose step ends at its limit
+  counts at that time and is named as cut. The six browser steps' seconds, shard (1) to (6),
+  and each run's shard-lane row time:
+
+    run          workflow                       created            (1)   (2)   (3)   (4)  (5)   (6)  row time
+    47510869649  dispatch-browser-nightly.yaml  2026-12-05 10:44Z    798   998   793   813  629   655  17,235 s
+    47506628300  ci.yaml                        2026-12-05 09:54Z    766  1025  1024   731  993   975  20,217 s
+    47506626914  ci.yaml                        2026-12-05 09:54Z    845  1023   812   632  708   985  18,297 s
+    47504506878  ci.yaml                        2026-12-05 09:29Z   1048  1022   823   969  966   986  21,333 s
+    47496228177  ci.yaml                        2026-12-05 07:52Z    831   955   788   919  809  1010  19,472 s
+    47496226028  ci.yaml                        2026-12-05 07:52Z   1048   847   809   767  841   758  18,600 s
+    47495844252  ci.yaml                        2026-12-05 07:47Z   1061  1041   744  1061  713   784  19,851 s
+    47489224136  ci.yaml                        2026-12-05 06:29Z    763   838   983   969  954   800  19,451 s
+    47476720043  ci.yaml                        2026-12-05 04:05Z    971  1001   627  1029  717  1068  19,875 s
+    47473905769  ci.yaml                        2026-12-05 03:33Z    825   999   818   863  679   762  18,174 s
+    47473135977  ci.yaml                        2026-12-05 03:25Z    831  1006   975   788  814   801  19,120 s
+    47473133660  ci.yaml                        2026-12-05 03:25Z    747   917   960   963  826   930  19,580 s
+
+  The browser step: median 843 s, the mean of the 36th and 37th of the 72 sorted legs:
+  841 s (run 47496226028, job 145603367127) and 845 s (run 47506626914, job 145636722305).
+  Its p90 is 1,025 s (nearest rank, the 65th of 72: shard (2) of run 47506628300,
+  job 145636679338); its maximum is 1,068 s (shard (6) of run 47476720043,
+  job 145538665601). The same median and p90 readings over the 2026-11-27 legs give that
+  reading's 428 s and 502 s.
+- Measured, not rescaled. The four-leg guard before this placement, 18 minutes like the six-leg
+  reading before this one, was read from four-leg legs of 2026-11-21 and 2026-11-22, each
+  rescaled to the balanced leg the time split gives (step = 24.0 s + 0.2549 x row time over 68
+  legs of main), a p90 of 534 s. A rescale runs low: the same method over 112 legs of 2026-11-26
+  (18.7 s + 0.2610 x row time) put the four-leg p90 at 666 s, and the four-leg arm's own 48 legs
+  measured 722 s. So the guard reads the measured legs of the lane at its leg count, scaled only
+  by how much the lane's row time has grown since they ran.
+- The size: the legs and the row time come from the same 12 runs, so they are scaled by
+  nothing: the growth is 1. The shard projects' row time is every non-skipped attempt of each
+  row summed as `packages/dispatch/e2e/tools/shard-weights.ts#rowTimes` reads a row, from each
+  run's `dispatch-browser-report-1` report.json, over `chromium`, `iphone`, `webkit`,
+  `webkit-iphone`, `firefox`, `firefox-download-navigation`, `chromium-plain-http`,
+  `chromium-plain-http-sign-out`, `stub` and `stub-phone`. Its median is 19,462 s over 2,980 to
+  2,986 rows, from 17,235 s (run 47510869649) to 21,333 s (run 47504506878). The same sum over
+  main's 17 runs the 2026-11-28 table was read from gives the 10,623 s this section named then,
+  so the lane grew 1.83 times in about a week. Each leg's placement line put these runs at
+  18,204 s and 18,226 s by the table read 2026-12-03T13:36Z.
 - The factor: 1.75, the slowest runner seen. The leg that was cut ran its 401 rows at a
   per-row median 1.75 times the time job 137096931568 of run 44985911309 took for the same rows,
   started 3 s later (p10 1.42, p90 2.12; 660 s against 391 s of step).
@@ -812,31 +854,54 @@ How the 18 minutes are read (the legs measured at six legs with the row-by-row p
   smaller leg. A row no table holds is placed by its project's median row, and placed row by row
   such rows spread over the legs in about equal counts, so the error a table's age brings is
   shared rather than landing on one leg. 1.115 is the worse of the two maxima.
-- 529 s x 1.75 x 1.115 = 1,032 s, rounded up to 18 minutes, 1,080 s. At the 502 s the legs
-  measured it was 980 s and 17 minutes; the lane's growth since put it past them.
+- The result: 1,025 s x 1.75 x 1.115 = 2,000 s, rounded up to 34 minutes, 2,040 s.
+- The reading before this one, as history: 18 minutes, from the 72 legs of the 12 dispatched
+  full-lane runs of the six-leg measurement arm of 2026-11-27. Runs 45958185479, 45958195928,
+  45960398549, 45960386754, 45962639657, 45962651147, 45965076698 and 45965064293 of
+  dispatch-browser-nightly.yaml, and 45950654812, 45950666103, 45952714370 and 45952704161 of
+  ci.yaml: median 428 s, p90 502 s, maximum 555 s, grown by 1.055 to the 10,623 s of main's
+  17 full-lane runs of 2026-11-27 and 2026-11-28: 529 s x 1.75 x 1.115 = 1,032 s, rounded up
+  to 18 minutes. Main's lane passed the 11,140 s that reading named for its next read, and at
+  18 minutes pull requests' legs were cut at 1,080 s: cybermonklabs/legion#5198's shards (2),
+  (5) and (6) in run 47418040698 and (2), (3) and (4) in run 47438973660, and
+  cybermonklabs/legion#7075's shard (1) in run 47476614334.
+- Beside the census, not in it: run 47491265436 of cybermonklabs/legion#5198 at `4dfc40f9` is
+  a pull request's run, not main's. Its browser steps were shard (1) 1,080 s, cut at the
+  18-minute limit (job 145591061905), shard (2) 964 s, (3) 953 s, (4) 825 s, (5) 957 s and
+  (6) 879 s. No median, p90 or maximum above includes it.
+- What the census cannot hold: it takes runs whose commit landed, so a merge group that a cut
+  leg failed is outside it. Of the merge groups of ci.yaml created 2026-12-05 03:25Z to 10:45Z
+  whose head commit is not on main's first-parent history (101 runs, 42 with shard legs, 176
+  legs), none ended at 1,080 s; the longest was 1,057 s (run 47489227520, job 145585588746,
+  passed).
 
 What a hang looks like to it. A row cannot hang it: each row ends at its own budget, the 60 s of
 `packages/dispatch/e2e/playwright.config.ts#testTimeout` or the longer one a row sets, and the leg goes on. What
-reaches 18 minutes, besides a slow leg on a slow runner (below), is a leg that has stopped
+reaches 34 minutes, besides a slow leg on a slow runner (below), is a leg that has stopped
 running rows - a stack that never comes up in `globalSetup`, a teardown or a blob write that
 never returns, a worker that stops reporting - whose log has stopped gaining rows. The runner
-cancels the step and names it (`The action '<step name>' has timed out after 18 minutes.`). The
+cancels the step and names it (`The action '<step name>' has timed out after 34 minutes.`). The
 leg's blob report is never written, since Playwright writes it when the
 run ends: the always-run upload finds no file (run 44985914477's cut shard 4 logged `No files
 were found with the provided path: /__w/_temp/leg-report`), and the merge job says so by name -
 reading one's `no blob report arrived from: shard-4` and reading three's `... uploaded no blob
 report, so the merged report holds none of its rows` - and fails on the leg's result.
 
-What the guard does not establish. 529 s is a p90, not a bound on a healthy leg: the same factors
-on the 72 legs' maximum, 555 s, grown by 1.055 to 584 s, give 1,140 s, past the 1,080 s cap. So a
-leg cut at 18 minutes is not by itself evidence of a hang; it is a slow leg on a slow runner or a
-leg that stopped running rows, and its log says which.
+What the guard does not establish. 1,025 s is a p90, not a bound on a healthy leg: the same
+factors on the census's maximum, 1,068 s, give 2,084 s, past the 2,040 s cap. So a leg cut at
+34 minutes is not by itself evidence of a hang; it is a slow leg on a slow runner or a leg that
+stopped running rows, and its log says which.
 
 The suite grows, and the guard with it: the full lane's row time went from 6,792 s on 2026-11-22
 to a median 9,086 s on 2026-11-26, and its shard projects' row time to a median 10,623 s over
-main's 17 full-lane runs of 2026-11-27 and 2026-11-28. Read the guard again, from measured
-six-leg legs, once that row time passes about 11,140 s, the size at which the p90 leg reaches
-553 s (1,080 s / (1.75 x 1.115)).
+main's 17 full-lane runs of 2026-11-27 and 2026-11-28, then 19,462 s over the 12 runs of
+2026-12-05 above. Read the guard again, from measured six-leg legs, once that row time passes
+about 19,860 s, the size at which the p90 leg reaches 1,045.5 s (2,040 s / (1.75 x 1.115)):
+19,462 x (1,045.5 - 18.7) / (1,025 - 18.7). The 18.7 s a leg's step takes besides its rows is
+the intercept of the 2026-11-26 fit, `18.7 s + 0.2610 x row time`, in "Measured, not rescaled"
+above. Rounding 2,000 s up to 2,040 s leaves 2 per cent, and three of the twelve runs already
+held more row time than that next-read point (47506628300, 20,217 s; 47504506878, 21,333 s;
+47476720043, 19,875 s), so that read is near.
 
 The week is what the guard holds, so each leg says when its table is past it: below its
 placement line it prints a `::warning::` when e2e/shard-weights.json was read more than 7 days
@@ -844,7 +909,7 @@ before the run, or when a tenth of its rows sit in files the table has no entry 
 (`packages/dispatch/e2e/shard-split.ts#tableWarnings`). Either one means
 `bun e2e/tools/shard-weights.ts --main 17` is due (`--run <id>` adds a named full-lane run's
 report); past the week, at the count split's 1.21 (read at four legs), a p90 leg on that runner
-would end near 1,120 s.
+would end near 2,170 s (1,025 x 1.75 x 1.21).
 
 ## Why the file store's address is set on the step and not in the environment
 
