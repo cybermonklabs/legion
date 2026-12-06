@@ -405,6 +405,12 @@
     ]
   },
   {
+    "body": "![a.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab) ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1)",
+    "refs": [
+      "dispatch://LEGION-1/artifact/shot-png@v1"
+    ]
+  },
+  {
     "body": "[@Bob](dispatch://agent/abc)hello",
     "refs": [
       "dispatch://agent/abc"
